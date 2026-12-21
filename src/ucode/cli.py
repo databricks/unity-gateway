@@ -2516,22 +2516,20 @@ def revert() -> int:
         for tool, spec in TOOL_SPECS.items()
     }
     claude_agent.cleanup_auto_configuration(alias_targets=auto_targets)
-    from ucode.smart_routing import managed_native_claude, native_claude
+    from ucode.smart_routing import managed_native_claude, native_claude, native_codex
 
     try:
         native_claude.cleanup()
         managed_native_claude.revert()
-        native_claude_cleanup_failed = False
+        native_router_cleanup_failed = False
     except (OSError, RuntimeError, ValueError) as exc:
         print_warning(f"Could not remove native Claude Smart Router: {exc}. Run ug revert again.")
-        native_claude_cleanup_failed = True
-    from ucode.smart_routing import native_codex
-
+        native_router_cleanup_failed = True
     try:
         native_codex.set_enabled(False)
     except (OSError, RuntimeError, ValueError) as exc:
         print_warning(f"Could not remove native Codex Smart Router: {exc}. Run ug revert again.")
-        native_claude_cleanup_failed = True
+        native_router_cleanup_failed = True
     pi_settings_restored = restore_file(
         PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH, bool(managed_configs.get("pi"))
     )
@@ -2564,7 +2562,7 @@ def revert() -> int:
             f"{spec['display']} MCP config",
             "restored" if mcp_results.removed.get(client) else "unchanged",
         )
-    if native_claude_cleanup_failed:
+    if native_router_cleanup_failed:
         print_warning(
             "ug state retained. Fix the Claude Smart Router cleanup and run ug revert again."
         )

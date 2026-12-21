@@ -55,7 +55,7 @@ path = "allow_managed_hooks_only"
 class = "conditionally_reserved"
 feature = "smart_routing"
 in_managed_file = false
-note = "It would turn off the hooks that smart routing installs."
+note = "It would turn off the hooks that smart routing installs. Managed-only hook policy also prevents the optional per-user `ug configure smart-router enable codex` relay hook from running."
 
 [[requirements]]
 path = "features.hooks"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import tomllib
 import uuid
 from pathlib import Path
 
@@ -37,7 +38,11 @@ def _hooks_path() -> Path:
 
 def _catalog() -> list[str]:
     # Restrict to models in the exact UG catalog configured for this relay.
-    doc = codex._read_app_config()
+    try:
+        with _hooks_path().with_name("config.toml").open("rb") as stream:
+            doc = tomllib.load(stream)
+    except (OSError, ValueError):
+        return []
     if doc.get("model_provider") != codex.CODEX_APP_RELAY_PROVIDER_NAME:
         return []
     catalog = doc.get("model_catalog_json")
@@ -71,6 +76,8 @@ def _write_hooks(path: Path, groups: dict) -> None:
         doc = {}
     if not isinstance(doc, dict) or not isinstance(doc.get("hooks", {}), dict):
         raise ValueError(f"Invalid native hooks file: {path}")
+    if "PreToolUse" in doc.get("hooks", {}) and not isinstance(doc["hooks"]["PreToolUse"], list):
+        raise ValueError(f"Invalid PreToolUse hooks in {path}.")
     before = json.dumps(doc)
     hooks.sync_managed_hooks(doc, HOOK, groups)
     if json.dumps(doc) != before:
@@ -109,18 +116,18 @@ def set_enabled(enabled: bool) -> None:
                 "matcher": "^(spawn_agent|collaborationspawn_agent)$",
                 "hooks": [codex_hooks._routing_command_hook(argv)],
             }
+            new = {
+                "generation": uuid.uuid4().hex,
+                "host": host,
+                "workspace_id": state.get("workspace_id"),
+                "provider": get_provider_service(state, "codex"),
+                "schema": get_model_location(state, "codex"),
+                "hooks_path": str(selected),
+            }
+            # Retain an inert cleanup record if either subsequent write is interrupted.
+            config_io.atomic_write_json(path, {**new, "generation": None})
             _write_hooks(selected, {"PreToolUse": [group]})
-            config_io.atomic_write_json(
-                path,
-                {
-                    "generation": uuid.uuid4().hex,
-                    "host": host,
-                    "workspace_id": state.get("workspace_id"),
-                    "provider": get_provider_service(state, "codex"),
-                    "schema": get_model_location(state, "codex"),
-                    "hooks_path": str(selected),
-                },
-            )
+            config_io.atomic_write_json(path, new)
         finally:
             release_file_lock(lock)
 

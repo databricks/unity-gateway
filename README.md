@@ -1369,11 +1369,11 @@ require `ug` on PATH. Explicit models, specialized agents, resumed agents
 and UG-routed sessions retain their existing behavior. Direct sessions omit
 first-prompt routing, savings and automatic orchestration.
 
-For plain `codex` and Codex Desktop, `ug smart-router enable codex` and
-`ug smart-router enable codex-desktop` control the same per-user hook.
+For plain `codex` and Codex Desktop, `ug configure smart-router enable codex` and
+`ug configure smart-router enable codex-desktop` control the same per-user hook.
 Both require an already configured `DatabricksRelay` connection and its UG
 model catalog. Restart Codex and approve the UG hook through the native hook
-review if prompted. The original app starts directly.
+review if prompted. Administrators must permit user hooks. The original app starts directly.
 
 For a top-level direct, plaintext `spawn_agent` call, the existing relay
 records a one-minute fingerprint of the workspace-scoped response, thread,

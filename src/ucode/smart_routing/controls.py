@@ -57,7 +57,11 @@ def _select(
 
     return prompt_for_multi_selection(
         prompt,
-        [(name, TARGETS[name]) for name in TARGETS if name in supported],
+        [
+            (name, "Codex CLI + Desktop (shared app relay)" if name == "codex" else TARGETS[name])
+            for name in TARGETS
+            if name in supported
+        ],
         preselected=selected,
     )
 
@@ -143,8 +147,13 @@ def change(
             raise typer.BadParameter(f"Unknown agents: {', '.join(unknown)}.")
         unavailable = [name for name in names if name not in supported]
         if unavailable:
+            reason = (
+                " Codex requires an existing app relay and UG model catalog in this workspace."
+                if "codex" in unavailable and not machine
+                else ""
+            )
             raise typer.BadParameter(
-                f"Direct-launch Smart Router is not available for: {', '.join(unavailable)}."
+                f"Direct-launch Smart Router is not available for: {', '.join(unavailable)}.{reason}"
             )
     else:
         names = _select(

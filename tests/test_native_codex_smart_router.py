@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import io
 import json
 
 import httpx
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli, config_io
+from tests.test_gateway_proxy import _relay_handler
+from ucode import cli, config_io, workspace
 from ucode.smart_routing import codex_relay_receipts as receipts
 from ucode.smart_routing import native_codex
 from ucode.smart_routing.routing import RoutingDecision
@@ -72,6 +74,7 @@ def _response(*, host=HOST, selector=WS, encoding="identity", **changes):
 def _event(args=ARGS, **changes):
     item = {
         "type": "function_call",
+        "encrypted_function_args": [],
         "name": "spawn_agent",
         "namespace": "collaboration",
         "call_id": "call",
@@ -103,6 +106,8 @@ def test_native_hook_selects_once_after_matching_upstream_response(configured, m
         return RoutingDecision(MODEL), None
 
     monkeypatch.setattr(native_codex, "launch_token", lambda *_args, **_kwargs: "synthetic")
+    monkeypatch.setattr(workspace, "_pinned", False)
+    monkeypatch.setattr(cli, "pin", lambda *_: None)
     monkeypatch.setattr(native_codex, "pin", lambda *_: None)
     monkeypatch.setattr(
         native_codex.codex_routing,
@@ -112,11 +117,22 @@ def test_native_hook_selects_once_after_matching_upstream_response(configured, m
     monkeypatch.setattr(native_codex.codex_routing, "request_routing_decision", select)
     hook_file = json.loads((configured / "hooks.json").read_text())
     assert "--workspace-id 551" in hook_file["hooks"]["PreToolUse"][-1]["hooks"][0]["command"]
-    observe = native_codex.response_observer(_response())
-    assert observe
     event = _event()
-    for start in range(0, len(event), 7):
-        observe(event[start : start + 7])
+
+    class Stream(httpx.SyncByteStream):
+        def __iter__(self):
+            for start in range(0, len(event), 7):
+                yield event[start : start + 7]
+
+    upstream = _response()
+    upstream = httpx.Response(
+        200, request=upstream.request, headers=upstream.headers, stream=Stream()
+    )
+    output = io.BytesIO()
+    handler = _relay_handler(output)
+    handler.response_observer = native_codex.response_observer
+    handler._relay_response(upstream)
+    assert output.getvalue().split(b"\r\n\r\n", 1)[1] == event
     for override in (
         {"session_id": "other"},
         {"turn_id": "other"},
@@ -137,6 +153,8 @@ def test_native_hook_selects_once_after_matching_upstream_response(configured, m
         "model": MODEL,
     }
     assert requests == [(HOST, ARGS["message"], [MODEL])]
+    observe = native_codex.response_observer(_response())
+    assert observe
     observe(event)
     assert native_codex.route(_hook(), HOST, WS) is None
     native_codex.set_enabled(False)
@@ -163,6 +181,8 @@ def test_wrong_destination_or_stream_produces_no_evidence(configured, changes):
     [
         _event(namespace="some-mcp"),
         _event(encrypted_function_args=["message"]),
+        _event().replace(b'"encrypted_function_args": [], ', b""),
+        _event().replace(b"\r\n\r\n", b"\r\ndata: extra\r\n\r\n"),
         _event(dict(ARGS, message={"encrypted": "opaque"})),
         _event(dict(ARGS, model="explicit")),
         _event(dict(ARGS, agent_type="explicit")),
@@ -205,3 +225,44 @@ def test_enable_refuses_missing_relay_without_changing_provider(configured, monk
         native_codex.set_enabled(True)
     assert (configured / "config.toml").read_bytes() == source
     assert not native_codex.preference()
+
+
+def test_configure_targets_share_preference_and_keep_global_settings_untouched(
+    configured, monkeypatch
+):
+    from ucode.smart_routing import controls
+
+    native_codex.set_enabled(False)
+    runner = CliRunner()
+    for args in (
+        ["configure", "smart-router", "enable", "codex-desktop", "--user"],
+        ["smart-router", "disable", "codex"],
+        ["configure", "smart-router", "enable", "codex,codex-desktop"],
+    ):
+        result = runner.invoke(cli.app, args)
+        assert result.exit_code == 0, result.output
+        assert bool(native_codex.preference()) == ("enable" in args)
+    before = (configured / "hooks.json").read_bytes()
+    result = runner.invoke(cli.app, ["configure", "smart-router", "disable", "codex", "--global"])
+    assert result.exit_code != 0
+    assert before == (configured / "hooks.json").read_bytes()
+    seen = []
+
+    def choose(prompt, *, selected, supported):
+        seen.append((selected, supported))
+        return []
+
+    monkeypatch.setattr(controls, "_select", choose)
+    monkeypatch.setattr(controls, "_enabled", lambda: {"codex"})
+    result = runner.invoke(cli.app, ["configure", "smart-router"])
+    assert result.exit_code == 0, result.output
+    assert seen and "codex" in seen[0][0] and "codex" in seen[0][1]
+    assert not native_codex.preference()
+
+
+def test_legacy_direct_spawn_accepts_v1_plaintext_without_v2_metadata(configured):
+    observe = native_codex.response_observer(_response())
+    assert observe
+    observe(_event(namespace="multi_agent_v1").replace(b'"encrypted_function_args": [], ', b""))
+    assert not receipts.consume(native_codex.preference(), _hook())
+    assert receipts.consume(native_codex.preference(), _hook(tool_name="spawn_agent"))

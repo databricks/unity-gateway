@@ -84,6 +84,41 @@ def consume(preference: dict, payload: dict) -> bool:
     )
 
 
+def _direct_spawn(data: bytes) -> tuple[str, str, dict] | None:
+    if b'"response.output_item.done"' not in data:
+        return None
+    try:
+        event = json.loads(data)
+        if not isinstance(event, dict) or event.get("type") != "response.output_item.done":
+            return None
+        item = event.get("item")
+        if not isinstance(item, dict) or (item.get("type"), item.get("name")) != (
+            "function_call",
+            "spawn_agent",
+        ):
+            return None
+        namespace = item.get("namespace")
+        if namespace not in (None, "multi_agent_v1", "collaboration"):
+            return None
+        # Codex v2 treats an unannotated string assignment as opaque. V1's string
+        # message is plaintext by default. Never route opaque assignments.
+        if item.get("encrypted_function_args") != [] and not (
+            namespace == "multi_agent_v1" and "encrypted_function_args" not in item
+        ):
+            return None
+        args = json.loads(item["arguments"])
+        call = item.get("call_id")
+        if _valid_id(call) and _eligible(args):
+            return (
+                call,
+                "collaborationspawn_agent" if namespace == "collaboration" else "spawn_agent",
+                args,
+            )
+    except (KeyError, TypeError, ValueError, RecursionError):
+        pass
+    return None
+
+
 def observer(resp: httpx.Response, preference: dict) -> Callable[[bytes], None] | None:
     """Observe complete SSE data lines before their bytes reach the native hook."""
     request = resp.request
@@ -119,9 +154,11 @@ def observer(resp: httpx.Response, preference: dict) -> Callable[[bytes], None] 
 
     pending = bytearray()
     discard_line = False
+    candidate = None
+    data_lines = 0
 
     def feed(chunk: bytes) -> None:
-        nonlocal discard_line
+        nonlocal discard_line, candidate, data_lines
         offset = 0
         while offset < len(chunk):
             end = chunk.find(b"\n", offset)
@@ -132,50 +169,21 @@ def observer(resp: httpx.Response, preference: dict) -> Callable[[bytes], None] 
                 discard_line = True
             if end < 0:
                 break
-            if not discard_line and pending.startswith(b"data:"):
-                try:
-                    event = json.loads(pending[5:])
-                    item = event["item"]
-                    if (
-                        event["type"] == "response.output_item.done"
-                        and item["type"] == "function_call"
-                        and item["name"] == "spawn_agent"
-                        and item.get("namespace") in (None, "multi_agent_v1", "collaboration")
-                        # Codex v2 treats an unannotated string assignment as opaque.
-                        and (
-                            item.get("encrypted_function_args") == []
-                            or (
-                                item.get("namespace") == "multi_agent_v1"
-                                and "encrypted_function_args" not in item
-                            )
-                        )
-                        and _valid_id(item["call_id"])
-                    ):
-                        args = json.loads(item["arguments"])
-                        if _eligible(args):
-                            _store(
-                                _key(
-                                    preference["generation"],
-                                    thread,
-                                    turn,
-                                    item["call_id"],
-                                    "collaborationspawn_agent"
-                                    if item.get("namespace") == "collaboration"
-                                    else "spawn_agent",
-                                    args,
-                                ),
-                                consume=False,
-                            )
-                except (
-                    ValueError,
-                    KeyError,
-                    TypeError,
-                    AttributeError,
-                    RecursionError,
-                    sqlite3.Error,
-                    OSError,
-                ):
-                    pass
+            if discard_line:
+                data_lines += 1
+                candidate = None
+            elif pending in (b"", b"\r"):
+                if candidate is not None and data_lines == 1:
+                    call, name, args = candidate
+                    _store(
+                        _key(preference["generation"], thread, turn, call, name, args),
+                        consume=False,
+                    )
+                candidate = None
+                data_lines = 0
+            elif pending.startswith(b"data:"):
+                data_lines += 1
+                candidate = _direct_spawn(bytes(pending[5:])) if data_lines == 1 else None
             pending.clear()
             discard_line = False
             offset = end + 1

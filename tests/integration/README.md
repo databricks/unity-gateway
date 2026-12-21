@@ -1,5 +1,7 @@
 # Integration tests
 
+Native Codex relay-based routing has [synthetic transport and hook coverage](../test_native_codex_smart_router.py). Live CLI and Desktop checks still need a configured relay workspace, an approved native hook and a correlated child request using the selected model.
+
 Smart Router configure prompts and the separate configuration command have component
 coverage in `../test_smart_router_configure.py`. Live interactive setup with Desktop
 and real workspace authentication has not yet been verified.
