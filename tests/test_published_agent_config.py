@@ -4775,14 +4775,17 @@ class TestCopilotRun:
     def test_mcp_names_reach_the_allowlist(self, monkeypatch, writes):
         from ucode import mcp as mcp_mod
 
-        monkeypatch.setattr(
-            mcp_mod,
-            "_resolve_managed_mcp_servers",
-            lambda *a, **kw: [
+        def resolve(selector, workspace, profile, clients, **kw):
+            servers = [
                 {"name": "uc-github", "url": f"{WS}/mcp", "clients": ["claude", "copilot"]},
                 {"name": "claude-only", "url": f"{WS}/mcp2", "clients": ["claude"]},
-            ],
-        )
+            ]
+            return [
+                {**server, "clients": [c for c in server["clients"] if c in clients]}
+                for server in servers
+            ]
+
+        monkeypatch.setattr(mcp_mod, "_resolve_managed_mcp_servers", resolve)
         monkeypatch.setattr(mcp_mod, "_agent_managed_file_entries", lambda *a, **kw: {})
         raw = _copilot_raw({"managed_settings": {"allowedMcpServers": []}})
         raw["mcp_servers"] = {"names": ["system.ai.github"]}
