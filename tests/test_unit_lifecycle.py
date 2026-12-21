@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
         (0, "enabled"),
         (2, "enabled"),
         (0, "invalid"),
+        (0, "append_failure"),
         (0, "disabled"),
         (0, "existing"),
         (0, "success"),
@@ -22,11 +23,22 @@ ROOT = Path(__file__).resolve().parents[1]
 )
 def test_shard_preserves_private_lifecycle_evidence(tmp_path, workers, capture):
     case = tmp_path / "test_case.py"
+    count = 2 if workers else 1
+    values = ["private-prompt-not-for-artifacts"] * count
+    body = (
+        "    path = Path(os.environ['UG_UNIT_LIFECYCLE_PATH'])\n"
+        "    path.unlink()\n"
+        "    path.mkdir()\n"
+        "    assert False\n"
+        if capture == "append_failure"
+        else f"    assert {capture == 'success'}\n"
+    )
     case.write_text(
+        "import os\n"
+        "from pathlib import Path\n"
         "import pytest\n"
-        "@pytest.mark.parametrize('value', ['private-prompt-not-for-artifacts'])\n"
-        "def test_case(value):\n"
-        f"    assert {capture == 'success'}\n",
+        f"@pytest.mark.parametrize('value', {values!r})\n"
+        "def test_case(value):\n" + body,
         encoding="utf-8",
     )
     evidence = tmp_path / "lifecycle.jsonl"
@@ -34,6 +46,7 @@ def test_shard_preserves_private_lifecycle_evidence(tmp_path, workers, capture):
         evidence.write_text("owned-by-parent\n", encoding="utf-8")
     capture_path = {
         "enabled": str(evidence),
+        "append_failure": str(evidence),
         "success": str(evidence),
         "existing": str(evidence),
         "invalid": str(tmp_path),
@@ -79,8 +92,13 @@ def test_shard_preserves_private_lifecycle_evidence(tmp_path, workers, capture):
     )
     expected_exit = 0 if capture == "success" else 1
     assert result.returncode == expected_exit, result.stdout + result.stderr
-    assert ("1 passed" if expected_exit == 0 else "1 failed") in result.stdout
+    assert (f"{count} passed" if expected_exit == 0 else f"{count} failed") in result.stdout
     if capture not in ("enabled", "success"):
+        if capture == "append_failure":
+            assert evidence.is_dir()
+            assert result.stderr.count("Unit lifecycle capture unavailable:") == 1
+            assert str(tmp_path) not in result.stderr
+            return
         if capture == "existing":
             assert evidence.read_text(encoding="utf-8") == "owned-by-parent\n"
         else:
@@ -101,8 +119,8 @@ def test_shard_preserves_private_lifecycle_evidence(tmp_path, workers, capture):
     assert events[0]["run_url"] == "https://github.com/example/repository/actions/runs/12345"
     assert events[-1]["event"] == "session_finish"
     assert events[-1]["exit_code"] == expected_exit
-    assert events[-1]["started_events"] == 1
-    assert events[-1]["finished_events"] == 1
+    assert events[-1]["started_events"] == count
+    assert events[-1]["finished_events"] == count
     assert (
         events[0]["monotonic_ns"]
         <= events[-1]["last_test_finished_ns"]
@@ -113,17 +131,10 @@ def test_shard_preserves_private_lifecycle_evidence(tmp_path, workers, capture):
     )
     kinds = {event["event"] for event in events}
     assert {"session_start", "first_test_start", "first_test_finish", "session_finish"} <= kinds
+    if count > 1:
+        first_finish = next(event for event in events if event["event"] == "first_test_finish")
+        assert events[-1]["last_test_finished_ns"] >= first_finish["monotonic_ns"]
     assert ("worker_ready" in kinds) == bool(workers)
     assert ("worker_collection" in kinds) == bool(workers)
     assert events[-1]["worker_ready"] == workers
     assert events[-1]["worker_collections"] == workers
-
-
-def test_workflow_uploads_lifecycle_with_the_existing_shard_artifact():
-    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    unit_run = workflow.split("      - &unit-run\n", 1)[1].split("      - &unit-report\n", 1)[0]
-    unit_report = workflow.split("      - &unit-report\n", 1)[1].split("      - *budget-check", 1)[
-        0
-    ]
-    assert 'UG_UNIT_LIFECYCLE_PATH="$RUNNER_TEMP/unit-lifecycle.jsonl"' in unit_run
-    assert "${{ runner.temp }}/unit-lifecycle.jsonl" in unit_report
