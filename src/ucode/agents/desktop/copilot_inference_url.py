@@ -170,11 +170,18 @@ def remove() -> str:
     "failed: ..." while the URL still names ug's relay, which must then keep running."""
     if is_dry_run():
         return "dry run"
+    from ucode.published_agent_config import copilot_managed_settings_owned
+
     config = copilot_seat_relay.load_config()
-    try:
-        status = revert_managed_file(TOOL, display=DISPLAY, parser=_parse, dumper=_dump)
-    except RuntimeError as exc:
-        return f"failed: {exc}"
+    if copilot_managed_settings_owned():
+        # The managed run rebuilds the file without ug's URL; restoring a per-user backup over
+        # it would undo the admin's settings.
+        status = "unchanged"
+    else:
+        try:
+            status = revert_managed_file(TOOL, display=DISPLAY, parser=_parse, dumper=_dump)
+        except RuntimeError as exc:
+            return f"failed: {exc}"
     if _ours(managed_url(), config):
         path = copilot_managed_settings_path()
         return (

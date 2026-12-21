@@ -1,0 +1,34 @@
+# Ownership table for GitHub Copilot's managed settings.
+#
+# Each [[managed_settings]] entry is a key in the agent configuration's
+# `agent_native_config.github_copilot.managed_settings`. A managed run writes the admin's other keys
+# into GitHub Copilot's machine-wide managed-settings.json, which Copilot CLI and the GitHub Copilot
+# app read as policy. Every key not listed passes through unchanged.
+#
+# Fields are the same as in claude.toml.
+#
+# After editing, regenerate the admin docs:
+#   uv run python -m ucode.ownership --write docs/admin-managed-settings-reference.md
+
+agent = "copilot"
+display = "GitHub Copilot"
+native_config = "github_copilot"
+
+[[managed_settings]]
+path = "copilotInferenceUrl"
+class = "conditionally_reserved"
+feature = "seat_relay"
+in_managed_file = false
+note = "While GitHub Copilot's provider service relays each developer's GitHub Copilot seat, Copilot's own model turns must reach Unity Gateway's seat relay, and another URL would send them past the gateway. The relay runs for each developer, so the machine-wide file doesn't name it."
+
+[[managed_settings]]
+path = "copilotInferenceAuthProvider"
+class = "conditionally_reserved"
+feature = "seat_relay"
+in_managed_file = false
+note = "It would replace the GitHub token Unity Gateway's seat relay needs."
+
+[[managed_settings]]
+path = "allowedMcpServers"
+class = "shared_list"
+note = "When you set an allowlist, Unity Gateway adds the MCP servers it registers for GitHub Copilot, as `serverName` entries."

@@ -1441,11 +1441,12 @@ def resolve_machine_mcp_entries(
     profile: str | None = None,
     token: str | None = None,
     use_pat: bool = False,
-) -> tuple[dict[str, dict[str, dict]], set[str]]:
+) -> tuple[dict[str, dict[str, dict]], dict[str, set[str]]]:
     """The managed config's ``mcp_servers`` as machine-wide entries, for a managed run.
 
-    Returns ``{agent: {name: entry}}`` for Claude and Codex, and the name of every server ug
-    registers for Claude, in the managed file or for each developer. A ``unity_catalog_location``
+    Returns ``{agent: {name: entry}}`` for Claude and Codex, and ``{agent: names}`` with the name of
+    every server ug registers for Claude (in the managed file or for each developer) and for GitHub
+    Copilot (for each developer), which an admin's MCP allowlist must admit. A ``unity_catalog_location``
     is listed as the run's own identity (``token``, else ``profile``). Entries carry no Databricks
     CLI profile, since one machine file serves every developer and each signs in as themselves:
     Claude gets only the native HTTP entries Claude Code signs in to itself, and Codex every server
@@ -1453,21 +1454,24 @@ def resolve_machine_mcp_entries(
     """
     selector = manifest.get("mcp_servers")
     if not isinstance(selector, dict) or not selector:
-        return {"claude": {}, "codex": {}}, set()
+        return {"claude": {}, "codex": {}}, {"claude": set(), "copilot": set()}
     servers = _resolve_managed_mcp_servers(
-        selector, workspace, profile, ["claude", "codex"], token=token
+        selector, workspace, profile, ["claude", "codex", "copilot"], token=token
     )
     entries = {
         agent: _agent_managed_file_entries(agent, servers, workspace, None, use_pat, token=token)
         for agent in ("claude", "codex")
     }
-    claude_names = {
-        name
-        for server in servers
-        if "claude" in _mcp_server_clients(server)
-        if (name := _server_name(server))
+    names = {
+        agent: {
+            name
+            for server in servers
+            if agent in _mcp_server_clients(server)
+            if (name := _server_name(server))
+        }
+        for agent in ("claude", "copilot")
     }
-    return entries, claude_names
+    return entries, names
 
 
 def reconcile_managed_mcp_servers(

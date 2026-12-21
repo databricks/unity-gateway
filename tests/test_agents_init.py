@@ -1742,6 +1742,41 @@ class TestConfigureToolUserScope:
         out = " ".join(capsys.readouterr().out.split())
         assert f"for {agents_mod.TOOL_SPECS['kilo']['display']} (machine-wide only)" in out
 
+    def test_user_scope_note_names_copilot_native_config(self, capsys):
+        managed_files.set_config_scope("user")
+        managed = {
+            "enabled_agents": {
+                "copilot": {"github_copilot": {"managed_settings": {"model": "gpt-6"}}},
+            }
+        }
+        agents_mod.note_user_scope_over_managed_config(
+            "https://ws.example.com", managed, tools=["copilot"]
+        )
+        out = " ".join(capsys.readouterr().out.split())
+        assert f"for {agents_mod.TOOL_SPECS['copilot']['display']} (machine-wide only)" in out
+
+    @pytest.mark.parametrize(
+        ("scope", "published", "noted"),
+        [("global", False, True), ("user", False, False), ("global", True, False)],
+        ids=["bare", "user", "managed-machine"],
+    )
+    def test_copilot_native_config_note_points_at_the_managed_run(
+        self, monkeypatch, capsys, scope, published, noted
+    ):
+        managed_files.set_config_scope(scope)
+        monkeypatch.setattr(agents_mod, "published_agent_config_used", lambda: published)
+        managed = {
+            "enabled_agents": {
+                "copilot": {"github_copilot": {"managed_settings": {"model": "gpt-6"}}},
+            }
+        }
+        agents_mod.note_copilot_native_config_needs_managed_run(managed, ["copilot"])
+        agents_mod.note_copilot_native_config_needs_managed_run(
+            {"enabled_agents": {"copilot": {}}}, ["copilot"]
+        )
+        out = " ".join(capsys.readouterr().out.split())
+        assert out.count("`ug configure --global`") == (1 if noted else 0)
+
     def test_managed_config_warns_in_user_scope(self, capsys):
         managed_files.set_config_scope("user")
         agents_mod.note_user_scope_over_managed_config(

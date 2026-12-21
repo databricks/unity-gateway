@@ -685,8 +685,8 @@ def _carries_admin_native_settings(managed: dict, tool: str) -> bool:
     """Whether ``tool``'s published config carries admin native settings, machine-wide only.
 
     Matches the writers' readers: Claude's managed settings (``agent_native_settings`` or the
-    ``claude_code`` variant), Codex's ``codex`` variant, Kilo's ``kilo`` variant and OpenCode's
-    ``opencode`` variant; no other agent has any.
+    ``claude_code`` variant), Codex's ``codex`` variant, Kilo's ``kilo`` variant, OpenCode's
+    ``opencode`` variant and Copilot's ``github_copilot.managed_settings``; no other agent has any.
     """
     entry = ((managed.get("enabled_agents") or {}).get(tool)) or {}
     if tool == AGENT_CLAUDE:
@@ -700,7 +700,31 @@ def _carries_admin_native_settings(managed: dict, tool: str) -> bool:
     if tool in ("kilo", "opencode"):
         native = entry.get(tool)
         return isinstance(native, dict) and bool(native)
+    if tool == AGENT_COPILOT:
+        from ucode.managed_resolve import native_config_section
+
+        return bool(native_config_section(entry, "github_copilot", "managed_settings"))
     return False
+
+
+def note_copilot_native_config_needs_managed_run(managed: dict | None, tools: list[str]) -> None:
+    """Run by a bare ``ug configure``: only a managed run writes GitHub Copilot's admin settings.
+
+    ``--user`` names them in its own note, and on a machine whose files come from a published
+    configuration the managed run already wrote them.
+    """
+    if (
+        managed is None
+        or AGENT_COPILOT not in tools
+        or config_scope() == "user"
+        or published_agent_config_used()
+        or not _carries_admin_native_settings(managed, AGENT_COPILOT)
+    ):
+        return
+    print_note(
+        "This workspace's agent configuration sets GitHub Copilot managed settings, which are "
+        "machine-wide: an administrator applies them with `ug configure --global`."
+    )
 
 
 def note_user_scope_over_managed_config(

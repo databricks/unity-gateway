@@ -47,6 +47,7 @@ from ucode.agents import (
     install_databricks_ai_tools_for_agents,
     install_tool_binary,
     normalize_tool,
+    note_copilot_native_config_needs_managed_run,
     note_user_scope_over_managed_config,
     opencode_family,
     refuse_user_scope_over_managed_files,
@@ -1442,6 +1443,7 @@ def _setup_single_agent(
         refuse_user_scope_over_managed_files(managed_enabled_tools(managed or {}))
         # After every check above that can still refuse the run: the note says it is applying.
         note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[tool])
+        note_copilot_native_config_needs_managed_run(managed, [tool])
     state = configure_single_tool(
         tool, state, parent_schema=parent_schema, provider=provider, with_vscode=True
     )
@@ -1812,6 +1814,8 @@ def _configure_workspace_command(
         # After every refusal that can still stop the run: the note says "applying", so it must
         # not print and then fail. `managed_tools` is the partitioned set this run configures.
         note_user_scope_over_managed_config(state.get("workspace"), managed, tools=managed_tools)
+        if not machine_wide_only():
+            note_copilot_native_config_needs_managed_run(managed, managed_tools)
         native_failed: list[str] = []
         if machine_wide_only():
             # Kilo and OpenCode's only machine-wide files are the admin's native config and model
@@ -7101,7 +7105,8 @@ def configure(
             "keys and, on macOS, provision Claude "
             "Desktop through MDM, requesting sudo when needed. Leave per-user agent settings alone. "
             "When the workspace publishes an agent configuration, rebuild the machine-wide files "
-            "from it (see docs/admin-managed-settings-reference.md). "
+            "from it, including GitHub Copilot's managed settings "
+            "(see docs/admin-managed-settings-reference.md). "
             "Desktop MDM requires a shared runtime; without --global, Desktop writes only user-level files.",
         ),
     ] = False,
@@ -7689,7 +7694,7 @@ def _configure_global_from_agent_config(
             raise published_agent_config.ManagedRunError(
                 published_agent_config.EXIT_USAGE, "Use either --agent or --agents, not both."
             )
-        agent, agents = _drop_per_user_agents(agent, agents)
+        agent, agents = _drop_per_user_agents(agent, agents, managed_run=True)
         if agent is None and agents == "":
             # Every requested agent has only per-user settings: nothing to write but the mark.
             if not dry_run:
@@ -7734,7 +7739,8 @@ def _configure_global_from_agent_config(
         if not dry_run and from_file is None:
             # Install missing enabled agents as the merge does, before the build checks versions.
             for tool_name in selected:
-                if tool_name in enabled:
+                # Copilot's managed run writes only its policy file; each developer runs Copilot.
+                if tool_name in enabled and tool_name != "copilot":
                     try:
                         install_tool_binary(tool_name, strict=False)
                     except RuntimeError as exc:
@@ -7775,11 +7781,13 @@ def _configure_global_from_agent_config(
 
 # Only these agents have machine-wide settings; every other agent is configured per user.
 MACHINE_WIDE_TOOLS = ("claude", "codex")
-# The agents a `ug configure --global` managed run writes files for: Kilo and OpenCode's only
-# machine-wide files are the admin's native config and model allow-list, so they aren't in
-# MACHINE_WIDE_TOOLS. Matches `published_agent_config.MANAGED_AGENTS`, which can't be imported at
-# module load here.
+# The agents `ug configure --global` writes files for: Kilo and OpenCode's only machine-wide files
+# are the admin's native config and model allow-list, so they aren't in MACHINE_WIDE_TOOLS.
 GLOBAL_RUN_TOOLS = (*MACHINE_WIDE_TOOLS, "kilo", "opencode")
+# A managed run also writes GitHub Copilot's managed settings, which only a published agent
+# configuration supplies. Matches `published_agent_config.MANAGED_AGENTS`, which can't be imported
+# at module load here.
+MANAGED_RUN_TOOLS = (*GLOBAL_RUN_TOOLS, AGENT_COPILOT)
 
 
 def _check_machine_wide_only_request(
@@ -7848,14 +7856,20 @@ _PER_USER_AGENT_NAMES = {
     AGENT_GENIE,
     "vscode",
 }
+_MANAGED_RUN_AGENT_NAMES = {
+    name for name, tool in TOOL_ALIASES.items() if tool in MANAGED_RUN_TOOLS
+}
 
 
-def _drop_per_user_agents(agent: str | None, agents: str | None) -> tuple[str | None, str | None]:
+def _drop_per_user_agents(
+    agent: str | None, agents: str | None, *, managed_run: bool = False
+) -> tuple[str | None, str | None]:
     """Drop the agents that have only per-user settings from a ``ug configure --global`` request.
 
     ``--global`` has nothing to write for them, so they are skipped with a note rather than failing
-    the run. Returns the remaining ``(agent, agents)``; ``(None, "")`` means none remain. Unknown
-    names are kept so the usual validation reports them.
+    the run. ``managed_run`` keeps GitHub Copilot, whose managed settings a published agent
+    configuration supplies. Returns the remaining ``(agent, agents)``; ``(None, "")`` means none
+    remain. Unknown names are kept so the usual validation reports them.
     """
     if agent is not None:
         requested = [agent]
@@ -7864,12 +7878,22 @@ def _drop_per_user_agents(agent: str | None, agents: str | None) -> tuple[str | 
     else:
         return None, None
     names = [name.strip() for name in requested if name.strip()]
-    skipped = [name for name in names if name.lower() in _PER_USER_AGENT_NAMES]
+    skipped = [
+        name
+        for name in names
+        if name.lower() in _PER_USER_AGENT_NAMES
+        and not (managed_run and name.lower() in _MANAGED_RUN_AGENT_NAMES)
+    ]
     if not skipped:
         return agent, agents
+    have = (
+        "Claude Code, Codex, Kilo Code, OpenCode and GitHub Copilot"
+        if managed_run
+        else "Claude Code, Codex, Kilo Code and OpenCode"
+    )
     print_note(
         f"Skipped {', '.join(skipped)}: `ug configure --global` writes only machine-wide "
-        "settings, and only Claude Code, Codex, Kilo Code and OpenCode have them."
+        f"settings, and only {have} have them."
     )
     kept = [name for name in names if name not in skipped]
     if agent is not None:

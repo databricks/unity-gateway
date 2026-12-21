@@ -33,10 +33,10 @@ DEFAULT = "default"
 SHARED_LIST = "shared_list"
 SHARED_TABLE = "shared_table"
 CLASSES = (RESERVED, CONDITIONALLY_RESERVED, DEFAULT, SHARED_LIST, SHARED_TABLE)
-FEATURES = ("tracing", "models", "smart_routing")
+FEATURES = ("tracing", "models", "smart_routing", "seat_relay")
 
 # Agents with an ownership table, in display order.
-AGENTS = ("claude", "codex", "kilo", "opencode")
+AGENTS = ("claude", "codex", "kilo", "opencode", "copilot")
 
 # Report outcomes for one admin-supplied key.
 APPLIED = "applied"
