@@ -33,64 +33,6 @@ app.add_typer(
 )
 
 
-_TARGET_HELP = (
-    "Choose claude or claude-desktop for the shared CLI and local Desktop Code setting, "
-    "or cowork for Cowork."
-)
-
-
-@app.command("enable")
-def enable_command(
-    ctx: typer.Context,
-    targets: Annotated[list[str] | None, typer.Argument(help=_TARGET_HELP)] = None,
-    machine: Annotated[
-        bool, typer.Option("--global", help="Manage the machine-wide Claude Code installation.")
-    ] = False,
-    agents: Annotated[
-        str | None, typer.Option("--agents", help="Comma-separated agent names.")
-    ] = None,
-    all_agents: Annotated[bool, typer.Option("--all", help="Enable all supported agents.")] = False,
-) -> None:
-    """Enable Smart Router for future native sessions."""
-    from ucode.smart_routing.controls import change
-
-    change(
-        ctx, enabled=True, agents=agents, all_agents=all_agents, machine=machine, targets=targets
-    )
-
-
-@app.command("disable")
-def disable_command(
-    ctx: typer.Context,
-    targets: Annotated[list[str] | None, typer.Argument(help=_TARGET_HELP)] = None,
-    machine: Annotated[
-        bool, typer.Option("--global", help="Manage the machine-wide Claude Code installation.")
-    ] = False,
-    agents: Annotated[
-        str | None, typer.Option("--agents", help="Comma-separated agent names.")
-    ] = None,
-    all_agents: Annotated[
-        bool, typer.Option("--all", help="Disable all supported agents.")
-    ] = False,
-) -> None:
-    """Disable Smart Router for native sessions."""
-    from ucode.smart_routing.controls import change
-
-    change(
-        ctx, enabled=False, agents=agents, all_agents=all_agents, machine=machine, targets=targets
-    )
-
-
-@app.command("status")
-def status_command(
-    machine: Annotated[bool, typer.Option("--global", help="Show machine-wide routing.")] = False,
-) -> None:
-    """Show native Smart Router support and preferences."""
-    from ucode.smart_routing.controls import status
-
-    status(machine=machine)
-
-
 def demo_root() -> Path:
     return APP_DIR / "smart-router" / "demo"
 

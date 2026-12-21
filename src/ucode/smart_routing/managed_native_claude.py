@@ -171,7 +171,14 @@ def _publish(root: Path, files: dict[Path, str]) -> None:
             raise RuntimeError("Unexpected managed Smart Router file path.")
         text = _read(root / path)
         if text is not None and _digest(text) != digest:
-            raise RuntimeError(f"Managed Smart Router file has been edited: {root / path}")
+            if files or path == DROP_IN:
+                raise RuntimeError(
+                    f"Restore the edited managed Smart Router file first: {root / path}"
+                )
+            from ucode.ui import print_warning
+
+            print_warning(f"Leaving edited Smart Router file in place: {root / path}")
+            continue
         previous[path] = text
     for path in files:
         if path not in previous:

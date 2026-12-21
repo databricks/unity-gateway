@@ -169,3 +169,15 @@ def test_status_is_available_with_dry_run(monkeypatch):
     result = CliRunner().invoke(cli.app, ["configure", "--dry-run", "smart-router", "status"])
     assert result.exit_code == 0, result.output
     assert calls == [False]
+
+
+def test_optional_smart_router_failure_keeps_configured_agents(monkeypatch, capsys):
+    def failed(*args, **kwargs):
+        raise typer.Exit(1)
+
+    monkeypatch.setattr(controls, "interactive", failed)
+    cli._configure_smart_router_for_tools(
+        typer.Context(typer.main.get_command(cli.app)), ["claude"]
+    )
+    captured = capsys.readouterr()
+    assert "ug configure smart-router" in captured.out + captured.err

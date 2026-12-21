@@ -25,6 +25,12 @@ def _skills_source() -> Path:
     return Path(__file__).resolve().parents[2] / "skills"
 
 
+def bundled_router_skill(agent: str) -> str:
+    """Read the packaged harness-specific Smart Router instructions."""
+    source = skill_entrypoint(_skills_source() / SMART_ROUTER_SKILL, agent)
+    return source.read_text(encoding="utf-8")
+
+
 def _validate_skill_name(skill_name: str) -> None:
     if _SKILL_NAME_PATTERN.fullmatch(skill_name) is None:
         raise ValueError(f"Invalid skill name: {skill_name!r}")
