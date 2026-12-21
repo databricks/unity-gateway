@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import configparser
+import contextlib
 import dataclasses
+import functools
 import json
 import os
 import ssl
@@ -11,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
@@ -26,6 +29,7 @@ from tests.conftest import (
     _reset_pooled_client,
     _stub_tls_apply,
     metric_observations,
+    serve_relay_lookups,
     write_fake_databricks_cli,
     write_fake_executable,
 )
@@ -8516,6 +8520,54 @@ class TestModelServicesNeedSubscriptionRelay:
             is db_mod.RelayLookup.RELAYED
         )
         assert get_provider.call_count == 2
+
+    _AGENT_LOOKUPS = {
+        "claude": (db_mod.model_service_relay_lookup, "anthropic", True),
+        "codex": (
+            functools.partial(db_mod.codex_model_service_relay_lookup, use_cache=True),
+            "openai",
+            True,
+        ),
+        "codex_refresh": (
+            functools.partial(db_mod.codex_model_service_relay_lookup, use_cache=False),
+            "openai",
+            False,
+        ),
+    }
+
+    @pytest.mark.parametrize("failing", [False, True])
+    @pytest.mark.parametrize("agent", ["claude", "codex", "codex_refresh"])
+    def test_concurrent_lookups_sharing_a_provider_fetch_it_once(self, monkeypatch, agent, failing):
+        lookup, provider_type, caches_after = self._AGENT_LOOKUPS[agent]
+        provider = "main.default.mps"
+        # Holds the first fetch until a second concurrent fetch arrives; one never should.
+        overlap = threading.Barrier(2, timeout=0.5)
+
+        def hold(_name):
+            with contextlib.suppress(threading.BrokenBarrierError):
+                overlap.wait()
+
+        requested = serve_relay_lookups(
+            monkeypatch,
+            {provider: provider_type},
+            failing=frozenset({provider}) if failing else frozenset(),
+            on_lookup=hold,
+        )
+        models = [f"{provider}.claude-haiku-5-5", f"{provider}.claude-sonnet-5-5"]
+        start = threading.Barrier(len(models), timeout=5)
+
+        def run(model):
+            start.wait()
+            return lookup("https://ws", "tok", model)
+
+        with ThreadPoolExecutor(max_workers=len(models)) as pool:
+            results = list(pool.map(run, models))
+
+        expected = db_mod.RelayLookup.UNKNOWN if failing else db_mod.RelayLookup.RELAYED
+        assert results == [expected, expected]
+        assert requested == [provider]
+        assert lookup("https://ws", "tok", models[0]) is expected
+        assert requested == ([provider] if caches_after else [provider, provider])
 
     def test_provider_and_model_service_cache_entries_stay_distinct(self, monkeypatch):
         name = "main.default.shared"

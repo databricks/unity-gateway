@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import functools
 import json
@@ -17,6 +18,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -1976,19 +1978,16 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
 
     The list is shared by every user of the config, so a user who isn't signed in, or whose
     managed settings already pin other auth, keeps gateway auth (and the rest of the list) rather
-    than being sent to a browser login or blocked. Configure looks the services up and saves the
-    result; a launch reuses it for a day while the list is unchanged.
+    than being sent to a browser login or blocked. Configure looks the services up and saves each
+    result; a launch reuses a model's result for a day and looks up only models without one.
     """
     if machine_wide_only():  # `--global` serves every user on the machine; the relay is per-user
         return False
     models = state.get("claude_static_models")
     candidates = subscription_relay_candidates(models if isinstance(models, list) else [])
     if not candidates:
-        state.pop(CLAUDE_RELAY_DETECTION_KEY, None)
         return False
-    relay_backed = None if configuring else _saved_relay_backed_services(state, candidates)
-    if relay_backed is None:
-        relay_backed = _detect_relay_backed_services(state, candidates)
+    relay_backed = _detect_relay_backed_services(state, candidates, configuring=configuring)
     if not relay_backed:
         return False
     if not (os.environ.get(CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR) or _has_subscription_login()):
@@ -2010,42 +2009,68 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
     return True
 
 
-def _saved_relay_backed_services(state: dict, candidates: list[str]) -> list[str] | None:
+def _detect_relay_backed_services(
+    state: dict, candidates: list[str], *, configuring: bool = False
+) -> list[str]:
     saved = state.get(CLAUDE_RELAY_DETECTION_KEY)
-    if not isinstance(saved, dict) or saved.get("models") != candidates:
-        return None
-    checked_at = saved.get("checked_at")
-    relay_backed = saved.get("relay_backed")
-    if not isinstance(checked_at, (int, float)) or not isinstance(relay_backed, list):
-        return None
-    if time.time() - checked_at > _RELAY_DETECTION_REUSE_S:
-        return None
-    return relay_backed
-
-
-def _detect_relay_backed_services(state: dict, candidates: list[str]) -> list[str]:
-    try:
-        token = get_databricks_token(state["workspace"], state_cli_profile(state))
-    except RuntimeError:  # the configure/launch path reports auth itself
-        return []
-    lookups = {
-        model: model_service_relay_lookup(state["workspace"], token, model) for model in candidates
+    now = time.time()
+    entries = {
+        name: entry
+        for name, entry in (saved.items() if isinstance(saved, dict) else ())
+        if isinstance(entry, dict)
+        and isinstance(entry.get("relayed"), bool)
+        and isinstance(entry.get("expires_at"), (float, int))
+        and not isinstance(entry.get("expires_at"), bool)
+        and now < entry["expires_at"] <= now + _RELAY_DETECTION_REUSE_S
     }
-    relay_backed = [model for model, lookup in lookups.items() if lookup is RelayLookup.RELAYED]
-    unknown = [model for model, lookup in lookups.items() if lookup is RelayLookup.UNKNOWN]
-    if unknown:
-        print_warning(
-            f"Couldn't check whether {', '.join(unknown)} need your Claude subscription, so they "
-            "use Databricks authentication this time. Run `ug claude` again to retry."
-        )
-        state.pop(CLAUDE_RELAY_DETECTION_KEY, None)
+    pending = [name for name in dict.fromkeys(candidates) if configuring or name not in entries]
+    if pending:
+        try:
+            token = get_databricks_token(state["workspace"], state_cli_profile(state))
+        except RuntimeError:  # the configure/launch path reports auth itself
+            return [
+                name
+                for name in dict.fromkeys(candidates)
+                if not configuring and entries.get(name, {}).get("relayed")
+            ]
+        for name in pending:
+            entries.pop(name, None)
+
+        def lookup(name: str) -> RelayLookup:
+            return model_service_relay_lookup(state["workspace"], token, name)
+
+        if len(pending) == 1:
+            results = [lookup(pending[0])]
+        else:
+            pool = ThreadPoolExecutor(max_workers=min(8, len(pending)))
+            try:
+                futures = [
+                    pool.submit(contextvars.copy_context().run, lookup, name) for name in pending
+                ]
+                results = [future.result() for future in futures]
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
+        unknown = []
+        for name, result in zip(pending, results, strict=True):
+            if result is RelayLookup.UNKNOWN:
+                unknown.append(name)
+            else:
+                entries[name] = {
+                    "relayed": result is RelayLookup.RELAYED,
+                    "expires_at": now + _RELAY_DETECTION_REUSE_S,
+                }
+        if unknown:
+            print_warning(
+                f"Couldn't check whether {', '.join(unknown)} need your Claude subscription, so "
+                "they use Databricks authentication this time. Run `ug claude` again to retry."
+            )
+    if entries:
+        state[CLAUDE_RELAY_DETECTION_KEY] = entries
     else:
-        state[CLAUDE_RELAY_DETECTION_KEY] = {
-            "models": candidates,
-            "relay_backed": relay_backed,
-            "checked_at": time.time(),
-        }
-    return relay_backed
+        state.pop(CLAUDE_RELAY_DETECTION_KEY, None)
+    if not configuring and state.get(CLAUDE_RELAY_DETECTION_KEY) != saved:
+        save_state(state)
+    return [name for name in dict.fromkeys(candidates) if entries.get(name, {}).get("relayed")]
 
 
 def _relay_blocking_managed_settings(state: dict) -> list[str]:

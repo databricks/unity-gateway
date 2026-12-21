@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
@@ -853,6 +854,53 @@ def custom_oauth_launch_state(workspace: str, **overrides) -> dict:
     }
     state.update(overrides)
     return state
+
+
+def serve_relay_lookups(
+    monkeypatch,
+    relayed: dict[str, str],
+    *,
+    failing: frozenset[str] = frozenset(),
+    on_lookup: Callable[[str], None] | None = None,
+) -> list[str]:
+    """Fake the workspace GETs behind subscription-relay detection; returns the requested names.
+
+    Model service ``c.s.n`` routes to provider ``c.s.n-mps``. ``relayed`` maps a service or
+    provider name to the provider type of its relayed MPS, and ``failing`` names answer 503.
+    ``on_lookup`` runs before answering each GET a lookup starts with (a model service, or the
+    provider of a 4-part model).
+    """
+    import ucode.databricks as databricks_mod
+
+    requested: list[str] = []
+    lock = threading.Lock()
+
+    def get(url, _token, **_kwargs):
+        name = url.rsplit("/", 1)[1]
+        with lock:
+            requested.append(name)
+        if on_lookup and not name.endswith("-mps"):
+            on_lookup(name)
+        if name in failing:
+            return None, "HTTP 503"
+        if "/model-services/" in url:
+            destination = {
+                "destination_type": "DESTINATION_TYPE_EXTERNAL_FOUNDATION_MODEL",
+                "traffic_percentage": 100,
+                "external_model_config": {
+                    "model_provider_service": f"model-provider-services/{name}-mps"
+                },
+            }
+            routing = {"destinations": [destination]}
+            return {"name": f"model-services/{name}", "config": {"routing": routing}}, None
+        provider_type = relayed.get(name.removesuffix("-mps"))
+        config: dict = {"provider_type": (provider_type or "anthropic").upper()}
+        if provider_type:
+            config[provider_type] = {"relayed": {}}
+        return {"name": f"model-provider-services/{name}", "config": config}, None
+
+    monkeypatch.setattr(databricks_mod, "_http_get_json", get)
+    return requested
 
 
 def install_profile_token_cli(monkeypatch, tmp_path: Path, profile: str) -> Path:
