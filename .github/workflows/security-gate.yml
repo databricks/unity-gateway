@@ -25,12 +25,12 @@ permissions:
 jobs:
   gate:
     name: Security Gate
-    # PR workflow definitions are editable, so every PR gate uses a hosted runner.
-    # Only main's authorized comment path needs the allowlisted pool.
+    # PR workflow definitions are editable, so PR and merge-queue gates use hosted runners.
+    # Only main's authorized comment path uses the allowlisted public-repo pool.
     runs-on: >-
       ${{ fromJSON(
         github.event_name == 'issue_comment' &&
-        '{"group":"databricks-protected-runner-group","labels":"linux-ubuntu-latest"}' ||
+        '{"group":"databricks-ghec-public-repos-runner-group-small","labels":"linux-ubuntu-latest-public-2core-8gb"}' ||
         '"ubuntu-latest"'
       ) }}
     timeout-minutes: 25
