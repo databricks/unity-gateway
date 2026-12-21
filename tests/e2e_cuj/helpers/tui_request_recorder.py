@@ -22,6 +22,28 @@ from ucode.managed_files import managed_file_fingerprint
 from .constants import MANAGED_PATHS, WORKSPACE_POLICY_PATH
 from .session import UserSession
 
+CODEX_MODELS_PATH = "/ai-gateway/codex/v1/models"
+
+
+def gpt_models_only(body: bytes) -> bytes:
+    """Narrow a Codex model listing to its `system.ai` GPT entries; other bodies pass through.
+
+    Set it as the recorder's rewrite for `CODEX_MODELS_PATH` to offer the router only the models
+    whose ids Codex's bundled catalog renames. The gateway's routing and inference stay live.
+    """
+    try:
+        catalog = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("models"), list):
+        return body
+    catalog["models"] = [
+        row
+        for row in catalog["models"]
+        if isinstance(row, dict) and str(row.get("slug", "")).startswith("system.ai.gpt-")
+    ]
+    return json.dumps(catalog).encode()
+
 
 class TuiRequestRecorder(RequestRecorder):
     def __init__(self, upstream: str) -> None:

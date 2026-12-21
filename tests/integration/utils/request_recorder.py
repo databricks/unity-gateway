@@ -7,7 +7,7 @@ import json
 import re
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -133,6 +133,8 @@ class TuiRequestRecorder:
         self._stream_timings: dict[int, dict[str, Any]] = {}
         self._validation_timings: dict[int, dict[str, Any]] = {}
         self._in_flight = 0
+        # Per-path GET body rewrites: the agent gets the rewritten body and the recorder keeps it.
+        self.response_rewrites: dict[str, Callable[[bytes], bytes]] = {}
         self._client: httpx.Client | None = None
         self._server: _Server | None = None
         self._thread: threading.Thread | None = None
@@ -400,14 +402,19 @@ class TuiRequestRecorder:
                         self._validation_timings[request.sequence].update(
                             status_code=response.status_code, request_id=request_id
                         )
+                rewrite = (
+                    self.response_rewrites.get(request.path) if request.method == "GET" else None
+                )
+                # A rewrite reads the decoded body, so the upstream's encoding no longer applies.
+                decoded = "content-encoding" if rewrite else None
                 handler.send_response(response.status_code)
                 for name, value in response.headers.items():
-                    if name.lower() not in _STRIPPED_HEADERS:
+                    if name.lower() not in _STRIPPED_HEADERS and name.lower() != decoded:
                         handler.send_header(name, value)
                 handler.end_headers()
                 response_body = bytearray()
                 connected = True
-                for chunk in response.iter_raw():
+                for chunk in [rewrite(response.read())] if rewrite else response.iter_raw():
                     now = time.monotonic()
                     with self._condition:
                         timing["chunk_count"] += 1
@@ -437,6 +444,7 @@ class TuiRequestRecorder:
                                 "<redacted>" if name.lower() in _SECRET_HEADERS else value
                             )
                             for name, value in response.headers.items()
+                            if name.lower() != decoded
                         },
                         body=bytes(response_body),
                     )
