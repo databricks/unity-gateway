@@ -26,7 +26,7 @@ usage() {
   printf '%s\n' \
     'Usage: sudo linux-uninstall.sh [--dry-run] [--purge-agent-settings] [--skip-revert] [--remove-mdm-tools] [--user NAME ... | --all-users]' \
     'Default: revert selected users and machine settings, remove ug-owned files, and uninstall ug (pass --all-users for unattended MDM runs).' \
-    '--purge-agent-settings deletes listed agent settings on the device, including user-authored configs, skills, Claude-3p profiles, and .ucode backups; it removes shared policy only when fully UG-owned and machine revert did not clear it, leaving foreign or mixed policy intact.' \
+    '--purge-agent-settings deletes listed agent settings on the device, including user-authored configs, skills, Claude-3p profiles, and .ucode backups; it removes shared policy only when fully UG-owned and machine revert did not clear it, leaving foreign or unmarked mixed policy intact.' \
     '--skip-revert skips ug revert (preserving recovery state, shared managed files, and ug runtime unless --purge-agent-settings removes fully UG-owned policy).' \
     '--remove-mdm-tools also removes MDM companion tools (global npm @anthropic-ai/claude-code and @openai/codex under /usr/local, the shared Node.js under /usr/local/unity-gateway only when /usr/local/lib/node_modules and scoped directories are safe to inspect and no unrelated packages remain, and symlinks into /usr/local/unity-gateway).'
 }
@@ -67,7 +67,12 @@ parse_args() {
   users=(); user_count=0
   # Configuration-management runners may pass positional arguments before script options,
   # matching the Jamf convention the macOS script tolerates.
-  if [ "$#" -ge 3 ] && [[ "$1" != -* ]]; then shift 3; fi
+  local skipped=0
+  while [ "$#" -gt 0 ] && [ "$skipped" -lt 3 ]; do
+    case "$1" in -*) break ;; esac
+    shift
+    skipped=$((skipped + 1))
+  done
   while [ "$#" -gt 0 ]; do
     case "$1" in
       '') ;;
@@ -208,7 +213,7 @@ policy_file_has_ug_ref() {
 }
 
 # Never inspect a user's background-service.json as root: only trusted machine ug revert may
-# clear the device-wide Copilot URL. On skip/fallback, shared policy and its runtime are retained.
+# clear the device-wide Copilot URL. A surviving reference retains its relay and runtime.
 
 # Extract exact published paths from agents-state.json (agents.*.paths), matching Windows Get-PublishedManagedPaths.
 extract_published_paths() {
@@ -393,7 +398,7 @@ main() {
     fi
     valid_users+=("$user"); homes+=("$home"); uids+=("$uid"); user_revert_ok+=(0); valid_count=$((valid_count + 1))
   done
-  local RUNUSER_BIN=
+  local selected_homes=("${homes[@]+"${homes[@]}"}") RUNUSER_BIN=
   if [ "$valid_count" -gt 0 ] && ! resolve_runuser >/dev/null; then
     retained_user_state=1
     valid_count=0
@@ -434,6 +439,7 @@ main() {
   elif [ "$dry_run" -eq 1 ]; then
     if [ -n "$root_ug" ]; then
       run /usr/bin/env -i HOME=/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin "$root_ug" revert
+      printf '[dry run] Preview assumes machine revert clears shared policy; a real run re-checks for residue.\n'
       machine_revert_ok=1
     elif [ "$has_machine_state" -eq 0 ]; then
       printf '[dry run] No trusted machine ug or remaining machine UG state found; already uninstalled.\n'
@@ -509,7 +515,7 @@ main() {
   fi
 
   local remove_user_ucode cleanup_status copilot_relay_retained=0
-  if [ "$skip" -eq 1 ] && policy_file_has_ug_ref /etc/github-copilot/managed-settings.json; then
+  if { [ "$dry_run" -eq 0 ] || [ "$skip" -eq 1 ] || [ "$machine_revert_ok" -eq 0 ]; } && policy_file_has_ug_ref /etc/github-copilot/managed-settings.json; then
     copilot_relay_retained=1
   fi
   for ((i=0; i<valid_count; i++)); do
@@ -714,7 +720,7 @@ main() {
   for rc in /etc/bash.bashrc /etc/bashrc /etc/zsh/zshrc /etc/zshrc; do strip_rc_block "$rc"; done
 
   # Always check unselected local accounts so removing ug does not strand configs.
-  local other_user other_home other_uid is_selected j
+  local other_user other_home other_uid is_selected selected_home
   while IFS= read -r other_user; do
     if ! valid_username "$other_user"; then
       warn "Skipping invalid enumerated user entry: $other_user."
@@ -722,15 +728,20 @@ main() {
     fi
     other_uid=$(id -u "$other_user" 2>/dev/null || true)
     other_home=$(resolve_user_home "$other_user")
-    if ! safe_user_home "$other_uid" "$other_home" "$uid_min"; then
+    # Reading state below a linked parent is safe; mutating a selected home there is not.
+    if ! safe_user_home "$other_uid" "$other_home" "$uid_min" && ! {
+      [ -n "$other_home" ] && [ "$other_home" != / ] && [ ! -L "$other_home" ] &&
+        linked_parent "$other_home" && [ -d "$other_home" ] &&
+        [[ "$other_uid" =~ ^[0-9]+$ ]] && [ "$other_uid" -ge "$uid_min" ]
+    }; then
       retained_user_state=1
       fail "Cannot resolve a safe home for local user $other_user; retaining ug runtime."
       continue
     fi
     [ -e "$other_home" ] || continue
     is_selected=0
-    for ((j=0; j<valid_count; j++)); do
-      if [ "${homes[$j]}" = "$other_home" ]; then is_selected=1; break; fi
+    for selected_home in "${selected_homes[@]+"${selected_homes[@]}"}"; do
+      if [ "$selected_home" = "$other_home" ]; then is_selected=1; break; fi
     done
     [ "$is_selected" -eq 0 ] || continue
     if user_has_ug_state "$other_home"; then

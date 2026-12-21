@@ -529,11 +529,13 @@ shared policy and recovery state, fully-UG-owned purge boundaries, managed-backu
 after successful revert, isolated Python JSON helpers, and device Copilot policy isolation from
 user-owned files. Linux coverage also checks `getent` account enumeration and `UID_MIN`,
 `runuser` resolution, owned and foreign systemd unit cleanup, rc failures retaining runtime, failed
-user sweeps skipping uv removal, and Node preservation for unrelated or unsafe global npm paths.
-It checks foreign Node symlinks, preservation of the standalone Databricks CLI, witness-only
-follow-up removal, and path-constant alignment with `ucode`'s managed files, TOOL_SPECS, MCP clients,
-skill roots, and background services. Linux shell and sandbox tests skip off Linux (GNU tools),
-while the pure-Python path-alignment contract test runs everywhere. The Linux sandbox isolates per-user commands from host tools and records
+user sweeps skipping uv removal, state detection for unselected users under linked home parents,
+Copilot relay retention after failed or incomplete machine revert, and Node preservation for unrelated
+or unsafe global npm paths. It checks foreign Node symlinks, preservation of the standalone Databricks
+CLI, and witness-only follow-up removal. The shared contract in `test_mdm_uninstall.py` checks macOS,
+Windows, and Linux path alignment with `ucode`'s managed files, TOOL_SPECS, MCP clients, skill roots,
+and background services on all platforms. Linux shell and sandbox tests skip off Linux (GNU tools).
+The Linux sandbox isolates per-user commands from host tools and records
 the script's runuser handoff arguments in a stub. These
 checks do not execute a real `ug revert`, an MDM runner, or an end-to-end uninstall on a provisioned
 device.

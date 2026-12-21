@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).parent.parent / "scripts/uninstall/macos-uninstall.sh"
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell component tests")
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell component tests")
 
 
 def _executable(path: Path, body: str) -> None:
@@ -68,17 +68,20 @@ def sandbox(tmp_path: Path) -> dict[str, Path]:
     return {"root": root, "mocks": mocks, "script": test_script}
 
 
+@posix_only
 def test_syntax_check() -> None:
     res = subprocess.run(["bash", "-n", str(SCRIPT)], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
 
 
+@posix_only
 def test_help_describes_purge_scope() -> None:
     res = subprocess.run([str(SCRIPT), "--help"], capture_output=True, text=True)
     assert res.returncode == 0
     assert "--purge-agent-settings" in res.stdout
 
 
+@posix_only
 def test_jamf_positional_args_and_empty_params() -> None:
     res = subprocess.run(
         [str(SCRIPT), "/", "MacBook-Pro", "alice", "", "--help"],
@@ -89,6 +92,7 @@ def test_jamf_positional_args_and_empty_params() -> None:
     assert "Usage:" in res.stdout
 
 
+@posix_only
 def test_user_rejects_option_token() -> None:
     for args in (
         ["--user", "--dry-run"],
@@ -99,6 +103,7 @@ def test_user_rejects_option_token() -> None:
         assert res.returncode == 2, args
 
 
+@posix_only
 def test_user_equals_and_jamf_single_slot_parsing() -> None:
     res = _run_sourced(
         'parse_args / MacBook alice "--user bob" --user=carol; printf "%s" "${users[*]}"'
@@ -107,6 +112,7 @@ def test_user_equals_and_jamf_single_slot_parsing() -> None:
     assert res.stdout == "bob carol"
 
 
+@posix_only
 def test_conflicting_user_and_all_users_rejected() -> None:
     res = subprocess.run(
         [str(SCRIPT), "--user", "alice", "--all-users"],
@@ -117,6 +123,7 @@ def test_conflicting_user_and_all_users_rejected() -> None:
     assert "not both" in res.stderr
 
 
+@posix_only
 def test_non_root_rejected() -> None:
     if os.geteuid() == 0:
         pytest.skip("running as root")
@@ -125,6 +132,7 @@ def test_non_root_rejected() -> None:
     assert "root" in res.stderr
 
 
+@posix_only
 def test_strip_rc_block_valid_dry_run_and_malformed(tmp_path: Path) -> None:
     rc = tmp_path / "zshrc"
     original = (
@@ -161,6 +169,7 @@ def test_strip_rc_block_valid_dry_run_and_malformed(tmp_path: Path) -> None:
         assert bad_rc.read_text() == bad
 
 
+@posix_only
 def test_resolve_user_home_handles_spaces(tmp_path: Path) -> None:
     mocks = tmp_path / "mocks"
     mocks.mkdir()
@@ -175,6 +184,7 @@ def test_resolve_user_home_handles_spaces(tmp_path: Path) -> None:
     assert res.stdout == "[/Users/Jane Doe]"
 
 
+@posix_only
 def test_trusted_binary_rejects_writable_and_accepts_root_owned(tmp_path: Path) -> None:
     mocks = tmp_path / "mocks"
     mocks.mkdir()
@@ -237,6 +247,7 @@ def test_trusted_binary_rejects_writable_and_accepts_root_owned(tmp_path: Path) 
     assert ok_acl.returncode == 0
 
 
+@posix_only
 def test_remove_blocks_linked_parent_and_records_failure_on_rm_error(tmp_path: Path) -> None:
     real_dir = tmp_path / "real"
     real_dir.mkdir()
@@ -267,6 +278,7 @@ def test_remove_blocks_linked_parent_and_records_failure_on_rm_error(tmp_path: P
     assert "continued failures=1" in res2.stdout
 
 
+@posix_only
 def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
     mocks = tmp_path / "mocks"
     mocks.mkdir()
@@ -359,6 +371,7 @@ def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
     assert foreign_plugin.exists()
 
 
+@posix_only
 def test_sandboxed_user_failure_keeps_recovery_state_and_runtime(sandbox: dict[str, Path]) -> None:
     """One user failing ug revert keeps their ~/.ucode and ug runtime, exits nonzero, and does not trigger machine fallback."""
     root, mocks, test_script = sandbox["root"], sandbox["mocks"], sandbox["script"]
@@ -423,6 +436,7 @@ main --user alice
     assert not (etc_ug / "agents-state.json").exists()
 
 
+@posix_only
 def test_sandboxed_machine_fallback_preserves_shared_policy_and_runtime(
     sandbox: dict[str, Path],
 ) -> None:
@@ -472,6 +486,7 @@ main
     assert "Leaving shared policy file" in res.stderr
 
 
+@posix_only
 def test_sandboxed_dry_run_and_purge_vscode_order(sandbox: dict[str, Path], tmp_path: Path) -> None:
     """Dry-run modifies nothing; purge invokes code CLI before deleting extension directories."""
     root, mocks, test_script = sandbox["root"], sandbox["mocks"], sandbox["script"]
@@ -578,6 +593,7 @@ main --purge-agent-settings --skip-revert --user alice
     assert foreign_ucode.exists()
 
 
+@posix_only
 def test_sandboxed_clean_machine_rerun_exits_zero_and_preserves_foreign_catalog(
     sandbox: dict[str, Path],
 ) -> None:
@@ -602,6 +618,7 @@ main
     assert foreign_catalog.exists()
 
 
+@posix_only
 def test_sandboxed_all_users_clean_account_with_root_ug_exits_zero(
     sandbox: dict[str, Path],
 ) -> None:
@@ -642,6 +659,7 @@ main --all-users
     assert not ug_bin.exists()
 
 
+@posix_only
 def test_sandboxed_revert_exit_zero_with_remaining_agents_state_retains_runtime_and_preserves_admin_file(
     sandbox: dict[str, Path],
 ) -> None:
@@ -701,6 +719,7 @@ main
     assert admin_file.exists()
 
 
+@posix_only
 def test_sandboxed_unselected_user_with_ucode_retains_runtime(
     sandbox: dict[str, Path],
 ) -> None:
@@ -751,6 +770,7 @@ main --user alice
     assert "Unselected user profile" in res.stderr
 
 
+@posix_only
 def test_sandboxed_explicit_unknown_user_fails(sandbox: dict[str, Path]) -> None:
     """Explicitly passing an unresolvable --user exits nonzero."""
     mocks, test_script = sandbox["mocks"], sandbox["script"]
@@ -770,6 +790,7 @@ main --user nonexistent
     assert "Cannot resolve a real home for nonexistent" in res.stderr
 
 
+@posix_only
 def test_sandboxed_zero_exit_revert_with_residual_policy_ref_retains_runtime(
     sandbox: dict[str, Path],
 ) -> None:
@@ -836,6 +857,7 @@ main --purge-agent-settings
     assert (shared_claude / "ucode-plugins").exists()
 
 
+@posix_only
 def test_sandboxed_sidecar_only_user_failure_retains_runtime(sandbox: dict[str, Path]) -> None:
     """A user with UG sidecars (no ~/.ucode) whose revert fails retains the runtime."""
     root, mocks, test_script = sandbox["root"], sandbox["mocks"], sandbox["script"]
@@ -877,6 +899,7 @@ main --user alice
     assert (root / "usr/local/unity-gateway/tools").exists()
 
 
+@posix_only
 def test_sandboxed_foreign_desktop_policy_succeeds_and_preserves_foreign_files(
     sandbox: dict[str, Path],
 ) -> None:
@@ -924,16 +947,18 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     repo_root = Path(__file__).parent.parent
     macos_src = SCRIPT.read_text()
     win_src = (repo_root / "scripts/uninstall/windows-uninstall.ps1").read_text()
+    linux_src = (repo_root / "scripts/uninstall/linux-uninstall.sh").read_text()
 
     from ucode import background_service, config_io, managed_files, mcp, skills
     from ucode.agents import TOOL_SPECS
     from ucode.agents import codex as codex_agent
     from ucode.agents import cursor as cursor_agent
     from ucode.agents import genie as genie_agent
+    from ucode.agents.desktop import claude as desktop_claude
     from ucode.agents.desktop import mdm_windows
 
     def _posix_path(p: Path) -> str:
-        s = str(p)
+        s = p.as_posix()
         for anchor in ("/etc/", "/Library/"):
             if anchor in s:
                 return anchor + s.split(anchor, 1)[1]
@@ -947,15 +972,21 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
 
     # The managed copilotInferenceUrl names the background service, so both scripts take it out with it.
     copilot_settings = managed_files.COPILOT_MANAGED_SETTINGS_PATHS[managed_files.OS.MACOS]
-    assert str(copilot_settings) in macos_src
+    assert _posix_path(copilot_settings) in macos_src
+    assert (
+        _posix_path(managed_files.COPILOT_MANAGED_SETTINGS_PATHS[managed_files.OS.LINUX])
+        in linux_src
+    )
+    assert "copilotInferenceUrl" in linux_src
     assert "GitHubCopilot\\managed-settings.json" in win_src
     for src in (macos_src, win_src):
         assert "copilotInferenceUrl" in src and background_service.config_path().name in src
         assert '"copilot-seat-relay"' in src or "'copilot-seat-relay'" in src
 
     # Every agent registered in TOOL_SPECS whose config_path lives outside ~/.ucode must appear
-    # in both uninstall scripts so adding a new agent harness cannot silently drift.
+    # in all uninstall scripts so adding a new agent harness cannot silently drift.
     assert "$HOME/.ucode" in macos_src
+    assert "$HOME/.ucode" in linux_src
     assert "'.ucode'" in win_src
     for tool, spec in TOOL_SPECS.items():
         rel = _rel_home(spec["config_path"])
@@ -967,12 +998,16 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
             f"Agent {tool!r} writes ~/{posix_rel} outside ~/.ucode, "
             "which is missing from scripts/uninstall/macos-uninstall.sh"
         )
+        assert posix_rel in linux_src, (
+            f"Agent {tool!r} writes ~/{posix_rel} outside ~/.ucode, "
+            "which is missing from scripts/uninstall/linux-uninstall.sh"
+        )
         assert win_rel in win_src, (
             f"Agent {tool!r} writes %USERPROFILE%\\{win_rel} outside %USERPROFILE%\\.ucode, "
             "which is missing from scripts/uninstall/windows-uninstall.ps1"
         )
 
-    # Every MCP-only client outside TOOL_SPECS must also be covered by both uninstall scripts.
+    # Every MCP-only client outside TOOL_SPECS must also be covered by all uninstall scripts.
     monkeypatch.delenv("GENIE_HOME", raising=False)
     mcp_only_paths = {
         "cursor": _rel_home(cursor_agent.CURSOR_MCP_CONFIG_PATH),
@@ -981,7 +1016,7 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     uncovered_mcp = set(mcp.MCP_CLIENTS) - set(TOOL_SPECS) - set(mcp_only_paths)
     assert not uncovered_mcp, (
         f"New MCP client(s) {sorted(uncovered_mcp)} are not covered by uninstall scripts; "
-        "add their config paths to scripts/uninstall/{macos-uninstall.sh,windows-uninstall.ps1}"
+        "add their config paths to the scripts under scripts/uninstall/"
     )
     for client, rel in mcp_only_paths.items():
         posix_rel = rel.as_posix()
@@ -989,14 +1024,20 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
         assert posix_rel in macos_src, (
             f"MCP client {client!r} path {posix_rel!r} missing from macOS script"
         )
+        assert posix_rel in linux_src, (
+            f"MCP client {client!r} path {posix_rel!r} missing from Linux script"
+        )
         assert win_rel in win_src, (
             f"MCP client {client!r} path {win_rel!r} missing from Windows script"
         )
 
-    # Every skill root installed by UG must be covered in both purge lists.
+    # Every skill root installed by UG must be covered in all purge lists.
     for skill_root in (*skills._SKILL_ROOTS.values(), *skills._LEGACY_SKILL_ROOTS):
         assert skill_root in macos_src, (
             f"Skill root {skill_root!r} missing from macOS uninstall script"
+        )
+        assert skill_root in linux_src, (
+            f"Skill root {skill_root!r} missing from Linux uninstall script"
         )
         assert skill_root.replace("/", "\\") in win_src, (
             f"Skill root {skill_root!r} missing from Windows uninstall script"
@@ -1005,8 +1046,17 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     assert _posix_path(managed_files.CLAUDE_DESKTOP_POLICY_PATH) in macos_src
     assert _posix_path(managed_files.CODEX_SYSTEM_CONFIG_PATH) in macos_src
     assert _posix_path(managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH) in macos_src
-    assert str(managed_files._POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH) in macos_src
-    assert str(managed_files._POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH) in macos_src
+    assert _posix_path(managed_files._POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH) in macos_src
+    assert _posix_path(managed_files._POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH) in macos_src
+    assert "/etc/claude-code/managed-settings.json" in linux_src
+    assert _posix_path(managed_files.CLAUDE_HEADER_MOD_ROOTS[managed_files.OS.LINUX]) in linux_src
+    assert _posix_path(managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH) in linux_src
+    assert _posix_path(managed_files.CODEX_SYSTEM_CONFIG_PATH) in linux_src
+    assert _posix_path(managed_files._POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH) in linux_src
+    assert _posix_path(managed_files._POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH) in linux_src
+    assert _posix_path(managed_files.KILO_SYSTEM_CONFIG_PATHS[managed_files.OS.LINUX]) in linux_src
+    three_p = desktop_claude.claude_desktop_root_directory(platform="linux")
+    assert three_p is not None and three_p.relative_to(Path.home()).as_posix() in linux_src
     # ug's background service and the per-feature services earlier versions installed.
     for service in (
         background_service.SERVICE,
@@ -1014,9 +1064,11 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
         *background_service.LEGACY_SERVICES,
     ):
         assert f"Library/LaunchAgents/{service.label}.plist" in macos_src
+        assert f".config/systemd/user/{service.unit}" in linux_src
         assert f" {service.label}" in macos_src
         assert f"'{service.label}'" in win_src
     assert codex_agent.MANAGED_MODEL_CATALOG_NAME in macos_src
+    assert codex_agent.MANAGED_MODEL_CATALOG_NAME in linux_src
 
     for win_path in (
         r"ClaudeCode\ucode-plugins",
@@ -1035,6 +1087,7 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     assert ps_policy_names == set(mdm_windows.POLICY_NAMES)
 
 
+@posix_only
 def test_strip_ug_copilot_inference_url_removes_only_ugs_own_url(tmp_path: Path) -> None:
     home = tmp_path / "home"
     (home / ".ucode").mkdir(parents=True)
