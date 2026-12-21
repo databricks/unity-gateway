@@ -1332,26 +1332,29 @@ preferences are ignored and their files are left untouched. See the bundled
 
 ### Smart Router controls
 
-Manage persistent Smart Routing for the configured workspace.
+Run `ug configure` and check **Install Smart Router**. Setup installs the
+integration for the supported agents you selected. Launch `claude`, `codex`
+or your local desktop app normally. Fresh sessions start with subagent routing
+off unless the workspace enables smart routing for that agent.
+
+| In your chat | Turn on | Turn off | Check this chat |
+| --- | --- | --- | --- |
+| Claude Code, local Desktop Code and Cowork | `/smart-router on` | `/smart-router off` | `/smart-router status` |
+| Codex CLI and Desktop | `$smart-router on` | `$smart-router off` | `$smart-router status` |
+
+Session changes apply to subsequent eligible subagents. The parent model and
+other chats keep their settings. A session toggle does not require a restart.
+To manage the installation later, use the interactive checklist or specify
+targets separated by spaces or commas.
 
 ```sh
 ug configure smart-router
-ug configure smart-router enable claude-desktop cowork
-ug configure smart-router enable --agents claude,cowork
-ug configure smart-router enable --all
-ug configure smart-router disable cowork
-ug configure smart-router disable --all
+ug configure smart-router install claude,codex
+ug configure smart-router install --all
 ug configure smart-router uninstall claude,codex
 ug configure smart-router uninstall --all
 ug configure smart-router status
 ```
-
-Interactive `ug configure` offers Smart Router for the agents configured in that
-run. To change the choices later, run `ug configure smart-router` for an interactive
-checklist. Use `ug configure smart-router enable` or `disable` without targets to
-pick integrations for that action. Pass names
-separated by spaces or commas, use `--agents` with a comma-separated list,
-or use `--all` for all supported targets in the selected scope.
 
 Use `uninstall` to remove personal hooks, unchanged UG-installed skills and
 generated agents, including files retained after disabling Claude. Cowork keeps
@@ -1366,8 +1369,8 @@ Direct routing requires Claude
 Code 2.1.325 or later. If the session transcript cannot confirm a compatible
 version or Claude forces a subagent model, UG leaves the spawn unchanged.
 Direct Claude routes fresh
-general-purpose subagents from the allowed gateway catalog captured at enable time.
-Re-enable after the catalog changes. Both clients must already use the same
+general-purpose subagents from the allowed gateway catalog captured at install time.
+Run install again after the catalog changes. Both clients must already use the same
 gateway and workspace as UG. Desktop selects its own connection. If the hook
 cannot verify that connection, it skips routing. This control does not set up
 Desktop profiles, remote sessions or Chat. Desktop routing still needs live verification. UG installs the Smart Router skill, a user hook and
@@ -1378,7 +1381,7 @@ and UG-routed sessions retain their existing behavior. Direct sessions omit
 first-prompt routing, savings and automatic orchestration.
 
 For plain `codex`, select **Codex CLI + Desktop** in `ug configure smart-router`
-or run `ug configure smart-router enable codex`. Start a new chat after setup.
+or run `ug configure smart-router install codex`. Start a new chat after setup.
 Codex Desktop shares the same per-user hook. Approve the hook in Codex if prompted.
 Developers need UG installed for the hook. Direct routing targets Codex 0.179.0
 or newer and requires a saved UG workspace and profile, a matching
@@ -1391,7 +1394,7 @@ The direct hook checks the saved gateway URL and workspace headers and reads
 the session's provider ID. A runtime flag such as `-c`, a different profile,
 a project setting or a managed override can point the same provider name at
 another gateway without the hook seeing the change. Tasks can still go to the
-workspace selected at setup. Disable the preference before switching this way.
+workspace selected at setup. Turn routing off for the chat before switching this way.
 Use `ug configure smart-router status` to see the saved destination.
 
 For new root chats, the hook matches a direct plaintext spawn to its local
@@ -1421,14 +1424,14 @@ configure Claude Code with a managed static picker and the standard shared
 
 ```sh
 ug configure smart-router --global
-ug configure smart-router enable --global --agents claude
+ug configure smart-router install --global --agents claude
 ug configure smart-router status --global
-ug configure smart-router disable --global --agents claude
+ug configure smart-router uninstall --global --agents claude
 ```
 
-Enable adds a hook in `managed-settings.d/ug-native-smart-router.json`, exact
+Install adds a hook in `managed-settings.d/ug-native-smart-router.json`, exact
 model definitions in `.claude/agents/`, the `.claude/skills/smart-router/SKILL.md`
-skill and an ownership record named `ug-native-smart-router-files.json` beside
+skill, the session default in `.claude/ug-native-smart-router-default.json`, and an ownership record named `ug-native-smart-router-files.json` beside
 the managed settings. To deploy via MDM, install UG at the same shared location
 and distribute the base settings plus these assets at the same relative paths.
 Keep them root-owned and readable by developers. The provisioning account's
@@ -1436,8 +1439,8 @@ credentials and profile stay off the target machines. Each developer needs
 their own gateway sign-in. Restart Claude after applying the change.
 
 The machine hook takes precedence over a user hook. A personal disable or
-session off still applies. Rerun machine enable after updating the managed
-picker or helper. Machine disable and administrator revert remove the recorded
+session off still applies. Rerun machine install after updating the managed
+picker or helper. Machine uninstall and administrator revert remove the recorded
 files, stopping if an administrator edited one. The administrator command
 only installs the shared Code assets. Cowork and Codex have no machine-wide routing controls.
 

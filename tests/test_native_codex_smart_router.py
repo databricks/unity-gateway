@@ -254,7 +254,7 @@ def test_configure_targets_share_preference_and_keep_global_settings_untouched(
         return []
 
     monkeypatch.setattr(controls, "_select", choose)
-    monkeypatch.setattr(controls, "_enabled", lambda: {"codex"})
+    monkeypatch.setattr(controls, "_installed", lambda: {"codex"})
     result = runner.invoke(cli.app, ["configure", "smart-router"])
     assert result.exit_code == 0, result.output
     assert seen and "codex" in seen[0][0] and "codex" in seen[0][1]
@@ -578,3 +578,82 @@ def test_relay_session_off_skips_authentication_and_reinstall_resets_session(
     assert not (configured / "skills/smart-router/SKILL.md").exists()
     native_codex.set_enabled(True)
     assert "is on" in _control("$smart-router status")["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("scope", [[], ["--user"], ["--global"]])
+@pytest.mark.parametrize("policy", [None, "claude", "codex"])
+def test_codex_install_honors_agent_policy_and_removal(direct, scope, policy, monkeypatch):
+    from ucode import managed_config, state
+
+    monkeypatch.setattr(state, "load_state", native_codex.load_state)
+    monkeypatch.setattr(
+        managed_config,
+        "load_managed_state",
+        lambda key: (
+            {
+                "enabled_agents": {
+                    policy: {"smart_routing_enabled": key == workspace.workspace_key(HOST, WS)}
+                }
+            }
+            if policy
+            else None
+        ),
+    )
+    runner = CliRunner()
+    result = runner.invoke(
+        cli.app, ["configure", "smart-router", "install", "codex-desktop,codex", *scope]
+    )
+    if scope == ["--global"]:
+        assert result.exit_code != 0
+        assert native_codex.HOOK not in (direct / "hooks.json").read_text()
+        return
+    assert result.exit_code == 0, result.output
+    expected = "on" if policy == "codex" else "off"
+    assert (
+        f"is {expected}"
+        in _control("$smart-router status")["hookSpecificOutput"]["additionalContext"]
+    )
+    assert "is on" in _control("$smart-router on")["hookSpecificOutput"]["additionalContext"]
+    assert "is off" in _control("$smart-router off")["hookSpecificOutput"]["additionalContext"]
+    assert (
+        f"is {expected}"
+        in _control("$smart-router status", session_id="new")["hookSpecificOutput"][
+            "additionalContext"
+        ]
+    )
+    result = runner.invoke(cli.app, ["configure", "smart-router", "uninstall", "codex", *scope])
+    assert result.exit_code == 0, result.output
+    assert native_codex.HOOK not in (direct / "hooks.json").read_text()
+    assert not (direct / "skills/smart-router/SKILL.md").exists()
+
+
+def test_install_all_refresh_keeps_codex_chat_and_deduplicates_hooks(direct, monkeypatch):
+    from ucode import state
+
+    native_codex.load_state()["available_tools"] = ["codex"]
+    monkeypatch.setattr(state, "load_state", native_codex.load_state)
+    runner = CliRunner()
+    command = ["configure", "smart-router", "install", "--all"]
+    result = runner.invoke(cli.app, command)
+    assert result.exit_code == 0, result.output
+    assert "is off" in _control("$smart-router status")["hookSpecificOutput"]["additionalContext"]
+    assert _control("$smart-router on")
+    payload = _transcript(direct)
+    hooks = (direct / "hooks.json").read_bytes()
+    repeat = runner.invoke(cli.app, command)
+    assert repeat.exit_code == 0, repeat.output
+    assert hooks == (direct / "hooks.json").read_bytes()
+    assert "is on" in _control("$smart-router status")["hookSpecificOutput"]["additionalContext"]
+    monkeypatch.setattr(native_codex, "launch_token", lambda *a, **kw: "synthetic")
+    monkeypatch.setattr(
+        native_codex.codex_routing,
+        "validate_codex_model_list",
+        lambda *a, **kw: {"routing_disabled": False},
+    )
+    monkeypatch.setattr(
+        native_codex.codex_routing,
+        "request_routing_decision",
+        lambda *a, **kw: (RoutingDecision(MODEL), None),
+    )
+    result = native_codex.route(payload, HOST, WS)
+    assert result["hookSpecificOutput"]["updatedInput"]["model"] == MODEL

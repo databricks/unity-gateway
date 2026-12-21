@@ -232,7 +232,7 @@ Check the tables for the `ug` version that your fleet runs.
 | `enabledPlugins.ug-smart-router-recipe@ucode-managed` | Reserved |  | Yes |  | Unity Gateway's recipe mod, which writes the smart-router recipe from the policy tier. |
 | `prependPlugins` | Shared list |  | Yes |  | Unity Gateway keeps the built-in guard; configure prepends its header mod. |
 | `appendPlugins` | Shared list |  | Yes |  | Unity Gateway appends its recipe mod so it sees model changes made by user mods. |
-| `hooks.PreToolUse` | Shared list |  | Yes |  | The optional `ug configure smart-router enable --global --agents claude` command adds a separate managed hook for direct Claude subagents. Administrator hooks stay in the base settings. |
+| `hooks.PreToolUse` | Shared list |  | Yes |  | The optional `ug configure smart-router install --global --agents claude` command adds a separate managed hook for direct Claude subagents. Administrator hooks stay in the base settings. |
 
 ### Codex: `codex.requirements`
 
@@ -244,7 +244,7 @@ Check the tables for the `ug` version that your fleet runs.
 | `models.new_thread` | Reserved |  | No |  | The default model comes from `default_models.default_model`. |
 | `config_server` | Reserved |  | No |  | It would let another server outrank Unity Gateway's requirements. |
 | `otel.trace_exporter` | Reserved while a feature is on | `tracing` | No |  | It would replace the exporter `ug codex` points at its tracing proxy. |
-| `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. Managed-only hook policy also prevents the optional per-user `ug configure smart-router enable codex` native hook from running. |
+| `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. Managed-only hook policy also prevents the optional per-user `ug configure smart-router install codex` native hook from running. |
 | `features.hooks` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |
 | `mcp_servers` | Shared table |  | Yes |  | When you set an allowlist, Unity Gateway adds its MCP servers to it. |
 

@@ -897,6 +897,19 @@ def _json_bytes(payload: object) -> bytes:
     return (json.dumps(payload, indent=2) + "\n").encode("utf-8")
 
 
+def router_available(state: dict) -> bool:
+    """Offer the optional integration only after Desktop has initialized Cowork."""
+    from ucode.agents.desktop.claude import active_gateway_profile
+
+    return bool(
+        state.get("workspace")
+        and state.get("profile")
+        and not state.get("custom_oauth")
+        and _cowork_sessions_root_exists()
+        and active_gateway_profile(state["workspace"], state.get("workspace_id"))
+    )
+
+
 def router_installed() -> bool:
     return (
         _marketplace_root() / "plugins" / PLUGIN_NAME / cowork_routing.CONFIG_FILENAME

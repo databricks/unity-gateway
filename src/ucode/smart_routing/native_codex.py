@@ -102,6 +102,7 @@ def _install_skill(hooks_path: Path, previous: str | None) -> str | None:
     path = _skill_path(hooks_path)
     if any(p.is_symlink() for p in (path, path.parent, path.parent.parent)):
         return None
+    current = None
     owned = not path.exists()
     if not owned:
         current = path.read_bytes()
@@ -112,9 +113,11 @@ def _install_skill(hooks_path: Path, previous: str | None) -> str | None:
             return None
     source = skill_entrypoint(_skills_source() / SMART_ROUTER_SKILL, "codex")
     text = source.read_text(encoding="utf-8")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    config_io.atomic_write_text(path, text)
-    return hashlib.sha256(text.replace("\n", os.linesep).encode()).hexdigest() if owned else None
+    encoded = text.replace("\n", os.linesep).encode()
+    if current != encoded:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        config_io.atomic_write_text(path, text)
+    return hashlib.sha256(encoded).hexdigest() if owned else None
 
 
 def _remove_skill(pref: dict) -> None:
@@ -148,7 +151,7 @@ def _write_hooks(path: Path, groups: dict) -> None:
         config_io.atomic_write_json(path, doc)
 
 
-def set_enabled(enabled: bool, *, default_enabled: bool = True) -> None:
+def set_enabled(enabled: bool, *, default_enabled: bool = True, refresh: bool = False) -> None:
     path = _pref_path()
     if not enabled and not path.exists():
         return
@@ -191,23 +194,33 @@ def set_enabled(enabled: bool, *, default_enabled: bool = True) -> None:
                 "hooks": [codex_hooks._routing_command_hook(argv)],
             }
             new = {
-                "generation": uuid.uuid4().hex,
                 "mode": "direct" if direct else "relay",
-                "default_enabled": default_enabled,
-                "enabled_at": time.time(),
                 "host": host,
                 "workspace_id": state.get("workspace_id"),
                 "provider": get_provider_service(state, "codex"),
                 "schema": get_model_location(state, "codex"),
                 "hooks_path": str(selected),
             }
+            # Re-running install for the same connection keeps open chats and receipts valid.
+            same = (
+                refresh and old.get("generation") and all(old.get(k) == v for k, v in new.items())
+            )
+            new.update(
+                generation=old["generation"] if same else uuid.uuid4().hex,
+                enabled_at=old["enabled_at"] if same else time.time(),
+                default_enabled=default_enabled,
+            )
             # Retain an inert cleanup record if either subsequent write is interrupted.
             previous = old.get("skill_digest") if old.get("hooks_path") == str(selected) else None
-            config_io.atomic_write_json(path, {**new, "generation": None, "skill_digest": previous})
+            if not same:
+                config_io.atomic_write_json(
+                    path, {**new, "generation": None, "skill_digest": previous}
+                )
             prompt = {"hooks": [codex_hooks._routing_command_hook(argv)]}
             _write_hooks(selected, {"PreToolUse": [group], "UserPromptSubmit": [prompt]})
             new["skill_digest"] = _install_skill(selected, previous)
-            config_io.atomic_write_json(path, new)
+            if new != old:
+                config_io.atomic_write_json(path, new)
         finally:
             release_file_lock(lock)
 

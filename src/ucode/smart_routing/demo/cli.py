@@ -39,7 +39,7 @@ _TARGET_HELP = (
 )
 
 
-@app.command("enable")
+@app.command("enable", hidden=True)
 def enable_command(
     ctx: typer.Context,
     targets: Annotated[list[str] | None, typer.Argument(help=_TARGET_HELP)] = None,
@@ -55,11 +55,11 @@ def enable_command(
     from ucode.smart_routing.controls import change
 
     change(
-        ctx, enabled=True, agents=agents, all_agents=all_agents, machine=machine, targets=targets
+        ctx, action="enable", agents=agents, all_agents=all_agents, machine=machine, targets=targets
     )
 
 
-@app.command("disable")
+@app.command("disable", hidden=True)
 def disable_command(
     ctx: typer.Context,
     targets: Annotated[list[str] | None, typer.Argument(help=_TARGET_HELP)] = None,
@@ -77,7 +77,12 @@ def disable_command(
     from ucode.smart_routing.controls import change
 
     change(
-        ctx, enabled=False, agents=agents, all_agents=all_agents, machine=machine, targets=targets
+        ctx,
+        action="disable",
+        agents=agents,
+        all_agents=all_agents,
+        machine=machine,
+        targets=targets,
     )
 
 

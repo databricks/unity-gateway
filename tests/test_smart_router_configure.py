@@ -13,7 +13,7 @@ from ucode.smart_routing import controls
     [
         ([], True, True),
         (["--user"], True, True),
-        (["--global"], True, False),
+        (["--global"], True, True),
         ([], False, False),
         (["--workspace", "https://example.test"], True, False),
         (["--agents", "claude"], True, False),
@@ -61,8 +61,7 @@ def test_configure_router_action_and_targets_forwarded(monkeypatch):
     result = runner.invoke(cli.app, ["configure", "smart-router", "enable", "claude,cowork"])
     assert result.exit_code == 0, result.output
     assert observed[-1] == {
-        "enabled": True,
-        "uninstall": False,
+        "action": "enable",
         "agents": None,
         "all_agents": False,
         "machine": False,
@@ -71,7 +70,7 @@ def test_configure_router_action_and_targets_forwarded(monkeypatch):
     result = runner.invoke(cli.app, ["configure", "smart-router", "disable", "--all", "--global"])
     assert result.exit_code == 0, result.output
     assert observed[-1]["machine"] is True
-    assert observed[-1]["enabled"] is False
+    assert observed[-1]["action"] == "disable"
     assert observed[-1]["all_agents"] is True
 
 
@@ -98,28 +97,37 @@ def test_configure_router_rejects_target_without_action_and_invalid_action(monke
         assert result.exit_code != 0
 
 
-def test_configure_picker_changes_only_configured_targets(monkeypatch):
+@pytest.mark.parametrize(
+    ("selection", "action"), [(["install"], "install"), ([], "uninstall"), (None, None)]
+)
+def test_configure_checkbox_changes_only_configured_targets(monkeypatch, selection, action):
+    from ucode import ui
+
     applied = []
-    monkeypatch.setattr(controls, "_enabled", lambda: {"claude", "cowork"})
-    selections = []
+    monkeypatch.setattr(controls, "_install_targets", lambda: {"claude", "cowork"})
+    monkeypatch.setattr(controls, "_installed", lambda: {"claude", "cowork"})
+    prompts = []
 
-    def select(prompt, *, selected, supported):
-        selections.append((selected, supported))
-        return []
+    def select(prompt, options, preselected):
+        prompts.append((options, preselected))
+        return selection
 
-    monkeypatch.setattr(controls, "_select", select)
+    monkeypatch.setattr(ui, "prompt_for_multi_selection", select)
     monkeypatch.setattr(controls, "change", lambda ctx, **kwargs: applied.append(kwargs))
     ctx = object()
-    controls.interactive(ctx, configured_tools={"codex"})
-    assert selections == []  # No supported integration was configured in this run.
-    controls.interactive(ctx, configured_tools={"claude"})
-    assert selections == [({"claude", "cowork"}, frozenset({"claude", "cowork"}))]
-    assert applied[0]["enabled"] is False
-    assert set(applied[0]["agents"].split(",")) == {"claude", "cowork"}
+    controls.offer_installation(ctx, {"codex"})
+    assert not prompts
+    controls.offer_installation(ctx, {"claude"})
+    assert prompts == [([("install", "Install Smart Router")], ["install"])]
+    if action is None:
+        assert not applied
+    else:
+        assert applied[0]["action"] == action
+        assert set(applied[0]["agents"].split(",")) == {"claude", "cowork"}
 
 
 def test_configure_picker_cancel_preserves_preferences(monkeypatch):
-    monkeypatch.setattr(controls, "_enabled", lambda: {"cowork"})
+    monkeypatch.setattr(controls, "_installed", lambda: {"cowork"})
     monkeypatch.setattr(controls, "_select", lambda *_a, **_k: None)
     monkeypatch.setattr(controls, "change", lambda *_a, **_k: pytest.fail("cancel must not write"))
     controls.interactive(object())

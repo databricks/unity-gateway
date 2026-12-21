@@ -21,6 +21,7 @@ from ucode.workspace import SELECTOR_HEADER_NAMES, split_workspace_url
 
 DROP_IN = Path("managed-settings.d/ug-native-smart-router.json")
 RECORD = Path("ug-native-smart-router-files.json")
+DEFAULTS = Path(".claude/ug-native-smart-router-default.json")
 SKILL = Path(".claude/skills/smart-router/SKILL.md")
 
 
@@ -99,6 +100,17 @@ def _drop_in(state: dict, executable: str) -> str:
     )
 
 
+def install_available() -> bool:
+    path = claude.managed_settings_path()
+    if path is None or sys.platform not in ("darwin", "linux") or not path.is_file():
+        return False
+    try:
+        _policy(path)
+    except (RuntimeError, OSError, ValueError):
+        return False
+    return True
+
+
 def active_policy() -> dict | None:
     """Recheck the target and installation on each invocation, including after policy changes."""
     path = claude.managed_settings_path()
@@ -116,14 +128,21 @@ def active_policy() -> dict | None:
         mdm._check_machine_path(asset, required=True)
     if hook.read_text(encoding="utf-8") != _drop_in(state, executable):
         return None
+    defaults = _read(path.parent / DEFAULTS)
+    state[native.DEFAULT_KEY] = defaults is not None and json.loads(defaults) == {"enabled": True}
     return state
 
 
-def _artifacts(path: Path) -> dict[Path, str]:
+def _artifacts(path: Path, use_policy_default: bool) -> dict[Path, str]:
+    from ucode.smart_routing.controls import _policy_default
     from ucode.smart_routing.v2 import _canonical_claude_model_id, _routed_claude_agent_slug
 
     state, executable = _policy(path)
     files = {SKILL: native.bundled_skill()}
+
+    files[DEFAULTS] = (
+        json.dumps({"enabled": not use_policy_default or _policy_default(state, "claude")}) + "\n"
+    )
     for model in state[native.MODELS_KEY]:
         agent = Path(".claude/agents") / f"{_routed_claude_agent_slug(model)}.md"
         if agent in files or _canonical_claude_model_id(model) != model:
@@ -163,7 +182,7 @@ def _publish(root: Path, files: dict[Path, str]) -> None:
     previous = {}
     for key, digest in record.items():
         path = Path(key)
-        if path not in {SKILL, DROP_IN} and not (
+        if path not in {SKILL, DROP_IN, DEFAULTS} and not (
             path.parent == Path(".claude/agents")
             and path.name.startswith("ucode-route-")
             and path.suffix == ".md"
@@ -212,7 +231,7 @@ def revert() -> None:
         set_enabled(False)
 
 
-def set_enabled(enabled: bool) -> None:
+def set_enabled(enabled: bool, *, use_policy_default: bool = False) -> None:
     path = claude.managed_settings_path()
     if path is None or sys.platform not in ("darwin", "linux"):
         raise RuntimeError("Managed Claude Smart Router currently requires macOS or Linux.")
@@ -230,6 +249,6 @@ def set_enabled(enabled: bool) -> None:
     with lock.open("a+b") as handle:
         acquire_exclusive_file_lock(handle, timeout=5)
         try:
-            _publish(root, _artifacts(path) if enabled else {})
+            _publish(root, _artifacts(path, use_policy_default) if enabled else {})
         finally:
             release_file_lock(handle)

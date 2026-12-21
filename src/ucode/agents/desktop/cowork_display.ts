@@ -92,7 +92,7 @@ export function register(on: On): void {
       try { return await logs($, query[1]); }
       catch { return {text: 'Could not read this task’s routing log. Retry the command.'}; }
     }
-    if (action !== 'on' && action !== 'off') return {text: 'Usage: /smart-router on|off|logs [--id <ID>]'};
+    if (!['on', 'off', 'status'].includes(action)) return {text: 'Usage: /smart-router on|off|status|logs [--id <ID>]'};
     try { return {text: (await controls($, state, applied, action)).text}; }
     catch { return {text: 'Could not update Smart Router. Retry the command.'}; }
   });

@@ -16,8 +16,11 @@ hook, skill and model files, activation and rollback, user overrides, workspace
 identity and per-user authentication with temporary settings and synthetic identities.
 
 `test_smart_router_configure.py` checks that interactive workspace setup offers a
-routing picker only for agents configured in that run. It covers user, machine,
-scripted, dry-run and session-preserving scopes and both action and mixed checklists.
+single installation checkbox for agents configured in that run. It covers user, machine,
+scripted, dry-run and session-preserving scopes, the separate per-agent picker and cancellation.
+Claude, Codex and Cowork components check installation with routing off, workspace
+defaults, session on/off and removal. Managed Claude checks use a temporary policy
+tree and verify the exported default without reading the administrator's local state.
 The native Claude, managed Claude and Cowork tests also verify targeted and
 all-agent uninstallation, including retry, retained edits and unrelated hooks.
 These tests do not establish live agent routing.
