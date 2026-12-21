@@ -1689,11 +1689,8 @@ def configure_workspace_command(
             databricks_ai_tools_enabled=databricks_ai_tools_enabled,
             custom_oauth=custom_oauth,
             offer_optional_setup=offer_optional_setup,
-            **(
-                {"offer_smart_router_setup": True, "smart_router_context": smart_router_context}
-                if offer_smart_router_setup
-                else {}
-            ),
+            offer_smart_router_setup=offer_smart_router_setup,
+            smart_router_context=smart_router_context,
             model_location=model_location,
             provider=provider,
             claude_server_side_web_search=claude_server_side_web_search,
@@ -2563,9 +2560,7 @@ def revert() -> int:
             "restored" if mcp_results.removed.get(client) else "unchanged",
         )
     if native_router_cleanup_failed:
-        print_warning(
-            "ug state retained. Fix the Claude Smart Router cleanup and run ug revert again."
-        )
+        print_warning("ug state retained. Fix the Smart Router cleanup and run ug revert again.")
         return 1
     if desktop_result == "failed":
         print_warning("ug state retained. Fix the Claude Desktop error and run ug revert again.")
@@ -2613,7 +2608,7 @@ class _SmartRouterGroup(TyperGroup):
     """Keep the root help entry cheap even when Typer builds the CLI for a hook."""
 
     def _load_commands(self) -> None:
-        if not self.commands:
+        if "demo" not in self.commands:
             from typer.main import get_group
 
             from ucode.smart_routing.demo.cli import app as smart_router_app
@@ -2772,13 +2767,74 @@ smart_router_app = typer.Typer(
 )
 
 
+_TARGET_HELP = (
+    "Choose claude or claude-desktop for the shared CLI and local Desktop Code setting, "
+    "or cowork for Cowork."
+)
+
+
+@smart_router_app.command("enable")
+def enable_command(
+    ctx: typer.Context,
+    targets: Annotated[list[str] | None, typer.Argument(help=_TARGET_HELP)] = None,
+    machine: Annotated[
+        bool, typer.Option("--global", help="Manage the machine-wide Claude Code installation.")
+    ] = False,
+    agents: Annotated[
+        str | None, typer.Option("--agents", help="Comma-separated agent names.")
+    ] = None,
+    all_agents: Annotated[bool, typer.Option("--all", help="Enable all supported agents.")] = False,
+) -> None:
+    """Enable Smart Router for future native sessions."""
+    from ucode.smart_routing.controls import change
+
+    change(
+        ctx, enabled=True, agents=agents, all_agents=all_agents, machine=machine, targets=targets
+    )
+
+
+@smart_router_app.command("disable")
+def disable_command(
+    ctx: typer.Context,
+    targets: Annotated[list[str] | None, typer.Argument(help=_TARGET_HELP)] = None,
+    machine: Annotated[
+        bool, typer.Option("--global", help="Manage the machine-wide Claude Code installation.")
+    ] = False,
+    agents: Annotated[
+        str | None, typer.Option("--agents", help="Comma-separated agent names.")
+    ] = None,
+    all_agents: Annotated[
+        bool, typer.Option("--all", help="Disable all supported agents.")
+    ] = False,
+) -> None:
+    """Disable Smart Router for native sessions."""
+    from ucode.smart_routing.controls import change
+
+    change(
+        ctx, enabled=False, agents=agents, all_agents=all_agents, machine=machine, targets=targets
+    )
+
+
+@smart_router_app.command("status")
+def status_command(
+    machine: Annotated[bool, typer.Option("--global", help="Show machine-wide routing.")] = False,
+) -> None:
+    """Show native Smart Router support and preferences."""
+    from ucode.smart_routing.controls import status
+
+    status(machine=machine)
+
+
 @smart_router_app.callback()
 def smart_router_callback(ctx: typer.Context) -> None:
     """Manage Smart Router and run demos or diagnostics."""
     if ctx.invoked_subcommand is None:
-        from ucode.smart_routing.controls import interactive
+        from ucode.smart_routing import controls
 
-        interactive(ctx)
+        if not controls.has_terminal():
+            typer.echo(ctx.get_help())
+            return
+        controls.interactive(ctx)
 
 
 app.add_typer(
@@ -3014,7 +3070,13 @@ def _configure_smart_router_for_tools(ctx: typer.Context, tools: list[str]) -> N
     """Offer routing only for agents that completed this interactive setup."""
     from ucode.smart_routing.controls import interactive
 
-    interactive(ctx, configured_tools=set(tools))
+    try:
+        interactive(ctx, configured_tools=set(tools))
+    except (typer.Exit, typer.BadParameter, OSError, RuntimeError, ValueError) as exc:
+        if not isinstance(exc, typer.Exit) or exc.exit_code:
+            print_warning(
+                "Agent setup completed. Retry Smart Router with ug configure smart-router."
+            )
 
 
 def _configure_optional_setup(state: dict, tools: list[str]) -> None:
@@ -3703,27 +3765,7 @@ def cowork_smart_routing_cmd(
                 f"{smart_routing_config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} set to a true value, clears it."
             )
         return
-    if not state.get("workspace") or not state.get("profile"):
-        print_err("Run ug configure --agents claude with an explicit profile first.")
-        raise typer.Exit(1)
-    state[cowork_routing.ENABLED_STATE_KEY] = action == "on"
-    if action == "off":
-        with cowork_routing.session_controls_lock():
-            save_state(state)  # Existing sessions stop routing before the plugin refreshes.
-            cowork_routing.clear_session_cache(state["workspace"], state.get("workspace_id"))
-    try:
-        servers = [
-            *(state.get("mcp_servers") or []),
-            *load_managed_mcp_servers(state, {"claude"}),
-        ]
-        if not cowork.configure_cowork(state, servers, require_routing=action == "on"):
-            raise RuntimeError("Open Claude Desktop Cowork once, then retry this command.")
-        if action == "on":
-            save_state(state)
-    except RuntimeError as exc:
-        print_err(str(exc))
-        raise typer.Exit(1) from None
-    print_success(f"Cowork Smart Routing is {action}. Quit and reopen Claude Desktop.")
+    cowork_routing.configure_preference(state, action)
 
 
 @app.command("cowork-router-hook", hidden=True)
@@ -4387,7 +4429,7 @@ def codex_native_router_hook_cmd(
 
 @app.command("claude-native-router-hook", hidden=True)
 def claude_native_router_hook_cmd(
-    host: Annotated[str, typer.Option("--host")],
+    host: Annotated[str | None, typer.Option("--host")] = None,
     managed: Annotated[bool, typer.Option("--managed", hidden=True)] = False,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
 ) -> None:
@@ -4396,7 +4438,7 @@ def claude_native_router_hook_cmd(
 
     try:
         payload = json.loads(sys.stdin.read() or "{}")
-        if workspace_id:
+        if host and workspace_id:
             pin(host, workspace_id)
         result = route(payload, host=host, workspace_id=workspace_id, managed=managed)
         if result is not None:

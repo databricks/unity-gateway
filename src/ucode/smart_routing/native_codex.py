@@ -27,7 +27,11 @@ def _pref_path() -> Path:
 
 
 def preference() -> dict:
-    return config_io.read_json_safe(_pref_path())
+    pref = config_io.read_json_safe(_pref_path())
+    path = pref.get("hooks_path")
+    if not isinstance(path, str) or not Path(path).is_absolute() or Path(path).name != "hooks.json":
+        return {}
+    return pref
 
 
 def _hooks_path() -> Path:
@@ -48,10 +52,10 @@ def _catalog() -> list[str]:
     catalog = doc.get("model_catalog_json")
     if not isinstance(catalog, str) or Path(catalog) not in (
         codex.CODEX_MODEL_CATALOG_PATH,
-        codex._desktop_relay_catalog_path(),
+        codex.desktop_relay_catalog_path(),
     ):
         return []
-    return codex._external_catalog_models(Path(catalog)) or []
+    return codex.external_catalog_models(Path(catalog)) or []
 
 
 def available(state: dict | None = None) -> bool:
@@ -114,7 +118,7 @@ def set_enabled(enabled: bool) -> None:
             argv = [ug_binary(), HOOK, "--host", host, *workspace_id_args(host)]
             group = {
                 "matcher": "^(spawn_agent|collaborationspawn_agent)$",
-                "hooks": [codex_hooks._routing_command_hook(argv)],
+                "hooks": [codex_hooks.routing_command_hook(argv)],
             }
             new = {
                 "generation": uuid.uuid4().hex,

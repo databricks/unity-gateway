@@ -39,7 +39,7 @@ def configured(tmp_path, monkeypatch):
     listener = native_codex.codex._relay_listener(HOST, WS, model_service=True)
     monkeypatch.setattr(native_codex.background_service, "listener", lambda _: listener)
     monkeypatch.setattr(native_codex.background_service, "ensure_running", lambda _: "ours")
-    path = native_codex.codex._desktop_relay_catalog_path()
+    path = native_codex.codex.desktop_relay_catalog_path()
     path.write_text(json.dumps({"models": [{"slug": MODEL}]}))
     (cfg / "config.toml").write_text(
         f'model_provider="DatabricksRelay"\nmodel_catalog_json={json.dumps(str(path))}\n'
@@ -188,7 +188,7 @@ def test_wrong_destination_or_stream_produces_no_evidence(configured, changes):
         _event(dict(ARGS, agent_type="explicit")),
         _event(type="custom_tool_call"),
         _event(call_id="nested-outer-call"),
-        _event(arguments="x" * 150000),
+        _event(padding="x" * 150000),
     ],
     # Pytest also puts the node ID into PYTEST_CURRENT_TEST, limited to 32K on Windows.
     ids=[
@@ -279,3 +279,11 @@ def test_legacy_direct_spawn_accepts_v1_plaintext_without_v2_metadata(configured
     observe(_event(namespace="multi_agent_v1").replace(b'"encrypted_function_args": [], ', b""))
     assert not receipts.consume(native_codex.preference(), _hook())
     assert receipts.consume(native_codex.preference(), _hook(tool_name="spawn_agent"))
+
+
+def test_incomplete_record_does_not_prevent_revert(configured):
+    config_io.atomic_write_json(
+        config_io.APP_DIR / "native-codex-routing.json", {"generation": "old"}
+    )
+    native_codex.set_enabled(False)
+    assert not native_codex.preference()

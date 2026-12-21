@@ -2,7 +2,7 @@
 
 Native Codex relay-based routing has [synthetic transport and hook coverage](../test_native_codex_smart_router.py). Live CLI and Desktop checks still need a configured relay workspace, an approved native hook and a correlated child request using the selected model.
 
-A [Codex 0.179.0 experiment](https://github.com/rohita5l/unity-gateway/actions/runs/50880164599)
+A Codex 0.179.0 experiment
 used the real Linux `codex exec` client with local synthetic Responses streams.
 A managed PreToolUse hook selected a different child model, confirmed by the
 child request. The transcript showed the same provider ID in every hook case.

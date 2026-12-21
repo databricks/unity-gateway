@@ -235,6 +235,28 @@ class TestHttpChokepoints:
 
 
 class TestHelperArgv:
+    @pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")
+    def test_managed_claude_router_pins_workspace(self, selected, monkeypatch):
+        import shlex
+
+        from ucode.smart_routing import managed_native_claude, native_claude
+
+        doc = json.loads(
+            managed_native_claude._drop_in({"workspace": SHARED, "workspace_id": WSID}, "/opt/ug")
+        )
+        command = doc["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        args = shlex.split(command, posix=True)[1:]
+        observed = []
+        monkeypatch.setattr(workspace_mod, "_pinned", False)
+
+        def capture(payload, *, host, workspace_id, managed):
+            observed.append((managed, workspace_headers(host)))
+
+        monkeypatch.setattr(native_claude, "route", capture)
+        result = CliRunner().invoke(cli.app, args, input="{}")
+        assert result.exit_code == 0, result.output
+        assert observed == [(True, SELECTOR)]
+
     def test_native_codex_relay_hook_pins_workspace_before_handling_input(
         self, selected, monkeypatch
     ):
