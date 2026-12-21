@@ -43,6 +43,9 @@ def native(monkeypatch, tmp_path):
     monkeypatch.setattr(native_claude, "save_state", lambda state: saved.update(state))
     monkeypatch.setattr(native_claude, "load_managed_state", lambda _: None)
     monkeypatch.setattr(
+        native_claude, "_discover_models", lambda state: list(state["claude_models"].values())
+    )
+    monkeypatch.setattr(
         native_claude, "build_auth_token_argv", lambda *_args, **_kwargs: ["/bin/ug"]
     )
     monkeypatch.setattr(
@@ -282,3 +285,47 @@ def test_enable_refuses_hook_lockdown_without_writing(native, key):
     assert native_claude.ENABLED_KEY not in saved
     assert not native_claude._agent_path(MODEL).exists()
     assert native_claude.HOOK_COMMAND not in settings.read_text()
+
+
+@pytest.mark.parametrize("model", ["catalog.schema.my-custom-model", "system.ai.gpt-5-6"])
+def test_full_catalog_routes_exact_nonfamily_model(native, monkeypatch, model):
+    saved, _ = native
+    saved["claude_models"]["extra"] = model
+    native_claude.set_enabled(True)
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: "test-token")
+    captured = []
+
+    def select(payload, **kwargs):
+        captured.extend(kwargs["available_models"])
+        return {
+            "hookSpecificOutput": {
+                "updatedInput": {"subagent_type": v2._routed_claude_agent_name(model)}
+            }
+        }
+
+    monkeypatch.setattr(v2, "route_claude_subagent", select)
+    payload = {"tool_name": "Agent", "tool_input": {"prompt": "do the work"}}
+    result = native_claude.route(
+        payload, {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"}
+    )
+    assert model in captured
+    slug = result["hookSpecificOutput"]["updatedInput"]["subagent_type"]
+    assert slug == native_claude._agent_path(model).stem
+    assert f"model: {json.dumps(model)}" in native_claude._agent_path(model).read_text()
+
+
+def test_enable_discovers_full_gateway_catalog(monkeypatch):
+    from types import SimpleNamespace
+
+    models = [MODEL, "catalog.schema.custom", "system.ai.gpt-5-6"]
+    saved = {"workspace": WORKSPACE, "profile": "workspace-profile"}
+    monkeypatch.setattr(native_claude, "load_managed_state", lambda _: None)
+    monkeypatch.setattr(claude, "native_settings_paths", lambda: ())
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(native_claude, "launch_token", lambda state, host: "test-token")
+    monkeypatch.setattr(
+        native_claude,
+        "list_anthropic_model_catalog",
+        lambda host, token, **kwargs: SimpleNamespace(model_ids=models, error_msg=None),
+    )
+    assert native_claude._discover_models(saved) == models
