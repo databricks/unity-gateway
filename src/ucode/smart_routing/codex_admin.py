@@ -413,6 +413,7 @@ def _owns_hook(pid: int) -> bool:
 
 
 def main() -> None:
+    started_at = time.monotonic()
     if len(sys.argv) != 3 or sys.argv[1] not in {"wait-agent", *(op for op, _ in _EVENTS.values())}:
         raise SystemExit(2)
     from ucode.smart_routing.session_env import SESSION_ENV_VAR
@@ -498,11 +499,7 @@ def main() -> None:
         output = orchestrator.hook_output(
             payload,
             agent="codex",
-            launch=(
-                {**launch, "started_at": time.monotonic()}
-                if launch["prompt_route_launch"]
-                else None
-            ),
+            launch={**launch, "started_at": started_at} if launch["prompt_route_launch"] else None,
         )
     except (OSError, ValueError):
         return
