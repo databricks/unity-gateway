@@ -43,7 +43,9 @@ per-user revert and file cleanup under each user's own privileges through
 `UID_MIN` from `/etc/login.defs` defaults to 1000; absent enumerated homes are skipped and symlinked
 homes or linked parent paths are refused), stripping the managed alias blocks from
 `/etc/bash.bashrc`, `/etc/bashrc`, `/etc/zsh/zshrc` and `/etc/zshrc`, and disabling/stopping then
-removing UG-marked per-user systemd units and wants links. `--skip-revert` leaves these units running. Windows reverts and cleans
+removing UG-marked per-user systemd units and wants links. With `--skip-revert`, units remain when
+user state is kept; with purge they are removed unless a retained device Copilot relay policy depends
+on them, in which case the relay unit, user state, and runtime are kept. Windows reverts and cleans
 the machine plus the invoking elevated user's own profile; when running as `SYSTEM` (for example via
 Intune), it delegates per-user revert and cleanup to a one-shot Limited-token scheduled task running
 as each target user (`Interactive` for logged-on users, `S4U` for logged-off users). If a
@@ -54,8 +56,9 @@ If `ug` is missing, revert fails, or `--skip-revert` / `-SkipRevert` is passed, 
 back to ownership-aware direct cleanup:
 - Unrelated shared managed policy files (`managed-settings.json`, foreign Desktop policy,
   `/etc/codex/*.toml`, `/etc/kilo/kilo.json` / `ProgramData\OpenAI\Codex\*.toml`) are **preserved**
-  (with a warning) rather than deleted. On Linux, the device-wide Copilot URL is cleared only by
-  machine `ug revert`; user-owned background-service files never authorize root to strip it.
+  (with a warning) rather than deleted. On Linux, the device-wide Copilot URL is cleared by
+  machine `ug revert` or removal of fully UG-owned policy under purge; user-owned background-service
+  files never authorize root to strip it.
 - Owned Claude Desktop MDM policy (macOS plist matching ug's helper; Windows
   `HKLM\SOFTWARE\Policies\Claude` values recorded in `ownership.json`) is removed before deleting
   the helper files. Linux has no Claude Desktop MDM policy.
@@ -63,9 +66,9 @@ back to ownership-aware direct cleanup:
   `agents-state.json`) and the `ug` runtime are
   **retained** when revert did not succeed or Desktop policy could not be removed so `ug revert`
   can be retried without breaking referenced policy helpers, unless `--purge-agent-settings` /
-  `-PurgeAgentSettings` is explicitly passed. On Linux, user-owned
-  `~/.ucode/managed-backups/manifest.json` is always preserved and retains the runtime, even when
-  `ug revert` exits successfully or purge is requested.
+  `-PurgeAgentSettings` is explicitly passed. macOS preserves user-owned
+  `~/.ucode/managed-backups/manifest.json` after a failed revert even under purge; Linux preserves
+  it and retains the runtime regardless of revert exit code or purge.
 
 ## Options
 

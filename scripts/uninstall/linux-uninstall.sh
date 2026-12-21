@@ -101,6 +101,17 @@ parse_args() {
   fi
 }
 
+valid_username() {
+  case "$1" in ''|root|-*|*[!a-zA-Z0-9_.@-]*) return 1 ;; esac
+}
+
+safe_user_home() {
+  local uid=$1 home=$2 uid_min=$3
+  case "$uid" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$uid" -ge "$uid_min" ] && [ -n "$home" ] && [ "$home" != / ] && \
+    [ ! -L "$home" ] && ! linked_parent "$home" && { [ ! -e "$home" ] || [ -d "$home" ]; }
+}
+
 resolve_user_home() {
   local user=$1 home=
   if command -v getent >/dev/null 2>&1; then
@@ -201,10 +212,10 @@ policy_file_has_ug_ref() {
 
 # Extract exact published paths from agents-state.json (agents.*.paths), matching Windows Get-PublishedManagedPaths.
 extract_published_paths() {
-  local marker_path=$1
+  local marker_path=$1 python
   [ -f "$marker_path" ] && [ ! -L "$marker_path" ] || return 0
-  if command -v python3 >/dev/null 2>&1; then
-    python3 -I -c '
+  if python=$(resolve_trusted_python); then
+    "$python" -I -c '
 import json, sys
 try:
     doc = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -291,6 +302,16 @@ trusted_binary() {
   done
 }
 
+resolve_trusted_python() {
+  local candidate fallback
+  fallback=$(command -v python3 2>/dev/null || true)
+  for candidate in /usr/bin/python3 /bin/python3 "$fallback"; do
+    case "$candidate" in /*) ;; *) continue ;; esac
+    if trusted_binary "$candidate"; then printf '%s' "$candidate"; return 0; fi
+  done
+  return 1
+}
+
 strip_rc_block() {
   local rc=$1 status
   [ -e "$rc" ] || [ -L "$rc" ] || return 0
@@ -347,15 +368,18 @@ main() {
   [ "$all_users" -eq 0 ] && [ "$user_count" -gt 0 ] && explicit_users=1
   local homes=() uids=() valid_users=() user_revert_ok=() valid_count=0
   for user in "${users[@]+"${users[@]}"}"; do
-    case "$user" in ''|root|*[!a-zA-Z0-9_.-]*)
-      retained_user_state=1
-      fail "Refusing invalid user entry: $user; retaining ug runtime."
+    if ! valid_username "$user"; then
+      if [ "$explicit_users" -eq 1 ]; then
+        retained_user_state=1
+        fail "Refusing invalid user entry: $user; retaining ug runtime."
+      else
+        warn "Skipping invalid enumerated user entry: $user."
+      fi
       continue
-      ;;
-    esac
+    fi
     uid=$(id -u "$user" 2>/dev/null || true)
     home=$(resolve_user_home "$user")
-    if [ -z "$uid" ] || [ "$uid" -lt "$uid_min" ] || [ -z "$home" ] || [ "$home" = / ] || [ -L "$home" ] || linked_parent "$home" || { [ -e "$home" ] && [ ! -d "$home" ]; }; then
+    if ! safe_user_home "$uid" "$home" "$uid_min"; then
       retained_user_state=1
       fail "Cannot resolve a safe home for $user; retaining ug runtime."
       continue
@@ -484,7 +508,10 @@ main() {
     done
   fi
 
-  local remove_user_ucode
+  local remove_user_ucode cleanup_status copilot_relay_retained=0
+  if [ "$skip" -eq 1 ] && policy_file_has_ug_ref /etc/github-copilot/managed-settings.json; then
+    copilot_relay_retained=1
+  fi
   for ((i=0; i<valid_count; i++)); do
     user=${valid_users[$i]} home=${homes[$i]} uid=${uids[$i]}
     remove_user_ucode=0
@@ -500,11 +527,13 @@ main() {
       fi
     fi
     # Clean user-owned files as the user so links cannot redirect root's deletions.
-    if ! user_command "$user" "$home" /bin/sh -c '
+    if user_command "$user" "$home" /bin/sh -c '
       set -e
+      relay_blocked=0
+      trap '\''status=$?; if [ "$status" -ne 0 ] && [ "$relay_blocked" -ne 1 ]; then exit 1; fi'\'' EXIT
       remove_ucode=$1
       purge_all=$2
-      skip_flag=$3
+      relay_retained=$3
       user_uid=$4
       linked_parent() {
         local parent=${1%/*}
@@ -520,7 +549,20 @@ main() {
         linked_parent "$path" && { printf "Refusing linked parent for %s\\n" "$path" >&2; return 1; }
         rm -rf -- "$path"
       }
-      if [ "$remove_ucode" = 1 ] && [ "$skip_flag" != 1 ]; then
+      if [ "$remove_ucode" = 1 ] && [ "$relay_retained" = 1 ]; then
+        for unit_name in ug-background.service ug-login.service; do
+          unit_path="$HOME/.config/systemd/user/$unit_name"
+          if linked_parent "$unit_path"; then
+            printf "Refusing linked parent for systemd unit %s\n" "$unit_name" >&2
+            exit 1
+          fi
+          if [ -f "$unit_path" ] && [ ! -L "$unit_path" ] && grep -qF "# Managed by unity-gateway; do not edit." "$unit_path"; then
+            relay_blocked=1
+            exit 3
+          fi
+        done
+      fi
+      if [ "$remove_ucode" = 1 ]; then
         for unit_name in ug-background.service ug-login.service ug-codex-otel.service; do
           unit_path="$HOME/.config/systemd/user/$unit_name"
           wants_link="$HOME/.config/systemd/user/default.target.wants/$unit_name"
@@ -530,7 +572,17 @@ main() {
           fi
           [ -f "$unit_path" ] && [ ! -L "$unit_path" ] && \
             grep -qF "# Managed by unity-gateway; do not edit." "$unit_path" || continue
-          XDG_RUNTIME_DIR="/run/user/$user_uid" systemctl --user disable --now "$unit_name" 2>/dev/null || :
+          if command -v systemctl >/dev/null 2>&1; then
+            if ! out=$(XDG_RUNTIME_DIR="/run/user/$user_uid" systemctl --user disable --now "$unit_name" 2>&1); then
+              if [ -S "/run/user/$user_uid/bus" ] || ! printf "%s\n" "$out" | grep -Eq "Failed to connect to bus|System has not been booted with systemd|No such file or directory|Unit .* not loaded|not-found"; then
+                printf "Could not disable and stop %s: %s\n" "$unit_name" "$out" >&2
+                exit 1
+              fi
+            fi
+          elif [ -S "/run/user/$user_uid/bus" ]; then
+            printf "Cannot disable and stop %s: systemctl not found\n" "$unit_name" >&2
+            exit 1
+          fi
           if [ -L "$wants_link" ]; then
             linked_parent "$wants_link" && { printf "Refusing linked parent for %s\\n" "$wants_link" >&2; exit 1; }
             rm -f -- "$wants_link"
@@ -561,9 +613,16 @@ main() {
           remove_user_path "$path"
         done
       fi
-    ' sh "$remove_user_ucode" "$purge" "$skip" "$uid"; then
+    ' sh "$remove_user_ucode" "$purge" "$copilot_relay_retained" "$uid"; then
+      :
+    else
+      cleanup_status=$?
       retained_user_state=1
-      fail "Could not remove all user files for $user; retaining user tools and ug runtime."
+      if [ "$cleanup_status" -eq 3 ]; then
+        warn "Device Copilot relay policy still depends on $user's background service; keeping the unit, ~/.ucode, and ug runtime."
+      else
+        fail "Could not remove all user files for $user; retaining user tools and ug runtime."
+      fi
       continue
     fi
     if [ "$remove_user_ucode" -eq 1 ]; then
@@ -616,7 +675,7 @@ main() {
     fi
   elif [ "$machine_fallback" -eq 1 ] || [ "$skip" -eq 1 ]; then
     for shared in "${shared_policy_paths[@]}"; do
-      if [ -e "$shared" ] || [ -L "$shared" ]; then
+      if policy_file_has_ug_ref "$shared"; then
         warn "Leaving shared policy file $shared (revert did not run or failed; remove manually or re-run with --purge-agent-settings)."
         retained_machine_state=1
       fi
@@ -657,17 +716,13 @@ main() {
   # Always check unselected local accounts so removing ug does not strand configs.
   local other_user other_home other_uid is_selected j
   while IFS= read -r other_user; do
-    case "$other_user" in ''|root|*[!a-zA-Z0-9_.-]*)
-      retained_user_state=1
-      fail "Refusing invalid local user entry: $other_user; retaining ug runtime."
+    if ! valid_username "$other_user"; then
+      warn "Skipping invalid enumerated user entry: $other_user."
       continue
-      ;;
-    esac
+    fi
     other_uid=$(id -u "$other_user" 2>/dev/null || true)
     other_home=$(resolve_user_home "$other_user")
-    if [ -z "$other_uid" ] || [ "$other_uid" -lt "$uid_min" ] || [ -z "$other_home" ] || \
-      [ "$other_home" = / ] || [ -L "$other_home" ] || linked_parent "$other_home" || \
-      { [ -e "$other_home" ] && [ ! -d "$other_home" ]; }; then
+    if ! safe_user_home "$other_uid" "$other_home" "$uid_min"; then
       retained_user_state=1
       fail "Cannot resolve a safe home for local user $other_user; retaining ug runtime."
       continue
@@ -864,7 +919,7 @@ main() {
         elif [ ! -e "$witness" ]; then
           if [ "$dry_run" -eq 1 ]; then
             printf '[dry run] Record %s for follow-up --remove-mdm-tools\n' "$witness"
-          elif ! command -v python3 >/dev/null 2>&1 || ! python3 -I -c '
+          elif ! python=$(resolve_trusted_python) || ! "$python" -I -c '
 import os, sys
 fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
 with os.fdopen(fd, "w") as f:
