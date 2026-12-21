@@ -105,6 +105,27 @@ def test_direct_hook_routes_generic_spawn_and_preserves_permission_review(native
     assert "permissionDecision" not in result["hookSpecificOutput"]
     assert calls[0]["workspace"] == WORKSPACE and calls[0]["available_models"] == [MODEL]
     assert saved[native_claude.ENABLED_KEY]
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", environment["ANTHROPIC_BASE_URL"])
+    for key in (
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "UCODE_SESSION_ENV_FILE",
+        "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    runner = CliRunner()
+    args = [native_claude.HOOK_COMMAND]
+
+    def invoke():
+        reply = runner.invoke(cli.app, args, input=json.dumps(payload))
+        assert reply.exit_code == 0, reply.output
+        return reply.output.strip()
+
+    assert json.loads(invoke()) == result
+    monkeypatch.setattr(v2, "route_claude_subagent", lambda *a, **kw: None)
+    assert not invoke()
+    native_claude.set_enabled(False)
+    monkeypatch.setattr(v2, "route_claude_subagent", route)
+    assert not invoke()
 
 
 @pytest.mark.parametrize(
@@ -330,7 +351,7 @@ def test_full_catalog_routes_exact_nonfamily_model(native, monkeypatch, model):
 
 
 def test_enable_discovers_full_gateway_catalog(monkeypatch):
-    from types import SimpleNamespace
+    from ucode.state import set_managed_model_source_expansions
 
     models = [MODEL, "catalog.schema.custom", "system.ai.gpt-5-6"]
     saved = {"workspace": WORKSPACE, "profile": "workspace-profile"}
@@ -340,10 +361,15 @@ def test_enable_discovers_full_gateway_catalog(monkeypatch):
     monkeypatch.setattr(native_claude, "launch_token", lambda state, host: "test-token")
     monkeypatch.setattr(
         native_claude,
-        "list_anthropic_model_catalog",
-        lambda host, token, **kwargs: SimpleNamespace(model_ids=models, error_msg=None),
+        "fetch_anthropic_gateway_models",
+        lambda host, token, **kwargs: ([{"id": model} for model in models], None),
     )
     assert native_claude._discover_models(saved) == models
+    saved["claude_static_models"] = ["system.ai.*", models[1]]
+    set_managed_model_source_expansions(saved, "claude", {"system.ai.*": [MODEL]})
+    assert native_claude._discover_models(saved) == models[:2]
+    saved[native_claude.MODELS_KEY] = models
+    assert native_claude._models(saved) == models[:2]
 
 
 def test_enable_refuses_legacy_alias_instead_of_substituting(native, monkeypatch):
@@ -386,3 +412,15 @@ def test_targeted_setup_reports_claude_failure_and_still_attempts_cowork(native,
     result = CliRunner().invoke(cli.app, ["smart-router", "enable", "--agents", "claude,cowork"])
     assert result.exit_code == 1 and "hooks" in result.output
     assert calls == ["on"]
+
+
+def test_disabling_other_workspace_preserves_active_hooks(native, monkeypatch):
+    saved, settings = native
+    native_claude.set_enabled(True)
+    other = {"workspace": "https://other.example.com"}
+    monkeypatch.setattr(native_claude, "load_state", lambda: other)
+    monkeypatch.setattr(native_claude, "save_state", other.update)
+    native_claude.set_enabled(False)
+    assert native_claude.HOOK_COMMAND in settings.read_text()
+    assert native_claude._agent_path(MODEL).is_file()
+    assert not other[native_claude.ENABLED_KEY]
