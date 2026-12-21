@@ -8585,6 +8585,7 @@ class TestConfigureAgentsSelection:
         import ucode.cli as cli_mod
 
         seen: dict = {}
+        monkeypatch.setattr(cli_mod, "available_mcp_clients", lambda: ["claude", "codex"])
         monkeypatch.setattr(
             cli_mod,
             "reconcile_managed_mcp_servers",

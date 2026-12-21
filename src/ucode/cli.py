@@ -4884,7 +4884,11 @@ def _configure_managed_mcp_servers(
         agents = set(only_agents)
     else:
         agents = {tool for tool in managed_enabled_tools(managed) if tool in MCP_CLIENTS}
-        if "cursor" in (load_state().get("mcp_clients") or []):
+        # Cursor has no CodingAgentConfig entry yet, so auto-include an installed Cursor CLI/IDE
+        # for user-scope managed MCP sync without requiring a prior `ug mcp add --agents cursor`.
+        if "cursor" in (load_state().get("mcp_clients") or []) or (
+            not machine_wide_only() and "cursor" in available_mcp_clients()
+        ):
             agents.add("cursor")
         agents.update(extra_agents or ())
     try:
