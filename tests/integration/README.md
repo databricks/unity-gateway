@@ -8,6 +8,7 @@ requested the selected child model and kept its parent model with user, legacy
 managed and required provider settings. Authentication, router decisions, the
 provider endpoint and hook registration were fixtures. Live workspace routing,
 interactive hook approval and native Desktop, macOS and Windows remain unverified.
+Native session toggles have component coverage with synthetic hook events.
 
 A [Codex 0.179.0 experiment](https://github.com/rohita5l/unity-gateway/actions/runs/50880164599)
 used the real Linux `codex exec` client with local synthetic Responses streams.

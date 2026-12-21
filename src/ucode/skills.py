@@ -18,6 +18,15 @@ SMART_ROUTER_SKILL = "smart-router"
 SMART_ROUTER_ORCHESTRATOR_SKILL = "smart-router-orchestrator"
 
 
+def previous_router_skill(text: str) -> bool:
+    """Recognize unmodified UG bundles that predate native session controls."""
+    return hashlib.sha256(text.encode()).hexdigest() in {
+        "abb4bb5c843808c9b97d76f5ea1846f57eab68d54d66592fe272061fa4b85ea1",
+        "ca90cdd3f6b77f0a0de794824dcf0c523168d8259437d541173b55429edcad49",
+        "c0b4f1c9eb83c8312eaff604695278e2c5becb6229aed716341c0280228d973d",
+    }
+
+
 def _skills_source() -> Path:
     installed = Path(str(distribution("unity-gateway").locate_file("skills")))
     if installed.is_dir():

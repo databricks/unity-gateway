@@ -1399,9 +1399,11 @@ transcript before asking the router. A configured UG catalog supplies exact
 visible model IDs, including custom services. Unscoped connections without a
 catalog use UG's saved workspace model list and Codex's bundled model names.
 An explicit model or role, an opaque assignment, a nested code-mode call or
-missing transcript evidence leaves Codex's delegation unchanged. There is no
-first-turn routing or in-session usage report. Disable or change the persistent
-preference through configure. Machine-only configure does not install this user hook.
+missing transcript evidence leaves Codex's delegation unchanged. Use `$smart-router on`, `$smart-router off` or `$smart-router status` as a standalone
+Codex prompt. The local prompt hook recognizes just these commands in a root
+thread. It stores the selection for that chat without saving the prompt.
+There is no first-turn routing or in-session usage report. Machine-only configure
+does not install these user hooks.
 
 An existing Codex app relay and UG catalog still use per-request workspace
 evidence for direct plaintext spawns. Linux CLI client behavior has been

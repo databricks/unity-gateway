@@ -1,6 +1,8 @@
 # Test suites and user journeys
 
-`test_native_codex_smart_router.py` feeds a synthetic upstream Responses SSE stream into the existing relay and invokes the native hook through the CLI. It checks the selected model, replay and workspace isolation, opaque and nested calls, native controls and hook cleanup. Direct-provider tests exercise saved URL and selector comparison, per-user, legacy managed and required provider definitions, exact custom model IDs, bundled aliases, transcript correlation, all configure scopes and preservation of personal skills.
+`test_native_codex_smart_router.py` feeds a synthetic upstream Responses SSE stream into the existing relay and invokes the native hook through the CLI. It checks the selected model, replay and workspace isolation, opaque and nested calls, native controls and hook cleanup. Direct-provider tests exercise saved URL and selector comparison, per-user, legacy managed and required provider definitions, exact custom model IDs, bundled aliases, transcript correlation, all configure scopes and preservation of personal skills. Native session tests cover standalone Codex
+commands, Claude and Codex chat isolation, off-by-default routing, avoiding
+authentication while off, and rechecking session state during selection.
 
 `test_native_claude_smart_router.py` checks direct Claude's generic-spawn routing
 hook, workspace/provider and model-policy gates, opt-out and permission preservation,
