@@ -383,7 +383,7 @@ def _unusable_cache_reason(price_cache: Path) -> str:
 def _missing_estimate_reason(document: dict, price_cache: Path) -> str:
     """Why `usage_summary` has no estimate; the mod shows it as a debug line."""
     try:
-        entries, pending = _snapshot_fields(document)
+        entries, pending = snapshot_fields(document)
     except ValueError:
         return "unsupported usage snapshot"
     try:
