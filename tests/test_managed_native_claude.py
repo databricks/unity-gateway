@@ -187,6 +187,19 @@ def test_desktop_target_uses_shared_machine_hook(machine, monkeypatch):
     assert not (path.parent / managed.DROP_IN).exists()
 
 
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")
+def test_configure_smart_router_global_controls_machine_policy(machine, monkeypatch):
+    path, _ = machine
+    monkeypatch.setattr(native, "load_state", lambda: pytest.fail("must not load admin state"))
+    runner = CliRunner()
+    result = runner.invoke(cli.app, ["configure", "smart-router", "enable", "--global", "claude"])
+    assert result.exit_code == 0, result.output
+    assert (path.parent / managed.DROP_IN).is_file()
+    result = runner.invoke(cli.app, ["configure", "smart-router", "disable", "--global", "claude"])
+    assert result.exit_code == 0, result.output
+    assert not (path.parent / managed.DROP_IN).exists()
+
+
 def test_stale_policy_allows_user_opt_out(monkeypatch):
     def stale():
         raise RuntimeError("Missing managed agent")
