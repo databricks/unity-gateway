@@ -2501,10 +2501,11 @@ def revert() -> int:
         for tool, spec in TOOL_SPECS.items()
     }
     claude_agent.cleanup_auto_configuration(alias_targets=auto_targets)
-    from ucode.smart_routing import native_claude
+    from ucode.smart_routing import managed_native_claude, native_claude
 
     try:
         native_claude.cleanup()
+        managed_native_claude.revert()
         native_claude_cleanup_failed = False
     except (OSError, RuntimeError, ValueError) as exc:
         print_warning(f"Could not remove native Claude Smart Router: {exc}. Run ug revert again.")
@@ -2751,9 +2752,19 @@ smart_router_app = typer.Typer(
 )
 
 
+_TARGET_HELP = (
+    "Choose claude or claude-desktop for the shared CLI and local Desktop Code setting, "
+    "or cowork for Cowork."
+)
+
+
 @smart_router_app.command("enable")
 def enable_command(
     ctx: typer.Context,
+    targets: Annotated[list[str] | None, typer.Argument(help=_TARGET_HELP)] = None,
+    machine: Annotated[
+        bool, typer.Option("--global", help="Manage the machine-wide Claude Code installation.")
+    ] = False,
     agents: Annotated[
         str | None, typer.Option("--agents", help="Comma-separated agent names.")
     ] = None,
@@ -2762,12 +2773,18 @@ def enable_command(
     """Enable Smart Router for future native sessions."""
     from ucode.smart_routing.controls import change
 
-    change(ctx, enabled=True, agents=agents, all_agents=all_agents)
+    change(
+        ctx, enabled=True, agents=agents, all_agents=all_agents, machine=machine, targets=targets
+    )
 
 
 @smart_router_app.command("disable")
 def disable_command(
     ctx: typer.Context,
+    targets: Annotated[list[str] | None, typer.Argument(help=_TARGET_HELP)] = None,
+    machine: Annotated[
+        bool, typer.Option("--global", help="Manage the machine-wide Claude Code installation.")
+    ] = False,
     agents: Annotated[
         str | None, typer.Option("--agents", help="Comma-separated agent names.")
     ] = None,
@@ -2778,15 +2795,19 @@ def disable_command(
     """Disable Smart Router for native sessions."""
     from ucode.smart_routing.controls import change
 
-    change(ctx, enabled=False, agents=agents, all_agents=all_agents)
+    change(
+        ctx, enabled=False, agents=agents, all_agents=all_agents, machine=machine, targets=targets
+    )
 
 
 @smart_router_app.command("status")
-def status_command() -> None:
+def status_command(
+    machine: Annotated[bool, typer.Option("--global", help="Show machine-wide routing.")] = False,
+) -> None:
     """Show native Smart Router support and preferences."""
     from ucode.smart_routing.controls import status
 
-    status()
+    status(machine=machine)
 
 
 @smart_router_app.callback()
@@ -4316,6 +4337,7 @@ def claude_native_router_session_cmd(
 @app.command("claude-native-router-hook", hidden=True)
 def claude_native_router_hook_cmd(
     host: Annotated[str | None, typer.Option("--host")] = None,
+    managed: Annotated[bool, typer.Option("--managed", hidden=True)] = False,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
 ) -> None:
     """Route eligible direct Claude Code subagent calls."""
@@ -4325,7 +4347,7 @@ def claude_native_router_hook_cmd(
         payload = json.loads(sys.stdin.read() or "{}")
         if host and workspace_id:
             pin(host, workspace_id)
-        result = route(payload, host=host, workspace_id=workspace_id)
+        result = route(payload, host=host, workspace_id=workspace_id, managed=managed)
         if result is not None:
             sys.stdout.write(json.dumps(result))
     except Exception:  # noqa: BLE001 -- A failed native hook leaves delegation unchanged.

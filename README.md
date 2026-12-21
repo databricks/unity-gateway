@@ -1332,37 +1332,87 @@ preferences are ignored and their files are left untouched. See the bundled
 
 ### Smart Router controls
 
-These prompts require an interactive terminal. In scripts, use `--agents` or `--all`.
+These prompts require an interactive terminal. In scripts, use explicit targets or `--all`.
 Bare `ug smart-router` prints help when standard input is not a terminal.
 
 Manage persistent Smart Routing for the configured workspace.
 
 ```sh
+ug smart-router enable claude
+ug smart-router enable claude-desktop cowork
 ug smart-router enable --agents claude,cowork
+ug smart-router enable --all
+ug smart-router disable cowork
 ug smart-router disable --all
 ug smart-router status
 ```
 
-Run `ug smart-router` to choose the enabled integrations interactively, or omit
-`--agents` from `enable` or `disable` to select integrations for that action.
-These controls support Claude Code CLI and Cowork. Direct routing requires Claude Code 2.1.325 or later. If the session transcript cannot confirm a compatible
+Run `ug smart-router` to choose enabled integrations interactively. Run `enable`
+or `disable` without targets to pick integrations for that action. Pass names
+separated by spaces or commas, use `--agents` with a comma-separated list,
+or use `--all` for all supported targets in the selected scope.
+
+`claude` and `claude-desktop` change one shared preference. The CLI and
+[local Desktop Code sessions](https://code.claude.com/docs/en/desktop#shared-configuration)
+read the same hooks and skills. Changing either affects both. Cowork is separate.
+Direct routing requires Claude Code 2.1.325 or later. If the session transcript cannot confirm a compatible
 version or Claude forces a subagent model, UG leaves the spawn unchanged.
 Direct Claude routes fresh general-purpose subagents from the allowed gateway catalog captured at enable time.
-Re-enable after the catalog changes. Plain `claude` must already use the same
-gateway and workspace. UG installs the Smart Router skill, a user hook and
+Re-enable after the catalog changes. Both clients must already use the same
+gateway and workspace as UG. Desktop selects its own connection. If the hook
+cannot verify that connection, it skips routing. This control does not set up
+Desktop profiles, remote sessions or Chat. Desktop routing still needs live verification. UG installs the Smart Router skill, a user hook and
 model-specific agent files. Use `/smart-router off`, `/smart-router on` and
 `/smart-router status` inside Claude to control only that session. Session controls
 require `ug` on PATH. Explicit models, specialized agents, resumed agents
 and UG-routed sessions retain their existing behavior. Direct sessions omit
-first-prompt routing, savings and automatic orchestration. The status command lists other agent integrations as not yet
-supported for direct launches. Cowork requires UG
+first-prompt routing, savings and automatic orchestration.
+
+Native Codex CLI and Desktop sessions currently lack a verified workspace in
+their spawn hooks. The full routing integration also relies on starting a
+separate Codex app-server. Both targets report unsupported in `status`.
+
+Cowork requires UG
 and a configured Claude Desktop profile, and Desktop must be restarted after a
 change. `ug cowork-smart-routing on|off|status` remains available.
+
+#### Admin deployment for direct Claude Code
+
+For macOS and Linux machines with a shared, administrator-owned UG installation,
+configure Claude Code with a managed static picker and the standard shared
+`ug auth-token --host` helper. Then run as an administrator.
+
+```sh
+ug smart-router enable --global --agents claude
+ug smart-router status --global
+ug smart-router disable --global --agents claude
+```
+
+Enable adds a hook in `managed-settings.d/ug-native-smart-router.json`, exact
+model definitions in `.claude/agents/`, the `.claude/skills/smart-router/SKILL.md`
+skill and an ownership record named `ug-native-smart-router-files.json` beside
+the managed settings. To deploy via MDM, install UG at the same shared location
+and distribute the base settings plus these assets at the same relative paths.
+Keep them root-owned and readable by developers. The provisioning account's
+credentials and profile stay off the target machines. Each developer needs
+their own gateway sign-in. Restart Claude after applying the change.
+
+The machine hook takes precedence over a user hook. A personal disable or
+session off still applies. Rerun machine enable after updating the managed
+picker or helper. Machine disable and administrator revert remove the recorded
+unchanged files and preserve edited assets. Restore an edited hook before removal. The administrator command
+only installs the shared Code assets. Cowork and Codex have no machine-wide routing controls.
 
 Before installing personal Claude routing, configure Claude with an explicit
 profile. Claude must allow user hooks. UG updates ~/.claude/settings.json and
 writes model agents in ~/.claude/agents. Repeat setup and restart Claude after
 workspace, provider or catalog changes. UG revert removes unchanged files.
+
+All MDM asset paths are relative to the managed settings directory (for example,
+/etc/claude-code/ on Linux). Include the ug-native-smart-router-files.json
+ownership record so administrators can update and uninstall the assets. Personal
+revert leaves machine settings in place. Administrator removal preserves edited
+skills and agents. Restore an edited hook before removal.
 
 ### Smart Router demo and doctor
 

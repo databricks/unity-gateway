@@ -5,6 +5,11 @@ Direct Claude Smart Router has synthetic component coverage in
 a synthetic hook response and the generated agent with a local Messages fixture.
 A live end-to-end check of skill invocation and a real gateway decision remains outstanding.
 
+Machine-wide direct Claude uses temporary-file coverage in
+`../test_managed_native_claude.py`. Live macOS and Linux validation still needs
+an administrator-owned install, a separate developer sign-in and an observed
+child request through the selected workspace.
+
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance
 must verify answers and follow-ups, cancellation before capture and during inference,
