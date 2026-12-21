@@ -14,6 +14,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired
@@ -2820,32 +2821,45 @@ def relay_model_services(state: dict, models: list[str], *, configuring: bool) -
         and now < entry["expires_at"] <= now + CODEX_RELAY_LOOKUP_MAX_AGE_S
     }
     pending = [name for name in dict.fromkeys(candidates) if configuring or name not in entries]
-    if pending:
-        try:
-            token = _launch_token(state, state["workspace"])
-        except RuntimeError:
-            token = None
-        unknown = []
-        for name in pending:
-            entries.pop(name, None)
-            if token is None:
-                unknown.append(name)
-                continue
-            result = databricks.codex_model_service_relay_lookup(
-                state["workspace"], token, name, use_cache=not configuring
-            )
-            if result is RelayLookup.UNKNOWN:
-                unknown.append(name)
-            else:
-                entries[name] = {
-                    "relayed": result is RelayLookup.RELAYED,
-                    "expires_at": now + CODEX_RELAY_LOOKUP_MAX_AGE_S,
-                }
-        if unknown:
-            print_warning(
-                f"Couldn't check whether {', '.join(unknown)} need your subscription, so they "
-                "use Databricks authentication this time. Run `ug codex` again to retry."
-            )
+    measuring = bool(candidates) and not metrics.in_measurement(metrics.RELAY_DETECTION_DURATION_MS)
+    with (
+        metrics.measure(
+            metrics.RELAY_DETECTION_DURATION_MS,
+            workspace=state.get("workspace"),
+            agent=AGENT_CODEX,
+            cache_hit=not pending,
+            continued_with_fallback=True,
+        )
+        if measuring
+        else nullcontext()
+    ):
+        if pending:
+            metrics.annotate(cache_hit=False)
+            try:
+                token = _launch_token(state, state["workspace"])
+            except RuntimeError:
+                token = None
+            unknown = []
+            for name in pending:
+                entries.pop(name, None)
+                if token is None:
+                    unknown.append(name)
+                    continue
+                result = databricks.codex_model_service_relay_lookup(
+                    state["workspace"], token, name, use_cache=not configuring
+                )
+                if result is RelayLookup.UNKNOWN:
+                    unknown.append(name)
+                else:
+                    entries[name] = {
+                        "relayed": result is RelayLookup.RELAYED,
+                        "expires_at": now + CODEX_RELAY_LOOKUP_MAX_AGE_S,
+                    }
+            if unknown:
+                print_warning(
+                    f"Couldn't check whether {', '.join(unknown)} need your subscription, so they "
+                    "use Databricks authentication this time. Run `ug codex` again to retry."
+                )
     if entries:
         state["codex_relay_detection"] = entries
     else:
@@ -2892,11 +2906,23 @@ def use_model_service_relay(
     # Only an explicit selection may start browser login; shared defaults apply to every user.
     selected_relay = False
     login_checked = False
-    if not configuring and selected_model is not None and selected_model in candidates:
-        selected_relay = bool(relay_model_services(state, [selected_model], configuring=False))
-        candidates = [name for name in candidates if name != selected_model]
+    with metrics.measure(
+        metrics.RELAY_DETECTION_DURATION_MS,
+        workspace=state.get("workspace"),
+        agent=AGENT_CODEX,
+        cache_hit=True,
+        continued_with_fallback=True,
+    ):
+        if not configuring and selected_model is not None and selected_model in candidates:
+            selected_relay = bool(relay_model_services(state, [selected_model], configuring=False))
+            candidates = [name for name in candidates if name != selected_model]
+        relayed_candidates = (
+            not selected_relay
+            and bool(candidates)
+            and bool(relay_model_services(state, candidates, configuring=configuring))
+        )
     if not selected_relay:
-        if not candidates or not relay_model_services(state, candidates, configuring=configuring):
+        if not relayed_candidates:
             return workspace_auth
         login_checked = bool(
             os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"])

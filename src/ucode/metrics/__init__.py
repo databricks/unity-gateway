@@ -48,6 +48,7 @@ MANAGED_MCP_RECONCILE_DURATION_MS = f"{MANAGED_MCP_RECONCILE_OPERATION}_duration
 MODEL_SERVICE_ACCESS_CHECK_DURATION_MS = "model_service_access_check_duration_ms"
 MODEL_SERVICE_DISCOVERY_OPERATION = "model_service_discovery"
 MODEL_SERVICE_DISCOVERY_DURATION_MS = f"{MODEL_SERVICE_DISCOVERY_OPERATION}_duration_ms"
+RELAY_DETECTION_DURATION_MS = "relay_detection_duration_ms"
 CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS = "claude_gateway_catalog_refresh_duration_ms"
 HTTP_REQUEST_DURATION_MS = "http_request_duration_ms"
 HTTP_RETRY_COUNT = "http_retry_count"
@@ -82,6 +83,7 @@ DURATION_METRICS = frozenset(
         MANAGED_MCP_RECONCILE_DURATION_MS,
         MODEL_SERVICE_ACCESS_CHECK_DURATION_MS,
         MODEL_SERVICE_DISCOVERY_DURATION_MS,
+        RELAY_DETECTION_DURATION_MS,
         CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS,
         AGENT_CONFIGURATION_DURATION_MS,
         SKILLS_REFRESH_DURATION_MS,
@@ -461,6 +463,16 @@ def record_awaited_duration(name: str, duration_ms: float) -> None:
         current = current["parent"]
 
 
+def in_measurement(name: str) -> bool:
+    """Whether an enclosing `measure` scope for `name` is already active."""
+    current = _scope.get()
+    while current is not None:
+        if current["name"] == name:
+            return True
+        current = current["parent"]
+    return False
+
+
 def error_code(error: BaseException | str) -> str:
     # Categorize locally; exception messages, URLs, response bodies and prompts are never exported.
     text = str(error).lower()
@@ -708,7 +720,7 @@ def finish() -> None:
 
 
 def api_operation(url: str) -> str:
-    path = urlsplit(url).path.lower()
+    path = urlsplit(url).path.lower().rstrip("/")
     for fragment, name in (
         ("resolvecodingagentconfig", CODING_AGENT_CONFIG_RESOLVE_OPERATION),
         ("coding-agent-config", "coding_agent_config_fetch"),
@@ -717,7 +729,9 @@ def api_operation(url: str) -> str:
         ("endpoint-rates:batchget", "endpoint_rates_batch_get"),
         ("endpoint-rates:queryendpointrates", "endpoint_rates_query"),
         ("routes:validate", "routes_validate"),
+        ("model-provider-services/", "model_provider_service_get"),
         ("model-provider-services", "model_provider_services_list"),
+        ("model-services/", "model_service_get"),
         ("model-services", "model_services_list"),
         ("/messages", "messages"),
         ("/responses", "responses"),

@@ -22,10 +22,12 @@ import pytest
 from tests.conftest import (
     CUSTOM_OAUTH_PROFILE,
     custom_oauth_launch_state,
+    fake_relay_gateway,
     install_profile_token_cli,
 )
+from tests.conftest import metric_observations as observations
 from ucode import databricks as db_mod
-from ucode import gateway_proxy, managed_files
+from ucode import gateway_proxy, managed_files, metrics
 from ucode.agents import LaunchOptions, claude
 from ucode.databricks import RelayLookup
 from ucode.managed_config import normalize_managed_config
@@ -858,6 +860,35 @@ class TestStaticModelsNeedSubscriptionRelay:
         monkeypatch.setattr(claude, "model_service_relay_lookup", lookup)
         monkeypatch.setattr(claude, "_has_subscription_login", lambda: signed_in)
         return looked_up
+
+    @pytest.mark.parametrize("configuring", [False, True])
+    def test_detection_duration_reports_cold_then_saved_over_http(
+        self, monkeypatch, metrics_recorder, configuring
+    ):
+        urls = fake_relay_gateway(monkeypatch, "anthropic")
+        self._relay_backed(monkeypatch)
+        monkeypatch.setattr(claude, "model_service_relay_lookup", db_mod.model_service_relay_lookup)
+        state = {**self._STATE, "claude_static_models": ["cat.s.relayed"]}
+        assert claude.static_models_need_subscription_relay(state, configuring=True)
+        assert claude.static_models_need_subscription_relay(state, configuring=configuring)
+
+        cold, second = observations(metrics_recorder, metrics.RELAY_DETECTION_DURATION_MS)
+        assert cold[0] > 0
+        assert cold[1]["agent"] == "claude"
+        assert cold[1]["cache_hit"] is False
+        assert second[1]["cache_hit"] is (not configuring)
+        assert not {"model", "workspace_host"} & set(cold[1])
+        assert any("/model-services/cat.s.relayed" in url for url in urls)
+        operations = {
+            labels["api_operation"]
+            for _, labels in observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)
+        }
+        assert operations == {"model_service_get", "model_provider_service_get"}
+
+    def test_detection_duration_is_absent_without_custom_services(self, metrics_recorder):
+        state = {"workspace": WS, "claude_static_models": ["system.ai.claude-sonnet-5-5"]}
+        assert not claude.static_models_need_subscription_relay(state)
+        assert not observations(metrics_recorder, metrics.RELAY_DETECTION_DURATION_MS)
 
     def test_hosted_only_lists_make_no_request(self, monkeypatch):
         monkeypatch.setattr(

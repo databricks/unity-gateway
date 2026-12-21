@@ -6,6 +6,7 @@ import json
 import os
 import plistlib
 import re
+import time
 from pathlib import Path
 from subprocess import CalledProcessError, CompletedProcess, TimeoutExpired
 from unittest.mock import Mock
@@ -13,7 +14,8 @@ from unittest.mock import Mock
 import pytest
 import tomlkit
 
-from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
+from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state, fake_relay_gateway
+from tests.conftest import metric_observations as observations
 from ucode import (
     background_service,
     codex_config,
@@ -22,6 +24,7 @@ from ucode import (
     databricks,
     gateway_proxy,
     managed_files,
+    metrics,
     ui,
 )
 from ucode.agents import LaunchOptions, codex, codex_catalog, launch
@@ -2326,6 +2329,87 @@ class TestCodexLaunch:
         )
         assert cached == auth
         detect.assert_called_once_with(WS, "tok", "cat.s.seat", use_cache=True)
+
+    def _detection_samples(self, recorder):
+        return observations(recorder, metrics.RELAY_DETECTION_DURATION_MS)
+
+    def test_detection_duration_over_http(self, tmp_path, monkeypatch, metrics_recorder):
+        self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "_has_chatgpt_login", lambda _: True)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
+        fake_relay_gateway(monkeypatch, "openai")
+        state = {"workspace": WS, "codex_static_models": ["cat.s.a"]}
+        codex.use_model_service_relay(state, "cat.s.a", configuring=False, selected_only=False)
+
+        [(duration, labels)] = self._detection_samples(metrics_recorder)
+        assert duration > 0
+        assert labels["agent"] == "codex"
+        assert labels["cache_hit"] is False
+        assert not {"model", "workspace_host"} & set(labels)
+        operations = {
+            labels["api_operation"]
+            for _, labels in observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)
+        }
+        assert operations == {"model_service_get", "model_provider_service_get"}
+
+    @pytest.mark.parametrize(
+        ("scenario", "cache_hit"),
+        [("cold", False), ("warm", True), ("mixed", False), ("configure", False)],
+    )
+    def test_detection_duration_is_one_sample_per_launch(
+        self, tmp_path, monkeypatch, metrics_recorder, scenario, cache_hit
+    ):
+        self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "_has_chatgpt_login", lambda _: True)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
+        monkeypatch.setattr(
+            databricks,
+            "codex_model_service_relay_lookup",
+            lambda _ws, _token, name, *, use_cache: (
+                databricks.RelayLookup.RELAYED
+                if name == "cat.s.b"
+                else databricks.RelayLookup.NOT_RELAYED
+            ),
+        )
+        state = {"workspace": WS, "codex_static_models": ["cat.s.a", "cat.s.b"]}
+        configuring = scenario == "configure"
+
+        def launch():
+            return codex.use_model_service_relay(
+                state,
+                None if configuring else "cat.s.a",
+                configuring=configuring,
+                selected_only=False,
+            )
+
+        if scenario == "mixed":
+            now = time.time()
+            state["codex_relay_detection"] = {"cat.s.a": {"relayed": False, "expires_at": now + 10}}
+        elif scenario == "warm":
+            launch()
+            metrics_recorder.pending.clear()
+        launch()
+
+        [(_, labels)] = self._detection_samples(metrics_recorder)
+        assert labels["agent"] == "codex"
+        assert labels["cache_hit"] is cache_hit
+
+    def test_relay_model_services_measures_only_with_candidates(
+        self, tmp_path, monkeypatch, metrics_recorder
+    ):
+        self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            databricks,
+            "codex_model_service_relay_lookup",
+            lambda *_a, **_k: databricks.RelayLookup.RELAYED,
+        )
+        state = {"workspace": WS}
+        assert codex.relay_model_services(state, ["system.ai.gpt"], configuring=False) == []
+        assert not self._detection_samples(metrics_recorder)
+        for _ in range(2):
+            assert codex.relay_model_services(state, ["cat.s.a"], configuring=False) == ["cat.s.a"]
+        cold, warm = self._detection_samples(metrics_recorder)
+        assert (cold[1]["cache_hit"], warm[1]["cache_hit"]) == (False, True)
 
     def test_invalid_saved_entries_and_token_failure_are_retried(
         self, tmp_path, monkeypatch, capsys
