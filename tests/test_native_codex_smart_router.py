@@ -191,6 +191,19 @@ def test_wrong_destination_or_stream_produces_no_evidence(configured, changes):
         _event(call_id="nested-outer-call"),
         _event(arguments="x" * 150000),
     ],
+    # Pytest also puts the node ID into PYTEST_CURRENT_TEST, limited to 32K on Windows.
+    ids=[
+        "foreign-namespace",
+        "encrypted-fields",
+        "missing-encryption-metadata",
+        "multiline-stream",
+        "opaque-message",
+        "explicit-model",
+        "explicit-role",
+        "custom-tool",
+        "wrong-call",
+        "oversize-frame",
+    ],
 )
 def test_unverified_spawns_keep_native_selection(configured, event):
     observe = native_codex.response_observer(_response())
