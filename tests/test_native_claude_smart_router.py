@@ -539,3 +539,25 @@ def test_uninstall_cleans_disabled_claude_and_codex_without_a_provider(
         assert skill.read_text() == "my edits"
     assert native_codex.HOOK not in hooks.read_text() and "other" in hooks.read_text()
     assert not native_codex.preference()
+
+
+def test_installed_claude_can_start_off_and_enable_one_session(native, monkeypatch):
+    saved, settings = native
+    native_claude.set_enabled(True, default_enabled=False)
+    monkeypatch.delenv("UCODE_SESSION_ENV_FILE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{WORKSPACE}/ai-gateway/anthropic")
+    calls = []
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: calls.append("auth"))
+    initial = settings.read_bytes(), dict(saved)
+    env = {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"}
+    assert native_claude.session_control("status", "first") == "off"
+    assert native_claude.route(_spawn(settings.parent), env) is None
+    assert native_claude.session_control("on", "first") == "on"
+    assert native_claude.session_control("status", "other") == "off"
+    assert native_claude.route(_spawn(settings.parent, "other"), env) is None
+    assert not calls
+    native_claude.route(_spawn(settings.parent), env)
+    assert calls
+    assert native_claude.session_control("off", "first") == "off"
+    assert initial == (settings.read_bytes(), saved)
