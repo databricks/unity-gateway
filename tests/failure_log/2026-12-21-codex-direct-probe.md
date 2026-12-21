@@ -1,6 +1,6 @@
 - date: 2026-12-21
 - test: `scripts/codex_provider_probe.py` (isolated fork experiment)
-- kind: test bug
+- kind: caught regression
 - PR: #2618
 
 The native Codex fixture stubbed the saved routing preference in a new home

@@ -99,10 +99,13 @@ def _hook(**changes):
     } | changes
 
 
-def test_native_hook_selects_once_after_matching_upstream_response(configured, monkeypatch):
+@pytest.mark.parametrize("auth", ["oauth", "pat", "denied", "disabled"])
+def test_native_hook_selects_once_after_matching_upstream_response(configured, monkeypatch, auth):
     requests = []
 
     def select(host, token, task, models, **kwargs):
+        assert token == ("synthetic-pat" if auth == "pat" else "synthetic")
+        assert 0 < kwargs["timeout"] <= 10
         requests.append((host, task, models))
         return RoutingDecision(MODEL), None
 
@@ -142,6 +145,16 @@ def test_native_hook_selects_once_after_matching_upstream_response(configured, m
     ):
         assert native_codex.route(_hook(**override), HOST, WS) is None
     assert requests == []
+    if auth == "pat":
+        native_codex.load_state().update(use_pat=True, profile="saved")
+        monkeypatch.setattr(
+            "ucode.databricks.resolve_pat_token",
+            lambda profile: "synthetic-pat" if profile == "saved" else None,
+        )
+    elif auth == "denied":
+        monkeypatch.setattr(native_codex, "launch_token", lambda *a, **kw: None)
+    elif auth == "disabled":
+        native_codex.set_enabled(False)
     runner = CliRunner()
     result = runner.invoke(
         cli.app,
@@ -149,6 +162,9 @@ def test_native_hook_selects_once_after_matching_upstream_response(configured, m
         input=json.dumps(_hook()),
     )
     assert result.exit_code == 0, result.output
+    if auth in ("denied", "disabled"):
+        assert not result.output.strip() and not requests
+        return
     assert json.loads(result.output)["hookSpecificOutput"]["updatedInput"] == {
         **ARGS,
         "model": MODEL,
@@ -458,6 +474,7 @@ def test_direct_codex_rejects_unrelated_or_encrypted_calls(direct, override):
         "nested",
         "review",
         "bad_transcript",
+        "earlier_provider",
         "catalog",
     ],
 )
@@ -493,6 +510,11 @@ def test_direct_codex_skips_unverified_tasks_before_auth(direct, scenario, monke
         payload["parent_tool_use_id"] = "outer"
     elif scenario == "review":
         payload["review_only"] = True
+    elif scenario == "earlier_provider":
+        path = Path(payload["transcript_path"])
+        rows = path.read_text().splitlines()
+        rows.insert(1, rows.pop(2).replace("Databricks", "other"))
+        path.write_text("\n".join(rows))
     elif scenario == "bad_transcript":
         payload["transcript_path"] = None
     elif scenario == "catalog":
@@ -538,3 +560,44 @@ def test_interrupted_skill_install_remains_removable(direct, monkeypatch):
     assert skill.exists()
     native_codex.set_enabled(False)
     assert not skill.exists()
+
+
+def test_direct_static_wildcards_use_only_saved_expansions(direct):
+    from ucode.state import set_managed_model_source_expansions
+
+    state = native_codex.load_state()
+    state["codex_static_models"] = ["system.ai.*"]
+    assert not native_codex.direct_available(state)
+    set_managed_model_source_expansions(state, "codex", {"system.ai.*": [MODEL]})
+    assert native_codex.direct_available(state)
+
+
+@pytest.mark.parametrize("mode", ["enabled", "disabled", "failed"])
+def test_direct_hook_cli_delivery(direct, monkeypatch, mode):
+    monkeypatch.setattr(cli, "pin", lambda *_: None)
+    monkeypatch.setattr(native_codex, "launch_token", lambda *a, **kw: "synthetic")
+    monkeypatch.setattr(
+        native_codex.codex_routing,
+        "validate_codex_model_list",
+        lambda *a, **kw: {"routing_disabled": False},
+    )
+    monkeypatch.setattr(
+        native_codex.codex_routing,
+        "request_routing_decision",
+        lambda *a, **kw: (
+            (None, "unavailable") if mode == "failed" else (RoutingDecision(MODEL), None)
+        ),
+    )
+    native_codex.set_enabled(True)
+    if mode == "disabled":
+        native_codex.set_enabled(False)
+    reply = CliRunner().invoke(
+        cli.app,
+        [native_codex.HOOK, "--host", HOST, "--workspace-id", WS],
+        input=json.dumps(_transcript(direct)),
+    )
+    assert reply.exit_code == 0
+    if mode == "enabled":
+        assert json.loads(reply.output)["hookSpecificOutput"]["updatedInput"]["model"] == MODEL
+    else:
+        assert not reply.output.strip()

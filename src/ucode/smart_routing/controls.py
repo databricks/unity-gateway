@@ -272,6 +272,12 @@ def status(*, machine: bool = False) -> None:
             from ucode.workspace import workspace_key
 
             pref = native_codex.preference()
+            state = native_codex.load_state()
+            if pref.get("generation") and (pref.get("host"), pref.get("workspace_id")) != (
+                state.get("workspace"),
+                state.get("workspace_id"),
+            ):
+                value = "inactive (configured for another workspace)"
             if pref.get("mode") == "direct" and pref.get("host"):
                 target = workspace_key(pref["host"], pref.get("workspace_id"))
                 value += f" (fixed routing workspace {target})"

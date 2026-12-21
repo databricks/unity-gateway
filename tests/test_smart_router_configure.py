@@ -124,7 +124,8 @@ def test_configure_picker_cancel_preserves_preferences(monkeypatch):
     controls.interactive(object())
 
 
-def test_workspace_setup_offers_only_successful_agents(monkeypatch):
+@pytest.mark.parametrize("managed", [False, True])
+def test_workspace_setup_offers_only_successful_agents(monkeypatch, managed):
     state = {
         "workspace": "https://example.test",
         "profile": "profile",
@@ -137,7 +138,9 @@ def test_workspace_setup_offers_only_successful_agents(monkeypatch):
     monkeypatch.setattr(cli, "_configure_shared_workspace_states", lambda *_a, **_k: [dict(state)])
     monkeypatch.setattr(cli, "save_state", lambda *_: None)
     monkeypatch.setattr(cli, "load_state", lambda: dict(state))
-    monkeypatch.setattr(cli, "_refresh_configured_policy", lambda *_a: (None, False))
+    policy = {"enabled_agents": {"codex": {}, "claude": {}}} if managed else None
+    monkeypatch.setattr(cli, "_refresh_configured_policy", lambda *_a: (policy, False))
+    monkeypatch.setattr(cli, "_summarize_managed_config", lambda *_a: None)
     monkeypatch.setattr(cli, "refuse_user_scope_over_managed_files", lambda *_a: None)
     monkeypatch.setattr(cli, "_withdraw_kilo_native_config", lambda: None)
     monkeypatch.setattr(cli, "check_gateway_endpoint", lambda *_a: True)
@@ -181,3 +184,26 @@ def test_optional_smart_router_failure_keeps_configured_agents(monkeypatch, caps
     )
     captured = capsys.readouterr()
     assert "ug configure smart-router" in captured.out + captured.err
+
+
+@pytest.mark.parametrize("policy", ["active", "absent", "invalid"])
+def test_machine_picker_reads_policy_before_selection(monkeypatch, policy):
+    from ucode.smart_routing import managed_native_claude
+
+    def read():
+        if policy == "invalid":
+            raise ValueError("Broken policy")
+        return {"workspace": "https://example.test"} if policy == "active" else None
+
+    picks = []
+    monkeypatch.setattr(managed_native_claude, "active_policy", read)
+    monkeypatch.setattr(controls, "has_terminal", lambda: True)
+    monkeypatch.setattr(
+        "ucode.ui.prompt_for_multi_selection", lambda *a, preselected: picks.append(preselected)
+    )
+    result = CliRunner().invoke(cli.app, ["configure", "smart-router", "--global"])
+    if policy == "invalid":
+        assert result.exit_code == 1 and not picks
+    else:
+        assert result.exit_code == 0, result.output
+        assert picks == [{"claude"} if policy == "active" else set()]
