@@ -50,7 +50,7 @@ def test_macos_install_uses_cached_dependencies_but_always_installs_checkout(tmp
     # Stand-ins record dependency installer calls; the shell script is the subject.
     tools = tmp_path / "tools"
     runtime = tmp_path / "macos-desktop-runtime/bin"
-    cli = tmp_path / "cowork-claude-2.1.290/node_modules/.bin"
+    cli = tmp_path / "cowork-claude-2.1.325/node_modules/.bin"
     for directory in (tools, runtime, cli):
         directory.mkdir(parents=True)
     log = tmp_path / "commands"
