@@ -1,0 +1,72 @@
+--- a/tinyledger/refunds.py
++++ b/tinyledger/refunds.py
+@@ -21,3 +21,3 @@
+
+-def issue_refund(
++def _issue_refund(
+     store: LedgerStore,
+@@ -37,30 +37,39 @@
+         raise RefundError("idempotency key is required")
++    previous = store.refund_by_key(idempotency_key)
++    if previous is not None:
++        if (
++            previous["invoice_id"] != invoice_id
++            or previous["amount"] != amount
++            or previous["reason"] != reason
++        ):
++            raise RefundError("idempotency key already used for another request")
++        return previous
++    invoice = store.get_invoice(invoice_id)
++    if invoice.status != "paid":
++        raise RefundError("only paid invoices can be refunded")
++    if amount > refundable_balance(store, invoice_id):
++        raise RefundError("refund exceeds remaining balance")
++    digest = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()[:24]
++    record = {
++        "refund_id": "ref_" + digest,
++        "invoice_id": invoice_id,
++        "amount": amount,
++        "reason": reason,
++        "created_on": clock().isoformat(),
++        "idempotency_key": idempotency_key,
++    }
++    store.record_refund(record)
++    return record
++
++
++def issue_refund(store, invoice_id, amount, reason, idempotency_key, clock):
+     with store.refund_transaction():
+-        previous = store.refund_by_key(idempotency_key)
+-        if previous is not None:
+-            if (
+-                previous["invoice_id"] != invoice_id
+-                or previous["amount"] != amount
+-                or previous["reason"] != reason
+-            ):
+-                raise RefundError("idempotency key already used for another request")
+-            return previous
+-        invoice = store.get_invoice(invoice_id)
+-        if invoice.status != "paid":
+-            raise RefundError("only paid invoices can be refunded")
+-        if amount > refundable_balance(store, invoice_id):
+-            raise RefundError("refund exceeds remaining balance")
+-        digest = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()[:24]
+-        record = {
+-            "refund_id": "ref_" + digest,
+-            "invoice_id": invoice_id,
+-            "amount": amount,
+-            "reason": reason,
+-            "created_on": clock().isoformat(),
+-            "idempotency_key": idempotency_key,
+-        }
+-        store.record_refund(record)
+-        return record
++        return _issue_refund(store,invoice_id,amount,reason,idempotency_key,clock)
++
++
++def issue_batch(store, requests, clock):
++    with store.refund_transaction():
++        return [_issue_refund(store,clock=clock,**request) for request in requests]
+
+
+ def preview_refund(store: LedgerStore, invoice_id: str, amount: int) -> dict:

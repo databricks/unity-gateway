@@ -19,6 +19,7 @@ from ucode.constants import (
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
 )
 from ucode.smart_routing import codex_savings, pricing, savings, v2
+from ucode.smart_routing import config as routing_config
 from ucode.smart_routing.config import (
     SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
 )
@@ -278,18 +279,24 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
         assert token == "existing-token"
         assert url == f"{WORKSPACE}/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
         names = payload["model_sources"]
+        # The refresh queries both the destination spelling and the alias-stripped
+        # one: the rates API carries each hosted model only under the stripped
+        # spelling (measured: system.ai.claude-* answers; the databricks- spelling
+        # returns no entry), which model_key equates.
         assert set(names) == {main, child} | {
             f"system.ai.databricks-{target}" for target in targets.values()
-        }
-        # `main` answers with empty costs, so it keeps its hosted-alias rate; the other
-        # names are priced from their own query rate.
+        } | {f"system.ai.{target}" for target in targets.values()}
+        # `main` answers with empty costs, so it keeps its hosted-alias rate; the
+        # other names are priced from their own query rate — the alias
+        # destinations answer only under the stripped spelling, as the live
+        # API does.
         return {
             "endpoint_rates": [
                 {"model_source": main, "costs": []},
                 *(
                     {"model_source": name, "costs": costs_for(name)}
                     for name in names
-                    if name != main
+                    if name != main and not name.startswith("system.ai.databricks-")
                 ),
             ]
         }, None
@@ -443,10 +450,14 @@ def test_query_endpoint_404_keeps_hosted_alias_pricing(events, monkeypatch, quer
                     }
                 }
             }, None
-        # While the query endpoint's flag is off, batchGet carries the hosted names only.
+        # While the query endpoint's flag is off, batchGet carries the hosted
+        # names only — both the destination spelling and the alias-stripped
+        # one, which the live rates API answers where the destination's own
+        # spelling returns no entry.
         assert url == (
             f"{WORKSPACE}/api/ai-gateway/v2/endpoint-rates:batchGet"
             f"?databricks_hosted_model_services={hosted}"
+            f"&databricks_hosted_model_services=system.ai.{hosted.removeprefix('system.ai.databricks-')}"
         )
         return {
             "model_service_rates": [{"model_service": hosted, "costs": [_usd_costs(1, 2, "0.5")]}]
@@ -608,7 +619,6 @@ def test_rates_outage_keeps_cached_custom_prices(events, monkeypatch, backing):
 def test_prompt_route_refresh_keeps_persistent_custom_prices_on_outage(tmp_path, monkeypatch):
     """A rates outage keeps the persistent custom price; the next success reprices it."""
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
-    monkeypatch.setattr(v2, "_prompt_route_launch", lambda _agent: True)
     custom = "team.models.worker"
     old_price = ModelPrice(input=Decimal(1), billing_model=f"system.ai.{CHEAP}")
     hosted_price = ModelPrice(input=Decimal(10))
@@ -617,7 +627,9 @@ def test_prompt_route_refresh_keeps_persistent_custom_prices_on_outage(tmp_path,
     previous_hosted = pricing.read_price_cache_with_expiry(persistent)[MAIN]
     services = [custom, f"system.ai.{MAIN}"]
     cache = tmp_path / "launch" / "prices.json"
-    plan = v2._prepare_launch_price_refresh("codex", WORKSPACE, services, cache)
+    plan = v2._prepare_launch_price_refresh(
+        "codex", WORKSPACE, services, cache, prompt_route_launch=True
+    )
     assert read_price_cache(cache)[custom] == old_price
     monkeypatch.setattr(
         v2,
@@ -652,7 +664,9 @@ def test_prompt_route_refresh_keeps_persistent_custom_prices_on_outage(tmp_path,
     assert with_expiry[custom][0] == old_price
     assert with_expiry[MAIN] == previous_hosted
     next_cache = tmp_path / "next-launch" / "prices.json"
-    next_plan = v2._prepare_launch_price_refresh("codex", WORKSPACE, services, next_cache)
+    next_plan = v2._prepare_launch_price_refresh(
+        "codex", WORKSPACE, services, next_cache, prompt_route_launch=True
+    )
     assert next_plan.join_timeout is None
     assert read_price_cache(next_cache) == {custom: old_price, MAIN: hosted_price}
 
@@ -1553,6 +1567,7 @@ def test_savings_only_app_server_does_not_block_on_unused_prices(tmp_path, monke
         "token",
         [MAIN],
         interactive=False,
+        prompt_route_launch=False,
         file_writes=SessionFileWrites(),
     ):
         assert not codex_savings.config_path(controls).exists()
@@ -1565,9 +1580,11 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     started = threading.Event()
     stop = threading.Event()
     finished = threading.Event()
+    get_paths = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
             # The query endpoint answers 404 while its flag is off; the trickling GET follows.
             self.send_response(404)
             self.send_header("Content-Length", "0")
@@ -1575,6 +1592,7 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
             self.close_connection = True
 
         def do_GET(self):
+            get_paths.append(self.path)
             self.send_response(200)
             self.end_headers()
             started.set()
@@ -1600,14 +1618,23 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     controls = tmp_path / "env.json"
     controls.write_text("{}")
     writes = SessionFileWrites()
+    workspace = f"http://127.0.0.1:{server.server_port}"
     try:
+        # Keep one-time HTTP client initialization outside the short refresh budget.
+        _, reason = databricks._http_post_json(
+            f"{workspace}{databricks._ENDPOINT_RATES_QUERY_API_PATH}",
+            "token",
+            {"model_sources": [model]},
+        )
+        assert reason is not None and reason.startswith("HTTP 404")
         before = time.monotonic()
         with v2._codex_savings_launch(
-            {"workspace": f"http://127.0.0.1:{server.server_port}"},
+            {"workspace": workspace},
             controls,
             "token",
             [model],
             interactive=False,
+            prompt_route_launch=True,
             file_writes=writes,
         ) as refresh:
             elapsed = time.monotonic() - before
@@ -1615,6 +1642,12 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
             # metadata or rates responses that keep sending bytes.
             assert elapsed < 1
             assert started.wait(1)
+            expected_path = (
+                databricks._LEGACY_ENDPOINT_RATES_API_PATH
+                if model.startswith("system.ai.")
+                else "/api/2.1/unity-catalog/model-services/"
+            )
+            assert any(path.startswith(expected_path) for path in get_paths)
         assert refresh is not None
         # End the trickling response before teardown so the abandoned refresh finishes and
         # cannot publish after close or leak into later tests.
@@ -1654,6 +1687,7 @@ def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypat
             "token",
             [MAIN],
             interactive=False,
+            prompt_route_launch=True,
             file_writes=writes,
         ) as refresh:
             # The join bound, not the fetch, ends the app-server wait.
@@ -1765,6 +1799,7 @@ def test_bounded_price_refresh_reserves_time_for_hosted_rates(
                 "token",
                 models,
                 interactive=interactive,
+                prompt_route_launch=True,
                 file_writes=writes,
             ):
                 # Later prompt-route launches can skip the foreground wait after a
@@ -1840,6 +1875,7 @@ def test_orchestrated_app_server_reuses_prices_across_launches(tmp_path, monkeyp
                 "token",
                 models,
                 interactive=False,
+                prompt_route_launch=True,
                 file_writes=writes,
             ):
                 pass
@@ -1875,6 +1911,7 @@ def test_orchestrated_app_server_does_not_refetch_unpriced_service(tmp_path, mon
                 "token",
                 [MAIN],
                 interactive=False,
+                prompt_route_launch=True,
                 file_writes=writes,
             ):
                 pass
@@ -1890,6 +1927,7 @@ def test_orchestrated_app_server_does_not_refetch_unpriced_service(tmp_path, mon
             "token",
             [MAIN],
             interactive=False,
+            prompt_route_launch=True,
             file_writes=writes,
         ):
             pass
@@ -1929,6 +1967,7 @@ def test_unpriced_service_survives_later_partial_price_refresh(tmp_path, monkeyp
                 "token",
                 models,
                 interactive=False,
+                prompt_route_launch=True,
                 file_writes=writes,
             ):
                 pass
@@ -1991,6 +2030,7 @@ def test_orchestrated_app_server_retries_only_failed_price_fetches(
                 "token",
                 [model, MAIN] if definitive else [model],
                 interactive=False,
+                prompt_route_launch=True,
                 file_writes=writes,
             ):
                 pass
@@ -2045,6 +2085,7 @@ def test_orchestrated_app_server_refreshes_only_missing_prices(tmp_path, monkeyp
             "token",
             [MAIN, "system.ai.gpt-6-luna"],
             interactive=False,
+            prompt_route_launch=True,
             file_writes=writes,
         ):
             assert read_price_cache(cache) is not None
@@ -2056,6 +2097,7 @@ def test_orchestrated_app_server_refreshes_only_missing_prices(tmp_path, monkeyp
             "token",
             [MAIN, "system.ai.gpt-6-luna"],
             interactive=False,
+            prompt_route_launch=True,
             file_writes=writes,
         ):
             assert read_price_cache(cache) is not None
@@ -2065,26 +2107,35 @@ def test_orchestrated_app_server_refreshes_only_missing_prices(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize(
-    "selector,interactive,expected,refresh",
+    "selector,interactive,expected,refresh,rate_wait",
     [
-        (None, True, False, False),
-        ("subagent_orch_v0", True, False, True),
-        ("subagent_orch_v0", False, False, True),
-        ("subagent_auto_savings_v0_claude_only", True, False, False),
-        ("subagent_auto_savings_v0", True, True, True),
-        ("subagent_auto_savings_v0", False, False, True),
-        ("subagent_orch_savings_v0_blind_subagent_model", True, True, True),
-        ("subagent_orch_savings_v0_blind_subagent_model", False, False, True),
+        (None, True, False, False, False),
+        ("subagent_orch_v0", True, False, True, False),
+        ("subagent_orch_v0", False, False, True, False),
+        ("subagent_auto_savings_v0_claude_only", True, False, False, False),
+        ("subagent_auto_savings_v0", True, True, True, False),
+        ("subagent_auto_savings_v0", False, False, True, False),
+        ("subagent_orch_savings_v0_blind_subagent_model", True, True, True, False),
+        ("subagent_orch_savings_v0_blind_subagent_model", False, False, True, False),
+        # The per-prompt route's revisions price their first turn, so only they wait.
+        ("subagent_orch_v3", True, False, True, True),
+        ("subagent_orch_savings_v2_blind_subagent_model", True, True, True, True),
     ],
 )
 def test_launch_refreshes_prices_for_savings_or_orchestration(
-    tmp_path, monkeypatch, selector, interactive, expected, refresh
+    tmp_path, monkeypatch, selector, interactive, expected, refresh, rate_wait
 ):
     monkeypatch.delenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, raising=False)
     monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     if selector:
         monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, selector)
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
+    with routing_config.version_scope():
+        previous = routing_config.apply_config(agent=routing_config.AGENT_CODEX)
+        try:
+            assert v2._launch_prompt_route(v2.AGENT_CODEX, [], None).rate_wait is rate_wait
+        finally:
+            v2.restore_smart_routing_env(previous)
     requests = []
 
     def endpoint_rates(workspace, token, models, **_kwargs):
@@ -2124,6 +2175,7 @@ def test_launch_refreshes_prices_for_savings_or_orchestration(
                 "catalog.schema.custom",
             ],
             interactive=interactive,
+            prompt_route_launch=rate_wait,
             file_writes=writes,
         ),
     ):

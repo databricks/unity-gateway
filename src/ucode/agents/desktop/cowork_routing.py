@@ -35,7 +35,13 @@ from ucode.smart_routing import (
     session_log,
 )
 from ucode.smart_routing.attachment_context import routing_payload_within
-from ucode.smart_routing.config import resolve_environment
+from ucode.smart_routing.config import (
+    known_revision,
+    resolve_environment,
+    selected_version,
+    with_default_version,
+)
+from ucode.smart_routing.deadline import commit
 from ucode.state_file import read_state_file
 from ucode.workspace import state_workspace_key, workspace_id_args, workspace_key
 
@@ -47,7 +53,7 @@ ORCHESTRATOR_NOTE = (
 CONFIG_FILENAME = "cowork-routing.json"
 HOOK_COMMAND = "cowork-router-hook"
 PLUGIN_NAME = "ug"
-ROUTE_TIMEOUT_SECONDS = routing.REQUEST_TIMEOUT_S
+ROUTE_TIMEOUT_SECONDS = routing.SPAWN_ROUTE_BUDGET_S
 HOOK_TIMEOUT_SECONDS = 60
 MAX_VALIDATION_SESSIONS = 128
 
@@ -61,11 +67,15 @@ def is_enabled(state: dict) -> bool:
     return agent.get("smart_routing_enabled") is True
 
 
-def configuration(state: dict, profile: dict | None) -> dict | None:
+def configuration(
+    state: dict, profile: dict | None, *, attachment_opt_out: bool = False
+) -> dict | None:
     if not is_enabled(state):
         return None
     if profile is None or state.get("custom_oauth"):
         raise RuntimeError("Configure a supported Unity Gateway Desktop profile before routing.")
+    # Desktop hooks have no launch record or session file; resolve the revision here.
+    revision = selected_version(with_default_version())
     return {
         "version": 1,
         "workspace": state["workspace"],
@@ -79,9 +89,14 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         # the live env. The raw env read would miss a SMART_ROUTER_CONFIG_VERSION
         # preset the configure flow never expanded, so resolve it here; a preset
         # change needs a reconfigure to reach Desktop, as with router_name.
+        # Without a selector, the shell's own resolution applies.
         "policy_version": routing.configured_policy_version(
             resolve_environment(agent=AGENT_CLAUDE)
         ),
+        # Named for its only use: the policy above keeps the shell resolution a CLI launch shipped.
+        "attachment_revision": revision,
+        # Desktop hooks inherit no shell env; reconfigure to change.
+        "attachment_opt_out": attachment_opt_out,
     }
 
 
@@ -293,7 +308,9 @@ def _validation_path(config: dict, payload: dict) -> Path | None:
     return directory / f"{key}.json"
 
 
-def _validate_models(config: dict, token: str, *, retry_on_timeout: bool) -> dict:
+def _validate_models(
+    config: dict, token: str, *, retry_on_timeout: bool, timeout: float | None = None
+) -> dict:
     # Only SessionStart has the 60 s hook budget that covers a second deadline; a retry
     # that also times out still disables the session, and a spawn must not wait for one.
     return route_validation.validate(
@@ -303,10 +320,13 @@ def _validate_models(config: dict, token: str, *, retry_on_timeout: bool) -> dic
         router_name=config["router_name"],
         provider=_provider(config),
         retry_on_timeout=retry_on_timeout,
+        timeout=route_validation.VALIDATION_TIMEOUT_SECONDS if timeout is None else timeout,
     )
 
 
-def _validated(config: dict, payload: dict, token: str, controls_config: dict) -> bool:
+def _validated(
+    config: dict, payload: dict, token: str, controls_config: dict, timeout: float | None = None
+) -> bool | None:
     path = _validation_path(controls_config, payload)
     inputs = _validation_path(config, payload)
     if path is None or inputs is None:
@@ -314,7 +334,16 @@ def _validated(config: dict, payload: dict, token: str, controls_config: dict) -
     verdict = config_io.read_json_safe(path)
     if verdict.get("routing_inputs_key") != inputs.stem:
         retry = payload.get("hook_event_name") == "SessionStart"
-        verdict = _validate_models(config, token, retry_on_timeout=retry)
+        verdict = _validate_models(config, token, retry_on_timeout=retry, timeout=timeout)
+        # A check the spawn's budget cut short says nothing about the models: it caches and
+        # disables nothing, so the next spawn can check again.
+        truncated = timeout is not None and timeout < route_validation.VALIDATION_TIMEOUT_SECONDS
+        if (
+            truncated
+            and verdict.get("validation_failure_reason")
+            == route_validation.TIMED_OUT_FAILURE_REASON
+        ):
+            return None
         verdict = {**verdict, "routing_inputs_key": inputs.stem}
         config_io.atomic_write_json(path, verdict)
         _prune_cache(path.parent)
@@ -360,7 +389,7 @@ def _selection_failure(reason: str | None) -> dict:
     if status := re.match(r"router returned HTTP \d{3}\b", reason or ""):
         detail = "the " + status.group()
     elif re.search(r"timed out|timeout", reason or "", re.IGNORECASE):
-        detail = f"the router request timed out after {ROUTE_TIMEOUT_SECONDS:g} seconds"
+        detail = f"spawn routing timed out after {ROUTE_TIMEOUT_SECONDS:g} seconds"
     elif (reason or "").startswith("router request failed:"):
         detail = "the router could not be reached"
     else:
@@ -397,10 +426,34 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         return {}
     if not config.get("models"):
         return {}
-    if config["use_pat"]:
-        ensure_pat_bearer(config["profile"])
-    token = get_databricks_token(config["workspace"], config["profile"])
-    if not _validated(config, payload, token, controls_config):
+
+    def authorize(deadline: float | None = None) -> tuple[str, bool | None]:
+        if config["use_pat"]:
+            ensure_pat_bearer(config["profile"])
+        token = get_databricks_token(config["workspace"], config["profile"])
+        # Validation takes what authentication left of the spawn's budget, measured after it.
+        timeout = None if deadline is None else max(0.001, deadline - time.monotonic())
+        return token, _validated(config, payload, token, controls_config, timeout)
+
+    if event == "SessionStart":
+        token, validated = authorize()
+    else:
+        # A spawn's auth and model validation share its routing budget with selection.
+        started = time.monotonic()
+        deadline = started + ROUTE_TIMEOUT_SECONDS
+        # Validation takes only the budget auth left, so it cannot outlive the spawn.
+        checked = routing.run_within(deadline, lambda: authorize(deadline))
+        # A validation the budget cut short is the spawn's timeout, not a model-list failure.
+        if checked is None or checked[1] is None:
+            with metrics.subagent_routing():
+                routing.report_spawn_timeout(started)
+            # The selection path rechecks the same control: routing turned off mid-check
+            # is a quiet skip, not a timeout the user is told about.
+            if not _enabled(controls_config, payload):
+                return {}
+            return _selection_failure(routing.SPAWN_ROUTE_TIMED_OUT_REASON)
+        token, validated = checked
+    if not validated:
         return (
             {
                 "systemMessage": "Cowork Smart Routing could not validate this model list. Continuing with normal delegation."
@@ -430,24 +483,43 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     )
     selection_error: str | None = None
 
-    def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
+    def settled(reason: str | None) -> None:
+        # The boundary hands over the reason it settled on; a late worker cannot swap its own in.
         nonlocal selection_error
+        selection_error = reason
+
+    def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         policy_version = config.get("policy_version")
+        revision = config.get("attachment_revision")
         # The child's task text drives the attachment payload; the child's
         # session id is not known at spawn time, so the payload's session id is
         # the parent the child inherits items from. The resolver's time comes
-        # out of the request timeout.
-        attachments, request_timeout = routing_payload_within(
-            ROUTE_TIMEOUT_SECONDS, task, None, payload.get("session_id"), agent=AGENT_CLAUDE
-        )
-        decision, selection_error = routing.select_route(
+        # out of what the spawn's deadline has left.
+        attachments = None
+        request_timeout = ROUTE_TIMEOUT_SECONDS
+        # A missing or unknown saved revision fails closed: the legacy flag
+        # fallback is for CLI launches, not Cowork's saved-revision boundary.
+        if not config.get("attachment_opt_out") and known_revision(revision):
+            attachments, request_timeout = routing_payload_within(
+                max(0.0, deadline - time.monotonic()),
+                task,
+                None,
+                payload.get("session_id"),
+                agent=AGENT_CLAUDE,
+                revision=revision,
+                desktop=True,
+            )
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return routing.BUDGET_SPENT
+        decision, reason = routing.select_route(
             config["workspace"],
             token,
             task,
             routing.route_options_for(config["models"], "claude"),
             router_name=config["router_name"],
             provider=_provider(config),
-            timeout=request_timeout,
+            timeout=min(request_timeout, remaining),
             attribution_headers=attribution,
             # Cowork hook payloads carry the same session transcript_path as Claude Code.
             policy_version=policy_version,
@@ -456,40 +528,56 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
             ),
             attachment_context=attachments,
         )
-        return decision, selection_error
+        return decision, reason
 
     route = routing.resolve_spawn_route(
         payload,
         is_spawn_agent=claude_routing.is_spawn_agent_tool,
         decision_fn=select_child_route,
         model_id_mapper=lambda model: model,
+        deadline=deadline,
+        settled=settled,
     )
     if not _enabled(controls_config, payload):
         return {}
     if route is None:
-        return _selection_failure(selection_error)
+        # The settled outcome decides: an in-time reason is reported, and no in-time reason
+        # means the selection missed the deadline.
+        return _selection_failure(selection_error or routing.SPAWN_ROUTE_TIMED_OUT_REASON)
     if route.decision.reasoning_effort is not None:
         # Cowork rewrites only the spawn model, never the effort, so the record
         # must not claim one the child never ran with.
         route = replace(route, decision=replace(route.decision, reasoning_effort=None))
     display_model = (config.get("model_display_names") or {}).get(route.routed_model)
     display_model = display_model or routing.unwrap_anthropic_gateway_model(route.routed_model)
-    session_log.append_decision(
-        COWORK_HARNESS,
-        payload,
-        route.task,
-        route.decision,
-        route.routed_model,
-        routing_ms=round((time.monotonic() - started) * 1000),
-        display_model=display_model,
-        candidate_display_names=config.get("model_display_names"),
+
+    def record(_applied: dict, deadline_s: float | None) -> None:
+        session_log.append_decision(
+            COWORK_HARNESS,
+            payload,
+            route.task,
+            route.decision,
+            route.routed_model,
+            routing_ms=round((time.monotonic() - started) * 1000),
+            display_model=display_model,
+            candidate_display_names=config.get("model_display_names"),
+            deadline=deadline_s,
+        )
+        session_log.append_cowork_display(payload, deadline_s)
+
+    # A late pick is neither applied nor recorded. The record waits no longer than the budget.
+    published = commit(
+        deadline,
+        lambda: {
+            "model": route.routed_model,
+            "display_model": display_model,
+            "rationale": route.decision.rationale,
+        },
+        record=record,
     )
-    session_log.append_cowork_display(payload)
-    return {
-        "model": route.routed_model,
-        "display_model": display_model,
-        "rationale": route.decision.rationale,
-    }
+    if published is None:
+        return _selection_failure(routing.SPAWN_ROUTE_TIMED_OUT_REASON)
+    return published
 
 
 def _eligible_spawn(payload: dict) -> bool:

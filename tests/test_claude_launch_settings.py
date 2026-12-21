@@ -25,7 +25,7 @@ PINNED_MODEL = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
 
 def test_auto_window_respects_limits_and_native_settings(tmp_path, monkeypatch):
     path = tmp_path / "settings.json"
-    monkeypatch.setattr(claude, "native_settings_paths", lambda: (path,))
+    monkeypatch.setattr(claude, "native_settings_paths", lambda **kwargs: (path,))
     models = ["small", "large", "managed", "unlisted-limit"]
     rows = [{"model": model, "autoModel": auto_variant({"model": model})} for model in models]
     catalog = AnthropicModelCatalog(
@@ -126,6 +126,7 @@ def test_windows_relayed_settings_and_proxy_are_cleaned_up(
 ):
     saved_path, original = large_settings
     saved_bytes = saved_path.read_bytes()
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     server = SimpleNamespace(
         server_address=("127.0.0.1", 12345),
         serve_forever=lambda: None,
@@ -152,12 +153,12 @@ def test_windows_relayed_settings_and_proxy_are_cleaned_up(
             "apiKeyHelper": "",
             "env": {
                 **original["env"],
-                "ANTHROPIC_AUTH_TOKEN": "",
-                "ANTHROPIC_API_KEY": "",
+                **dict.fromkeys(claude.CLAUDE_BLANKED_ENV_KEYS, ""),
+                "CLAUDE_CODE_OAUTH_TOKEN": "",
             },
             **caller,
         }
-        assert argv[1:3] == ["--setting-sources", "project,local"]
+        assert "--setting-sources" not in argv
         if spawn_failure:
             raise OSError("could not start Claude")
 
@@ -264,17 +265,22 @@ def test_relayed_inline_settings_are_private_and_cleaned_up(large_settings, monk
     saved_path.write_text(json.dumps({"env": {"UNRELATED_SECRET": "saved-secret"}}))
     monkeypatch.setattr(claude, "current_os", lambda: platform)
     caller = {"hooks": {"SessionStart": [{"hooks": [{"type": "command"}]}]}}
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "private-oauth-token")
 
     with claude._claude_launch_argv(
         "claude", ["--settings", json.dumps(caller)], relayed=True
     ) as argv:
         settings_path = Path(argv[argv.index("--settings") + 1])
-        assert all("saved-secret" not in argument for argument in argv)
+        assert all(
+            "saved-secret" not in argument and "private-oauth-token" not in argument
+            for argument in argv
+        )
         assert not argv[argv.index("--settings") + 1].startswith("{")
         if sys.platform != "win32":
             assert settings_path.stat().st_mode & 0o777 == 0o600
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
         assert settings["env"]["UNRELATED_SECRET"] == "saved-secret"
+        assert settings["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "private-oauth-token"
         assert settings["hooks"] == caller["hooks"]
     assert not settings_path.parent.exists()
 
@@ -307,7 +313,7 @@ def _launch_for_sandbox(
     if user_settings is not None:
         user_path.write_text(json.dumps(user_settings), encoding="utf-8")
     monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", ucode_path)
-    monkeypatch.setattr(claude, "native_settings_paths", lambda: (user_path,))
+    monkeypatch.setattr(claude, "native_settings_paths", lambda **kwargs: (user_path,))
     monkeypatch.setattr(claude, "ensure_hooks_modules_gate", lambda: None)
     monkeypatch.setattr(claude, "_resolve_launch_binary", lambda _binary: "native-claude")
     monkeypatch.setattr(claude, "use_server_side_web_search", lambda _state: False)

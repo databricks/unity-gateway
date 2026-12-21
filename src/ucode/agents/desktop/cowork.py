@@ -14,10 +14,13 @@ from urllib.parse import unquote
 from ucode import config_io, managed_files
 from ucode.agents.desktop import cowork_routing
 from ucode.agents.desktop.claude import claude_desktop_root_directory, desktop_mcp_configuration
+from ucode.constants import AGENT_CLAUDE
 from ucode.databricks import build_mcp_proxy_argv
 from ucode.mcp_connection_login import connection_from_url
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.skills_state import records_for_scope
+from ucode.smart_routing.attachment_context import check_resolver_trust_once
+from ucode.smart_routing.config import attachment_context_opt_out_kept
 from ucode.ui import print_warning
 from ucode.workspace import workspace_id_args
 
@@ -27,6 +30,7 @@ PLUGIN_DISPLAY_NAME = "ug"
 PLUGIN_ID = f"{PLUGIN_NAME}@{MARKETPLACE_NAME}"
 LEGACY_PLUGIN_ID = f"unity-gateway@{MARKETPLACE_NAME}"
 STATE_FILENAME = "claude-cowork.json"
+ATTACHMENT_OPT_OUT_FILENAME = "cowork-attachment-opt-out.json"
 MARKETPLACE_DIRECTORY_NAME = "claude-cowork-marketplace"
 CONNECTOR_SKILL_NAME = "unity-gateway-connectors"
 SESSION_START_HOOK_TIMEOUT_SECONDS = 30
@@ -119,6 +123,31 @@ def _code_config_root() -> Path:
     )
 
 
+def _attachment_opt_out_path() -> Path:
+    return config_io.APP_DIR / ATTACHMENT_OPT_OUT_FILENAME
+
+
+def attachment_opt_out_saved() -> bool:
+    return _attachment_opt_out_path().is_file()
+
+
+def _sync_attachment_opt_out() -> bool:
+    """Keep the privacy opt-out outside the generated plugin so regeneration preserves it.
+
+    An exported off value sets it, a true value clears it, an unset flag keeps it,
+    and `revert_cowork` removes it with the rest of UG's Cowork state.
+    """
+    path = _attachment_opt_out_path()
+    opted_out = attachment_context_opt_out_kept(path.is_file())
+    if config_io.is_dry_run():
+        return opted_out
+    if opted_out:
+        config_io.atomic_write_json(path, {"version": 1})
+    else:
+        path.unlink(missing_ok=True)
+    return opted_out
+
+
 def configure_cowork(
     state: dict, mcp_servers: list[dict], *, sync_plugin: bool = True, require_routing: bool = False
 ) -> bool:
@@ -152,8 +181,11 @@ def configure_cowork(
     with desktop_mcp_configuration(workspace, mcp_config) as desktop_profile:
         if not sync_plugin:
             return False
+        opted_out = _sync_attachment_opt_out()
         try:
-            routing_config = cowork_routing.configuration(state, desktop_profile)
+            routing_config = cowork_routing.configuration(
+                state, desktop_profile, attachment_opt_out=opted_out
+            )
         except RuntimeError as exc:
             if require_routing:
                 raise
@@ -193,6 +225,12 @@ def configure_cowork(
             {"version": 1, "cowork_root": str(cowork_root)},
         )
         _install_plugin(cowork_root, marketplace_root)
+        if routing_config and not opted_out:
+            # Desktop hooks cannot show the notice; configure is the one Cowork surface the
+            # user sees, and the hooks load the default directory, not the shell's.
+            check_resolver_trust_once(
+                AGENT_CLAUDE, routing_config["attachment_revision"], hooks_read_shell_env=False
+            )
     return True
 
 
@@ -222,6 +260,10 @@ def revert_cowork() -> bool:
         changed = True
     if state_path.exists():
         state_path.unlink()
+        changed = True
+    opt_out = _attachment_opt_out_path()
+    if opt_out.is_file():
+        opt_out.unlink()
         changed = True
     cowork_routing.clear_session_cache()
     return changed

@@ -96,6 +96,7 @@ from ucode.managed_files import (
     machine_managed_file_is_trusted,
     machine_wide_only,
     managed_file_conflicts,
+    managed_file_has_changes,
     managed_file_is_verified,
     managed_file_scope,
     managed_file_snapshots,
@@ -105,10 +106,13 @@ from ucode.managed_files import (
     managed_writes_allowed,
     mark_managed_file_verified,
     plan_settings_passthrough,
+    preserve_sessions,
+    privileged_files_have_changes,
     published_agent_config_used,
     read_managed_file,
     reconcile_managed_file,
     reconcile_privileged_files,
+    record_preserve_sessions_skip,
     record_settings_passthrough,
     record_ug_picker,
     record_ug_tracing,
@@ -215,6 +219,11 @@ def _parse_version(value: str) -> tuple[int, int, int] | None:
         return None
     major, minor, patch = match.groups()
     return int(major), int(minor), int(patch)
+
+
+def smart_routing_version_supported(version: str) -> bool:
+    parsed = _parse_version(version)
+    return parsed is not None and parsed >= MINIMUM_CLAUDE_VERSION
 
 
 def minimum_version_error() -> str | None:
@@ -361,7 +370,14 @@ CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY
 CLAUDE_BLANKED_CREDENTIAL_PATHS = [["env", key] for key in CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS]
 # Provider switches Claude Code also honors from the shell or user settings; a stale one left over
 # from using the provider directly routes around the gateway. ug blanks them like the credentials.
-CLAUDE_BLANKED_PROVIDER_ENV_KEYS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
+CLAUDE_BLANKED_PROVIDER_ENV_KEYS = (
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "CLAUDE_CODE_USE_MANTLE",
+)
 CLAUDE_BLANKED_ENV_KEYS = CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS + CLAUDE_BLANKED_PROVIDER_ENV_KEYS
 CLAUDE_BLANKED_ENV_PATHS = [["env", key] for key in CLAUDE_BLANKED_ENV_KEYS]
 CLAUDE_MANAGED_PICKER_KEYS = ("modelPicker",)
@@ -413,9 +429,6 @@ CLAUDE_RELAY_CREDENTIAL_HEADER_NAMES = frozenset(
         "set-cookie",
     }
 )
-# Relayed drops the user scope to deliberately omit stale credentials. Only applied to relayed
-# launches — normal launches keep loading user settings (hooks/permissions) as before.
-_RELAYED_SETTING_SOURCES = "project,local"
 
 
 def _apply_managed_header_lines(
@@ -686,6 +699,14 @@ def cleanup_auto_configuration(*, alias_targets: dict[str, str] | None = None) -
                 "Remove its Auto settings at the link target and retry."
             )
     ordered_paths = sorted(changed, key=lambda path: path != CLAUDE_USER_SETTINGS_PATH)
+    if preserve_sessions():
+        gated = [
+            path for path in ordered_paths if path in (managed_path, CLAUDE_USER_SETTINGS_PATH)
+        ]
+        if gated:
+            for path in gated:
+                record_preserve_sessions_skip("claude", str(path))
+            return
     for path in ordered_paths:
         document = changed[path]
         try:
@@ -748,6 +769,11 @@ def _managed_relayed_conflicts(
             conflicts.append("env.ANTHROPIC_CUSTOM_HEADERS")
         for key in CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS:
             if env.get(key):
+                conflicts.append(f"env.{key}")
+        for key in CLAUDE_BLANKED_PROVIDER_ENV_KEYS:
+            value = env.get(key)
+            enabled = env_bool(key, {key: value}) if isinstance(value, str) else bool(value)
+            if enabled:
                 conflicts.append(f"env.{key}")
     if fixed_relay and conflicts:
         return _fixed_relay_conflicts(path, settings, conflicts, expected_headers)
@@ -1351,6 +1377,12 @@ def user_stdio_mcp_entry(argv: list[str], *, always_load: bool = False) -> dict:
     return entry
 
 
+def claude_user_settings_path() -> Path:
+    """Return the user settings path for Claude's active config directory."""
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(config_dir) / "settings.json" if config_dir else CLAUDE_USER_SETTINGS_PATH
+
+
 def claude_code_config_path() -> Path:
     """Claude Code's global config file (user-scope ``mcpServers``, feature cache, auth state):
     ``$CLAUDE_CONFIG_DIR/.claude.json`` when that env var is set (the ``claude`` CLI honors it),
@@ -1386,7 +1418,10 @@ def _update_claude_config(path: Path, mutate: Callable[[dict], bool]) -> bool:
     if is_dry_run():
         config = _read_claude_config_for_rewrite(path)
         if config is not None and mutate(config):
-            write_json_file(path, config)
+            if preserve_sessions():
+                record_preserve_sessions_skip("claude", str(path))
+            else:
+                write_json_file(path, config)
         return config is not None
     ensure_parent_dir(path)
     try:
@@ -1395,9 +1430,12 @@ def _update_claude_config(path: Path, mutate: Callable[[dict], bool]) -> bool:
             try:
                 config = _read_claude_config_for_rewrite(path)
                 if config is not None and mutate(config):
-                    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
-                    atomic_write_json(path, config)
-                    os.chmod(path, mode)
+                    if preserve_sessions():
+                        record_preserve_sessions_skip("claude", str(path))
+                    else:
+                        mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+                        atomic_write_json(path, config)
+                        os.chmod(path, mode)
                 return config is not None
             finally:
                 release_file_lock(lock_file)
@@ -1472,20 +1510,29 @@ def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
     If the file exists but can't be parsed as a JSON object, we must not clobber it. Defer to the
     CLI when available; otherwise report the invalid config."""
     removed: set[str] = set()
+    path = claude_code_config_path()
 
     def mutate(config: dict) -> bool:
-        servers = config.get("mcpServers")
-        if not isinstance(servers, dict):
-            servers = {}
-        removed.update(name for name in remove if name in servers)
+        had_key = "mcpServers" in config and isinstance(config.get("mcpServers"), dict)
+        servers = copy.deepcopy(config["mcpServers"]) if had_key else {}
+        before = copy.deepcopy(servers)
+        pending_removed = {name for name in remove if name in servers}
         for name in remove:
             servers.pop(name, None)
         servers.update(add)
+        if servers == before and (had_key or not add):
+            return False
+        if preserve_sessions():
+            record_preserve_sessions_skip("claude", str(path))
+            return False
+        removed.update(pending_removed)
         config["mcpServers"] = servers
         return True
 
-    path = claude_code_config_path()
     if not _update_claude_config(path, mutate):
+        if (add or remove) and preserve_sessions():
+            record_preserve_sessions_skip("claude", str(path))
+            return set()
         if shutil.which("claude") is None:
             raise RuntimeError(
                 f"Claude Code config at {path} is invalid. Fix it or install the CLI."
@@ -1590,6 +1637,9 @@ def reconcile_managed_mcp(
     # Nothing to change: never create or rewrite the file just to restate it.
     if desired == existing:
         return True
+    if preserve_sessions():
+        record_preserve_sessions_skip("claude", str(path))
+        return False
     owned_paths = [[MANAGED_MCP_SETTINGS_KEY]]
     if admin_allowlist is not None:
         owned_paths.append([CLAUDE_ALLOWED_MCP_SERVERS_KEY])
@@ -1815,12 +1865,7 @@ def _prepare_external_web_search_args(state: dict, tool_args: list[str]) -> list
         raise _external_search_conflict("managed MCP scope cannot be inspected on this platform")
     if managed_path.with_name("managed-mcp.json").exists():
         raise _external_search_conflict("managed-mcp.json has exclusive control over MCP servers")
-    user_settings = (
-        Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
-        if os.environ.get("CLAUDE_CONFIG_DIR")
-        else CLAUDE_USER_SETTINGS_PATH
-    )
-    settings_paths = [managed_path, user_settings, CLAUDE_SETTINGS_PATH]
+    settings_paths = [managed_path, claude_user_settings_path(), CLAUDE_SETTINGS_PATH]
     settings_paths.extend(sorted(managed_path.with_name("managed-settings.d").glob("*.json")))
     for directory in directories:
         settings_paths.extend(
@@ -2447,15 +2492,18 @@ def write_tool_config(
             web_search_profile,
         )
         if not _web_search_mcp_is_current(state, web_search_entry):
-            # Registration runs multiple `claude mcp` subprocesses and can take several seconds.
-            registration_success = _register_web_search_mcp(
-                state["workspace"],
-                web_search_model,
-                web_search_profile,
-                previous_entry=state.get(WEB_SEARCH_MCP_STATE_KEY),
-            )
-            if registration_success:
-                state[WEB_SEARCH_MCP_STATE_KEY] = web_search_entry
+            if preserve_sessions():
+                record_preserve_sessions_skip("claude", str(claude_code_config_path()))
+            else:
+                # Registration runs multiple `claude mcp` subprocesses and can take several seconds.
+                registration_success = _register_web_search_mcp(
+                    state["workspace"],
+                    web_search_model,
+                    web_search_profile,
+                    previous_entry=state.get(WEB_SEARCH_MCP_STATE_KEY),
+                )
+                if registration_success:
+                    state[WEB_SEARCH_MCP_STATE_KEY] = web_search_entry
 
     # Persist relayed mode + proxy port so launch() wires the refresh proxy and
     # subscription login; cleared on a non-relayed launch.
@@ -2643,6 +2691,7 @@ CLAUDE_HEADER_MOD_PATHS = [
     ["enabledPlugins", CLAUDE_HEADER_MOD_ID],
     ["enabledPlugins", CLAUDE_ROUTER_MOD_ID],
     ["prependPlugins"],
+    ["appendPlugins"],
 ]
 
 
@@ -2684,6 +2733,9 @@ def managed_mod_files(root: Path) -> dict[Path, str]:
     mods = Path(__file__).with_name("claude_mods")
     for name, origin in (
         ("register.ts", recipe_mod / "register.ts"),
+        ("request_gate.ts", recipe_mod / "request_gate.ts"),
+        ("route_classifier.ts", recipe_mod / "route_classifier.ts"),
+        ("recipe_ownership.ts", recipe_mod / "recipe_ownership.ts"),
         ("constants.ts", mods / "constants.ts"),
         ("extra-body.ts", mods / "extra-body.ts"),
         ("routing-state.ts", mods / "routing-state.ts"),
@@ -2693,7 +2745,7 @@ def managed_mod_files(root: Path) -> dict[Path, str]:
 
 
 def enable_managed_mods(settings: dict, root: Path, mod_ids: tuple[str, ...]) -> dict:
-    """Enable ug's managed mods from ``root`` and run them ahead of every user's mod, in order.
+    """Enable ug's managed mods, with recipe attribution after user model rewrites.
 
     Also the managed run's enablement contract: ``published_agent_config`` enables the recipe
     mod in the settings it composes, which a plain launch never writes.
@@ -2711,15 +2763,21 @@ def enable_managed_mods(settings: dict, root: Path, mod_ids: tuple[str, ...]) ->
     prepend = settings.get("prependPlugins")
     prepend = prepend if isinstance(prepend, list) else [_CLAUDE_GUARD_MOD_ID]
     settings["prependPlugins"] = [
-        *mod_ids,
+        *(mod_id for mod_id in mod_ids if mod_id != CLAUDE_ROUTER_MOD_ID),
         *(entry for entry in prepend if entry not in mod_ids),
     ]
+    if CLAUDE_ROUTER_MOD_ID in mod_ids:
+        append = settings.get("appendPlugins")
+        append = append if isinstance(append, list) else []
+        settings["appendPlugins"] = [
+            *(entry for entry in append if entry != CLAUDE_ROUTER_MOD_ID),
+            CLAUDE_ROUTER_MOD_ID,
+        ]
     return settings
 
 
 def _enable_header_mod(settings: dict, root: Path | None) -> dict:
-    """Enable ug's managed mods in the managed file and run them ahead of every user's mod: the
-    header mod first, then the recipe mod, which re-applies the recipe before each request."""
+    """Enable the header mod before user mods and the recipe mod after them."""
     if root is None:
         return settings
     return enable_managed_mods(settings, root, (CLAUDE_HEADER_MOD_ID, CLAUDE_ROUTER_MOD_ID))
@@ -2828,14 +2886,18 @@ def header_mod_active(*, require_current: bool = False) -> bool:
 
 
 def recipe_mod_active() -> bool:
-    """Whether the recipe mod is enabled with ug's current files, so routed requests carry one.
-
-    Without it a routed launch sends no recipe: the mod alone writes the extra body, since the
-    session mod's own write is what Claude's guard denies to the user tier.
-    """
+    """Whether the current recipe mod runs after user model rewrites."""
     settings = _managed_settings_doc()
-    return settings is not None and _managed_mod_current(
-        settings, _installed_header_mod_root(), CLAUDE_ROUTER_MOD_ID
+    if settings is None:
+        return False
+    append = settings.get("appendPlugins")
+    prepend = settings.get("prependPlugins")
+    return (
+        isinstance(append, list)
+        and bool(append)
+        and append[-1] == CLAUDE_ROUTER_MOD_ID
+        and (not isinstance(prepend, list) or CLAUDE_ROUTER_MOD_ID not in prepend)
+        and _managed_mod_current(settings, _installed_header_mod_root(), CLAUDE_ROUTER_MOD_ID)
     )
 
 
@@ -2899,7 +2961,11 @@ def _settle_blank_env_keys(desired: dict, existing: dict, *, add: bool) -> None:
 
 def _is_shared_claude_list(path: list[str]) -> bool:
     """Lists IT and ug also write to in the managed file, so the admin's entries merge into them."""
-    return path == CLAUDE_PERMISSIONS_DENY_PATH or (len(path) == 2 and path[0] == "hooks")
+    return (
+        path == CLAUDE_PERMISSIONS_DENY_PATH
+        or path in (["prependPlugins"], ["appendPlugins"])
+        or (len(path) == 2 and path[0] == "hooks")
+    )
 
 
 def _warn_if_settings_disable_smart_routing(
@@ -3020,9 +3086,17 @@ def _reconcile_managed_settings(
     wants_mod = _explicit_configure
     # Install the files before the settings name them, so a failed install never enables a
     # plugin that isn't there; a run that can't write as root leaves any earlier entries as is.
-    installed = wants_mod and _install_header_mod(
-        header_mod_root, managed_file_exists=current_text is not None
-    )
+    if preserve_sessions():
+        installed = bool(
+            wants_mod
+            and header_mod_root is not None
+            and not is_dry_run()
+            and managed_writes_allowed(repair_existing=current_text is not None)
+        )
+    else:
+        installed = wants_mod and _install_header_mod(
+            header_mod_root, managed_file_exists=current_text is not None
+        )
     desired_settings = _enable_header_mod(compose(existing), header_mod_root if installed else None)
     if auto_picker or not _explicit_configure:
         from ucode.agents.claude_auto import (
@@ -3076,6 +3150,26 @@ def _reconcile_managed_settings(
         owned_paths = [*owned_paths, *CLAUDE_HEADER_MOD_PATHS]
     _preserve_permission_denies(managed_before, desired_settings, withdrawn=withdrawn_denies or [])
     conflicts = _managed_settings_conflicts(managed_before, desired_settings, owned_paths)
+    if preserve_sessions():
+        mod_has_changes = bool(
+            installed
+            and header_mod_root is not None
+            and privileged_files_have_changes(managed_mod_files(header_mod_root))
+        )
+        if not managed_writes_allowed() and not conflicts:
+            mod_only = _enable_header_mod(
+                copy.deepcopy(managed_before), header_mod_root if installed else None
+            )
+            settings_has_changes = mod_only != managed_before
+        else:
+            settings_has_changes = managed_file_has_changes(
+                current_text, managed_before, desired_settings
+            )
+        if settings_has_changes:
+            record_preserve_sessions_skip("claude", str(path))
+        if mod_has_changes and header_mod_root is not None:
+            record_preserve_sessions_skip("claude", str(header_mod_root))
+        return False
     if not managed_writes_allowed() and not conflicts:
         warn_managed_write_skipped(path, managed_before, desired_settings)
         mark_managed_file_verified(state, "claude", path, scope="local-compatible")
@@ -3160,6 +3254,26 @@ def default_model(state: dict) -> str | None:
         or claude_models.get("haiku")
         or next(iter(claude_models.values()), None)
     )
+
+
+def setting_sources_include_user(tool_args: list[str]) -> bool:
+    """Whether Claude's last settings-sources option includes its user scope."""
+    sources: str | None = None
+    index = 0
+    while index < len(tool_args):
+        arg = tool_args[index]
+        if arg == "--":
+            break
+        if arg == "--setting-sources":
+            if index + 1 < len(tool_args) and not tool_args[index + 1].startswith("-"):
+                sources = tool_args[index + 1]
+                index += 1
+        elif arg.startswith("--setting-sources="):
+            sources = arg.partition("=")[2]
+        elif arg in CLAUDE_VALUE_OPTIONS and index + 1 < len(tool_args):
+            index += 1
+        index += 1
+    return sources is None or "user" in {source.strip() for source in sources.split(",")}
 
 
 def _extract_caller_settings(tool_args: list[str]) -> tuple[list[str], list[str]]:
@@ -3286,15 +3400,15 @@ def _denies_web_search_or_unreadable(path: Path) -> bool:
     return isinstance(deny, list) and "WebSearch" in deny
 
 
-def native_settings_paths() -> tuple[Path, ...]:
+def native_settings_paths(*, cwd: Path | None = None) -> tuple[Path, ...]:
     """Native settings that can affect a Claude launch, in Claude's own precedence order
     (highest first): the managed tier — its ``managed-settings.d`` drop-ins in reverse
     filename order over the base file, so ``20-z.json`` beats ``10-a.json`` which beats
     ``managed-settings.json`` — then project-local and project settings (nearest directory
-    first), then the user file."""
+    first), then the user file. ``cwd`` resolves a planned launch without changing process cwd."""
     managed_path = _managed_settings_path()
-    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
-    directories = [Path.cwd(), *Path.cwd().parents]
+    directory = Path.cwd() if cwd is None else cwd.resolve()
+    directories = [directory, *directory.parents]
     return (
         *(
             [
@@ -3318,7 +3432,7 @@ def native_settings_paths() -> tuple[Path, ...]:
             for d in directories
             for name in ("settings.local.json", "settings.json")
         ),
-        Path(config_dir) / "settings.json" if config_dir else CLAUDE_USER_SETTINGS_PATH,
+        claude_user_settings_path(),
     )
 
 
@@ -3392,14 +3506,37 @@ def _resolve_auto_alias_target(model: str, managed: dict) -> str | None:
     return None
 
 
-def settings_default_model(state: dict) -> str | None:
+def effective_launch_settings(cwd: Path | None = None) -> dict:
+    """Layer UG launch settings between native user/project and managed policy settings."""
+
+    settings, _ = _compose_v2_settings([])
+    managed = _managed_settings_path()
+    paths = native_settings_paths(cwd=cwd)
+
+    def is_managed(path):
+        return managed is not None and (
+            path == managed or path.parent == managed.with_name("managed-settings.d")
+        )
+
+    lower = {}
+    for path in reversed(paths):
+        if not is_managed(path):
+            lower = _merge_claude_settings(lower, read_json_safe(path))
+    settings = _merge_claude_settings(lower, settings)
+    for path in reversed(paths):
+        if is_managed(path):
+            settings = _merge_claude_settings(settings, read_json_safe(path))
+    return settings
+
+
+def settings_default_model(state: dict, *, cwd: Path | None = None) -> str | None:
     """The default model a Claude session is configured with: the workspace's managed
     default, else the first one Claude's own settings files set."""
     from ucode.agents.claude_auto import is_auto_model
 
     model = state.get("claude_default_model")
     if not (isinstance(model, str) and model):
-        model = _settings_default_model_from_files()
+        model = _settings_default_model_from_files(cwd=cwd)
     if not (isinstance(model, str) and model):
         return None
     if not is_auto_model(model):
@@ -3411,7 +3548,7 @@ def settings_default_model(state: dict) -> str | None:
     return _resolve_auto_alias_target(model, managed)
 
 
-def _settings_default_model_from_files() -> str | None:
+def _settings_default_model_from_files(*, cwd: Path | None = None) -> str | None:
     """The default Claude's settings files set, in precedence order: the first
     ``env.ANTHROPIC_MODEL`` in any tier (the managed tier — drop-ins over the base file —
     then project-local, project, and user), and only if none sets one, the first
@@ -3423,7 +3560,7 @@ def _settings_default_model_from_files() -> str | None:
     applied_env = applied.get("env")
     ug_applied_model = applied_env.get("ANTHROPIC_MODEL") if isinstance(applied_env, dict) else None
     settings_by_path: list[tuple[Path, dict]] = []
-    for path in native_settings_paths():
+    for path in native_settings_paths(cwd=cwd):
         try:
             settings_by_path.append((path, read_native_settings(path)))
         except (OSError, RuntimeError, ValueError):
@@ -3527,34 +3664,18 @@ def _resolve_launch_binary(binary: str) -> str:
     )
 
 
-def _relayed_mcp_config_args(tool_args: list[str]) -> list[str]:
-    """``--mcp-config`` args that re-supply Claude's user-scope MCP servers to a relayed launch.
-
-    ``--setting-sources project,local`` excludes the user scope, which is where ``ug mcp add``
-    registers every managed server (``~/.claude.json`` top-level ``mcpServers``), so without this a
-    relayed session starts none of them while ``claude mcp list`` still reports them Connected.
-    Only ``mcpServers`` is passed back, never user settings, so the apiKeyHelper exclusion holds.
-    Skipped when the caller passes ``--strict-mcp-config``, which asks for only its own servers.
-    The flag is variadic, so callers must place it before another option (``--settings``)."""
-    if "--strict-mcp-config" in tool_args:
-        return []
-    servers = read_json_safe(claude_code_config_path()).get("mcpServers")
-    if not isinstance(servers, dict) or not servers:
-        return []
-    return ["--mcp-config", json.dumps({"mcpServers": servers}, separators=(",", ":"))]
+def _relayed_credential_override(*, pin_process_oauth: bool = True) -> dict:
+    env = dict.fromkeys(CLAUDE_BLANKED_ENV_KEYS, "")
+    # Settings env outranks the process env; pin it so stale user settings cannot replace it.
+    env[CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR] = (
+        os.environ.get(CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, "") if pin_process_oauth else ""
+    )
+    return {"apiKeyHelper": "", "env": env}
 
 
-def _relayed_credential_override() -> dict:
-    return {
-        "apiKeyHelper": "",
-        "env": dict.fromkeys(CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS, ""),
-    }
-
-
-def relayed_launch_args(tool_args: list[str], *, settings: dict) -> list[str]:
-    """Protect subscription auth in launch settings and restore excluded user MCP servers."""
+def apply_relayed_overrides(settings: dict) -> None:
+    """Protect subscription auth without changing the caller's settings sources."""
     settings.update(_merge_claude_settings(settings, _relayed_credential_override()))
-    return ["--setting-sources", _RELAYED_SETTING_SOURCES, *_relayed_mcp_config_args(tool_args)]
 
 
 def _build_claude_argv(
@@ -3580,12 +3701,9 @@ def _build_claude_argv(
     resolve raises (see :func:`_load_caller_settings`) rather than being passed
     through as a second, colliding flag.
 
-    ``relayed`` adds ``--setting-sources`` to exclude the user scope (see
-    :data:`_RELAYED_SETTING_SOURCES`) and independently applies launch-scoped empty
-    ``apiKeyHelper`` and Anthropic API credentials, so project, local, or caller settings
-    cannot shadow the native subscription OAuth. That also drops the user-scope MCP
-    servers, so they are handed back separately via ``--mcp-config`` (see
-    :func:`_relayed_mcp_config_args`).
+    ``relayed`` applies launch-scoped credential and provider overrides so settings from
+    any scope cannot shadow subscription OAuth. Claude loads settings and MCP servers
+    from its default scopes unless the caller chooses other sources.
     """
     caller_values, remaining = _extract_caller_settings(tool_args)
     if (
@@ -3607,13 +3725,13 @@ def _build_claude_argv(
         merged = _merge_claude_settings(merged, settings_override)
     if server_side_web_search:
         _enable_server_side_web_search(merged)
-    source_args = relayed_launch_args(remaining, settings=merged) if relayed else []
+    if relayed:
+        apply_relayed_overrides(merged)
     merged_env = merged.get("env")
     if isinstance(merged_env, dict):
         merged_env.pop("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", None)
     return [
         binary,
-        *source_args,
         "--settings",
         json.dumps(merged, separators=(",", ":")),
         *remaining,
@@ -3655,14 +3773,12 @@ def _claude_launch_argv(
 
 def _has_subscription_login() -> bool:
     """True when Claude Code holds a Claude subscription login that a relayed launch will use."""
-    credential_override = _relayed_credential_override()
+    credential_override = _relayed_credential_override(pin_process_oauth=False)
     settings_args = ["--settings", json.dumps(credential_override, separators=(",", ":"))]
     try:
         result = subprocess_cross_os.run(
             [
                 SPEC["binary"],
-                "--setting-sources",
-                _RELAYED_SETTING_SOURCES,
                 *settings_args,
                 "auth",
                 "status",
@@ -4028,7 +4144,10 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     if (
         workspace
         and options.launch_smart_routing
-        and smart_routing_v2._model_picker_catalog(include_user=not relayed) is None
+        and smart_routing_v2.model_picker_catalog(
+            include_user=setting_sources_include_user(tool_args)
+        )
+        is None
     ):
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"

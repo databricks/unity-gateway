@@ -222,7 +222,6 @@ def _isolate_route_validation(request, monkeypatch):
 @pytest.fixture(autouse=True)
 def _isolate_attachment_resolver(monkeypatch, tmp_path):
     """Keep a machine's attachment resolver out of every routing request body."""
-    from ucode.constants import ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR
     from ucode.smart_routing import attachment_context
 
     # The resolver wraps the standard streams; restore them so no test inherits the wrapper.
@@ -232,7 +231,6 @@ def _isolate_attachment_resolver(monkeypatch, tmp_path):
     monkeypatch.setattr(attachment_context, "_loaded", None)
     monkeypatch.setattr(attachment_context, "_active", None)
     monkeypatch.delitem(sys.modules, attachment_context.RESOLVER_MODULE, raising=False)
-    monkeypatch.delenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, raising=False)
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(tmp_path / "resolver-absent"))
 
 
@@ -266,12 +264,16 @@ def query_rates_flag_off(monkeypatch):
 @pytest.fixture(autouse=True)
 def _reset_selected_workspace(monkeypatch):
     """Start every test with no multi-workspace host selected, as a fresh process would."""
+    import ucode.managed_files as managed_files_mod
     import ucode.workspace as workspace_mod
 
     monkeypatch.setattr(workspace_mod, "_active_host", None)
     monkeypatch.setattr(workspace_mod, "_active_workspace_id", None)
     monkeypatch.setattr(workspace_mod, "_pinned", False)
     monkeypatch.setattr(workspace_mod, "_host_types", {})
+    managed_files_mod.set_preserve_sessions(False)
+    yield
+    managed_files_mod.set_preserve_sessions(False)
 
 
 _MEASURED_PRICES = {
@@ -608,6 +610,14 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
         managed_files_mod,
         "CODEX_SYSTEM_CONFIG_PATH",
         tmp_path / "etc" / "codex" / "config.toml",
+    )
+    monkeypatch.setattr(
+        managed_files_mod,
+        "KILO_SYSTEM_CONFIG_PATHS",
+        {
+            managed_files_mod.OS.LINUX: tmp_path / "etc" / "kilo" / "kilo.json",
+            managed_files_mod.OS.MACOS: tmp_path / "Library" / "kilo" / "kilo.json",
+        },
     )
 
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)

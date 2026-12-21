@@ -148,7 +148,7 @@ def _text(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _route_options(
+def parse_route_options(
     options: object, *, harness: str | None = None, with_reason: bool = False
 ) -> list[dict[str, str | None]]:
     return [
@@ -177,11 +177,11 @@ def _unsupported_details(
         "routing_unsupported_reason": _text(
             metadata.get("routing_unsupported_reason") if isinstance(metadata, dict) else None
         ),
-        "eligible_route_options": _route_options(payload.get("eligible_route_options")),
-        "ineligible_route_options": _route_options(
+        "eligible_route_options": parse_route_options(payload.get("eligible_route_options")),
+        "ineligible_route_options": parse_route_options(
             payload.get("ineligible_route_options"), with_reason=True
         ),
-        "available_route_options": _route_options(
+        "available_route_options": parse_route_options(
             payload.get("available_route_options"), harness=available_harness
         ),
     }
@@ -222,8 +222,9 @@ def _validate_route_options(
     provider: str | None,
     *,
     accept_late: bool = False,
+    timeout: float | None = None,
 ) -> tuple[object, str | None]:
-    deadline = VALIDATION_TIMEOUT_SECONDS
+    deadline = VALIDATION_TIMEOUT_SECONDS if timeout is None else timeout
     started = time.monotonic()
     payload, reason = _http_post_json(
         workspace_origin(workspace) + routing.VALIDATION_PATH,
@@ -252,6 +253,7 @@ def _probe(
     timings: _NetworkTimings,
     *,
     accept_late: bool,
+    timeout: float | None = None,
 ) -> None:
     def trace(event: str, info: dict[str, Any]) -> None:
         # Diagnostic failures must not turn a successful validation into a failure.
@@ -261,7 +263,7 @@ def _probe(
     trace_token = _HTTP_TRACE.set(trace)
     try:
         outcome["response"] = _validate_route_options(
-            workspace, token, body, provider, accept_late=accept_late
+            workspace, token, body, provider, accept_late=accept_late, timeout=timeout
         )
     except Exception:
         outcome["response"] = (None, CHECK_FAILED_REASON)
@@ -278,6 +280,7 @@ def _isolated_probe(
     timings: _NetworkTimings,
     *,
     accept_late: bool,
+    timeout: float | None = None,
 ) -> None:
     # Detached from the measurement so late annotations cannot label a moved-on attempt.
     with metrics.without_measurement():
@@ -289,6 +292,7 @@ def _isolated_probe(
             outcome,
             timings,
             accept_late=accept_late,
+            timeout=timeout,
         )
 
 
@@ -300,6 +304,7 @@ def _check_route_options_once(
     *,
     retried: bool = False,
     outcome: dict[str, Any] | None = None,
+    timeout: float | None = None,
 ) -> tuple[object, str | None, str | None]:
     outcome = {} if outcome is None else outcome
     timings = _NetworkTimings()
@@ -316,11 +321,11 @@ def _check_route_options_once(
             outcome,
             timings,
         ),
-        kwargs={"accept_late": retried},
+        kwargs={"accept_late": retried, "timeout": timeout},
         daemon=True,
     )
     probe.start()
-    probe.join(VALIDATION_TIMEOUT_SECONDS)
+    probe.join(VALIDATION_TIMEOUT_SECONDS if timeout is None else timeout)
     payload, reason = outcome.get("response", (None, ROUTE_VALIDATION_TIMED_OUT))
     diagnostics = (
         timings.summary() if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON else None
@@ -338,10 +343,11 @@ def _check_route_options(
     provider: str | None,
     *,
     retry_on_timeout: bool = False,
+    timeout: float | None = None,
 ) -> tuple[object, str | None, str | None]:
     if not retry_on_timeout:
-        return _check_route_options_once(workspace, token, body, provider)
-    return _check_route_options_with_retry(workspace, token, body, provider)
+        return _check_route_options_once(workspace, token, body, provider, timeout=timeout)
+    return _check_route_options_with_retry(workspace, token, body, provider, timeout)
 
 
 def _late_first_verdict(first: dict[str, Any]) -> tuple[object, str | None] | None:
@@ -362,6 +368,7 @@ def _check_route_options_with_retry(
     token: str,
     body: dict[str, Any],
     provider: str | None,
+    timeout: float | None = None,
 ) -> tuple[object, str | None, str | None]:
     """One bounded retry of a timed-out attempt inside the caller's single measurement.
 
@@ -371,13 +378,13 @@ def _check_route_options_with_retry(
     first: dict[str, Any] = {}
     with metrics.http_attempt(1):
         payload, diagnostics, reason = _check_route_options_once(
-            workspace, token, body, provider, retried=True, outcome=first
+            workspace, token, body, provider, retried=True, outcome=first, timeout=timeout
         )
     if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
         metrics.record(metrics.HTTP_RETRY_COUNT, 1, api_operation=operation, http_method="POST")
         with metrics.http_attempt(2):
             payload, diagnostics, reason = _check_route_options_once(
-                workspace, token, body, provider, retried=True
+                workspace, token, body, provider, retried=True, timeout=timeout
             )
     if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
         if (late := _late_first_verdict(first)) is not None:
@@ -439,6 +446,25 @@ def check_failed(router_name: str, started: float) -> dict[str, Any]:
     }
 
 
+def inspect_route_options(
+    workspace: str,
+    token: str,
+    route_options: list[tuple[str, str]],
+    *,
+    router_name: str,
+    provider: str | None = None,
+) -> tuple[object, str | None]:
+    """Return the full gateway payload for diagnostics, including supported recipe lists.
+
+    Launch verdicts intentionally retain their existing compact shape; diagnostic callers need
+    the original eligibility metadata even when the router accepts the offered options.
+    """
+    payload, _diagnostics, reason = _check_route_options_once(
+        workspace, token, _request_body(route_options, router_name), provider
+    )
+    return payload, reason
+
+
 def validate(
     workspace: str,
     token: str,
@@ -448,6 +474,7 @@ def validate(
     provider: str | None = None,
     available_harness: str = ROUTER_HARNESS_CLAUDE_CODE,
     retry_on_timeout: bool = False,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     """Return the verdict; an unsupported list or a failed check disables routing.
 
@@ -461,6 +488,7 @@ def validate(
             _request_body(route_options, router_name),
             provider,
             retry_on_timeout=retry_on_timeout,
+            timeout=timeout,
         )
     except Exception:
         payload, diagnostics, reason = None, None, CHECK_FAILED_REASON

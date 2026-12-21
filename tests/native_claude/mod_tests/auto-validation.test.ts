@@ -5,6 +5,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from '../hooks/constants.ts';
 import { register } from '../hooks/register.ts';
+import { FEEDBACK_OUTDATED_ISAAC_CAUSE } from '../hooks/isaac-feedback.ts';
 
 // Auto routes until the route validation rejects or fails, keeps the verdict for later Auto
 // picks, and reruns a failed check when the person chooses Auto again.
@@ -166,7 +167,7 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
     }
     return { ref: 1, text: '' };
   });
-  on('ui.log', ($, e) => { transcript.push(e.text); return { value: undefined }; });
+  on('ui.log', { to: 'transcript' }, ($, e) => { transcript.push(e.text); return { value: undefined }; });
   on('ui.toast', ($, e) => { toasts.push(e.text); return {value:undefined}; });
   on('turn.complete', () => ({ text: '' }));
   on('ui.open', ($, e) => {
@@ -598,7 +599,8 @@ test('a newer direct Auto chooser supersedes queued manual-selection feedback', 
   expect(session.selected()).toBe(MANUAL);
 });
 
-test('a failed Auto-form control write preserves routing and lets feedback finish', async () => {
+for (const failure of ['control write', 'inspection'] as const) {
+test(`a failed Auto-form ${failure} preserves routing`, async () => {
   // Auto opens feedback after next(session.append), which the native runner cannot complete
   // without a transcript sink. Exercise that continuation through the registered handlers.
   const hooks = new Map<string, {filter:Record<string, unknown>; run:any}[]>();
@@ -614,6 +616,7 @@ test('a failed Auto-form control write preserves routing and lets feedback finis
   let offAttempts = 0;
   let uploadStarted = false;
   const logs: string[] = [];
+  const toasts: string[] = [];
   const panes = new Set<string>();
   const scheduled: (() => Promise<void>)[] = [];
   let submit: ((reason: string) => Promise<void>) | undefined;
@@ -648,6 +651,9 @@ test('a failed Auto-form control write preserves routing and lets feedback finis
       return {cancel:() => { cancelled = true; }};
     }},
     process:{run:async (argv: string[]) => {
+      if (failure === 'inspection' && argv.includes('--inspect-target')) {
+        return {exitCode:1, stdout:'', stderr:'No such option: --inspect-target'};
+      }
       if (argv.includes('--disable-smart-routing')) {
         offAttempts++;
         return {exitCode:1, stdout:'', stderr:'Session controls could not be saved'};
@@ -656,7 +662,7 @@ test('a failed Auto-form control write preserves routing and lets feedback finis
       return {exitCode:0, stdout:'', stderr:''};
     }},
     ui:{
-      invalidate:() => {}, log:(text: string) => { logs.push(text); }, toast:() => {},
+      invalidate:() => {}, log:(text: string) => { logs.push(text); }, toast:(text: string) => { toasts.push(text); },
       open:async ({id}: {id: string}) => { panes.add(id); return {isPlaced:true}; },
       close:async ({id}: {id: string}) => emit('ui.close', {id}, async () => { panes.delete(id); return {}; }),
       resolve:() => ({Box:(props: any) => props, Text:(props: any) => props, Button:(props: any) => props,
@@ -664,12 +670,26 @@ test('a failed Auto-form control write preserves routing and lets feedback finis
     },
   };
   await emit('session.start', START);
-  await emit('session.append', {door:'prompt', origin:{kind:'person'}, uuid:'prior-task', message:{type:'user', content:[]}});
+  if (failure === 'control write') {
+    await emit('session.append', {door:'prompt', origin:{kind:'person'}, uuid:'prior-task', message:{type:'user', content:[]}});
+  }
   selected = MANUAL;
   await modelNotice(MANUAL, {kind:'engine'});
   for (let index = 0; index < scheduled.length; index++) {
     expect(index).toBeLessThan(10);
     await scheduled[index]();
+  }
+  if (failure === 'inspection') {
+    expect(toasts.join('\n')).toContain('could not identify the feedback target');
+    expect(toasts.join('\n')).toContain(FEEDBACK_OUTDATED_ISAAC_CAUSE);
+    expect(toasts.join('\n')).toContain('run `isaac update`');
+    // The cause is fixed text; Isaac's stderr is matched, never echoed.
+    expect(toasts.join('\n')).not.toContain('No such option');
+    expect(panes.has('auto-main')).toBe(false);
+    expect(offAttempts).toBe(0);
+    expect(uploadStarted).toBe(false);
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    return;
   }
   expect(panes.has('auto-main')).toBe(true);
   await emit('ui.render', {component:'Pane', requestId:'auto-main', surface:'terminal'});
@@ -691,6 +711,7 @@ test('a failed Auto-form control write preserves routing and lets feedback finis
   }
   expect(logs.join('\n')).toContain('Feedback submitted successfully');
 });
+}
 
 test('restarting a session without turn completion does not defer an idle Auto fallback', {options:OPTIONS}, async ($, on) => {
   on('session.end', () => ({sessionId:'auto-validation'}));

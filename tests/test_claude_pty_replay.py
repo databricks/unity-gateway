@@ -36,7 +36,9 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY rout
 # ---------------------------------------------------------------------------
 
 
-def _route_sonnet(_prompt: str, _session_id: str | None = None) -> claude_pty.FirstPromptRoute:
+def _route_sonnet(
+    _prompt: str, _session_id: str | None = None, _deadline: float | None = None
+) -> claude_pty.FirstPromptRoute:
     return claude_pty.FirstPromptRoute(model="sonnet", display_model="sonnet", rationale="")
 
 
@@ -722,7 +724,7 @@ class TestOnSubmittedPromptCallback:
         stop, ready = threading.Event(), threading.Event()
         decisions = []
 
-        def route(prompt, _session_id=None):
+        def route(prompt, _session_id=None, _deadline=None):
             decisions.append(prompt)
             return _route_sonnet(prompt)
 
@@ -754,7 +756,7 @@ class TestOnSubmittedPromptCallback:
         stop, ready = threading.Event(), threading.Event()
         sessions = []
 
-        def route(prompt, session_id=None):
+        def route(prompt, session_id=None, _deadline=None):
             sessions.append(session_id)
             return _route_sonnet(prompt)
 
@@ -812,7 +814,7 @@ class TestOnSubmittedPromptCallback:
         decisions = []
         responses = []
 
-        def route(prompt, _session_id=None):
+        def route(prompt, _session_id=None, _deadline=None):
             decisions.append(prompt)
             entered.set()
             assert release.wait(5)
@@ -882,7 +884,7 @@ class TestOnSubmittedPromptCallback:
                     raise PermissionError("hold record unavailable")
             return replace(src, dst)
 
-        def route(prompt, _session_id=None):
+        def route(prompt, _session_id=None, _deadline=None):
             attempts.append(prompt)
             return _route_sonnet(prompt)
 
@@ -934,7 +936,7 @@ class TestOnSubmittedPromptCallback:
                 raise PermissionError("hold record unavailable")
             return replace(src, dst)
 
-        def route(prompt, _session_id=None):
+        def route(prompt, _session_id=None, _deadline=None):
             entered.set()
             assert release.wait(5)
             return _route_sonnet(prompt)
@@ -999,7 +1001,7 @@ class TestOnSubmittedPromptCallback:
         monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
         server = claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _, _session_id=None: claude_pty.FirstPromptRoute(
+            lambda _, _session_id=None, _deadline=None: claude_pty.FirstPromptRoute(
                 model="", display_model="", rationale=""
             ),
             lambda *_args: None,
@@ -1102,7 +1104,9 @@ class TestOnSubmittedPromptCallback:
 
         attempts = []
 
-        def unroutable(prompt: str, _session_id: str | None = None) -> claude_pty.FirstPromptRoute:
+        def unroutable(
+            prompt: str, _session_id: str | None = None, _deadline: float | None = None
+        ) -> claude_pty.FirstPromptRoute:
             attempts.append(prompt)
             if raises:
                 raise RuntimeError("router failed")
@@ -1283,7 +1287,7 @@ class TestOnSubmittedPromptCallback:
 
         claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _p, _session_id=None: claude_pty.FirstPromptRoute(
+            lambda _p, _session_id=None, _deadline=None: claude_pty.FirstPromptRoute(
                 model="sonnet", display_model="sonnet", rationale=""
             ),
             lambda _prompt, _model: None,
@@ -1322,7 +1326,7 @@ class TestOnSubmittedPromptCallback:
 
         claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _p, _session_id=None: claude_pty.FirstPromptRoute(
+            lambda _p, _session_id=None, _deadline=None: claude_pty.FirstPromptRoute(
                 model="sonnet", display_model="sonnet", rationale=""
             ),
             lambda _prompt, _model: None,

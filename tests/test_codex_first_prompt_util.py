@@ -76,7 +76,7 @@ def test_prints_the_routed_codex_model(session_controls, monkeypatch):
     assert body["task"] == {"prompt": PROMPT}
     assert body["route_options"] == [{"model": model, "harness": "codex"} for model in MODELS]
     assert authorization == "Bearer token"
-    assert timeout == codex_routing.REQUEST_TIMEOUT_S
+    assert 0 < timeout <= codex_routing.REQUEST_TIMEOUT_S
 
 
 def test_signs_in_through_the_databricks_cli_like_its_launch(tmp_path, monkeypatch):
@@ -202,6 +202,17 @@ def test_an_unwritable_routing_file_only_warns(tmp_path, monkeypatch):
 
     [warning] = warnings
     assert str(tmp_path) in warning
+
+
+def test_the_routing_file_carries_the_attachment_opt_out(tmp_path, monkeypatch):
+    routing_file = tmp_path / "routing.json"
+    monkeypatch.setenv(codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(routing_file))
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "0")
+    codex_first_prompt_util.write_routing_file({"workspace": WS}, MODELS)
+    routing = json.loads(routing_file.read_text())
+    assert routing["env"]["ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"] == "0"
 
 
 def test_the_written_command_runs_in_its_own_process(tmp_path, monkeypatch):

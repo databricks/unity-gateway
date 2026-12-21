@@ -6,16 +6,17 @@ tests/AGENTS.md rule 4.
 """
 
 import json
-import os
 import re
-import sys
-from pathlib import Path
 
 import pytest
 from utils.agents.claude import is_child_session, user_texts
 from utils.constants import MANAGED_CLAUDE_PROVIDER_SERVICE
 from utils.evidence import FileTask, agent_sessions
-from utils.managed import use_managed_config_fixture, use_smart_routing_fixture
+from utils.managed import (
+    CLAUDE_MANAGED_SETTINGS_PATH,
+    use_managed_config_fixture,
+    use_smart_routing_fixture,
+)
 from utils.provider_catalog import fetch_anthropic_parent_catalog, fetch_anthropic_provider_catalog
 from utils.terminal import AgentTerminal, TerminalProcess
 
@@ -30,20 +31,6 @@ MANAGED_CLAUDE_DEFAULT_ENV_KEYS = {
     "default_sonnet_model": "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "default_haiku_model": "ANTHROPIC_DEFAULT_HAIKU_MODEL",
 }
-if sys.platform == "win32":
-    CLAUDE_MANAGED_SETTINGS_PATH = (
-        Path(
-            os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files"
-        )
-        / "ClaudeCode"
-        / "managed-settings.json"
-    )
-elif sys.platform == "darwin":
-    CLAUDE_MANAGED_SETTINGS_PATH = Path(
-        "/Library/Application Support/ClaudeCode/managed-settings.json"
-    )
-else:
-    CLAUDE_MANAGED_SETTINGS_PATH = Path("/etc/claude-code/managed-settings.json")
 
 SMART_ROUTING_BANNER = "Using Unity Gateway Smart Router."
 FIRST_PROMPT_SELECTOR = "first_prompt_and_subagent_no_orch_v0"
@@ -202,7 +189,7 @@ def test_managed_fixture_claude_model_picker_reflects_the_config(live_session, w
 def test_ug_configure_managed_codex_catalog_fallback(live_session, workspace, routing):
     """Scenario: configure Codex from an injected model list containing an unknown GPT model.
 
-    Expected: ug creates conservative fallback metadata for the unknown model, warns how to get
+    Expected: ug creates 200K fallback metadata for the unknown model, warns how to get
     richer metadata, and the real Codex TUI lists that model in its /model picker both with and
     without smart routing.
     """
@@ -223,7 +210,9 @@ def test_ug_configure_managed_codex_catalog_fallback(live_session, workspace, ro
     )
     assert fallback.get("tool_mode") is None, fallback
     assert fallback.get("input_modalities") == ["text"], fallback
-    assert fallback.get("context_window") == 32768, fallback
+    assert fallback.get("context_window") == 200_000, fallback
+    assert fallback.get("comp_hash") is None, fallback
+    assert (fallback.get("auto_compact_token_limit") or 0) <= 200_000, fallback
     assert fallback.get("default_reasoning_level") == "medium", fallback
     assert fallback.get("supported_reasoning_levels") == [
         {"effort": "low", "description": "Low reasoning"},

@@ -22,6 +22,7 @@ from ucode.databricks import (
     get_databricks_token,
     model_token_limits,
 )
+from ucode.managed_files import explicit_managed_writes
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
@@ -52,7 +53,7 @@ PROVIDER_KEYS: list[list[str]] = opencode_family.provider_keys()
 
 _SETTINGS = opencode_family.FamilySettings(
     display="Kilo",
-    default_model_state_key=None,
+    default_model_state_key="kilo_default_model",
     empty_models_hint=(
         "Run `ug configure --agent kilo` to discover models, then choose a "
         "discovered model id or pass a provider/model selector."
@@ -119,7 +120,7 @@ def write_tool_config(
     model: str,
     token: str | None = None,
 ) -> tuple[dict, str]:
-    return opencode_family.write_tool_config(
+    result = opencode_family.write_tool_config(
         _SETTINGS,
         state,
         model,
@@ -132,6 +133,12 @@ def write_tool_config(
         save_state=save_state,
         build_base_urls=build_opencode_base_urls,
     )
+    if explicit_managed_writes():
+        # Local import: published_agent_config imports the agents package while it loads.
+        from ucode.published_agent_config import reconcile_kilo_native_config
+
+        reconcile_kilo_native_config(state)
+    return result
 
 
 build_mcp_server_entry = opencode_family.build_mcp_server_entry

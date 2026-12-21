@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from rich.cells import cell_len
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -45,8 +47,8 @@ from ucode.agents import (
     install_databricks_ai_tools_for_agents,
     install_tool_binary,
     normalize_tool,
+    note_user_scope_over_managed_config,
     opencode_family,
-    refuse_user_scope_over_managed_config,
     refuse_user_scope_over_managed_files,
     request_vscode_code,
     request_vscode_with_copilot,
@@ -168,10 +170,12 @@ from ucode.managed_files import (
     managed_settings_skipped,
     managed_write_session,
     per_user_paths,
+    preserve_sessions_skips,
     published_agent_config_used,
     request_explicit_managed_writes,
     set_config_scope,
     set_machine_wide_only,
+    set_preserve_sessions,
 )
 from ucode.managed_resolve import (
     OTEL_TRACING_TOOLS,
@@ -231,11 +235,13 @@ from ucode.skills_list import configured_skill_counts_by_agent, list_configured_
 from ucode.skills_state import records_for_scope
 from ucode.smart_routing import codex_first_prompt_util
 from ucode.smart_routing import config as smart_routing_config
+from ucode.smart_routing import routing as smart_routing_routing
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
     MOD_EVENTS,
     ROUTE_FIRST_PROMPT_EVENT,
+    ROUTE_SUBAGENT_MOD_EVENT,
     ROUTE_VALIDATION_MOD_EVENT,
 )
 from ucode.smart_routing.session_env import (
@@ -1025,7 +1031,7 @@ def configure_shared_state(
                 oss_models, oss_reason = ms_oss, ms_reason
             if want_copilot:
                 copilot_models = copilot_agent.catalog_from_listings(
-                    cached_model_service_entries(workspace),
+                    cached_model_service_entries(workspace, token),
                     [*claude_models.values(), *codex_models],
                     list_anthropic_model_catalog(workspace, token),
                 )
@@ -1344,6 +1350,17 @@ def _expand_managed_model_sources(
 _FRESH_POLICY_AGENTS = ("claude", "codex", "copilot")
 
 
+def _preserve_sessions_summary_line() -> str | None:
+    skips = preserve_sessions_skips()
+    if not skips:
+        return None
+    targets = ", ".join(target for _, target in skips)
+    return (
+        f"[bold]Deferred (--preserve-sessions):[/bold] [yellow]{escape(targets)} "
+        "(re-run `ug configure` without --preserve-sessions to apply)[/yellow]"
+    )
+
+
 def _setup_single_agent(
     workspace_entries: list[tuple[str, str | None]],
     tool: str,
@@ -1389,8 +1406,6 @@ def _setup_single_agent(
     elif apply_managed:
         # Other agents only read the policy; they never install it.
         managed, _ = _read_policy_for_other_agent(state, previous_workspace)
-    if apply_managed:
-        refuse_user_scope_over_managed_config(state.get("workspace"), managed)
     if apply_managed and tool in MODEL_LOCATION_TOOLS:
         _reject_disabled_agent(managed, tool)
         if managed is not None:
@@ -1398,12 +1413,24 @@ def _setup_single_agent(
             state = resolve_state(managed, state, tool)
             if not managed_provider_service(managed, tool):
                 parent_schema = managed_unity_catalog_location(managed, tool)
+    elif apply_managed and tool == "kilo" and managed is not None:
+        # Kilo's machine-wide allow-list is written from the resolved managed state. Skipping this
+        # would hand the writer no list, and the write would withdraw the one an earlier bare
+        # configure installed.
+        managed, live_expansions = _expand_managed_model_sources(managed, state, tool)
+        state = resolve_state(managed, state, tool)
     _reject_managed_model_source(managed, model_location=model_location, provider=provider)
     if model_location is not None or provider is not None:
         # The flag names this agent's source outright.
         parent_schema = model_location
     if tool == AGENT_COPILOT:
         _check_copilot_model_source(state, model_location=model_location, provider=provider)
+    if apply_managed and tool in _FRESH_POLICY_AGENTS:
+        # The managed MCP and skills syncs after this configure run for every enabled agent,
+        # not just this one, so an enabled agent's managed file refuses `--user` here too.
+        refuse_user_scope_over_managed_files(managed_enabled_tools(managed or {}))
+        # After every check above that can still refuse the run: the note says it is applying.
+        note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[tool])
     state = configure_single_tool(
         tool, state, parent_schema=parent_schema, provider=provider, with_vscode=True
     )
@@ -1434,11 +1461,16 @@ def _setup_single_agent(
     managed_refreshed = apply_managed and tool in _FRESH_POLICY_AGENTS
     install_databricks_ai_tools_for_agents([tool], state, force_refresh=not managed_refreshed)
     provider_summary = "Databricks" if parent_schema else _provider_summary(tool, state)
+    panel_lines = [
+        f"[bold]Workspace:[/bold] [cyan]{state['workspace']}[/cyan]",
+        f"[bold]{_summary_label(tool)}:[/bold] [green]configured[/green] "
+        f"[dim](Provider: {provider_summary})[/dim]",
+    ]
+    if deferred_line := _preserve_sessions_summary_line():
+        panel_lines.append(deferred_line)
     console.print(
         Panel(
-            f"[bold]Workspace:[/bold] [cyan]{state['workspace']}[/cyan]\n"
-            f"[bold]{_summary_label(tool)}:[/bold] [green]configured[/green] "
-            f"[dim](Provider: {provider_summary})[/dim]",
+            "\n".join(panel_lines),
             title="Configuration Complete",
             style="green",
             expand=False,
@@ -1638,6 +1670,7 @@ def configure_workspace_command(
     provider: str | None = None,
     claude_server_side_web_search: bool | None = None,
     genie_client: bool = False,
+    cursor_client: bool = False,
 ) -> int:
     """Configure a workspace while sharing one lazy privileged settings session.
 
@@ -1658,6 +1691,7 @@ def configure_workspace_command(
             provider=provider,
             claude_server_side_web_search=claude_server_side_web_search,
             **({"genie_client": True} if genie_client else {}),
+            **({"cursor_client": True} if cursor_client else {}),
         )
 
 
@@ -1674,6 +1708,7 @@ def _configure_workspace_command(
     provider: str | None = None,
     claude_server_side_web_search: bool | None = None,
     genie_client: bool = False,
+    cursor_client: bool = False,
 ) -> int:
     if tool is not None and selected_tools is not None:
         raise RuntimeError("Use either --agent or --agents, not both.")
@@ -1720,14 +1755,23 @@ def _configure_workspace_command(
     # enabled agent when `--agents` is omitted, or only the requested subset when `--agents` is set.
     # Configure always reads fresh so it never applies a config the admin has since changed.
     managed, _ = _refresh_configured_policy(state, previous_workspace)
-    refuse_user_scope_over_managed_config(state.get("workspace"), managed)
+    managed_tools = managed_enabled_tools(managed) if managed is not None else []
+    # Before the Genie registration and the requested subset: the MCP and skills syncs below run
+    # for every enabled agent, Claude and Codex included, so an enabled agent's managed file
+    # refuses `--user` even when the run names only other agents — leaving nothing behind.
+    refuse_user_scope_over_managed_files(managed_tools)
+    extra_mcp_agents = ({AGENT_GENIE} if genie_client else set()) | (
+        {"cursor"} if cursor_client else set()
+    )
     if genie_client:
         from ucode.agents import genie
 
         genie.register_setup()
-        state["mcp_clients"] = sorted(set(state.get("mcp_clients") or []) | {AGENT_GENIE})
+    if extra_mcp_agents:
+        state["mcp_clients"] = sorted(set(state.get("mcp_clients") or []) | extra_mcp_agents)
         save_state(state)
-    managed_tools = managed_enabled_tools(managed) if managed is not None else []
+    if "kilo" not in managed_tools:
+        _withdraw_kilo_native_config()
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
         if selected_tools is not None:
@@ -1743,16 +1787,28 @@ def _configure_workspace_command(
             if not managed_tools:
                 if not is_dry_run():
                     _configure_managed_mcp_servers(
-                        managed, **({"extra_agents": {AGENT_GENIE}} if genie_client else {})
+                        managed, **({"extra_agents": extra_mcp_agents} if extra_mcp_agents else {})
                     )
                     _configure_managed_skills(managed)
                     _restore_mcp_after_workspace_switch(previous_workspace, state)
+                # The syncs just applied the config's MCP servers and skills to this user, so the
+                # note runs here too; no agent was configured, so no native settings are named.
+                note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[])
                 print_note("No coding agents selected — nothing to configure.")
                 return 0
-        refuse_user_scope_over_managed_files(managed_tools)
+        # After every refusal that can still stop the run: the note says "applying", so it must
+        # not print and then fail. `managed_tools` is the partitioned set this run configures.
+        note_user_scope_over_managed_config(state.get("workspace"), managed, tools=managed_tools)
+        kilo_failed = False
+        if machine_wide_only() and "kilo" in managed_tools:
+            # Kilo's only machine-wide file is the admin's native config; its per-user config
+            # stays untouched under --global.
+            managed_tools = [tool for tool in managed_tools if tool != "kilo"]
+            kilo_failed = not _apply_kilo_native_config_machine_wide(managed, state)
         managed_tools = _machine_wide_tools(managed_tools)
         if not managed_tools:
-            # Only agents with per-user settings remain: nothing to write.
+            # Only agents with per-user settings remain: nothing more to write.
+            _fail_machine_wide_run(["kilo"] if kilo_failed else [])
             return 0
         enabled_agents = managed.get("enabled_agents")
         summary_managed = (
@@ -1849,7 +1905,7 @@ def _configure_workspace_command(
         registered_mcps: list[str] = []
         if not is_dry_run():
             resolved_mcps = _configure_managed_mcp_servers(
-                managed, **({"extra_agents": {AGENT_GENIE}} if genie_client else {})
+                managed, **({"extra_agents": extra_mcp_agents} if extra_mcp_agents else {})
             )
             skills_configured = _configure_managed_skills(managed)
             _restore_mcp_after_workspace_switch(previous_workspace, state)
@@ -1861,7 +1917,7 @@ def _configure_workspace_command(
                     state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
                 )
         _summarize_managed_config(summary_managed, configured_tools, registered_mcps)
-        _fail_machine_wide_run(failed_tools)
+        _fail_machine_wide_run([*failed_tools, *(["kilo"] if kilo_failed else [])])
         return 0
 
     available_on_workspace: list[str] = []
@@ -1937,11 +1993,11 @@ def _configure_workspace_command(
     )
 
     # Without a published policy, clear the previous workspace's managed content. A policy may
-    # still provide Genie MCPs and skills even when it has no managed model agents.
+    # still provide Genie/Cursor MCPs and skills even when it has no managed model agents.
     if not is_dry_run():
         _configure_managed_mcp_servers(
-            managed if genie_client else None,
-            **({"extra_agents": {AGENT_GENIE}} if genie_client else {}),
+            managed if extra_mcp_agents else None,
+            **({"extra_agents": extra_mcp_agents} if extra_mcp_agents else {}),
         )
         _configure_managed_skills(managed if genie_client else None)
         _restore_mcp_after_workspace_switch(previous_workspace, state)
@@ -1974,6 +2030,8 @@ def _configure_workspace_command(
             summary_lines.append(
                 f"[bold]{label}:[/bold] [yellow]not configured (see warnings above)[/yellow]"
             )
+    if deferred_line := _preserve_sessions_summary_line():
+        summary_lines.append(deferred_line)
     console.print(
         Panel(
             "\n".join(summary_lines),
@@ -1988,6 +2046,23 @@ def _configure_workspace_command(
     return 0
 
 
+def _apply_kilo_native_config_machine_wide(managed: dict, state: dict) -> bool:
+    """Write the admin's Kilo keys into Kilo's machine-wide ``kilo.json`` for ``--global``.
+
+    Returns False when the write failed, after warning, so the run can fail once everything ran.
+    """
+    from ucode.published_agent_config import reconcile_kilo_native_config
+
+    try:
+        # The model allow-list written here must name the expanded wildcards, as the per-user write does.
+        expanded, _ = _expand_managed_model_sources(managed, state, "kilo")
+        reconcile_kilo_native_config(resolve_state(expanded, state, "kilo"))
+    except RuntimeError as exc:
+        print_warning(f"Could not write managed Kilo Code settings: {exc}")
+        return False
+    return True
+
+
 def _fail_machine_wide_run(failed_tools: list[str]) -> None:
     """Fail ``ug configure --global`` once every agent and the MCP/skills setup have run.
 
@@ -1996,7 +2071,10 @@ def _fail_machine_wide_run(failed_tools: list[str]) -> None:
     """
     if not failed_tools or not machine_wide_only():
         return
-    names = ", ".join(TOOL_SPECS[tool]["display"] for tool in failed_tools)
+    # Kilo's machine-wide file covers every Kilo Code client, not just the `kilo` CLI.
+    names = ", ".join(
+        "Kilo Code" if tool == "kilo" else TOOL_SPECS[tool]["display"] for tool in failed_tools
+    )
     raise RuntimeError(
         f"`ug configure --global` could not configure {names}; see the warnings above."
     )
@@ -2127,7 +2205,7 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
     )
     if "copilot" in tools:
         copilot_models = copilot_agent.catalog_from_listings(
-            cached_model_service_entries(workspace),
+            cached_model_service_entries(workspace, token),
             [*claude_models.values(), *codex_models],
             gateway_listing,
         )
@@ -2382,7 +2460,9 @@ def revert() -> int:
     ):
         # The managed run's files come and go together, so the ordinary restores must not run
         # while they remain.
-        claude_managed_result = codex_managed_result = workspace_policy_result = (
+        claude_managed_result = codex_managed_result = kilo_managed_result = (
+            workspace_policy_result
+        ) = (
             "managed, left as is"
             if published_agent_config_result == "managed, left as is"
             else "see published agent configuration"
@@ -2392,6 +2472,9 @@ def revert() -> int:
         # ordinary `ug configure --global` left, such as the header mod and its backups.
         claude_managed_result = claude_agent.revert_managed_settings()
         codex_managed_result = codex_agent.revert_managed_config()
+        from ucode.published_agent_config import revert_kilo_native_config
+
+        kilo_managed_result = revert_kilo_native_config()
         workspace_policy_result = revert_machine_policy()
     from ucode.agents import vscode
 
@@ -2437,6 +2520,8 @@ def revert() -> int:
     _print_managed_revert_result(
         "Codex", codex_managed_result, codex_agent.codex_managed_config_path()
     )
+    # No path: Kilo's managed kilo.json is often the administrator's own file, not ug's.
+    _print_managed_revert_result("Kilo Code", kilo_managed_result, None)
     print_kv("Unity Gateway workspace policy", workspace_policy_result)
     if published_agent_config_result is not None:
         print_kv("Published agent configuration settings", published_agent_config_result)
@@ -2488,6 +2573,26 @@ _HELP_COMMAND_ORDER = (
     "doctor",
     "usage",
 )
+
+
+class _SmartRouterGroup(TyperGroup):
+    """Keep the root help entry cheap even when Typer builds the CLI for a hook."""
+
+    def _load_commands(self) -> None:
+        if not self.commands:
+            from typer.main import get_group
+
+            from ucode.smart_routing.demo.cli import app as smart_router_app
+
+            self.commands.update(get_group(smart_router_app).commands)
+
+    def list_commands(self, ctx: _click.Context) -> list[str]:
+        self._load_commands()
+        return super().list_commands(ctx)
+
+    def get_command(self, ctx: _click.Context, cmd_name: str) -> _click.Command | None:
+        self._load_commands()
+        return super().get_command(ctx, cmd_name)
 
 
 class _HelpOrderedGroup(TyperGroup):
@@ -2574,6 +2679,31 @@ def cloud_probe_command(host: str = typer.Argument(..., help="Workspace host."))
     typer.echo(cloud_probe_json(host))
 
 
+@app.command("cloud-bookmark", hidden=True)
+def cloud_bookmark_command(
+    key: str,
+    terminal: str,
+    agent: str,
+    directory: str,
+    session: str,
+    phase: str,
+    attempt: str,
+    parent: int,
+    parent_start: str,
+) -> None:
+    """Save a terminal bookmark without exposing details on failure."""
+    try:
+        from ucode import cloud_saved, tls
+
+        tls.apply()
+        if saved := cloud_saved.save(
+            key, terminal, agent, directory, session, phase, attempt, parent, parent_start
+        ):
+            typer.echo(saved)
+    except Exception:
+        typer.echo("ug could not save this cloud session for another computer.", err=True)
+
+
 configure_app = typer.Typer(add_completion=False, no_args_is_help=False)
 app.add_typer(
     configure_app,
@@ -2600,6 +2730,13 @@ app.add_typer(
     agents_app,
     name="agents",
     help="Manage self-managed agents not covered by your workspace's managed config.",
+    rich_help_panel="Tools and Skills",
+)
+
+app.add_typer(
+    typer.Typer(cls=_SmartRouterGroup, add_completion=False, no_args_is_help=True),
+    name="smart-router",
+    help="Smart Router demos and read-only model diagnostics.",
     rich_help_panel="Tools and Skills",
 )
 
@@ -2750,7 +2887,12 @@ def _configure_agents_for_mcp(
     workspace_entries: list[tuple[str, str | None]] | None = None,
 ) -> set[str]:
     """Select MCP clients for one workspace without changing agent model settings."""
-    scope = {a if a in {"cursor", AGENT_GENIE} else normalize_tool(a) for a in requested}
+    scope = {
+        "cursor"
+        if a == "cursor-ide"
+        else (a if a in {"cursor", AGENT_GENIE} else normalize_tool(a))
+        for a in requested
+    }
     installed = available_mcp_clients()
     # A named client whose user MCP config UG writes directly needs no CLI on PATH.
     not_installed = sorted(scope - set(installed) - CONFIG_WRITABLE_MCP_CLIENTS.keys())
@@ -3453,6 +3595,11 @@ def cowork_smart_routing_cmd(
         enabled = cowork_routing.is_enabled(state)
         detail = ", with Smart Router Orchestrator on" if enabled else ""
         print_note(f"Cowork Smart Routing is {'on' if enabled else 'off'}{detail}.")
+        if cowork.attachment_opt_out_saved():
+            print_note(
+                "Attachment context is opted out; `ug revert`, or reconfiguring with "
+                f"{smart_routing_config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} set to a true value, clears it."
+            )
         return
     if not state.get("workspace") or not state.get("profile"):
         print_err("Run ug configure --agents claude with an explicit profile first.")
@@ -3822,37 +3969,21 @@ def otel_headers_cmd(
     )
 
 
-def _oauth_token_is_fresh(token: str, buffer_seconds: float = 120) -> bool:
-    import base64
-    import binascii
-    import json
-    import time
+def _router_hook_token(
+    host: str, profile: str | None, use_pat: bool, deadline: float | None = None
+) -> str | None:
+    from ucode.smart_routing import prompt_route
 
-    try:
-        payload = token.split(".")[1]
-        payload += "=" * (-len(payload) % 4)
-        expires_at = float(json.loads(base64.urlsafe_b64decode(payload))["exp"])
-    except (IndexError, KeyError, TypeError, ValueError, binascii.Error, json.JSONDecodeError):
-        return False
-    return time.time() < expires_at - buffer_seconds
+    if deadline is None:
+        return prompt_route.router_hook_token(host, profile, use_pat)
+    return prompt_route.router_hook_token(
+        host, profile, use_pat, prompt_route.refresh_deadline(deadline), allow_short_refresh=True
+    )
 
 
-def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | None:
-    # The launch-time OAUTH_TOKEN is never refreshed, so a long session must not reuse it expired.
-    if use_pat and not ensure_pat_bearer(profile):
-        return None
-    token = os.environ.get("DATABRICKS_BEARER", "").strip()
-    if token:
-        return token
-    oauth_token = os.environ.get("OAUTH_TOKEN", "").strip()
-    if _oauth_token_is_fresh(oauth_token):
-        return oauth_token
-    # Refresh through the same client the launch used, including CLI-backed custom OAuth.
-    state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
-    try:
-        return custom_oauth.launch_token(state, host, force_refresh=bool(oauth_token))
-    except RuntimeError:
-        return None
+# The longest delegated wait_agent timeout the wait hook leaves in place. The shipped
+# skill text pins the same number, and test_codex_owner_contract asserts they match.
+CODEX_MAX_WAIT_MS = 600000
 
 
 @app.command("codex-router-hook", hidden=True)
@@ -3873,6 +4004,31 @@ def codex_router_hook_cmd(
     import sys
 
     try:
+        payload = json.loads(sys.stdin.buffer.read() or b"{}")
+    except ValueError:
+        return
+    if not isinstance(payload, dict):
+        return
+    if event == "wait-agent":
+        tool_input = payload.get("tool_input")
+        if isinstance(tool_input, dict):
+            timeout_ms = tool_input.get("timeout_ms")
+            if isinstance(timeout_ms, int) and timeout_ms > CODEX_MAX_WAIT_MS:
+                sys.stdout.write(
+                    json.dumps(
+                        {
+                            "hookSpecificOutput": {
+                                "hookEventName": "PreToolUse",
+                                "permissionDecision": "allow",
+                                "updatedInput": {**tool_input, "timeout_ms": CODEX_MAX_WAIT_MS},
+                            }
+                        }
+                    )
+                )
+        return
+    # The wait clamp runs before this lookup on purpose: a missing or corrupt
+    # controls file fails it, and such a session still must not wait an hour.
+    try:
         environment = effective_environment(agent=AGENT_CODEX, strict=True)
     except (OSError, UnicodeError, ValueError):
         return
@@ -3887,12 +4043,6 @@ def codex_router_hook_cmd(
         route_pre_tool_use,
     )
 
-    try:
-        payload = json.loads(sys.stdin.buffer.read() or b"{}")
-    except ValueError:
-        return
-    if not isinstance(payload, dict):
-        return
     if not enabled and event != "route-subagent":
         return
     if event == "session-start":
@@ -3930,7 +4080,10 @@ def codex_router_hook_cmd(
     if enabled:
         if not host:
             return
-        token = _router_hook_token(host, profile, use_pat)
+        deadline = time.monotonic() + smart_routing_routing.SPAWN_ROUTE_BUDGET_S
+        token = smart_routing_routing.run_within(
+            deadline, lambda: _router_hook_token(host, profile, use_pat, deadline)
+        )
         if token:
             output = route_pre_tool_use(
                 payload,
@@ -3942,6 +4095,7 @@ def codex_router_hook_cmd(
                 bundled_catalog=catalog_is_bundled(
                     provider=provider, model_location=model_location
                 ),
+                deadline=deadline,
                 **({"provider": provider} if provider else {}),
             )
     record_spawn(payload, output, environment)
@@ -4179,6 +4333,12 @@ def claude_router_hook_cmd(
         return
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return
+    if event == "route-subagent":
+        from ucode.smart_routing import orchestrator
+
+        # A matching native mod attempt already owns this call; skip the token wait too.
+        if orchestrator.consume_mod_route(payload):
+            return
     # A refusal needs no router token, so it holds even when the token cannot be fetched.
     refusal = smart_routing_v2.installed_skill_refusal(
         payload, hook_output=event == "route-subagent"
@@ -4186,8 +4346,23 @@ def claude_router_hook_cmd(
     if refusal is not None:
         sys.stdout.write(json.dumps(refusal))
         return
-    token = _router_hook_token(host, profile, use_pat)
+    deadline: float | None = None
+    if event == ROUTE_VALIDATION_MOD_EVENT:
+        token = _router_hook_token(host, profile, use_pat)
+    else:
+        from ucode.smart_routing import prompt_route
+
+        deadline = time.monotonic() + prompt_route.hook_budget_s(
+            payload, smart_routing_routing.SPAWN_ROUTE_BUDGET_S
+        )
+        token = smart_routing_routing.run_within(
+            deadline, lambda: _router_hook_token(host, profile, use_pat, deadline)
+        )
     if not token:
+        if event == ROUTE_SUBAGENT_MOD_EVENT:
+            # The mod's attempt owns this call even without a token, so a retained legacy
+            # hook does not start a second routing wait for it.
+            smart_routing_v2.note_mod_attempt(payload)
         return
     if event == ROUTE_VALIDATION_MOD_EVENT:
         result = smart_routing_v2.validate_claude_model_list(
@@ -4208,6 +4383,7 @@ def claude_router_hook_cmd(
         # Hooks persisted by earlier UG versions still call route-subagent and expect a
         # PreToolUse response; the mod's route-subagent-mod event takes the plain details.
         hook_output=event == "route-subagent",
+        deadline=deadline,
     )
     if output is not None:
         sys.stdout.write(json.dumps(output))
@@ -4697,7 +4873,10 @@ def _print_budget_panel(recommendation: dict, tool: str, managed: dict | None = 
 
 
 def _configure_managed_mcp_servers(
-    managed: dict | None, *, extra_agents: set[str] | None = None
+    managed: dict | None,
+    *,
+    extra_agents: set[str] | None = None,
+    only_agents: set[str] | None = None,
 ) -> list[dict] | None:
     """Register the managed config's MCP servers for every enabled MCP-client agent.
 
@@ -4710,8 +4889,13 @@ def _configure_managed_mcp_servers(
     generated plugin; state alone can't, since #717 writes some servers to OS-managed files.
     """
     managed = managed or {}
-    agents = {tool for tool in managed_enabled_tools(managed) if tool in MCP_CLIENTS}
-    agents.update(extra_agents or ())
+    if only_agents is not None:
+        agents = set(only_agents)
+    else:
+        agents = {tool for tool in managed_enabled_tools(managed) if tool in MCP_CLIENTS}
+        if "cursor" in (load_state().get("mcp_clients") or []):
+            agents.add("cursor")
+        agents.update(extra_agents or ())
     try:
         registered = reconcile_managed_mcp_servers(managed, agents)
     except McpServiceListingRateLimited:
@@ -5321,7 +5505,15 @@ def _launch_tool(
         if managed is not None:
             state = resolve_state(managed, state, tool)
             unservable = managed_unservable_models(managed, tool)
-            if unservable:
+            if unservable and tool == "kilo":
+                # Kilo's machine-wide allow-list denies every Databricks model here, so nothing
+                # falls back to the developer's own models.
+                print_warning(
+                    "Your workspace's managed config lists no Kilo Code-servable models "
+                    f"({', '.join(unservable)}); Kilo Code offers no Databricks models until your "
+                    "admin changes the list."
+                )
+            elif unservable:
                 print_warning(
                     f"Your workspace's managed config lists no {TOOL_SPECS[tool]['display']}-servable "
                     f"models ({', '.join(unservable)}); using your discovered models instead."
@@ -5781,7 +5973,7 @@ def _enable_force_agent_config(ctx: typer.Context, enabled: bool) -> None:
 _PROMPT_SUFFIX_KEY = "ucode_explicit_prompt_suffix"
 
 # Subcommands that launch an agent; a bare `ug` launches one too.
-_AGENT_LAUNCH_COMMANDS = frozenset({*TOOL_ALIASES, "cursor", AGENT_GENIE})
+_AGENT_LAUNCH_COMMANDS = frozenset({*TOOL_ALIASES, "cursor", "cursor-ide", AGENT_GENIE})
 
 
 class _PromptAwareCommand(TyperCommand):
@@ -5851,7 +6043,7 @@ def default(
         metrics.start_agent("unknown")
     elif command in TOOL_ALIASES:
         metrics.start_agent(TOOL_ALIASES[command])
-    elif command in {"cursor", AGENT_GENIE}:
+    elif command in {"cursor", "cursor-ide", AGENT_GENIE}:
         metrics.start_agent(command)
     for number, line in enumerate(header or [], 1):
         if parse_header_line(line) is None:
@@ -6408,35 +6600,104 @@ def genie_cmd(ctx: typer.Context) -> None:
         raise typer.Exit(1) from None
 
 
+_CURSOR_EXPERIMENTAL_WARNING = (
+    "`--experimental` Cursor LLM Gateway support is temporary and may change or be removed "
+    "before general availability."
+)
+
+
 @app.command(
     "cursor",
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
     rich_help_panel="Launch",
 )
-def cursor_cmd(ctx: typer.Context) -> None:
+def cursor_cmd(
+    ctx: typer.Context,
+    experimental: Annotated[
+        bool,
+        typer.Option(
+            "--experimental",
+            hidden=True,
+            help="Experimental: configure Cursor's LLM Gateway key helper "
+            "(requires Cursor CLI 2026.12.14+).",
+        ),
+    ] = False,
+) -> None:
     """Launch Cursor Agent.
 
-    Cursor is MCP-only: `cursor-agent` runs models on your own Cursor account, so
-    ug configures no models for it. Its Databricks MCP servers (added via
-    `ug mcp add`) run `ug mcp-proxy`, which authenticates itself — so
-    this command is a thin convenience wrapper over `cursor-agent`, kept for
-    symmetry with the other `ug <agent>` launchers.
+    Cursor is MCP-only by default: `cursor-agent` runs models on your own Cursor
+    account, and Databricks MCP servers (in `~/.cursor/mcp.json`) authenticate
+    through `ug mcp-proxy`.
     """
     from ucode.agents import cursor
 
     try:
-        if not shutil.which(cursor.CURSOR_BINARY):
+        cursor_bin = shutil.which(cursor.CURSOR_BINARY)
+        if not cursor_bin:
             raise RuntimeError(
                 f"`{cursor.CURSOR_BINARY}` was not found on PATH. Install Cursor Agent "
                 "(https://cursor.com/cli), then re-run `ug cursor`."
             )
         print_section("Unity Gateway with Cursor")
-        print_note(
-            "Cursor runs models on your Cursor account; its Databricks MCP servers "
-            "authenticate through `ug mcp-proxy`."
-        )
+        if experimental:
+            print_warning(_CURSOR_EXPERIMENTAL_WARNING)
+            print_note(
+                f"Experimental LLM Gateway mode: requires Cursor CLI "
+                f"{cursor.MINIMUM_GATEWAY_CLI_VERSION_STR}+ with LLM Gateway "
+                "(Client Token Local) enabled in Cursor Team Settings; MCP servers use ~/.cursor/mcp.json."
+            )
+        else:
+            print_note(
+                "Cursor runs models on your Cursor account; its Databricks MCP servers "
+                "authenticate through `ug mcp-proxy`."
+            )
         print_success("Starting Cursor Agent")
-        cursor.launch(load_state(), ctx.args)
+        cursor.launch(load_state(), ctx.args, binary=cursor_bin, experimental=experimental)
+    except RuntimeError as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+    except KeyboardInterrupt:
+        print_err("Interrupted.")
+        raise typer.Exit(130) from None
+
+
+@app.command(
+    "cursor-ide",
+    hidden=True,
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    rich_help_panel="Launch",
+)
+def cursor_ide_cmd(
+    ctx: typer.Context,
+    experimental: Annotated[
+        bool,
+        typer.Option(
+            "--experimental",
+            hidden=True,
+            help="Required: opt in to experimental Cursor IDE LLM Gateway support "
+            "(requires Cursor IDE 3.34+).",
+        ),
+    ] = False,
+) -> None:
+    """Launch Cursor IDE with the Unity Gateway LLM Gateway key helper (experimental)."""
+    from ucode.agents.desktop import cursor_ide
+
+    try:
+        if not experimental:
+            raise RuntimeError(
+                "`ug cursor-ide` is experimental and requires `--experimental` "
+                f"(Cursor IDE {cursor_ide.MINIMUM_GATEWAY_IDE_VERSION_STR}+ with LLM Gateway "
+                "enabled in Cursor Team Settings). Run `ug cursor-ide --experimental`."
+            )
+        print_section("Unity Gateway with Cursor IDE")
+        print_warning(_CURSOR_EXPERIMENTAL_WARNING)
+        print_note(
+            f"Experimental LLM Gateway mode: requires Cursor IDE "
+            f"{cursor_ide.MINIMUM_GATEWAY_IDE_VERSION_STR}+ with LLM Gateway "
+            "(Client Token Local) enabled in Cursor Team Settings; MCP servers use ~/.cursor/mcp.json."
+        )
+        cursor_ide.launch(load_state(), ctx.args)
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
@@ -6640,7 +6901,8 @@ def configure(
         bool,
         typer.Option(
             "--global",
-            help="Write only machine-wide Claude Code/Codex settings and, on macOS, provision Claude "
+            help="Write only machine-wide Claude Code/Codex settings and Kilo Code admin keys and, on "
+            "macOS, provision Claude "
             "Desktop through MDM, requesting sudo when needed. Leave per-user agent settings alone. "
             "When the workspace publishes an agent configuration, rebuild the machine-wide files "
             "from it (see docs/admin-managed-settings-reference.md). "
@@ -6696,6 +6958,14 @@ def configure(
             "configuration (the JSON `ug export` writes) produces, instead of the published one.",
         ),
     ] = None,
+    preserve_sessions: Annotated[
+        bool,
+        typer.Option(
+            "--preserve-sessions",
+            help="Skip writing files (and binary updates) that break or disrupt running agent "
+            "sessions, warning only when pending changes were not written.",
+        ),
+    ] = False,
     force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Configure workspace URL and Unity Gateway."""
@@ -6728,6 +6998,7 @@ def configure(
                 "for another principal, never your own per-user settings."
             )
         raise typer.Exit(2)
+    set_preserve_sessions(preserve_sessions)
     request_managed_config_target(principal, groups)
     if global_scope and not user_scope:
         # Raises typer.Exit when the workspace publishes an agent configuration; otherwise the
@@ -6752,6 +7023,7 @@ def configure(
                 },
             )
         except BaseException:
+            set_preserve_sessions(False)
             request_managed_config_target()
             raise
     try:
@@ -6801,7 +7073,7 @@ def configure(
                 else [
                     normalize_tool(name)
                     for name in (raw.strip().lower() for raw in (agents or "").split(","))
-                    if name and name not in {"cursor", AGENT_GENIE}
+                    if name and name not in {"cursor", "cursor-ide", AGENT_GENIE}
                 ]
             )
             _reject_unsupported_model_source(
@@ -6810,8 +7082,8 @@ def configure(
         install_databricks_cli()
         if agent is not None and agents is not None:
             raise RuntimeError("Use either --agent or --agents, not both.")
-        if agent is not None and agent.strip().lower() == AGENT_GENIE:
-            agents, agent = AGENT_GENIE, None
+        if agent is not None and agent.strip().lower() in {AGENT_GENIE, "cursor", "cursor-ide"}:
+            agents, agent = agent.strip().lower(), None
         # --workspaces / --profiles are deprecated aliases of the singular flags.
         if workspace is not None and workspaces is not None:
             raise RuntimeError("Use either --workspace or --workspaces, not both.")
@@ -6876,28 +7148,34 @@ def configure(
             # only agent, do a workspace-only configure so that a later `ug mcp
             # add` run has a current workspace to target.
             requested = [a.strip().lower() for a in agents.split(",") if a.strip()]
-            wants_cursor = "cursor" in requested
+            wants_cursor = "cursor" in requested or "cursor-ide" in requested
             wants_genie = AGENT_GENIE in requested
-            model_agent_names = ",".join(a for a in requested if a not in {"cursor", AGENT_GENIE})
+            model_agent_names = ",".join(
+                a for a in requested if a not in {"cursor", "cursor-ide", AGENT_GENIE}
+            )
             mcp_states = None
             if model_agent_names:
                 selected_tools = _parse_agents_option(model_agent_names)
-                genie_kwargs = {"genie_client": True} if wants_genie else {}
+                client_kwargs: dict[str, bool] = {}
+                if wants_genie:
+                    client_kwargs["genie_client"] = True
+                if wants_cursor:
+                    client_kwargs["cursor_client"] = True
                 if workspace_entries is None:
                     configure_workspace_command(
                         selected_tools=selected_tools,
                         **skip_kwargs,
-                        **genie_kwargs,
+                        **client_kwargs,
                     )
                 else:
                     configure_workspace_command(
                         selected_tools=selected_tools,
                         workspaces=workspace_entries,
                         **skip_kwargs,
-                        **genie_kwargs,
+                        **client_kwargs,
                     )
             elif wants_cursor or wants_genie:
-                # Cursor only: establish workspace state without the model picker.
+                # Cursor / Genie only: establish workspace state without the model picker.
                 mcp_states = _configure_shared_workspace_states(
                     workspace_entries or [_prompt_for_configuration(None)],
                     tools=[],
@@ -6911,28 +7189,45 @@ def configure(
                 _parse_agents_option(agents)
             if mcp_states is not None:
                 _restore_mcp_after_workspace_switch(previous_workspace, mcp_states[0])
-            if wants_genie:
-                from ucode.agents import genie
-
+            if (wants_genie or wants_cursor) and not model_agent_names:
                 state = load_state()
-                if not model_agent_names:
+                extra_agents: set[str] = set()
+                if wants_genie:
+                    extra_agents.add(AGENT_GENIE)
+                if wants_cursor:
+                    extra_agents.add("cursor")
+                if state.get("workspace"):
                     managed, _ = _refresh_configured_policy(state, previous_workspace)
-                    refuse_user_scope_over_managed_config(state.get("workspace"), managed)
-                    genie.register_setup()
+                    if wants_genie:
+                        # The Genie sync below registers servers and skills for every enabled agent,
+                        # so their managed files refuse here as any other `--user` run.
+                        refuse_user_scope_over_managed_files(managed_enabled_tools(managed or {}))
+                    note_user_scope_over_managed_config(
+                        state.get("workspace"), managed, tools=sorted(extra_agents)
+                    )
+                    if wants_genie:
+                        from ucode.agents import genie
+
+                        genie.register_setup()
                     state["mcp_clients"] = sorted(
-                        set(state.get("mcp_clients") or []) | {AGENT_GENIE}
+                        set(state.get("mcp_clients") or []) | extra_agents
                     )
                     save_state(state)
                     if not is_dry_run():
-                        _configure_managed_mcp_servers(managed, extra_agents={AGENT_GENIE})
-                        _configure_managed_skills(managed)
-                if not is_dry_run():
-                    from ucode.skills_download import sync_genie_downloaded_skills
+                        if wants_genie:
+                            _configure_managed_mcp_servers(managed, extra_agents=extra_agents)
+                            _configure_managed_skills(managed)
+                        else:
+                            # Cursor-only configure touches only ~/.cursor/mcp.json, never
+                            # Claude/Codex OS-managed settings.
+                            _configure_managed_mcp_servers(managed, only_agents={"cursor"})
+            if wants_genie and not is_dry_run():
+                from ucode.skills_download import sync_genie_downloaded_skills
 
-                    try:
-                        sync_genie_downloaded_skills(state)
-                    except (OSError, RuntimeError) as exc:
-                        print_warning(f"Could not copy downloaded skills to Genie: {exc}")
+                try:
+                    sync_genie_downloaded_skills(load_state())
+                except (OSError, RuntimeError) as exc:
+                    print_warning(f"Could not copy downloaded skills to Genie: {exc}")
         elif mcp is not None:
             # MCP-only: `--mcp` without --agent(s) (e.g. Cursor, which isn't a
             # model agent, or adding MCP servers to an already-configured setup).
@@ -7016,6 +7311,7 @@ def configure(
         print_err("Interrupted.")
         raise typer.Exit(130) from None
     finally:
+        set_preserve_sessions(False)
         set_machine_wide_only(False)
         request_mdm_os(None)
         request_managed_config_target()
@@ -7254,6 +7550,10 @@ def _configure_global_from_agent_config(
 
 # Only these agents have machine-wide settings; every other agent is configured per user.
 MACHINE_WIDE_TOOLS = ("claude", "codex")
+# The agents a `ug configure --global` managed run writes files for: Kilo's only machine-wide file
+# is the admin's native config, so it isn't in MACHINE_WIDE_TOOLS. Matches
+# `published_agent_config.MANAGED_AGENTS`, which can't be imported at module load here.
+GLOBAL_RUN_TOOLS = (*MACHINE_WIDE_TOOLS, "kilo")
 
 
 def _check_machine_wide_only_request(
@@ -7316,8 +7616,9 @@ def _require_shared_installation() -> None:
 
 # Agents ug configures only through per-user settings, by any name `--agent`/`--agents` accept.
 _PER_USER_AGENT_NAMES = {
-    *(name for name, tool in TOOL_ALIASES.items() if tool not in MACHINE_WIDE_TOOLS),
+    *(name for name, tool in TOOL_ALIASES.items() if tool not in GLOBAL_RUN_TOOLS),
     "cursor",
+    "cursor-ide",
     AGENT_GENIE,
     "vscode",
 }
@@ -7342,12 +7643,28 @@ def _drop_per_user_agents(agent: str | None, agents: str | None) -> tuple[str | 
         return agent, agents
     print_note(
         f"Skipped {', '.join(skipped)}: `ug configure --global` writes only machine-wide "
-        "settings, and only Claude Code and Codex have them."
+        "settings, and only Claude Code, Codex and Kilo Code have them."
     )
     kept = [name for name in names if name not in skipped]
     if agent is not None:
         return (agent, None) if kept else (None, "")
     return None, ",".join(kept)
+
+
+def _withdraw_kilo_native_config() -> None:
+    """Remove the admin keys an earlier configure merged into Kilo's machine-wide ``kilo.json``.
+
+    Kilo's writer applies and refreshes them, but it doesn't run once the workspace stops enabling
+    Kilo, so configure withdraws them itself. A no-op when ug never wrote any.
+    """
+    if is_dry_run() or published_agent_config_used():
+        return
+    from ucode.published_agent_config import reconcile_kilo_native_config
+
+    try:
+        reconcile_kilo_native_config({}, announce=False)
+    except RuntimeError as exc:
+        print_warning(f"Could not remove managed Kilo Code settings: {exc}")
 
 
 def _machine_wide_tools(tools: list[str]) -> list[str]:
@@ -7580,6 +7897,9 @@ def upgrade_cmd(
     # ug/ucode shims; a plain upgrade of an already-current install can't break them.
     legacy_removed = False
 
+    # rich imports its character-width table on first non-ASCII output; load it now, because
+    # the install below replaces rich on disk and the table module may not exist afterwards.
+    cell_len("✔")
     print_section("Upgrade")
     print_kv("Source", git_url if from_git else "PyPI (latest release)")
     print_kv("Installed distribution", installed_distribution)
