@@ -176,6 +176,8 @@ class _EntryPrice:
 
 
 def _tokens_for_price(usage: dict, price: ModelPrice) -> TokenUsage:
+    # A published 1h rate is the only signal that a model bills a 1h tier; otherwise uncovered
+    # writes take the API-default 5m rate.
     return TokenUsage.from_message_usage(
         usage, uncovered_writes_1h=price.cache_write_1h is not None
     )
@@ -199,12 +201,12 @@ def _price_usage_entry(
         if priced_model is not None and priced_model[0].cache_write_1h is not None:
             # Native Responses omits the TTL; an available 1-hour rate makes writes ambiguous.
             return None
-    tokens = TokenUsage.from_message_usage(usage)
+    has_tokens = any(TokenUsage.from_message_usage(usage))
     routed = entry.get("routed")
     if agent != "main" and not isinstance(routed, bool):
         return None
     baseline = served if agent != "main" and routed is False else entry.get("baseline")
-    if not any(tokens):
+    if not has_tokens:
         return _EntryPrice(
             actual=Decimal(0),
             baseline_cost=Decimal(0),
@@ -214,7 +216,7 @@ def _price_usage_entry(
             expires_at=float("inf"),
             rerouted=False,
             served_model=model_key(served),
-            tokens=tokens,
+            tokens=TokenUsage(),
         )
     if (
         (agent == "main" or routed)
@@ -231,7 +233,13 @@ def _price_usage_entry(
         return None
     tokens = _tokens_for_price(usage, served_price[0])
     actual = token_cost(served_price[0], tokens)
-    would_cost = token_cost(baseline_price[0], _tokens_for_price(usage, baseline_price[0]))
+    # Native Responses omits the TTL, so the baseline's unsplit writes keep the 5m default.
+    baseline_tokens = (
+        TokenUsage.from_message_usage(usage)
+        if native_responses
+        else _tokens_for_price(usage, baseline_price[0])
+    )
+    would_cost = token_cost(baseline_price[0], baseline_tokens)
     if actual is None or would_cost is None:
         return None
     return _EntryPrice(

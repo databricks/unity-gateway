@@ -357,9 +357,17 @@ class TestUsageSavings:
         assert report["models"][0]["tokens"]["cache_write_5m"] == 20_000
         assert report["models"][0]["tokens"]["cache_write_1h"] == 0
 
-    @pytest.mark.parametrize("native_responses", [False, True])
+    @pytest.mark.parametrize(
+        ("native_responses", "saved_segment", "baseline_cost"),
+        [
+            # Translated writes carry no TTL split, so ug's 1h caching bills the baseline at 1h.
+            (False, saved("$0.14", "70%"), Decimal("0.20")),
+            # Native Responses omits the TTL, so the baseline keeps the 5m default.
+            (True, saved("$0.07", "52%"), Decimal("0.125")),
+        ],
+    )
     def test_custom_gemini_cache_writes_use_available_rates(
-        self, tmp_path, price_cache, native_responses
+        self, tmp_path, price_cache, native_responses, saved_segment, baseline_cost
     ):
         served = "ai_devtools_prod.default.gemini-4-neon"
         pricing.write_price_cache(
@@ -380,27 +388,44 @@ class TestUsageSavings:
         output = json.loads(
             savings.usage_output(path, price_cache=price_cache, baseline_session_start=False)
         )
-        assert output["savings"] == saved("$0.14", "70%")
+        assert output["savings"] == saved_segment
         assert Decimal(output["usage"]["actual"]) == Decimal("0.06")
-        assert Decimal(output["usage"]["baseline"]) == Decimal("0.20")
+        assert Decimal(output["usage"]["baseline"]) == baseline_cost
         assert output["usage"]["models"][0]["tokens"]["cache_write_5m"] == 20_000
         assert output["usage"]["models"][0]["tokens"]["cache_write_1h"] == 0
 
-    def test_routed_gpt_cache_writes_require_cached_served_model(self, tmp_path, price_cache):
-        counts = {
-            "input_tokens": 1_000,
-            "cache_creation_input_tokens": 20_000,
-            "output_tokens": 4_000,
-        }
-        path = write_usage(
-            tmp_path,
-            [entry("a1", OPUS_ID, "ai_devtools_prod.default.gpt-6-1-terra", counts)],
+    def test_native_cache_writes_with_a_published_one_hour_rate_stay_unpriced(
+        self, tmp_path, price_cache
+    ):
+        served = "anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra"
+        pricing.write_price_cache(
+            price_cache,
+            {
+                served: ModelPrice(
+                    input=Decimal("1"),
+                    cache_write_5m=Decimal("1.25"),
+                    cache_write_1h=Decimal("2"),
+                )
+            },
         )
+        request = entry("a1", OPUS_ID, served, {"cache_creation_input_tokens": 20_000})
+        request["native_responses"] = True
 
-        assert (
-            savings.usage_savings(path, price_cache=price_cache, baseline_session_start=False)
-            is None
+        assert priced(write_usage(tmp_path, [request]), price_cache) is None
+
+    def test_native_cache_writes_price_the_baseline_at_the_default_ttl(self, tmp_path, price_cache):
+        served = "anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra"
+        pricing.write_price_cache(
+            price_cache, {served: ModelPrice(input=Decimal("1"), cache_write_5m=Decimal("1.25"))}
         )
+        request = entry("a1", OPUS_ID, served, {"cache_creation_input_tokens": 20_000})
+        request["native_responses"] = True
+
+        # The unknown TTL keeps the baseline's unsplit writes at 5m: $0.125 at Opus rates vs
+        # $0.025 on GPT, not $0.20 at the 1-hour rate.
+        assert savings.usage_savings(
+            write_usage(tmp_path, [request]), price_cache=price_cache, baseline_session_start=False
+        )[:2] == (Decimal("0.1"), Decimal("0.125"))
 
     def test_translated_gpt_cache_writes_keep_splits_and_require_used_rates(
         self, tmp_path, price_cache
