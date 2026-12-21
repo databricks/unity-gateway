@@ -825,6 +825,7 @@ def fake_relay_gateway(monkeypatch, provider_type: str) -> list[str]:
     monkeypatch.setattr(databricks, "_http_open", http_open)
     monkeypatch.setattr(databricks, "_RELAY_BACKED_MODEL_SERVICES_CACHE", {})
     monkeypatch.setattr(databricks, "_CODEX_RELAY_LOOKUP_CACHE", {})
+    monkeypatch.setattr(databricks, "_RELAY_LOOKUP_FAILED_AT", {})
     return urls
 
 

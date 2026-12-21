@@ -1931,9 +1931,11 @@ including blank/non-string names, whitespace normalization, and an entirely inva
 
 `test_metrics.py` covers interactive prompt labels on nested configuration/dependency timings
 and startup handoff/finish, non-interactive input, terminal sudo with and without a password,
-and unmarked nonterminal, root, and dry-run sudo paths. It also checks that `api_operation` separates single-service gets from list calls and that
-`RELAY_DETECTION_DURATION_MS` is a known metric; `test_agent_claude.py` and `test_agent_codex.py` cover
-its emission over a faked HTTP transport. `test_interactive_picker.py` drives the
+and unmarked nonterminal, root, and dry-run sudo paths. It also checks that `api_operation`
+separates single-service gets from list calls and that `RELAY_DETECTION_DURATION_MS` is a known
+metric; `test_agent_claude.py` and `test_agent_codex.py` cover its emission over a faked HTTP
+transport, including one sample per Codex launch across the saved-provider override and
+managed-routing version fallback. `test_cli.py` covers the saved-provider override launch wiring. `test_interactive_picker.py` drives the
 real Questionary checkbox with space/Enter input and checks startup/configuration wait labels,
 nonterminal input, and unmarked construction/skipped questions. These component checks do not
 verify live telemetry uploads.

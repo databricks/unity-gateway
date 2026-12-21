@@ -3055,6 +3055,27 @@ def test_codex_explicit_model_with_configured_provider(provider_source, relay_se
     assert lookup.called == (provider_source == "saved")
 
 
+def test_codex_saved_provider_override_records_one_relay_detection_sample(metrics_recorder):
+    service = "main.team.seat"
+    codex = cli_mod.codex_agent
+    with (
+        _launch_policy_patches(None, persisted_provider="main.team.seat-provider") as calls,
+        patch.object(codex, "_has_chatgpt_login", return_value=True),
+        patch.object(codex, "codex_managed_config_path", return_value=None),
+        patch.object(codex, "_launch_token", return_value="token"),
+        patch.object(
+            db_mod, "codex_model_service_relay_lookup", return_value=db_mod.RelayLookup.RELAYED
+        ),
+    ):
+        result = runner.invoke(app, ["codex", "--disable-smart-routing", "--model", service])
+
+    assert result.exit_code == 0, result.output
+    assert calls["launch"].call_args.args[1]["_codex_launch_model_service"] == service
+    [(_, labels)] = metric_observations(metrics_recorder, metrics_mod.RELAY_DETECTION_DURATION_MS)
+    assert labels["agent"] == "codex"
+    assert labels["cache_hit"] is False
+
+
 @pytest.mark.parametrize("location", ["main.team", "system.ai"])
 @pytest.mark.parametrize("saved_location", [False, True])
 def test_codex_location_uses_explicitly_selected_seat_service(location, saved_location):

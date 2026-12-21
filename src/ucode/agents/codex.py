@@ -13,11 +13,13 @@ import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Callable
-from contextlib import nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired
+from typing import Any
 from xml.sax.saxutils import unescape
 
 import tomlkit
@@ -2805,14 +2807,25 @@ def _has_chatgpt_login(binary: str) -> bool:
     return result.returncode == 0 and any(mode in status for mode in ("ChatGPT", "access token"))
 
 
-def _measure_relay_detection(state: dict):
-    return metrics.measure(
+_relay_metrics_labels: ContextVar[dict[str, Any] | None] = ContextVar(
+    "_codex_relay_metrics_labels", default=None
+)
+
+
+@contextmanager
+def _measure_relay_detection(state: dict) -> Iterator[None]:
+    with metrics.measure(
         metrics.RELAY_DETECTION_DURATION_MS,
         workspace=state.get("workspace"),
         agent=AGENT_CODEX,
         cache_hit=True,
         continued_with_fallback=True,
-    )
+    ) as labels:
+        token = _relay_metrics_labels.set(labels)
+        try:
+            yield
+        finally:
+            _relay_metrics_labels.reset(token)
 
 
 def relay_model_services(state: dict, models: list[str], *, configuring: bool) -> list[str]:
@@ -2832,7 +2845,8 @@ def relay_model_services(state: dict, models: list[str], *, configuring: bool) -
     }
     pending = [name for name in dict.fromkeys(candidates) if configuring or name not in entries]
     if pending:
-        metrics.annotate(cache_hit=False)
+        if (labels := _relay_metrics_labels.get()) is not None:
+            labels["cache_hit"] = False
         try:
             token = _launch_token(state, state["workspace"])
         except RuntimeError:
@@ -2988,8 +3002,19 @@ def launch_relay_and_routing(
         except RuntimeError as exc:
             if routed and not provider and not parent_schema:
                 # The ordinary launch may use seats from the managed static list.
+                selection = selected_model or state.get("codex_default_model")
+                first_emitted = (
+                    record_relay_metrics
+                    and not machine_wide_only()
+                    and isinstance(selection, str)
+                    and bool(custom_model_services([selection]))
+                )
                 auth = use_model_service_relay(
-                    state, selected_model, configuring=False, selected_only=False
+                    state,
+                    selected_model,
+                    configuring=False,
+                    selected_only=False,
+                    record_metrics=record_relay_metrics and not first_emitted,
                 )
             return replace(auth, routing_unavailable=str(exc))
     return auth

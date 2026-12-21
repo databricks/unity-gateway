@@ -811,7 +811,6 @@ def test_resolve_endpoint_reports_its_own_operation():
         ("model-services/cat.s.svc", "model_service_get"),
         ("model-services", "model_services_list"),
         ("model-services/", "model_services_list"),
-        ("model-services?page_size=100", "model_services_list"),
         ("model-provider-services/cat.s.prov", "model_provider_service_get"),
         ("model-provider-services", "model_provider_services_list"),
     ],

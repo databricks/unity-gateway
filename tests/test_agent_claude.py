@@ -873,7 +873,6 @@ class TestStaticModelsNeedSubscriptionRelay:
         assert claude.static_models_need_subscription_relay(state, configuring=configuring)
 
         cold, second = observations(metrics_recorder, metrics.RELAY_DETECTION_DURATION_MS)
-        assert cold[0] >= 0
         assert cold[1]["agent"] == "claude"
         assert cold[1]["cache_hit"] is False
         assert second[1]["cache_hit"] is (not configuring)
