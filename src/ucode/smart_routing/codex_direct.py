@@ -162,6 +162,9 @@ def _matches_transcript(payload: dict, home: Path, enabled_at: float) -> bool:
     for line in reversed(lines):
         record = json.loads(line)
         item = record["payload"]
+        if record["type"] == "event_msg" and item.get("type") == "thread_settings_applied":
+            if item["thread_settings"]["model_provider_id"] != _PROVIDER:
+                return False
         if record["type"] == "event_msg" and item.get("type") in ("task_started", "turn_started"):
             return matched and item.get("turn_id") == payload["turn_id"]
         if record["type"] == "response_item" and item.get("call_id") == payload["tool_use_id"]:

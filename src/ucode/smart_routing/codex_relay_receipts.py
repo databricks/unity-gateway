@@ -1,4 +1,4 @@
-"""Correlate native Codex hooks with direct spawn calls returned by the existing UG relay."""
+"""Validate direct spawn calls and deduplicate native Codex hooks for both delivery paths."""
 
 from __future__ import annotations
 

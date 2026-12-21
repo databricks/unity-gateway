@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -270,10 +271,11 @@ def test_legacy_direct_spawn_accepts_v1_plaintext_without_v2_metadata(configured
 
 @pytest.fixture
 def direct(configured, monkeypatch):
-    from ucode import managed_files
+    from ucode import managed_files, skills
     from ucode.smart_routing import codex_direct, session_env
 
     native_codex.set_enabled(False)
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
     monkeypatch.delenv(session_env.SESSION_ENV_VAR, raising=False)
     monkeypatch.setattr(codex_direct, "load_managed_state", lambda _: None)
     monkeypatch.setattr(native_codex, "pin", lambda *_: None)
@@ -304,7 +306,7 @@ def direct(configured, monkeypatch):
     return configured
 
 
-def _transcript(home, *, provider="Databricks", turn="turn", **changes):
+def _transcript(home, *, provider="Databricks", turn="turn", current="Databricks", **changes):
     from datetime import UTC, datetime
 
     stamp = datetime.now(UTC).isoformat()
@@ -320,6 +322,13 @@ def _transcript(home, *, provider="Databricks", turn="turn", **changes):
             },
         },
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "thread_settings_applied",
+                "thread_settings": {"model_provider_id": current},
+            },
+        },
         {"type": "response_item", "payload": item, "timestamp": stamp},
     ]
     path = home / "sessions" / "rollout-2026-thread.jsonl"
@@ -345,6 +354,8 @@ def test_direct_codex_native_configuration(direct, scope, monkeypatch):
         return
     assert result.exit_code == 0, result.output
     assert HOST in result.output and WS in result.output
+    skill = direct / "skills/smart-router/SKILL.md"
+    assert "ug configure smart-router" in skill.read_text()
     assert native_codex.HOOK in (direct / "hooks.json").read_text()
     assert native_codex.response_observer(_response()) is None
     status = cli_runner.invoke(cli.app, ["configure", "smart-router", "status"])
@@ -353,6 +364,7 @@ def test_direct_codex_native_configuration(direct, scope, monkeypatch):
         cli.app, ["configure", "smart-router", "disable", "codex-desktop", *scope]
     )
     assert outcome.exit_code == 0
+    assert not skill.exists()
     assert config.read_bytes() == before
     assert "some-other-hook" in (direct / "hooks.json").read_text()
     assert native_codex.HOOK not in (direct / "hooks.json").read_text()
@@ -405,6 +417,7 @@ def test_direct_codex_routes_once_with_saved_provider(direct, kind, monkeypatch)
     "override",
     [
         {"provider": "openai"},
+        {"current": "openai"},
         {"turn": "other"},
         {"call_id": "other"},
         {"encrypted_function_args": ["message"]},
@@ -466,3 +479,17 @@ def test_direct_codex_skips_unverified_tasks_before_auth(direct, scenario, monke
     elif scenario == "catalog":
         native_codex.codex.CODEX_MODEL_CATALOG_PATH.write_text("{}")
     assert native_codex.route(payload, HOST, WS) is None
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_direct_codex_preserves_personal_and_edited_skills(direct, existing):
+    skill = direct / "skills/smart-router/SKILL.md"
+    if existing:
+        skill.parent.mkdir(parents=True)
+        skill.write_text("personal")
+    native_codex.set_enabled(True)
+    if not existing:
+        skill.write_text("personal")
+    native_codex.set_enabled(True)
+    native_codex.set_enabled(False)
+    assert skill.read_text() == "personal"

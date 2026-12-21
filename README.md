@@ -1369,20 +1369,35 @@ require `ug` on PATH. Explicit models, specialized agents, resumed agents
 and UG-routed sessions retain their existing behavior. Direct sessions omit
 first-prompt routing, savings and automatic orchestration.
 
-For plain `codex` and Codex Desktop, `ug configure smart-router enable codex` and
-`ug configure smart-router enable codex-desktop` control the same per-user hook.
-Both require an already configured `DatabricksRelay` connection and its UG
-model catalog. Restart Codex and approve the UG hook through the native hook
-review if prompted. Administrators must permit user hooks. The original app starts directly.
+For plain `codex`, select **Codex CLI + Desktop** in `ug configure smart-router`
+or run `ug configure smart-router enable codex`. Start a new chat after setup.
+Codex Desktop shares the same per-user hook. Approve the hook in Codex if prompted.
+Developers need UG installed for the hook. Direct routing targets Codex 0.179.0
+or newer and requires a saved UG workspace and profile, a matching
+`Databricks` provider already used by plain Codex, and configured models.
+A UG launch-only profile by itself does not select a provider for plain Codex.
+UG leaves the provider, authentication, permissions and admin policy untouched.
 
-For a top-level direct, plaintext `spawn_agent` call, the existing relay
-records a one-minute fingerprint of the workspace-scoped response, thread,
-turn, call ID and arguments. The hook checks that evidence before sending the
-assignment to the workspace router. It preserves explicitly selected models
-and roles. Direct gateway connections, encrypted or nested code-mode calls,
-and streams without matching evidence continue with Codex's own selection.
-This provides subagent model selection only. Native CLI and Desktop verification
-against a live workspace is outstanding.
+**The workspace shown during setup receives eligible subagent task text.**
+The direct hook checks the saved gateway URL and workspace headers and reads
+the session's provider ID. A runtime flag such as `-c`, a different profile,
+a project setting or a managed override can point the same provider name at
+another gateway without the hook seeing the change. Tasks can still go to the
+workspace selected at setup. Disable the preference before switching this way.
+Use `ug configure smart-router status` to see the saved destination.
+
+For new root chats, the hook matches a direct plaintext spawn to its local
+transcript before asking the router. A configured UG catalog supplies exact
+visible model IDs, including custom services. Unscoped connections without a
+catalog use UG's saved workspace model list and Codex's bundled model names.
+An explicit model or role, an opaque assignment, a nested code-mode call or
+missing transcript evidence leaves Codex's delegation unchanged. There is no
+first-turn routing or in-session usage report. Disable or change the persistent
+preference through configure. Machine-only configure does not install this user hook.
+
+An existing Codex app relay and UG catalog still use per-request workspace
+evidence for direct plaintext spawns. Linux CLI client behavior has been
+checked with synthetic decisions. Live workspace and Desktop verification remain open.
 
 Cowork requires UG
 and a configured Claude Desktop profile, and Desktop must be restarted after a

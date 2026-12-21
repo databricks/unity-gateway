@@ -102,10 +102,10 @@ def _install_skill(hooks_path: Path, previous: str | None) -> str | None:
             else None
         )
     source = skill_entrypoint(_skills_source() / SMART_ROUTER_SKILL, "codex")
-    data = source.read_bytes()
+    text = source.read_text(encoding="utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
-    config_io.atomic_write_text(path, data.decode("utf-8"))
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    config_io.atomic_write_text(path, text)
+    return hashlib.sha256(text.replace("\n", os.linesep).encode()).hexdigest()
 
 
 def _remove_skill(pref: dict) -> None:
@@ -157,13 +157,13 @@ def set_enabled(enabled: bool) -> None:
                 return
             state = load_state()
             direct = not _relay_available(state)
-            if direct and not direct_available(state):
+            if direct:
+                state = codex_direct.effective_state(state)
+            if direct and not codex_direct.connection(state, _hooks_path().parent):
                 raise ValueError(
                     "Native Codex needs a matching Databricks provider and models in plain Codex settings, "
                     "or an existing Codex app relay and UG model catalog. Run ug configure --agents codex first."
                 )
-            if direct:
-                state = codex_direct.effective_state(state)
             host = state["workspace"]
             selected = _hooks_path()
             if old and old["hooks_path"] != str(selected):
