@@ -114,7 +114,8 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         if ($captured.error -ne 'controlled picker timeout' -or $captured.folderEvents.Count -eq 0 -or
             $captured.folderEvents[0].Process -ne $PID -or $captured.folderEvents[0].Window -ne $eventForm.Handle.ToInt64() -or
             $captured.folderEvents[0].EventTick -isnot [long] -or $captured.folderEvents[0].ReceivedTick -isnot [long] -or
-            @($captured.folderEvents | Where-Object { $_.Visible }).Count -eq 0 -or $captured.folderEventsOverflow) {
+            @($captured.folderEvents | Where-Object { $_.Visible }).Count -eq 0 -or $captured.folderEventsOverflow -or
+            $captured.folderEventListenerError -or $captured.folderEventCallbackError) {
             throw 'Failure evidence must retain the original error and the native window event'
         }
         $allowedEvents = @('Event', 'EventTick', 'ReceivedTick', 'Window', 'Process', 'Visible')

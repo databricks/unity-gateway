@@ -49,6 +49,7 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
     private uint workerId;
     private Exception startupError;
     public bool Overflow { get; private set; }
+    public string CallbackError { get; private set; }
     public string Error { get { return startupError == null ? null : startupError.GetType().Name; } }
 
     public CoworkFolderDialogEvents() {
@@ -94,7 +95,9 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
                 if (observations.Count == 32) { Overflow = true; return; }
                 observations.Add(new Observation { Event = evt, EventTick = eventTick, ReceivedTick = GetTickCount(), Window = window.ToInt64(), Process = process, Visible = IsWindowVisible(window) });
             }
-        } catch { /* Diagnostics must not affect the test. */ }
+        } catch (Exception error) {
+            lock (observations) CallbackError = error.GetType().Name;
+        }
     }
 
     public Observation[] Snapshot() { lock (observations) return observations.ToArray(); }
@@ -115,5 +118,6 @@ function Set-CoworkFolderEventEvidence {
         $Report.folderEvents = @($Observer.Snapshot())
         $Report.folderEventsOverflow = $Observer.Overflow
         $Report.folderEventListenerError = $Observer.Error
+        $Report.folderEventCallbackError = $Observer.CallbackError
     } catch { $Report.folderEventReadError = $_.Exception.GetType().Name }
 }
