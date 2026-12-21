@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import tomllib
 import uuid
 from pathlib import Path
@@ -165,25 +166,42 @@ def route(payload: dict, host: str, workspace_id: str | None) -> dict | None:
     models = _catalog()
     if not models:
         return None
-    token = launch_token(state, host, allow_login=False)
+    from ucode.smart_routing import routing
+
+    deadline = time.monotonic() + routing.SPAWN_ROUTE_BUDGET_S
     provider = pref.get("provider")
-    if codex_routing.validate_codex_model_list(host, token, models, provider=provider)[
-        "routing_disabled"
-    ]:
+    source = background_service.listener_token(
+        state, lambda _: launch_token(state, host, allow_login=False)
+    )
+    token = routing.run_within(deadline, lambda: source(False))
+    if not token:
+        return None
+    verdict = routing.run_within(
+        deadline,
+        lambda: codex_routing.validate_codex_model_list(host, token, models, provider=provider),
+    )
+    if not verdict or verdict.get("routing_disabled") is not False:
         return None
     args = payload["tool_input"]
     with metrics.subagent_routing():
-        decision, _ = codex_routing.request_routing_decision(
-            host,
-            token,
-            args["message"],
-            models,
-            provider=provider,
-            attribution_headers={
-                "session-id": payload["session_id"],
-                "thread-id": payload["session_id"],
-            },
+        result = routing.run_within(
+            deadline,
+            lambda: codex_routing.request_routing_decision(
+                host,
+                token,
+                args["message"],
+                models,
+                timeout=max(0.001, deadline - time.monotonic()),
+                provider=provider,
+                attribution_headers={
+                    "session-id": payload["session_id"],
+                    "thread-id": payload["session_id"],
+                },
+            ),
         )
+    if not result:
+        return None
+    decision, _ = result
     if not decision or decision.model not in models or preference() != pref:
         return None
     return {

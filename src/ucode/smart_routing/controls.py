@@ -259,6 +259,15 @@ def status(*, machine: bool = False) -> None:
         if name == "claude" and managed:
             value = "on (managed)" if name in current else "off (user override)"
         if name in {"codex", "codex-desktop"}:
+            from ucode.smart_routing import native_codex
+
+            pref = native_codex.preference()
+            state = native_codex.load_state()
+            if pref.get("generation") and (pref.get("host"), pref.get("workspace_id")) != (
+                state.get("workspace"),
+                state.get("workspace_id"),
+            ):
+                value = "inactive (configured for another workspace)"
             value += " (requires an existing Codex app relay and UG model catalog; direct plaintext subagent calls only)"
         if name == "cowork":
             value = value.replace("preference", _cowork_source())

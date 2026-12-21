@@ -98,10 +98,13 @@ def _hook(**changes):
     } | changes
 
 
-def test_native_hook_selects_once_after_matching_upstream_response(configured, monkeypatch):
+@pytest.mark.parametrize("auth", ["oauth", "pat", "denied", "disabled"])
+def test_native_hook_selects_once_after_matching_upstream_response(configured, monkeypatch, auth):
     requests = []
 
     def select(host, token, task, models, **kwargs):
+        assert token == ("synthetic-pat" if auth == "pat" else "synthetic")
+        assert 0 < kwargs["timeout"] <= 10
         requests.append((host, task, models))
         return RoutingDecision(MODEL), None
 
@@ -141,6 +144,16 @@ def test_native_hook_selects_once_after_matching_upstream_response(configured, m
     ):
         assert native_codex.route(_hook(**override), HOST, WS) is None
     assert requests == []
+    if auth == "pat":
+        native_codex.load_state().update(use_pat=True, profile="saved")
+        monkeypatch.setattr(
+            "ucode.databricks.resolve_pat_token",
+            lambda profile: "synthetic-pat" if profile == "saved" else None,
+        )
+    elif auth == "denied":
+        monkeypatch.setattr(native_codex, "launch_token", lambda *a, **kw: None)
+    elif auth == "disabled":
+        native_codex.set_enabled(False)
     runner = CliRunner()
     result = runner.invoke(
         cli.app,
@@ -148,6 +161,9 @@ def test_native_hook_selects_once_after_matching_upstream_response(configured, m
         input=json.dumps(_hook()),
     )
     assert result.exit_code == 0, result.output
+    if auth in ("denied", "disabled"):
+        assert not result.output.strip() and not requests
+        return
     assert json.loads(result.output)["hookSpecificOutput"]["updatedInput"] == {
         **ARGS,
         "model": MODEL,
