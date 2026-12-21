@@ -104,7 +104,7 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
     private void Record(IntPtr hook, uint evt, IntPtr window, int objectId, int childId, uint thread, uint eventTick) {
         try {
             if (window == IntPtr.Zero || objectId != 0 || childId != 0) return;
-            var title = new StringBuilder(64);
+            var title = new StringBuilder(this.title.Length + 2);
             GetWindowText(window, title, title.Capacity);
             if (!String.Equals(title.ToString(), this.title, StringComparison.Ordinal)) return;
             uint process;

@@ -87,6 +87,7 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     . "$PSScriptRoot/folder-dialog-events.ps1"
     $folderDialogName = 'Add folders to this session'
     $observer = $null
+    $longObserver = $null
     $eventForm = $null
     $createdForm = $null
     $eventEvidencePath = $null
@@ -153,12 +154,47 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
             -not $missingObserverReport.folderEventStopError -or -not $missingObserverReport.folderEventReadError) {
             throw 'Unavailable event capture must preserve the original error'
         }
+        $longTitle = $folderDialogName + ('x' * 64)
+        $longObserver = [CoworkFolderDialogEvents]::new($longTitle)
+        $createdForm.Hide()
+        $createdForm.Text = $longTitle + '-private-prompt-not-for-artifacts'
+        $createdForm.Show()
+        [Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 300
+        if ($longObserver.Snapshot().Count) { throw 'A longer title sharing the prefix must not match' }
+        $createdForm.Hide()
+        $createdForm.Text = $longTitle
+        $createdForm.Show()
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            [Windows.Forms.Application]::DoEvents()
+            if ($longObserver.Snapshot().Count) { break }
+            Start-Sleep -Milliseconds 50
+        } until ([DateTime]::UtcNow -ge $deadline)
+        if (-not $longObserver.Snapshot().Count) { throw 'Long matching window title was not recorded' }
+        for ($i = 0; $i -lt 40; $i++) {
+            $createdForm.Text = $longTitle + '-suffix'
+            $createdForm.Text = $longTitle
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 20
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            [Windows.Forms.Application]::DoEvents()
+            if ($longObserver.Overflow) { break }
+            Start-Sleep -Milliseconds 50
+        } until ([DateTime]::UtcNow -ge $deadline)
+        if (-not $longObserver.Overflow -or $longObserver.Snapshot().Count -ne 32) {
+            throw 'Window event collection must stop at 32 and report overflow'
+        }
+        $longObserver.Dispose()
     } catch { $eventFailure = $_ }
     finally {
         foreach ($cleanup in @(
             { if ($eventForm) { $eventForm.Dispose() } },
             { if ($createdForm) { $createdForm.Dispose() } },
             { if ($observer) { $observer.Dispose() } },
+            { if ($longObserver) { $longObserver.Dispose() } },
             { if ($eventEvidencePath) { Remove-Item -LiteralPath $eventEvidencePath -Force } }
         )) {
             try { & $cleanup }
