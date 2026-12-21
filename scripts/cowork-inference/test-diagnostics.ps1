@@ -85,10 +85,12 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     }
 
     . "$PSScriptRoot/folder-dialog-events.ps1"
-    $observer = [CoworkFolderDialogEvents]::new()
+    $folderDialogName = 'Add folders to this session'
+    $observer = [CoworkFolderDialogEvents]::new($folderDialogName)
     $eventForm = [Windows.Forms.Form]::new()
     $createdForm = [Windows.Forms.Form]::new()
     $eventEvidencePath = [IO.Path]::GetTempFileName()
+    $eventFailure = $null
     try {
         $eventForm.Text = 'private-prompt-not-for-artifacts'
         $eventForm.Show()
@@ -96,9 +98,9 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         Start-Sleep -Milliseconds 300
         if ($observer.Snapshot().Count -ne 0) { throw 'Unrelated window must not be recorded' }
         $eventForm.Hide()
-        $eventForm.Text = 'Add folders to this session'
+        $eventForm.Text = $folderDialogName
         $eventForm.Show()
-        $createdForm.Text = 'Add folders to this session'
+        $createdForm.Text = $folderDialogName
         $createdForm.Show()
         [Windows.Forms.Application]::DoEvents()
         $deadline = [DateTime]::UtcNow.AddSeconds(5)
@@ -111,6 +113,10 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
                 @($observed | Where-Object { $_.Visible }).Count) { break }
             Start-Sleep -Milliseconds 50
         } until ([DateTime]::UtcNow -ge $deadline)
+        if (0x8000 -notin $createdKinds -or 0x8002 -notin $changedKinds -or 0x800C -notin $changedKinds -or
+            @($observed | Where-Object { $_.Visible }).Count -eq 0) {
+            throw "Window events timed out: created=$($createdKinds -join ','); changed=$($changedKinds -join ',')"
+        }
         try { throw 'controlled picker timeout' }
         catch { $eventReport = @{ error = $_.Exception.Message } }
         finally {
@@ -139,12 +145,22 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
             -not $missingObserverReport.folderEventStopError -or -not $missingObserverReport.folderEventReadError) {
             throw 'Unavailable event capture must preserve the original error'
         }
-    } finally {
-        $eventForm.Dispose()
-        $createdForm.Dispose()
-        $observer.Dispose()
-        Remove-Item -LiteralPath $eventEvidencePath -Force
+    } catch { $eventFailure = $_ }
+    finally {
+        foreach ($cleanup in @(
+            { $eventForm.Dispose() },
+            { $createdForm.Dispose() },
+            { $observer.Dispose() },
+            { Remove-Item -LiteralPath $eventEvidencePath -Force }
+        )) {
+            try { & $cleanup }
+            catch {
+                if (-not $eventFailure) { $eventFailure = $_ }
+                else { Write-Warning "Additional event test cleanup failure: $($_.Exception.GetType().Name)" -WarningAction Continue }
+            }
+        }
     }
+    if ($eventFailure) { throw $eventFailure }
 }
 $launchEvidencePath = [IO.Path]::GetTempFileName()
 $launchProcess = $null

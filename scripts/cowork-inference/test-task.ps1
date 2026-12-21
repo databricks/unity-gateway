@@ -59,11 +59,12 @@ if ($Capability -eq 'file') { Initialize-CoworkFolderActivation }
 $evidence = $OutputDirectory
 New-Item -ItemType Directory -Path $evidence -Force | Out-Null
 $report = [ordered]@{ capability = $Capability; passed = $false; submitted = $false }
+$folderDialogName = 'Add folders to this session'
 $folderEvents = $null
 if ($Capability -eq 'file') {
     try {
         . "$PSScriptRoot/folder-dialog-events.ps1"
-        $folderEvents = [CoworkFolderDialogEvents]::new()
+        $folderEvents = [CoworkFolderDialogEvents]::new($folderDialogName)
     } catch { $report.folderEventStartError = $_.Exception.GetType().Name }
 }
 $taskPath = Join-Path $env:RUNNER_TEMP "cowork-$Capability-task.json"
@@ -198,7 +199,7 @@ function Select-Folder {
     Save-UI 'folder-dialog' -Root $desktop
     $report.folderPickerWait = [ordered]@{ startedAt = [DateTime]::UtcNow.ToString('o') }
     if ($folderEvents) { $report.folderPickerWait.startTick = Get-FolderEventTick }
-    try { $dialog = Wait-Control -Names @('Add folders to this session') -Seconds 20 -Root $desktop -TrackFolderPicker }
+    try { $dialog = Wait-Control -Names @($folderDialogName) -Seconds 20 -Root $desktop -TrackFolderPicker }
     finally {
         $report.folderPickerWait.endedAt = [DateTime]::UtcNow.ToString('o')
         if ($folderEvents) { $report.folderPickerWait.endTick = Get-FolderEventTick }

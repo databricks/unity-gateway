@@ -46,6 +46,7 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
     private readonly ManualResetEventSlim ready = new ManualResetEventSlim();
     private readonly WinEventProc callback;
     private readonly Thread worker;
+    private readonly string title;
     private volatile uint workerId;
     private volatile bool cancelled;
     private Exception startupError;
@@ -53,7 +54,8 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
     public string CallbackError { get; private set; }
     public string Error { get { return startupError == null ? null : startupError.GetType().Name; } }
 
-    public CoworkFolderDialogEvents() {
+    public CoworkFolderDialogEvents(string title) {
+        this.title = title;
         callback = Record;
         worker = new Thread(Run) { IsBackground = true };
         worker.Start();
@@ -96,7 +98,7 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
             if (window == IntPtr.Zero || objectId != 0 || childId != 0) return;
             var title = new StringBuilder(64);
             GetWindowText(window, title, title.Capacity);
-            if (title.ToString() != "Add folders to this session") return;
+            if (!String.Equals(title.ToString(), this.title, StringComparison.Ordinal)) return;
             uint process;
             GetWindowThreadProcessId(window, out process);
             lock (observations) {
@@ -111,7 +113,10 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
     public Observation[] Snapshot() { lock (observations) return observations.ToArray(); }
     public void Dispose() {
         if (worker.IsAlive) {
-            if (!PostThreadMessage(workerId, 0x0012, UIntPtr.Zero, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (!PostThreadMessage(workerId, 0x0012, UIntPtr.Zero, IntPtr.Zero)) {
+                int error = Marshal.GetLastWin32Error();
+                if (!worker.Join(0)) throw new Win32Exception(error);
+            }
             if (!worker.Join(TimeSpan.FromSeconds(5))) throw new TimeoutException("Window event listener did not stop");
         }
     }
