@@ -114,7 +114,7 @@ def connection(state: dict, home: Path) -> Connection | None:
             path = Path(catalog)
             if path not in (codex.CODEX_MODEL_CATALOG_PATH, codex._managed_catalog_path()):
                 return None
-            models = codex._external_catalog_models(path) or []
+            models = codex.external_catalog_models(path) or []
             if isinstance(static, list) and static:
                 models = [model for model in models if model in static]
         else:

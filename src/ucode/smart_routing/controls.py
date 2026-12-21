@@ -26,6 +26,16 @@ def supported_targets() -> frozenset[str]:
     )
 
 
+def _cowork_source() -> str:
+    from ucode.agents.desktop import cowork_routing
+    from ucode.state import load_state
+
+    state = load_state()
+    if isinstance(state.get(cowork_routing.ENABLED_STATE_KEY), bool):
+        return "preference"
+    return "managed default" if cowork_routing.is_enabled(state) else "default"
+
+
 def _enabled() -> set[str]:
     from ucode.agents.desktop import cowork_routing
     from ucode.smart_routing import native_codex
@@ -38,7 +48,7 @@ def _enabled() -> set[str]:
         claude_enabled = _runtime_state().get(ENABLED_KEY) is True
     except (OSError, RuntimeError, ValueError) as exc:
         typer.echo(f"Managed Claude Code: {exc}", err=True)
-        raise typer.Exit(1) from exc
+        claude_enabled = False
     if native_codex.preference().get("generation"):
         result.add("codex")
     if claude_enabled:
@@ -46,15 +56,21 @@ def _enabled() -> set[str]:
     return result
 
 
+def has_terminal() -> bool:
+    return sys.stdin is not None and sys.stdin.isatty()
+
+
 def _select(
     prompt: str, *, selected: set[str] | None = None, supported: frozenset[str] = SUPPORTED
 ) -> list[str] | None:
-    if not sys.stdin.isatty():
+    if not has_terminal():
         raise typer.BadParameter(
             "Specify targets, --all or --agents in a non-interactive terminal."
         )
     from ucode.ui import prompt_for_multi_selection
 
+    if selected and "cowork" in selected and _cowork_source() == "managed default":
+        typer.echo("Cowork follows the managed default. Unchecking it saves an override.")
     return prompt_for_multi_selection(
         prompt,
         [
@@ -68,7 +84,8 @@ def _select(
 
 def _apply(ctx: typer.Context, names: list[str], enabled: bool, *, uninstall: bool = False) -> None:
     # Reuse the Cowork command's workspace-scoped state and plugin lifecycle.
-    from ucode.cli import cowork_smart_routing_cmd
+    from ucode.agents.desktop.cowork_routing import configure_preference
+    from ucode.state import load_state
 
     failed = False
     if "claude" in names:
@@ -94,23 +111,21 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool, *, uninstall: bo
     if "codex" in names:
         from ucode.smart_routing import native_codex
 
-        if enabled:
-            from ucode.state import load_state
-            from ucode.workspace import state_workspace_key
-
-            state = load_state()
-            if native_codex.direct_available(state):
-                typer.echo(
-                    f"Codex will send eligible subagent tasks to {state_workspace_key(state)}. "
-                    "A profile or runtime override reusing the Databricks provider name "
-                    "can still send tasks here even if inference goes elsewhere."
-                )
         try:
             native_codex.set_enabled(enabled)
         except (OSError, ValueError, RuntimeError) as exc:
             typer.echo(f"Codex: {exc}", err=True)
             failed = True
         else:
+            if enabled and (saved := native_codex.preference()).get("mode") == "direct":
+                from ucode.workspace import workspace_key
+
+                target = workspace_key(saved["host"], saved.get("workspace_id"))
+                typer.echo(
+                    f"Codex will send eligible subagent tasks to {target}. "
+                    "A profile or runtime override reusing the Databricks provider name "
+                    "can still send tasks here even if inference goes elsewhere."
+                )
             if uninstall:
                 typer.echo("Codex CLI and Desktop user integration removed.")
             else:
@@ -121,8 +136,16 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool, *, uninstall: bo
         try:
             from ucode.agents.desktop import cowork
 
-            if not uninstall or cowork.router_installed():
-                cowork_smart_routing_cmd(ctx, "on" if enabled else "off")
+            if uninstall and not cowork.router_installed():
+                from ucode.agents.desktop import cowork_routing
+                from ucode.state import save_state
+
+                saved = load_state()
+                if saved.get(cowork_routing.ENABLED_STATE_KEY) is True:
+                    saved[cowork_routing.ENABLED_STATE_KEY] = False
+                    save_state(saved)
+            else:
+                configure_preference(load_state(), "on" if enabled else "off")
         except typer.Exit as exc:
             if exc.exit_code:
                 failed = True
@@ -253,7 +276,9 @@ def status(*, machine: bool = False) -> None:
         managed = managed_native_claude.active_policy()
     except (OSError, RuntimeError, ValueError) as exc:
         typer.echo(f"Managed Claude Code: {exc}", err=True)
-        raise typer.Exit(1) from exc
+        if machine:
+            raise typer.Exit(1) from exc
+        managed = None
     if machine:
         typer.echo(f"{TARGETS['claude']} (managed): " + ("installed" if managed else "off"))
         return
@@ -279,4 +304,6 @@ def status(*, machine: bool = False) -> None:
                 target = workspace_key(pref["host"], pref.get("workspace_id"))
                 value += f" (fixed routing workspace {target})"
             value += " (direct plaintext subagent calls only)"
+        if name == "cowork":
+            value = value.replace("preference", _cowork_source())
         typer.echo(f"{label}: {value}")

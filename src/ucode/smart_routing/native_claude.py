@@ -17,9 +17,9 @@ from ucode.constants import (
 )
 from ucode.custom_oauth import launch_token, state_cli_profile
 from ucode.databricks import (
-    build_auth_token_argv,
     build_tool_base_url,
     list_anthropic_model_catalog,
+    ug_binary,
 )
 from ucode.managed_config import load_managed_state
 from ucode.managed_resolve import resolve_state
@@ -130,10 +130,9 @@ def _skill_path() -> Path:
 
 
 def bundled_skill() -> str:
-    from ucode.skills import SMART_ROUTER_SKILL, _skills_source, skill_entrypoint
+    from ucode.skills import bundled_router_skill
 
-    source = skill_entrypoint(_skills_source() / SMART_ROUTER_SKILL, "claude")
-    return source.read_text(encoding="utf-8")
+    return bundled_router_skill("claude")
 
 
 def _skill_update() -> str | None:
@@ -148,6 +147,9 @@ def _skill_update() -> str | None:
         current = path.read_text(encoding="utf-8")
         if current == text:
             return None
+        records = config_io.read_json_safe(_manifest_path())
+        if records.get(str(path.absolute())) == hashlib.sha256(current.encode()).hexdigest():
+            return text
         # A previous routed UG launch can already have installed the pre-native skill.
         if not previous_router_skill(current):
             raise RuntimeError(f"Refusing to replace an existing Smart Router skill: {path}")
@@ -210,16 +212,29 @@ def _write_agents(models: list[str], skill: str | None) -> None:
                 f"Claude routing model IDs share an agent name: {paths[path]}, {model}"
             )
         paths[path] = model
-    for model in models:
-        path = _agent_path(model)
-        text = _agent_text(model)
-        if path.is_symlink() or (path.exists() and path.read_text(encoding="utf-8") != text):
-            raise RuntimeError(f"Smart Router agent file was changed: {path}")
 
     def record(doc: dict) -> bool:
-        if skill is not None and (
-            not _skill_path().exists() or str(_skill_path().absolute()) in doc
-        ):
+        for path, model in paths.items():
+            if path.is_symlink():
+                raise RuntimeError(f"Smart Router agent file was changed: {path}")
+            if path.exists():
+                current = path.read_text(encoding="utf-8")
+                if current != _agent_text(model) and (
+                    _MARKER not in current
+                    or doc.get(str(path.absolute())) != hashlib.sha256(current.encode()).hexdigest()
+                ):
+                    raise RuntimeError(f"Smart Router agent file was changed: {path}")
+        # Retire only unchanged files from this configuration's old catalog.
+        root = (claude.claude_user_settings_path().parent / "agents").absolute()
+        for name, digest in list(doc.items()):
+            old = Path(name)
+            if old.parent != root or old in paths or old.is_symlink() or not old.is_file():
+                continue
+            content = old.read_bytes().replace(b"\r\n", b"\n")
+            if _MARKER.encode() in content and hashlib.sha256(content).hexdigest() == digest:
+                old.unlink()
+                del doc[name]
+        if skill is not None:
             doc[str(_skill_path().absolute())] = hashlib.sha256(skill.encode()).hexdigest()
         for model in models:
             path = _agent_path(model)
@@ -234,7 +249,7 @@ def _write_agents(models: list[str], skill: str | None) -> None:
     for model in models:
         path = _agent_path(model)
         config_io.ensure_parent_dir(path)
-        if not path.exists():
+        if not path.exists() or path.read_text(encoding="utf-8") != _agent_text(model):
             config_io.atomic_write_text(path, _agent_text(model))
 
 
@@ -291,12 +306,12 @@ def cleanup() -> None:
             continue
         # atomic_write_text uses platform line endings. Compare the same normalized
         # UTF-8 text that we recorded at install time, including on Windows.
-        content = path.read_text(encoding="utf-8")
-        if _MARKER in content and hashlib.sha256(content.encode()).hexdigest() == digest:
+        content = path.read_bytes().replace(b"\r\n", b"\n")
+        if _MARKER.encode() in content and hashlib.sha256(content).hexdigest() == digest:
             path.unlink()
     for path, digest in skills:
         if not path.is_symlink() and not path.parent.is_symlink() and path.is_file():
-            if hashlib.sha256(path.read_text(encoding="utf-8").encode()).hexdigest() == digest:
+            if hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest() == digest:
                 path.unlink()
     native_sessions.cleanup("claude")
     manifest.unlink()
@@ -340,7 +355,7 @@ def set_enabled(enabled: bool, *, default_enabled: bool = True) -> None:
     def update(doc: dict) -> bool:
         groups = {}
         if enabled:
-            executable = build_auth_token_argv(workspace, state_cli_profile(state))[0]
+            executable = ug_binary()
             command = subprocess_cross_os.shell_command(
                 [executable, HOOK_COMMAND, "--host", workspace, *workspace_id_args(workspace)]
             )
@@ -367,6 +382,9 @@ def set_enabled(enabled: bool, *, default_enabled: bool = True) -> None:
     if enabled:
         state[DEFAULT_KEY] = default_enabled
         state[MODELS_KEY] = models
+    else:
+        state.pop(MODELS_KEY, None)
+        cleanup()
     save_state(state)
 
 
@@ -471,9 +489,8 @@ def route(
     models = _allowed_models(_models(state))
     if not models or any(not _agent_path(model, root).is_file() for model in models):
         return None
-    from ucode.cli import _router_hook_token
     from ucode.smart_routing import route_validation, routing, v2
-    from ucode.smart_routing.prompt_route import hook_budget_s
+    from ucode.smart_routing.prompt_route import hook_budget_s, refresh_deadline, router_hook_token
 
     workspace = state["workspace"]
     if state.get("workspace_id"):
@@ -481,8 +498,12 @@ def route(
     deadline = time.monotonic() + hook_budget_s(payload, routing.SPAWN_ROUTE_BUDGET_S)
     token = routing.run_within(
         deadline,
-        lambda: _router_hook_token(
-            workspace, state_cli_profile(state), bool(state.get("use_pat")), deadline
+        lambda: router_hook_token(
+            workspace,
+            state_cli_profile(state),
+            bool(state.get("use_pat")),
+            refresh_deadline(deadline),
+            allow_short_refresh=True,
         ),
     )
     if not token:
