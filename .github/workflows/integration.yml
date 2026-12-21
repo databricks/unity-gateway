@@ -876,7 +876,7 @@ jobs:
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: copilot
-      COPILOT_VERSION: '1.0.129'
+      COPILOT_VERSION: '1.0.128'
       TEST_MARKER: live and copilot and copilot_native_config
       ARTIFACT_NAME: integration-copilot-native-config-ubuntu-22.04
     steps:

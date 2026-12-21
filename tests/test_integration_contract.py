@@ -1184,7 +1184,7 @@ def test_copilot_native_config_lane_pins_its_own_copilot_cli(monkeypatch):
     lane = jobs["copilot-native-config"]
     # Copilot CLI loads plugins from a managed marketplace from 1.0.110 on; the other Copilot
     # lanes keep the suite-wide pin.
-    assert "COPILOT_VERSION: '1.0.129'" in lane
+    assert "COPILOT_VERSION: '1.0.128'" in lane
     assert "COPILOT_VERSION" not in jobs["copilot"]
     # `ug configure --global` needs sudo.
     assert "runs-on: ubuntu-22.04" in lane and "matrix" not in lane
