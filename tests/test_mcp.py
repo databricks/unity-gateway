@@ -184,7 +184,12 @@ class TestConfigOnlyMcpClients:
 
     @pytest.mark.parametrize(
         ("client", "invalid"),
-        [("claude", "[]"), ("codex", 'command = "x')],
+        [
+            ("claude", "[]"),
+            ("codex", 'command = "x'),
+            ("gemini", "{"),
+            ("gemini", "[]"),
+        ],
     )
     @pytest.mark.parametrize("action", ["add", "remove"])
     def test_invalid_config_without_cli_reports_error_and_preserves_file(
@@ -195,9 +200,13 @@ class TestConfigOnlyMcpClients:
         monkeypatch.setattr(
             mcp.subprocess_cross_os, "run", lambda *args, **kwargs: pytest.fail("CLI ran")
         )
-        path = tmp_path / (".claude.json" if client == "claude" else "config.toml")
+        path = tmp_path / {"claude": ".claude.json", "gemini": "settings.json"}.get(
+            client, "config.toml"
+        )
         if client == "claude":
             monkeypatch.setattr(mcp.claude, "claude_code_config_path", lambda: path)
+        elif client == "gemini":
+            monkeypatch.setattr(mcp.gemini, "GEMINI_SETTINGS_PATH", path)
         else:
             monkeypatch.setattr(mcp.codex, "user_mcp_config_path", lambda: path)
         path.write_text(invalid)

@@ -1758,7 +1758,7 @@ test_ug_codex_model_discovery.py        # unmanaged scenarios 10, 12, 14
 test_ug_configure_managed.py            # stubbed static model list/catalog pointer, no agent selector, saved-config replay, --user best-effort apply
 test_ug_configure_managed_models.py     # stubbed model sources, smart-routing banner, Codex fallback metadata
 test_ug_configure_managed_mcp.py        # stubbed managed MCP list
-test_ug_configure_skip_installs.py       # --global --mdm --skip-installs with agents hidden, then installed; settings written, nothing installed
+test_ug_configure_skip_installs.py       # --global --mdm --skip-installs with agents hidden, then installed; settings written, nothing installed; needs both CLIs
 test_ug_configure_managed_skills.py     # stubbed managed skills: download, coexist, reconcile away
 test_ug_configure_managed_lifecycle.py  # none -> A -> B -> MPS -> none: reconcile, clear on MPS/no-config
 test_installation.py                   # fresh installed package

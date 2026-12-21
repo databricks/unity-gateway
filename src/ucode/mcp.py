@@ -515,6 +515,8 @@ def configure_client_mcp_server(
             always_load=always_load,
             http_client=_oauth_http_client(client, workspace, use_pat=use_pat),
         )
+        if client == "gemini":
+            gemini.require_valid_user_settings()
         removed = _MCP_CLIENT_MODULES[client].write_user_mcp_servers({name: entry}, {name})
         return [MCP_USER_SCOPE] if removed else []
     # Connection-backed services use native HTTP OAuth for CIMD-capable agents.
@@ -587,6 +589,8 @@ def configure_client_mcp_server(
 
 def remove_client_mcp_server(client: str, name: str) -> list[str]:
     if client in CONFIG_WRITABLE_MCP_CLIENTS and not _mcp_cli_available(client):
+        if client == "gemini":
+            gemini.require_valid_user_settings()
         removed = _MCP_CLIENT_MODULES[client].write_user_mcp_servers({}, {name})
         return [MCP_USER_SCOPE] if removed else []
     if client == "claude":

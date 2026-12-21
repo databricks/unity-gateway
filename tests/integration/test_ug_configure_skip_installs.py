@@ -98,6 +98,11 @@ def test_ug_configure_global_skip_installs_without_and_with_agents(
     session = live_session
     sudo = shutil.which("sudo")
     assert sudo, "The --global skip-installs journey needs sudo."
+    for name in AGENTS:
+        assert shutil.which(name, path=session.env["PATH"]), (
+            f"{name} must be installed: this journey needs both agents, though a contract "
+            "test allows one agent marker per case"
+        )
     for path in MACHINE_FILES:
         assert not path.exists(), f"{path} must not exist before the journey"
 

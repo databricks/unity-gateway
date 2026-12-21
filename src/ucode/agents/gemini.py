@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import signal
@@ -129,6 +130,22 @@ def _ensure_local_settings_selected_type() -> None:
 def build_mcp_server_entry(argv: list[str]) -> dict:
     """The `mcpServers` stdio entry `gemini mcp add <name> <argv> --type stdio` writes."""
     return {"command": argv[0], "args": list(argv[1:])}
+
+
+def require_valid_user_settings() -> None:
+    """Refuse a direct settings write over a file that isn't a JSON object, which the JSON
+    helpers would otherwise read as ``{}`` and overwrite without a backup. Used where there is
+    no Gemini CLI to defer to."""
+    if not GEMINI_SETTINGS_PATH.exists():
+        return
+    try:
+        valid = isinstance(json.loads(GEMINI_SETTINGS_PATH.read_text(encoding="utf-8")), dict)
+    except (UnicodeError, json.JSONDecodeError):
+        valid = False
+    if not valid:
+        raise RuntimeError(
+            f"Gemini settings at {GEMINI_SETTINGS_PATH} is invalid. Fix it or install the CLI."
+        )
 
 
 def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
