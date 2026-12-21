@@ -524,10 +524,13 @@ Codex work even if their CLI is not on PATH: UG writes their user MCP config
 directly. If that file already exists, UG detects the client without its CLI.
 This works on macOS, Windows, and Linux; other agents need their CLI on PATH.
 Without a CLI, status shows the saved config but cannot check the connection.
-Claude Desktop needs no CLI: UG merges its named entries into `mcpServers` in
-`claude_desktop_config.json`, preserving other servers and preferences. Quit and
-reopen Desktop after adding or removing servers to load the changes. This target
-is separate from the generated gateway profile and Cowork connectors.
+Claude Desktop needs no Desktop CLI: run the installed `ug` launcher (`ug.exe`
+on Windows). Quit Claude Desktop before running add/remove, then reopen it to load
+the changes. UG merges only its own entries into `mcpServers` in
+`claude_desktop_config.json`, preserving other servers and preferences; a conflicting
+user-owned name must be renamed or removed before adding. Re-adding selected servers
+with another `--profile` refreshes their authentication command. This target is
+separate from the generated gateway profile and Cowork connectors.
 
 `--workspace` or `--profile` selects the workspace on a fresh setup. To switch
 an existing setup, run `ug configure --workspace <url>` first. The switch uses

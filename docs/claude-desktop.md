@@ -111,8 +111,13 @@ For direct Desktop MCP registration, use
 entries into `mcpServers` in `claude_desktop_config.json`, preserving other settings.
 The file lives under `~/Library/Application Support/Claude` on macOS,
 `%APPDATA%\\Claude` on Windows, or `~/.config/Claude` on Linux.
-Quit and reopen Desktop to load changes. This explicit target needs no CLI or
-generated gateway profile and is not enabled automatically by `ug configure`.
+Quit Claude Desktop before running add/remove and reopen it afterward. Run the
+installed `ug` launcher (`ug.exe` on Windows), rather than a Python module
+invocation; Desktop needs a persisted absolute executable. UG refuses to overwrite a user-owned
+server with the same name, and leaves an entry alone if its command was changed
+outside UG. Re-adding selected servers with another `--profile` refreshes their
+proxy command. This explicit target needs no Desktop CLI or generated gateway
+profile and is not enabled automatically by `ug configure`.
 
 MCP-only Claude setup (`ug mcp add --agents claude`) is also eligible for Code
 guidance without model setup. During managed configure, successful MCP reconciliation

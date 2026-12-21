@@ -2127,6 +2127,7 @@ def apply_mcp_server_changes(
     oauth_clients: Mapping[str, str | None] | None = None,
     login_required: Mapping[str, bool] | None = None,
     force_reapply: bool = False,
+    reapply_desktop_names: frozenset[str] = frozenset(),
 ) -> bool:
     original_by_name = _servers_by_name(original_servers)
     working_by_name = _servers_by_name(working_servers)
@@ -2185,6 +2186,18 @@ def apply_mcp_server_changes(
             # or an unpinned Claude HTTP entry. Reapply only when the native CIMD
             # entry is usable and the on-disk entry differs.
             for client in clients:
+                if (
+                    client == "claude-desktop"
+                    and name in reapply_desktop_names
+                    and client in _mcp_server_clients(server)
+                ):
+                    work[client].append(
+                        lambda c=client, n=name, u=url: configure_client_mcp_server(
+                            c, n, u, workspace, profile, use_pat=use_pat
+                        )
+                    )
+                    changed = True
+                    continue
                 if client not in PINNED_CIMD_CLIENT_IDS or client not in _mcp_server_clients(
                     server
                 ):
@@ -2798,7 +2811,10 @@ def add_mcp_command(
 
 def _note_claude_desktop_mcp_change(before: dict | None) -> None:
     if before is not None and before != read_json_safe(claude_desktop_mcp.config_path()):
-        print_note("Quit and reopen Claude Desktop (restart) to load the MCP changes.")
+        print_note(
+            "Reopen Claude Desktop to load the MCP changes (restart required). "
+            "Quit Claude Desktop before editing its configuration again."
+        )
 
 
 def _configure_v2_mcp_selectors(
@@ -2876,6 +2892,11 @@ def _configure_v2_mcp_selectors(
         workspace,
         profile,
         use_pat=bool(state.get("use_pat")),
+        **(
+            {"reapply_desktop_names": frozenset(working_names)}
+            if append and "claude-desktop" in clients
+            else {}
+        ),
     )
     if changed or original_mcp_servers != working_mcp_servers:
         state["mcp_servers"] = working_mcp_servers
@@ -2950,6 +2971,15 @@ def configure_mcp_command(
             workspace, profile, clients, location, original_mcp_servers_for_location, services
         )
         working_mcp_servers = _drop_managed_servers(working_mcp_servers, managed_names)
+        desktop_selected = (
+            frozenset(
+                name
+                for name, server in _servers_by_name(working_mcp_servers).items()
+                if server.get("kind") != SKILLS_MCP_KIND
+            )
+            if append and "claude-desktop" in clients
+            else frozenset()
+        )
         if append:
             working_mcp_servers = _union_missing(
                 original_mcp_servers_for_location, working_mcp_servers
@@ -2968,6 +2998,7 @@ def configure_mcp_command(
             and "claude" in clients
             and claude.can_batch_initial_mcp_registration()
             else frozenset(),
+            **({"reapply_desktop_names": desktop_selected} if desktop_selected else {}),
         )
         if changed or original_mcp_servers_for_location != working_mcp_servers:
             state["mcp_servers"] = working_mcp_servers
@@ -3074,6 +3105,11 @@ def configure_mcp_command(
         workspace,
         profile,
         use_pat=bool(state.get("use_pat")),
+        **(
+            {"reapply_desktop_names": frozenset(working_names)}
+            if append and "claude-desktop" in clients
+            else {}
+        ),
     )
     if changed or original_mcp_servers != working_mcp_servers:
         state["mcp_servers"] = working_mcp_servers

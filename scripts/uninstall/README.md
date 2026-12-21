@@ -32,9 +32,9 @@ sudo ./scripts/uninstall/macos-uninstall.sh --all-users
 By default the scripts run `ug revert`, sweep ug-owned files and the Codex telemetry service, remove
 `ug` and legacy `ucode`, and leave companion tools installed. macOS reverts machine-wide files as
 `root` and then reverts each selected user with `UG_SKIP_OS_SETTINGS=1`. Windows reverts and cleans
-the machine plus the invoking elevated user's own profile; when running as `SYSTEM` (for example via
-Intune), it delegates per-user revert and cleanup to a one-shot Limited-token scheduled task running
-as each target user (`Interactive` for logged-on users, `S4U` for logged-off users). If a
+the machine plus the invoking elevated user's own profile; purge, and runs as `SYSTEM`
+(for example via Intune), delegate per-user revert and cleanup to a one-shot
+Limited-token scheduled task running as each target user (`Interactive` for logged-on users, `S4U` for logged-off users). If a
 user-context task cannot run and the profile still holds UG state, the `ug` runtime is retained so
 that user can revert under their own session.
 
@@ -73,10 +73,17 @@ counterparts) are mutually exclusive. Jamf passes its three standard arguments b
 script options; unlike provisioning, the uninstall script needs no credentials or workspace
 parameters.
 
+Quit Claude Desktop before purging its MCP entries and reopen it afterward.
 Desktop MCP cleanup also works when ug or its saved state is missing, or revert is skipped.
 It recognizes entries whose `command` filename is `ug` or `ucode` (including Windows wrappers)
 and whose first argument is `mcp-proxy`. Other entries and top-level settings stay intact;
-malformed Desktop configs are left untouched with a warning. The shared file is never deleted.
+malformed Desktop configs (including non-finite JSON values) and symlinks are left
+untouched with a warning. UTF-8 BOMs are accepted and replacements are BOM-free.
+Cleanup takes ug's per-user Desktop MCP lock and skips on a timeout or concurrent
+Desktop edit. The shared file is never deleted. On Windows, roaming AppData is
+resolved inside each selected user's limited-token task, including redirected
+folders. Dry run does not run that task, so it reports that Desktop's file cannot
+be inspected rather than guessing its location.
 
 `--purge-agent-settings` / `-PurgeAgentSettings` does not remove other agent applications or foreign
 Claude Desktop MDM policies owned by another deployment. `--remove-mdm-tools` on macOS leaves

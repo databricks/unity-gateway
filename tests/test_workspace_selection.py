@@ -329,7 +329,12 @@ class TestHelperArgv:
         argv = db_mod.build_mcp_proxy_argv(f"{SHARED}/api/2.0/mcp/x", SHARED, "p")
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
-    def test_claude_desktop_mcp_proxy_preserves_workspace(self, selected):
+    def test_claude_desktop_mcp_proxy_preserves_workspace(self, selected, tmp_path, monkeypatch):
+        from ucode.agents.desktop import claude_desktop_mcp
+
+        monkeypatch.setattr(
+            claude_desktop_mcp, "running_launcher", lambda: str(tmp_path / "ug.exe")
+        )
         entry = mcp._managed_mcp_entry(
             "claude-desktop",
             f"{SHARED}/ai-gateway/mcp-services/system.ai.github",

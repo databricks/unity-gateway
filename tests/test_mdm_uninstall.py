@@ -302,7 +302,17 @@ def test_desktop_mcp_cleanup_preserves_other_servers_settings_and_mode(tmp_path:
 
 @pytest.mark.parametrize(
     "contents",
-    ['{"mcpServers":', "[]", '[{"mcpServers": {}}]', '{"mcpServers": []}', '{"mcpServers": null}'],
+    [
+        '{"mcpServers":',
+        "[]",
+        '[{"mcpServers": {}}]',
+        '{"mcpServers": []}',
+        '{"mcpServers": null}',
+        '{"preferences": {"value": NaN}}',
+        '{"preferences": {"value": Infinity}}',
+        '{"preferences": {"value": -Infinity}}',
+        '{"preferences": {"value": 1e999}}',
+    ],
 )
 def test_desktop_mcp_cleanup_keeps_invalid_config_and_continues(
     tmp_path: Path, contents: str
@@ -359,6 +369,96 @@ def test_desktop_mcp_cleanup_keeps_empty_servers_object(tmp_path: Path) -> None:
     result = _run_sourced(f"strip_ug_claude_desktop_mcp {shlex.quote(str(tmp_path))}")
     assert result.returncode == 0, result.stderr
     assert json.loads(config.read_text()) == {"mcpServers": {}}
+
+
+def test_desktop_mcp_cleanup_accepts_bom(tmp_path: Path) -> None:
+    config = tmp_path / "Library/Application Support/Claude/claude_desktop_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_bytes(
+        b'\xef\xbb\xbf{"mcpServers": {"owned": {"command": "ug", "args": ["mcp-proxy"]}}, "preferences": {"theme": "dark"}}'
+    )
+    result = _run_sourced(f"strip_ug_claude_desktop_mcp {shlex.quote(str(tmp_path))}")
+    assert result.returncode == 0, result.stderr
+    assert not config.read_bytes().startswith(b"\xef\xbb\xbf")
+    assert json.loads(config.read_text()) == {"mcpServers": {}, "preferences": {"theme": "dark"}}
+
+
+def test_desktop_mcp_cleanup_keeps_symlink(tmp_path: Path) -> None:
+    config = tmp_path / "Library/Application Support/Claude/claude_desktop_config.json"
+    config.parent.mkdir(parents=True)
+    target = tmp_path / "real-config.json"
+    original = '{"mcpServers": {"owned": {"command": "ug", "args": ["mcp-proxy"]}}}'
+    target.write_text(original)
+    config.symlink_to(target)
+    result = _run_sourced(f"strip_ug_claude_desktop_mcp {shlex.quote(str(tmp_path))}")
+    assert result.returncode == 0
+    assert result.stderr
+    assert config.is_symlink()
+    assert target.read_text() == original
+
+
+def test_desktop_mcp_cleanup_respects_ug_lock(tmp_path: Path) -> None:
+    from ucode.os_compatibility.file_lock_cross_os import (
+        acquire_exclusive_file_lock,
+        release_file_lock,
+    )
+
+    config = tmp_path / "Library/Application Support/Claude/claude_desktop_config.json"
+    config.parent.mkdir(parents=True)
+    original = '{"mcpServers": {"owned": {"command": "ug", "args": ["mcp-proxy"]}}}'
+    config.write_text(original)
+    lock_path = tmp_path / ".ucode/claude-desktop-mcp.lock"
+    lock_path.parent.mkdir(exist_ok=True)
+    with lock_path.open("a+b") as lock:
+        acquire_exclusive_file_lock(lock, timeout=1)
+        try:
+            result = subprocess.run(
+                [
+                    "/bin/bash",
+                    "-euo",
+                    "pipefail",
+                    "-c",
+                    f"source {shlex.quote(str(SCRIPT))}\nstrip_ug_claude_desktop_mcp {shlex.quote(str(tmp_path))}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        finally:
+            release_file_lock(lock)
+    assert result.returncode == 0
+    assert result.stderr
+    assert config.read_text() == original
+
+
+def test_desktop_mcp_cleanup_keeps_concurrent_desktop_write(tmp_path: Path) -> None:
+    config = tmp_path / "Library/Application Support/Claude/claude_desktop_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"mcpServers": {"owned": {"command": "ug", "args": ["mcp-proxy"]}}}')
+    replacement = '{"preferences": {"theme": "Desktop edit"}}'
+    wrapper = tmp_path / "concurrent_desktop.py"
+    wrapper.write_text(
+        "import json, sys\nfrom pathlib import Path\n"
+        "source = sys.stdin.read()\nsys.argv = ['-', *sys.argv[3:]]\n"
+        "original_dump = json.dump\n"
+        "def concurrent_dump(*args, **kwargs):\n"
+        "    original_dump(*args, **kwargs)\n"
+        f"    Path(sys.argv[1]).write_text({replacement!r})\n"
+        "json.dump = concurrent_dump\nexec(compile(source, '<uninstall>', 'exec'))\n"
+    )
+    mocks = tmp_path / "mocks"
+    mocks.mkdir()
+    _executable(
+        mocks / "python3",
+        f'exec {shlex.quote(sys.executable)} -I {shlex.quote(str(wrapper))} "$@"\n',
+    )
+    result = _run_sourced(
+        f"PATH={shlex.quote(str(mocks))}:$PATH\nstrip_ug_claude_desktop_mcp {shlex.quote(str(tmp_path))}"
+    )
+    assert result.returncode == 0
+    assert result.stderr
+    assert config.read_text() == replacement
+    assert set(config.parent.iterdir()) == {config}
 
 
 def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
@@ -1094,9 +1194,13 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     desktop_mac = claude_desktop_mcp.config_path(home=Path.home(), platform="darwin")
     desktop_win = claude_desktop_mcp.config_path(home=Path.home(), platform="win32")
     mac_rel = desktop_mac.relative_to(Path.home()).as_posix()
-    win_rel = desktop_win.relative_to(Path.home()).as_posix().replace("/", "\\")
+    win_rel = (
+        desktop_win.relative_to(Path.home() / "AppData" / "Roaming").as_posix().replace("/", "\\")
+    )
     assert mac_rel in macos_src
     assert win_rel in win_src
+    assert "[Environment]::GetFolderPath('ApplicationData')" in win_src
+    assert "AppData\\Roaming\\Claude\\claude_desktop_config.json" not in win_src
     for delete_list in re.findall(r"for path in (.*?); do", macos_src, re.DOTALL):
         assert mac_rel not in delete_list
     for delete_list in re.findall(

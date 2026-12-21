@@ -4923,7 +4923,7 @@ def test_claude_desktop_mcp_add_remove_preserves_other_servers(
     workspace = "https://desktop.cloud.databricks.com"
     profile = "desktop-profile"
     install_profile_token_cli(monkeypatch, tmp_path, profile)
-    monkeypatch.setattr(db_mod, "ug_binary", lambda: str(tmp_path / "ug"))
+    monkeypatch.setattr(claude_desktop_mcp, "running_launcher", lambda: str(tmp_path / "ug.exe"))
     monkeypatch.setattr(state_mod, "save_state", real_save_state)
     monkeypatch.setattr(cli_mod, "save_state", real_save_state)
     real_save_state({"workspace": workspace, "profile": profile})
@@ -4975,6 +4975,31 @@ def test_claude_desktop_mcp_add_remove_preserves_other_servers(
     result = runner.invoke(app, add_args)
     assert result.exit_code == 0, result.output
     assert not any("restart" in n.lower() for n in notes)
+    next_profile = "desktop-profile-b"
+    install_profile_token_cli(monkeypatch, tmp_path, next_profile)
+    monkeypatch.setattr(
+        cli_mod, "list_profile_entries", lambda: [{"name": next_profile, "host": workspace}]
+    )
+    notes.clear()
+    result = runner.invoke(
+        app,
+        [
+            "mcp",
+            "add",
+            "--agents",
+            "claude-desktop",
+            "--profile",
+            next_profile,
+            "--names",
+            "system.ai.github",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    refreshed = json.loads(config.read_text())
+    refreshed_args = refreshed["mcpServers"]["system-ai-github"]["args"]
+    assert refreshed_args[refreshed_args.index("--profile") + 1] == next_profile
+    assert refreshed["mcpServers"]["personal"] == original["mcpServers"]["personal"]
+    assert len([n for n in notes if "restart" in n.lower()]) == 1
     if entry_missing_at_remove:
         config.write_text(json.dumps(original))
     notes.clear()

@@ -17,7 +17,7 @@ usage() {
   printf '%s\n' \
     'Usage: sudo macos-uninstall.sh [--dry-run] [--purge-agent-settings] [--skip-revert] [--remove-mdm-tools] [--user NAME ... | --all-users]' \
     'Default: revert selected users and machine settings, remove ug-owned files, and uninstall ug (pass --all-users for unattended MDM runs).' \
-    '--purge-agent-settings deletes all listed agent settings on the device, including user-authored Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, .ucode backups, and machine-managed Claude/Codex configs. In Claude Desktop claude_desktop_config.json, it removes only ug entries and keeps your own servers and settings.' \
+    '--purge-agent-settings deletes all listed agent settings on the device, including user-authored Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, .ucode backups, and machine-managed Claude/Codex configs. In Claude Desktop claude_desktop_config.json, it removes only ug entries and keeps your own servers and settings. Quit Claude Desktop before purging and reopen it afterward.' \
     '--skip-revert skips ug revert (preserving recovery state, shared managed files, and ug runtime unless --purge-agent-settings is also set; owned Desktop MDM policy is still cleaned up).' \
     '--remove-mdm-tools also removes MDM-installed companion tools (global npm @anthropic-ai/claude-code and @openai/codex under /usr/local, and symlinks into /usr/local/unity-gateway).'
 }
@@ -242,41 +242,66 @@ strip_ug_claude_desktop_mcp() {
     printf 'WARNING: Cannot clean Claude Desktop MCP entries in %s without python3; leaving it untouched.\n' "$path" >&2
     return 0
   fi
-  "$python" -I - "$path" "$preview" <<'PY' || printf 'WARNING: Could not clean Claude Desktop MCP entries in %s.\n' "$path" >&2
-import json, ntpath, os, re, stat, sys, tempfile
-path, preview = sys.argv[1:]
+  "$python" -I - "$path" "$preview" "$1" <<'PY' || printf 'WARNING: Could not clean Claude Desktop MCP entries in %s.\n' "$path" >&2
+import errno, fcntl, json, ntpath, os, re, stat, sys, tempfile, time
+from contextlib import ExitStack
+from pathlib import Path
+path, preview, home = sys.argv[1:]
 tmp = None
+def reject_constant(value):
+    raise ValueError(f"Non-finite JSON value: {value}")
 try:
-    metadata = os.stat(path, follow_symlinks=False)
-    if not stat.S_ISREG(metadata.st_mode):
-        raise ValueError("configuration is not a regular file")
-    with open(path, encoding="utf-8") as handle:
-        config = json.load(handle)
-    if not isinstance(config, dict) or not isinstance(config.get("mcpServers", {}), dict):
-        raise ValueError("the root and mcpServers must be JSON objects")
-    servers = config.get("mcpServers", {})
-    owned = []
-    for name, entry in servers.items():
-        if not isinstance(entry, dict):
-            continue
-        command, args = entry.get("command"), entry.get("args")
-        if (isinstance(command, str) and isinstance(args, list) and args
-                and args[0] == "mcp-proxy"
-                and re.fullmatch(r"(?:ug|ucode)(?:\.(?:exe|cmd|bat))?", ntpath.basename(command), re.I)):
-            owned.append(name)
-    if not owned:
-        sys.exit(0)
-    if preview == "1":
-        print(f"[dry run] Would remove ug MCP entries from {path}: {', '.join(owned)}")
-        sys.exit(0)
-    for name in owned:
-        del servers[name]
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".claude-desktop-ug-", suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(config, handle, indent=2)
-        handle.write("\n")
-    os.chmod(tmp, stat.S_IMODE(metadata.st_mode))
-    os.replace(tmp, path)
+    with ExitStack() as stack:
+        if preview != "1":
+            lock_path = Path(home) / ".ucode" / "claude-desktop-mcp.lock"
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            lock = stack.enter_context(lock_path.open("a+b"))
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Timed out waiting for ug's Desktop MCP lock") from exc
+                    time.sleep(0.05)
+            stack.callback(fcntl.flock, lock, fcntl.LOCK_UN)
+        metadata = os.stat(path, follow_symlinks=False)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise ValueError("configuration is not a regular file")
+        original = Path(path).read_bytes()
+        config = json.loads(original.decode("utf-8-sig"), parse_constant=reject_constant)
+        json.dumps(config, allow_nan=False)
+        if not isinstance(config, dict) or not isinstance(config.get("mcpServers", {}), dict):
+            raise ValueError("the root and mcpServers must be JSON objects")
+        servers = config.get("mcpServers", {})
+        owned = []
+        for name, entry in servers.items():
+            if not isinstance(entry, dict):
+                continue
+            command, args = entry.get("command"), entry.get("args")
+            if (isinstance(command, str) and isinstance(args, list) and args
+                    and args[0] == "mcp-proxy"
+                    and re.fullmatch(r"(?:ug|ucode)(?:\.(?:exe|cmd|bat))?", ntpath.basename(command), re.I)):
+                owned.append(name)
+        if not owned:
+            sys.exit(0)
+        print("Quit Claude Desktop before editing its MCP configuration; reopen it after the change.")
+        if preview == "1":
+            print(f"[dry run] Would remove ug MCP entries from {path}: {', '.join(owned)}")
+            sys.exit(0)
+        for name in owned:
+            del servers[name]
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".claude-desktop-ug-", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(config, handle, indent=2, allow_nan=False)
+            handle.write("\n")
+        os.chmod(tmp, stat.S_IMODE(metadata.st_mode))
+        if Path(path).is_symlink() or Path(path).read_bytes() != original:
+            raise ValueError("configuration changed during cleanup; quit Claude Desktop and retry")
+        os.replace(tmp, path)
 except (OSError, ValueError) as exc:
     print(f"WARNING: Could not clean Claude Desktop configuration at {path}: {exc}", file=sys.stderr)
 finally:

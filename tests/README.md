@@ -1067,6 +1067,11 @@ user-server/settings and file-mode preservation, malformed/missing configs, dry 
 and exclusion from destructive delete lists. The native Windows uninstall script
 checks preservation, arrays, empty objects, ACLs, BOM-free UTF-8, and generated user
 cleanup in CI's Windows provisioning helpers job (PowerShell 5.1 and 7).
+Desktop adapter checks also cover foreign-name collision/refusal, edited-entry
+preservation, the running absolute launcher (Windows `.exe`), explicit profile
+refresh without launch-time rewrites, strict finite JSON, BOM input, and symlinks.
+Purge component/native cases cover UG-lock contention and concurrent Desktop edits;
+Windows native cases use redirected roaming AppData in the user-context script.
 
 `test_integration_contract.py` checks that isolated test sessions set Antigravity's
 `AGY_CLI_DISABLE_AUTO_UPDATE` to the required literal `true` and the desktop app's
