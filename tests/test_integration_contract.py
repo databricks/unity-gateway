@@ -1178,6 +1178,26 @@ def test_copilot_seat_ci_is_its_own_non_blocking_lane(monkeypatch):
     assert "copilot-seat" not in {name.strip() for name in needs.group(1).split(",")}
 
 
+def test_copilot_native_config_lane_pins_its_own_copilot_cli(monkeypatch):
+    monkeypatch.setenv("UG_INTEGRATION_AGENTS", "copilot")
+    jobs = _integration_jobs()
+    lane = jobs["copilot-native-config"]
+    # Copilot CLI loads plugins from a managed marketplace from 1.0.110 on; the other Copilot
+    # lanes keep the suite-wide pin.
+    assert "COPILOT_VERSION: '1.0.129'" in lane
+    assert "COPILOT_VERSION" not in jobs["copilot"]
+    # `ug configure --global` needs sudo.
+    assert "runs-on: ubuntu-22.04" in lane and "matrix" not in lane
+    assert LIVE_STEPS_USE in lane
+    cases = _collect_integration_cases(_ci_marker_expression(lane, "copilot"))
+    assert cases == {
+        "test_ug_copilot_native_config.py::"
+        "test_ug_copilot_native_config_custom_agent_from_managed_marketplace"
+    }
+    assert not cases & _collect_integration_cases(_ci_marker_expression(jobs["copilot"], "copilot"))
+    assert "copilot-native-config" in _cujs_needs()
+
+
 def test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage(monkeypatch):
     monkeypatch.setenv("UG_INTEGRATION_AGENTS", "claude,codex,copilot")
     jobs = _integration_jobs()
@@ -1620,6 +1640,7 @@ SKIPPED_ON_FORK_PRS = {
     "full-codex-windows",
     "opencode",
     "copilot",
+    "copilot-native-config",
     "copilot-seat",
     "antigravity",
     "vscode",
@@ -4494,6 +4515,7 @@ def test_integration_suite_holds_exactly_its_lanes():
         "antigravity",
         "opencode",
         "copilot",
+        "copilot-native-config",
         "copilot-seat",
         "vscode",
         "managed",
