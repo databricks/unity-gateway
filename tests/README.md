@@ -3113,11 +3113,16 @@ reconciliation behavior retains existing component coverage; terminal appearance
    include a `workflows` rule. A required workflow blocks merging; runner restrictions
    separately control which definitions can execute on the protected pool.
 3. Restrict each managed runner group to approved workflow definitions at trusted refs.
-   The small public-repo pool allows the API-only scan resolver, comment-triggered security
-   gate and approval invalidation from their `refs/heads/main` workflow definitions. The
-   PR-code scan and ordinary PR/merge-queue gates stay on GitHub-hosted runners. Authorized
-   comments that run fork integration still need `fork-integration.yml@refs/heads/main` in
-   the protected runner group.
+   IT controls the shared small public-repo pool and restricts it to allowed workflow
+   definitions. This repository cannot enforce which workflows in other repositories use
+   the pool. The allowlist includes these Unity Gateway definitions:
+   `databricks/unity-gateway/.github/workflows/security-scan.yml@refs/heads/main`,
+   `databricks/unity-gateway/.github/workflows/security-gate.yml@refs/heads/main`, and
+   `databricks/unity-gateway/.github/workflows/remove-ready-to-approve-on-push.yml@refs/heads/main`.
+   They run the API-only scan resolver, comment-triggered security gate, and approval
+   invalidation. The PR-code scan and ordinary PR/merge-queue gates stay on GitHub-hosted
+   runners. Authorized comments that run fork integration still need
+   `fork-integration.yml@refs/heads/main` in the protected runner group.
    Audit and migrate protected jobs in `integration.yml`, `user-journey-test-required.yml`,
    `ug-review.yml` and `polly-review.yml` before restricting a shared runner group:
    PR-ref jobs would be denied by a main-only allowlist.
