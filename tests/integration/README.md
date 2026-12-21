@@ -460,8 +460,9 @@ unsolicited comparisons with the requested model; comparisons remain available w
 Native registration checks cover model-catalog guidance in routing-only and orchestration
 modes, retained host Usage notes, and unchanged descriptions when routing is off.
 The logs-pane component tests group rendering/background refresh, reader failures
-including truncated output, missing configuration, and launch gating. Their controlled reader
-does not establish live pane coverage; exact styling and missing-width fallback are not asserted.
+including truncated output, missing configuration, launch gating, and bounded list labels for
+long model names with complete names in the detail. Their controlled reader does not establish
+live pane coverage; exact styling and missing-width fallback are not asserted.
 The pending-reader cases check that turn completion/status cleanup and subagent startup are
 nonblocking, parallel spawns queue refreshes, and resumed/denied spawns or closed panes do not
 trigger reads. Missing/unreadable log behavior is covered through the CLI tests; the redundant
@@ -1899,7 +1900,8 @@ unrouted. Model spelling coverage stays in parser/classifier/launcher tests rath
 than multiplying the policy matrix or forwarding Claude an unsupported `-m`.
 
 The Claude route-subagent-mod journey checks that the response contains only the
-selected model and rationale and matches the decision log. The native mod applies
+selected model and rationale, the decision pointer, and optionally an explanation
+summary, an effort or the router's canonical model name, and matches the decision log. The native mod applies
 that model at spawn without rewriting the reviewed tool input. Native task-header
 rendering is outside that CLI-contract check.
 

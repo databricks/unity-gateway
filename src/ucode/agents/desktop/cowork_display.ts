@@ -9,7 +9,7 @@ const displayModel = (decision: Decision): string =>
 const label = (decision: Decision): string =>
   `Smart Router · Selected: ${clean(displayModel(decision), 240)} · Task: ${decision.title} · Reason: ${clean(decision.rationale, 1200) || 'No reason returned by router.'}`;
 const headerLabel = (original: string, decision: Decision): string => {
-  const model = clean(displayModel(decision).replace(/^system\.ai\./, ''), 80);
+  const model = clean(displayModel(decision), 80);
   return `${clean(original || 'Subagent task', 80)} · ${model}`;
 };
 
