@@ -1187,23 +1187,21 @@ def test_sandboxed_sudo_user_defaults_to_invoking_user(sandbox: dict[str, object
 
 
 @linux_only
-def test_stateless_account_missing_revert_does_not_block_uninstall(
-    sandbox: dict[str, object],
-) -> None:
-    """A failed user revert does not block uninstall when the account has no UG state."""
+def test_stateless_account_skips_revert(sandbox: dict[str, object]) -> None:
     root = sandbox["root"]
+    alice_home = root / "home/alice"
+    (alice_home / ".ucode").mkdir(parents=True)
     bob_home = root / "home/bob"
-    bob_home.mkdir(parents=True)
-    _set_users(sandbox, [("bob", 503, str(bob_home))])
-    _install_id(sandbox["mocks"], {"bob": 503})  # type: ignore[arg-type]
+    bob_home.mkdir()
+    _set_users(sandbox, [("alice", 502, str(alice_home)), ("bob", 503, str(bob_home))])
+    _install_id(sandbox["mocks"], {"alice": 502, "bob": 503})
     ug_target, ug_bin = _sandbox_ug(root)
 
-    res = _run_main(
-        sandbox,
-        args="--all-users",
-        body=_trusted_binaries(ug_bin) + "\n" + _stub_user_command(revert_rc=1),
-    )
+    res = _run_main(sandbox, args="--all-users", body=_trusted_binaries(ug_target, ug_bin))
     assert res.returncode == 0, res.stderr
+    assert (alice_home / ".ug-revert-ran").exists()
+    assert not (bob_home / ".ug-revert-ran").exists()
+    assert not (alice_home / ".ucode").exists()
     assert not ug_bin.exists()
 
 
@@ -1467,6 +1465,88 @@ exit 0
         assert set(systemctl_log.read_text().splitlines()) == {f"{name} existed" for name in owned}
     assert (units / foreign).exists()
     assert (wants / foreign).is_symlink()
+
+
+@pytest.mark.parametrize("unit_name", ["ug-background.service", "ug-login.service"])
+@pytest.mark.parametrize("dangling", [False, True])
+@linux_only
+def test_retained_copilot_policy_preserves_symlinked_relay_unit(
+    sandbox: dict[str, object], unit_name: str, dangling: bool
+) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    (home / ".ucode").mkdir(parents=True)
+    unit = home / ".config/systemd/user" / unit_name
+    unit.parent.mkdir(parents=True)
+    target = home / "relay.service"
+    if not dangling:
+        target.write_text("# Managed by unity-gateway; do not edit.\n")
+    unit.symlink_to(target)
+    policy = root / "etc/github-copilot/managed-settings.json"
+    policy.parent.mkdir(parents=True)
+    policy.write_text(
+        json.dumps({"copilotInferenceUrl": "http://127.0.0.1:24680/copilot-seat-relay"})
+    )
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+
+    res = _run_main(
+        sandbox,
+        args="--skip-revert --purge-agent-settings --user alice",
+        body=_trusted_binaries(ug_target) + "\n" + _stub_user_command(),
+    )
+    assert res.returncode == 1
+    assert policy.exists() and unit.is_symlink() and unit.readlink() == target
+    assert not (home / ".ucode/managed-backups/manifest.json").exists()
+    assert (home / ".ucode").exists() and ug_bin.exists()
+    assert (root / "usr/local/unity-gateway/tools").exists()
+
+
+@linux_only
+def test_purge_owned_copilot_policy_cleans_relay_in_one_pass(
+    sandbox: dict[str, object], tmp_path: Path
+) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    (home / ".ucode").mkdir(parents=True)
+    unit = home / ".config/systemd/user/ug-background.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("# Managed by unity-gateway; do not edit.\n")
+    wants = unit.parent / "default.target.wants/ug-background.service"
+    wants.parent.mkdir()
+    wants.symlink_to("../ug-background.service")
+    policy = root / "etc/github-copilot/managed-settings.json"
+    policy.parent.mkdir(parents=True)
+    policy.write_text(
+        json.dumps({"copilotInferenceUrl": "http://127.0.0.1:24680/copilot-seat-relay"})
+    )
+    marker = root / "etc/unitygateway/agents-state.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(json.dumps({"agents": {"copilot": {"paths": [str(policy)]}}}))
+    user_bin = home / ".local/bin"
+    user_bin.mkdir(parents=True)
+    systemctl_log = tmp_path / "systemctl.log"
+    _executable(
+        user_bin / "systemctl",
+        f'if [ "$2" = disable ]; then [ -f {shlex.quote(str(marker))} ] || exit 1; '
+        f'printf "%s\\n" "$4" >> {shlex.quote(str(systemctl_log))}; fi\n',
+    )
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+
+    res = _run_main(
+        sandbox,
+        args="--skip-revert --purge-agent-settings --user alice",
+        body=_trusted_binaries(ug_target) + "\n" + _stub_user_command(path=user_bin),
+    )
+    assert res.returncode == 0, res.stderr
+    assert systemctl_log.read_text().splitlines() == ["ug-background.service"]
+    assert not policy.exists() and not marker.exists()
+    assert not unit.exists() and not wants.is_symlink()
+    assert not (home / ".ucode").exists() and not ug_bin.exists()
+    assert not (root / "usr/local/unity-gateway/tools").exists()
 
 
 @linux_only

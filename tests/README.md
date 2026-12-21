@@ -530,8 +530,9 @@ after successful revert, isolated Python JSON helpers, and device Copilot policy
 user-owned files. Linux coverage also checks `getent` account enumeration and `UID_MIN`,
 `runuser` resolution, owned and foreign systemd unit cleanup, rc failures retaining runtime, failed
 user sweeps skipping uv removal, state detection for unselected users under linked home parents,
-Copilot relay retention after failed or incomplete machine revert, and Node preservation for unrelated
-or unsafe global npm paths. It checks foreign Node symlinks, preservation of the standalone Databricks
+Copilot relay retention after failed or incomplete machine revert, including linked units, one-pass
+cleanup after owned Copilot policy removal, skipping stateless-user reverts, and Node preservation for
+unrelated or unsafe global npm paths. It checks foreign Node symlinks, preservation of the standalone Databricks
 CLI, and witness-only follow-up removal. The shared contract in `test_mdm_uninstall.py` checks macOS,
 Windows, and Linux path alignment with `ucode`'s managed files, TOOL_SPECS, MCP clients, skill roots,
 and background services on all platforms. Linux shell and sandbox tests skip off Linux (GNU tools).

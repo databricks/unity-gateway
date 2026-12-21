@@ -500,7 +500,9 @@ main() {
     fi
     for ((i=0; i<valid_count; i++)); do
       # Machine revert already ran as root; pass UG_SKIP_OS_SETTINGS=1 so per-user revert never attempts elevation.
-      if user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && UG_SKIP_OS_SETTINGS=1 ug revert </dev/null'; then
+      if ! user_has_ug_state "${homes[$i]}"; then
+        user_revert_ok[$i]=1
+      elif user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && UG_SKIP_OS_SETTINGS=1 ug revert </dev/null'; then
         user_revert_ok[$i]=1
       elif ! user_has_ug_state "${homes[$i]}"; then
         user_revert_ok[$i]=1
@@ -510,6 +512,46 @@ main() {
         else
           fail "ug revert failed or ug is missing for ${valid_users[$i]}; keeping ~/.ucode recovery state."
         fi
+      fi
+    done
+  fi
+
+  local retained_machine_state=0 retained_active_policy_ref=0
+  local kept_claude_policy=0 kept_codex_policy=0 shared
+  if [ "$purge" -eq 1 ] && [ "$machine_revert_ok" -eq 0 ]; then
+    # Inspect and purge only fully UG-owned shared policy files BEFORE removing plugin/catalog/ownership dependencies.
+    for shared in "${shared_policy_paths[@]}"; do
+      [ -e "$shared" ] || [ -L "$shared" ] || continue
+      if policy_file_fully_owned_by_ug "$shared" "$agents_state_snapshot"; then
+        remove "$shared"
+        if [ "$dry_run" -eq 0 ] && { [ -e "$shared" ] || [ -L "$shared" ]; }; then
+          retained_active_policy_ref=1
+          case "$shared" in
+            *claude-code*) kept_claude_policy=1 ;;
+            /etc/codex/*) kept_codex_policy=1 ;;
+          esac
+        fi
+      elif policy_file_has_ug_ref "$shared"; then
+        fail "Leaving shared policy file $shared (contains UG references alongside non-UG admin policy); retaining ug runtime so agents keep working until UG fields are removed."
+        retained_active_policy_ref=1
+        case "$shared" in
+          *claude-code*) kept_claude_policy=1 ;;
+          /etc/codex/*) kept_codex_policy=1 ;;
+        esac
+      else
+        warn "Leaving shared policy file $shared (no Unity Gateway markers found)."
+      fi
+    done
+    if [ "$kept_codex_policy" -eq 0 ]; then
+      remove /etc/codex/ug-model-catalog.json
+    else
+      warn 'Keeping /etc/codex/ug-model-catalog.json because a preserved Codex policy may still reference it.'
+    fi
+  elif [ "$machine_fallback" -eq 1 ] || [ "$skip" -eq 1 ]; then
+    for shared in "${shared_policy_paths[@]}"; do
+      if policy_file_has_ug_ref "$shared"; then
+        warn "Leaving shared policy file $shared (revert did not run or failed; remove manually or re-run with --purge-agent-settings)."
+        retained_machine_state=1
       fi
     done
   fi
@@ -562,7 +604,7 @@ main() {
             printf "Refusing linked parent for systemd unit %s\n" "$unit_name" >&2
             exit 1
           fi
-          if [ -f "$unit_path" ] && [ ! -L "$unit_path" ] && grep -qF "# Managed by unity-gateway; do not edit." "$unit_path"; then
+          if [ -L "$unit_path" ] || { [ -f "$unit_path" ] && grep -qF "# Managed by unity-gateway; do not edit." "$unit_path"; }; then
             relay_blocked=1
             exit 3
           fi
@@ -648,45 +690,6 @@ main() {
     fi
   done
 
-  local retained_machine_state=0 retained_active_policy_ref=0
-  local kept_claude_policy=0 kept_codex_policy=0 shared
-  if [ "$purge" -eq 1 ] && [ "$machine_revert_ok" -eq 0 ]; then
-    # Inspect and purge only fully UG-owned shared policy files BEFORE removing plugin/catalog/ownership dependencies.
-    for shared in "${shared_policy_paths[@]}"; do
-      [ -e "$shared" ] || [ -L "$shared" ] || continue
-      if policy_file_fully_owned_by_ug "$shared" "$agents_state_snapshot"; then
-        remove "$shared"
-        if [ "$dry_run" -eq 0 ] && { [ -e "$shared" ] || [ -L "$shared" ]; }; then
-          retained_active_policy_ref=1
-          case "$shared" in
-            *claude-code*) kept_claude_policy=1 ;;
-            /etc/codex/*) kept_codex_policy=1 ;;
-          esac
-        fi
-      elif policy_file_has_ug_ref "$shared"; then
-        fail "Leaving shared policy file $shared (contains UG references alongside non-UG admin policy); retaining ug runtime so agents keep working until UG fields are removed."
-        retained_active_policy_ref=1
-        case "$shared" in
-          *claude-code*) kept_claude_policy=1 ;;
-          /etc/codex/*) kept_codex_policy=1 ;;
-        esac
-      else
-        warn "Leaving shared policy file $shared (no Unity Gateway markers found)."
-      fi
-    done
-    if [ "$kept_codex_policy" -eq 0 ]; then
-      remove /etc/codex/ug-model-catalog.json
-    else
-      warn 'Keeping /etc/codex/ug-model-catalog.json because a preserved Codex policy may still reference it.'
-    fi
-  elif [ "$machine_fallback" -eq 1 ] || [ "$skip" -eq 1 ]; then
-    for shared in "${shared_policy_paths[@]}"; do
-      if policy_file_has_ug_ref "$shared"; then
-        warn "Leaving shared policy file $shared (revert did not run or failed; remove manually or re-run with --purge-agent-settings)."
-        retained_machine_state=1
-      fi
-    done
-  fi
   if [ "$machine_revert_ok" -eq 1 ] || { [ "$purge" -eq 1 ] && [ "$retained_active_policy_ref" -eq 0 ]; }; then
     # Leave /etc/codex/ug-model-catalog.json cleanup to ownership-aware ug revert unless purging above.
     remove /root/.ucode /etc/unitygateway/managed-settings.json /etc/unitygateway/agents-state.json
