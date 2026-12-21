@@ -433,3 +433,43 @@ def test_direct_hook_requires_compatible_running_client(native, monkeypatch, cas
     if case == "forced":
         env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] = "1"
     assert native_claude.route(payload, env) is None
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["claude-desktop"],
+        ["claude", "claude-desktop"],
+        ["claude-desktop,claude"],
+        ["--agents", "claude,claude-desktop"],
+    ],
+)
+def test_cli_and_local_desktop_share_one_preference(native, args):
+    saved, settings = native
+    runner = CliRunner()
+    result = runner.invoke(cli.app, ["smart-router", "enable", *args])
+    assert result.exit_code == 0, result.output
+    assert saved[native_claude.ENABLED_KEY]
+    assert settings.read_text().count(native_claude.HOOK_COMMAND) == 1
+    status = runner.invoke(cli.app, ["smart-router", "status"])
+    assert status.exit_code == 0, status.output
+    assert any(
+        "CLI" in line and "Desktop Code" in line and "on (preference)" in line
+        for line in status.output.splitlines()
+    )
+    result = runner.invoke(cli.app, ["smart-router", "disable", "claude"])
+    assert result.exit_code == 0, result.output
+    assert not saved[native_claude.ENABLED_KEY]
+    assert native_claude.HOOK_COMMAND not in settings.read_text()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["claude", "codex"], ["claude", "--all"], ["claude", "--agents", "cowork"], ["claude,"]],
+)
+def test_invalid_target_list_is_rejected_before_any_writes(native, args):
+    saved, settings = native
+    result = CliRunner().invoke(cli.app, ["smart-router", "enable", *args])
+    assert result.exit_code != 0
+    assert native_claude.ENABLED_KEY not in saved
+    assert native_claude.HOOK_COMMAND not in settings.read_text()

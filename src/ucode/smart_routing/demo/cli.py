@@ -33,9 +33,16 @@ app.add_typer(
 )
 
 
+_TARGET_HELP = (
+    "Choose claude or claude-desktop for the shared CLI and local Desktop Code setting, "
+    "or cowork for Cowork."
+)
+
+
 @app.command("enable")
 def enable_command(
     ctx: typer.Context,
+    targets: Annotated[list[str] | None, typer.Argument(help=_TARGET_HELP)] = None,
     machine: Annotated[
         bool, typer.Option("--global", help="Manage the machine-wide Claude Code installation.")
     ] = False,
@@ -47,12 +54,15 @@ def enable_command(
     """Enable Smart Router for future native sessions."""
     from ucode.smart_routing.controls import change
 
-    change(ctx, enabled=True, agents=agents, all_agents=all_agents, machine=machine)
+    change(
+        ctx, enabled=True, agents=agents, all_agents=all_agents, machine=machine, targets=targets
+    )
 
 
 @app.command("disable")
 def disable_command(
     ctx: typer.Context,
+    targets: Annotated[list[str] | None, typer.Argument(help=_TARGET_HELP)] = None,
     machine: Annotated[
         bool, typer.Option("--global", help="Manage the machine-wide Claude Code installation.")
     ] = False,
@@ -66,7 +76,9 @@ def disable_command(
     """Disable Smart Router for native sessions."""
     from ucode.smart_routing.controls import change
 
-    change(ctx, enabled=False, agents=agents, all_agents=all_agents, machine=machine)
+    change(
+        ctx, enabled=False, agents=agents, all_agents=all_agents, machine=machine, targets=targets
+    )
 
 
 @app.command("status")

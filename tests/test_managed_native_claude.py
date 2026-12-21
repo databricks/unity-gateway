@@ -165,3 +165,16 @@ def test_machine_failed_publish_restores_previous_install(machine, monkeypatch):
     managed.revert()
     assert not (root / managed.DROP_IN).exists()
     assert not (root / managed.RECORD).exists()
+
+
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")
+def test_desktop_target_uses_shared_machine_hook(machine, monkeypatch):
+    path, _ = machine
+    monkeypatch.setattr(native, "load_state", lambda: pytest.fail("must not load admin state"))
+    runner = CliRunner()
+    result = runner.invoke(cli.app, ["smart-router", "enable", "claude-desktop", "--global"])
+    assert result.exit_code == 0, result.output
+    assert (path.parent / managed.DROP_IN).is_file()
+    result = runner.invoke(cli.app, ["smart-router", "disable", "claude", "--global"])
+    assert result.exit_code == 0, result.output
+    assert not (path.parent / managed.DROP_IN).exists()
