@@ -60,26 +60,48 @@ repository's terminal-bench workflow. No registry secret is stored in GitHub. Th
 owner-only `.npmrc` lives under `runner.temp` and is removed even when review fails.
 TLS verification stays enabled.
 
+The filter check supports the output contract of the configured `1.12.0` CLI
+and the pinned action. An unverified CLI version fails completeness, even if its
+log contains no recognized failure marker. Before changing either pin, verify
+the filter's failure markers and update the contract checks and fixtures.
+
 `.github/open-code-review/rules.json` adds workflow and Python test files, which
 OCR excludes by default, to the reviewed set. The trusted repository `AGENTS.md`
 and UG rubric are passed as the review background. Raw OCR artifacts are not
-uploaded; a final step reports coverage in the job summary and fails the job when
-the review is incomplete or does not match the requested head commit.
+uploaded; `completeness.py` reports coverage in the job summary and fails the job when
+the review is incomplete or does not match the requested head commit. A failed
+finding filter or missing OCR stderr log also fails completeness and prevents
+the recommendation steps. A valid zero-removal decision still passes, and a
+skipped review is reported as skipped and does not require a log from a filter
+that never ran.
+An unreadable result, malformed JSON or non-object result fails with an error
+annotation directing the reader to the workflow logs.
+The step summary retains bounded, redacted filter diagnostics and aggregate
+review usage; the same JSON is written to
+`$RUNNER_TEMP/ug-review-filter-diagnostics.json`. The pinned CLI does not emit
+per-response stop reasons or usage, so these remain unavailable unless a later
+CLI supplies them. Raw responses, reasoning, tool arguments and errors are not
+copied into this diagnostic report.
+Every diagnostic response is checked for failure, including lines with a leading
+timestamp or ANSI reset. The report retains at most
+128 responses and records the total count and whether metadata was truncated;
+this retention limit does not reject a valid review.
 
 ## Trust boundary
 
-The job fetches `auth.py`, `AGENTS.md`, and the rubric from the default branch
-before the action re-checks out the workspace. Comment events run the
-default-branch workflow, and the action checks out the default branch. Label and
+The job fetches `auth.py`, `completeness.py`, `recommendation.py`, `AGENTS.md`, and
+the rubric from the default branch. It copies the completeness and recommendation
+scripts to `$RUNNER_TEMP` before the action re-checks out the workspace. Comment
+events run the default-branch workflow, and the action checks out the default branch. Label and
 ready-for-review events use the PR's workflow definition, and the action checks out
 the PR merge ref; they are restricted to in-repository branches. OCR reads the
 diff through Git and never installs dependencies or executes PR code.
 
 ## Verification
 
-`uv run pytest tests/test_ug_review_bot.py` covers the token exchange and workflow
-contract. These component checks do not establish gateway inference, CLI
-installation through the proxy, or live comment posting.
+`uv run pytest tests/test_ug_review_bot.py` covers the token exchange, workflow
+contract, and completeness script directly. These component checks do not establish
+gateway inference, CLI installation through the proxy, or live comment posting.
 
 After this workflow and its auth helper are merged to the default branch, test
 against an open PR by adding either review label or posting `/ug-review`. Watch
