@@ -37,6 +37,7 @@ def native(monkeypatch, tmp_path):
         "claude_models": {"sonnet": MODEL},
     }
     monkeypatch.setattr(claude, "claude_user_settings_path", lambda: settings)
+    monkeypatch.setattr(native_claude.config_io, "APP_DIR", tmp_path / "ucode")
     monkeypatch.setattr(claude, "native_settings_paths", lambda: (settings,))
     monkeypatch.setattr(native_claude, "load_state", lambda: dict(saved))
     monkeypatch.setattr(native_claude, "save_state", lambda state: saved.update(state))
@@ -50,7 +51,7 @@ def native(monkeypatch, tmp_path):
     return saved, settings
 
 
-def test_enable_disable_preserves_foreign_hooks(native):
+def test_enable_disable_preserves_foreign_hooks_and_creates_agents(native):
     saved, settings = native
     native_claude.set_enabled(True)
     doc = json.loads(settings.read_text())
@@ -58,12 +59,15 @@ def test_enable_disable_preserves_foreign_hooks(native):
     assert "foreign-hook" in commands
     assert any(native_claude.HOOK_COMMAND in command for command in commands)
     assert saved[native_claude.ENABLED_KEY] is True
+    path = native_claude._agent_path(MODEL)
+    assert path.read_text() == native_claude._agent_text(MODEL)
     native_claude.set_enabled(False)
     assert saved[native_claude.ENABLED_KEY] is False
     assert (
         json.loads(settings.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         == "foreign-hook"
     )
+    assert path.exists()  # A running Claude session may still use the generated agent.
 
 
 def test_direct_hook_routes_generic_spawn_and_preserves_permission_review(native, monkeypatch):
@@ -89,13 +93,12 @@ def test_direct_hook_routes_generic_spawn_and_preserves_permission_review(native
         "tool_name": "Agent",
         "tool_input": {"subagent_type": "general-purpose", "prompt": "do the work"},
     }
-    environment = {
-        "ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic",
-        "ANTHROPIC_DEFAULT_SONNET_MODEL": MODEL,
-    }
+    environment = {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"}
     result = native_claude.route(payload, environment)
-    assert result["hookSpecificOutput"]["updatedInput"]["model"] == "sonnet"
-    assert result["hookSpecificOutput"]["updatedInput"]["subagent_type"] == "general-purpose"
+    assert (
+        result["hookSpecificOutput"]["updatedInput"]["subagent_type"]
+        == native_claude._agent_path(MODEL).stem
+    )
     assert "permissionDecision" not in result["hookSpecificOutput"]
     assert calls[0]["workspace"] == WORKSPACE and calls[0]["available_models"] == [MODEL]
     assert saved[native_claude.ENABLED_KEY]
@@ -118,13 +121,7 @@ def test_direct_hook_skips_specialized_and_explicit_spawns(native, monkeypatch, 
     )
     payload = {"tool_name": "Agent", "tool_input": {"prompt": "do the work"}, **change}
     assert (
-        native_claude.route(
-            payload,
-            {
-                "ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic",
-                "ANTHROPIC_DEFAULT_SONNET_MODEL": MODEL,
-            },
-        )
+        native_claude.route(payload, {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"})
         is None
     )
 
@@ -150,6 +147,15 @@ def test_direct_hook_requires_matching_workspace_and_skips_ug_launch(native, mon
         assert native_claude.route(payload, env) is None
 
 
+def test_direct_hook_does_not_overwrite_a_user_agent(native):
+    path = native_claude._agent_path(MODEL)
+    path.parent.mkdir()
+    path.write_text("user content")
+    with pytest.raises(RuntimeError, match="agent file was changed"):
+        native_claude.set_enabled(True)
+    assert path.read_text() == "user content"
+
+
 def test_unified_cli_enables_claude(native, monkeypatch):
     from ucode.smart_routing import controls
 
@@ -161,10 +167,16 @@ def test_unified_cli_enables_claude(native, monkeypatch):
     assert native_claude.HOOK_COMMAND in settings.read_text()
 
 
-def test_revert_removes_only_our_hook(native):
-    _, settings = native
+def test_revert_removes_only_unchanged_generated_agents(native):
+    saved, settings = native
+    saved["claude_models"]["opus"] = "system.ai.claude-opus-4-5"
     native_claude.set_enabled(True)
+    generated = native_claude._agent_path(MODEL)
+    edited = native_claude._agent_path("system.ai.claude-opus-4-5")
+    edited.write_text("developer edits")
     native_claude.cleanup()
+    assert not generated.exists()
+    assert edited.read_text() == "developer edits"
     assert native_claude.HOOK_COMMAND not in settings.read_text()
     assert "foreign-hook" in settings.read_text()
 
@@ -180,13 +192,7 @@ def test_direct_hook_respects_native_model_policy(native, monkeypatch):
     )
     payload = {"tool_name": "Agent", "tool_input": {"prompt": "do the work"}}
     assert (
-        native_claude.route(
-            payload,
-            {
-                "ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic",
-                "ANTHROPIC_DEFAULT_SONNET_MODEL": MODEL,
-            },
-        )
+        native_claude.route(payload, {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"})
         is None
     )
 
@@ -207,13 +213,7 @@ def test_direct_hook_disable_during_selection_keeps_original_spawn(native, monke
     monkeypatch.setattr(v2, "route_claude_subagent", select)
     payload = {"tool_name": "Agent", "tool_input": {"prompt": "do the work"}}
     assert (
-        native_claude.route(
-            payload,
-            {
-                "ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic",
-                "ANTHROPIC_DEFAULT_SONNET_MODEL": MODEL,
-            },
-        )
+        native_claude.route(payload, {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"})
         is None
     )
 
@@ -231,13 +231,7 @@ def test_unvalidated_route_keeps_original_spawn(native, monkeypatch):
     )
     payload = {"tool_name": "Agent", "tool_input": {"prompt": "do the work"}}
     assert (
-        native_claude.route(
-            payload,
-            {
-                "ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic",
-                "ANTHROPIC_DEFAULT_SONNET_MODEL": MODEL,
-            },
-        )
+        native_claude.route(payload, {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"})
         is None
     )
 
@@ -286,4 +280,5 @@ def test_enable_refuses_hook_lockdown_without_writing(native, key):
     with pytest.raises(RuntimeError, match="prevent user hooks"):
         native_claude.set_enabled(True)
     assert native_claude.ENABLED_KEY not in saved
+    assert not native_claude._agent_path(MODEL).exists()
     assert native_claude.HOOK_COMMAND not in settings.read_text()
