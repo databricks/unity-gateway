@@ -334,7 +334,9 @@ def test_smart_routing_claude_route_subagent_hook(
     assert output["model"] in CLAUDE_MODELS, output
     assert isinstance(output["rationale"], str), output
     # A router that names the selected model's canonical name adds it to the output.
-    assert output.get("canonical_model") != "", output
+    if "canonical_model" in output:
+        assert isinstance(output["canonical_model"], str), output
+        assert output["canonical_model"].strip(), output
     if SMART_ROUTER_CONFIG_VERSION.endswith("_routed_effort_v0"):
         assert output.get("effort") in (None, "high"), output
         assert set(output) <= {
