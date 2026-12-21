@@ -14,6 +14,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired
@@ -2817,6 +2818,7 @@ def relay_model_services(state: dict, models: list[str], *, configuring: bool) -
         if isinstance(entry, dict)
         and isinstance(entry.get("relayed"), bool)
         and isinstance(entry.get("expires_at"), (float, int))
+        and not isinstance(entry.get("expires_at"), bool)
         and now < entry["expires_at"] <= now + CODEX_RELAY_LOOKUP_MAX_AGE_S
     }
     pending = [name for name in dict.fromkeys(candidates) if configuring or name not in entries]
@@ -2825,22 +2827,31 @@ def relay_model_services(state: dict, models: list[str], *, configuring: bool) -
             token = _launch_token(state, state["workspace"])
         except RuntimeError:
             token = None
-        unknown = []
         for name in pending:
             entries.pop(name, None)
-            if token is None:
-                unknown.append(name)
-                continue
-            result = databricks.codex_model_service_relay_lookup(
-                state["workspace"], token, name, use_cache=not configuring
-            )
-            if result is RelayLookup.UNKNOWN:
-                unknown.append(name)
+        unknown = []
+        if token is None:
+            unknown = list(pending)
+        else:
+
+            def lookup(name: str) -> RelayLookup:
+                return databricks.codex_model_service_relay_lookup(
+                    state["workspace"], token, name, use_cache=not configuring
+                )
+
+            if len(pending) == 1:
+                results = [lookup(pending[0])]
             else:
-                entries[name] = {
-                    "relayed": result is RelayLookup.RELAYED,
-                    "expires_at": now + CODEX_RELAY_LOOKUP_MAX_AGE_S,
-                }
+                with ThreadPoolExecutor(max_workers=min(8, len(pending))) as pool:
+                    results = list(pool.map(lookup, pending))
+            for name, result in zip(pending, results, strict=True):
+                if result is RelayLookup.UNKNOWN:
+                    unknown.append(name)
+                else:
+                    entries[name] = {
+                        "relayed": result is RelayLookup.RELAYED,
+                        "expires_at": now + CODEX_RELAY_LOOKUP_MAX_AGE_S,
+                    }
         if unknown:
             print_warning(
                 f"Couldn't check whether {', '.join(unknown)} need your subscription, so they "
@@ -2945,6 +2956,7 @@ def launch_relay_and_routing(
     managed_routing: bool,
 ) -> LaunchAuth:
     """Choose the launch credentials and report why smart routing must be disabled."""
+    before_relay_detection = state.get("codex_relay_detection")
     auth = LaunchAuth(relayed=relayed, login_checked=False, routing_unavailable=None)
     check_static_list = not routed and not parent_schema
     if not provider and (selected_model or state.get("codex_default_model") or check_static_list):
@@ -2952,11 +2964,11 @@ def launch_relay_and_routing(
             state, selected_model, configuring=False, selected_only=not check_static_list
         )
     if auth.relayed and (managed_routing or (routed and not provider)):
-        return replace(
+        auth = replace(
             auth,
             routing_unavailable="Smart routing is unavailable with a ChatGPT subscription relay.",
         )
-    if managed_routing:
+    elif managed_routing:
         try:
             agents.ensure_minimum_version(
                 AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
@@ -2967,7 +2979,9 @@ def launch_relay_and_routing(
                 auth = use_model_service_relay(
                     state, selected_model, configuring=False, selected_only=False
                 )
-            return replace(auth, routing_unavailable=str(exc))
+            auth = replace(auth, routing_unavailable=str(exc))
+    if not machine_wide_only() and state.get("codex_relay_detection") != before_relay_detection:
+        save_state(state)
     return auth
 
 

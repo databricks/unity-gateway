@@ -6,6 +6,7 @@ import json
 import os
 import plistlib
 import re
+import threading
 from pathlib import Path
 from subprocess import CalledProcessError, CompletedProcess, TimeoutExpired
 from unittest.mock import Mock
@@ -13,10 +14,11 @@ from unittest.mock import Mock
 import pytest
 import tomlkit
 
-from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
+from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state, serve_relay_lookups
 from ucode import (
     background_service,
     codex_config,
+    config_io,
     constants,
     custom_oauth,
     databricks,
@@ -24,6 +26,7 @@ from ucode import (
     managed_files,
     ui,
 )
+from ucode import state as state_mod
 from ucode.agents import LaunchOptions, codex, codex_catalog, launch
 from ucode.config_io import read_toml_safe
 from ucode.smart_routing import codex_routing
@@ -2355,6 +2358,72 @@ class TestCodexLaunch:
         lookup.assert_not_called()
         assert discover() == names
         assert [call.args[2] for call in lookup.call_args_list] == names[:2]
+
+    def test_relay_lookups_run_in_parallel_and_report_in_candidate_order(self, monkeypatch, capsys):
+        models = ["cat.s.zeta", "cat.s.omega", "cat.s.seat", "cat.s.a"]
+        barrier = threading.Barrier(len(models), timeout=5)
+        serve_relay_lookups(
+            monkeypatch,
+            {"cat.s.zeta": "openai", "cat.s.seat": "openai"},
+            failing=frozenset({"cat.s.omega", "cat.s.a"}),
+            on_lookup=lambda _name: barrier.wait(),
+        )
+        monkeypatch.setattr(codex, "_launch_token", lambda *_a, **_k: "tok")
+        state = {"workspace": WS}
+
+        relayed = codex.relay_model_services(state, models, configuring=False)
+
+        assert relayed == ["cat.s.zeta", "cat.s.seat"]
+        assert list(state["codex_relay_detection"]) == relayed
+        assert "Couldn't check whether cat.s.omega, cat.s.a" in capsys.readouterr().out
+
+    def test_launch_looks_up_only_models_without_a_saved_result(self, monkeypatch):
+        requested = serve_relay_lookups(monkeypatch, {"cat.s.seat": "openai"})
+        monkeypatch.setattr(codex, "_launch_token", lambda *_a, **_k: "tok")
+        state = {"workspace": WS}
+        assert codex.relay_model_services(state, ["cat.s.seat"], configuring=True)
+        databricks.clear_model_services_cache()
+        requested.clear()
+
+        relayed = codex.relay_model_services(state, ["cat.s.new", "cat.s.seat"], configuring=False)
+
+        assert relayed == ["cat.s.seat"]
+        assert requested == ["cat.s.new", "cat.s.new-mps"]
+        assert set(state["codex_relay_detection"]) == {"cat.s.new", "cat.s.seat"}
+
+    @pytest.mark.parametrize("mode", ["user", "dry_run", "global"])
+    def test_launch_saves_relay_detection_without_managed_values(self, monkeypatch, mode):
+        # The static list comes from the managed overlay, which must never reach state.json.
+        serve_relay_lookups(monkeypatch, {})
+        monkeypatch.setattr(codex, "_launch_token", lambda *_a, **_k: "tok")
+        monkeypatch.setattr(config_io, "_dry_run", mode == "dry_run")
+        managed_files.set_machine_wide_only(mode == "global")
+        state = {
+            "workspace": WS,
+            "codex_static_models": ["cat.s.oss"],
+            state_mod.MANAGED_OVERLAY_KEY: {"codex_static_models": None},
+        }
+        try:
+            auth = codex.launch_relay_and_routing(
+                state,
+                None,
+                provider=None,
+                parent_schema=None,
+                relayed=False,
+                routed=False,
+                managed_routing=False,
+            )
+        finally:
+            managed_files.set_machine_wide_only(False)
+
+        assert not auth.relayed
+        if mode != "user":
+            assert not state_mod.STATE_PATH.exists()
+            return
+        saved = state_mod.load_state()
+        assert saved["codex_relay_detection"]["cat.s.oss"]["relayed"] is False
+        assert state_mod.MANAGED_OVERLAY_KEY not in saved
+        assert "codex_static_models" not in saved
 
     @pytest.mark.parametrize("configuring", [False, True])
     @pytest.mark.parametrize("source", ["explicit", "default", "list"])

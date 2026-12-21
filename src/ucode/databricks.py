@@ -2993,9 +2993,11 @@ def clear_model_services_cache() -> None:
     with _GATEWAY_MODEL_LISTING_LOCK:
         _GATEWAY_MODEL_LISTING_CACHE.clear()
         _GATEWAY_LISTING_WARNED.clear()
-    _RELAY_BACKED_MODEL_SERVICES_CACHE.clear()
-    _RELAY_LOOKUP_FAILED_AT.clear()
-    _CODEX_RELAY_LOOKUP_CACHE.clear()
+    with _RELAY_LOOKUP_LOCK:
+        _RELAY_BACKED_MODEL_SERVICES_CACHE.clear()
+        _RELAY_LOOKUP_FAILED_AT.clear()
+        _CODEX_RELAY_LOOKUP_CACHE.clear()
+        _RELAY_IN_FLIGHT_LOCKS.clear()
 
 
 def has_cached_model_provider_services(workspace: str, parent: str | None = None) -> bool:
@@ -4366,6 +4368,18 @@ _RELAY_LOOKUP_RETRY_AFTER_S = 60
 # Service kinds keep model-service answers separate from provider-wide answers.
 _RELAY_BACKED_MODEL_SERVICES_CACHE: dict[tuple[str, str, str], bool] = {}
 _RELAY_LOOKUP_FAILED_AT: dict[tuple[str, str, str], float] = {}
+_RELAY_LOOKUP_LOCK = threading.Lock()
+_RELAY_IN_FLIGHT_LOCKS: dict[tuple[str, str, str, str], threading.Lock] = {}
+
+
+def _relay_inflight_lock(key: tuple[str, str, str, str]) -> threading.Lock:
+    """Return the persistent single-flight lock for one agent/workspace/service key."""
+    with _RELAY_LOOKUP_LOCK:
+        lock = _RELAY_IN_FLIGHT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _RELAY_IN_FLIGHT_LOCKS[key] = lock
+        return lock
 
 
 def custom_model_parts(model: str) -> list[str]:
@@ -4407,23 +4421,34 @@ def model_service_relay_lookup(workspace: str, token: str, model: str) -> RelayL
     name = ".".join(parts)
     service_kind = "model_provider_service" if len(parts) == 4 else "model_service"
     key = (workspace, service_kind, ".".join(parts[:3]))
-    if key in _RELAY_BACKED_MODEL_SERVICES_CACHE:
-        return (
-            RelayLookup.RELAYED
-            if _RELAY_BACKED_MODEL_SERVICES_CACHE[key]
-            else RelayLookup.NOT_RELAYED
+
+    def cached() -> RelayLookup | None:
+        with _RELAY_LOOKUP_LOCK:
+            if key in _RELAY_BACKED_MODEL_SERVICES_CACHE:
+                return (
+                    RelayLookup.RELAYED
+                    if _RELAY_BACKED_MODEL_SERVICES_CACHE[key]
+                    else RelayLookup.NOT_RELAYED
+                )
+            failed_at = _RELAY_LOOKUP_FAILED_AT.get(key)
+        if failed_at is not None and time.monotonic() - failed_at < _RELAY_LOOKUP_RETRY_AFTER_S:
+            return RelayLookup.UNKNOWN
+        return None
+
+    if (hit := cached()) is not None:
+        return hit
+    with _relay_inflight_lock(("claude", *key)):
+        if (hit := cached()) is not None:
+            return hit
+        lookup = _fetch_model_service_relay_lookup(
+            name, workspace, token, ANTHROPIC_PROVIDER_TYPE, False
         )
-    failed_at = _RELAY_LOOKUP_FAILED_AT.get(key)
-    if failed_at is not None and time.monotonic() - failed_at < _RELAY_LOOKUP_RETRY_AFTER_S:
-        return RelayLookup.UNKNOWN
-    lookup = _fetch_model_service_relay_lookup(
-        name, workspace, token, ANTHROPIC_PROVIDER_TYPE, False
-    )
-    if lookup is RelayLookup.UNKNOWN:
-        _RELAY_LOOKUP_FAILED_AT[key] = time.monotonic()
-    else:
-        _RELAY_LOOKUP_FAILED_AT.pop(key, None)
-        _RELAY_BACKED_MODEL_SERVICES_CACHE[key] = lookup is RelayLookup.RELAYED
+        with _RELAY_LOOKUP_LOCK:
+            if lookup is RelayLookup.UNKNOWN:
+                _RELAY_LOOKUP_FAILED_AT[key] = time.monotonic()
+            else:
+                _RELAY_LOOKUP_FAILED_AT.pop(key, None)
+                _RELAY_BACKED_MODEL_SERVICES_CACHE[key] = lookup is RelayLookup.RELAYED
     return lookup
 
 
@@ -4450,16 +4475,27 @@ def codex_model_service_relay_lookup(
     name = ".".join(parts)
     service_kind = "model_provider_service" if len(parts) == 4 else "model_service"
     key = (workspace, service_kind, ".".join(parts[:3]))
-    cached = _CODEX_RELAY_LOOKUP_CACHE.get(key)
-    if use_cache and cached and time.monotonic() < cached[1]:
-        return cached[0]
-    result = _fetch_model_service_relay_lookup(name, workspace, token, OPENAI_PROVIDER_TYPE, True)
-    ttl = (
-        _RELAY_LOOKUP_RETRY_AFTER_S
-        if result is RelayLookup.UNKNOWN
-        else CODEX_RELAY_LOOKUP_MAX_AGE_S
-    )
-    _CODEX_RELAY_LOOKUP_CACHE[key] = (result, time.monotonic() + ttl)
+
+    def cached() -> RelayLookup | None:
+        with _RELAY_LOOKUP_LOCK:
+            entry = _CODEX_RELAY_LOOKUP_CACHE.get(key)
+        return entry[0] if use_cache and entry and time.monotonic() < entry[1] else None
+
+    if (hit := cached()) is not None:
+        return hit
+    with _relay_inflight_lock(("codex", *key)):
+        if (hit := cached()) is not None:
+            return hit
+        result = _fetch_model_service_relay_lookup(
+            name, workspace, token, OPENAI_PROVIDER_TYPE, True
+        )
+        ttl = (
+            _RELAY_LOOKUP_RETRY_AFTER_S
+            if result is RelayLookup.UNKNOWN
+            else CODEX_RELAY_LOOKUP_MAX_AGE_S
+        )
+        with _RELAY_LOOKUP_LOCK:
+            _CODEX_RELAY_LOOKUP_CACHE[key] = (result, time.monotonic() + ttl)
     return result
 
 

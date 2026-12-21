@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,9 +24,11 @@ from tests.conftest import (
     CUSTOM_OAUTH_PROFILE,
     custom_oauth_launch_state,
     install_profile_token_cli,
+    serve_relay_lookups,
 )
+from ucode import config_io, gateway_proxy, managed_files
 from ucode import databricks as db_mod
-from ucode import gateway_proxy, managed_files
+from ucode import state as state_mod
 from ucode.agents import LaunchOptions, claude
 from ucode.databricks import RelayLookup
 from ucode.managed_config import normalize_managed_config
@@ -859,13 +862,30 @@ class TestStaticModelsNeedSubscriptionRelay:
         monkeypatch.setattr(claude, "_has_subscription_login", lambda: signed_in)
         return looked_up
 
-    def test_hosted_only_lists_make_no_request(self, monkeypatch):
+    def _serve(self, monkeypatch, **kwargs) -> list[str]:
+        monkeypatch.delenv(claude.CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, raising=False)
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_k: "token")
+        monkeypatch.setattr(claude, "_has_subscription_login", lambda: True)
+        relayed = {"main.default.relayed": "anthropic", "main.default.zeta": "anthropic"}
+        return serve_relay_lookups(monkeypatch, relayed, **kwargs)
+
+    @staticmethod
+    def _new_launch(requested: list[str]) -> None:
+        """A later launch is a new process: only the saved state survives."""
+        db_mod.clear_model_services_cache()
+        requested.clear()
+
+    @pytest.mark.parametrize("models", [None, ["system.ai.claude-sonnet-5-5"]])
+    def test_hosted_only_lists_make_no_request_and_keep_saved_results(self, monkeypatch, models):
         monkeypatch.setattr(
             claude, "get_databricks_token", lambda *_a, **_k: pytest.fail("no lookup needed")
         )
-        state = {"workspace": WS, "claude_static_models": ["system.ai.claude-sonnet-5-5"]}
+        saved = {"main.default.relayed": {"relayed": True, "expires_at": 4e9}}
+        state = {"workspace": WS, claude.CLAUDE_RELAY_DETECTION_KEY: saved}
+        if models is not None:
+            state["claude_static_models"] = models
         assert not claude.static_models_need_subscription_relay(state)
-        assert not claude.static_models_need_subscription_relay({"workspace": WS})
+        assert state[claude.CLAUDE_RELAY_DETECTION_KEY] == saved
 
     @pytest.mark.parametrize(
         "relay_model", ["main.default.relayed", "main.default.relayed.claude-haiku-4-5"]
@@ -874,7 +894,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         looked_up = self._relay_backed(monkeypatch)
         state = {**self._STATE, "claude_static_models": [relay_model, "main.default.oss"]}
         assert claude.static_models_need_subscription_relay(state, configuring=True)
-        assert looked_up == [relay_model, "main.default.oss"]
+        assert sorted(looked_up) == sorted([relay_model, "main.default.oss"])
         assert "claude auth login" not in capsys.readouterr().out
 
     def test_user_without_a_subscription_login_keeps_gateway_auth(self, monkeypatch, capsys):
@@ -912,37 +932,126 @@ class TestStaticModelsNeedSubscriptionRelay:
         assert "apiKeyHelper" in out
         assert "ug revert" in out
 
-    def test_configure_saves_the_result_and_launch_reuses_it(self, monkeypatch):
-        looked_up = self._relay_backed(monkeypatch)
+    def test_lookups_run_in_parallel_and_report_in_candidate_order(self, monkeypatch, capsys):
+        models = [
+            "main.default.zeta",
+            "main.default.omega",
+            "main.default.relayed",
+            "main.default.a",
+        ]
+        barrier = threading.Barrier(len(models), timeout=5)
+        self._serve(
+            monkeypatch,
+            failing=frozenset({"main.default.omega", "main.default.a"}),
+            on_lookup=lambda _name: barrier.wait(),
+        )
+        state = {"workspace": WS}
+
+        relay_backed = claude._detect_relay_backed_services(state, models)
+
+        assert relay_backed == ["main.default.zeta", "main.default.relayed"]
+        assert list(state[claude.CLAUDE_RELAY_DETECTION_KEY]) == relay_backed
+        assert (
+            "Couldn't check whether main.default.omega, main.default.a" in capsys.readouterr().out
+        )
+
+    def test_configure_saves_per_model_results_and_launch_reuses_them(self, monkeypatch):
+        requested = self._serve(monkeypatch)
         state = dict(self._STATE)
         assert claude.static_models_need_subscription_relay(state, configuring=True)
-        assert state[claude.CLAUDE_RELAY_DETECTION_KEY]["relay_backed"] == ["main.default.relayed"]
-        looked_up.clear()
+        saved = state[claude.CLAUDE_RELAY_DETECTION_KEY]
+        assert {name: entry["relayed"] for name, entry in saved.items()} == {
+            "main.default.relayed": True,
+            "main.default.oss": False,
+        }
+        self._new_launch(requested)
         assert claude.static_models_need_subscription_relay(state)
-        assert looked_up == []
+        assert requested == []
+        # Configure always refreshes, even with fresh saved results.
+        self._new_launch(requested)
+        assert claude.static_models_need_subscription_relay(state, configuring=True)
+        assert sorted(requested) == sorted(
+            [
+                "main.default.relayed",
+                "main.default.relayed-mps",
+                "main.default.oss",
+                "main.default.oss-mps",
+            ]
+        )
 
-    def test_launch_looks_up_again_when_the_list_changes_or_the_result_is_old(self, monkeypatch):
-        looked_up = self._relay_backed(monkeypatch)
+    def test_launch_looks_up_only_added_or_expired_models(self, monkeypatch):
+        requested = self._serve(monkeypatch)
         state = dict(self._STATE)
         claude.static_models_need_subscription_relay(state, configuring=True)
-        changed = {**state, "claude_static_models": ["main.default.relayed"]}
-        looked_up.clear()
-        claude.static_models_need_subscription_relay(changed)
-        assert looked_up == ["main.default.relayed"]
+        self._new_launch(requested)
+        state["claude_static_models"] = [
+            "main.default.new",
+            "main.default.oss",
+            "main.default.relayed",
+        ]
+        assert claude.static_models_need_subscription_relay(state)
+        assert requested == ["main.default.new", "main.default.new-mps"]
+        assert set(state[claude.CLAUDE_RELAY_DETECTION_KEY]) == {
+            "main.default.new",
+            "main.default.oss",
+            "main.default.relayed",
+        }
 
-        state[claude.CLAUDE_RELAY_DETECTION_KEY]["checked_at"] -= (
-            claude._RELAY_DETECTION_REUSE_S + 1
-        )
-        looked_up.clear()
+        state[claude.CLAUDE_RELAY_DETECTION_KEY]["main.default.oss"]["expires_at"] = 1.0
+        state[claude.CLAUDE_RELAY_DETECTION_KEY]["main.default.new"]["expires_at"] = 4e12
+        self._new_launch(requested)
         claude.static_models_need_subscription_relay(state)
-        assert looked_up == ["main.default.relayed", "main.default.oss"]
+        assert sorted(requested) == [
+            "main.default.new",
+            "main.default.new-mps",
+            "main.default.oss",
+            "main.default.oss-mps",
+        ]
 
-    def test_failed_lookup_warns_and_isnt_saved(self, monkeypatch, capsys):
-        self._relay_backed(monkeypatch, unknown=frozenset({"main.default.relayed"}))
+    def test_failed_lookup_warns_and_saves_only_known_results(self, monkeypatch, capsys):
+        requested = self._serve(monkeypatch, failing=frozenset({"main.default.relayed"}))
         state = dict(self._STATE)
         assert not claude.static_models_need_subscription_relay(state)
         assert "Couldn't check whether main.default.relayed" in capsys.readouterr().out
-        assert claude.CLAUDE_RELAY_DETECTION_KEY not in state
+        assert list(state[claude.CLAUDE_RELAY_DETECTION_KEY]) == ["main.default.oss"]
+        self._new_launch(requested)
+        claude.static_models_need_subscription_relay(state)
+        assert requested == ["main.default.relayed"]
+
+    def test_legacy_whole_list_result_is_replaced(self, monkeypatch):
+        requested = self._serve(monkeypatch)
+        legacy = {
+            "models": ["main.default.relayed", "main.default.oss"],
+            "relay_backed": [],
+            "checked_at": time.time(),
+        }
+        state = {**self._STATE, claude.CLAUDE_RELAY_DETECTION_KEY: legacy}
+        assert claude.static_models_need_subscription_relay(state)
+        assert "main.default.relayed" in requested
+        assert set(state[claude.CLAUDE_RELAY_DETECTION_KEY]) == {
+            "main.default.relayed",
+            "main.default.oss",
+        }
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_results_are_saved_at_once_without_managed_values(self, monkeypatch, dry_run):
+        # The static list comes from the managed overlay, which must never reach state.json.
+        self._serve(monkeypatch)
+        monkeypatch.setattr(config_io, "_dry_run", dry_run)
+        state = {**self._STATE, MANAGED_OVERLAY_KEY: {"claude_static_models": None}}
+
+        claude.static_models_need_subscription_relay(state)
+
+        if dry_run:
+            assert not state_mod.STATE_PATH.exists()
+            return
+        saved = state_mod.load_state()
+        assert set(saved[claude.CLAUDE_RELAY_DETECTION_KEY]) == {
+            "main.default.relayed",
+            "main.default.oss",
+        }
+        assert MANAGED_OVERLAY_KEY not in saved
+        assert "claude_static_models" not in saved
 
     @pytest.mark.parametrize("signed_in", [True, False])
     def test_global_configure_keeps_gateway_auth(self, monkeypatch, signed_in):
@@ -959,6 +1068,7 @@ class TestStaticModelsNeedSubscriptionRelay:
             )
         finally:
             managed_files.set_machine_wide_only(False)
+        assert not state_mod.STATE_PATH.exists()
 
     def test_no_relay_backed_service_skips_the_login_check(self, monkeypatch):
         self._relay_backed(monkeypatch)
