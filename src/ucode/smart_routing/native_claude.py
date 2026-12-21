@@ -18,15 +18,22 @@ from ucode.constants import (
 )
 from ucode.custom_oauth import launch_token, state_cli_profile
 from ucode.databricks import (
+    anthropic_model_catalog_from_models,
     build_tool_base_url,
-    list_anthropic_model_catalog,
+    fetch_anthropic_gateway_models,
     ug_binary,
 )
 from ucode.managed_config import load_managed_state
 from ucode.managed_resolve import resolve_state
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing import hooks
-from ucode.state import get_model_location, get_provider_service, load_state, save_state
+from ucode.state import (
+    configured_model_allowlist,
+    get_model_location,
+    get_provider_service,
+    load_state,
+    save_state,
+)
 from ucode.workspace import pin, selector_headers, state_workspace_key, workspace_id_args
 
 PRE_NATIVE_SKILL_SHA256 = "abb4bb5c843808c9b97d76f5ea1846f57eab68d54d66592fe272061fa4b85ea1"
@@ -48,9 +55,8 @@ def _models(state: dict) -> list[str]:
         return []
     models = list(dict.fromkeys(model for model in values if isinstance(model, str) and model))
     effective = _effective_state(state)
-    static = effective.get("claude_static_models")
-    if isinstance(static, list):
-        allowed = set(static)
+    allowed = configured_model_allowlist(effective, "claude")
+    if allowed is not None:
         models = [model for model in models if model in allowed]
     return models
 
@@ -63,18 +69,20 @@ def _discover_models(state: dict) -> list[str]:
     if catalog is None:
         workspace = effective["workspace"]
         token = launch_token(effective, workspace)
-        catalog = list_anthropic_model_catalog(
-            workspace,
-            token,
-            provider=get_provider_service(effective, "claude"),
-            parent_schema=get_model_location(effective, "claude"),
-        )
+        headers = {}
+        if provider := get_provider_service(effective, "claude"):
+            headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
+        elif schema := get_model_location(effective, "claude"):
+            headers[MODEL_SERVICE_PARENT_SCHEMA_HEADER] = schema
+        rows, reason = fetch_anthropic_gateway_models(workspace, token, headers=headers)
+        if not rows:
+            raise RuntimeError(reason or "No Claude gateway models are available.")
+        catalog = anthropic_model_catalog_from_models(rows)
     if not catalog.model_ids:
         raise RuntimeError(catalog.error_msg or "No Claude gateway models are available.")
     models = list(dict.fromkeys(catalog.model_ids))
-    static = effective.get("claude_static_models")
-    if isinstance(static, list):
-        allowed = set(static)
+    allowed = configured_model_allowlist(effective, "claude")
+    if allowed is not None:
         models = [model for model in models if model in allowed]
     models = _allowed_models(models)
     if not models:
@@ -178,7 +186,12 @@ def _session_disabled(state: dict, payload: dict) -> bool:
     return session is not None and _off_marker(state, session).exists()
 
 
-def _write_agents(models: list[str], skill: str | None) -> None:
+def _other_workspace(state: dict) -> bool:
+    owner = config_io.read_json_safe(_manifest_path()).get("workspace_key")
+    return bool(owner and owner != state_workspace_key(state))
+
+
+def _write_agents(state: dict, models: list[str], skill: str | None) -> None:
     from ucode.smart_routing.v2 import _canonical_claude_model_id
 
     if any(_canonical_claude_model_id(model) != model for model in models):
@@ -195,6 +208,7 @@ def _write_agents(models: list[str], skill: str | None) -> None:
         paths[path] = model
 
     def record(doc: dict) -> bool:
+        doc["workspace_key"] = state_workspace_key(state)
         for path, model in paths.items():
             if path.is_symlink():
                 raise RuntimeError(f"Smart Router agent file was changed: {path}")
@@ -247,6 +261,7 @@ def cleanup() -> None:
 
     paths = []
     skills = []
+    records.pop("workspace_key", None)
     for name, digest in records.items():
         if not isinstance(name, str) or not isinstance(digest, str):
             raise RuntimeError("The native Claude routing agent record is invalid.")
@@ -294,6 +309,11 @@ def set_enabled(enabled: bool) -> None:
     workspace = state.get("workspace")
     if not isinstance(workspace, str):
         workspace = ""
+    if not enabled and _other_workspace(state):
+        state[ENABLED_KEY] = False
+        state.pop(MODELS_KEY, None)
+        save_state(state)
+        return
     if enabled and (not workspace or not state_cli_profile(state)):
         raise RuntimeError("Run ug configure --agents claude with an explicit profile first.")
     models: list[str] = []
@@ -309,7 +329,7 @@ def set_enabled(enabled: bool) -> None:
                 )
         skill = _skill_update()
         models = _discover_models(state)
-        _write_agents(models, skill)
+        _write_agents(state, models, skill)
     settings_path = claude.claude_user_settings_path()
 
     def update(doc: dict) -> bool:
@@ -439,7 +459,11 @@ def route(
         state.get("workspace") != host or state.get("workspace_id") != workspace_id
     ):
         return None
-    if state.get(ENABLED_KEY) is not True or not _workspace_matches(state, env):
+    if (
+        _other_workspace(state)
+        or state.get(ENABLED_KEY) is not True
+        or not _workspace_matches(state, env)
+    ):
         return None
     if _session_disabled(state, payload) or not supports_direct_routing(payload):
         return None

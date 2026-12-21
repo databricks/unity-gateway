@@ -28,12 +28,12 @@ def _cowork_source() -> str:
 
 def _enabled() -> set[str]:
     from ucode.agents.desktop import cowork_routing
-    from ucode.smart_routing.native_claude import ENABLED_KEY
+    from ucode.smart_routing.native_claude import ENABLED_KEY, _other_workspace
     from ucode.state import load_state
 
     state = load_state()
     result = {"cowork"} if cowork_routing.is_enabled(state) else set()
-    if state.get(ENABLED_KEY) is True:
+    if state.get(ENABLED_KEY) is True and not _other_workspace(state):
         result.add("claude")
     return result
 
