@@ -308,7 +308,8 @@ jobs:
           if [ -f "$RUNNER_TEMP/quarantine/quarantine.json" ]; then
             export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           fi
-          UG_TEST_SHARD_REPORT="$RUNNER_TEMP/shard-report.json" \
+          UG_UNIT_LIFECYCLE_PATH="$RUNNER_TEMP/unit-lifecycle.jsonl" \
+            UG_TEST_SHARD_REPORT="$RUNNER_TEMP/shard-report.json" \
             "$VENV_BIN/python" -m pytest "${files[@]}" --junitxml="$RUNNER_TEMP/junit.xml"
       - &unit-report
         name: Upload this shard's timings
@@ -319,6 +320,7 @@ jobs:
           path: |
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/shard-report.json
+            ${{ runner.temp }}/unit-lifecycle.jsonl
       - *budget-check
 
   unit-windows:
