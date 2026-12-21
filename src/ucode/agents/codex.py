@@ -1117,6 +1117,7 @@ def otel_route(args: dict, port: int) -> object:
 def relay_route(args: dict, port: int) -> object:
     """The background service's entry point for the Codex app's ChatGPT or model service relay."""
     from ucode import gateway_proxy
+    from ucode.smart_routing.native_codex import response_observer
 
     host, workspace_id = _route_args(args)
     state = _saved_service_state(host, workspace_id, export_pat=False)
@@ -1129,6 +1130,7 @@ def relay_route(args: dict, port: int) -> object:
         routes_to_subscription_relay=(
             _model_service_relay_routes(host) if args.get("model_service") else None
         ),
+        response_observer=response_observer,
         bind=False,
     )
     return server

@@ -15,8 +15,19 @@ TARGETS = {
 SUPPORTED = frozenset({"claude", "cowork"})
 
 
+def supported_targets() -> frozenset[str]:
+    from ucode.smart_routing import native_codex
+
+    return (
+        SUPPORTED | {"codex"}
+        if native_codex.available() or native_codex.preference()
+        else SUPPORTED
+    )
+
+
 def _enabled() -> set[str]:
     from ucode.agents.desktop import cowork_routing
+    from ucode.smart_routing import native_codex
     from ucode.smart_routing.native_claude import ENABLED_KEY, _runtime_state
     from ucode.state import load_state
 
@@ -27,6 +38,8 @@ def _enabled() -> set[str]:
     except (OSError, RuntimeError, ValueError) as exc:
         typer.echo(f"Managed Claude Code: {exc}", err=True)
         raise typer.Exit(1) from exc
+    if native_codex.preference().get("generation"):
+        result.add("codex")
     if claude_enabled:
         result.add("claude")
     return result
@@ -65,6 +78,18 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
             typer.echo(
                 f"Shared CLI and local Desktop Code Smart Router preference is {'on' if enabled else 'off'}. Restart Claude Code (requires 2.1.325+)."
             )
+    if "codex" in names:
+        from ucode.smart_routing import native_codex
+
+        try:
+            native_codex.set_enabled(enabled)
+        except (OSError, ValueError, RuntimeError) as exc:
+            typer.echo(f"Codex: {exc}", err=True)
+            failed = True
+        else:
+            typer.echo(
+                f"Native Codex CLI and Desktop relay routing is {'on' if enabled else 'off'}. Restart Codex and review the hook in /hooks if prompted."
+            )
     if "cowork" in names:
         try:
             cowork_smart_routing_cmd(ctx, "on" if enabled else "off")
@@ -84,7 +109,7 @@ def change(
     machine: bool = False,
     targets: list[str] | None = None,
 ) -> None:
-    supported = frozenset({"claude"}) if machine else SUPPORTED
+    supported = frozenset({"claude"}) if machine else supported_targets()
     if targets:
         if agents is not None or all_agents:
             raise typer.BadParameter("Choose target names, --agents or --all.")
@@ -96,15 +121,21 @@ def change(
         if not enabled and not machine:
             current = _enabled()
             names = [name for name in names if name in current]
-        unavailable = [name for name in TARGETS if name not in supported]
-        typer.echo(f"Not yet supported for direct launches: {', '.join(unavailable)}.")
+        unavailable = [
+            name for name in TARGETS if name not in supported and name != "codex-desktop"
+        ]
+        if unavailable:
+            typer.echo(f"Not yet supported for direct launches: {', '.join(unavailable)}.")
     elif agents is not None:
         # Local Code sessions share the CLI's settings, hooks, skills and agents.
         requested = [name.strip().lower() for name in agents.split(",")]
         if not all(requested):
             raise typer.BadParameter("Provide a target name between commas.")
         names = list(
-            dict.fromkeys("claude" if name == "claude-desktop" else name for name in requested)
+            dict.fromkeys(
+                {"claude-desktop": "claude", "codex-desktop": "codex"}.get(name, name)
+                for name in requested
+            )
         )
         unknown = [name for name in names if name not in TARGETS]
         if unknown:
@@ -138,7 +169,11 @@ def change(
 
 def interactive(ctx: typer.Context) -> None:
     current = _enabled()
-    selected = _select("Select agents where Smart Router should be enabled:", selected=current)
+    selected = _select(
+        "Select agents where Smart Router should be enabled:",
+        selected=current,
+        supported=supported_targets(),
+    )
     if selected is None:
         return
     chosen = set(selected)
@@ -158,16 +193,18 @@ def status(*, machine: bool = False) -> None:
         typer.echo(f"{TARGETS['claude']} (managed): " + ("installed" if managed else "off"))
         return
     current = _enabled()
+    supported = supported_targets()
     for name, label in TARGETS.items():
+        canonical = "codex" if name == "codex-desktop" else name
         value = (
             "not yet supported"
-            if name not in SUPPORTED
+            if canonical not in supported
             else "on (preference)"
-            if name in current
+            if canonical in current
             else "off (preference)"
         )
         if name == "claude" and managed:
             value = "on (managed)" if name in current else "off (user override)"
         if name in {"codex", "codex-desktop"}:
-            value += " (native sessions do not expose the routing workspace)"
+            value += " (requires an existing Codex app relay and UG model catalog; direct plaintext subagent calls only)"
         typer.echo(f"{label}: {value}")

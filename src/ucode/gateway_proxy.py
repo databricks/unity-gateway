@@ -326,6 +326,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     # Set by the server factory.
     cache: TokenCache
     client: httpx.Client
+    response_observer: Callable[[httpx.Response], Callable[[bytes], None] | None] | None = None
     upstream_base: httpx.URL
     allowed_path_prefixes: tuple[str, ...] = ("/",)
     allowed_methods: frozenset[str] | None = None
@@ -706,8 +707,19 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             # With ``chunk_size=None`` (the default), raw upstream chunks are
             # yielded as they arrive and pings keep the downstream connection
             # alive even before the model produces a large content block.
+            observe = None
+            if self.response_observer is not None:
+                try:
+                    observe = self.response_observer(resp)
+                except Exception:
+                    pass  # Routing evidence must never interrupt inference.
             for chunk in resp.iter_raw():
                 if chunk:
+                    if observe is not None:
+                        try:
+                            observe(chunk)
+                        except Exception:
+                            observe = None
                     if first_byte_ms is None:
                         first_byte_ms = self._metric_first_byte(started)
                     self.wfile.write(chunk)
@@ -1260,6 +1272,7 @@ def start_relay_proxy(
     managed_lease: Callable[[BaseHTTPRequestHandler], None] | None = None,
     fallback_on_bind_error: bool = True,
     routes_to_subscription_relay: Callable[[str, str], bool] | None = None,
+    response_observer: Callable[[httpx.Response], Callable[[bytes], None] | None] | None = None,
     bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start ``agent``'s subscription relay proxy (see ``_RELAY_ROUTES``).
@@ -1268,6 +1281,8 @@ def start_relay_proxy(
     services keep the relay credentials."""
     upstream_path, handler_type = _RELAY_ROUTES[agent]
     handler_attrs: dict[str, object] = {"allowed_path_prefixes": ("/v1/",)}
+    if response_observer is not None:
+        handler_attrs["response_observer"] = staticmethod(response_observer)
     if managed_lease is not None:
         handler_type = _ManagedClaudeRelayHandler
         fallback_on_bind_error = False
