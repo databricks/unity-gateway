@@ -714,7 +714,10 @@ def test_stalled_late_refusal_fails_open(monkeypatch):
     assert (output or {}).get("hookSpecificOutput", {}).get("permissionDecision") != "deny"
 
 
-def test_late_refusal_is_logged_as_declined(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("bundled_catalog", "requested"), [(True, "gpt-5.6-sol"), (False, "system.ai.gpt-5-6-sol")]
+)
+def test_late_refusal_is_logged_as_declined(monkeypatch, tmp_path, bundled_catalog, requested):
     def late_decline(*_args, **_kwargs):
         time.sleep(0.3)
         return "declined"
@@ -738,12 +741,14 @@ def test_late_refusal_is_logged_as_declined(monkeypatch, tmp_path):
         available_models=["system.ai.gpt-5-6-sol"],
         audit_decision=True,
         deadline=time.monotonic() + 0.1,
+        bundled_catalog=bundled_catalog,
     )
     assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
     # A declined spawn never starts, so nothing is left pending for a later spawn.
     assert not decisions.exists()
     (record,) = session_log.read_decisions("codex", "late-session")
     assert record["rationale"] == "(declined) root cost"
+    assert record["requested_model"] == requested
 
 
 def test_late_refusal_log_survives_a_briefly_held_lock(monkeypatch, tmp_path):

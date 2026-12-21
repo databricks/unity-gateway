@@ -498,6 +498,13 @@ def task_inference_request(requests, agent, prompt, *, after=0):
     raise AssertionError("No tool-capable inference request contained the exact task prompt")
 
 
+def same_routed_model(spawned, picked, agent, *, bundled_catalog):
+    """Whether a spawned model matches the router's pick (see `assert_subagent_routing_evidence`)."""
+    if agent == CODEX and not bundled_catalog:
+        return spawned == picked
+    return canonical_model(spawned) == canonical_model(picked)
+
+
 def assert_subagent_routing_evidence(recorder, requests, agent, decisions, *, bundled_catalog):
     """Correlate every decision with its routing responses and served child requests.
 
@@ -508,10 +515,9 @@ def assert_subagent_routing_evidence(recorder, requests, agent, decisions, *, bu
     Claude's ids always compare canonically.
     """
     assert agent in {CLAUDE, CODEX}, agent
-    exact = agent == CODEX and not bundled_catalog
 
     def same_model(spawned, picked):
-        return spawned == picked if exact else canonical_model(spawned) == canonical_model(picked)
+        return same_routed_model(spawned, picked, agent, bundled_catalog=bundled_catalog)
 
     matched = []
     for decision in decisions:

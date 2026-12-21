@@ -52,6 +52,7 @@ from .helpers.evidence import (
     claude_file_task,
     completed_codex_usage_reports,
     record_custom_main_accounting,
+    same_routed_model,
     served_inference_request,
     task_inference_request,
 )
@@ -423,11 +424,9 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                 recorder, requests, CODEX, decisions, bundled_catalog=False
             )
             assert matched, "No routing decision matched a routes:select exchange"
-            for decision, route, inference in matched:
+            for _, route, _ in matched:
                 picked = recorder.response_for(route).payload["route_selection"][0]["route_option"]
                 assert picked["model"].startswith("system.ai.gpt-"), picked
-                assert decision["requested_model"] == picked["model"], decision
-                assert inference.payload["model"] == picked["model"], inference.payload["model"]
             assert_subagent_routed(
                 session, CODEX, task, decision_ids={d["decision_id"] for d in decisions}
             )
@@ -724,12 +723,9 @@ def _assert_saved_provider_routing(session, recorder, checkpoint, agent, provide
         )
         child = served_inference_request(recorder, requests, child, agent)
         # A provider launch lists the router's own ids, so Codex's child carries the pick as is.
-        same = (
-            child.payload["model"] == selected["model"]
-            if agent == CODEX
-            else canonical_model(child.payload["model"]) == canonical_model(selected["model"])
-        )
-        assert same, (child.payload["model"], selected)
+        assert same_routed_model(
+            child.payload["model"], selected["model"], agent, bundled_catalog=False
+        ), (child.payload["model"], selected)
     inference = [
         request
         for request in requests

@@ -317,7 +317,7 @@ def route_pre_tool_use(
                 payload,
                 task,
                 decision,
-                codex_model_id(decision.model),
+                codex_model_id(decision.model, bundled_catalog=bundled_catalog),
                 time.monotonic() + LATE_DECLINE_GRACE_S,
             )
         return orchestrator.deny_output(decline)
