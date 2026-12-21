@@ -2539,7 +2539,6 @@ print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updated
             "description": "Read task",
             "prompt": child_prompt,
             "subagent_type": "general-purpose",
-            "run_in_background": False,
         },
     }
 
@@ -2553,7 +2552,8 @@ print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updated
             block = call
         return {"content": [block], "usage": {"input_tokens": 12, "output_tokens": 5}}
 
-    with messages_api(reply) as (api, requests):
+    headers = []
+    with messages_api(reply, headers=headers) as (api, requests):
         result = subprocess.run(
             [
                 native_binary,
@@ -2563,8 +2563,12 @@ print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updated
                 "claude-sonnet-4-6",
                 "--setting-sources",
                 "user",
+                # Give the child a usable tool after Agent is removed, and keep
+                # permission classifiers out of the Messages fixture.
                 "--tools",
-                "Agent",
+                "Agent,Read",
+                "--permission-mode",
+                "default",
                 "--allowedTools",
                 "Agent",
                 "--max-turns",
@@ -2580,6 +2584,8 @@ print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updated
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                 "CLAUDE_CODE_MAX_RETRIES": "0",
                 "DISABLE_AUTOUPDATER": "1",
+                "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+                "CLAUDE_CODE_FORK_SUBAGENT": "0",
             },
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -2590,13 +2596,30 @@ print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updated
         result.stdout,
         result.stderr,
     )
-    children = [r for r in requests if child_prompt in json.dumps(r["messages"][0])]
+    children = [
+        r
+        for r, h in zip(requests, headers, strict=True)
+        if h.get("x-claude-code-request-class") != "auxiliary"
+        and child_prompt in json.dumps(r["messages"][0])
+    ]
+    results = [
+        block
+        for request in requests
+        for message in request["messages"]
+        for block in message["content"]
+        if isinstance(block, dict)
+        and block.get("type") == "tool_result"
+        and block.get("tool_use_id") == call["id"]
+    ]
     # The binary fixture checks the installed version. The hook must independently
     # identify the active session and keep delegation working on older clients.
     compatible = tuple(map(int, os.environ["UCODE_TEST_CLAUDE_VERSION"].split("."))) >= (2, 1, 325)
     assert json.loads(hook.with_suffix(".json").read_text()) is compatible
     expected = model if compatible else "claude-sonnet-4-6"
+    assert results and all(
+        not block.get("is_error") and "child completed" in json.dumps(block["content"])
+        for block in results
+    ), results
     assert children and all(r["model"] == expected for r in children), [
         r["model"] for r in requests
     ]
-    assert any("child completed" in json.dumps(r["messages"]) for r in requests)
