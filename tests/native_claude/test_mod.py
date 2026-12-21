@@ -2498,3 +2498,128 @@ def test_off_uses_native_session_control_writer(native_binary, tmp_path, mode, s
             assert json.loads(observed["route"]["stdout"]) == feedback_settings
     finally:
         shutil.rmtree(controls.parent)
+
+
+def test_direct_claude_applies_native_subagent_target(native_binary, tmp_path):
+    """Exercise Claude's user settings and agent lookup without launch flags or plugins."""
+    from ucode.smart_routing import native_claude, v2
+
+    model = "catalog.schema.custom-worker"
+    slug = v2._routed_claude_agent_slug(model)
+    config_dir = tmp_path / ".claude"
+    agents = config_dir / "agents"
+    agents.mkdir(parents=True)
+    (agents / f"{slug}.md").write_text(native_claude._agent_text(model), encoding="utf-8")
+    # Simulate the router answer at the native hook boundary. The component suite
+    # separately exercises UG's selection, policy and session controls.
+    hook = tmp_path / "route.py"
+    hook.write_text(
+        """import json, sys
+from pathlib import Path
+from ucode.smart_routing.native_claude import supports_direct_routing
+payload = json.load(sys.stdin)
+supported = supports_direct_routing(payload)
+Path(__file__).with_suffix(".json").write_text(json.dumps(supported))
+if not supported:
+    sys.exit(0)
+updated = dict(payload["tool_input"], subagent_type=sys.argv[1])
+print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": updated}}))
+""",
+        encoding="utf-8",
+    )
+    handler = {"type": "command", "command": shlex.join([sys.executable, str(hook), slug])}
+    settings = {"hooks": {"PreToolUse": [{"matcher": "Agent|Task", "hooks": [handler]}]}}
+    (config_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    child_prompt = "Read the direct-agent fixture assignment."
+    call = {
+        "type": "tool_use",
+        "id": "toolu_direct_agent",
+        "name": "Agent",
+        "input": {
+            "description": "Read task",
+            "prompt": child_prompt,
+            "subagent_type": "general-purpose",
+        },
+    }
+
+    def reply(request):
+        messages = request["messages"]
+        if child_prompt in json.dumps(messages[0]):
+            block = {"type": "text", "text": "child completed"}
+        elif any("tool_result" in json.dumps(message) for message in messages):
+            block = {"type": "text", "text": "parent completed"}
+        else:
+            block = call
+        return {"content": [block], "usage": {"input_tokens": 12, "output_tokens": 5}}
+
+    headers = []
+    with messages_api(reply, headers=headers) as (api, requests):
+        result = subprocess.run(
+            [
+                native_binary,
+                "-p",
+                "Delegate the fixture task.",
+                "--model",
+                "claude-sonnet-4-6",
+                "--setting-sources",
+                "user",
+                # Give the child a usable tool after Agent is removed, and keep
+                # permission classifiers out of the Messages fixture.
+                "--tools",
+                "Agent,Read",
+                "--permission-mode",
+                "default",
+                "--allowedTools",
+                "Agent",
+                "--max-turns",
+                "5",
+            ],
+            cwd=tmp_path,
+            env={
+                "PATH": os.environ["PATH"],
+                "HOME": str(tmp_path),
+                "CLAUDE_CONFIG_DIR": str(config_dir),
+                "ANTHROPIC_BASE_URL": api,
+                "ANTHROPIC_API_KEY": "fixture-dummy-key",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                "CLAUDE_CODE_MAX_RETRIES": "0",
+                "DISABLE_AUTOUPDATER": "1",
+                "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+                "CLAUDE_CODE_FORK_SUBAGENT": "0",
+            },
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    assert result.returncode == 0 and "parent completed" in result.stdout, (
+        result.stdout,
+        result.stderr,
+    )
+    children = [
+        r
+        for r, h in zip(requests, headers, strict=True)
+        if h.get("x-claude-code-request-class") != "auxiliary"
+        and child_prompt in json.dumps(r["messages"][0])
+    ]
+    results = [
+        block
+        for request in requests
+        for message in request["messages"]
+        for block in message["content"]
+        if isinstance(block, dict)
+        and block.get("type") == "tool_result"
+        and block.get("tool_use_id") == call["id"]
+    ]
+    # The binary fixture checks the installed version. The hook must independently
+    # identify the active session and keep delegation working on older clients.
+    compatible = tuple(map(int, os.environ["UCODE_TEST_CLAUDE_VERSION"].split("."))) >= (2, 1, 325)
+    assert json.loads(hook.with_suffix(".json").read_text()) is compatible
+    expected = model if compatible else "claude-sonnet-4-6"
+    assert results and all(
+        not block.get("is_error") and "child completed" in json.dumps(block["content"])
+        for block in results
+    ), results
+    assert children and all(r["model"] == expected for r in children), [
+        r["model"] for r in requests
+    ]

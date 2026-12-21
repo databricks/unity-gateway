@@ -7,7 +7,7 @@ import sys
 import typer
 
 TARGETS = {
-    "claude": "Claude Code CLI",
+    "claude": "Claude Code CLI (2.1.325+)",
     "codex": "Codex CLI",
     "cowork": "Claude Desktop Cowork",
     "claude-desktop": "Claude Desktop Code",
@@ -72,7 +72,7 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
             failed = True
         else:
             typer.echo(
-                f"Claude Code Smart Router preference is {'on' if enabled else 'off'}. Restart Claude."
+                f"Claude Code Smart Router preference is {'on' if enabled else 'off'}. Restart Claude Code (requires 2.1.325+)."
             )
     if "cowork" in names:
         try:

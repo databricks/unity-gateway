@@ -235,6 +235,24 @@ class TestHttpChokepoints:
 
 
 class TestHelperArgv:
+    def test_direct_claude_hook_checks_selected_workspace_before_routing(
+        self, selected, monkeypatch
+    ):
+        from ucode.smart_routing import native_claude
+
+        observed = []
+
+        def capture(payload, *, host, workspace_id):
+            observed.append((host, workspace_id, workspace_headers(host)))
+
+        monkeypatch.setattr(workspace_mod, "_pinned", False)
+        monkeypatch.setattr(native_claude, "route", capture)
+        args = [native_claude.HOOK_COMMAND, "--host", SHARED, *workspace_id_args(SHARED)]
+        activate(None, None)
+        result = CliRunner().invoke(cli.app, args, input="{}")
+        assert result.exit_code == 0, result.output
+        assert observed == [(SHARED, WSID, SELECTOR)]
+
     def test_bookmark_sdk_requests_keep_the_workspace_selector(self):
         from databricks.sdk.core import ApiClient
         from databricks.sdk.mixins.workspace import WorkspaceExt

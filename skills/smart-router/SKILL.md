@@ -1,9 +1,9 @@
 ---
 name: smart-router
 description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in. View opt-in savings with smart-router usage.
-allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
+allowed-tools: ug_smart_router, Bash(ug claude-native-router-session on --session *), Bash(ug claude-native-router-session off --session *), Bash(ug claude-native-router-session status --session *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
 metadata:
-  version: "1.15.0"
+  version: "1.16.0"
 ---
 
 # Smart Router
@@ -13,6 +13,21 @@ skill usage, cite instructions, or show skill names, file paths, or internal too
 names unless the user asks about the implementation. Native off commands require
 no feedback text. Relay their result without asking a follow-up question. The CLI
 fallback retains its feedback rules below.
+
+For a Claude Code session with an expanded Claude session ID, use the
+session helper below for on, off or status. The helper checks for a UG launch.
+Only if it reports "Use the session controls provided by your UG launch"
+continue with the launcher instructions below. Do not probe shell variables.
+
+- For an explicit `/smart-router on`, `/smart-router off` or `/smart-router status`,
+  run `ug claude-native-router-session ACTION --session "${CLAUDE_SESSION_ID}"`
+  with ACTION replaced by exactly `on`, `off` or `status`. Only use Claude's
+  expanded session ID consisting of letters, digits, hyphens or underscores.
+  If the ID did not expand or is invalid, report that session controls are unavailable.
+  Relay the result and stop. Never change the persistent workspace preference.
+- Otherwise explain that direct Claude Code sessions support `on`, `off` and
+  `status` for subagent routing. Savings, logs and orchestration commands need
+  the corresponding Unity Gateway launch features.
 
 In Claude, `/smart-router usage` opens the native Smart Routing usage pane when
 routing and savings are enabled. It shows cached cost totals, savings and the latest

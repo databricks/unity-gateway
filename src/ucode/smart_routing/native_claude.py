@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -33,8 +34,10 @@ from ucode.state import (
     load_state,
     save_state,
 )
-from ucode.workspace import pin, selector_headers, state_workspace_key
+from ucode.workspace import pin, selector_headers, state_workspace_key, workspace_id_args
 
+PRE_NATIVE_SKILL_SHA256 = "abb4bb5c843808c9b97d76f5ea1846f57eab68d54d66592fe272061fa4b85ea1"
+MINIMUM_DIRECT_VERSION = (2, 1, 325)
 ENABLED_KEY = "claude_native_smart_routing_enabled"
 MODELS_KEY = "claude_native_smart_routing_models"
 HOOK_COMMAND = "claude-native-router-hook"
@@ -129,12 +132,66 @@ def _manifest_path() -> Path:
     return config_io.APP_DIR / "native-claude-routing-agents.json"
 
 
+def _skill_path() -> Path:
+    return claude.claude_user_settings_path().parent / "skills" / "smart-router" / "SKILL.md"
+
+
+def _skill_update() -> str | None:
+    """Share the bundled skill with UG launches. Never replace a developer's skill."""
+    from ucode.skills import bundled_router_skill
+
+    text = bundled_router_skill("claude")
+    path = _skill_path()
+    if path.is_symlink() or path.parent.is_symlink():
+        raise RuntimeError(f"Smart Router skill path is a symlink: {path}")
+    if path.exists():
+        current = path.read_text(encoding="utf-8")
+        if current == text:
+            return None
+        records = config_io.read_json_safe(_manifest_path())
+        if records.get(str(path.absolute())) == hashlib.sha256(current.encode()).hexdigest():
+            return text
+        # A previous routed UG launch can already have installed the pre-native skill.
+        if hashlib.sha256(current.encode()).hexdigest() != PRE_NATIVE_SKILL_SHA256:
+            raise RuntimeError(f"Refusing to replace an existing Smart Router skill: {path}")
+    return text
+
+
+def _off_marker(state: dict, session: object) -> Path:
+    if not isinstance(session, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session):
+        raise ValueError("Claude did not supply a valid session ID.")
+    key = hashlib.sha256(f"{state_workspace_key(state)}\0{session}".encode()).hexdigest()
+    return config_io.APP_DIR / "native-claude-sessions" / f"{key}.off"
+
+
+def session_control(action: str, session: str) -> str:
+    """Keep a direct Claude session override independent of workspace defaults."""
+    state = load_state()
+    if os.environ.get("UCODE_SESSION_ENV_FILE"):
+        raise RuntimeError("Use the session controls provided by your UG launch.")
+    if state.get(ENABLED_KEY) is not True or not _workspace_matches(state, dict(os.environ)):
+        raise RuntimeError("Direct Claude routing is unavailable for this workspace.")
+    marker = _off_marker(state, session)
+    if action == "off":
+        config_io.atomic_write_json(marker, {"enabled": False})
+    elif action == "on":
+        marker.unlink(missing_ok=True)
+    elif action != "status":
+        raise ValueError("Choose on, off or status.")
+    return "off" if marker.exists() else "on"
+
+
+def _session_disabled(state: dict, payload: dict) -> bool:
+    session = payload.get("session_id")
+    return session is not None and _off_marker(state, session).exists()
+
+
 def _other_workspace(state: dict) -> bool:
     owner = config_io.read_json_safe(_manifest_path()).get("workspace_key")
     return bool(owner and owner != state_workspace_key(state))
 
 
-def _write_agents(state: dict, models: list[str]) -> None:
+def _write_agents(state: dict, models: list[str], skill: str | None) -> None:
     from ucode.smart_routing.v2 import _canonical_claude_model_id
 
     if any(_canonical_claude_model_id(model) != model for model in models):
@@ -172,6 +229,8 @@ def _write_agents(state: dict, models: list[str]) -> None:
             if _MARKER.encode() in content and hashlib.sha256(content).hexdigest() == digest:
                 old.unlink()
                 del doc[name]
+        if skill is not None:
+            doc[str(_skill_path().absolute())] = hashlib.sha256(skill.encode()).hexdigest()
         for model in models:
             path = _agent_path(model)
             doc[str(path.absolute())] = hashlib.sha256(_agent_text(model).encode()).hexdigest()
@@ -179,6 +238,9 @@ def _write_agents(state: dict, models: list[str]) -> None:
 
     if not claude._update_claude_config(_manifest_path(), record):
         raise RuntimeError("The native Claude routing agent record is invalid.")
+    if skill is not None:
+        config_io.ensure_parent_dir(_skill_path())
+        config_io.atomic_write_text(_skill_path(), skill)
     for model in models:
         path = _agent_path(model)
         config_io.ensure_parent_dir(path)
@@ -198,11 +260,15 @@ def cleanup() -> None:
     from ucode.smart_routing.v2 import CLAUDE_ROUTED_AGENT_PREFIX
 
     paths = []
+    skills = []
     records.pop("workspace_key", None)
     for name, digest in records.items():
         if not isinstance(name, str) or not isinstance(digest, str):
             raise RuntimeError("The native Claude routing agent record is invalid.")
         path = Path(name)
+        if path.is_absolute() and path.parts[-3:] == ("skills", "smart-router", "SKILL.md"):
+            skills.append((path, digest))
+            continue
         if (
             not path.is_absolute()
             or path.parent.name != "agents"
@@ -223,9 +289,18 @@ def cleanup() -> None:
     for path, digest in paths:
         if path.is_symlink() or not path.is_file():
             continue
+        # atomic_write_text uses platform line endings. Compare the same normalized
+        # UTF-8 text that we recorded at install time, including on Windows.
         content = path.read_bytes().replace(b"\r\n", b"\n")
         if _MARKER.encode() in content and hashlib.sha256(content).hexdigest() == digest:
             path.unlink()
+    for path, digest in skills:
+        if not path.is_symlink() and not path.parent.is_symlink() and path.is_file():
+            if hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest() == digest:
+                path.unlink()
+    for marker in (config_io.APP_DIR / "native-claude-sessions").glob("*.off"):
+        if re.fullmatch(r"[a-f0-9]{64}\.off", marker.name):
+            marker.unlink(missing_ok=True)
     manifest.unlink()
 
 
@@ -252,15 +327,18 @@ def set_enabled(enabled: bool) -> None:
                 raise RuntimeError(
                     f"Claude settings at {path} prevent user hooks. Ask your administrator to enable them."
                 )
+        skill = _skill_update()
         models = _discover_models(state)
-        _write_agents(state, models)
+        _write_agents(state, models, skill)
     settings_path = claude.claude_user_settings_path()
 
     def update(doc: dict) -> bool:
         groups = {}
         if enabled:
             executable = ug_binary()
-            command = subprocess_cross_os.shell_command([executable, HOOK_COMMAND])
+            command = subprocess_cross_os.shell_command(
+                [executable, HOOK_COMMAND, "--host", workspace, *workspace_id_args(workspace)]
+            )
             groups = {
                 "PreToolUse": [
                     {
@@ -321,11 +399,50 @@ def _workspace_matches(state: dict, environment: dict[str, str]) -> bool:
     return {name: headers[name] for name in selector_names if name in headers} == expected
 
 
-def route(payload: object, environment: dict[str, str] | None = None) -> dict | None:
+def supports_direct_routing(payload: dict) -> bool:
+    """Use the running client, which may differ from a CLI on PATH (e.g. Desktop).
+
+    Claude 2.1.290 can silently run a rewritten spawn on the parent model.
+    Only use a version recorded by this session, and bound transcript I/O.
+    """
+    from ucode.smart_routing.claude_routing import TRANSCRIPT_TAIL_BYTES
+
+    session, path = payload.get("session_id"), payload.get("transcript_path")
+    if not isinstance(session, str) or not session or not isinstance(path, str):
+        return False
+    try:
+        with open(path, "rb") as stream:
+            end = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, end - TRANSCRIPT_TAIL_BYTES))
+            tail = stream.read(TRANSCRIPT_TAIL_BYTES)
+    except (OSError, ValueError):
+        return False
+    for line in reversed(tail.splitlines()):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("sessionId") != session:
+            continue
+        version = entry.get("version")
+        if isinstance(version, str):
+            parsed = claude._parse_version(version)
+            return parsed is not None and parsed >= MINIMUM_DIRECT_VERSION
+    return False
+
+
+def route(
+    payload: object,
+    environment: dict[str, str] | None = None,
+    *,
+    host: str | None = None,
+    workspace_id: str | None = None,
+) -> dict | None:
     """Route only generic fresh spawns in a matching direct Claude session."""
     env = dict(os.environ if environment is None else environment)
     if (
         env.get("UCODE_SESSION_ENV_FILE")
+        or env.get("CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "").lower() in {"1", "true", "yes", "on"}
         or all(env.get(key) == "0" for key in SMART_ROUTING_ENV_KEYS)
         or not isinstance(payload, dict)
     ):
@@ -338,11 +455,17 @@ def route(payload: object, environment: dict[str, str] | None = None) -> dict | 
     if tool_input.get("subagent_type") not in (None, "general-purpose"):
         return None
     state = load_state()
+    if host is not None and (
+        state.get("workspace") != host or state.get("workspace_id") != workspace_id
+    ):
+        return None
     if (
         _other_workspace(state)
         or state.get(ENABLED_KEY) is not True
         or not _workspace_matches(state, env)
     ):
+        return None
+    if _session_disabled(state, payload) or not supports_direct_routing(payload):
         return None
     models = _allowed_models(_models(state))
     if not models or any(not _agent_path(model).is_file() for model in models):
@@ -396,7 +519,8 @@ def route(payload: object, environment: dict[str, str] | None = None) -> dict | 
     if latest.get(ENABLED_KEY) is not True or not _workspace_matches(latest, env):
         return None
     if (
-        state_workspace_key(latest) != state_workspace_key(state)
+        _session_disabled(latest, payload)
+        or state_workspace_key(latest) != state_workspace_key(state)
         or state_cli_profile(latest) != state_cli_profile(state)
         or bool(latest.get("use_pat")) != bool(state.get("use_pat"))
         or _allowed_models(_models(latest)) != models

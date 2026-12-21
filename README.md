@@ -1335,29 +1335,34 @@ preferences are ignored and their files are left untouched. See the bundled
 These prompts require an interactive terminal. In scripts, use `--agents` or `--all`.
 Bare `ug smart-router` prints help when standard input is not a terminal.
 
-Manage persistent Cowork Smart Routing for the configured workspace:
+Manage persistent Smart Routing for the configured workspace.
 
 ```sh
-ug smart-router enable --agents cowork
+ug smart-router enable --agents claude,cowork
 ug smart-router disable --all
 ug smart-router status
 ```
 
 Run `ug smart-router` to choose the enabled integrations interactively, or omit
 `--agents` from `enable` or `disable` to select integrations for that action.
-Run `ug configure --agents claude` with an explicit profile first. User hooks must be permitted
-by Claude settings. Enabling adds a hook to ~/.claude/settings.json and writes agent
-files to ~/.claude/agents. Re-enable after workspace, provider or catalog changes,
-then restart Claude. Running ug revert removes unchanged generated files.
-
-These controls support Claude Code CLI and Cowork. Direct Claude routes fresh
-general-purpose subagents from the allowed gateway catalog captured at enable time.
-Re-enable after the catalog changes. Explicit models, specialized agents, resumed
-agents and UG-routed sessions retain their
-existing behavior. The status command lists other agent integrations as not yet
+These controls support Claude Code CLI and Cowork. Direct routing requires Claude Code 2.1.325 or later. If the session transcript cannot confirm a compatible
+version or Claude forces a subagent model, UG leaves the spawn unchanged.
+Direct Claude routes fresh general-purpose subagents from the allowed gateway catalog captured at enable time.
+Re-enable after the catalog changes. Plain `claude` must already use the same
+gateway and workspace. UG installs the Smart Router skill, a user hook and
+model-specific agent files. Use `/smart-router off`, `/smart-router on` and
+`/smart-router status` inside Claude to control only that session. Session controls
+require `ug` on PATH. Explicit models, specialized agents, resumed agents
+and UG-routed sessions retain their existing behavior. Direct sessions omit
+first-prompt routing, savings and automatic orchestration. The status command lists other agent integrations as not yet
 supported for direct launches. Cowork requires UG
 and a configured Claude Desktop profile, and Desktop must be restarted after a
 change. `ug cowork-smart-routing on|off|status` remains available.
+
+Before installing personal Claude routing, configure Claude with an explicit
+profile. Claude must allow user hooks. UG updates ~/.claude/settings.json and
+writes model agents in ~/.claude/agents. Repeat setup and restart Claude after
+workspace, provider or catalog changes. UG revert removes unchanged files.
 
 ### Smart Router demo and doctor
 
