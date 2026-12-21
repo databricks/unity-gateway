@@ -1332,6 +1332,9 @@ preferences are ignored and their files are left untouched. See the bundled
 
 ### Smart Router controls
 
+These prompts require an interactive terminal. In scripts, use `--agents` or `--all`.
+Bare `ug smart-router` prints help when standard input is not a terminal.
+
 Manage persistent Cowork Smart Routing for the configured workspace:
 
 ```sh
