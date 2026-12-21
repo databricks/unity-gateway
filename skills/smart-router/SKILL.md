@@ -41,7 +41,7 @@ In Codex opened directly, when the native `ug_smart_router` tool and the
 handles standalone `$smart-router on`, `$smart-router off` and `$smart-router status`.
 Relay only the current hook result for this chat and stop. If no current result
 arrived, explain that session controls are unavailable. Check hook approval in
-`/hooks` or install with `ug configure smart-router enable codex` and start a new chat.
+`/hooks` or install with `ug configure smart-router install codex` and start a new chat.
 Never assume success, change persistent settings, or run toggle commands yourself.
 
 In Codex, for `$smart-router usage`, call the native `ug_smart_router` tool with

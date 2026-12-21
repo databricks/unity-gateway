@@ -1829,8 +1829,6 @@ def test_managed_routing_defaults_and_explicit_workspace_controls(cowork_cli):
         assert not cowork.configure_cowork(saved, [])
 
     publish(True)
-    status = runner.invoke(cli.app, ["smart-router", "status"])
-    assert "Cowork: on (managed default)" in status.output
     assert cowork.configure_cowork(saved, [])
     config = json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())
     assert config["models"] == [HAIKU, SONNET]
@@ -2262,11 +2260,11 @@ def test_unified_smart_router_controls_cowork(cowork_cli):
     assert (root / cowork_routing.CONFIG_FILENAME).is_file()
     status = runner.invoke(cli.app, ["smart-router", "status"])
     assert status.exit_code == 0, status.output
-    assert "Claude Desktop Cowork: on" in status.output
-    assert "Codex CLI: not yet supported" in status.output
+    assert "Claude Desktop Cowork: installed" in status.output
+    assert "Codex CLI: unavailable" in status.output
     disabled = runner.invoke(cli.app, ["smart-router", "disable", "--all"])
     assert disabled.exit_code == 0, disabled.output
-    assert "Not yet supported" in disabled.output and "codex" in disabled.output
+    assert "Skipped unavailable" in disabled.output and "codex" in disabled.output
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
     assert not (root / cowork_routing.CONFIG_FILENAME).exists()
 
@@ -2307,11 +2305,12 @@ def test_unified_smart_router_interactive_applies_only_changes(cowork_cli, monke
     monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *args, **kwargs: None)
     cancelled = runner.invoke(cli.app, ["smart-router"])
     assert cancelled.exit_code == 0, cancelled.output
-    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+    assert state.load_state()[cowork_routing.INSTALLED_KEY] is True
+    assert not cowork_routing.is_enabled(state.load_state())
     monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *args, **kwargs: [])
     disabled = runner.invoke(cli.app, ["smart-router"])
     assert disabled.exit_code == 0, disabled.output
-    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+    assert state.load_state()[cowork_routing.INSTALLED_KEY] is False
 
 
 def test_configure_smart_router_controls_cowork(cowork_cli):
@@ -2337,10 +2336,52 @@ def test_uninstall_preserves_unselected_cowork_and_removes_its_routing_only(cowo
     assert (root / ".claude-plugin/plugin.json").exists()
 
 
+def test_install_cowork_while_off_supports_per_task_commands(cowork_cli, monkeypatch):
+    runner, root, _ = cowork_cli
+    result = runner.invoke(cli.app, ["configure", "smart-router", "install", "cowork"])
+    assert result.exit_code == 0, result.output
+    config = json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())
+    assert (root / "skills/smart-router/SKILL.md").is_file()
+    control = {"hook_event_name": "NativeControl", "session_id": "first"}
+    assert not cowork_routing.hook_output(control, config)["enabled"]
+    calls = []
+    monkeypatch.setattr(
+        cowork_routing, "get_databricks_token", lambda *a: calls.append("auth") or "synthetic"
+    )
+    assert (
+        cowork_routing.hook_output(
+            {"hook_event_name": "SessionStart", "session_id": "first"}, config
+        )
+        == {}
+    )
+    assert not calls
+    monkeypatch.setattr(
+        route_validation, "_http_post_json", lambda *a, **kw: ({"is_supported": True}, None)
+    )
+    assert cowork_routing.hook_output({**control, "action": "on"}, config)["enabled"]
+    assert calls
+    assert not cowork_routing.hook_output({**control, "session_id": "second"}, config)["enabled"]
+    assert not cowork_routing.is_enabled(state.load_state())
+    assert cowork.configure_cowork(state.load_state(), [])
+    assert (root / cowork_routing.CONFIG_FILENAME).is_file()
+    result = runner.invoke(cli.app, ["configure", "smart-router", "uninstall", "cowork"])
+    assert result.exit_code == 0, result.output
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+    assert not cowork_routing.hook_output({**control, "action": "on"}, config)["enabled"]
+
+
 def test_smart_router_noninteractive_help():
     result = CliRunner().invoke(cli.app, ["smart-router"])
     assert result.exit_code == 0, result.output
     assert "demo" in result.output and "status" in result.output
+
+
+def test_reinstall_preserves_explicit_cowork_default(cowork_cli):
+    runner, _, _ = cowork_cli
+    assert runner.invoke(cli.app, ["cowork-smart-routing", "on"]).exit_code == 0
+    result = runner.invoke(cli.app, ["configure", "smart-router", "install", "cowork"])
+    assert result.exit_code == 0, result.output
+    assert cowork_routing.is_enabled(state.load_state())
 
 
 def test_retry_cowork_uninstall_after_native_update_failure(cowork_cli, monkeypatch):

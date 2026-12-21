@@ -204,7 +204,7 @@ def test_unified_cli_enables_claude(native, monkeypatch):
     from ucode.smart_routing import controls
 
     saved, settings = native
-    monkeypatch.setattr(controls, "_enabled", lambda: set())
+    monkeypatch.setattr(controls, "_installed", lambda: set())
     result = CliRunner().invoke(cli.app, ["smart-router", "enable", "--agents", "claude"])
     assert result.exit_code == 0, result.output
     assert saved[native_claude.ENABLED_KEY] is True
@@ -501,7 +501,7 @@ def test_cli_and_local_desktop_share_one_preference(native, args):
     status = runner.invoke(cli.app, ["smart-router", "status"])
     assert status.exit_code == 0, status.output
     assert any(
-        "CLI" in line and "Desktop Code" in line and "on (preference)" in line
+        "CLI" in line and "Desktop Code" in line and "installed" in line
         for line in status.output.splitlines()
     )
     result = runner.invoke(cli.app, ["smart-router", "disable", "claude"])
@@ -611,6 +611,36 @@ def test_installed_claude_can_start_off_and_enable_one_session(native, monkeypat
     assert calls
     assert native_claude.session_control("off", "first") == "off"
     assert initial == (settings.read_bytes(), saved)
+
+
+@pytest.mark.parametrize("scope", [[], ["--user"]])
+@pytest.mark.parametrize("policy", [None, "claude", "codex"])
+def test_install_claude_honors_workspace_default_and_can_toggle(native, monkeypatch, scope, policy):
+    from ucode import managed_config
+
+    _, settings = native
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{WORKSPACE}/ai-gateway/anthropic")
+    monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+    monkeypatch.delenv("UCODE_SESSION_ENV_FILE", raising=False)
+    monkeypatch.setattr(
+        managed_config,
+        "load_managed_state",
+        lambda key: (
+            {"enabled_agents": {policy: {"smart_routing_enabled": key == WORKSPACE}}}
+            if policy
+            else None
+        ),
+    )
+    runner = CliRunner()
+    result = runner.invoke(cli.app, ["configure", "smart-router", "install", "claude", *scope])
+    assert result.exit_code == 0, result.output
+    assert native_claude.HOOK_COMMAND in settings.read_text()
+    assert (settings.parent / "skills/smart-router/SKILL.md").is_file()
+    expected = "on" if policy == "claude" else "off"
+    assert native_claude.session_control("status", "test") == expected
+    assert native_claude.session_control("on", "test") == "on"
+    assert native_claude.session_control("off", "test") == "off"
+    assert native_claude.session_control("status", "fresh") == expected
 
 
 def test_refresh_replaces_owned_agents_and_removes_stale_models(native, monkeypatch):

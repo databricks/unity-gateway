@@ -46,6 +46,7 @@ from ucode.state_file import read_state_file
 from ucode.workspace import state_workspace_key, workspace_id_args, workspace_key
 
 ENABLED_STATE_KEY = "cowork_smart_routing_enabled"
+INSTALLED_KEY = "cowork_smart_router_installed"
 ORCHESTRATOR_NOTE = (
     "In Claude Desktop, enabled Cowork Smart Routing is this session's orchestration opt-in "
     "(the CLI's ENABLE_SMART_ROUTER_ORCHESTRATOR=1), and its role agents are `ug:<role>`.\n"
@@ -70,37 +71,54 @@ def configure_preference(state: dict, action: str) -> None:
     from ucode.state import save_state
     from ucode.ui import print_err, print_success
 
-    if action == "uninstall" and not cowork.router_installed() and not state.get(_REFRESH_PENDING):
-        if state.get(ENABLED_STATE_KEY) is True:
-            state[ENABLED_STATE_KEY] = False
-            save_state(state)
+    if (
+        action == "uninstall"
+        and not cowork.router_installed()
+        and not state.get(_REFRESH_PENDING)
+        and not (state.get(INSTALLED_KEY) or state.get(ENABLED_STATE_KEY))
+    ):
         return
     if not state.get("workspace") or not state.get("profile"):
         print_err("Run ug configure --agents claude with an explicit profile first.")
         raise typer.Exit(1)
-    state[ENABLED_STATE_KEY] = action == "on"
-    if action in {"off", "uninstall"}:
-        if action == "uninstall":
+    if action == "install":
+        # Keep a user's explicit default on refresh.
+        state[INSTALLED_KEY] = True
+    elif action == "uninstall":
+        state[INSTALLED_KEY] = False
+        state.pop(ENABLED_STATE_KEY, None)
+        if cowork.router_installed():
             state[_REFRESH_PENDING] = True
+    else:
+        state.pop(INSTALLED_KEY, None)
+        state[ENABLED_STATE_KEY] = action == "on"
+    if action in {"off", "uninstall"}:
         with session_controls_lock():
             save_state(state)  # Existing sessions stop routing before the plugin refreshes.
             clear_session_cache(state["workspace"], state.get("workspace_id"))
+    if action == "uninstall" and not state.get(_REFRESH_PENDING):
+        return
     try:
         servers = [
             *(state.get("mcp_servers") or []),
             *managed_mcp_servers(state, {"claude"}),
         ]
-        if not cowork.configure_cowork(state, servers, require_routing=action == "on"):
+        if not cowork.configure_cowork(state, servers, require_routing=action in {"on", "install"}):
             raise RuntimeError("Open Claude Desktop Cowork once, then retry this command.")
-        if state.pop(_REFRESH_PENDING, None) or action == "on":
+        if state.pop(_REFRESH_PENDING, None) or action in {"on", "install"}:
             save_state(state)
     except RuntimeError as exc:
         print_err(str(exc))
         raise typer.Exit(1) from None
-    print_success(f"Cowork Smart Routing is {action}. Quit and reopen Claude Desktop.")
+    if action == "install":
+        print_success("Smart Router installed for Cowork. Quit and reopen Claude Desktop.")
+    else:
+        print_success(f"Cowork Smart Routing is {action}. Quit and reopen Claude Desktop.")
 
 
 def is_enabled(state: dict) -> bool:
+    if state.get(INSTALLED_KEY) is False:
+        return False
     override = state.get(ENABLED_STATE_KEY)
     if isinstance(override, bool):
         return override
@@ -112,7 +130,7 @@ def is_enabled(state: dict) -> bool:
 def configuration(
     state: dict, profile: dict | None, *, attachment_opt_out: bool = False
 ) -> dict | None:
-    if not is_enabled(state):
+    if state.get(INSTALLED_KEY) is not True and not is_enabled(state):
         return None
     if profile is None or state.get("custom_oauth"):
         raise RuntimeError("Configure a supported Unity Gateway Desktop profile before routing.")
@@ -234,16 +252,26 @@ def _controls_path(config: dict, payload: dict) -> Path | None:
     return validation.with_suffix(".cowork.json") if validation is not None else None
 
 
-def _enabled(config: dict, payload: dict) -> bool:
-    path = _controls_path(config, payload)
-    if path is not None and path.exists():
-        return config_io.read_json_safe(path).get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) == "1"
+def _saved_workspace(config: dict) -> dict:
     full = read_state_file(config_io.APP_DIR / "state.json")
     key = workspace_key(config["workspace"], config.get("workspace_id"))
     saved = full.get("workspaces", {}).get(key, {})
-    return is_enabled(
-        {**saved, "workspace": config["workspace"], "workspace_id": config.get("workspace_id")}
-    )
+    return {**saved, "workspace": config["workspace"], "workspace_id": config.get("workspace_id")}
+
+
+def _installation_active(config: dict) -> bool:
+    saved = _saved_workspace(config)
+    return saved.get(INSTALLED_KEY) is True or is_enabled(saved)
+
+
+def _enabled(config: dict, payload: dict) -> bool:
+    saved = _saved_workspace(config)
+    if saved.get(INSTALLED_KEY) is False:
+        return False
+    path = _controls_path(config, payload)
+    if path is not None and path.exists():
+        return config_io.read_json_safe(path).get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) == "1"
+    return is_enabled(saved)
 
 
 def _orchestrator_output(payload: dict, config: dict, controls_config: dict) -> dict:
@@ -452,6 +480,8 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
             with session_controls_lock():
                 config_io.atomic_write_json(controls, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
     if event == "NativeControl":
+        if payload.get("action") == "on" and not _installation_active(controls_config):
+            return {"enabled": False, "text": "Smart Router is not installed for this workspace."}
         return _control_output(config, payload, controls_config)
     compacted = event == "SessionStart" and payload.get("source") == "compact"
     # Before the routing check, so a session whose routing was turned off is told to stop.

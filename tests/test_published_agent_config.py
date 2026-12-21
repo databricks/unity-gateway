@@ -1290,6 +1290,26 @@ def _configure(*args: str):
 
 
 class TestGlobalCli:
+    def test_interactive_published_configuration_offers_machine_router(
+        self, monkeypatch, global_cli
+    ):
+        from ucode.smart_routing import controls
+
+        offered = []
+        monkeypatch.setenv("UG_WORKSPACE", WS)
+        monkeypatch.setattr(cli_mod, "_stdin_is_interactive", lambda: True)
+        monkeypatch.setattr(
+            machine, "get_managed_config", lambda *a: (_raw_config(claude_config={}), None)
+        )
+        monkeypatch.setattr(
+            controls,
+            "offer_installation",
+            lambda ctx, tools, machine: offered.append((tools, machine)),
+        )
+        result = CliRunner().invoke(cli_mod.app, ["configure", "--global"])
+        assert result.exit_code == 0, result.output
+        assert offered == [({"claude"}, True)]
+
     @pytest.mark.parametrize("dry_run", [False, True])
     def test_codex_only_configure_cleans_existing_claude_auto(
         self, monkeypatch, writes, global_cli, dry_run

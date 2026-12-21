@@ -6,9 +6,12 @@ A real Linux Codex 0.179.0 component experiment
 ran the direct hook routing code against actual local transcripts. The client
 requested the selected child model and kept its parent model with user, legacy
 managed and required provider settings. Authentication, router decisions, the
-provider endpoint and hook registration were fixtures. Live workspace routing,
-interactive hook approval and native Desktop, macOS and Windows remain unverified.
-Native session toggles have component coverage with synthetic hook events.
+provider endpoint and hook registration were fixtures. See the manual Linux check below for direct gateway coverage.
+A Linux Codex session test
+verified native prompt-hook on, off and status across resumed chats and a selected
+child request, with the same synthetic provider and authentication. Checkout tests
+cover the installation checkbox, saved workspace defaults and Cowork toggles.
+The synthetic session test supplied the hook registration.
 
 A Codex 0.179.0 experiment
 used the real Linux `codex exec` client with local synthetic Responses streams.
@@ -35,13 +38,21 @@ It does not demonstrate a live gateway rewrite, encrypted or nested calls,
 interactive CLI or Desktop support.
 
 Smart Router configure prompts and the separate configuration command have component
-coverage in `../test_smart_router_configure.py`. Installation cleanup has component coverage only. Live interactive setup with Desktop
-and real workspace authentication has not yet been verified.
+coverage in `../test_smart_router_configure.py`. Desktop setup still needs live UI verification.
 
 Direct Claude Smart Router has synthetic component coverage in
 `../test_native_claude_smart_router.py`. The native Claude component job exercises
 a synthetic hook response and the generated agent with a local Messages fixture.
-A live end-to-end check of skill invocation and a real gateway decision remains outstanding.
+The manual Linux check in [#2622](https://github.com/databricks/unity-gateway/pull/2622)
+used a wheel, native Claude Code 2.1.325 and Codex 0.179.0 with a live gateway.
+To repeat, install for both clients with `ug configure smart-router install claude,codex`
+after configuring their gateway connections. Start each client directly. Review the
+UG commands in Codex's `/hooks`. Turn routing on in the chat, ask a general-purpose
+child to solve a short arithmetic task without specifying a model, and check the
+child transcript for the selected model and answer. Turn routing off, verify the
+session setting and repeat the task to check native selection. Uninstall both
+targets and verify their hooks and skills are gone. This manual procedure does
+not establish automated live coverage.
 
 Machine-wide direct Claude uses temporary-file coverage in
 `../test_managed_native_claude.py`. Live macOS and Linux validation still needs

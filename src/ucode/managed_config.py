@@ -1769,3 +1769,13 @@ def _summarize_read_failure(reason: str) -> str:
         return status.strip()
     condensed = " ".join(reason.split())
     return condensed if len(condensed) <= 160 else condensed[:157] + "..."
+
+
+def managed_smart_routing_enabled(managed: dict | None, tool: str) -> bool:
+    """Whether the workspace enabled smart routing for this specific agent."""
+    agent_config = ((managed or {}).get("enabled_agents") or {}).get(tool) or {}
+    return agent_config.get("smart_routing_enabled") is True
+
+
+def smart_router_policy_default(state: dict, agent: str) -> bool:
+    return managed_smart_routing_enabled(load_managed_state(state_workspace_key(state)), agent)

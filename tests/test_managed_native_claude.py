@@ -201,6 +201,40 @@ def test_configure_smart_router_global_controls_machine_policy(machine, monkeypa
     assert not (path.parent / managed.DROP_IN).exists()
 
 
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")
+@pytest.mark.parametrize("enabled", [False, True])
+def test_machine_install_encodes_workspace_default_without_user_state(
+    machine, monkeypatch, enabled
+):
+    from ucode import managed_config
+
+    path, doc = machine
+    monkeypatch.setattr(native, "load_state", lambda: pytest.fail("no user state"))
+
+    def policy(key):
+        assert key == workspace.workspace_key(HOST, "123")
+        return {"enabled_agents": {"claude": {"smart_routing_enabled": enabled}}}
+
+    monkeypatch.setattr(managed_config, "load_managed_state", policy)
+    runner = CliRunner()
+    result = runner.invoke(cli.app, ["configure", "smart-router", "install", "--global", "--all"])
+    assert result.exit_code == 0, result.output
+    assert managed.active_policy()[native.DEFAULT_KEY] is enabled
+    assert json.loads(path.read_text()) == doc
+    result = runner.invoke(cli.app, ["configure", "smart-router", "uninstall", "--global", "--all"])
+    assert result.exit_code == 0, result.output
+    assert not (path.parent / managed.DEFAULTS).exists()
+    assert json.loads(path.read_text()) == doc
+
+
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")
+def test_legacy_machine_install_without_defaults_keeps_routing_on(machine):
+    path, _ = machine
+    managed.set_enabled(True)
+    (path.parent / managed.DEFAULTS).unlink()
+    assert managed.active_policy()[native.DEFAULT_KEY] is True
+
+
 def test_stale_policy_allows_user_opt_out(monkeypatch):
     def stale():
         raise RuntimeError("Missing managed agent")

@@ -26,24 +26,12 @@ def supported_targets() -> frozenset[str]:
     )
 
 
-def _cowork_source() -> str:
-    from ucode.agents.desktop import cowork_routing
-    from ucode.state import load_state
-
-    state = load_state()
-    if isinstance(state.get(cowork_routing.ENABLED_STATE_KEY), bool):
-        return "preference"
-    return "managed default" if cowork_routing.is_enabled(state) else "default"
-
-
-def _enabled() -> set[str]:
-    from ucode.agents.desktop import cowork_routing
+def _installed() -> set[str]:
+    from ucode.agents.desktop import cowork
     from ucode.smart_routing import native_codex
     from ucode.smart_routing.native_claude import ENABLED_KEY, _runtime_state
-    from ucode.state import load_state
 
-    state = load_state()
-    result = {"cowork"} if cowork_routing.is_enabled(state) else set()
+    result = {"cowork"} if cowork.router_installed() else set()
     try:
         claude_enabled = _runtime_state().get(ENABLED_KEY) is True
     except (OSError, RuntimeError, ValueError) as exc:
@@ -69,8 +57,6 @@ def _select(
         )
     from ucode.ui import prompt_for_multi_selection
 
-    if selected and "cowork" in selected and _cowork_source() == "managed default":
-        typer.echo("Cowork follows the managed default. Unchecking it saves an override.")
     return prompt_for_multi_selection(
         prompt,
         [
@@ -82,11 +68,35 @@ def _select(
     )
 
 
-def _apply(ctx: typer.Context, names: list[str], enabled: bool, *, uninstall: bool = False) -> None:
-    # Reuse the Cowork command's workspace-scoped state and plugin lifecycle.
-    from ucode.agents.desktop.cowork_routing import configure_preference
+def _install_targets() -> frozenset[str]:
+    from ucode.agents.desktop import cowork
+    from ucode.smart_routing import native_codex
     from ucode.state import load_state
 
+    state = load_state()
+    supported = (
+        {"claude"}
+        if not state.get("available_tools") or "claude" in state["available_tools"]
+        else set()
+    )
+    try:
+        if cowork.router_installed() or cowork.router_available(state):
+            supported.add("cowork")
+    except (OSError, RuntimeError, ValueError) as exc:
+        typer.echo(f"Cowork unavailable: {exc}", err=True)
+    if native_codex.preference() or native_codex.available(state):
+        supported.add("codex")
+    return frozenset(supported)
+
+
+def _apply(names: list[str], action: str) -> None:
+    # Reuse the Cowork command's workspace-scoped state and plugin lifecycle.
+    from ucode.agents.desktop.cowork_routing import configure_preference
+    from ucode.managed_config import smart_router_policy_default
+    from ucode.state import load_state
+
+    enabled = action in {"install", "enable"}
+    uninstall = action == "uninstall"
     failed = False
     if "claude" in names:
         from ucode.smart_routing import native_claude
@@ -94,13 +104,24 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool, *, uninstall: bo
         try:
             if uninstall:
                 native_claude.uninstall()
+            elif action == "install":
+                native_claude.set_enabled(
+                    True,
+                    default_enabled=smart_router_policy_default(
+                        native_claude.load_state(), "claude"
+                    ),
+                )
             else:
                 native_claude.set_enabled(enabled)
         except (OSError, RuntimeError, ValueError) as exc:
             typer.echo(f"Claude Code: {exc}", err=True)
             failed = True
         else:
-            if uninstall:
+            if action == "install":
+                typer.echo(
+                    "Smart Router installed for Claude Code and local Desktop Code. Use /smart-router on or off in a new session."
+                )
+            elif uninstall:
                 typer.echo(
                     "Claude Code user integration removed. Managed installations are unchanged."
                 )
@@ -112,7 +133,14 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool, *, uninstall: bo
         from ucode.smart_routing import native_codex
 
         try:
-            native_codex.set_enabled(enabled)
+            if action == "install":
+                native_codex.set_enabled(
+                    True,
+                    default_enabled=smart_router_policy_default(native_codex.load_state(), "codex"),
+                    refresh=True,
+                )
+            else:
+                native_codex.set_enabled(enabled)
         except (OSError, ValueError, RuntimeError) as exc:
             typer.echo(f"Codex: {exc}", err=True)
             failed = True
@@ -126,7 +154,11 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool, *, uninstall: bo
                     "A profile or runtime override reusing the Databricks provider name "
                     "can still send tasks here even if inference goes elsewhere."
                 )
-            if uninstall:
+            if action == "install":
+                typer.echo(
+                    "Smart Router installed for Codex CLI and Desktop. Use $smart-router on or off in a new chat. Review the hooks in /hooks if prompted."
+                )
+            elif uninstall:
                 typer.echo("Codex CLI and Desktop user integration removed.")
             else:
                 typer.echo(
@@ -135,7 +167,8 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool, *, uninstall: bo
     if "cowork" in names:
         try:
             configure_preference(
-                load_state(), "uninstall" if uninstall else "on" if enabled else "off"
+                load_state(),
+                action if action in {"install", "uninstall"} else "on" if enabled else "off",
             )
         except typer.Exit as exc:
             if exc.exit_code:
@@ -145,20 +178,23 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool, *, uninstall: bo
 
 
 def change(
-    ctx: typer.Context,
+    ctx: typer.Context | None,
     *,
-    enabled: bool,
+    action: str,
     agents: str | None,
     all_agents: bool,
     machine: bool = False,
     targets: list[str] | None = None,
-    uninstall: bool = False,
 ) -> None:
+    uninstall = action == "uninstall"
+    enabled = action in {"install", "enable"}
     if machine:
         supported = frozenset({"claude"})
     elif uninstall:
         # Cleanup must still work after a provider change or interrupted install.
         supported = SUPPORTED | {"codex"}
+    elif action == "install":
+        supported = _install_targets()
     else:
         supported = supported_targets()
     if targets:
@@ -170,13 +206,13 @@ def change(
     if all_agents:
         names = [name for name in TARGETS if name in supported]
         if not enabled and not machine and not uninstall:
-            current = _enabled()
+            current = _installed()
             names = [name for name in names if name in current]
         unavailable = [
             name for name in TARGETS if name not in supported and name != "codex-desktop"
         ]
-        if unavailable and not uninstall:
-            typer.echo(f"Not yet supported for direct launches: {', '.join(unavailable)}.")
+        if unavailable and not uninstall and not machine:
+            typer.echo(f"Skipped unavailable agents: {', '.join(unavailable)}.")
     elif agents is not None:
         # Local Code sessions share the CLI's settings, hooks, skills and agents.
         requested = [name.strip().lower() for name in agents.split(",")]
@@ -202,8 +238,7 @@ def change(
                 f"Direct-launch Smart Router is not available for: {', '.join(unavailable)}.{reason}"
             )
     else:
-        action = "uninstall Smart Router from" if uninstall else "enable" if enabled else "disable"
-        names = _select(f"Select agents to {action}:", supported=supported)
+        names = _select(f"Select agents for Smart Router {action}:", supported=supported)
         if names is None:
             return
     if machine:
@@ -211,28 +246,72 @@ def change(
             from ucode.smart_routing import managed_native_claude
 
             try:
-                managed_native_claude.set_enabled(enabled)
+                managed_native_claude.set_enabled(enabled, use_policy_default=action == "install")
             except (OSError, ValueError, RuntimeError) as exc:
                 typer.echo(f"Managed Claude Code: {exc}", err=True)
                 raise typer.Exit(1) from exc
             typer.echo(
-                f"Managed Smart Router for the CLI and local Desktop Code is {'enabled' if enabled else 'disabled'}. Restart Claude Code (requires 2.1.325+)."
+                f"Managed Smart Router for Claude Code is {'installed' if enabled else 'removed'}. Restart Claude Code."
             )
         return
-    _apply(ctx, names, enabled, uninstall=uninstall)
+    _apply(names, action)
 
 
-def interactive(
-    ctx: typer.Context, *, machine: bool = False, configured_tools: set[str] | None = None
+def offer_installation(
+    ctx: typer.Context | None, configured_tools: set[str], *, machine: bool = False
 ) -> None:
-    supported = frozenset({"claude"}) if machine else supported_targets()
-    if configured_tools is not None:
-        # Cowork shares Claude's workspace and is provisioned alongside Claude.
-        supported = frozenset(
-            name
-            for name in supported
-            if name in configured_tools or (name == "cowork" and "claude" in configured_tools)
+    from ucode.ui import prompt_for_multi_selection
+
+    if not configured_tools.intersection({"claude", "codex"}):
+        return
+    if machine:
+        from ucode.smart_routing import managed_native_claude
+
+        if "claude" not in configured_tools or not managed_native_claude.install_available():
+            return
+        supported = {"claude"}
+        try:
+            managed_native_claude.active_policy()
+        except (OSError, RuntimeError, ValueError) as exc:
+            typer.echo(
+                f"Agent setup completed. Repair the managed Claude installation: {exc}", err=True
+            )
+            return
+    else:
+        supported = set(_install_targets()) & (
+            configured_tools | ({"cowork"} if "claude" in configured_tools else set())
         )
+        if "codex" in configured_tools and "codex" not in supported:
+            typer.echo(
+                "Smart Router skipped Codex. Plain Codex needs the configured Databricks provider and models."
+            )
+        if not supported:
+            return
+    selected = prompt_for_multi_selection(
+        "Additional features", [("install", "Install Smart Router")], preselected=["install"]
+    )
+    # The general configure checkbox is opt-in. Removal is an explicit CLI action.
+    if not selected:
+        return
+    try:
+        change(
+            ctx,
+            action="install",
+            agents=",".join(sorted(supported)),
+            all_agents=False,
+            machine=machine,
+        )
+    except (typer.Exit, typer.BadParameter, OSError, RuntimeError, ValueError) as exc:
+        if not isinstance(exc, typer.Exit) or exc.exit_code:
+            from ucode.ui import print_warning
+
+            print_warning(
+                "Agent setup completed. Retry Smart Router with ug configure smart-router."
+            )
+
+
+def interactive(ctx: typer.Context, *, machine: bool = False) -> None:
+    supported = frozenset({"claude"}) if machine else _install_targets() | _installed()
     if not supported:
         return
     if machine:
@@ -244,9 +323,9 @@ def interactive(
             typer.echo(f"Managed Claude Code: {exc}", err=True)
             raise typer.Exit(1) from exc
     else:
-        current = _enabled() & supported
+        current = _installed() & supported
     selected = _select(
-        "Select agents where Smart Router should be enabled:",
+        "Install Smart Router for selected agents:",
         selected=current,
         supported=supported,
     )
@@ -256,7 +335,11 @@ def interactive(
     for enabled, targets in ((False, sorted(current - chosen)), (True, sorted(chosen - current))):
         if targets:
             change(
-                ctx, enabled=enabled, agents=",".join(targets), all_agents=False, machine=machine
+                ctx,
+                action="install" if enabled else "uninstall",
+                agents=",".join(targets),
+                all_agents=False,
+                machine=machine,
             )
 
 
@@ -271,21 +354,27 @@ def status(*, machine: bool = False) -> None:
             raise typer.Exit(1) from exc
         managed = None
     if machine:
-        typer.echo(f"{TARGETS['claude']} (managed): " + ("installed" if managed else "off"))
+        typer.echo(
+            f"{TARGETS['claude']} (managed): " + ("installed" if managed else "not installed")
+        )
         return
-    current = _enabled()
-    supported = supported_targets()
+    current = _installed()
+    supported = _install_targets() | current
     for name, label in TARGETS.items():
         canonical = "codex" if name == "codex-desktop" else name
         value = (
-            "not yet supported"
+            "unavailable"
             if canonical not in supported
-            else "on (preference)"
+            else "installed"
             if canonical in current
-            else "off (preference)"
+            else "not installed"
         )
         if name == "claude" and managed:
-            value = "on (managed)" if name in current else "off (user override)"
+            value = (
+                "installed (managed)"
+                if name in current
+                else "installed (managed, disabled for user)"
+            )
         if name in {"codex", "codex-desktop"}:
             from ucode.smart_routing import native_codex
             from ucode.workspace import workspace_key
@@ -301,6 +390,4 @@ def status(*, machine: bool = False) -> None:
                 target = workspace_key(pref["host"], pref.get("workspace_id"))
                 value += f" (fixed routing workspace {target})"
             value += " (direct plaintext subagent calls only)"
-        if name == "cowork":
-            value = value.replace("preference", _cowork_source())
         typer.echo(f"{label}: {value}")

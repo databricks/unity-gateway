@@ -157,6 +157,9 @@ from ucode.managed_config import (
     stale_saved_workspace,
     stale_selection_note,
 )
+from ucode.managed_config import (
+    managed_smart_routing_enabled as _managed_smart_routing_enabled,
+)
 from ucode.managed_files import (
     MANAGED_FILES_SUPPORTED_OSES,
     OS,
@@ -773,6 +776,10 @@ def configure_shared_state(
             "mcp_servers",
             "mcp_clients",
             "cowork_smart_routing_enabled",
+            "cowork_smart_router_installed",
+            "claude_native_smart_routing_enabled",
+            "claude_native_smart_routing_default",
+            "claude_native_smart_routing_models",
             CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
             MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
         ):
@@ -2773,7 +2780,7 @@ _TARGET_HELP = (
 )
 
 
-@smart_router_app.command("enable")
+@smart_router_app.command("enable", hidden=True)
 def enable_command(
     ctx: typer.Context,
     targets: Annotated[list[str] | None, typer.Argument(help=_TARGET_HELP)] = None,
@@ -2789,11 +2796,11 @@ def enable_command(
     from ucode.smart_routing.controls import change
 
     change(
-        ctx, enabled=True, agents=agents, all_agents=all_agents, machine=machine, targets=targets
+        ctx, action="enable", agents=agents, all_agents=all_agents, machine=machine, targets=targets
     )
 
 
-@smart_router_app.command("disable")
+@smart_router_app.command("disable", hidden=True)
 def disable_command(
     ctx: typer.Context,
     targets: Annotated[list[str] | None, typer.Argument(help=_TARGET_HELP)] = None,
@@ -2811,7 +2818,12 @@ def disable_command(
     from ucode.smart_routing.controls import change
 
     change(
-        ctx, enabled=False, agents=agents, all_agents=all_agents, machine=machine, targets=targets
+        ctx,
+        action="disable",
+        agents=agents,
+        all_agents=all_agents,
+        machine=machine,
+        targets=targets,
     )
 
 
@@ -3068,15 +3080,9 @@ def _sync_claude_cowork_plugin(
 
 def _configure_smart_router_for_tools(ctx: typer.Context, tools: list[str]) -> None:
     """Offer routing only for agents that completed this interactive setup."""
-    from ucode.smart_routing.controls import interactive
+    from ucode.smart_routing.controls import offer_installation
 
-    try:
-        interactive(ctx, configured_tools=set(tools))
-    except (typer.Exit, typer.BadParameter, OSError, RuntimeError, ValueError) as exc:
-        if not isinstance(exc, typer.Exit) or exc.exit_code:
-            print_warning(
-                "Agent setup completed. Retry Smart Router with ug configure smart-router."
-            )
+    offer_installation(ctx, set(tools), machine=machine_wide_only())
 
 
 def _configure_optional_setup(state: dict, tools: list[str]) -> None:
@@ -3095,9 +3101,7 @@ def _configure_optional_setup(state: dict, tools: list[str]) -> None:
 @configure_app.command("smart-router")
 def configure_smart_router(
     ctx: typer.Context,
-    action: Annotated[
-        str | None, typer.Argument(help="enable, disable, uninstall, or status")
-    ] = None,
+    action: Annotated[str | None, typer.Argument(help="install, uninstall, or status")] = None,
     targets: Annotated[
         list[str] | None, typer.Argument(help="Agent names, separated by spaces or commas.")
     ] = None,
@@ -3112,7 +3116,7 @@ def configure_smart_router(
     ] = False,
     user_scope: Annotated[bool, typer.Option("--user", help="Configure per-user routing.")] = False,
 ) -> None:
-    """Choose Smart Router preferences for native agent sessions."""
+    """Install or uninstall Smart Router for native agent sessions."""
     from ucode.smart_routing import controls
 
     parent = ctx.parent.params if ctx.parent else {}
@@ -3124,22 +3128,21 @@ def configure_smart_router(
         raise typer.BadParameter("Smart Router changes require a writable configure run.")
     if action is None:
         if targets or agents is not None or all_agents:
-            raise typer.BadParameter("Choose enable, disable or uninstall when specifying targets.")
+            raise typer.BadParameter("Choose install or uninstall when specifying targets.")
         controls.interactive(ctx, machine=global_scope)
-    elif action in {"enable", "disable", "uninstall"}:
+    elif action in {"install", "uninstall", "enable", "disable"}:
         controls.change(
             ctx,
-            enabled=action == "enable",
+            action=action,
             agents=agents,
             all_agents=all_agents,
             machine=global_scope,
             targets=targets,
-            uninstall=action == "uninstall",
         )
     elif action == "status" and not targets and agents is None and not all_agents:
         controls.status(machine=global_scope)
     else:
-        raise typer.BadParameter("Use enable, disable, uninstall, or status.")
+        raise typer.BadParameter("Use install, uninstall, or status.")
 
 
 @mcp_app.command("add")
@@ -5243,12 +5246,6 @@ def _launch_options(
             provider=provider,
         ),
     )
-
-
-def _managed_smart_routing_enabled(managed: dict | None, tool: str) -> bool:
-    """Whether the workspace enabled smart routing for this specific agent."""
-    agent_config = ((managed or {}).get("enabled_agents") or {}).get(tool) or {}
-    return agent_config.get("smart_routing_enabled") is True
 
 
 def _skip_model_discovery(
@@ -7462,7 +7459,6 @@ def configure(
                 skip_kwargs["offer_optional_setup"] = True
             if (
                 not flag_driven_workspace
-                and not machine_wide_only()
                 and not dry_run
                 and not preserve_sessions
                 and _stdin_is_interactive()
@@ -7750,6 +7746,17 @@ def _configure_global_from_agent_config(
                     "Removed Claude Desktop's MDM policy, because the agent configuration no "
                     "longer enables Claude."
                 )
+        if (
+            not dry_run
+            and not managed_files.preserve_sessions()
+            and not any((workspace, profile, agent, agents, from_file))
+            and "claude" in selected
+            and "claude" in enabled
+            and _stdin_is_interactive()
+        ):
+            from ucode.smart_routing.controls import offer_installation
+
+            offer_installation(None, {"claude"}, machine=True)
     except published_agent_config.ManagedRunError as exc:
         print_err(str(exc))
         raise typer.Exit(exc.code) from None
