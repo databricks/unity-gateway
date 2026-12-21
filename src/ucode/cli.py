@@ -3096,7 +3096,15 @@ def mcp_add(
             if requested_agents
             else existing_scope
         )
-        add_mcp_command(location=location, services=selected, agents=scope)
+        if existing_scope is not None:
+            add_mcp_command(
+                location=location,
+                services=selected,
+                agents=scope,
+                warn_missing_clients=True,
+            )
+        else:
+            add_mcp_command(location=location, services=selected, agents=scope)
         added = True
         if scope is None or "claude" in scope:
             _sync_claude_cowork_plugin()

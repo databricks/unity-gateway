@@ -228,24 +228,6 @@ class TestConfigOnlyMcpClients:
         assert clients == ["cursor"]
         assert warnings == []
 
-    def test_unscoped_setup_still_warns_about_missing_configured_tools(self, monkeypatch):
-        warnings: list[str] = []
-        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["cursor"])
-        monkeypatch.setattr(mcp, "print_warning", warnings.append)
-        state = {"workspace": WS, "available_tools": ["claude", "codex"]}
-
-        _, _, clients = mcp.setup_mcp_clients(
-            state,
-            "Add MCP Servers",
-            agents=None,
-            require_auth=False,
-            purge_foreign=False,
-        )
-
-        assert clients == ["cursor"]
-        assert any("Claude Code" in msg for msg in warnings)
-        assert any("Codex" in msg for msg in warnings)
-
 
 class TestAddCodexMcpServer:
     def test_registers_stdio_proxy_command(self, monkeypatch):

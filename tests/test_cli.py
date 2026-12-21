@@ -4011,6 +4011,46 @@ class TestMcpSubcommands:
         mock_remove.assert_called_once_with(agents={"cursor"})
         mock_sync.assert_not_called()
 
+    def test_mcp_remove_syncs_claude_cowork_when_claude_in_agents(self):
+        with (
+            patch("ucode.cli.remove_mcp_command") as mock_remove,
+            patch("ucode.cli._sync_claude_cowork_plugin") as mock_sync,
+        ):
+            result = runner.invoke(app, ["mcp", "remove", "--agents", "claude,cursor"])
+
+        assert result.exit_code == 0, result.output
+        mock_remove.assert_called_once_with(agents={"claude", "cursor"})
+        mock_sync.assert_called_once_with()
+
+    def test_mcp_add_workspace_without_agents_preserves_missing_client_warning(self, monkeypatch):
+        from ucode import mcp as mcp_mod
+
+        ws = "https://ws.cloud.databricks.com"
+        state = {"workspace": ws, "available_tools": ["claude", "codex"]}
+        full_state = {"current": ws, "workspaces": {ws: state}}
+        warnings: list[str] = []
+
+        monkeypatch.setattr(cli_mod, "load_full_state", lambda: full_state)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "set_current_workspace", lambda _w: None)
+        monkeypatch.setattr(cli_mod, "available_mcp_clients", lambda: ["claude"])
+        monkeypatch.setattr(cli_mod, "_parse_workspace_option", lambda _w: [(ws, None)])
+        monkeypatch.setattr(cli_mod, "_configure_agents_for_mcp", lambda *_a, **_k: set())
+        monkeypatch.setattr(cli_mod, "_sync_claude_cowork_plugin", lambda: None)
+        monkeypatch.setattr(mcp_mod, "load_state", lambda: state)
+        monkeypatch.setattr(mcp_mod, "available_mcp_clients", lambda: ["claude"])
+        monkeypatch.setattr(mcp_mod, "ensure_databricks_auth", lambda *_a, **_k: None)
+        monkeypatch.setattr(mcp_mod, "print_warning", warnings.append)
+        monkeypatch.setattr(mcp_mod, "_resolve_location_mcp_servers", lambda *_a, **_k: [])
+        monkeypatch.setattr(mcp_mod, "apply_mcp_server_changes", lambda *_a, **_k: 0)
+
+        result = runner.invoke(
+            app, ["mcp", "add", "--workspace", ws, "--names", "system.ai.github"]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert any("Codex" in msg and "not installed" in msg for msg in warnings)
+
 
 @pytest.mark.usefixtures("isolated_databricks_bearer")
 class TestAuthTokenCommand:
