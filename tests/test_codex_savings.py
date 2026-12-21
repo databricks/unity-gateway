@@ -1,5 +1,6 @@
 """Native event accounting; no inference or endpoint-rate requests in these tests."""
 
+import html
 import json
 import os
 import threading
@@ -793,6 +794,86 @@ def test_unrouted_child_cost_is_identical_in_both_totals(events, receipt_first):
     events.spawn("routed", call="second")
     events.child_turn("routed")
     assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "82%"}
+
+
+@pytest.mark.parametrize(
+    ("factor", "baseline_cost", "estimate"),
+    [
+        ("1", "0.2822", "Est. saved: $0.00 (0%)"),
+        ("2", "0.5644", "Est. saved: $0.28 (50%)"),
+        ("0.5", "0.1411", "Est. extra cost: $0.14 (100%)"),
+    ],
+)
+def test_markdown_usage_tables_preserve_long_models_and_costs(
+    tmp_path, factor, baseline_cost, estimate
+):
+    from markdown_it import MarkdownIt
+
+    model = "team.schema." + "model_with_underscores_" * 4
+    baseline = "team.schema.baseline"
+    entry = {
+        "agent": "main",
+        "served": model,
+        "baseline": baseline,
+        "usage": {
+            "input_tokens": 21530,
+            "output_tokens": 226,
+            "cache_read_input_tokens": 39819,
+            "cache_creation_input_tokens": 66133,
+            "cache_creation": {"ephemeral_5m_input_tokens": 66133},
+        },
+    }
+    snapshot = {
+        "version": 2,
+        "entries": [entry],
+        "requests": [{"entry": entry, "at": None}],
+        "pending_steps": 0,
+        "request_history_complete": True,
+    }
+    cache = tmp_path / "prices.json"
+    pricing.write_price_cache(
+        cache,
+        {
+            name: pricing.ModelPrice(
+                input=Decimal("2") * scale,
+                output=Decimal("4") * scale,
+                cache_read=scale,
+                cache_write_5m=Decimal("3") * scale,
+            )
+            for name, scale in [(model, Decimal("1")), (baseline, Decimal(factor))]
+        },
+    )
+    report = codex_savings.render_usage_report(
+        savings.usage_summary(snapshot, price_cache=cache), markdown=True
+    )
+    rendered = html.unescape(report)
+    assert len(model) > 60
+    assert "```" not in report and "$" not in report
+    assert "model&#95;with&#95;underscores" in report
+    assert "| WHEN | MODEL | BASELINE | WOULD COST | ACTUAL | SAVED |" in report
+    assert "| MODEL | COST | INPUT | OUTPUT | CACHE READ | CACHE WRITE |" in report
+    row = next(line for line in rendered.splitlines() if line.startswith("| ? |"))
+    assert f"| {model} | {baseline} | ${baseline_cost} | $0.2822 |" in row
+    saved = Decimal(baseline_cost) - Decimal("0.2822")
+    assert row.endswith(f"| {'-' if saved < 0 else ''}${abs(saved):.4f} |")
+    assert f"| {model} | $0.2822 | 21,530 | 226 | 39,819 | 66,133 |" in rendered.splitlines()
+    assert rendered.split("\n\n")[:5] == [
+        "Smart Routing usage",
+        f"**{estimate}**",
+        "Actual estimated cost:   $0.2822",
+        f"Baseline estimated cost: ${baseline_cost}",
+        "**Requests**",
+    ]
+    assert "Completed turns;" not in report
+    assert "Requests (newest last)" not in report
+    assert "\n\n**Usage by model**\n\n" in report
+    rendered_html = MarkdownIt().enable("table").render(report)
+    assert f"<strong>{estimate}</strong>" in rendered_html
+    assert "<strong>Requests</strong>" in rendered_html
+    assert "<strong>Usage by model</strong>" in rendered_html
+    assert rendered_html.count("<table>") == 2
+    assert model in rendered_html
+    assert "<em>" not in rendered_html
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)

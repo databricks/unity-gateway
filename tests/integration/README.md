@@ -127,8 +127,12 @@ child-routing behavior; it does not run live Desktop inference. Component checks
 cover a status write overlapping CLI disable and invalid controls disabling both routing
 and recipe attribution. The native process check
 asserts actual parent and fresh-child Messages bodies across on/off/on against controlled
-upstream responses, including the parent continuation after each child. It is not live
-gateway inference. The macOS routing-on task also runs same-task `/smart-router off` and
+upstream responses, including the parent continuation after each child, and correlates response
+usage with priced reports and snapshots restored through the CLI. Native-host component tests
+cover late module loads and background-child persistence before another parent turn or report;
+Python components cover stale-profile rejection, bounded pricing refreshes, and translated GPT
+cache-write rates. These are not live gateway inference or a Desktop restart check.
+The macOS routing-on task also runs same-task `/smart-router off` and
 `on` phases with completed delegated inference and child/model assertions. Checkpoints exclude earlier
 turns while still rejecting any new routing decision during the off phase. Usage-table correlation is performed separately against the live workspace,
 distinguishing primary model requests from auxiliary calls sharing their request IDs.

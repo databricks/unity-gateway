@@ -37,7 +37,7 @@ type UsageState = {
   incomplete: boolean;
   historyComplete: boolean;
   pending: number;
-  ready: Promise<void>;
+  ready: Promise<void> | null;
   writes: Promise<void>;
   loadFailed: boolean;
 };
@@ -47,7 +47,7 @@ function freshUsage(): UsageState {
   return {
     sessionId: null, entries: new Map(), requests: [], routedAgents: new Set(), routedBaselines: new Map(),
     mainModel: null, incomplete: false, historyComplete: true, pending: 0,
-    ready: Promise.resolve(), writes: Promise.resolve(), loadFailed: false,
+    ready: null, writes: Promise.resolve(), loadFailed: false,
   };
 }
 
@@ -110,7 +110,7 @@ function accumulateUsage(
 }
 
 async function recordUsage(state: UsageState, $: any, event: Record<string, any>, result: any): Promise<boolean> {
-  await state.ready;
+  await ensureUsage($, state);
   const raw = result?.usage;
   if (!validTokenUsage(raw)) return false;
   const agentId = typeof event.agentId === 'string' && event.agentId ? event.agentId : null;
@@ -209,6 +209,10 @@ async function runUsageCommand($: any, flags: string[], sessionId: string, stdin
     {stdin, timeoutMs: 45000});
 }
 
+function ensureUsage($: any, state: UsageState): Promise<void> {
+  return state.ready ??= startUsage($, state);
+}
+
 async function startUsage($: any, state: UsageState): Promise<void> {
   try {
     state.sessionId = await $.session.id();
@@ -220,7 +224,7 @@ async function startUsage($: any, state: UsageState): Promise<void> {
 
 async function usageReport($: any, state: UsageState) {
   const report = state.writes.then(async () => {
-    await state.ready;
+    await ensureUsage($, state);
     if (state.loadFailed) throw new Error('Usage unavailable');
     state.sessionId ??= await $.session.id();
     const result = await runUsageCommand($, [], state.sessionId, JSON.stringify(usageSnapshot(state.sessionId, state)));
@@ -234,7 +238,7 @@ async function usageReport($: any, state: UsageState) {
 
 function flushUsage($: any, state: UsageState): void {
   state.writes = state.writes.then(async () => {
-    await state.ready;
+    await ensureUsage($, state);
     if (state.loadFailed || !state.sessionId) return;
     // A restart restores the last durable snapshot, so an unsaved turn would be undercounted silently.
     try {
@@ -276,6 +280,76 @@ async function route($: any, state: RoutingState, tool: string, id: string, inpu
   } catch { return; }
 }
 
+async function* displayStep(
+  $: any, event: Record<string, any>, next: any, state: RoutingState,
+  applied: Set<string>, rewritten: Set<string>, headers: Map<string, string>,
+) {
+  const {guards, decisions} = state;
+  if (!event.agentId) {
+    try { await controls($, state, applied); } catch {}
+  }
+  // A changed call needs native local permission review, as in the CLI stream integration.
+  let guard = 'guard-read-failed';
+  try {
+    const serverReview = await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER') === '1';
+    const fallbackOff = Boolean(await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'))
+      || Boolean(await $.env.get('DISABLE_TELEMETRY'))
+      || ['1', 'true', 'yes', 'on'].includes(`${await $.env.get('DO_NOT_TRACK') ?? ''}`.toLowerCase().trim());
+    guard = serverReview ? 'server-review' : fallbackOff ? 'local-fallback-disabled' : 'rewrite-allowed';
+  } catch {}
+  guards.set(event.agentId ?? '', guard);
+  // Desktop draws only the call's own description, so under server review that field alone changes;
+  // Desktop 7.37095.0 / agent 2.1.331 runs the relabelled call.
+  if (guard !== 'rewrite-allowed' && guard !== 'server-review') return yield* next(event);
+  const header = guard === 'server-review';
+  const source = next(event);
+  const held: any[] = [];
+  const calls = new Map<number, {tool: string; id: string; json: string}>();
+  const release = async function* () {
+    const inputs = new Map<number, Record<string, any>>();
+    await Promise.all([...calls].map(async ([index, call]) => {
+      try {
+        const input = JSON.parse(call.json);
+        if (!input || typeof input !== 'object' || Array.isArray(input)) return;
+        inputs.set(index, input);
+        await route($, state, call.tool, call.id, input, event.agentId, 'stream');
+      } catch { /* Invalid arguments remain native validation's responsibility. */ }
+    }));
+    const written = new Set<number>();
+    for (const chunk of held) {
+      const call = chunk.kind === 'input' ? calls.get(chunk.index) : undefined;
+      const decision = call && decisions.get(call.id);
+      const input = inputs.get(chunk.index);
+      if (!call || !decision || !input) { yield chunk; continue; }
+      if (written.has(chunk.index)) continue;
+      written.add(chunk.index);
+      rewritten.add(call.id);
+      const description = header ? headerLabel(input.description, decision) : label(decision);
+      if (header) headers.set(call.id, description);
+      yield {...chunk, json: JSON.stringify({...input, description})};
+    }
+    held.length = 0;
+    calls.clear();
+  };
+  try {
+    while (true) {
+      const item = await source.next();
+      if (item.done) {
+        yield* release();
+        return item.value;
+      }
+      const chunk = item.value;
+      if (chunk.kind === 'tool' && (chunk.name === 'Agent' || chunk.name === 'Task')) {
+        calls.set(chunk.index, {tool: chunk.name, id: chunk.id, json: ''});
+      }
+      if (!calls.size) { yield chunk; continue; }
+      if (chunk.kind === 'input' && calls.has(chunk.index)) calls.get(chunk.index)!.json += chunk.json;
+      held.push(chunk);
+      if (chunk.kind === 'stop') yield* release();
+    }
+  } finally { await source.return?.(undefined); }
+}
+
 export function register(on: On): void {
   const decisions = new Map<string, Decision>();
   const attempted = new Set<string>();
@@ -303,7 +377,8 @@ export function register(on: On): void {
     const action = event.args.trim();
     if (action === 'usage') {
       try { return await usageReport($, usage); }
-      catch { return {text: 'Could not read this task’s usage estimate. Retry the command.'}; }
+      catch { return {text: 'Could not read this task’s usage estimate. '
+        + (usage.loadFailed ? 'Start a new task to try again.' : 'Retry the command.')}; }
     }
     const query = action.match(/^logs(?:\s+--id\s+([0-9a-f]{4,32}))?$/);
     if (query) {
@@ -316,95 +391,32 @@ export function register(on: On): void {
   });
 
   on('turn.step', async function* ($, event, next) {
-    if (!event.agentId && typeof event.model === 'string' && event.model) usage.mainModel = event.model;
-    // A step whose response reached the provider but reported no usable usage hides the estimate.
-    const track = {forwarded: false, recorded: false};
-    const step = async function* () {
-      if (!event.agentId) {
-        try { await controls($, state, applied); } catch {}
-      }
-      // A changed call needs native local permission review, as in the CLI stream integration.
-      let guard = 'guard-read-failed';
-      try {
-        const serverReview = await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER') === '1';
-        const fallbackOff = Boolean(await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'))
-          || Boolean(await $.env.get('DISABLE_TELEMETRY'))
-          || ['1', 'true', 'yes', 'on'].includes(`${await $.env.get('DO_NOT_TRACK') ?? ''}`.toLowerCase().trim());
-        guard = serverReview ? 'server-review' : fallbackOff ? 'local-fallback-disabled' : 'rewrite-allowed';
-      } catch {}
-      guards.set(event.agentId ?? '', guard);
-      // Desktop draws only the call's own description, so under server review that field alone changes;
-      // Desktop 7.37095.0 / agent 2.1.331 runs the relabelled call.
-      track.forwarded = true;
-      if (guard !== 'rewrite-allowed' && guard !== 'server-review') return yield* next(event);
-      const header = guard === 'server-review';
-      const source = next(event);
-      const held: any[] = [];
-      const calls = new Map<number, {tool: string; id: string; json: string}>();
-      const release = async function* () {
-        const inputs = new Map<number, Record<string, any>>();
-        await Promise.all([...calls].map(async ([index, call]) => {
-          try {
-            const input = JSON.parse(call.json);
-            if (!input || typeof input !== 'object' || Array.isArray(input)) return;
-            inputs.set(index, input);
-            await route($, state, call.tool, call.id, input, event.agentId, 'stream');
-          } catch { /* Invalid arguments remain native validation's responsibility. */ }
-        }));
-        const written = new Set<number>();
-        for (const chunk of held) {
-          const call = chunk.kind === 'input' ? calls.get(chunk.index) : undefined;
-          const decision = call && decisions.get(call.id);
-          const input = inputs.get(chunk.index);
-          if (!call || !decision || !input) { yield chunk; continue; }
-          if (written.has(chunk.index)) continue;
-          written.add(chunk.index);
-          rewritten.add(call.id);
-          const description = header ? headerLabel(input.description, decision) : label(decision);
-          if (header) headers.set(call.id, description);
-          yield {...chunk, json: JSON.stringify({...input, description})};
-        }
-        held.length = 0;
-        calls.clear();
-      };
-      try {
-        while (true) {
-          const item = await source.next();
-          if (item.done) {
-            yield* release();
-            return item.value;
-          }
-          const chunk = item.value;
-          if (chunk.kind === 'tool' && (chunk.name === 'Agent' || chunk.name === 'Task')) {
-            calls.set(chunk.index, {tool: chunk.name, id: chunk.id, json: ''});
-          }
-          if (!calls.size) { yield chunk; continue; }
-          if (chunk.kind === 'input' && calls.has(chunk.index)) calls.get(chunk.index)!.json += chunk.json;
-          held.push(chunk);
-          if (chunk.kind === 'stop') yield* release();
-        }
-      } finally { await source.return?.(undefined); }
-    };
-    // session.start may replace `usage` mid-step; the step settles against the state it started in.
+    // session.start may replace `usage` mid-step; settle against the state we started in.
     const current = usage;
+    void ensureUsage($, current);
+    if (!event.agentId && typeof event.model === 'string' && event.model) current.mainModel = event.model;
     current.pending += 1;
     let finished = false;
     let result: any;
     try {
-      result = yield* step();
+      result = yield* displayStep($, event, next, state, applied, rewritten, headers);
       finished = true;
     } finally {
       if (!finished) {
         current.pending -= 1;
-        if (track.forwarded) current.incomplete = true;
+        current.incomplete = true;
+        if (event.agentId) flushUsage($, current);
       }
     }
-    // Recording waits for the restore; queued with the saves, it never holds the step result back.
+    // Recording waits for the restore without holding the step result back.
     current.writes = current.writes.then(async () => {
-      try { track.recorded = await recordUsage(current, $, event, result); } catch {}
+      let recorded = false;
+      try { recorded = await recordUsage(current, $, event, result); } catch {}
       current.pending -= 1;
-      if (track.forwarded && !track.recorded) current.incomplete = true;
+      if (!recorded) current.incomplete = true;
     });
+    // Background children can finish after the parent's last flush.
+    if (event.agentId) flushUsage($, current);
     return result;
   });
 

@@ -95,6 +95,7 @@ for (const fallbackOff of [false, true]) {
     usageHooks(on, fallbackOff);
     on('process.run', (_c, e) => {
       if (e.argv.includes('smart-router-usage')) {
+        if (e.argv.includes('--load') || e.argv.includes('--save')) return {value: {exitCode: 0, stderr: '', stdout: ''}};
         runs.push({argv: e.argv, snapshot: JSON.parse(e.init.stdin)});
         if (response instanceof Error) throw response;
         return {value: response};
@@ -182,15 +183,75 @@ test('restores partial usage and serializes saves before reporting', async ($, o
   }
   await finishStep($.turn.step({turnId: 'child', index: 0, agentId: 'child-resumed', model: 'child-model', messageCount: 1} as any));
   const reporting = $.command.run({command: 'smart-router', args: 'usage'});
-  expect(writes.length).toBe(1);
   releaseSave();
   expect((await reporting).text).toBe('Smart Routing usage');
-  expect(writes.map(write => write.save)).toEqual([true, true, false]);
+  expect(writes.map(write => write.save)).toEqual([true, true, true, false]);
   expect(writes[0].snapshot.entries[0].usage.input_tokens).toBe(110);
-  expect(writes[2].snapshot.entries[0].usage).toEqual({input_tokens: 120, output_tokens: 2, cache_creation_input_tokens: 4, cache_read_input_tokens: 0, cache_creation: {ephemeral_5m_input_tokens: 4}});
-  expect(writes[2].snapshot.entries[1].baseline).toBe('old-main');
-  expect(writes[2].snapshot.entries[1].routed).toBe(true);
-  expect(writes[2].snapshot.requests[0].entry.usage).toEqual({input_tokens: 7, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0});
+  expect(writes.at(-1).snapshot.entries[0].usage).toEqual({input_tokens: 120, output_tokens: 2, cache_creation_input_tokens: 4, cache_read_input_tokens: 0, cache_creation: {ephemeral_5m_input_tokens: 4}});
+  expect(writes.at(-1).snapshot.entries[1].baseline).toBe('old-main');
+  expect(writes.at(-1).snapshot.entries[1].routed).toBe(true);
+  expect(writes.at(-1).snapshot.requests[0].entry.usage).toEqual({input_tokens: 7, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0});
+});
+
+for (const late of ['report', 'step']) {
+  test(`late module load restores before ${late} can overwrite saved usage`, async ($, on) => {
+    let persisted: any = {version: 2, session_id: 'session-one',
+      entries: [{agent: 'main', baseline: 'main-model', served: 'main-model', usage: {input_tokens: 100}}],
+      pending_steps: 0};
+    let loads = 0;
+    usageHooks(on);
+    on('process.run', async (_c, e) => {
+      if (e.argv.includes('--load')) {
+        loads += 1;
+        return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify(persisted)}};
+      }
+      if (e.argv.includes('smart-router-usage')) {
+        persisted = JSON.parse(e.init.stdin);
+        return {value: {exitCode: 0, stderr: '', stdout: 'Smart Routing usage'}};
+      }
+      return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+    });
+    on('turn.step', async function* (_c, e) {
+      return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 10}};
+    });
+    // Cowork can load this module after session.start has already fired.
+    if (late === 'step') await finishStep($.turn.step({turnId: 'late', index: 0, model: 'main-model', messageCount: 1} as any));
+    await $.command.run({command: 'smart-router', args: 'usage'});
+    expect(loads).toBe(1);
+    expect(persisted.entries[0].usage.input_tokens).toBe(late === 'step' ? 110 : 100);
+    expect(persisted.incomplete_usage).toBe(false);
+  });
+}
+
+test('background child usage survives restart without another parent turn or report', async ($, on) => {
+  let persisted: any;
+  let savedChild!: () => void;
+  const childDurable = new Promise<void>(resolve => { savedChild = resolve; });
+  usageHooks(on);
+  on('process.run', (_c, e) => {
+    if (e.argv.includes('--load')) return {value: {exitCode: 0, stderr: '', stdout: persisted ? JSON.stringify(persisted) : ''}};
+    if (e.argv.includes('smart-router-usage')) {
+      persisted = JSON.parse(e.init.stdin);
+      if (e.argv.includes('--save') && persisted.entries.some((entry: any) => entry.agent === 'background')) savedChild();
+      return {value: {exitCode: 0, stderr: '', stdout: e.argv.includes('--save') ? '' : 'Smart Routing usage'}};
+    }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: e.agentId ? 7 : 10}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await finishStep($.turn.step({turnId: 'parent', index: 0, model: 'main-model', messageCount: 1} as any));
+  await $.turn.complete({answer: 'Done', isAborted: false});
+  await finishStep($.turn.step({turnId: 'child', index: 0, agentId: 'background', model: 'child-model', messageCount: 1} as any));
+  await childDurable;
+  const before = JSON.stringify(persisted.entries);
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect(JSON.stringify(persisted.entries)).toBe(before);
+  expect(persisted.entries.map((entry: any) => entry.usage.input_tokens)).toEqual([10, 7]);
+  expect(persisted.pending_steps).toBe(0);
+  expect(persisted.incomplete_usage).toBe(false);
 });
 
 test('slow usage restore does not delay session start or inference', async ($, on) => {
@@ -303,7 +364,9 @@ test('failed usage restore never overwrites saved accounting', async ($, on) => 
   });
   await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
   await $.turn.complete({answer: 'Done', isAborted: false});
-  expect((await $.command.run({command: 'smart-router', args: 'usage'})).text).toContain('Could not read');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect((await $.command.run({command: 'smart-router', args: 'usage'})).text).toContain('Start a new task');
+  }
   expect(calls.length).toBe(1);
   expect(calls[0]).toContain('--load');
 });

@@ -1,8 +1,12 @@
 """Exercise the generated Cowork display module in the real native extension host."""
 
+import html
 import json
+import os
 import shutil
 import subprocess
+import sys
+from decimal import Decimal
 from pathlib import Path
 
 from session import Session, install_header_mod
@@ -11,6 +15,7 @@ from tests.native_claude.messages_api import messages_api
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork_routing
+from ucode.smart_routing import pricing, savings
 
 
 def test_native_cowork_stream_display(native_binary, tmp_path):
@@ -98,6 +103,13 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
         (directory / desktop.META_FILENAME).write_text(
             json.dumps({"appliedId": desktop.PROFILE_ID})
         )
+        pricing.write_price_cache(
+            pricing.price_cache_path(app / "price-cache", base),
+            {
+                selected: pricing.ModelPrice(input=Decimal("1"), output=Decimal("5")),
+                parent: pricing.ModelPrice(input=Decimal("3"), output=Decimal("15")),
+            },
+        )
         policy = {}
         _enable_header_mod(policy, install_header_mod(tmp_path / "managed-mod"))
         env = {
@@ -184,8 +196,46 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                     )
                     assert selected.removeprefix("system.ai.") in logs["result"]
                     assert "Reply with child done" in logs["result"]
+                report = session.send("/smart-router usage")
+                assert report["num_turns"] == 0
+                actual = sum(
+                    Decimal("0.000060") if request["model"] == parent else Decimal("0.000020")
+                    for request in requests
+                )
+                text = html.unescape(report["result"])
+                assert f"Actual estimated cost:   ${actual:.6f}" in text, report
+                assert (
+                    f"Baseline estimated cost: ${Decimal('0.000060') * len(requests):.6f}" in text
+                )
+                snapshots = list(savings.usage_directory(app, base, agent="cowork").glob("*.json"))
+                assert len(snapshots) == 1
+                snapshot = json.loads(snapshots[0].read_text())
+                for key in ("input_tokens", "output_tokens"):
+                    assert sum(entry["usage"][key] for entry in snapshot["entries"]) == sum(
+                        response["usage"][key] for response in replies
+                    )
+                assert snapshot["pending_steps"] == 0 and not snapshot["incomplete_usage"]
                 assert len(requests) == count
 
+        loaded = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ucode.cli",
+                "smart-router-usage",
+                "--config",
+                str(plugin / "cowork-routing.json"),
+                "--session",
+                snapshot["session_id"],
+                "--load",
+            ],
+            env={**os.environ, "HOME": str(root)},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert loaded.returncode == 0, loaded.stdout + loaded.stderr
+        assert json.loads(loaded.stdout)["entries"] == snapshot["entries"]
         assert len(requests) == len(replies)
         assert len(routing_requests) == 2
         assert all(

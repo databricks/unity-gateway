@@ -324,6 +324,18 @@ class TestHelperArgv:
             "profile": "p",
             "use_pat": False,
         }
+        from ucode.agents.desktop import claude as desktop
+
+        directory = tmp_path / "desktop/configLibrary"
+        directory.mkdir(parents=True)
+        monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
+        desktop.configure_claude_desktop(
+            model_ids=["system.ai.claude-sonnet-4-6"],
+            base_url=SHARED + "/ai-gateway/anthropic",
+            helper_command=sys.executable,
+            helper_args=["headers"],
+            custom_headers=SELECTOR,
+        )
         cowork_routing.write_plugin(tmp_path, config, None)
         native = json.loads((tmp_path / "hooks/cowork-display.json").read_text())
         argv = native["usageCommand"]

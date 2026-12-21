@@ -4266,6 +4266,8 @@ def smart_router_usage_cmd(
             raise ValueError("workspace selection does not match Cowork config")
         if selected_id := workspace_id or configured_id:
             pin(config["workspace"], selected_id)
+        if cowork_routing.active_gateway_profile(config["workspace"], selected_id) is None:
+            raise ValueError("Cowork workspace is no longer selected")
         if load:
             document = cowork_routing.read_usage(config, session)
             if document is not None:

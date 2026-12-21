@@ -9,7 +9,7 @@ import re
 import shutil
 import sys
 import time
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -449,21 +449,31 @@ def _refresh_usage_prices(config: dict, models: list[str | None]) -> None:
     if not needed or needed <= pricing.read_price_cache_keys(cache):
         return
     cache.parent.mkdir(parents=True, exist_ok=True)
-    token = _token(config)
-    v2.refresh_savings_prices(
-        _usage_workspace_key(config),
-        token,
-        services,
-        cache,
-        request_timeout=USAGE_REFRESH_TIMEOUT_SECONDS,
-    )
+    from ucode.smart_routing.session_env import SessionFileWrites
+
+    deadline = time.monotonic() + USAGE_REFRESH_TIMEOUT_SECONDS
+    # Socket timeouts do not bound trickling responses; late workers must not publish prices.
+    with closing(SessionFileWrites()) as writes:
+        routing.run_within(
+            deadline,
+            lambda: v2.refresh_savings_prices(
+                _usage_workspace_key(config),
+                _token(config),
+                services,
+                cache,
+                file_writes=writes,
+                request_timeout=max(0, deadline - time.monotonic()),
+            ),
+        )
 
 
 def usage_report(config: dict, session: str, snapshot: dict) -> str:
     """Price one Cowork usage snapshot into the shared native usage report text."""
-    from ucode.smart_routing import codex_savings
+    from ucode.smart_routing import codex_savings, pricing
 
     try:
+        if active_gateway_profile(config["workspace"], config.get("workspace_id")) is None:
+            raise ValueError("Cowork workspace is no longer selected")
         entries, pending = savings.snapshot_fields(snapshot)
         if pending is None:
             raise ValueError("pending usage steps are unknown")
@@ -491,6 +501,11 @@ def usage_report(config: dict, session: str, snapshot: dict) -> str:
                         )
                         if entry[key]:
                             models.append(entry[key])
+                if isinstance(entry.get("served"), str):
+                    # Messages translations use base GPT writes, not Claude's unsplit 1h writes.
+                    entry["served"] = routing.claude_discovery_model_id(
+                        pricing.strip_context_suffix(entry["served"])
+                    )
         _refresh_usage_prices(config, models)
         return codex_savings.render_usage_report(
             savings.usage_summary(priced, price_cache=_usage_price_cache(config)), markdown=True

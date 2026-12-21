@@ -38,15 +38,12 @@ USAGE_UNAVAILABLE = (
     "A Smart Routing usage estimate is not available yet. "
     "It requires savings enabled in a fresh session, complete usage and current endpoint prices."
 )
+_NO_COMPLETED_REQUESTS_BODY = "No completed requests yet. Run a task to see costs and savings."
 NO_COMPLETED_REQUESTS = (
-    "Smart Routing usage\n"
-    "Completed turns; current command excluded.\n"
-    "No completed requests yet. Run a task to see costs and savings."
+    "Smart Routing usage\nCompleted turns; current command excluded.\n"
+    + _NO_COMPLETED_REQUESTS_BODY
 )
-# The Markdown report has no "current command excluded" caveat and needs paragraph breaks.
-NO_COMPLETED_REQUESTS_MARKDOWN = (
-    "Smart Routing usage\n\nNo completed requests yet. Run a task to see costs and savings."
-)
+NO_COMPLETED_REQUESTS_MARKDOWN = f"Smart Routing usage\n\n{_NO_COMPLETED_REQUESTS_BODY}"
 
 
 def config_path(controls: Path) -> Path:
