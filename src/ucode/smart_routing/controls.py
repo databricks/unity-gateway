@@ -80,5 +80,11 @@ def interactive(ctx: typer.Context) -> None:
 def status() -> None:
     current = _enabled()
     for name, label in TARGETS.items():
-        value = "not yet supported" if name not in SUPPORTED else "on" if name in current else "off"
+        value = (
+            "not yet supported"
+            if name not in SUPPORTED
+            else "on (preference)"
+            if name in current
+            else "off (preference)"
+        )
         typer.echo(f"{label}: {value}")
