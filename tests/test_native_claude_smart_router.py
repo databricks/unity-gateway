@@ -179,6 +179,7 @@ def test_revert_removes_only_unchanged_generated_agents(native):
     native_claude.set_enabled(True)
     generated = native_claude._agent_path(MODEL)
     edited = native_claude._agent_path("system.ai.claude-opus-4-5")
+    generated.write_bytes(generated.read_text(encoding="utf-8").replace("\n", "\r\n").encode())
     edited.write_text("developer edits")
     native_claude.cleanup()
     assert not generated.exists()

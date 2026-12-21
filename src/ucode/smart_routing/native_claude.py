@@ -257,8 +257,10 @@ def cleanup() -> None:
     for path, digest in paths:
         if path.is_symlink() or not path.is_file():
             continue
-        content = path.read_bytes()
-        if _MARKER.encode() in content and hashlib.sha256(content).hexdigest() == digest:
+        # atomic_write_text uses platform line endings. Compare the same normalized
+        # UTF-8 text that we recorded at install time, including on Windows.
+        content = path.read_text(encoding="utf-8")
+        if _MARKER in content and hashlib.sha256(content.encode()).hexdigest() == digest:
             path.unlink()
     for path, digest in skills:
         if not path.is_symlink() and not path.parent.is_symlink() and path.is_file():
