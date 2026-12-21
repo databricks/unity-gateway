@@ -1,4 +1,4 @@
-"""CUJ9: mixed model sources, native discovery, inference, and Claude-only routing."""
+"""CUJ9: mixed model sources, native discovery, inference, and smart routing."""
 
 import json
 import re
@@ -30,7 +30,6 @@ from .helpers.constants import (
     CLAUDE_SONNET_MODEL_SERVICE,
     CODEX,
     CODEX_LUNA_MODEL_SERVICE,
-    CODING_AGENT_BY_CLI_NAME,
     COPILOT,
     SOURCE_CLAUDE_ALIAS,
     SOURCE_CODEX_ALIAS,
@@ -67,6 +66,7 @@ CODEX_MODELS = {
     SOURCE_CODEX_PROVIDER_MODEL: "GPT 6 Luna",
     CODEX_LUNA_MODEL_SERVICE: "Gpt_Luna",
     SOURCE_CODEX_ALIAS: "Codex_Decoy",
+    "system.ai.gpt-6-1-sol": "GPT-6.1-Sol",
 }
 COPILOT_MODELS = {
     CLAUDE_PROVIDER_CASE: "databricks",
@@ -94,12 +94,10 @@ def _selected_claude_source(configs):
     return claude_source, *providers[claude_source]
 
 
-def _assert_source_config(published, agent):
+def _assert_source_config(published):
     assert published["default_agent"] == "CODING_AGENT_CLAUDE_CODE", published
     configs = Workspace.agent_configs(published)
-    claude_source, claude_provider, claude_target = (
-        (None, None, None) if agent == CODEX else _selected_claude_source(configs)
-    )
+    claude_source, claude_provider, claude_target = _selected_claude_source(configs)
     sources_and_defaults = {
         "CODING_AGENT_CLAUDE_CODE": (
             [claude_source, CLAUDE_SONNET_MODEL_SERVICE, f"{SOURCE_SCHEMA}.*"],
@@ -107,9 +105,14 @@ def _assert_source_config(published, agent):
             True,
         ),
         "CODING_AGENT_CODEX": (
-            [SOURCE_CODEX_PROVIDER_MODEL, CODEX_LUNA_MODEL_SERVICE, f"{SOURCE_SCHEMA}.*"],
+            [
+                SOURCE_CODEX_PROVIDER_MODEL,
+                CODEX_LUNA_MODEL_SERVICE,
+                f"{SOURCE_SCHEMA}.*",
+                "system.ai.gpt-6-1-sol",
+            ],
             CODEX_LUNA_MODEL_SERVICE,
-            False,
+            True,
         ),
         "CODING_AGENT_GITHUB_COPILOT": (
             [
@@ -122,73 +125,53 @@ def _assert_source_config(published, agent):
         ),
     }
     assert configs.keys() == sources_and_defaults.keys(), configs
-    coding_agent = CODING_AGENT_BY_CLI_NAME[agent]
-    sources, default, routing = sources_and_defaults[coding_agent]
-    config = configs[coding_agent]
-    assert config["models"]["sources"] == sources, (coding_agent, config)
-    assert config["default_models"]["default_model"] == default, (coding_agent, config)
-    assert config["smart_routing"]["enabled"] is routing, (coding_agent, config)
-    assert config["tracing"]["enabled"] is False, (coding_agent, config)
-    if agent == COPILOT:
-        assert config["vscode_integration"]["enabled"] is False
+    for agent, (sources, default, routing) in sources_and_defaults.items():
+        config = configs[agent]
+        assert config["models"]["sources"] == sources, (agent, config)
+        assert config["default_models"]["default_model"] == default, (agent, config)
+        assert config["smart_routing"]["enabled"] is routing, (agent, config)
+        assert config["tracing"]["enabled"] is False, (agent, config)
+    assert configs["CODING_AGENT_GITHUB_COPILOT"]["vscode_integration"]["enabled"] is False
     return claude_source, claude_provider, claude_target
 
 
 @pytest.fixture(scope="class")
-def source_contract_cache():
-    return {}
-
-
-@pytest.fixture
-def source_contract(cuj, request, source_contract_cache):
-    """Validate each agent's published sources and upstream catalogs once per class."""
-    agents = [agent for agent in (CLAUDE, CODEX, COPILOT) if request.node.get_closest_marker(agent)]
-    assert len(agents) == 1, f"CUJ9 case must select exactly one agent: {agents}"
-    agent = agents[0]
-    if agent in source_contract_cache:
-        return source_contract_cache[agent]
+def source_contract(cuj):
+    """Validate the workspace's published sources and independent upstream catalogs."""
     _, workspace, _ = cuj
-    claude_source, claude_provider, claude_target = _assert_source_config(workspace.config(), agent)
-    if agent == COPILOT:
-        assert shutil.which(COPILOT), "Install the pinned Copilot CLI before running CUJ9"
-    providers = []
-    if agent != CODEX:
-        providers.append((claude_provider, claude_target))
-    if agent != CLAUDE:
-        providers.append((SOURCE_OPENAI_PROVIDER, SOURCE_OPENAI_TARGET))
+    claude_source, claude_provider, claude_target = _assert_source_config(workspace.config())
+    assert shutil.which(COPILOT), "Install the pinned Copilot CLI before running CUJ9"
     provider_targets = {}
-    for provider, target in providers:
+    for provider, target in (
+        (claude_provider, claude_target),
+        (SOURCE_OPENAI_PROVIDER, SOURCE_OPENAI_TARGET),
+    ):
         service = workspace.client.ai_gateway.get_model_provider_service(
             f"model-provider-services/{provider}"
         )
         assert service.config and service.config.allow_all_targets is not True, provider
         provider_targets[provider] = [item.model for item in service.config.targets or []]
         assert target in provider_targets[provider], provider
-    model = {
-        CLAUDE: CLAUDE_SONNET_MODEL_SERVICE,
-        CODEX: CODEX_LUNA_MODEL_SERVICE,
-        COPILOT: SOURCE_COPILOT_DEFAULT_MODEL,
-    }[agent]
-    service = workspace.client.ai_gateway.get_model_service(f"model-services/{model}")
-    assert service.name == f"model-services/{model}", model
+    for model in (
+        CLAUDE_SONNET_MODEL_SERVICE,
+        CODEX_LUNA_MODEL_SERVICE,
+        SOURCE_COPILOT_DEFAULT_MODEL,
+    ):
+        service = workspace.client.ai_gateway.get_model_service(f"model-services/{model}")
+        assert service.name == f"model-services/{model}", model
     headers = {MODEL_SERVICE_PARENT_SCHEMA_HEADER: SOURCE_SCHEMA}
-    if agent == CLAUDE:
-        payload = workspace.client.api_client.do(
-            "GET", "/ai-gateway/anthropic/v1/models", headers=headers, query={"limit": "1000"}
-        )
-        page = parse_anthropic_provider_page(payload)
-        assert not page.has_more, "CUJ9's two-model schema unexpectedly needs pagination"
-        assert {model for model, _ in page.models} == {
-            claude.discovery_model_id(SOURCE_CLAUDE_ALIAS),
-            claude.discovery_model_id(SOURCE_CODEX_ALIAS),
-        }
-    elif agent == CODEX:
-        payload = workspace.client.api_client.do(
-            "GET", "/ai-gateway/codex/v1/models", headers=headers
-        )
-        assert set(parse_codex_provider_catalog(payload)) == {SOURCE_CODEX_ALIAS}
-    source_contract_cache[agent] = (claude_source, provider_targets)
-    return source_contract_cache[agent]
+    payload = workspace.client.api_client.do(
+        "GET", "/ai-gateway/anthropic/v1/models", headers=headers, query={"limit": "1000"}
+    )
+    page = parse_anthropic_provider_page(payload)
+    assert not page.has_more, "CUJ9's two-model schema unexpectedly needs pagination"
+    assert {model for model, _ in page.models} == {
+        claude.discovery_model_id(SOURCE_CLAUDE_ALIAS),
+        claude.discovery_model_id(SOURCE_CODEX_ALIAS),
+    }
+    payload = workspace.client.api_client.do("GET", "/ai-gateway/codex/v1/models", headers=headers)
+    assert set(parse_codex_provider_catalog(payload)) == {SOURCE_CODEX_ALIAS}
+    return claude_source, provider_targets
 
 
 @pytest.fixture(autouse=True)
@@ -292,8 +275,8 @@ class TestModelSources(BaseCujTest):
     def test_sources_codex_discovers_mixed_models_and_uses_custom_default(self, cuj):
         """Scenario: configure Codex, inspect model/list and /model, then complete a file task.
 
-        Expected: both inventories contain exactly the MPS deep link, custom service, and
-        compatible schema-wildcard model. The custom default serves inference without routing.
+        Expected: both inventories contain the configured models and the custom default
+        serves inference with Smart Router enabled.
         """
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
@@ -317,7 +300,6 @@ class TestModelSources(BaseCujTest):
             tui.exit_normally()
         assert_completed_task_model(session, CODEX, task.value, CODEX_LUNA_MODEL_SERVICE)
         assert_inference_evidence(recorder, checkpoint, CODEX, task, CODEX_LUNA_MODEL_SERVICE)
-        _assert_no_routes(recorder, checkpoint)
 
     @pytest.mark.copilot
     @pytest.mark.tui
@@ -419,8 +401,8 @@ class TestModelSources(BaseCujTest):
     def test_sources_codex_inference_on_each_source_model(self, cuj, model):
         """Scenario: configure and run a Codex exec file task on each mixed-source model.
 
-        Expected: every deep link, custom service, and schema-wildcard selection produces
-        a completed native answer and successful exact-model gateway inference without routing.
+        Expected: every configured selection produces a completed native answer and
+        successful exact-model gateway inference.
         """
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
@@ -441,7 +423,6 @@ class TestModelSources(BaseCujTest):
         task.assert_headless_answer(CODEX, result)
         assert_completed_task_model(session, CODEX, task.value, model)
         assert_inference_evidence(recorder, checkpoint, CODEX, task, model)
-        _assert_no_routes(recorder, checkpoint)
 
     # TODO(AIGTWY-5588): investigate GPT luna on Copilot. The gateway rejects the
     # provider-service gpt-6-luna request with 400 "Unsupported native_api_type for
@@ -475,7 +456,7 @@ class TestModelSources(BaseCujTest):
     @pytest.mark.claude
     @pytest.mark.tui
     def test_sources_claude_routing_response_selects_an_expanded_source(self, cuj, source_contract):
-        """Scenario: configure the Claude-only managed router and delegate a real TUI file task.
+        """Scenario: configure Claude's managed router and delegate a real TUI file task.
 
         Expected: at least one routing request occurs, every routes:select response is HTTP 200
         and selects an offered source model, and the native child and parent both finish.

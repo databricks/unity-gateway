@@ -282,7 +282,11 @@ ALL_INTEGRATION_LANES = [
 ]
 
 # dedicated-cuj pins a newer Codex for the smart-routing and model-discovery CUJ files.
-CUJ_CODEX_0171 = {"test_cuj4_smart_routing.py", "test_cuj7_model_discovery.py"}
+CUJ_CODEX_0171 = {
+    "test_cuj4_smart_routing.py",
+    "test_cuj7_model_discovery.py",
+    "test_cuj9_model_sources.py",
+}
 
 # Every agent the integration conftest knows: collection keeps all of them, so an agent
 # a lane opts into via UG_INTEGRATION_AGENTS is still visible to the planner.

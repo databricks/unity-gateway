@@ -102,9 +102,9 @@ the temporary Anthropic compatibility path after the rollback window.
 
 `test_cuj9_model_sources.py` uses
 `https://dbc-93fdd3cb-4b13.cloud.databricks.com`, workspace `7474659962444308`.
-Its 14 cases cover native discovery and default inference for Claude Code, Codex,
+Its 15 cases cover native discovery and default inference for Claude Code, Codex,
 and Copilot CLI, explicit inference on every expanded model, and one routed
-Claude child. Smart routing is enabled only for Claude Code. Codex and Copilot
+Claude child. Smart routing is expected for Claude Code and Codex; Copilot
 tasks must send no routing requests.
 
 Copilot explicit inference on each source model is currently skipped (gap): the gateway
@@ -114,10 +114,10 @@ Re-enable it once that route is fixed (AIGTWY-5588).
 | Agent | Explicit MPS deep link | Explicit model service | Wildcard |
 | --- | --- | --- | --- |
 | Claude Code | `ug_e2e.providers.bedrock_runtime.us.anthropic.claude-haiku-5-5` | `ug_e2e.models.claude_sonnet` | `ug_e2e.other_models.*` includes both aliases |
-| Codex | `ug_e2e.providers.openai.gpt-6-luna` | `ug_e2e.models.gpt_luna` | `ug_e2e.other_models.*` includes only `codex_decoy` |
+| Codex | `ug_e2e.providers.openai.gpt-6-luna` | `ug_e2e.models.gpt_luna` and `system.ai.gpt-6-1-sol` | `ug_e2e.other_models.*` includes only `codex_decoy` |
 | Copilot CLI | `ug_e2e.providers.bedrock_runtime.us.anthropic.claude-haiku-5-5` | `system.ai.gpt-6-luna` (hosted) | `ug_e2e.providers.openai.*` adds the qualified GPT model |
 
-Each source contributes distinct models, so wildcard expansion cannot hide a
+Each source contributes distinct model IDs, so wildcard expansion cannot hide a
 missing explicit source. Claude and Codex default to their custom model services;
 Copilot defaults to the hosted GPT service. Copilot requires names such as
 `gpt-6-luna`; aliases such as `gpt_luna` are incompatible with its model classifier.
@@ -133,12 +133,11 @@ the TUI request recorder to pair `routes:select` with an HTTP 200 response selec
 an offered source model. It also requires completed child and parent answers.
 
 The workspace directly publishes CodingAgentConfig
-`coding-agent-configs/d55f1e06-54bf-42cd-9b2c-19db77da968f`, created on 2026-11-16,
-with the sources and defaults above. Claude is the default agent, tracing is off
-for all three agents, and Copilot VS Code integration is off. Each case validates its own
-agent's settings and catalogs; Claude and Copilot also require matching provider sources.
-Codex source and catalog checks run only for Codex cases. The suite reads this live
-configuration; it does not load a local configuration artifact.
+`coding-agent-configs/d55f1e06-54bf-42cd-9b2c-19db77da968f`, created on 2026-11-16.
+The Codex Sol source and smart-routing setting above require a workspace config update.
+Claude is the default agent, tracing is off for all three agents, and Copilot VS Code
+integration is off. The suite reads and validates this live configuration; it does not load a
+local configuration artifact.
 The CUJ service principal needs access to the workspace and named services.
 Tests never change the published configuration, services, or grants.
 Claude discovery requires the exact source-model picker inventory with no Auto row
@@ -147,7 +146,7 @@ under the managed default preset.
 Direct API probes on 2026-11-16 verified inference with the Anthropic catalog's
 `anthropic-aigw-e6dfbcac-ug_e2e.other_models.codex_decoy` alias when the request
 includes `x-databricks-use-coding-agent-mode: true`, which UG sets automatically.
-11 of the 14 cases are active; the three `test_sources_copilot_inference_on_each_source_model`
+12 of the 15 cases are active; the three `test_sources_copilot_inference_on_each_source_model`
 cases are skipped (gap) pending AIGTWY-5588. The qualified OpenAI provider
 model succeeds at `/ai-gateway/codex/v1/responses`, but Copilot's configured
 `/ai-gateway/mlflow/v1/responses` path rejects its native API type.
