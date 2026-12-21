@@ -183,6 +183,12 @@ UG adds its fixed routing hooks to the published
 `hooks` entries; a disabled hooks policy remains authoritative. Other configure modes follow the
 table below.
 
+When the workspace enables Codex smart routing, a routed session can select its own preset or
+pass `--enable-smart-routing` and use the published hooks. For example, Isaac's
+`SMART_ROUTER_CONFIG_VERSION` still determines which prompts get routed. If the hooks are
+missing, UG uses launch-time hooks. If an installed hook fails validation, UG warns and starts
+Codex with routing off.
+
 When `DATABRICKS_BEARER_COMMAND` supplies the session token, `ug codex` uses launch-time
 routing hooks so the command can refresh the token. These require policy to allow launch-time
 hooks, and Codex may prompt for approval.

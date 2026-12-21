@@ -1442,6 +1442,43 @@ class TestSubcommandRouting:
         assert _routing_env() == env_before
 
     @pytest.mark.parametrize(
+        ("workspace_routing", "version", "routed", "managed_hooks"),
+        [
+            (True, smart_routing_config.SUBAGENT_ONLY_V0, True, True),
+            (False, smart_routing_config.SUBAGENT_ONLY_V0, True, False),
+            (True, smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY, False, False),
+        ],
+        ids=["isaac-preset", "no-workspace-opt-in", "ineligible-preset"],
+    )
+    def test_codex_workspace_hook_approval_preserves_launch_selection(
+        self, monkeypatch, workspace_routing, version, routed, managed_hooks
+    ):
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(cli_mod.codex_agent, "agent_version", lambda *_a, **_kw: "0.171.0")
+        monkeypatch.setattr(codex_admin, "available", lambda: True)
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
+        monkeypatch.setenv("SMART_ROUTER_NAME", "isaac-recipe")
+        managed = {"enabled_agents": {"codex": {"smart_routing_enabled": workspace_routing}}}
+        observed = []
+        with _launch_policy_patches(managed) as calls:
+            calls["launch"].side_effect = lambda *_a, options, **_kw: observed.append(
+                (
+                    options.launch_smart_routing,
+                    options.codex_managed_hooks,
+                    _routing_env(),
+                    os.environ["SMART_ROUTER_NAME"],
+                )
+            )
+            result = runner.invoke(app, ["codex"])
+
+        assert result.exit_code == 0, result.output
+        assert observed == [
+            (routed, managed_hooks, _version_routing_env(version, "codex"), "isaac-recipe")
+        ]
+
+    @pytest.mark.parametrize("selector", ["managed", "preset"])
+    @pytest.mark.parametrize(
         ("problem", "reason"),
         [
             ("disabled", "disabled by administrator policy"),
@@ -1450,7 +1487,7 @@ class TestSubcommandRouting:
         ],
     )
     def test_workspace_codex_starts_without_routing_when_hooks_are_unavailable(
-        self, monkeypatch, tmp_path, problem, reason
+        self, monkeypatch, tmp_path, problem, reason, selector
     ):
         import tomlkit
 
@@ -1493,6 +1530,10 @@ class TestSubcommandRouting:
         managed = {"enabled_agents": {"codex": {"smart_routing_enabled": True}}}
         with _launch_policy_patches(managed) as calls:
             calls["launch"].side_effect = launch
+            if selector == "preset":
+                monkeypatch.setenv(
+                    "SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ONLY_V0
+                )
             result = runner.invoke(app, ["codex"])
 
         assert result.exit_code == 0, result.output

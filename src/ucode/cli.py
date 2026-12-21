@@ -5435,9 +5435,8 @@ def _launch_tool(
             config_catalog = None
         # Managed smart routing overrides individual routing env vars, but not the flag or a known
         # version. Its version is applied right before launch, after the launch options below.
-        managed_smart_routing_applies = (
-            _managed_smart_routing_enabled(managed, tool) and not routing_chosen
-        )
+        workspace_routing_enabled = _managed_smart_routing_enabled(managed, tool)
+        managed_smart_routing_applies = workspace_routing_enabled and not routing_chosen
         # Checked before the managed version is applied, which consumes the selector. A version
         # that leaves this agent unrouted makes the launch a plain one: no skills, hooks, or note.
         # The flag sets routing_chosen, so at most one of these holds.
@@ -5662,6 +5661,7 @@ def _launch_tool(
                     provider=provider,
                 ),
                 managed_routing=managed_smart_routing_applies,
+                workspace_routing_enabled=workspace_routing_enabled,
             )
             relayed = codex_auth.relayed
             routing_unavailable = codex_auth.routing_unavailable

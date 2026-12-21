@@ -187,18 +187,28 @@ def test_managed_wait_cap_without_readable_controls(
 
 
 @pytest.mark.parametrize(
-    ("workspace_routing", "command", "bearer", "custom_oauth", "managed"),
+    ("workspace_routing", "command", "bearer", "custom_oauth", "managed", "managed_default"),
     [
-        pytest.param(True, "", "", None, True, id="workspace"),
-        pytest.param(False, "", "", None, False, id="flag-only"),
-        pytest.param(True, "broker", "", None, False, id="broker"),
-        pytest.param(True, "broker", "static", None, True, id="static-bearer"),
-        pytest.param(True, "broker", "", {"profile": "saved"}, False, id="cli-profile-broker"),
-        pytest.param(True, "broker", "", SDK_OAUTH, True, id="sdk-oauth"),
+        pytest.param(True, "", "", None, True, True, id="workspace"),
+        pytest.param(True, "", "", None, True, False, id="workspace-preset"),
+        pytest.param(False, "", "", None, False, False, id="flag-only"),
+        pytest.param(True, "broker", "", None, False, True, id="broker"),
+        pytest.param(True, "broker", "static", None, True, True, id="static-bearer"),
+        pytest.param(
+            True, "broker", "", {"profile": "saved"}, False, True, id="cli-profile-broker"
+        ),
+        pytest.param(True, "broker", "", SDK_OAUTH, True, True, id="sdk-oauth"),
     ],
 )
 def test_app_server_uses_one_hook_source(
-    monkeypatch, tmp_path, workspace_routing, command, bearer, custom_oauth, managed
+    monkeypatch,
+    tmp_path,
+    workspace_routing,
+    command,
+    bearer,
+    custom_oauth,
+    managed,
+    managed_default,
 ):
     from ucode.agents import codex
     from ucode.agents.args import LaunchOptions
@@ -238,7 +248,8 @@ def test_app_server_uses_one_hook_source(
         parent_schema=None,
         relayed=False,
         routed=True,
-        managed_routing=workspace_routing,
+        managed_routing=managed_default,
+        workspace_routing_enabled=workspace_routing,
     )
     assert auth.routing_unavailable is None
     with pytest.raises(SystemExit):

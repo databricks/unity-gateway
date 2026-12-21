@@ -2947,6 +2947,7 @@ def launch_relay_and_routing(
     relayed: bool,
     routed: bool,
     managed_routing: bool,
+    workspace_routing_enabled: bool,
 ) -> LaunchAuth:
     """Choose the launch credentials and report why smart routing must be disabled."""
     auth = LaunchAuth(relayed=relayed, login_checked=False, routing_unavailable=None)
@@ -2960,11 +2961,13 @@ def launch_relay_and_routing(
             auth,
             routing_unavailable="Smart routing is unavailable with a ChatGPT subscription relay.",
         )
-    if managed_routing:
+    approved_routed_launch = workspace_routing_enabled and routed and not auth.relayed
+    if managed_routing or approved_routed_launch:
         try:
-            agents.ensure_minimum_version(
-                AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
-            )
+            if managed_routing:
+                agents.ensure_minimum_version(
+                    AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
+                )
             if routed:
                 from ucode.smart_routing import codex_admin
 
