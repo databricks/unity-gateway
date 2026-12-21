@@ -1,0 +1,182 @@
+"""Published Codex hook admission and per-launch routing behavior."""
+
+import json
+import os
+
+import pytest
+import tomlkit
+
+from ucode import cli, managed_files
+from ucode.constants import ENABLE_SUBAGENT_ROUTING_ENV_VAR
+from ucode.smart_routing import codex_admin, session_env, v2
+
+WS = "https://example.databricks.com"
+PYTHON = "/opt/ug/bin/python"
+CLI = "/usr/bin/databricks"
+
+
+def test_managed_policy_detection_and_foreign_hook(tmp_path, monkeypatch):
+    path = tmp_path / "requirements.toml"
+    monkeypatch.setattr(managed_files, "CODEX_SYSTEM_REQUIREMENTS_PATH", path)
+    monkeypatch.setattr(codex_admin, "_protected", lambda _path: None)
+    monkeypatch.setattr(codex_admin, "_protected_runtime", lambda _path, **_kw: None)
+    monkeypatch.setattr(codex_admin, "_protected_cli", lambda _path: None)
+    monkeypatch.setattr(codex_admin, "_runtime", lambda: (PYTHON, CLI))
+    assert not codex_admin.available()
+    hooks = codex_admin.hook_groups(PYTHON, CLI)
+    foreign = {"hooks": [{"type": "command", "command": "/admin/check"}]}
+    hooks["PreToolUse"].insert(0, foreign)
+    path.write_text(tomlkit.dumps({"hooks": hooks}))
+    assert codex_admin.available()
+    monkeypatch.setattr(codex_admin, "_runtime", lambda: ("/unsafe/python", CLI))
+    with pytest.raises(RuntimeError, match="protected shared UG installation"):
+        codex_admin.available()
+    monkeypatch.setattr(codex_admin, "_runtime", lambda: (PYTHON, CLI))
+    hooks["PreToolUse"].pop()
+    path.write_text(tomlkit.dumps({"hooks": hooks}))
+    with pytest.raises(RuntimeError, match="Invalid managed"):
+        codex_admin.available()
+
+
+def test_hook_runtime_rejects_unprotected_file(tmp_path):
+    unsafe = tmp_path / "python"
+    unsafe.write_text("unsafe")
+    with pytest.raises(RuntimeError, match="root-owned|writable"):
+        codex_admin._protected_runtime(unsafe)
+
+
+@pytest.mark.parametrize(
+    ("tree", "owner", "expected"),
+    [
+        ({10: (20, "sh"), 20: (30, "codex"), 30: (1, "ug")}, 30, True),
+        ({10: (20, "sh"), 20: (30, "codex"), 30: (40, "node"), 40: (1, "ug")}, 40, True),
+        ({10: (20, "sh"), 20: (40, "codex"), 40: (1, "shell")}, 30, False),
+        ({10: (20, "sh"), 20: (40, "other"), 40: (1, "ug")}, 30, False),
+    ],
+)
+def test_hook_requires_bound_codex_ancestry(monkeypatch, tree, owner, expected):
+    monkeypatch.setattr(codex_admin.os, "getppid", lambda: 10)
+    monkeypatch.setattr(codex_admin, "_parent", tree.__getitem__)
+    assert codex_admin._owns_hook(owner) is expected
+
+
+def test_launch_data_is_bounded_and_contains_no_executable(monkeypatch):
+    monkeypatch.setattr(codex_admin.os, "getpid", lambda: 42)
+    value = json.loads(
+        codex_admin.launch_data(
+            {"workspace": WS, "profile": "p"}, ["model"], prompt_route_launch=True
+        )
+    )
+    assert value["pid"] == 42
+    assert value["models"] == ["model"]
+    assert set(value) == {
+        "protocol",
+        "pid",
+        "host",
+        "profile",
+        "use_pat",
+        "provider",
+        "model_location",
+        "models",
+        "prompt_route_launch",
+    }
+    with pytest.raises(ValueError):
+        codex_admin.launch_data(
+            {"workspace": "https://user:password@host"}, [], prompt_route_launch=False
+        )
+
+
+def test_launch_env_and_toggle_remain_scoped(tmp_path, monkeypatch):
+    monkeypatch.delenv(codex_admin.LAUNCH_ENV, raising=False)
+    env = {}
+    controls = session_env.start_session(env, directory=tmp_path)
+    data = codex_admin.launch_data({"workspace": WS}, ["model"], prompt_route_launch=False)
+    with v2._managed_codex_launch_env(data):
+        assert os.environ[codex_admin.LAUNCH_ENV] == data
+        session_env.set_session_environment({ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"}, env=env)
+        assert os.environ[codex_admin.LAUNCH_ENV] == data
+        session_env.set_session_environment({}, env=env)
+        assert json.loads(controls.read_text()) == {}
+    assert codex_admin.LAUNCH_ENV not in os.environ
+
+
+def test_dispatch_uses_fixed_cli_and_launch_data(tmp_path, monkeypatch):
+    monkeypatch.setattr(codex_admin, "_owns_hook", lambda _pid: True)
+    monkeypatch.setattr(codex_admin, "_protected_cli", lambda _path: None)
+    monkeypatch.setattr(codex_admin, "_protected_runtime", lambda _path, **_kw: None)
+    monkeypatch.setattr(codex_admin.sys, "argv", ["codex_admin", "route-subagent", CLI])
+    monkeypatch.setattr(codex_admin.os, "getpid", lambda: 42)
+    monkeypatch.setenv(
+        codex_admin.LAUNCH_ENV,
+        codex_admin.launch_data(
+            {"workspace": WS, "profile": "p"}, ["model"], prompt_route_launch=False
+        ),
+    )
+    controls = session_env.start_session(directory=tmp_path)
+    assert controls.exists()
+    calls = []
+    monkeypatch.setattr(
+        cli, "codex_router_hook_cmd", lambda event, **kwargs: calls.append((event, kwargs))
+    )
+    from ucode import databricks, tls
+
+    monkeypatch.setattr(tls, "apply", lambda: None)
+    monkeypatch.setattr(databricks, "_read_databricks_cli_version", lambda _path: (1, 0, 0))
+    monkeypatch.setattr(databricks, "_DISCOVERED_DATABRICKS_CLIS_ORDERED", None)
+    for key in (
+        "PATH",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "PYTHONUSERBASE",
+        "DATABRICKS_BEARER_COMMAND",
+        "PYTHONNOUSERSITE",
+    ):
+        monkeypatch.setenv(key, os.environ.get(key, ""))
+    codex_admin.main()
+    assert calls[0][0] == "route-subagent"
+    assert calls[0][1]["host"] == WS
+    assert calls[0][1]["model"] == ["model"]
+    assert databricks.databricks_cli_path() == CLI
+
+
+def test_managed_app_server_launch_uses_only_published_hooks(monkeypatch, tmp_path):
+    from ucode.agents import codex
+
+    monkeypatch.setattr(codex_admin, "available", lambda: True)
+    monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", "")
+    monkeypatch.setenv("UCODE_SMART_ROUTER_PYTHON", "")
+    monkeypatch.setenv("OAUTH_TOKEN", "")
+    monkeypatch.setenv(codex_admin.LAUNCH_ENV, "outer-session")
+    monkeypatch.setenv("UG_SKIP_CODEX_CATALOG_BUILD", "1")
+    captured = {}
+
+    def handoff(argv):
+        captured["argv"] = argv
+        captured["launch"] = json.loads(os.environ[codex_admin.LAUNCH_ENV])
+        raise SystemExit(0)
+
+    monkeypatch.setattr(v2, "exec_or_spawn", handoff)
+    monkeypatch.setattr(v2, "codex_app_server_session_directory", lambda: tmp_path)
+    monkeypatch.setattr(v2, "prune_stale_codex_app_server_sessions", lambda: None)
+    monkeypatch.setattr(v2, "mark_codex_app_server_session", lambda _path: None)
+    with pytest.raises(SystemExit):
+        v2.launch_codex(
+            {"workspace": WS, "codex_models": ["model"]},
+            ["app-server"],
+            binary="codex",
+            start_model="model",
+            render_overlay=codex.render_overlay,
+        )
+    assert captured["launch"]["host"] == WS
+    assert captured["launch"]["pid"] == os.getpid()
+    assert not any("hooks.PreToolUse=" in arg for arg in captured["argv"])
+    assert os.environ[codex_admin.LAUNCH_ENV] == "outer-session"
+
+
+def test_rejects_script_as_databricks_cli(tmp_path, monkeypatch):
+    script = tmp_path / "databricks"
+    script.write_text("#!/bin/sh\nexit 0\n")
+    monkeypatch.setattr(codex_admin, "_protected_runtime", lambda *_args, **_kwargs: None)
+    with pytest.raises(RuntimeError, match="native executable"):
+        codex_admin._protected_cli(script)

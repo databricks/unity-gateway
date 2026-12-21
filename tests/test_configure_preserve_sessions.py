@@ -41,6 +41,11 @@ def _raw_config(*, claude_config: dict | None = None, codex_config: dict | None 
 def published_env(monkeypatch, tmp_path):
     """Isolated Linux environment for `ug configure --global --preserve-sessions` managed runs."""
     from ucode.agents.desktop import setup as desktop_setup
+    from ucode.smart_routing import codex_admin
+
+    monkeypatch.setattr(
+        codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+    )
 
     for module, name in (
         (config_io_mod, "_dry_run"),

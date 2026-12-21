@@ -370,6 +370,7 @@ def build_codex(
     include_provider: bool = True,
     include_mcp_servers: bool = True,
     catalog_path: Path | None = None,
+    published_hooks: bool = False,
 ) -> tuple[ownership.Composed, ownership.Composed]:
     table = ownership.load_table("codex")
     entry = _agent_entry(manifest, "codex")
@@ -397,6 +398,36 @@ def build_codex(
         features=features,
         ug_table_names={("mcp_servers",): req_mcp_names},
     )
+    if published_hooks:
+        from ucode.smart_routing import codex_admin
+
+        native = _native(entry, "codex", "requirements") or {}
+        if "allow_managed_hooks_only" in native:
+            requirements.doc["allow_managed_hooks_only"] = native["allow_managed_hooks_only"]
+        native_features = native.get("features")
+        if isinstance(native_features, dict) and "hooks" in native_features:
+            requirements.doc.setdefault("features", {})["hooks"] = native_features["hooks"]
+        applied = {
+            path
+            for path, present in (
+                ("allow_managed_hooks_only", "allow_managed_hooks_only" in native),
+                (
+                    "features.hooks",
+                    isinstance(native_features, dict) and "hooks" in native_features,
+                ),
+            )
+            if present
+        }
+        requirements.items = [item for item in requirements.items if item.path not in applied]
+        requirements.items.extend(
+            ownership.ReportItem(ownership.APPLIED, path) for path in sorted(applied)
+        )
+        try:
+            codex_admin.add_hooks(requirements.doc)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise ManagedRunError(
+                EXIT_USAGE, f"Cannot provision managed Codex routing: {exc}"
+            ) from exc
     default_model = managed_default_model(manifest, "codex")
     config_ug_values: dict = {}
     if default_model:
@@ -1238,7 +1269,7 @@ def plan_agents(
                     # reference to a missing file.
                     plan.files[machine_catalog] = json.dumps(catalog, indent=2) + "\n"
             requirements, settings = build_codex(
-                manifest, workspace, codex_mcp, catalog_path=catalog_path
+                manifest, workspace, codex_mcp, catalog_path=catalog_path, published_hooks=True
             )
             for composed, path in ((requirements, req_path), (settings, cfg_path)):
                 for dotted in _strip_nulls(composed.doc):

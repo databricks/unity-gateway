@@ -95,6 +95,15 @@ On Windows, monitor the app's **Device install status**, not just the device Syn
 pilot detects `C:\Program Files\UnityGateway\provisioned.json`, written after provisioning finishes.
 If the marker already exists, Intune may report Installed without running the new package.
 
+For a published Codex configuration, global configure also publishes fixed UG hooks in native
+`requirements.toml`. The UG Python installation and Databricks CLI must be administrator-owned
+and protected from ordinary-user writes. The CLI must be a native binary in the shared runtime,
+`/usr/local/bin`, `/usr/bin`, or `/opt/homebrew/bin` (Windows: `UnityGateway/bin`). Configure
+fails if the runtime is unsafe. Published administrator hooks and hook restrictions remain in
+force; a policy disabling hooks also disables routing hooks. Reconfigure rebuilds this file from
+the current published configuration, and `--preserve-sessions` defers changes to it. Managed hooks
+apply only to routed `ug codex` sessions; other Codex launches do not activate UG routing.
+
 ## 5. Verify as a developer
 
 After Windows installation, restart or sign out and back in so terminals inherit the machine PATH.
