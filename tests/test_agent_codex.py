@@ -2783,22 +2783,41 @@ class TestCodexManagedConfig:
             codex.CODEX_MODEL_CATALOG_PATH
         )
 
-    def test_skip_env_var_leaves_the_global_build_unchanged(self, tmp_path, monkeypatch):
+    def test_skip_env_var_skips_the_global_build(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
         system_path = self._system_config_path(managed_path)
-        builds = []
+        managed_files.set_machine_wide_only(True)
         monkeypatch.setattr(
-            codex, "prepare_codex_catalog", lambda *a, **k: builds.append(a) or self.CATALOG
+            codex,
+            "prepare_codex_catalog",
+            lambda *a, **k: pytest.fail("the catalog must not be rebuilt"),
         )
         monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
-        managed_files.set_machine_wide_only(True)
 
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
-        assert len(builds) == 1
-        assert read_toml_safe(system_path)["model_catalog_json"] == str(catalog_path)
-        assert json.loads(catalog_path.read_text()) == self.CATALOG
+        # A first run names no catalog, so Codex never reads a reference to a missing file.
+        assert "model_catalog_json" not in read_toml_safe(system_path)
+        assert not catalog_path.exists()
+
+        monkeypatch.delenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR)
+        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **k: self.CATALOG)
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        system_before = system_path.read_bytes()
+        catalog_before = catalog_path.read_bytes()
+        monkeypatch.setattr(
+            codex,
+            "prepare_codex_catalog",
+            lambda *a, **k: pytest.fail("the catalog must not be rebuilt"),
+        )
+        monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        # A later run keeps the catalog an earlier run built and its reference.
+        assert system_path.read_bytes() == system_before
+        assert catalog_path.read_bytes() == catalog_before
         assert not config_path.exists()
 
     def test_skip_env_var_leaves_the_system_catalog_as_is(self, tmp_path, monkeypatch):

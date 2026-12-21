@@ -35,6 +35,7 @@ from ucode import managed_files, ownership
 from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
 from ucode.agents.codex_catalog import prepare_codex_catalog
+from ucode.codex_config import skip_codex_catalog_build
 from ucode.config_io import is_dry_run
 from ucode.databricks import (
     fetch_databricks_token_without_reauth,
@@ -1098,7 +1099,14 @@ def plan_agents(
             machine_catalog = codex_machine_catalog_path()
             static = _codex_static_models(manifest)
             catalog_path = machine_catalog if static else None
-            if static:
+            if skip_codex_catalog_build(static, None, None):
+                # Keep the catalog an earlier run built, and its reference, exactly as they are.
+                kept_catalog = read_managed_file(machine_catalog)
+                if kept_catalog is None:
+                    catalog_path = None
+                else:
+                    plan.files[machine_catalog] = kept_catalog
+            elif static:
                 try:
                     catalog = prepare_codex_catalog(
                         codex_agent.SPEC["binary"], static, workspace=workspace, get_token=get_token
