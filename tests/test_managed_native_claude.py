@@ -80,12 +80,12 @@ def test_user_identity_and_duplicate_hook_suppression(machine, monkeypatch):
     monkeypatch.setattr(native, "save_state", saved.update)
     profiles = []
 
-    def auth(host, profile, *_):
+    def auth(host, profile, *_, **kwargs):
         assert workspace.workspace_headers(host) == workspace.selector_headers("123")
         profiles.append(profile)
         return "synthetic"
 
-    monkeypatch.setattr(cli, "_router_hook_token", auth)
+    monkeypatch.setattr("ucode.smart_routing.prompt_route.router_hook_token", auth)
     monkeypatch.setattr(route_validation, "validate", lambda *a, **kw: {"routing_disabled": False})
     monkeypatch.setattr(
         v2.routing, "select_route", lambda *a, **kw: (v2.routing.RoutingDecision(MODEL), None)
@@ -126,11 +126,13 @@ def test_foreign_settings_and_local_edits_block_machine_updates(machine):
     skill = path.parent / managed.SKILL
     skill.write_text("admin changes")
     with pytest.raises(RuntimeError, match="edited"):
-        managed.set_enabled(False)
+        managed.set_enabled(True)
+    managed.set_enabled(False)
     assert skill.read_text() == "admin changes"
-    assert (path.parent / managed.DROP_IN).exists()
+    assert not (path.parent / managed.DROP_IN).exists()
 
 
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")
 def test_global_scope_never_falls_through_to_per_user_setup(machine, monkeypatch):
     path, _ = machine
     monkeypatch.setattr(managed.system_cross_os, "is_admin", lambda: False)

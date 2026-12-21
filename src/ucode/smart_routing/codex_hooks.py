@@ -43,12 +43,12 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
         "SessionStart": [
             {
                 "matcher": "startup|resume|clear",
-                "hooks": [_routing_command_hook(session_argv)],
+                "hooks": [routing_command_hook(session_argv)],
             }
         ],
         "SubagentStart": [
             {
-                "hooks": [_routing_command_hook(subagent_argv)],
+                "hooks": [routing_command_hook(subagent_argv)],
             }
         ],
     }
@@ -80,7 +80,7 @@ def _pre_tool_use_hook_group(state: dict, *, available_models: list[str] | None 
     )
     return {
         "matcher": "Agent|.*spawn_agent$",
-        "hooks": [_routing_command_hook(route_argv, status="Routing subagent model")],
+        "hooks": [routing_command_hook(route_argv, status="Routing subagent model")],
     }
 
 
@@ -89,7 +89,7 @@ def _wait_hook_group(state: dict) -> dict:
     # ends in wait_agent does not get its timeout_ms rewritten.
     return {
         "matcher": "^(?:multi_agent_v\\d+__)?wait_agent$",
-        "hooks": [_routing_command_hook(_routing_hook_argv(state, "wait-agent"))],
+        "hooks": [routing_command_hook(_routing_hook_argv(state, "wait-agent"))],
     }
 
 
@@ -134,7 +134,7 @@ def route_args(state: dict, models: list[str]) -> list[str]:
     return [*args, "--model-location", location] if location else args
 
 
-def _routing_command_hook(argv: list[str], *, status: str | None = None) -> dict:
+def routing_command_hook(argv: list[str], *, status: str | None = None) -> dict:
     hook = {
         "type": "command",
         "command": shlex.join(argv),
