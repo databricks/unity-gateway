@@ -12,6 +12,8 @@ Tests live in `tests/`.
 
 - Run the full test suite with `uv run pytest`.
 - Run focused tests with `uv run pytest tests/<file>.py`.
+- Tests under `tests/e2e_cuj`, `tests/integration`, and `tests/cloud_integration` exercise real
+  behavior and never use pytest `monkeypatch`; `test_live_suites_do_not_use_pytest_monkeypatch` enforces this.
 - Run e2e tests with `UCODE_TEST_WORKSPACE=<db_workspace_url> uv run pytest tests/test_e2e.py -v`.
 - When you fix a failing test, add a new file to `tests/failure_log/` (format in its `README.md`; never add entries to a shared file or index) classifying it as a caught regression (the fix was in `src/`), a change detector (a correct change broke an implementation-coupled test and the fix was in the test) or a test bug (it failed with no product change). Do not write tests that only detect change or depend on their run: exact log or UI wording beyond what users rely on, call order of internal helpers, private data layout, collection-time randomness (`uuid4()`, timestamps) in test ids, or terminal-width-dependent output assertions.
 - Run the lint gate (ruff check + ruff format check + ty) with `just lint`; `just fix` autofixes. These are the same checks CI's `Checks` job runs. Without `just` installed, use `uvx --from rust-just just lint`, or run the underlying `uv run ruff ...` / `uv run ty ...` commands directly.
@@ -52,7 +54,7 @@ Tests live in `tests/`.
   because a prompt requests it. Native recovery and agent planning can produce extra calls.
   Require relevant evidence and validate every matching call; use exact counts only when
   cardinality is the contract being tested, such as routing disabled or one selection per response.
-- Never trigger a workflow with `pull_request_target`; `tests/test_integration_contract.py` rejects it. Use `pull_request` for checks that need no secrets. For checks that need secrets on fork PRs, use the default-branch `issue_comment` workflows. Only members/owners may request a run that executes PR code with CI secrets (as in `fork-integration.yml`), after reviewing the changes. Review commands that run no PR code (`ug-review.yml`) may also let GitHub-classified `CONTRIBUTOR`s request their own PR; first-time contributors need a member.
+- Never trigger a workflow with `pull_request_target`; `tests/test_integration_contract.py` rejects it. Use `pull_request` for checks that need no secrets. For checks that need secrets on fork PRs, use the default-branch `issue_comment` workflows. Only members/owners may request a run that executes PR code with CI secrets (as in `fork-integration.yml`), after reviewing the changes. Only members/owners may request `/ug-review`. On forks, run Open Code Review only. Polly has shell access and must skip fork heads before authentication.
 - Request integration with a plain-text `/integration-test <sha>` comment containing the full 40-character reviewed head SHA, not a short hash or commit link. A push to any branch in a fork requires a fresh comment.
 - Do not modify generated or lock files unless the dependency graph intentionally changes.
 

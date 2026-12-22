@@ -50,11 +50,13 @@ from ucode.agents import (
     note_user_scope_over_managed_config,
     opencode_family,
     refuse_user_scope_over_managed_files,
+    request_skip_agent_installs,
     request_vscode_code,
     request_vscode_with_copilot,
     resolve_gemini_provider_model,
     resolve_launch_model,
     resolve_provider_models,
+    skip_agent_installs,
 )
 from ucode.agents import antigravity as antigravity_agent
 from ucode.agents import claude as claude_agent
@@ -1861,7 +1863,9 @@ def _configure_workspace_command(
                 or parent_schema
                 or check_gateway_endpoint(resolved, tool_name)
             ):
-                if not install_tool_binary(tool_name, strict=False):
+                if not install_tool_binary(tool_name, strict=False) and not skip_agent_installs():
+                    # Under --skip-installs a missing binary already warned; the settings
+                    # files are still written so they're in place when the agent is installed.
                     failure_reasons[tool_name] = "agent installation failed"
                     continue
                 configured = configure_selected_tools(
@@ -3017,9 +3021,19 @@ def _sync_claude_cowork_plugin(
     if "claude" not in configured_tools | set(current_state.get("mcp_clients") or []):
         return
 
-    user_mcp_servers = list(current_state.get("mcp_servers") or [])
+    user_mcp_servers = [
+        server
+        for server in (current_state.get("mcp_servers") or [])
+        if isinstance(server, dict) and "claude" in (server.get("clients") or [])
+    ]
     if managed_mcp_servers is None:
         managed_mcp_servers = load_managed_mcp_servers(current_state, {"claude"})
+    else:
+        managed_mcp_servers = [
+            server
+            for server in managed_mcp_servers
+            if isinstance(server, dict) and "claude" in (server.get("clients") or [])
+        ]
     from ucode.agents.desktop.setup import configure_claude_code_plugin, configure_claude_cowork
 
     mcp_servers = [*user_mcp_servers, *managed_mcp_servers]
@@ -3162,9 +3176,12 @@ def mcp_add(
             if requested_agents
             else existing_scope
         )
-        add_mcp_command(location=location, services=selected, agents=scope)
+        # Inferred scope (no --agents) still warns about configured-but-missing clients.
+        extra_kwargs = {"warn_missing_clients": True} if existing_scope is not None else {}
+        add_mcp_command(location=location, services=selected, agents=scope, **extra_kwargs)
         added = True
-        _sync_claude_cowork_plugin()
+        if scope is None or "claude" in scope:
+            _sync_claude_cowork_plugin()
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
@@ -3202,7 +3219,8 @@ def mcp_remove(
     )
     try:
         remove_mcp_command(agents=requested_agents)
-        _sync_claude_cowork_plugin()
+        if requested_agents is None or "claude" in requested_agents:
+            _sync_claude_cowork_plugin()
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
@@ -5010,7 +5028,11 @@ def _configure_managed_mcp_servers(
         agents = set(only_agents)
     else:
         agents = {tool for tool in managed_enabled_tools(managed) if tool in MCP_CLIENTS}
-        if "cursor" in (load_state().get("mcp_clients") or []):
+        # Cursor has no CodingAgentConfig entry yet, so auto-include an installed Cursor CLI/IDE
+        # for user-scope managed MCP sync without requiring a prior `ug mcp add --agents cursor`.
+        if "cursor" in (load_state().get("mcp_clients") or []) or (
+            not machine_wide_only() and "cursor" in available_mcp_clients()
+        ):
             agents.add("cursor")
         agents.update(extra_agents or ())
     try:
@@ -7037,6 +7059,16 @@ def configure(
             "without it clears the mark. Ignored with --user.",
         ),
     ] = False,
+    skip_installs: Annotated[
+        bool,
+        typer.Option(
+            "--skip-installs",
+            help="Never install, update, or downgrade a coding agent, so a provisioning script "
+            "can write the settings files before the agents are installed. Configure still "
+            "writes every config it can and warns, per agent, about anything it couldn't set up "
+            "because the agent isn't installed.",
+        ),
+    ] = False,
     verbose: Annotated[
         str,
         typer.Option(
@@ -7111,6 +7143,7 @@ def configure(
         raise typer.Exit(2)
     set_preserve_sessions(preserve_sessions)
     request_managed_config_target(principal, groups)
+    request_skip_agent_installs(skip_installs)
     if global_scope and not user_scope:
         # Raises typer.Exit when the workspace publishes an agent configuration; otherwise the
         # merge below runs as before.
@@ -7136,6 +7169,7 @@ def configure(
         except BaseException:
             set_preserve_sessions(False)
             request_managed_config_target()
+            request_skip_agent_installs(False)
             raise
     try:
         if global_scope and user_scope:
@@ -7426,6 +7460,7 @@ def configure(
         set_machine_wide_only(False)
         request_mdm_os(None)
         request_managed_config_target()
+        request_skip_agent_installs(False)
 
 
 def _validate_override_target(

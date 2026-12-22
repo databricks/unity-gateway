@@ -5,7 +5,7 @@ complete a real child task, correlate the child's model with the router decision
 parent completed on its configured model. Component and CLI-hook tests cover disabled routing,
 explicit child models, and router failure. Live Desktop coverage does not test those bypass cases,
 legacy hook migration, or manual opt-in with a missing legacy catalog. Component tests cover
-legacy hook migration, catalog model IDs, the missing catalog and fallback validation.
+legacy and interpreter hook migration, catalog model IDs, the missing catalog and fallback validation.
 
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance
@@ -22,6 +22,8 @@ Smart Router demo and doctor have [component coverage](../README.md) only.
 Live acceptance still requires real sign-in, recipe eligibility and model access,
 paired task outcomes, router selections and correlated worker and reviewer usage.
 Offline checks cannot establish actual spend or quality on customer workloads.
+Dotted provider-source price-key isolation and old-cache refetch have component coverage;
+no live price-cache migration journey has been run locally.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
@@ -1769,6 +1771,7 @@ test_ug_codex_model_discovery.py        # unmanaged scenarios 10, 12, 14
 test_ug_configure_managed.py            # stubbed static model list/catalog pointer, no agent selector, saved-config replay, --user best-effort apply
 test_ug_configure_managed_models.py     # stubbed model sources, smart-routing banner, Codex fallback metadata
 test_ug_configure_managed_mcp.py        # stubbed managed MCP list
+test_ug_configure_skip_installs.py       # --global --mdm --skip-installs with agents hidden, then installed; settings written, nothing installed; needs both CLIs
 test_ug_configure_managed_skills.py     # stubbed managed skills: download, coexist, reconcile away
 test_ug_configure_managed_lifecycle.py  # none -> A -> B -> MPS -> none: reconcile, clear on MPS/no-config
 test_installation.py                   # fresh installed package
@@ -2713,8 +2716,9 @@ comment removes the label and reruns the gate; manually adding the label does no
 
 The separate comment-triggered `/ug-review` workflow runs the pinned Open Code Review
 action through the Databricks gateway's Anthropic route. Adding `ug-review` or `code-review` also
-requests review on in-repository PRs. Members can request reviews on any PR; GitHub-classified
-`CONTRIBUTOR`s can request them on their own PR. `/integration-test <sha>` requires a member
+requests review on in-repository PRs. Only members and owners can request `/ug-review`.
+Fork PRs get Open Code Review only. Polly requires an in-repository head.
+`/integration-test <sha>` requires a member
 or owner and the full 40-character reviewed head SHA because it runs PR code with CI secrets.
 `../test_comment_command_authorization.py` covers the job
 conditions with synthetic events, including bare and SHA-bearing commands whose syntax is
@@ -3118,11 +3122,12 @@ eight-digit hashes, clean fallback descriptions, preserved explicit descriptions
 context hints. Shared unwrapping checks leave malformed aliases unchanged. Native TUI rendering
 is not covered by these component checks.
 Launch fallback, workspace-cache isolation, and wildcard configure failures lack dedicated
-component coverage. Dedicated CUJ9 adds 14 installed-agent cases for mixed sources and
-qualified MPS inference on its separate workspace. Smart routing is enabled only for
-Claude Code. The workspace directly publishes its configuration as of 2026-11-16;
+component coverage. Dedicated CUJ9 collects 23 installed-agent cases for mixed sources,
+qualified MPS inference and native Claude/Codex savings usage on its separate workspace.
+The published configuration enables smart routing only for Claude Code; the usage cases
+explicitly enable it for both. The workspace directly publishes its configuration as of 2026-11-16;
 tests validate it without a local configuration artifact. Claude and Codex use custom
-defaults, while Copilot uses hosted `system.ai.gpt-6-luna`. 11 of the 14 cases are active;
+defaults, while Copilot uses hosted `system.ai.gpt-6-luna`. 20 of the 23 cases are active;
 the three Copilot per-source inference cases are skipped (gap) pending AIGTWY-5588.
 These are implemented assertions, not a live pass. See the
 [CUJ9 published configuration and run command](../e2e_cuj/README.md#model-sources-in-cuj9).
@@ -3131,6 +3136,7 @@ These are implemented assertions, not a live pass. See the
 | --- | --- |
 | Claude, Codex, and Copilot discovery and defaults | Exact native Claude/Codex picker inventories without an Auto row under the managed default, Codex model/list, active Copilot registry IDs and wire providers, followed by completed native TUI tasks on custom Claude/Codex or hosted Copilot defaults and exact-model HTTP 200 inference |
 | Explicit inference on every source model | Hidden-value tasks on MPS deep links, custom model services, schema wildcards and a provider wildcard; Codex and Copilot send no routing request |
+| Claude and Codex Smart Router usage on each source | Completed exact-model TUI inference, then the native usage pane or completed native tool result without an unavailable estimate |
 | Claude-only delegated task | At least one routing request; every `routes:select` request names the task, offers Claude models from the expanded catalog, and has its own HTTP 200 response selecting one offered model. Native recovery may issue additional requests; the child and parent must complete their answers |
 
 Antigravity MCP web-search evidence compares homepage slash variants and ignores

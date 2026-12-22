@@ -368,6 +368,37 @@ class TestConfigureManagedMcpSync:
         assert not called
         assert "cursor-ide" in result.output
 
+    @pytest.mark.parametrize(
+        ("machine_only", "installed", "expect_cursor"),
+        [
+            (False, ["claude", "cursor"], True),
+            (False, ["claude"], False),
+            (True, ["claude", "cursor"], False),
+        ],
+        ids=["bare-or-user-with-cursor", "bare-or-user-without-cursor", "global-skips-cursor"],
+    )
+    def test_configure_managed_mcp_auto_includes_installed_cursor(
+        self, monkeypatch, machine_only, installed, expect_cursor
+    ):
+        from ucode import cli as cli_mod
+
+        seen: dict[str, set[str]] = {}
+        monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": WS})
+        monkeypatch.setattr(cli_mod, "machine_wide_only", lambda: machine_only)
+        monkeypatch.setattr(cli_mod, "available_mcp_clients", lambda: list(installed))
+        monkeypatch.setattr(
+            cli_mod,
+            "reconcile_managed_mcp_servers",
+            lambda _managed, agents: seen.update(agents=agents) or [],
+        )
+
+        cli_mod._configure_managed_mcp_servers(
+            {"enabled_agents": {"claude": {}}, "mcp_servers": {"sources": ["system.ai.dbsql"]}}
+        )
+
+        expected = {"claude", "cursor"} if expect_cursor else {"claude"}
+        assert seen["agents"] == expected
+
 
 class TestWriteUserMcpServers:
     def test_batched_add_remove_preserves_user_entries(self, tmp_path, monkeypatch):

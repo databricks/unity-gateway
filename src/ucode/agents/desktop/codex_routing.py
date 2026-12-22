@@ -47,8 +47,8 @@ def _home() -> Path:
     )
 
 
-def _user_group(workspace_id: str | None) -> dict:
-    argv = [os.path.abspath(sys.executable), "-I", "-m", _MODULE]
+def _user_group(workspace_id: str | None, *, interpreter: str | None = None) -> dict:
+    argv = [os.path.abspath(interpreter or sys.executable), "-I", "-m", _MODULE]
     if workspace_id:
         argv.extend(["--workspace-id", workspace.validate_workspace_id(workspace_id)])
     return codex_hooks.spawn_hook_group(argv)
@@ -60,18 +60,14 @@ def _owned_group(group: dict) -> bool:
         command_key = "command_windows" if sys.platform == "win32" else "command"
         command = hook[command_key]
         argv = shlex.split(command, posix=sys.platform != "win32")
-        module_index = argv.index("-m")
-        if argv[module_index + 1] != _MODULE or "-I" not in argv[:module_index]:
+        interpreter = argv[0]
+        if sys.platform == "win32" and interpreter.startswith('"') and interpreter.endswith('"'):
+            interpreter = interpreter[1:-1]
+        if not os.path.isabs(interpreter):
             return False
         workspace_index = argv.index("--workspace-id") if "--workspace-id" in argv else None
         workspace_id = argv[workspace_index + 1] if workspace_index is not None else None
-        expected = _user_group(workspace_id)
-        expected_hook = expected["hooks"][0]
-        expected_argv = shlex.split(expected_hook[command_key], posix=sys.platform != "win32")
-        if len(argv) != len(expected_argv) or argv[1:] != expected_argv[1:]:
-            return False
-        expected_hook[command_key] = command
-        return len(group["hooks"]) == 1 and hook.get("type") == "command" and group == expected
+        return group == _user_group(workspace_id, interpreter=interpreter)
     except (AttributeError, IndexError, KeyError, RuntimeError, TypeError, ValueError):
         return False
 

@@ -577,6 +577,13 @@
         "total": 85
       }
     },
+    "cursor-cli-e2e": {
+      "Cursor CLI loopback E2E": {
+        "setup": 45,
+        "run": 30,
+        "total": 60
+      }
+    },
     "vscode-extension": {
       "VS Code extension": {
         "setup": 25,
@@ -1758,6 +1765,33 @@
           "total": 132.0
         },
         "limited_sample": false,
+        "total_only": 0
+      },
+      "ci/cursor-cli-e2e/Cursor CLI loopback E2E": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C2584",
+        "p50": {
+          "setup": 11.0,
+          "run": 6.0,
+          "total": 17.0
+        },
+        "p95": {
+          "setup": 11.0,
+          "run": 6.0,
+          "total": 17.0
+        },
+        "p99": {
+          "setup": 11.0,
+          "run": 6.0,
+          "total": 17.0
+        },
+        "observed_max": {
+          "setup": 11.0,
+          "run": 6.0,
+          "total": 17.0
+        },
+        "limited_sample": true,
         "total_only": 0
       },
       "ci/vscode-extension/VS Code extension": {

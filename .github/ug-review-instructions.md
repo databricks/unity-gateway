@@ -19,6 +19,10 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    refactored should already have coverage before the refactor. Flag dead or redundant code,
    unnecessary branches, duplicated helpers, agent-specific logic in shared orchestration, and
    private helpers called across module boundaries. Prefer an existing helper or module boundary.
+   Model services (UC three-part names, `catalog.schema.name`) and model provider services share
+   one code path. Identify provider services by their four-part FQN (`catalog.schema.provider.model`,
+   where the model part may contain dots) where possible. Flag new branching on source type or
+   name shape, and do not suggest adding it.
    Before adding a proxy, background service, or request-rewriting layer, compare native agent
    settings, hooks, and existing launch controls. Name a concrete simpler alternative and the
    debugging or startup cost it avoids; do not ban proxies when the native path cannot work.
@@ -64,6 +68,10 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    For model discovery or catalog changes, check wildcard sources such as `system.ai.*` as well
    as explicit IDs, preserving usable picker names and defaults after expansion. For cloud/region
    detection, include Arclets when affected; do not assume one VM environment covers them.
+   Endpoint names with a `databricks-` prefix, including `system.ai.databricks-*`, are deprecated
+   and not valid model endpoint names. Do not ask to preserve, alias, or special-case them, and do
+   not flag their removal as a regression. Flag new code that adds `databricks-` handling, and
+   encourage removing existing support.
    Request only relevant cases missing from existing coverage, not a new exhaustive matrix.
 5. **Follow the complete stateful user journey.** Reason about repeated runs and transitions:
    workspace A to B, personal to managed configuration, one agent to another, configure to

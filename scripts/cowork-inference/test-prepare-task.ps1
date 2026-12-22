@@ -83,7 +83,7 @@ try {
     if (-not $task.prompt.Contains($task.expectedFile) -or $task.prompt.Contains($task.expected) -or
         (Get-Content -LiteralPath $task.expectedFile -Raw) -cne $task.expected -or
         (Split-Path -Parent $task.expectedFile) -cne $task.folder -or
-        $task.expected -cnotmatch '^file-proof-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$') {
+        $task.expected -cnotmatch '^[0-9a-f]{6}$') {
         throw 'File task must identify its selected file without exposing the answer'
     }
 } finally {

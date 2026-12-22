@@ -211,21 +211,61 @@ def test_workspace_policy_cannot_be_disabled_by_user(home, personal):
 
 
 def test_old_interpreter_hook_is_replaced_and_its_trust_removed(home, personal, monkeypatch):
-    current = desktop._user_group(None)
-    old = json.loads(json.dumps(current))
+    selector = "123"
+    state.save_state({**state.load_state(), "workspace_id": selector})
+    current = desktop._user_group(selector)
+    with monkeypatch.context() as old_install:
+        old_install.setattr(sys, "executable", str(home.parent / "old installation" / "python"))
+        old = desktop._user_group(selector)
     command_key = "command_windows" if sys.platform == "win32" else "command"
-    argv = shlex.split(old["hooks"][0][command_key], posix=sys.platform != "win32")
-    argv[0] = str(home.parent / "previous-ug-python")
-    old["hooks"][0][command_key] = (
-        subprocess.list2cmdline(argv) if sys.platform == "win32" else shlex.join(argv)
-    )
     config_io.atomic_write_json(home / "hooks.json", {"hooks": {"PreToolUse": [OTHER, old]}})
     revoked = []
     monkeypatch.setattr(approval, "forget", lambda *args: revoked.append(args))
-    desktop._sync_user_hook(current)
+    monkeypatch.setattr(desktop, "_configuration", lambda *args: ({}, [], False))
+    desktop.configure(opt_in=True)
     groups = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"]
     assert groups == [OTHER, current]
-    assert len(revoked) == 1
+    assert revoked == [(home / "hooks.json", old["matcher"], old["hooks"][0][command_key])]
+    assert personal == [(home / "hooks.json", current["matcher"], current["hooks"][0][command_key])]
+
+
+@pytest.mark.parametrize("change", ["mixed_interpreters", "extra_argument", "matcher", "foreign"])
+def test_modified_interpreter_hook_is_never_replaced_or_trusted(
+    home, personal, monkeypatch, change
+):
+    with monkeypatch.context() as old_install:
+        old_install.setattr(sys, "executable", str(home.parent / "old installation" / "python"))
+        old = desktop._user_group("123")
+    hook = old["hooks"][0]
+    if change == "mixed_interpreters":
+        other_key = "command" if sys.platform == "win32" else "command_windows"
+        hook[other_key] = desktop._user_group("123")["hooks"][0][other_key]
+    elif change == "extra_argument":
+        hook["command"] += " --unexpected"
+    elif change == "matcher":
+        old["matcher"] = "other"
+    else:
+        hook["command"] = "echo foreign"
+    config_io.atomic_write_json(home / "hooks.json", {"hooks": {"PreToolUse": [OTHER, old]}})
+    before = (home / "hooks.json").read_bytes()
+    with pytest.raises(RuntimeError, match="modified Desktop routing hook"):
+        desktop._sync_user_hook(desktop._user_group("123"))
+    assert (home / "hooks.json").read_bytes() == before
+    assert not personal
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_old_interpreter_group_checks_both_platform_commands(home, monkeypatch, platform):
+    with monkeypatch.context() as old_install:
+        old_install.setattr(sys, "executable", str(home.parent / "old installation" / "python"))
+        old = desktop._user_group("123")
+    with monkeypatch.context() as native:
+        native.setattr(sys, "platform", platform)
+        assert desktop._owned_group(old)
+        mixed = json.loads(json.dumps(old))
+        key = "command" if platform == "win32" else "command_windows"
+        mixed["hooks"][0][key] = desktop._user_group("123")["hooks"][0][key]
+        assert not desktop._owned_group(mixed)
 
 
 def _legacy_group(home):
