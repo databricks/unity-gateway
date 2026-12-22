@@ -5,7 +5,7 @@ complete a real child task, correlate the child's model with the router decision
 parent completed on its configured model. Component and CLI-hook tests cover disabled routing,
 explicit child models, and router failure. Live Desktop coverage does not test those bypass cases,
 legacy hook migration, or manual opt-in with a missing legacy catalog. Component tests cover
-legacy hook migration, the missing catalog and fallback validation.
+legacy hook migration, catalog model IDs, the missing catalog and fallback validation.
 
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance

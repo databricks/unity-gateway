@@ -292,12 +292,7 @@ def _models(settings: dict, state: dict, policy: dict) -> list[str]:
         return codex_hooks.routing_models(state)
     catalog = json.loads(Path(reference).read_bytes())
     visible = catalog_slugs(catalog, required_visibility=ModelVisibility.LIST)
-    native = set(visible + catalog_slugs(catalog, required_visibility=ModelVisibility.HIDE))
-    return [
-        name
-        for name in configured or codex_hooks.routing_models(state)
-        if name in visible and codex_routing.codex_model_id(name) in native
-    ]
+    return [name for name in configured or codex_hooks.routing_models(state) if name in visible]
 
 
 def _configuration(
@@ -499,6 +494,8 @@ def _route(
         available_models=candidates,
         audit_decision=True,
         show_notice=False,
+        bundled_catalog=not bool(settings.get("model_catalog_json")),
+        allowed_models=frozenset(candidates) if settings.get("model_catalog_json") else None,
         deadline=deadline,
     )
     if not result or time.monotonic() >= deadline or state != _desktop_state():

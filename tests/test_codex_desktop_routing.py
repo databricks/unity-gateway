@@ -135,7 +135,7 @@ def test_configure_applies_workspace_policy_without_persisting_user_opt_in(
     assert " -I -m ucode.agents.desktop.codex_routing" in command
     assert desktop.ENABLED_STATE_KEY not in state.load_state()
     managed_files.set_config_scope("global")
-    assert _run(_payload(home), monkeypatch, capsys)["model"] == "gpt-6-sol"
+    assert _run(_payload(home), monkeypatch, capsys)["model"] == MODEL
     codex.write_tool_config(
         resolve_state(_publish(False, user=scope == "user"), state.load_state(), "codex")
     )
@@ -610,7 +610,7 @@ def test_published_global_routes_fresh_employee_without_user_hooks(
     assert not gateway
     assert _run(payload, monkeypatch, capsys, managed=True) == {
         **payload["tool_input"],
-        "model": "gpt-6-sol",
+        "model": MODEL,
     }
     assert databricks.databricks_cli_path() == str(Path("/opt/ug/bin/databricks"))
     assert gateway[0][:3] == (WS, None, False)
@@ -634,7 +634,7 @@ def test_manual_on_after_global_install_without_routing(home, gateway, monkeypat
     assert machine_catalog.read_bytes() == original
     catalog = json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_bytes())
     assert catalog["models"][0]["multi_agent_tools_in_code_mode"]
-    assert _run(_payload(home), monkeypatch, capsys)["model"] == "gpt-6-sol"
+    assert _run(_payload(home), monkeypatch, capsys)["model"] == MODEL
 
 
 def test_approval_failure_does_not_enable_personal_routing(home, personal, monkeypatch):
@@ -659,6 +659,83 @@ def test_router_failure_leaves_native_spawn_unchanged(home, personal, gateway, m
     monkeypatch.setattr(routing, "select_route", lambda *args, **kwargs: (None, "unavailable"))
     assert _run(_payload(home), monkeypatch, capsys) is None
     assert len(gateway) == 1
+
+
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize("hidden_alias", [False, True])
+def test_desktop_routes_visible_explicit_catalog_model(
+    home, personal, monkeypatch, capsys, managed, hidden_alias
+):
+    terra = "system.ai.gpt-6-1-terra"
+    if managed:
+        _install_machine_policy(home, monkeypatch, True)
+        path = managed_config.MANAGED_CONFIG_PATH
+        path.write_text(path.read_text().replace(MODEL, terra))
+        catalog_path = published_agent_config.codex_machine_catalog_path()
+    else:
+        codex.write_tool_config(state.load_state())
+        state.save_state({**state.load_state(), "codex_models": [terra]})
+        catalog_path = codex.CODEX_MODEL_CATALOG_PATH
+        config = config_io.read_toml_safe(home / "config.toml")
+        config["model_catalog_json"] = str(catalog_path)
+        config_io.write_toml_file(home / "config.toml", config)
+    entries = [{"slug": terra, "visibility": "list"}]
+    if hidden_alias:
+        entries.append({"slug": "gpt-6.1-terra", "visibility": "hide"})
+    config_io.atomic_write_json(catalog_path, {"models": entries})
+    monkeypatch.setattr(prompt_route, "router_hook_token_with_deadline", lambda *args: "test")
+    monkeypatch.setattr(
+        routing,
+        "select_route",
+        lambda *args, **kwargs: (routing.RoutingDecision(model=terra, rationale="match"), None),
+    )
+    if not managed:
+        desktop.configure(opt_in=True)
+    payload = _payload(home, tool="spawn_agent")
+    assert _run(payload, monkeypatch, capsys, managed=managed) == {
+        **payload["tool_input"],
+        "model": terra,
+    }
+
+
+def test_explicit_catalog_rejects_unoffered_router_model(home, personal, monkeypatch, capsys):
+    codex.write_tool_config(state.load_state())
+    config = config_io.read_toml_safe(home / "config.toml")
+    config["model_catalog_json"] = str(codex.CODEX_MODEL_CATALOG_PATH)
+    config_io.write_toml_file(home / "config.toml", config)
+    config_io.atomic_write_json(codex.CODEX_MODEL_CATALOG_PATH, _catalog())
+    monkeypatch.setattr(prompt_route, "router_hook_token_with_deadline", lambda *args: "test")
+    monkeypatch.setattr(
+        routing,
+        "select_route",
+        lambda *args, **kwargs: (
+            routing.RoutingDecision(model="system.ai.gpt-6-1-terra", rationale="match"),
+            None,
+        ),
+    )
+    desktop.configure(opt_in=True)
+    assert _run(_payload(home), monkeypatch, capsys) is None
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_desktop_without_explicit_catalog_uses_bundled_model_alias(
+    home, personal, monkeypatch, capsys, managed
+):
+    terra = "system.ai.gpt-6-1-terra"
+    if managed:
+        _install_machine_policy(home, monkeypatch, True, static=False)
+    else:
+        codex.write_tool_config(state.load_state())
+    state.save_state({**state.load_state(), "codex_models": [terra]})
+    if not managed:
+        desktop.configure(opt_in=True)
+    monkeypatch.setattr(prompt_route, "router_hook_token_with_deadline", lambda *args: "test")
+    monkeypatch.setattr(
+        routing,
+        "select_route",
+        lambda *args, **kwargs: (routing.RoutingDecision(model=terra, rationale="match"), None),
+    )
+    assert _run(_payload(home), monkeypatch, capsys, managed=managed)["model"] == "gpt-6.1-terra"
 
 
 def test_global_without_static_list_uses_cli_discovery(home, gateway, monkeypatch, capsys):

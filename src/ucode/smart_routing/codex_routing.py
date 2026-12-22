@@ -169,6 +169,7 @@ def route_pre_tool_use(
     provider: str | None = None,
     show_notice: bool = True,
     bundled_catalog: bool = True,
+    allowed_models: frozenset[str] | None = None,
     deadline: float | None = None,
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
@@ -277,6 +278,12 @@ def route_pre_tool_use(
                     attachment_context=attachments,
                     **({"provider": provider} if provider else {}),
                 )
+            if (
+                decision is not None
+                and allowed_models is not None
+                and decision.model not in allowed_models
+            ):
+                return None, "router selected a model it was not offered"
             # An in-budget pick is an answer, so its refusal is enforced even if the gate lands late.
             if commit(deadline, lambda: True):
                 settled = (task, decision) if decision is not None else None
