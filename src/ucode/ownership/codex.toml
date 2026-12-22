@@ -95,3 +95,10 @@ note = "Use `models.sources`. Unity Gateway names its model catalog here when th
 path = "mcp_servers"
 class = "shared_table"
 note = "Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. Your entries with the same names are dropped."
+
+[[config]]
+path = "hooks.state"
+class = "conditionally_reserved"
+feature = "smart_routing"
+in_managed_file = false
+note = "Native hook trust is scoped to a handler hash; UG removes only its own Desktop handler record."

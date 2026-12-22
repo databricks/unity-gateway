@@ -1,0 +1,1023 @@
+"""Desktop configuration, native trust and spawn behavior in isolated Codex homes."""
+
+import base64
+import io
+import json
+import os
+import shlex
+import subprocess
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+
+import pytest
+import tomlkit
+from typer.testing import CliRunner
+
+from ucode import (
+    cli,
+    config_io,
+    databricks,
+    managed_config,
+    managed_files,
+    published_agent_config,
+    state,
+)
+from ucode.agents import codex, model_sources
+from ucode.agents.desktop import codex_hook_approval as approval
+from ucode.agents.desktop import codex_routing as desktop
+from ucode.managed_resolve import resolve_state
+from ucode.os_compatibility.system_cross_os import windows_system32_dir
+from ucode.smart_routing import codex_admin, prompt_route, routing
+from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+WS = "https://example.databricks.com"
+MODEL = "system.ai.gpt-6-sol"
+OTHER = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo other"}]}
+ON = ["chatgpt-desktop-smart-routing", "on"]
+
+
+def _publish(enabled, *, user=False, static=True, sources=None):
+    config = {
+        "models": {"model_services": [MODEL]},
+        "smart_routing": {"enabled": enabled},
+    }
+    if not static:
+        config.pop("models")
+    if sources is not None:
+        config["models"] = {"sources": sources}
+    raw = {"enabled_agents": [{"agent": "CODING_AGENT_CODEX", "config": config}]}
+    config_io.atomic_write_json(
+        managed_config.USER_MANAGED_CONFIG_PATH if user else managed_config.MANAGED_CONFIG_PATH,
+        {"workspace": WS, "config": raw},
+    )
+    return managed_config.normalize_managed_config(raw)
+
+
+def _catalog():
+    return {
+        "models": [
+            {
+                "slug": MODEL,
+                "visibility": "list",
+                "multi_agent_version": "v2",
+                "tool_mode": "code_mode_only",
+            },
+            {"slug": "gpt-6-sol", "visibility": "hide"},
+            {"slug": "excluded", "visibility": "list"},
+        ]
+    }
+
+
+@pytest.fixture
+def home(monkeypatch, tmp_path):
+    home = tmp_path / ".codex"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.delenv(codex_admin.LAUNCH_ENV, raising=False)
+    monkeypatch.setattr(
+        codex_admin, "policy_path", lambda: managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+    )
+    monkeypatch.setattr(
+        codex, "codex_system_config_path", lambda: managed_files.CODEX_SYSTEM_CONFIG_PATH
+    )
+    monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "backup")
+    monkeypatch.setattr(codex, "agent_version", lambda _: "0.179.0")
+    monkeypatch.setattr(codex, "relay_model_services", lambda *a, **kw: [])
+    monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: _catalog())
+    monkeypatch.setattr(codex, "_explicit_configure", True)
+    monkeypatch.setattr(desktop, "validate_codex_catalog", lambda *args: None)
+    return home
+
+
+@pytest.fixture
+def personal(home, monkeypatch):
+    config_io.write_toml_file(home / "config.toml", codex.render_overlay(WS))
+    config_io.atomic_write_json(home / "hooks.json", {"hooks": {"PreToolUse": [OTHER]}})
+    state.save_state({"workspace": WS, "profile": "personal", "codex_models": [MODEL]})
+    approvals = []
+    monkeypatch.setattr(approval, "approve", lambda *args: approvals.append(args))
+    monkeypatch.setattr(approval, "forget", lambda *args: None)
+    return approvals
+
+
+def _configure_scope(home, monkeypatch, scope):
+    def replace(path, text):
+        assert path.is_relative_to(home.parent)
+        if text is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+    monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.LINUX)
+    monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.LINUX)
+    monkeypatch.setattr(managed_files, "_config_scope", scope)
+    monkeypatch.setattr(managed_files, "_explicit_managed_command", "ug configure")
+    monkeypatch.setattr(managed_files, "_privileged_replace", replace)
+    monkeypatch.setattr(managed_files, "_sudo_replace", replace)
+    monkeypatch.setattr(managed_files, "_privileged_remove", lambda path: replace(path, None))
+
+
+@pytest.mark.parametrize("scope", ["global", "user"])
+def test_configure_applies_workspace_policy_without_persisting_user_opt_in(
+    home, personal, monkeypatch, scope, gateway, capsys
+):
+    _configure_scope(home, monkeypatch, scope)
+    state.save_config_scope(scope)
+    if scope == "global":
+        (home / "config.toml").unlink()
+    codex.write_tool_config(
+        resolve_state(_publish(True, user=scope == "user"), state.load_state(), "codex")
+    )
+    groups = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"]
+    assert len(groups) == 2 and groups[0] == OTHER
+    command = groups[1]["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
+    assert personal == [(home / "hooks.json", groups[1]["matcher"], command)]
+    assert " -I -m ucode.agents.desktop.codex_routing" in command
+    assert desktop.ENABLED_STATE_KEY not in state.load_state()
+    managed_files.set_config_scope("global")
+    assert _run(_payload(home), monkeypatch, capsys)["model"] == MODEL
+    codex.write_tool_config(
+        resolve_state(_publish(False, user=scope == "user"), state.load_state(), "codex")
+    )
+    assert json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"] == [OTHER]
+
+
+def test_manual_on_is_workspace_scoped_and_reconfigure_preserves_other_hooks(home, personal):
+    runner = CliRunner()
+    codex.write_tool_config(state.load_state())
+    assert not personal
+    result = runner.invoke(cli.app, ON)
+    assert result.exit_code == 0, result.output
+    assert state.load_state()[desktop.ENABLED_STATE_KEY]
+    original = (home / "hooks.json").read_bytes()
+    codex.write_tool_config(state.load_state())
+    assert (home / "hooks.json").read_bytes() == original
+    assert len(json.loads(original)["hooks"]["PreToolUse"]) == 2
+    assert codex.revert_legacy_shared_config()
+    assert json.loads((home / "hooks.json").read_text()) == {"hooks": {"PreToolUse": [OTHER]}}
+
+
+@pytest.mark.parametrize("scope", ["global", "user"])
+def test_personal_opt_in_only_enables_user_catalog(home, personal, monkeypatch, scope):
+    _configure_scope(home, monkeypatch, scope)
+    state.save_config_scope(scope)
+    state.save_state(
+        {**state.load_state(), desktop.ENABLED_STATE_KEY: True, "codex_static_models": [MODEL]}
+    )
+    codex.write_tool_config(state.load_state())
+    user_catalog = json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_bytes())
+    assert user_catalog["models"][0]["multi_agent_tools_in_code_mode"]
+    machine_catalog = codex._managed_catalog_path()
+    if scope == "global":
+        assert (
+            "multi_agent_tools_in_code_mode"
+            not in json.loads(machine_catalog.read_bytes())["models"][0]
+        )
+    else:
+        assert not machine_catalog.exists()
+
+
+def test_disabled_desktop_routing_does_not_enable_code_mode_catalog_tools(home, personal):
+    state.save_state({**state.load_state(), "codex_static_models": [MODEL]})
+    codex.write_tool_config(state.load_state())
+    catalog = json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_bytes())
+    assert not catalog["models"][0].get("multi_agent_tools_in_code_mode", False)
+
+
+def test_manual_off_clears_opt_in_hook_and_trust(home, personal, monkeypatch):
+    codex.write_tool_config(state.load_state())
+    assert CliRunner().invoke(cli.app, ON).exit_code == 0
+    revoked = []
+    monkeypatch.setattr(approval, "forget", lambda *args: revoked.append(args))
+    runner = CliRunner()
+    result = runner.invoke(cli.app, ["chatgpt-desktop-smart-routing", "off"])
+    assert result.exit_code == 0, result.output
+    assert state.load_state()[desktop.ENABLED_STATE_KEY] is False
+    assert len(revoked) == 1
+    assert json.loads((home / "hooks.json").read_text()) == {"hooks": {"PreToolUse": [OTHER]}}
+    result = runner.invoke(cli.app, ["chatgpt-desktop-smart-routing", "status"])
+    assert result.exit_code == 0 and "off for this workspace" in result.output
+
+
+def test_workspace_policy_cannot_be_disabled_by_user(home, personal):
+    _publish(True)
+    codex.write_tool_config(state.load_state())
+    before = (home / "hooks.json").read_bytes()
+    result = CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "off"])
+    assert result.exit_code == 1
+    assert "enabled by workspace policy" in result.output
+    assert (home / "hooks.json").read_bytes() == before
+    assert desktop.ENABLED_STATE_KEY not in state.load_state()
+
+
+def test_old_interpreter_hook_is_replaced_and_its_trust_removed(home, personal, monkeypatch):
+    selector = "123"
+    state.save_state({**state.load_state(), "workspace_id": selector})
+    current = desktop._user_group(selector)
+    with monkeypatch.context() as old_install:
+        old_install.setattr(sys, "executable", str(home.parent / "old installation" / "python"))
+        old = desktop._user_group(selector)
+    command_key = "command_windows" if sys.platform == "win32" else "command"
+    config_io.atomic_write_json(home / "hooks.json", {"hooks": {"PreToolUse": [OTHER, old]}})
+    revoked = []
+    monkeypatch.setattr(approval, "forget", lambda *args: revoked.append(args))
+    monkeypatch.setattr(desktop, "_configuration", lambda *args: ({}, [], False))
+    desktop.configure(opt_in=True)
+    groups = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"]
+    assert groups == [OTHER, current]
+    assert revoked == [(home / "hooks.json", old["matcher"], old["hooks"][0][command_key])]
+    assert personal == [(home / "hooks.json", current["matcher"], current["hooks"][0][command_key])]
+
+
+@pytest.mark.parametrize("change", ["mixed_interpreters", "extra_argument", "matcher", "foreign"])
+def test_modified_interpreter_hook_is_never_replaced_or_trusted(
+    home, personal, monkeypatch, change
+):
+    with monkeypatch.context() as old_install:
+        old_install.setattr(sys, "executable", str(home.parent / "old installation" / "python"))
+        old = desktop._user_group("123")
+    hook = old["hooks"][0]
+    if change == "mixed_interpreters":
+        other_key = "command" if sys.platform == "win32" else "command_windows"
+        hook[other_key] = desktop._user_group("123")["hooks"][0][other_key]
+    elif change == "extra_argument":
+        hook["command"] += " --unexpected"
+    elif change == "matcher":
+        old["matcher"] = "other"
+    else:
+        hook["command"] = "echo foreign"
+    config_io.atomic_write_json(home / "hooks.json", {"hooks": {"PreToolUse": [OTHER, old]}})
+    before = (home / "hooks.json").read_bytes()
+    with pytest.raises(RuntimeError, match="modified Desktop routing hook"):
+        desktop._sync_user_hook(desktop._user_group("123"))
+    assert (home / "hooks.json").read_bytes() == before
+    assert not personal
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_old_interpreter_group_checks_both_platform_commands(home, monkeypatch, platform):
+    with monkeypatch.context() as old_install:
+        old_install.setattr(sys, "executable", str(home.parent / "old installation" / "python"))
+        old = desktop._user_group("123")
+    with monkeypatch.context() as native:
+        native.setattr(sys, "platform", platform)
+        assert desktop._owned_group(old)
+        mixed = json.loads(json.dumps(old))
+        key = "command" if platform == "win32" else "command_windows"
+        mixed["hooks"][0][key] = desktop._user_group("123")["hooks"][0][key]
+        assert not desktop._owned_group(mixed)
+
+
+def _legacy_group(home):
+    binding = {
+        "python": sys.executable,
+        "workspace": WS,
+        "profile": "personal",
+        "tools": ["spawn_agent", "multi_agent_v1.spawn_agent", "collaborationspawn_agent"],
+    }
+    argv = [
+        sys.executable,
+        "-P",
+        "-m",
+        "ucode.cli",
+        "codex-router-hook",
+        "route-subagent",
+        "--desktop-routing-v1",
+        "--desktop-binding",
+        json.dumps(binding, separators=(",", ":")),
+        "--host",
+        WS,
+        "--profile",
+        "personal",
+    ]
+    windows_argv = argv.copy()
+    windows_argv[8] = "base64:" + base64.b64encode(argv[8].encode()).decode("ascii")
+    script = (
+        "& "
+        + " ".join("'" + arg.replace("'", "''") + "'" for arg in windows_argv)
+        + "; exit $LASTEXITCODE"
+    )
+    powershell = windows_system32_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    windows_command = subprocess.list2cmdline(
+        [
+            str(powershell),
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            base64.b64encode(script.encode("utf-16-le")).decode("ascii"),
+        ]
+    )
+    return {
+        "matcher": "^spawn_agent$|^multi_agent_v1\\.spawn_agent$|^collaborationspawn_agent$",
+        "hooks": [
+            {
+                "type": "command",
+                "command": shlex.join(argv),
+                "command_windows": windows_command,
+                "timeout": 35,
+                "statusMessage": "Routing subagent model",
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("action", ["on", "configure"])
+def test_legacy_hook_is_replaced_without_touching_other_hooks(home, personal, monkeypatch, action):
+    codex.write_tool_config(state.load_state())
+    old = _legacy_group(home)
+    edited = json.loads(json.dumps(old))
+    edited["matcher"] = "custom"
+    config_io.atomic_write_json(
+        home / "hooks.json", {"hooks": {"PreToolUse": [OTHER, old, edited]}}
+    )
+    revoked = []
+    monkeypatch.setattr(approval, "forget", lambda *args: revoked.append(args))
+    if action == "on":
+        result = CliRunner().invoke(cli.app, ON)
+        assert result.exit_code == 0, result.output
+    else:
+        _publish(True, static=False)
+        codex.write_tool_config(state.load_state())
+    groups = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"]
+    assert groups == [OTHER, edited, desktop._user_group(None)]
+    key = "command_windows" if sys.platform == "win32" else "command"
+    assert revoked == [(home / "hooks.json", old["matcher"], old["hooks"][0][key])]
+    assert len(personal) == 1
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_legacy_hook_command_is_a_successful_noop(home, managed):
+    argv = shlex.split(_legacy_group(home)["hooks"][0]["command"])
+    if managed:
+        argv[1] = "-I"
+    completed = subprocess.run(
+        argv, input="{}", text=True, capture_output=True, timeout=15, check=False
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == ""
+
+
+@pytest.mark.parametrize("scope", ["dry", "machine", "managed_only", "disabled"])
+def test_restricted_setup_never_trusts_a_user_hook(home, personal, monkeypatch, scope):
+    _publish(True)
+    if scope == "machine":
+        monkeypatch.setattr(managed_files, "_machine_wide_only", True)
+    elif scope == "dry":
+        config_io.set_dry_run(True)
+    else:
+        requirements = (
+            {"allow_managed_hooks_only": True}
+            if scope == "managed_only"
+            else {"features": {"hooks": False}}
+        )
+        config_io.write_toml_file(codex_admin.policy_path(), requirements)
+    before = (home / "hooks.json").read_bytes()
+    if scope in ("dry", "machine"):
+        desktop.configure()
+    else:
+        with pytest.raises(RuntimeError, match="hooks"):
+            desktop.configure()
+    assert not personal
+    assert (home / "hooks.json").read_bytes() == before
+
+
+def test_malformed_or_modified_hook_never_approved(home, personal):
+    for before in (
+        b"{",
+        b'{"hooks":{"PreToolUse":[{"hooks":[{"command":"echo ucode.agents.desktop.codex_routing"}]}]}}',
+    ):
+        (home / "hooks.json").write_bytes(before)
+        assert CliRunner().invoke(cli.app, ON).exit_code == 1
+        assert (home / "hooks.json").read_bytes() == before
+        assert desktop.ENABLED_STATE_KEY not in state.load_state()
+    assert not personal
+
+
+@pytest.mark.parametrize(
+    "mismatch", [None, "command", "source", "sourcePath", "enabled", "currentHash"]
+)
+def test_native_approval_verifies_identity_and_hash(home, monkeypatch, mismatch):
+    path = home / "hooks.json"
+    hook = {
+        "source": "user",
+        "sourcePath": str(path),
+        "eventName": "preToolUse",
+        "handlerType": "command",
+        "matcher": "spawn_agent",
+        "command": "ug-hook",
+        "enabled": True,
+        "isManaged": False,
+        "key": "installed",
+        "currentHash": "digest",
+        "trustStatus": "untrusted",
+    }
+    writes = []
+
+    def request(method, params):
+        if method == "hooks/list":
+            item = hook.copy()
+            if mismatch and (mismatch != "currentHash" or writes):
+                item[mismatch] = "changed"
+            return {"data": [{"hooks": [{**hook, "command": "other"}, item]}]}
+        assert method == "config/value/write"
+        writes.append(params["value"])
+        hook["trustStatus"] = "trusted"
+        return {"status": "ok"}
+
+    monkeypatch.setattr(approval, "_native_client", lambda _: nullcontext(request))
+    with pytest.raises(RuntimeError) if mismatch else nullcontext():
+        approval.approve(path, "spawn_agent", "ug-hook")
+        approval.approve(path, "spawn_agent", "ug-hook")
+    assert writes == (
+        [{"installed": {"trusted_hash": "digest"}}] if mismatch in (None, "currentHash") else []
+    )
+
+
+@pytest.mark.parametrize("already_absent", [True, False])
+def test_native_approval_forget_removes_only_ug_trust(home, monkeypatch, already_absent):
+    path = home / "hooks.json"
+    hook = {
+        "source": "user",
+        "sourcePath": str(path),
+        "eventName": "preToolUse",
+        "handlerType": "command",
+        "matcher": "spawn_agent",
+        "command": "ug-hook",
+        "enabled": True,
+        "isManaged": False,
+        "key": "ug-installed",
+        "currentHash": "digest",
+        "trustStatus": "trusted",
+    }
+    calls = []
+
+    def request(method, params):
+        calls.append((method, params))
+        if method == "hooks/list":
+            item = {**hook, "trustStatus": "untrusted" if len(calls) > 2 else "trusted"}
+            return {"data": [{"hooks": [item]}]}
+        if method == "config/read":
+            return {
+                "layers": [
+                    {
+                        "name": {"type": "user", "file": str(home / "config.toml")},
+                        "version": "current-version",
+                        "config": {
+                            "hooks": {
+                                "state": {
+                                    **(
+                                        {}
+                                        if already_absent
+                                        else {"ug-installed": {"trusted_hash": "digest"}}
+                                    ),
+                                    "unrelated": {"trusted_hash": "keep"},
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        return {"status": "ok"}
+
+    monkeypatch.setattr(approval, "_native_client", lambda _: nullcontext(request))
+    approval.forget(path, "spawn_agent", "ug-hook")
+    assert calls[1][0] == "config/read"
+    if already_absent:
+        assert len(calls) == 2
+        return
+    assert calls[2][0] == "config/value/write"
+    assert calls[2][1] == {
+        "keyPath": "hooks.state",
+        "value": {"unrelated": {"trusted_hash": "keep"}},
+        "mergeStrategy": "replace",
+        "filePath": str(home / "config.toml"),
+        "expectedVersion": "current-version",
+    }
+
+
+def _payload(home, originator="Codex Desktop", tool="collaborationspawn_agent", *, stale=False):
+    path = home / "sessions" / "rollout.jsonl"
+    path.parent.mkdir(exist_ok=True)
+    meta = {"id": "session", "originator": originator, "model_provider": "Databricks"}
+    meta["timestamp"] = "2000-01-01T00:00:00Z" if stale else "2100-01-01T00:00:00Z"
+    path.write_text(json.dumps({"type": "session_meta", "payload": meta}) + "\n")
+    return {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(home.parent),
+        "session_id": "session",
+        "transcript_path": str(path),
+        "tool_name": tool,
+        "tool_input": {"message": "Check this", "task_name": "worker"},
+    }
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        prompt_route, "router_hook_token_with_deadline", lambda *args: calls.append(args) or "test"
+    )
+
+    def select(workspace, token, task, options, **kwargs):
+        calls.append((workspace, task, options))
+        return routing.RoutingDecision(model=MODEL, rationale="match"), None
+
+    monkeypatch.setattr(routing, "select_route", select)
+    return calls
+
+
+def _run(payload, monkeypatch, capsys, *, managed=False, workspace_id=None):
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+    capsys.readouterr()
+    if managed:
+        monkeypatch.setattr(os, "environ", os.environ.copy())
+        monkeypatch.setattr(
+            sys, "argv", ["codex_admin", "route-subagent", "/opt/ug/bin/databricks"]
+        )
+        monkeypatch.setattr(codex_admin, "_protected_cli", lambda _: None)
+        monkeypatch.setattr(databricks, "_read_databricks_cli_version", lambda _: (1, 0, 0))
+        monkeypatch.setattr(databricks, "_DISCOVERED_DATABRICKS_CLIS_ORDERED", None)
+        codex_admin.main()
+    else:
+        desktop.main(workspace_id=workspace_id)
+    output = capsys.readouterr().out
+    return json.loads(output)["hookSpecificOutput"]["updatedInput"] if output else None
+
+
+@pytest.mark.parametrize(
+    "tool", ["spawn_agent", "multi_agent_v1.spawn_agent", "collaborationspawn_agent"]
+)
+def test_personal_routes_only_unspecified_child_model(
+    home, personal, gateway, monkeypatch, capsys, tool
+):
+    desktop.configure(opt_in=True)
+    payload = _payload(home, tool=tool)
+    assert _run(payload, monkeypatch, capsys) == {**payload["tool_input"], "model": MODEL}
+    assert gateway[0][:3] == (WS, "personal", False)
+    assert gateway[1] == (WS, "Check this", [(MODEL, "codex")])
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "explicit",
+        "foreign",
+        "disabled",
+        "wrong_session",
+        "project",
+        "wrong_workspace",
+        "provider_changed_user",
+        "provider_changed_system",
+        "cli",
+        "stale",
+        "encrypted",
+        "timeout",
+    ],
+)
+def test_preserves_native_delegation(home, personal, gateway, monkeypatch, capsys, reason):
+    if reason != "disabled":
+        desktop.configure(opt_in=True)
+    payload = _payload(
+        home, "codex_cli_rs" if reason == "cli" else "Codex Desktop", stale=reason == "stale"
+    )
+    if reason == "explicit":
+        payload["tool_input"]["model"] = "chosen"
+    elif reason == "foreign":
+        payload["tool_name"] = "other_spawn_agent"
+    elif reason == "wrong_session":
+        payload["session_id"] = "another"
+    elif reason == "project":
+        payload["cwd"] = str(home / "project")
+        config_io.write_toml_file(
+            Path(payload["cwd"]) / ".codex/config.toml", {"model_provider": "other"}
+        )
+    elif reason == "wrong_workspace":
+        state.save_state({"workspace": WS, "workspace_id": "222", desktop.ENABLED_STATE_KEY: True})
+    elif reason.startswith("provider_changed"):
+        config_path = home / "config.toml"
+        if reason.endswith("system"):
+            config_path = home.parent / "system-config.toml"
+            config_path.write_text("")
+            monkeypatch.setattr(codex, "codex_system_config_path", lambda: config_path)
+        os.utime(config_path, (4_102_444_801, 4_102_444_801))
+    elif reason == "encrypted":
+        payload["tool_input"]["message"] = {"ciphertext": "opaque"}
+    elif reason == "timeout":
+        monkeypatch.setattr(routing, "SPAWN_ROUTE_BUDGET_S", 0)
+    assert (
+        _run(
+            payload,
+            monkeypatch,
+            capsys,
+            workspace_id="111" if reason == "wrong_workspace" else None,
+        )
+        is None
+    )
+    assert not gateway
+
+
+def _install_machine_policy(home, monkeypatch, enabled, *, static=True):
+    policy = _publish(enabled, static=static)
+    monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.LINUX)
+    monkeypatch.setattr(
+        codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/opt/ug/bin/databricks")
+    )
+    monkeypatch.setattr(
+        published_agent_config, "prepare_codex_catalog", lambda *args, **kwargs: _catalog()
+    )
+    monkeypatch.setattr(published_agent_config, "agent_version", lambda _: "0.179.0")
+    monkeypatch.setattr(
+        published_agent_config, "CODEX_MANAGED_CONFIG_PATH", home.parent / "legacy.toml"
+    )
+    [plan] = published_agent_config.plan_agents(policy, WS, ["codex"], {}, None)
+    for path, text in plan.files.items():
+        if text is not None:
+            assert path.is_relative_to(home.parent)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+
+def test_published_global_routes_fresh_employee_without_user_hooks(
+    home, gateway, monkeypatch, capsys
+):
+    _install_machine_policy(home, monkeypatch, True)
+    catalog = json.loads(published_agent_config.codex_machine_catalog_path().read_text())
+    assert catalog["models"][0]["multi_agent_tools_in_code_mode"]
+    assert "PreToolUse" in tomlkit.parse(codex_admin.policy_path().read_text())["hooks"]
+    assert not state.load_state()
+    payload = _payload(home)
+    assert _run(payload, monkeypatch, capsys) is None
+    assert not gateway
+    assert _run(payload, monkeypatch, capsys, managed=True) == {
+        **payload["tool_input"],
+        "model": MODEL,
+    }
+    assert databricks.databricks_cli_path() == str(Path("/opt/ug/bin/databricks"))
+    assert gateway[0][:3] == (WS, None, False)
+    assert gateway[1] == (WS, "Check this", [(MODEL, "codex")])
+    assert not (home / "hooks.json").exists()
+    assert not state.load_state()
+
+
+@pytest.mark.parametrize("scope", ["global", "user"])
+@pytest.mark.parametrize("sources", [["system.ai.*"], ["system.ai.*", "other.schema.allowed"]])
+def test_wildcard_policy_configures_and_routes_desktop(
+    home, personal, monkeypatch, gateway, capsys, scope, sources
+):
+    _configure_scope(home, monkeypatch, scope)
+    state.save_config_scope(scope)
+    policy = _publish(True, user=scope == "user", sources=sources)
+    codex.write_tool_config(resolve_state(policy, state.load_state(), "codex"))
+    groups = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"]
+    assert len(groups) == 2 and len(personal) == 1
+    assert _run(_payload(home), monkeypatch, capsys)["model"] == MODEL
+    assert gateway[1] == (WS, "Check this", [(MODEL, "codex")])
+
+
+def test_wildcard_policy_routes_fresh_global_user_without_cache(home, gateway, monkeypatch, capsys):
+    _install_machine_policy(home, monkeypatch, True)
+    _publish(True, sources=["system.ai.*"])
+    assert not state.load_state()
+    assert _run(_payload(home), monkeypatch, capsys, managed=True)["model"] == MODEL
+    assert gateway[1] == (WS, "Check this", [(MODEL, "codex")])
+
+
+def test_wildcard_candidates_never_include_other_sources(home):
+    catalog = home / "models.json"
+    config_io.atomic_write_json(
+        catalog,
+        {
+            "models": [
+                {"slug": MODEL, "visibility": "list"},
+                {"slug": "system.ai.other-provider.model", "visibility": "list"},
+                {"slug": "system.other.model", "visibility": "list"},
+                {"slug": "other.schema.allowed", "visibility": "list"},
+                {"slug": "system.ai.hidden", "visibility": "hide"},
+            ]
+        },
+    )
+    policy = {
+        "enabled_agents": {
+            "codex": {"model_config": {"sources": ["system.ai.*", "other.schema.allowed"]}}
+        }
+    }
+    assert desktop._models({"model_catalog_json": str(catalog)}, {}, policy) == [
+        MODEL,
+        "other.schema.allowed",
+    ]
+
+
+def test_provider_wildcard_uses_visible_provider_ids_without_duplicates(home):
+    catalog = home / "models.json"
+    provider_model = "main.default.provider.system.ai.gpt-6-1-terra"
+    config_io.atomic_write_json(
+        catalog,
+        {
+            "models": [
+                {"slug": provider_model, "visibility": "list"},
+                {"slug": "main.default.provider-other.model", "visibility": "list"},
+                {"slug": "main.default.provider.hidden", "visibility": "hide"},
+            ]
+        },
+    )
+    policy = {
+        "enabled_agents": {
+            "codex": {
+                "model_config": {
+                    "sources": [
+                        "main.default.provider.*",
+                        provider_model,
+                    ]
+                }
+            }
+        }
+    }
+    assert desktop._models({"model_catalog_json": str(catalog)}, {}, policy) == [provider_model]
+
+
+@pytest.mark.parametrize("sources", [["system.ai.*"], ["system.ai.*", "other.schema.allowed"]])
+def test_wildcard_without_catalog_uses_cached_expansion(
+    home, personal, gateway, monkeypatch, capsys, sources
+):
+    _publish(True, sources=sources)
+    saved = state.load_state()
+    state.set_managed_model_source_expansions(saved, "codex", {"system.ai.*": [MODEL]})
+    state.save_state(saved)
+    monkeypatch.setattr(
+        model_sources, "_expand_wildcard_source", lambda *args: pytest.fail("cache should be used")
+    )
+    desktop.configure()
+    assert _run(_payload(home), monkeypatch, capsys)["model"] == MODEL
+    assert gateway[1][2] == [(name, "codex") for name in ([MODEL] + sources[1:])]
+
+
+def test_wildcard_without_catalog_fresh_managed_user_uses_source_discovery(
+    home, gateway, monkeypatch, capsys
+):
+    _install_machine_policy(home, monkeypatch, True, static=False)
+    _publish(True, sources=["system.ai.*", "other.schema.allowed"])
+    calls = []
+
+    def discover(source, tool, host, token):
+        calls.append((source, tool, host, token))
+        return [MODEL, "other.schema.outside", "system.ai.*"], None
+
+    monkeypatch.setattr(model_sources, "_expand_wildcard_source", discover)
+    assert not state.load_state()
+    assert _run(_payload(home), monkeypatch, capsys, managed=True)["model"] == MODEL
+    assert calls == [("system.ai.*", "codex", WS, "test")]
+    assert gateway[-1][2] == [(MODEL, "codex"), ("other.schema.allowed", "codex")]
+
+
+def test_wildcard_without_catalog_unavailable_source_never_widens_policy(
+    home, gateway, monkeypatch, capsys
+):
+    _install_machine_policy(home, monkeypatch, True, static=False)
+    _publish(True, sources=["system.ai.*"])
+    monkeypatch.setattr(model_sources, "_expand_wildcard_source", lambda *args: ([], "unavailable"))
+    assert _run(_payload(home), monkeypatch, capsys, managed=True) is None
+    assert len(gateway) == 1
+
+
+def test_wildcard_without_catalog_keeps_explicit_model_when_source_unavailable(
+    home, gateway, monkeypatch, capsys
+):
+    _install_machine_policy(home, monkeypatch, True, static=False)
+    _publish(True, sources=["other.schema.*", MODEL])
+    monkeypatch.setattr(model_sources, "_expand_wildcard_source", lambda *args: ([], "unavailable"))
+    assert _run(_payload(home), monkeypatch, capsys, managed=True)["model"] == MODEL
+    assert gateway[-1][2] == [(MODEL, "codex")]
+
+
+def test_manual_on_after_global_install_without_routing(home, gateway, monkeypatch, capsys):
+    _install_machine_policy(home, monkeypatch, False)
+    machine_catalog = published_agent_config.codex_machine_catalog_path()
+    original = machine_catalog.read_bytes()
+    approvals = []
+    monkeypatch.setattr(approval, "approve", lambda *args: approvals.append(args))
+    payload = _payload(home)
+    assert _run(payload, monkeypatch, capsys) is None
+    assert not gateway
+    result = CliRunner().invoke(cli.app, ON)
+    assert result.exit_code == 0, result.output
+    assert len(approvals) == 1
+    assert machine_catalog.read_bytes() == original
+    catalog = json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_bytes())
+    assert catalog["models"][0]["multi_agent_tools_in_code_mode"]
+    assert _run(_payload(home), monkeypatch, capsys)["model"] == MODEL
+
+
+def test_approval_failure_does_not_enable_personal_routing(home, personal, monkeypatch):
+    def unavailable(*args):
+        raise RuntimeError(approval.MANUAL_APPROVAL_GUIDANCE)
+
+    monkeypatch.setattr(approval, "approve", unavailable)
+    result = CliRunner().invoke(cli.app, ON)
+    assert result.exit_code == 1
+    assert desktop.ENABLED_STATE_KEY not in state.load_state()
+
+
+def test_withdrawn_managed_policy_cannot_route(home, gateway, monkeypatch, capsys):
+    _install_machine_policy(home, monkeypatch, True)
+    _publish(False)
+    assert _run(_payload(home), monkeypatch, capsys, managed=True) is None
+    assert not gateway
+
+
+def test_router_failure_leaves_native_spawn_unchanged(home, personal, gateway, monkeypatch, capsys):
+    desktop.configure(opt_in=True)
+    monkeypatch.setattr(routing, "select_route", lambda *args, **kwargs: (None, "unavailable"))
+    assert _run(_payload(home), monkeypatch, capsys) is None
+    assert len(gateway) == 1
+
+
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize("hidden_alias", [False, True])
+def test_desktop_routes_visible_explicit_catalog_model(
+    home, personal, monkeypatch, capsys, managed, hidden_alias
+):
+    terra = "system.ai.gpt-6-1-terra"
+    if managed:
+        _install_machine_policy(home, monkeypatch, True)
+        path = managed_config.MANAGED_CONFIG_PATH
+        path.write_text(path.read_text().replace(MODEL, terra))
+        catalog_path = published_agent_config.codex_machine_catalog_path()
+    else:
+        codex.write_tool_config(state.load_state())
+        state.save_state({**state.load_state(), "codex_models": [terra]})
+        catalog_path = codex.CODEX_MODEL_CATALOG_PATH
+        config = config_io.read_toml_safe(home / "config.toml")
+        config["model_catalog_json"] = str(catalog_path)
+        config_io.write_toml_file(home / "config.toml", config)
+    entries = [{"slug": terra, "visibility": "list"}]
+    if hidden_alias:
+        entries.append({"slug": "gpt-6.1-terra", "visibility": "hide"})
+    config_io.atomic_write_json(catalog_path, {"models": entries})
+    monkeypatch.setattr(prompt_route, "router_hook_token_with_deadline", lambda *args: "test")
+    monkeypatch.setattr(
+        routing,
+        "select_route",
+        lambda *args, **kwargs: (routing.RoutingDecision(model=terra, rationale="match"), None),
+    )
+    if not managed:
+        desktop.configure(opt_in=True)
+    payload = _payload(home, tool="spawn_agent")
+    assert _run(payload, monkeypatch, capsys, managed=managed) == {
+        **payload["tool_input"],
+        "model": terra,
+    }
+
+
+def test_explicit_catalog_rejects_unoffered_router_model(home, personal, monkeypatch, capsys):
+    codex.write_tool_config(state.load_state())
+    config = config_io.read_toml_safe(home / "config.toml")
+    config["model_catalog_json"] = str(codex.CODEX_MODEL_CATALOG_PATH)
+    config_io.write_toml_file(home / "config.toml", config)
+    config_io.atomic_write_json(codex.CODEX_MODEL_CATALOG_PATH, _catalog())
+    monkeypatch.setattr(prompt_route, "router_hook_token_with_deadline", lambda *args: "test")
+    monkeypatch.setattr(
+        routing,
+        "select_route",
+        lambda *args, **kwargs: (
+            routing.RoutingDecision(model="system.ai.gpt-6-1-terra", rationale="match"),
+            None,
+        ),
+    )
+    desktop.configure(opt_in=True)
+    assert _run(_payload(home), monkeypatch, capsys) is None
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_desktop_without_explicit_catalog_uses_gateway_model_id(
+    home, personal, monkeypatch, capsys, managed
+):
+    terra = "system.ai.gpt-6-1-terra"
+    if managed:
+        _install_machine_policy(home, monkeypatch, True, static=False)
+    else:
+        codex.write_tool_config(state.load_state())
+    state.save_state({**state.load_state(), "codex_models": [terra]})
+    if not managed:
+        desktop.configure(opt_in=True)
+    monkeypatch.setattr(prompt_route, "router_hook_token_with_deadline", lambda *args: "test")
+    monkeypatch.setattr(
+        routing,
+        "select_route",
+        lambda *args, **kwargs: (routing.RoutingDecision(model=terra, rationale="match"), None),
+    )
+    assert _run(_payload(home), monkeypatch, capsys, managed=managed)["model"] == terra
+
+
+def test_global_without_static_list_uses_cli_discovery(home, gateway, monkeypatch, capsys):
+    terra = "system.ai.gpt-6-1-terra"
+    _install_machine_policy(home, monkeypatch, True, static=False)
+    monkeypatch.setattr(
+        databricks, "discover_model_services", lambda *_: ({}, [terra], [], [], None)
+    )
+
+    def select(workspace, token, task, options, **kwargs):
+        gateway.append((workspace, task, options))
+        return routing.RoutingDecision(model=terra, rationale="match"), None
+
+    monkeypatch.setattr(routing, "select_route", select)
+    assert _run(_payload(home), monkeypatch, capsys, managed=True)["model"] == terra
+    assert gateway[1] == (WS, "Check this", [(terra, "codex")])
+    assert not state.load_state()
+
+
+def test_managed_hook_skips_cli_spawn_before_protected_runtime_probe(home, gateway, monkeypatch):
+    payload = _payload(home, originator="codex_cli_rs")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+    monkeypatch.setattr(sys, "argv", ["codex_admin", "route-subagent", "/opt/ug/databricks"])
+    monkeypatch.delenv(SESSION_ENV_VAR, raising=False)
+    probes = []
+    monkeypatch.setattr(codex_admin, "_protected_cli", lambda path: probes.append(path))
+    codex_admin.main()
+    assert not probes
+    assert not gateway
+
+
+def test_manual_on_repairs_missing_legacy_desktop_catalog(home, personal):
+    state.save_state({**state.load_state(), "codex_static_models": [MODEL]})
+    config = config_io.read_toml_safe(home / "config.toml")
+    missing = codex.CODEX_MODEL_CATALOG_PATH.with_name("codex-model-catalog-desktop.json")
+    config["model_catalog_json"] = str(missing)
+    config["custom_instructions"] = "keep this"
+    config_io.write_toml_file(home / "config.toml", config)
+    config_io.atomic_write_json(codex.CODEX_MODEL_CATALOG_PATH, _catalog())
+    result = CliRunner().invoke(cli.app, ON)
+    assert result.exit_code == 0, result.output
+    repaired = config_io.read_toml_safe(home / "config.toml")
+    assert repaired["model_catalog_json"] == str(codex.CODEX_MODEL_CATALOG_PATH)
+    assert repaired["custom_instructions"] == "keep this"
+    assert personal
+    assert desktop._models(*[desktop._native_config()[0], state.load_state(), {}]) == [MODEL]
+
+
+def test_manual_on_missing_legacy_catalog_without_static_fallback_fails_safely(home, personal):
+    state.save_state({**state.load_state(), "codex_static_models": [MODEL]})
+    config = config_io.read_toml_safe(home / "config.toml")
+    config["model_catalog_json"] = str(
+        codex.CODEX_MODEL_CATALOG_PATH.with_name("codex-model-catalog-desktop.json")
+    )
+    config_io.write_toml_file(home / "config.toml", config)
+    before = (home / "config.toml").read_bytes()
+    result = CliRunner().invoke(cli.app, ON)
+    assert result.exit_code == 1
+    assert "Reconfigure Codex" in result.output
+    assert (home / "config.toml").read_bytes() == before
+    assert not personal
+    assert desktop.ENABLED_STATE_KEY not in state.load_state()
+
+
+def test_manual_on_does_not_repair_missing_custom_catalog(home, personal):
+    config = config_io.read_toml_safe(home / "config.toml")
+    config["model_catalog_json"] = str(home / "custom.json")
+    config_io.write_toml_file(home / "config.toml", config)
+    before = (home / "config.toml").read_bytes()
+    config_io.atomic_write_json(codex.CODEX_MODEL_CATALOG_PATH, _catalog())
+    result = CliRunner().invoke(cli.app, ON)
+    assert result.exit_code == 1
+    assert (home / "config.toml").read_bytes() == before
+    assert not personal
+
+
+def test_manual_on_missing_legacy_catalog_uses_system_default(home, personal):
+    state.save_state({**state.load_state(), "codex_static_models": [MODEL]})
+    config = config_io.read_toml_safe(home / "config.toml")
+    config["model_catalog_json"] = str(
+        codex.CODEX_MODEL_CATALOG_PATH.with_name("codex-model-catalog-desktop.json")
+    )
+    config_io.write_toml_file(home / "config.toml", config)
+    system_catalog = home.parent / "system-catalog.json"
+    config_io.atomic_write_json(system_catalog, _catalog())
+    config_io.write_toml_file(
+        codex.codex_system_config_path(), {"model_catalog_json": str(system_catalog)}
+    )
+    result = CliRunner().invoke(cli.app, ON)
+    assert result.exit_code == 0, result.output
+    assert "model_catalog_json" not in config_io.read_toml_safe(home / "config.toml")
+    assert desktop._native_config()[0]["model_catalog_json"] == str(system_catalog)
+
+
+def test_manual_on_rejects_invalid_native_catalog(home, personal, monkeypatch):
+    state.save_state({**state.load_state(), "codex_static_models": [MODEL]})
+    config = config_io.read_toml_safe(home / "config.toml")
+    config["model_catalog_json"] = str(
+        codex.CODEX_MODEL_CATALOG_PATH.with_name("codex-model-catalog-desktop.json")
+    )
+    config_io.write_toml_file(home / "config.toml", config)
+    before = (home / "config.toml").read_bytes()
+    config_io.atomic_write_json(codex.CODEX_MODEL_CATALOG_PATH, _catalog())
+
+    def reject_invalid_catalog(*args):
+        raise RuntimeError("Invalid native catalog")
+
+    monkeypatch.setattr(desktop, "validate_codex_catalog", reject_invalid_catalog)
+    result = CliRunner().invoke(cli.app, ON)
+    assert result.exit_code == 1
+    assert "Invalid native catalog" in result.output
+    assert (home / "config.toml").read_bytes() == before
+    assert not personal

@@ -15,14 +15,16 @@ from utils.codex_desktop import (
     write_search_skill,
 )
 from utils.evidence import (
+    SubagentCalculation,
     agent_sessions,
     assert_completed_task_model,
+    assert_subagent_routed,
     assistant_answers,
     completed_task_models,
     fresh_id,
 )
 from utils.macos_app import OSASCRIPT, MacApp, matches
-from utils.managed import use_managed_config_fixture
+from utils.managed import use_managed_config_fixture, use_smart_routing_fixture
 
 pytestmark = [pytest.mark.managed_fixture, pytest.mark.macos_desktop, pytest.mark.codex]
 
@@ -33,6 +35,7 @@ CHATGPT_APP = Path("/Applications/ChatGPT.app")
 PINNED_APP_VERSION = os.environ.get("CHATGPT_APP_VERSION") or None
 # The managed_workspace_default fixture's Codex default model.
 MANAGED_CODEX_MODEL = "system.ai.gpt-5-6-sol"
+SMART_ROUTING_CODEX_MODEL = "system.ai.gpt-6-sol"
 
 
 def select_engineering_onboarding(app: MacApp) -> None:
@@ -165,6 +168,45 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         assert tree_rows, lines
         assert all(len(row.split("\t")) == 4 for row in tree_rows), tree_rows
         assert any(row.split("\t")[0].startswith("AX") for row in tree_rows), tree_rows
+
+
+@pytest.mark.codex_smart_routing
+def test_ug_codex_desktop_macos_routes_a_completed_subagent(live_session, workspace):
+    """Scenario: configure routing-enabled Codex and delegate a calculation in Desktop.
+
+    Expected: the registered Desktop hook records a real router decision, a native child completes
+    the tagged calculation on that selected model, and the parent completes on its configured
+    model. The Codex UI is driven through visible onboarding controls and real keystrokes. Disabled
+    routing and explicit child-model choices are covered by component and CLI hook tests.
+    """
+    session = live_session
+    task = SubagentCalculation("41 + 44", "85")
+    use_smart_routing_fixture(session, "codex", workspace)
+    session.run(
+        "configure", "--agents", "codex", "--workspace", workspace, "--skip-upgrade", timeout=240
+    )
+
+    with MacApp(session, CHATGPT_APP, "chatgpt") as app:
+        assert not PINNED_APP_VERSION or app.version == PINNED_APP_VERSION, app.version
+        select_engineering_onboarding(app)
+        app.click("AXButton", "Continue")
+        app.click("AXButton", "Skip")
+        dismiss_skip_setup_dialog(app)
+        type_prompt(app, task.prompt)
+        app.click("AXButton", "Send")
+        try:
+            wait_for_submitted_prompt(session, task.prompt)
+            app.wait_for("AXStaticText", task.value, 300)
+        finally:
+            session.record("agent-sessions.json", agent_sessions(session, "codex"))
+        deadline = time.monotonic() + 60
+        while not completed_task_models(session, "codex", task.value):
+            assert time.monotonic() < deadline, "The parent never recorded the completed turn"
+            time.sleep(1)
+
+    task.assert_completed(session, "codex", child=True)
+    assert_subagent_routed(session, "codex", task)
+    assert_completed_task_model(session, "codex", task.value, SMART_ROUTING_CODEX_MODEL)
 
 
 def test_ug_codex_desktop_macos_skill_calls_mcp(live_session, workspace):

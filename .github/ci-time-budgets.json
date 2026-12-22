@@ -638,8 +638,22 @@
         "total": 740
       }
     },
+    "codex-routing-macos": {
+      "Codex desktop smart routing · macOS": {
+        "setup": 100,
+        "run": 685,
+        "total": 740
+      }
+    },
     "codex-desktop-windows": {
       "Codex desktop inference · Windows": {
+        "setup": 185,
+        "run": 2910,
+        "total": 3075
+      }
+    },
+    "codex-routing-windows": {
+      "Codex desktop smart routing · Windows": {
         "setup": 185,
         "run": 2910,
         "total": 3075
@@ -1996,7 +2010,63 @@
         "limited_sample": false,
         "total_only": 0
       },
+      "integration/codex-routing-macos/Codex desktop smart routing · macOS": {
+        "calibrated_from": "integration/codex-desktop-macos/Codex desktop inference · macOS",
+        "samples": 85,
+        "distinct_runs": 83,
+        "source_set": "C17",
+        "p50": {
+          "setup": 38.0,
+          "run": 227.0,
+          "total": 264.0
+        },
+        "p95": {
+          "setup": 48.0,
+          "run": 326.0,
+          "total": 363.0
+        },
+        "p99": {
+          "setup": 60.0,
+          "run": 546.0,
+          "total": 592.0
+        },
+        "observed_max": {
+          "setup": 60.0,
+          "run": 546.0,
+          "total": 592.0
+        },
+        "limited_sample": false,
+        "total_only": 0
+      },
       "integration/codex-desktop-windows/Codex desktop inference · Windows": {
+        "samples": 65,
+        "distinct_runs": 64,
+        "source_set": "C18",
+        "p50": {
+          "setup": 77.0,
+          "run": 1313.0,
+          "total": 1395.0
+        },
+        "p95": {
+          "setup": 91.0,
+          "run": 1454.0,
+          "total": 1537.0
+        },
+        "p99": {
+          "setup": 120.0,
+          "run": 1493.0,
+          "total": 1576.0
+        },
+        "observed_max": {
+          "setup": 120.0,
+          "run": 1493.0,
+          "total": 1576.0
+        },
+        "limited_sample": false,
+        "total_only": 0
+      },
+      "integration/codex-routing-windows/Codex desktop smart routing · Windows": {
+        "calibrated_from": "integration/codex-desktop-windows/Codex desktop inference · Windows",
         "samples": 65,
         "distinct_runs": 64,
         "source_set": "C18",

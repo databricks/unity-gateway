@@ -26,6 +26,7 @@ _EVENTS = {
     "SessionStart": ("orchestrate-start", "startup|resume|compact"),
     "SessionEnd": ("orchestrate-end", None),
 }
+_MAX_DESKTOP_HOOK_INPUT = 1_048_576
 _MACOS_ETC_PATH = Path("/etc")
 _MACOS_PRIVATE_ETC_PATH = Path("/private/etc")
 
@@ -412,6 +413,44 @@ def _owns_hook(pid: int) -> bool:
     return False
 
 
+def pin_cli(cli: Path) -> None:
+    from ucode import databricks
+
+    databricks._DISCOVERED_DATABRICKS_CLIS_ORDERED = [
+        (str(cli), databricks._read_databricks_cli_version(str(cli)))
+    ]
+
+
+def _desktop_payload() -> dict | None:
+    try:
+        data = sys.stdin.buffer.read(_MAX_DESKTOP_HOOK_INPUT + 1)
+        if len(data) > _MAX_DESKTOP_HOOK_INPUT:
+            return None
+        payload = json.loads(data)
+        if not isinstance(payload, dict) or not payload.get("session_id"):
+            return None
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
+        transcript = Path(payload["transcript_path"]).resolve()
+        if not transcript.is_relative_to((home / "sessions").resolve()):
+            return None
+        with transcript.open("rb") as stream:
+            record = json.loads(stream.readline(_MAX_DESKTOP_HOOK_INPUT))
+        if not isinstance(record, dict):
+            return None
+        metadata = record.get("payload")
+        if (
+            record.get("type") != "session_meta"
+            or not isinstance(metadata, dict)
+            or metadata.get("id") != payload["session_id"]
+            or metadata.get("originator") not in ("Codex Desktop", "codex_work_desktop")
+            or metadata.get("model_provider") != "Databricks"
+        ):
+            return None
+        return payload
+    except (OSError, AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
 def main() -> None:
     started_at = time.monotonic()
     if len(sys.argv) != 3 or sys.argv[1] not in {"wait-agent", *(op for op, _ in _EVENTS.values())}:
@@ -420,11 +459,17 @@ def main() -> None:
 
     operation = sys.argv[1]
     raw = os.environ.get(LAUNCH_ENV, "")
-    if not raw or len(raw.encode("utf-8")) > 16_384:
+    desktop_spawn = (
+        operation == "route-subagent" and not raw and not os.environ.get(SESSION_ENV_VAR)
+    )
+    desktop_payload = _desktop_payload() if desktop_spawn else None
+    if desktop_spawn and desktop_payload is None:
+        return
+    if not desktop_spawn and (not raw or len(raw.encode("utf-8")) > 16_384):
         return
     try:
-        launch = _validate_launch(json.loads(raw))
-        if not _owns_hook(launch["pid"]):
+        launch = None if desktop_spawn else _validate_launch(json.loads(raw))
+        if launch is not None and not _owns_hook(launch["pid"]):
             return
         cli = Path(sys.argv[2])
         _protected_cli(cli)
@@ -438,6 +483,11 @@ def main() -> None:
         from ucode.cli import codex_router_hook_cmd
 
         codex_router_hook_cmd(operation)
+        return
+    if launch is None:
+        from ucode.agents.desktop import codex_routing
+
+        codex_routing.main(managed_cli=cli, payload=desktop_payload)
         return
     controls = os.environ.get(SESSION_ENV_VAR)
     if not controls:
@@ -460,13 +510,11 @@ def main() -> None:
             return
     except (OSError, ValueError):
         return
-    from ucode import databricks, tls
+    from ucode import tls
     from ucode.smart_routing import orchestrator
     from ucode.workspace import pin, split_workspace_key
 
-    databricks._DISCOVERED_DATABRICKS_CLIS_ORDERED = [
-        (str(cli), databricks._read_databricks_cli_version(str(cli)))
-    ]
+    pin_cli(cli)
     tls.apply()
     host, workspace_id = split_workspace_key(launch["host"])
     if workspace_id:

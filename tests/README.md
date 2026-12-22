@@ -1,5 +1,16 @@
 # Test suites and user journeys
 
+`test_codex_desktop_routing.py` covers bare and user configure, published global
+setup with a fresh employee home, workspace opt-in, hook identity and approval,
+policy withdrawal, opt-out, revert, subagent model selection, and recovery from a missing legacy Desktop catalog with valid user or system fallback. It uses isolated settings
+and simulated Codex approval, authentication and gateway responses. Explicit catalogs route the
+visible model ID, wildcard policy filtering, cached and discovered uncatalogued wildcard sources,
+and uncatalogued gateway model IDs. Interpreter migration
+checks both platform commands and preserves modified hooks. Legacy hook migration and
+the old hook command's fail-open behavior also have component and subprocess coverage. The macOS and Windows
+Desktop integration jobs also complete a routed subagent task and correlate the native child model
+with the real router decision and unchanged parent model.
+
 Published Codex smart-routing component tests in `test_codex_managed_routing.py` and
 `test_published_agent_config.py` cover managed policy composition and refresh, fixed protected
 runtime checks, opt-in and ordinary configure scopes, launch scoping, session toggles and hook

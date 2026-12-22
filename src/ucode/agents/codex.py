@@ -153,7 +153,12 @@ from ucode.workspace import (
 from ucode.workspace_key import workspace_key
 
 from .args import CodexConfigCatalog, LaunchOptions
-from .codex_catalog import CodexNotInstalledError, prepare_codex_catalog, validate_codex_catalog
+from .codex_catalog import (
+    CodexNotInstalledError,
+    enable_desktop_collaboration,
+    prepare_codex_catalog,
+    validate_codex_catalog,
+)
 from .request_tags import request_tags_header_value
 
 CODEX_CONFIG_DIR = Path.home() / ".codex"
@@ -510,6 +515,14 @@ def revert_legacy_shared_config() -> bool:
     model catalogs, and the desktop trace exporter installed by modern ucode. Returns True if
     anything was removed from config.
     """
+    from ucode.agents.desktop import codex_routing
+
+    try:
+        routing_changed = codex_routing.remove_user_hook()
+    except (OSError, RuntimeError, ValueError) as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+        print_warning_err(f"Could not remove the Codex Desktop routing hook: {exc}")
+        routing_changed = False
     legacy_changed = _strip_legacy_ucode_entries(_legacy_config_path())
     app_catalog_changed = detach_app_model_catalog()
     # ug's own catalog is always removed on revert, even when the shared config now names a
@@ -532,7 +545,13 @@ def revert_legacy_shared_config() -> bool:
     from ucode.published_agent_config import revert_codex_windows_user_config
 
     windows_user_changed = revert_codex_windows_user_config()
-    return legacy_changed or app_catalog_changed or desktop_changed or windows_user_changed
+    return (
+        routing_changed
+        or legacy_changed
+        or app_catalog_changed
+        or desktop_changed
+        or windows_user_changed
+    )
 
 
 def configured_paths(state: dict) -> list[str]:
@@ -692,6 +711,17 @@ def write_tool_config(
         models = (static_models or []) + ([chosen_model] if chosen_model else [])
         relay_compatible = bool(models and relay_model_services(state, models, configuring=False))
 
+    system_catalog = catalog if managed_catalog_path is not None else None
+    if catalog and not (provider or parent_schema or relay_compatible):
+        from ucode.agents.desktop.codex_routing import ENABLED_STATE_KEY
+        from ucode.managed_resolve import managed_smart_routing_enabled
+
+        policy = state.get("codex_native_config_manifest")
+        if managed_smart_routing_enabled(policy, "codex"):
+            enable_desktop_collaboration(catalog)
+        elif not machine_wide_only() and state.get(ENABLED_STATE_KEY) is True:
+            catalog = copy.deepcopy(catalog)
+            enable_desktop_collaboration(catalog)
     desktop_catalog = catalog
     desktop_model_service_relay = relayed and provider is None
     desktop_schema = (
@@ -845,7 +875,6 @@ def write_tool_config(
         requirements_passthrough = codex_windows_requirements_passthrough(state)
 
     with managed_write_session():
-        system_catalog = catalog if managed_catalog_path is not None else None
         if system_catalog is not None:
             # Publish the overridable system catalog before removing any legacy lock reference so a
             # failed or skipped system write never strands an existing legacy deployment.
@@ -902,6 +931,13 @@ def write_tool_config(
             model_service_relay=desktop_model_service_relay,
             skip_catalog_build=skip_catalog_build,
         )
+        from ucode.agents.desktop import codex_routing
+
+        try:
+            codex_routing.configure()
+        except (OSError, RuntimeError, ValueError) as exc:
+            metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+            print_warning_err(f"Could not configure Codex Desktop routing: {exc}")
     _sync_desktop_tracing(workspace if tracing else None)
     return state
 

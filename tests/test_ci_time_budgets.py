@@ -51,8 +51,8 @@ def test_every_ci_job_checks_a_budget():
             name = re.search(r"(?m)^    name: (.+)$", job).group(1)
             if "${{" not in name:
                 assert name in variants, (workflow, job_id, name)
-            if "steps: *managed-steps" in job:
-                job = jobs["managed"]
+            if shared_steps := re.search(r"(?m)^    steps: \*([a-z-]+)-steps$", job):
+                job = jobs[shared_steps.group(1)]
             assert "budget-start" in job or "Start the budget clock" in job, (workflow, job_id)
             # Live lanes mark setup done inside the shared action.
             assert (
@@ -436,8 +436,8 @@ def test_blocking_jobs_do_not_suppress_budget_failures():
         for job_id, job in jobs.items():
             if re.search(r"(?m)^    (?:uses: |continue-on-error: true$)", job):
                 continue
-            if "steps: *managed-steps" in job:
-                job = jobs["managed"]
+            if shared_steps := re.search(r"(?m)^    steps: \*([a-z-]+)-steps$", job):
+                job = jobs[shared_steps.group(1)]
             check = re.search(
                 r"(?m)^      - (?:[&*]budget-check\b|name: Check this job's time budget$)", job
             )

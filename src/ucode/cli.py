@@ -772,11 +772,14 @@ def configure_shared_state(
         # managed_mcp_servers records what the source workspace delivered to user scope.
         # Keep it until reconciliation removes registrations the destination no longer wants.
         # Routing, web search and managed source expansions are likewise per workspace.
+        from ucode.agents.desktop.codex_routing import ENABLED_STATE_KEY
+
         for field in (
             GATEWAY_VERIFICATION_STATE_KEY,
             "mcp_servers",
             "mcp_clients",
             "cowork_smart_routing_enabled",
+            ENABLED_STATE_KEY,
             CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
             MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
         ):
@@ -3648,6 +3651,57 @@ def copilot_seat_runtime_cmd(
     raise typer.Exit(returncode)
 
 
+@app.command("chatgpt-desktop-smart-routing")
+def chatgpt_desktop_smart_routing_cmd(
+    ctx: typer.Context,
+    action: Annotated[
+        str | None, typer.Argument(help="on, off, or status for the configured workspace.")
+    ] = None,
+) -> None:
+    """Enable or disable Smart Routing for Codex Desktop in the configured workspace."""
+    from ucode.agents.desktop import codex_routing
+    from ucode.managed_resolve import managed_smart_routing_enabled
+
+    if action is None:
+        typer.echo(ctx.get_help())
+        return
+    if action not in {"on", "off", "status"}:
+        print_err("Use on, off, or status.")
+        raise typer.Exit(2)
+    state = codex_routing._desktop_state()
+    policy = load_managed_state(state_workspace_key(state)) if state.get("workspace") else None
+    policy = policy or {}
+    if action == "status":
+        if managed_smart_routing_enabled(policy, "codex"):
+            status = "on by workspace policy"
+        elif state.get(codex_routing.ENABLED_STATE_KEY) is True:
+            status = "on for this workspace"
+        else:
+            status = "off for this workspace"
+        print_note(f"Codex Desktop Smart Routing is {status}.")
+        return
+    if not state.get("workspace"):
+        print_err("Run ug configure --agents codex first.")
+        raise typer.Exit(1)
+    if action == "off" and managed_smart_routing_enabled(policy, "codex"):
+        print_err("Codex Desktop Smart Routing is enabled by workspace policy.")
+        raise typer.Exit(1)
+    if ctx.find_root().params.get("dry_run") or is_dry_run() or machine_wide_only():
+        print_note("Codex Desktop routing unchanged.")
+        return
+    try:
+        if action == "on":
+            codex_routing.configure(opt_in=True)
+        else:
+            save_state({**state, codex_routing.ENABLED_STATE_KEY: False})
+            codex_routing.configure()
+    except (OSError, RuntimeError, ValueError) as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+    print_success(f"Codex Desktop Smart Routing is {action}. Restart Desktop and start a new chat.")
+
+
 @app.command("cowork-smart-routing")
 def cowork_smart_routing_cmd(
     ctx: typer.Context,
@@ -4058,11 +4112,7 @@ def _router_hook_token(
 ) -> str | None:
     from ucode.smart_routing import prompt_route
 
-    if deadline is None:
-        return prompt_route.router_hook_token(host, profile, use_pat)
-    return prompt_route.router_hook_token(
-        host, profile, use_pat, prompt_route.refresh_deadline(deadline), allow_short_refresh=True
-    )
+    return prompt_route.router_hook_token_with_deadline(host, profile, use_pat, deadline)
 
 
 # The longest delegated wait_agent timeout the wait hook leaves in place. The shipped
@@ -4080,8 +4130,12 @@ def codex_router_hook_cmd(
     provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
     model_location: Annotated[str | None, typer.Option("--model-location", hidden=True)] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+    desktop_routing_v1: Annotated[bool, typer.Option("--desktop-routing-v1", hidden=True)] = False,
+    desktop_binding: Annotated[str | None, typer.Option("--desktop-binding", hidden=True)] = None,
 ) -> None:
     """Run a Codex smart-routing lifecycle hook."""
+    if desktop_routing_v1:
+        return
     if host and workspace_id:
         pin(host, workspace_id)
     import json

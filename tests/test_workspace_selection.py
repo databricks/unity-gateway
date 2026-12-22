@@ -407,6 +407,34 @@ class TestHelperArgv:
         del state["_codex_launch_provider"]
         assert "--provider" not in _routing_hook_argv(state, "route-subagent")
 
+    def test_desktop_configure_writes_selected_workspace_to_hook(self, tmp_path, monkeypatch):
+        from shlex import split
+
+        from ucode.agents.desktop import codex_hook_approval
+        from ucode.agents.desktop import codex_routing as desktop
+
+        home = tmp_path / ".codex"
+        home.mkdir()
+        monkeypatch.setenv("CODEX_HOME", str(home))
+        monkeypatch.setattr(
+            desktop,
+            "_desktop_state",
+            lambda: {"workspace": SHARED, "workspace_id": WSID},
+        )
+        monkeypatch.setattr(desktop.managed_config, "load_managed_state", lambda *_: {})
+        monkeypatch.setattr(desktop, "_configuration", lambda *_: ({}, [], False))
+        monkeypatch.setattr(desktop, "save_state", lambda *_: None)
+        monkeypatch.setattr(codex_hook_approval, "approve", lambda *_: None)
+
+        desktop.configure(opt_in=True)
+
+        hooks = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"]
+        group = hooks[0]
+        argv = split(group["hooks"][0]["command"])
+        assert argv[argv.index("--workspace-id") + 1] == WSID
+        assert desktop._owned_group(group)
+        assert "--workspace-id" not in desktop._user_group(None)["hooks"][0]["command"]
+
     def test_orchestrator_prompt_route_hook_preserves_selection(self, selected):
         from shlex import split as shlex_split
 

@@ -8553,6 +8553,7 @@ class TestConfigureAgentsSelection:
         monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
         monkeypatch.setattr(cli_mod, "configure_shared_state", lambda *a, **k: state)
         monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "available_mcp_clients", lambda: [])
         monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (managed, False))
         monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda *a: True)
         monkeypatch.setattr(cli_mod, "resolve_state", lambda _m, s, _t: dict(s))

@@ -1475,6 +1475,29 @@ This policy is separate from agent-file backups and is not removed by `ug revert
 See [managed workspace policy](docs/managed-workspace-policy.md) for permissions and trade-offs.
 Managed policy headers must not contain secrets: the policy is readable by all local users.
 
+### Codex Desktop smart routing
+
+When the workspace enables `smart_routing.enabled` for Codex, `ug configure` turns on
+subagent routing for the direct Databricks gateway. An MDM deployment with
+`ug configure --global` uses the managed Codex hook for every user on the machine.
+Otherwise, after configuring Codex, opt in for the current workspace with
+`ug chatgpt-desktop-smart-routing on`. Use `off` to remove a personal opt-in, or `status` to
+check the setting. Users cannot turn off routing enabled by workspace policy. Restart Desktop and
+start a new chat after changing the setting.
+
+Without a managed hook, UG asks the local Codex app server to trust only UG's
+`PreToolUse` command in `~/.codex/hooks.json`. Administrator restrictions still
+apply. Reconfiguring after the workspace disables routing removes that hook unless
+you opted in separately. Turning off or reverting removes UG's user hook and its native trust
+record while preserving other hooks and trust decisions.
+
+Desktop uses the Codex CLI router for plaintext subagent assignments that have
+no explicit model. The parent model stays unchanged. If the router is unavailable,
+Codex keeps its normal delegation behavior. Enabling routing also makes plaintext subagent tools
+available in code mode for eligible v2 models through the generated catalog. The Desktop hook only
+routes Desktop-originated sessions; Codex CLI sessions continue through their existing launch path.
+Subscription relays, Model Provider Services and model locations are outside this Desktop flow.
+
 ### Codex desktop ChatGPT relay
 
 When `ug configure` sets up Codex with a relayed OpenAI provider, it also points the Codex app's

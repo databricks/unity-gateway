@@ -194,7 +194,9 @@ routing hooks so the command can refresh the token. These require policy to allo
 hooks, and Codex may prompt for approval.
 
 Bare `ug configure` can also register these hooks when run as administrator with a protected shared
-UG runtime. An unprivileged run leaves hook approval to Codex.
+UG runtime. For Desktop, when no managed hook is available and policy allows user hooks,
+UG registers its own spawn command in `hooks.json` and asks Codex to trust that exact handler.
+An unprivileged CLI launch still uses Codex's normal hook approval flow.
 An unprivileged configure also skips workspace-supplied native hook commands; an administrator
 must run configure to install those as machine policy.
 For a published global configuration containing Codex routing or native hooks, run
@@ -279,6 +281,7 @@ Check the tables for the `ug` version that your fleet runs.
 | `model` | Reserved |  | Yes |  | The default model comes from `default_models.default_model`. |
 | `model_catalog_json` | Reserved |  | Yes |  | Use `models.sources`. Unity Gateway names its model catalog here when the workspace curates models; a developer's own `model_catalog_json` overrides it. |
 | `mcp_servers` | Shared table |  | Yes |  | Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. Your entries with the same names are dropped. |
+| `hooks.state` | Reserved while a feature is on | `smart_routing` | No |  | Native hook trust is scoped to a handler hash; UG removes only its own Desktop handler record. |
 
 ### Kilo Code: `kilo.managed_config`
 
