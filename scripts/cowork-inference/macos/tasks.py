@@ -815,14 +815,7 @@ def run_session_toggles(desktop, task, report):
                     desktop,
                     transcript,
                     "usage",
-                    [
-                        "Smart Routing usage",
-                        "Est.",
-                        "Actual estimated cost:",
-                        "Baseline estimated cost:",
-                        "Requests",
-                        "Usage by model",
-                    ],
+                    [],
                     "usage",
                     task_page=task_page,
                 )
