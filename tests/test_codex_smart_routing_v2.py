@@ -2821,12 +2821,11 @@ class TestInterposerSession:
         assert sess.take_upstream_requests()[0]["params"] == {"threadId": "t1", "effort": "low"}
         assert sess.routed_effort is None
 
-    def test_restore_falls_back_to_target_default_when_target_rejects_pre_route(self, monkeypatch):
+    def test_restore_falls_back_to_target_default_when_target_rejects_pre_route(self):
         # glm-5-2 takes only high or max, so the pre-route low cannot be restored there.
         sess = self._routed_effort_session(
             effort="max", thread_effort="low", routed_model="glm-5-2"
         )
-        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
         sess.on_engine_frame(self._model_list(["glm-5-2"], ["high", "max"], default="high"))
         sess.on_tui_frame(self._turn_start("gpt-6-astra"))
         sess.note_effort_applied()
@@ -2851,16 +2850,14 @@ class TestInterposerSession:
         sess.on_tui_frame(self._turn_start("gpt-6-astra"))
         assert sess.routed_effort == "high"
 
-    def test_hosted_model_resolves_its_effort_from_the_catalog(self, monkeypatch):
-        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
+    def test_hosted_model_resolves_its_effort_from_the_catalog(self):
         sess = self._routed_effort_session(
             effort="max", thread_effort="high", routed_model="glm-5-2"
         )
         sess.on_tui_frame(self._turn_start("gpt-6-astra"))
         assert sess.routed_effort == "max"
 
-    def test_hosted_model_variant_resolves_its_effort_by_family_prefix(self, monkeypatch):
-        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
+    def test_hosted_model_variant_resolves_its_effort_by_family_prefix(self):
         sess = self._routed_effort_session(
             effort="max", thread_effort="high", routed_model="system.ai.databricks-glm-5-2-fast"
         )
