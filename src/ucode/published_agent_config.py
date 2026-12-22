@@ -701,13 +701,17 @@ def reconcile_codex_native_config(
                 path == managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
                 and not system_cross_os.is_admin()
             ):
+                admin_hook_policy_paths = {
+                    ("allow_managed_hooks_only",),
+                    ("features", "hooks"),
+                }
                 retained = [
                     leaf
                     for leaf in previous
                     if isinstance(leaf, list)
                     and leaf
                     and isinstance(leaf[0], list)
-                    and leaf[0][:1] == ["hooks"]
+                    and (leaf[0][:1] == ["hooks"] or tuple(leaf[0]) in admin_hook_policy_paths)
                 ]
                 previous = [leaf for leaf in previous if leaf not in retained]
             if not plan.leaves and not previous:

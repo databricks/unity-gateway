@@ -48,6 +48,11 @@ def test_managed_hooks_are_not_added_twice(monkeypatch):
     assert requirements["hooks"] == codex_admin.hook_groups(PYTHON, CLI)
 
 
+def test_managed_session_end_hook_matches_orchestrator_timeout():
+    hook = codex_admin.hook_groups(PYTHON, CLI)["SessionEnd"][0]["hooks"][0]
+    assert hook["timeout"] == 5
+
+
 def test_hook_runtime_rejects_unprotected_file(tmp_path):
     unsafe = tmp_path / "python"
     unsafe.write_text("unsafe")

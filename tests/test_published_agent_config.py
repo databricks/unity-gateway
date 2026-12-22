@@ -3077,6 +3077,45 @@ class TestOrdinaryCodexNativeConfig:
         path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
         assert not path.exists() or "hooks" not in tomllib.loads(path.read_text())
 
+    def test_unprivileged_configure_preserves_admin_hook_restrictions(self, monkeypatch):
+        from ucode.managed_resolve import resolve_state
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(
+            codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+        )
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "smart_routing": {"enabled": True},
+                    "codex": {
+                        "requirements": {
+                            "allow_managed_hooks_only": True,
+                            "features": {"hooks": False},
+                            "hooks": {
+                                "PreToolUse": [
+                                    {"hooks": [{"type": "command", "command": "/admin/check"}]}
+                                ]
+                            },
+                        },
+                    },
+                }
+            )
+        )
+        state = resolve_state(manifest, {"workspace": WS}, "codex")
+        machine.reconcile_codex_native_config(state)
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        original = tomllib.loads(path.read_text())
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: False)
+        machine.reconcile_codex_native_config(state)
+
+        updated = tomllib.loads(path.read_text())
+        assert updated["allow_managed_hooks_only"] is True
+        assert updated["features"]["hooks"] is False
+        assert updated["hooks"] == original["hooks"]
+
     @pytest.mark.parametrize(
         ("scope", "admin", "expected"),
         [([], True, True), ([], False, False), (["--user"], True, False)],

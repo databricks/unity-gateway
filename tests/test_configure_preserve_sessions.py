@@ -107,6 +107,39 @@ def _invoke_global(*args: str):
 
 
 class TestPublishedGlobalPreserveSessions:
+    @pytest.mark.parametrize(
+        "codex_config",
+        [
+            {"smart_routing": {"enabled": True}},
+            {
+                "agent_native_config": {
+                    "codex": {
+                        "requirements": {
+                            "hooks": {
+                                "SessionStart": [
+                                    {"hooks": [{"type": "command", "command": "/admin/hook"}]}
+                                ]
+                            }
+                        }
+                    }
+                }
+            },
+        ],
+        ids=["workspace-routing", "native-hooks"],
+    )
+    def test_global_codex_hooks_require_administrator(
+        self, monkeypatch, published_env, codex_config
+    ):
+        monkeypatch.setattr(cli_mod.system_cross_os, "is_admin", lambda: False)
+        raw = _raw_config(codex_config=codex_config)
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+
+        result = _invoke_global("--agents", "codex")
+
+        assert result.exit_code == machine.EXIT_PRIVILEGES, result.output
+        assert "Managed Codex hooks require" in result.output
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+
     @pytest.mark.parametrize("dry_run", [False, True])
     def test_routing_hooks_are_deferred(self, monkeypatch, published_env, dry_run):
         from ucode.smart_routing import codex_admin

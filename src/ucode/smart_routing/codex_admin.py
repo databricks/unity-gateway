@@ -185,7 +185,7 @@ def hook_groups(python: str, cli: str) -> dict[str, list[dict]]:
                     "type": "command",
                     "command": shlex.join(argv),
                     "command_windows": subprocess.list2cmdline(argv),
-                    "timeout": 3 if event == "SessionEnd" else 35,
+                    "timeout": 5 if event == "SessionEnd" else 35,
                 }
             ]
         }
