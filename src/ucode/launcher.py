@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
 import sys
+from collections.abc import Mapping
+from typing import Any
 
 from ucode import metrics
 from ucode.os_compatibility import subprocess_cross_os
@@ -42,3 +45,34 @@ def exec_or_spawn(argv: list[str]) -> None:
         proc.send_signal(signal.SIGINT)
         returncode = proc.wait()
     sys.exit(returncode)
+
+
+def spawn_detached(argv: list[str], *, env: Mapping[str, str] | None = None) -> None:
+    """Spawn a GUI/desktop process detached from the terminal and return immediately.
+
+    Redirects stdin/stdout/stderr to ``DEVNULL`` so desktop app logs do not flood the
+    launching shell, and starts a new session/process group so closing the terminal or
+    pressing Ctrl-C does not terminate the desktop app.
+    """
+    from ucode.ui import QUIET_STARTUP_ENV
+
+    child_env = dict(os.environ if env is None else env)
+    child_env.pop(QUIET_STARTUP_ENV, None)
+    options: dict[str, Any] = (
+        {
+            "creationflags": getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        }
+        if os.name == "nt"
+        else {"start_new_session": True}
+    )
+    subprocess_cross_os.popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        env=child_env,
+        **options,
+    )
+    metrics.agent_handoff()
