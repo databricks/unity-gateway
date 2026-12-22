@@ -1,16 +1,5 @@
 # Test suites and user journeys
 
-`test_codex_exec_smart_routing.py` covers native exec/e/resume/fork classification,
-real Typer passthrough contexts, image-option arity, preset restoration and explicit opt-out, native
-handoff without a TUI or stdin reads, managed versus launch-only hooks, recipe and
-default-model metadata, retained resume settings, first-prompt/Auto/legacy fallback,
-and non-interactive version fallback. CLI coverage checks managed and explicit
-fallbacks preserve stdin, JSONL stdout and native exit status while warning on stderr.
-Existing routing tests exercise route selection,
-spawn model/effort rewrites and policy attribution. These are component checks;
-live gateway and native exec acceptance runs in the headless variant of
-`integration/test_ug_codex_v2_routing.py`.
-
 Published Codex smart-routing component tests in `test_codex_managed_routing.py` and
 `test_published_agent_config.py` cover managed policy composition and refresh, fixed protected
 runtime checks, opt-in and ordinary configure scopes, launch scoping, session toggles and hook
@@ -2067,6 +2056,13 @@ Help/version flags and both remote-attachment spellings bypass routing, includin
 when forwarded after UG's `--`; option-only suffixes are not mistaken for prompts.
 The launch-policy matrix uses one native model spelling per tool; shared parser,
 classifier and routed-launch tests retain the split, equals and short-form checks.
+
+`test_codex_exec_smart_routing.py` covers native exec/e/resume/fork classification,
+real Typer passthrough contexts, image-option arity, preset restoration and explicit opt-out, native
+handoff without a TUI or stdin reads, managed versus launch-only hooks, recipe and
+default-model metadata, retained resume settings, first-prompt/Auto/legacy fallback,
+and non-interactive version fallback. CLI coverage checks managed and explicit
+fallbacks preserve stdin, JSONL stdout and native exit status while warning on stderr.
 
 `integration/test_ug_codex_v2_routing.py` checks native v2 through code mode on Codex 0.171.0 or newer.
 Its pre-existing user-owned catalog disables code mode; the production launcher enables it

@@ -1,13 +1,5 @@
 # Integration tests
 
-Native headless Smart Routing has component coverage in
-`../test_codex_exec_smart_routing.py`, with limits described in the main test index.
-The `exec-stdin` variant of `test_ug_codex_native_v2_plain_assignment_routing`
-approves hooks through the native TUI, then pipes a task to `exec --json -`.
-It correlates a completed child task with routes:select, the actual child model,
-and recipe/default-model metadata on served parent and child requests.
-Routed exec resume/fork, headless opt-out and signals remain automated live gaps.
-
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance
 must verify answers and follow-ups, cancellation before capture and during inference,
@@ -2187,6 +2179,7 @@ Full native plaintext and preserved settings remain required. Select it with
 Its `exec-stdin` variant exits after native TUI hook approval, then completes the
 same delegated file task through piped headless JSONL execution and checks
 served inference metadata without bypassing hook trust.
+Routed exec resume/fork, headless opt-out and signals remain automated live gaps.
 The `codex_smart_routing` marker also selects the native launch/off/on journeys,
 managed routing banner, catalog-fallback routing-on case, and the routing-on
 `ug codex app-server` help and client cases. The baseline lane keeps one routing-on
