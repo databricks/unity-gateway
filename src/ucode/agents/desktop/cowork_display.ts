@@ -31,6 +31,7 @@ type UsageState = {
   incomplete: boolean;
   historyComplete: boolean;
   pending: number;
+  deferred: (() => Promise<void>)[];
   load: Promise<void> | null;
   tail: Promise<void>;
 };
@@ -38,7 +39,7 @@ function freshUsage(): UsageState {
   return {
     sessionId: null, entries: new Map(), requests: [], routed: new Map(),
     mainModel: null, incomplete: false, historyComplete: true, pending: 0,
-    load: null, tail: Promise.resolve(),
+    deferred: [], load: null, tail: Promise.resolve(),
   };
 }
 
@@ -179,6 +180,7 @@ function ensureUsage($: any, state: UsageState, previous?: UsageState, pendingAt
         try { restoreUsage(output.snapshot, state); } catch { state.incomplete = true; }
       }
       state.sessionId = sessionId;
+      for (const record of state.deferred.splice(0)) await record();
     }).catch(error => { state.load = null; throw error; });
   }
   return state.load;
@@ -368,11 +370,15 @@ export function register(on: On): void {
     }
     if (current !== usage) { current.pending -= 1; return result; }
     // Recording waits for the restore without holding the step result back.
-    void enqueue(current, async () => {
+    const record = async () => {
       let recorded = false;
       try { recorded = await recordUsage(current, $, event, result); } catch {}
       current.pending -= 1;
       if (!recorded) current.incomplete = true;
+    };
+    void enqueue(current, async () => {
+      if (current.sessionId) await record();
+      else current.deferred.push(record);
     });
     // Background children can finish after the parent's last flush.
     if (event.agentId) void flushUsage($, current).catch(() => {});

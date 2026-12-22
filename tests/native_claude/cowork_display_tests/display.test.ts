@@ -299,6 +299,46 @@ test('usage retries a failed load and keeps completed steps', async ($, on) => {
   expect(report.incomplete_usage).toBe(true);
 });
 
+test('a resumed routed child waits for a failed restore to recover', async ($, on) => {
+  let releaseLoad!: () => void, loadStarted!: () => void, releaseChild!: () => void, childStarted!: () => void;
+  const loadGate = new Promise<void>(resolve => { releaseLoad = resolve; });
+  const loading = new Promise<void>(resolve => { loadStarted = resolve; });
+  const childGate = new Promise<void>(resolve => { releaseChild = resolve; });
+  const childRunning = new Promise<void>(resolve => { childStarted = resolve; });
+  let firstLoad = true, report: any;
+  let saved: any = {version: 2, session_id: 'session-one', entries: [],
+    routed_agents: ['resumed-child'], routed_baselines: {'resumed-child': 'parent-model'}};
+  usageHooks(on);
+  on('process.run', async (_c, e) => {
+    const payload = JSON.parse(e.init.stdin);
+    if (payload.hook_event_name !== 'NativeUsage') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+    if (payload.action === 'load') {
+      if (firstLoad) { firstLoad = false; loadStarted(); await loadGate; return {value: {exitCode: 1, stderr: '', stdout: ''}}; }
+      return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({snapshot: saved})}};
+    }
+    report = saved = payload.snapshot;
+    return {value: {exitCode: 0, stderr: '', stdout: payload.action === 'save' ? '{"ok":true}' : '{"text":"priced"}'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    childStarted(); await childGate;
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 3}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await loading;
+  const child = finishUsageStep($.turn.step({turnId: 'resumed', index: 0, agentId: 'resumed-child', model: 'child-model', messageCount: 1} as any));
+  await childRunning;
+  const failedReport = $.command.run({command: 'smart-router', args: 'usage'});
+  releaseLoad();
+  expect((await failedReport).text).toContain('Retry');
+  releaseChild();
+  await child;
+  expect((await $.command.run({command: 'smart-router', args: 'usage'})).text).toBe('priced');
+  expect(report.entries[0]).toMatchObject({agent: 'resumed-child', routed: true, baseline: 'parent-model', served: 'child-model', usage: {input_tokens: 3}});
+  expect(report.requests[0].entry).toMatchObject({routed: true, baseline: 'parent-model'});
+  expect(report.pending_steps).toBe(0);
+  expect(report.incomplete_usage).toBe(false);
+});
+
 test('a displaced child cannot start a stale save', async ($, on) => {
   let releaseChild!: () => void, childStarted!: () => void;
   const childGate = new Promise<void>(resolve => { releaseChild = resolve; });
