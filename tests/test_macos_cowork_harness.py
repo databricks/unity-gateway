@@ -3121,6 +3121,9 @@ def test_toggle_logs_validate_readable_model_labels(
     rendered_model,
     passes,
 ):
+    from ucode.agents.desktop.cowork_routing import NO_COMPLETED_REQUESTS, render_usage_report
+    from ucode.smart_routing.codex_savings import USAGE_UNAVAILABLE
+
     if selected_model == "encoded":
         selected_model = (
             "anthropic-aigw-115121115116101109.097105.103108109045053045051045102108097115104"
@@ -3143,10 +3146,28 @@ def test_toggle_logs_validate_readable_model_labels(
         elif action == "logs":
             output[0] = "1 routed subagents this session abcd1234"
         elif action == "usage":
-            output[0] = (
-                "Smart Routing usage\n**Est. saved: &#36;0.01 &#40;2%&#41;**\n"
-                "Actual estimated cost: &#36;0.01\nBaseline estimated cost: &#36;0.02\n"
-                "**Requests**\n| child | &#36;0.01 |\n**Usage by model**\n| child | &#36;0.01 |"
+            tokens = dict.fromkeys(
+                ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h"), 1
+            )
+            row = {
+                "at": None,
+                "model": "child",
+                "baseline_model": "parent",
+                "actual": "0.01",
+                "baseline": "0.02",
+                "saved": "0.01",
+            }
+            output[0] = render_usage_report(
+                {
+                    "savings": {"saved": True, "amount": "$0.01", "percent": "50%"},
+                    "usage": {
+                        "actual": "0.01",
+                        "baseline": "0.02",
+                        "requests": [row],
+                        "models": [{"model": "child", "cost": "0.01", "tokens": tokens}],
+                        "request_history_complete": True,
+                    },
+                }
             )
         else:
             assert action == "logs --id abcd1234"
@@ -3184,9 +3205,6 @@ def test_toggle_logs_validate_readable_model_labels(
         assert not report["togglePhases"][0]["passed"]
         assert "logsDisplayVerified" not in report["togglePhases"][0]
         return
-    from ucode.agents.desktop.cowork_routing import NO_COMPLETED_REQUESTS
-    from ucode.smart_routing.codex_savings import USAGE_UNAVAILABLE
-
     tasks.run_session_toggles(desktop, task, report)
     assert tasks.priced_usage_report(output[0])
     assert not tasks.priced_usage_report(

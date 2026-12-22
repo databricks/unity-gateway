@@ -514,14 +514,16 @@ def _usage_output(config: dict, session: str, action: str, snapshot: object = No
     if action == "load":
         try:
             snapshot = json.loads(path.read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+        except FileNotFoundError:
             return {"snapshot": None}
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return {"snapshot": None, "incomplete": True}
         try:
             _checked_usage(snapshot, session)
         except ValueError:
             if isinstance(snapshot, dict) and snapshot.get("session_id") not in (None, session):
                 raise
-            return {"snapshot": None}
+            return {"snapshot": None, "incomplete": True}
         return {"snapshot": snapshot}
     if action not in {"save", "report"}:
         return {}

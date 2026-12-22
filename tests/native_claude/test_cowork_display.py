@@ -280,6 +280,23 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
             )
             assert json.loads(snapshots[0].read_text())["incomplete_usage"] is incomplete
             assert json.loads(snapshots[0].read_text())["pending_steps"] == pending
+        snapshots[0].write_text("{")
+        corrupt = subprocess.run(
+            loaded.args,
+            input=json.dumps(
+                {
+                    "hook_event_name": "NativeUsage",
+                    "action": "load",
+                    "session_id": snapshot["session_id"],
+                }
+            ),
+            env={**os.environ, "HOME": str(root)},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert corrupt.returncode == 0, corrupt.stderr
+        assert json.loads(corrupt.stdout) == {"snapshot": None, "incomplete": True}
         assert len(requests) == len(replies)
         assert len(routing_requests) == 2
         assert all(

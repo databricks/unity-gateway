@@ -275,7 +275,7 @@ test('usage retries a failed load and keeps completed steps', async ($, on) => {
     if (payload.hook_event_name !== 'NativeUsage') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
     if (payload.action === 'load') {
       if (failures-- > 0) return {value: {exitCode: 1, stderr: '', stdout: ''}};
-      return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({snapshot: saved})}};
+      return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({snapshot: saved, incomplete: saved === null})}};
     }
     report = saved = payload.snapshot;
     return {value: {exitCode: 0, stderr: '', stdout: payload.action === 'save' ? '{"ok":true}' : '{"text":"priced"}'}};
@@ -292,6 +292,11 @@ test('usage retries a failed load and keeps completed steps', async ($, on) => {
   await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
   expect((await $.command.run({command: 'smart-router', args: 'usage'})).text).toBe('priced');
   expect(report.entries).toEqual([]);
+  expect(report.incomplete_usage).toBe(true);
+  saved = null;
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect(report.incomplete_usage).toBe(true);
 });
 
 test('a displaced child cannot start a stale save', async ($, on) => {

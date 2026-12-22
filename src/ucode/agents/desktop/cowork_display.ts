@@ -174,8 +174,9 @@ function ensureUsage($: any, state: UsageState, previous?: UsageState, pendingAt
         && (pendingAtRestart || previous.incomplete)) state.incomplete = true;
       const output = await usageAction($, 'load', sessionId);
       if (!Object.hasOwn(output, 'snapshot')) throw new Error('Usage load failed');
+      if (output.incomplete === true) state.incomplete = true;
       if (output.snapshot !== null) {
-        try { restoreUsage(output.snapshot, state); } catch { /* Start fresh for invalid snapshots. */ }
+        try { restoreUsage(output.snapshot, state); } catch { state.incomplete = true; }
       }
       state.sessionId = sessionId;
     }).catch(error => { state.load = null; throw error; });
