@@ -690,10 +690,16 @@ def write_tool_config(
         models = (static_models or []) + ([chosen_model] if chosen_model else [])
         relay_compatible = bool(models and relay_model_services(state, models, configuring=False))
 
+    system_catalog = catalog if managed_catalog_path is not None else None
     if catalog and not (provider or parent_schema or relay_compatible):
-        from ucode.agents.desktop.codex_routing import enabled
+        from ucode.agents.desktop.codex_routing import ENABLED_STATE_KEY
+        from ucode.managed_resolve import managed_smart_routing_enabled
 
-        if enabled(state, state.get("codex_native_config_manifest")):
+        policy = state.get("codex_native_config_manifest")
+        if managed_smart_routing_enabled(policy, "codex"):
+            enable_desktop_collaboration(catalog)
+        elif not machine_wide_only() and state.get(ENABLED_STATE_KEY) is True:
+            catalog = copy.deepcopy(catalog)
             enable_desktop_collaboration(catalog)
     desktop_catalog = catalog
     desktop_model_service_relay = relayed and provider is None
@@ -848,7 +854,6 @@ def write_tool_config(
         requirements_passthrough = codex_windows_requirements_passthrough(state)
 
     with managed_write_session():
-        system_catalog = catalog if managed_catalog_path is not None else None
         if system_catalog is not None:
             # Publish the overridable system catalog before removing any legacy lock reference so a
             # failed or skipped system write never strands an existing legacy deployment.

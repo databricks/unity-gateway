@@ -96,10 +96,7 @@ def personal(home, monkeypatch):
     return approvals
 
 
-@pytest.mark.parametrize("scope", ["global", "user"])
-def test_configure_applies_workspace_policy_without_persisting_user_opt_in(
-    home, personal, monkeypatch, scope, gateway, capsys
-):
+def _configure_scope(home, monkeypatch, scope):
     def replace(path, text):
         assert path.is_relative_to(home.parent)
         if text is None:
@@ -115,6 +112,13 @@ def test_configure_applies_workspace_policy_without_persisting_user_opt_in(
     monkeypatch.setattr(managed_files, "_privileged_replace", replace)
     monkeypatch.setattr(managed_files, "_sudo_replace", replace)
     monkeypatch.setattr(managed_files, "_privileged_remove", lambda path: replace(path, None))
+
+
+@pytest.mark.parametrize("scope", ["global", "user"])
+def test_configure_applies_workspace_policy_without_persisting_user_opt_in(
+    home, personal, monkeypatch, scope, gateway, capsys
+):
+    _configure_scope(home, monkeypatch, scope)
     state.save_config_scope(scope)
     if scope == "global":
         (home / "config.toml").unlink()
@@ -148,6 +152,26 @@ def test_manual_on_is_workspace_scoped_and_reconfigure_preserves_other_hooks(hom
     assert len(json.loads(original)["hooks"]["PreToolUse"]) == 2
     assert codex.revert_legacy_shared_config()
     assert json.loads((home / "hooks.json").read_text()) == {"hooks": {"PreToolUse": [OTHER]}}
+
+
+@pytest.mark.parametrize("scope", ["global", "user"])
+def test_personal_opt_in_only_enables_user_catalog(home, personal, monkeypatch, scope):
+    _configure_scope(home, monkeypatch, scope)
+    state.save_config_scope(scope)
+    state.save_state(
+        {**state.load_state(), desktop.ENABLED_STATE_KEY: True, "codex_static_models": [MODEL]}
+    )
+    codex.write_tool_config(state.load_state())
+    user_catalog = json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_bytes())
+    assert user_catalog["models"][0]["multi_agent_tools_in_code_mode"]
+    machine_catalog = codex._managed_catalog_path()
+    if scope == "global":
+        assert (
+            "multi_agent_tools_in_code_mode"
+            not in json.loads(machine_catalog.read_bytes())["models"][0]
+        )
+    else:
+        assert not machine_catalog.exists()
 
 
 def test_disabled_desktop_routing_does_not_enable_code_mode_catalog_tools(home, personal):
@@ -277,7 +301,8 @@ def test_native_approval_verifies_identity_and_hash(home, monkeypatch, mismatch)
     )
 
 
-def test_native_approval_forget_removes_only_ug_trust(home, monkeypatch):
+@pytest.mark.parametrize("already_absent", [True, False])
+def test_native_approval_forget_removes_only_ug_trust(home, monkeypatch, already_absent):
     path = home / "hooks.json"
     hook = {
         "source": "user",
@@ -308,7 +333,11 @@ def test_native_approval_forget_removes_only_ug_trust(home, monkeypatch):
                         "config": {
                             "hooks": {
                                 "state": {
-                                    "ug-installed": {"trusted_hash": "digest"},
+                                    **(
+                                        {}
+                                        if already_absent
+                                        else {"ug-installed": {"trusted_hash": "digest"}}
+                                    ),
                                     "unrelated": {"trusted_hash": "keep"},
                                 }
                             }
@@ -321,6 +350,9 @@ def test_native_approval_forget_removes_only_ug_trust(home, monkeypatch):
     monkeypatch.setattr(approval, "_native_client", lambda _: nullcontext(request))
     approval.forget(path, "spawn_agent", "ug-hook")
     assert calls[1][0] == "config/read"
+    if already_absent:
+        assert len(calls) == 2
+        return
     assert calls[2][0] == "config/value/write"
     assert calls[2][1] == {
         "keyPath": "hooks.state",

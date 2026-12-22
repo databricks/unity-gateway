@@ -179,10 +179,12 @@ def _user_hook_state(request, config_path, key):
         raise RuntimeError("Codex did not identify the user configuration layer")
     layer = user_layers[0]
     config = layer.get("config")
-    hooks = config.get("hooks") if isinstance(config, dict) else None
-    state = hooks.get("state") if isinstance(hooks, dict) else None
-    if not isinstance(state, dict) or key not in state or not isinstance(layer.get("version"), str):
+    hooks = config.get("hooks", {}) if isinstance(config, dict) else None
+    state = hooks.get("state", {}) if isinstance(hooks, dict) else None
+    if not isinstance(state, dict) or not isinstance(layer.get("version"), str):
         raise RuntimeError("Codex did not return the UG hook trust record")
+    if key not in state:
+        return None
     remaining = {name: value for name, value in state.items() if name != key}
     return remaining, layer["version"]
 
@@ -193,7 +195,10 @@ def forget(path, matcher: str, command: str) -> None:
         with _native_client(path.parent) as request:
             hook = _reviewable_hook(request, path, matcher, command)
             config_path = path.parent / "config.toml"
-            state, version = _user_hook_state(request, config_path, hook["key"])
+            record = _user_hook_state(request, config_path, hook["key"])
+            if record is None:
+                return
+            state, version = record
             result = request(
                 "config/value/write",
                 {

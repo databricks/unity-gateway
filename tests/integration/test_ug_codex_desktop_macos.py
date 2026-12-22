@@ -24,7 +24,7 @@ from utils.evidence import (
     fresh_id,
 )
 from utils.macos_app import OSASCRIPT, MacApp, matches
-from utils.managed import use_managed_config_fixture, use_smart_routing_fixture
+from utils.managed import use_managed_config_fixture
 
 pytestmark = [pytest.mark.managed_fixture, pytest.mark.macos_desktop, pytest.mark.codex]
 
@@ -35,7 +35,6 @@ CHATGPT_APP = Path("/Applications/ChatGPT.app")
 PINNED_APP_VERSION = os.environ.get("CHATGPT_APP_VERSION") or None
 # The managed_workspace_default fixture's Codex default model.
 MANAGED_CODEX_MODEL = "system.ai.gpt-5-6-sol"
-SMART_ROUTING_CODEX_MODEL = "system.ai.gpt-6-sol"
 
 
 def select_engineering_onboarding(app: MacApp) -> None:
@@ -180,7 +179,7 @@ def test_ug_codex_desktop_macos_routes_a_completed_subagent(live_session, worksp
     """
     session = live_session
     task = SubagentCalculation("41 + 44", "85")
-    use_smart_routing_fixture(session, "codex", workspace)
+    use_managed_config_fixture(session, "codex_desktop_smart_routing")
     session.run(
         "configure", "--agents", "codex", "--workspace", workspace, "--skip-upgrade", timeout=240
     )
@@ -205,7 +204,7 @@ def test_ug_codex_desktop_macos_routes_a_completed_subagent(live_session, worksp
 
     task.assert_completed(session, "codex", child=True)
     assert_subagent_routed(session, "codex", task)
-    assert_completed_task_model(session, "codex", task.value, SMART_ROUTING_CODEX_MODEL)
+    assert_completed_task_model(session, "codex", task.value, MANAGED_CODEX_MODEL)
 
 
 def test_ug_codex_desktop_macos_skill_calls_mcp(live_session, workspace):

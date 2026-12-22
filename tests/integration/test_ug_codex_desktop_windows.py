@@ -24,7 +24,7 @@ from utils.evidence import (
     completed_task_models,
     fresh_id,
 )
-from utils.managed import use_managed_config_fixture, use_smart_routing_fixture
+from utils.managed import use_managed_config_fixture
 from utils.windows_app import WindowsApp
 
 pytestmark = [pytest.mark.managed_fixture, pytest.mark.windows_desktop, pytest.mark.codex]
@@ -34,7 +34,6 @@ CHATGPT_PACKAGE = "OpenAI.Codex"
 CHATGPT_EXECUTABLE = "app/ChatGPT.exe"
 # The managed_workspace_default fixture's Codex default model.
 MANAGED_CODEX_MODEL = "system.ai.gpt-5-6-sol"
-SMART_ROUTING_CODEX_MODEL = "system.ai.gpt-6-sol"
 # How the app's picker names that model, and the composer's model-and-effort picker button.
 MANAGED_CODEX_MODEL_LABEL = "5.6 Sol"
 MODEL_PICKER = f"{MANAGED_CODEX_MODEL_LABEL} Light"
@@ -126,7 +125,7 @@ def test_ug_codex_desktop_windows_routes_a_completed_subagent(live_session, work
     """
     session = live_session
     task = SubagentCalculation("41 + 44", "85")
-    use_smart_routing_fixture(session, "codex", workspace)
+    use_managed_config_fixture(session, "codex_desktop_smart_routing")
     session.run(
         "configure", "--agents", "codex", "--workspace", workspace, "--skip-upgrade", timeout=240
     )
@@ -162,7 +161,7 @@ def test_ug_codex_desktop_windows_routes_a_completed_subagent(live_session, work
 
     task.assert_completed(session, "codex", child=True)
     assert_subagent_routed(session, "codex", task)
-    assert_completed_task_model(session, "codex", task.value, SMART_ROUTING_CODEX_MODEL)
+    assert_completed_task_model(session, "codex", task.value, MANAGED_CODEX_MODEL)
 
 
 def test_ug_codex_desktop_windows_skill_calls_mcp(live_session, workspace):
