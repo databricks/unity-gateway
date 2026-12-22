@@ -752,7 +752,11 @@ def test_managed_smart_overlap_keeps_model_guard_and_required_rollup():
     )
     for lane in ("codex-desktop-macos", "codex-desktop-windows"):
         assert "UG_MODEL_LEDGER: desktop" in jobs[lane]
-        assert "--lane desktop" in jobs[lane]
+        assert '--lane "$UG_MODEL_LEDGER"' in jobs[lane]
+        routed = jobs[lane.replace("desktop", "routing")]
+        assert "needs: managed-smart" in routed
+        assert "UG_MODEL_LEDGER: smart" in routed
+        assert f"steps: *{lane}-steps" in routed
     assert '--lane "$UG_MODEL_LEDGER"' in jobs["managed"]
 
 
@@ -929,8 +933,13 @@ def test_codex_desktop_macos_ci_is_blocking_and_installs_a_pinned_app():
     assert "--desktop-app" in job
     assert _collect_integration_cases(_ci_marker_expression(job, "codex")) == {
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_completes_a_gateway_turn",
-        "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_routes_a_completed_subagent",
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_skill_calls_mcp",
+    }
+    assert "codex-routing-macos" in needs.group(1).split(", ")
+    assert _collect_integration_cases(
+        _ci_marker_expression(jobs["codex-routing-macos"], "codex")
+    ) == {
+        "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_routes_a_completed_subagent",
     }
 
 
@@ -949,8 +958,13 @@ def test_codex_desktop_windows_ci_is_blocking_and_installs_a_pinned_app():
     assert "--desktop-app" in job
     assert _collect_integration_cases(_ci_marker_expression(job, "codex")) == {
         "test_ug_codex_desktop_windows.py::test_ug_codex_desktop_windows_completes_a_gateway_turn",
-        "test_ug_codex_desktop_windows.py::test_ug_codex_desktop_windows_routes_a_completed_subagent",
         "test_ug_codex_desktop_windows.py::test_ug_codex_desktop_windows_skill_calls_mcp",
+    }
+    assert "codex-routing-windows" in needs.group(1).split(", ")
+    assert _collect_integration_cases(
+        _ci_marker_expression(jobs["codex-routing-windows"], "codex")
+    ) == {
+        "test_ug_codex_desktop_windows.py::test_ug_codex_desktop_windows_routes_a_completed_subagent",
     }
 
 
@@ -1611,6 +1625,8 @@ SKIPPED_ON_FORK_PRS = {
     "managed-opencode",
     "codex-desktop-macos",
     "codex-desktop-windows",
+    "codex-routing-macos",
+    "codex-routing-windows",
     "dedicated-cuj-plan",
     "dedicated-cuj",
     "live-shard-times",
@@ -4423,6 +4439,8 @@ def test_integration_suite_holds_exactly_its_lanes():
         "cujs",
         "codex-desktop-macos",
         "codex-desktop-windows",
+        "codex-routing-macos",
+        "codex-routing-windows",
     }
     integration = _integration_jobs()
     assert set(integration) == expected

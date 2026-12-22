@@ -804,7 +804,7 @@ again, within 45 seconds, if the app took focus back while reloading models, and
 The Windows inference-only journey explicitly completes sandbox setup and the same
 post-restart readiness check as the skill journey before sending its first prompt.
 Both modules also run `test_ug_codex_desktop_*_routes_a_completed_subagent` with a routing-enabled
-fixture. They require a correlated router decision, a completed native child on that selected
+fixture in separate smart-model jobs after the CLI smart-routing shards finish. They require a correlated router decision, a completed native child on that selected
 model, and a completed parent turn on its configured model.
 Both inference cases wait for the rendered draft, click Send, and require the user prompt in
 the native rollout before the answer wait. Failed answer waits also retain rollout evidence.

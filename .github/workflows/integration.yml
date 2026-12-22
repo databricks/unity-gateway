@@ -1319,7 +1319,7 @@ jobs:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: All integration tests
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    needs: [installation, installation-windows, headless-windows, cowork, workspace, smoke, full, full-codex-windows, codex-relay, anthropic-mps, anthropic-mps-copilot, antigravity, opencode, copilot, vscode, managed, managed-smart, managed-opencode, codex-desktop-macos, codex-desktop-windows, dedicated-cuj-plan, dedicated-cuj, live-shard-times]
+    needs: [installation, installation-windows, headless-windows, cowork, workspace, smoke, full, full-codex-windows, codex-relay, anthropic-mps, anthropic-mps-copilot, antigravity, opencode, copilot, vscode, managed, managed-smart, managed-opencode, codex-desktop-macos, codex-desktop-windows, codex-routing-macos, codex-routing-windows, dedicated-cuj-plan, dedicated-cuj, live-shard-times]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1369,9 +1369,9 @@ jobs:
       # this SHA-pinned build instead of a newer appcast one applied mid-job.
       CHATGPT_APP_VERSION: 26.1103.31037
       CHATGPT_APP_SHA256: 7bad147d40446192757dbfdd71e26529146823ade2bcc52b3d6e6525de816613
-      TEST_MARKER: managed_fixture and macos_desktop and codex
+      TEST_MARKER: managed_fixture and macos_desktop and codex and not codex_smart_routing
       UG_MODEL_LEDGER: desktop
-    steps:
+    steps: &codex-desktop-macos-steps
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
@@ -1425,12 +1425,12 @@ jobs:
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
           uv run --no-project --python 3.12 python tests/integration/utils/traffic_ledger.py \
-            "$RUNNER_TEMP/ug-integration" --lane desktop
+            "$RUNNER_TEMP/ug-integration" --lane "$UG_MODEL_LEDGER"
       - name: Upload macOS desktop evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
-          name: integration-codex-desktop-macos
+          name: integration-${{ github.job }}
           include-hidden-files: true
           path: |
             ${{ runner.temp }}/ug-integration/*.json
@@ -1440,6 +1440,26 @@ jobs:
             ${{ runner.temp }}/ug-integration/artifacts/
 
       - *budget-check
+
+  codex-routing-macos:
+    needs: managed-smart
+    name: Codex desktop smart routing · macOS
+    # Model ledgers reject observed overlap with managed lanes.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      BUDGET_WORKFLOW: integration
+      BUDGET_JOB_NAME: Codex desktop smart routing · macOS
+      DEPENDENCY: ${{ inputs.dependency }}
+      # The desktop harness launches the app with CODEX_SPARKLE_ENABLED=false (the app's own
+      # Sparkle gate, in tests/integration/utils/macos_app.py), so every journey runs exactly
+      # this SHA-pinned build instead of a newer appcast one applied mid-job.
+      CHATGPT_APP_VERSION: 26.1103.31037
+      CHATGPT_APP_SHA256: 7bad147d40446192757dbfdd71e26529146823ade2bcc52b3d6e6525de816613
+      TEST_MARKER: managed_fixture and macos_desktop and codex and codex_smart_routing
+      UG_MODEL_LEDGER: smart
+    steps: *codex-desktop-macos-steps
 
   # The app's updater feed (codex-app-prod/windows-release.json) names versioned MSIX builds that
   # OpenAI keeps, so the Windows app can be pinned by hash too.
@@ -1456,9 +1476,9 @@ jobs:
       DEPENDENCY: ${{ inputs.dependency }}
       CHATGPT_APP_VERSION: 26.1103.7773.0
       CHATGPT_APP_SHA256: c043c8032b7a1e6ab383252a910176405265ac3edbc909218d875fb284dea672
-      TEST_MARKER: managed_fixture and windows_desktop and codex
+      TEST_MARKER: managed_fixture and windows_desktop and codex and not codex_smart_routing
       UG_MODEL_LEDGER: desktop
-    steps:
+    steps: &codex-desktop-windows-steps
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
@@ -1532,12 +1552,12 @@ jobs:
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
           uv run --no-project --python 3.12 python tests/integration/utils/traffic_ledger.py \
-            "$RUNNER_TEMP/ug-integration" --lane desktop
+            "$RUNNER_TEMP/ug-integration" --lane "$UG_MODEL_LEDGER"
       - name: Upload Windows desktop evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
-          name: integration-codex-desktop-windows
+          name: integration-${{ github.job }}
           include-hidden-files: true
           path: |
             ${{ runner.temp }}/ug-integration/*.json
@@ -1546,3 +1566,20 @@ jobs:
             ${{ runner.temp }}/ug-integration/*.log
             ${{ runner.temp }}/ug-integration/artifacts/
       - *budget-check
+
+  codex-routing-windows:
+    needs: managed-smart
+    name: Codex desktop smart routing · Windows
+    # Separate runners isolate app/config state; only inference quota is shared (ITPM 1.5M).
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      BUDGET_WORKFLOW: integration
+      BUDGET_JOB_NAME: Codex desktop smart routing · Windows
+      DEPENDENCY: ${{ inputs.dependency }}
+      CHATGPT_APP_VERSION: 26.1103.7773.0
+      CHATGPT_APP_SHA256: c043c8032b7a1e6ab383252a910176405265ac3edbc909218d875fb284dea672
+      TEST_MARKER: managed_fixture and windows_desktop and codex and codex_smart_routing
+      UG_MODEL_LEDGER: smart
+    steps: *codex-desktop-windows-steps
