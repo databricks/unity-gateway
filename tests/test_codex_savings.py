@@ -491,23 +491,6 @@ def test_transient_failures_keep_cached_own_prices(events, monkeypatch, model, m
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
-@pytest.mark.parametrize("custom", ["team.models.worker", "team.providers.example.worker"])
-def test_query_endpoint_404_does_not_invent_a_custom_price(
-    events, monkeypatch, query_rates_flag_off, custom
-):
-    gets = []
-    monkeypatch.setattr(
-        databricks, "_http_get_json", lambda url, *_a, **_kw: (gets.append(url), None)
-    )
-    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
-    events.spawn(model=custom)
-    events.child_turn()
-    assert events.display()["savings"] is None
-    assert gets == []
-    assert pricing.model_key(custom) not in pricing.read_price_cache_keys(events.prices)
-
-
-@pytest.mark.parametrize("events", ["v2"], indirect=True)
 def test_rate_outage_reports_refresh_fallback(events, monkeypatch, metrics_recorder):
     monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_a, **_kw: ([], "HTTP 503"))
     result = v2._refresh_savings_prices(
@@ -551,16 +534,16 @@ def test_legacy_alias_price_is_unavailable_during_rate_outage(events, monkeypatc
     "source", ["system.ai.hosted", "team.models.worker", "team.providers.example.worker"]
 )
 @pytest.mark.parametrize("answer", ["omitted", "empty"])
-def test_legacy_fallback_keeps_own_price_until_query_answers(tmp_path, monkeypatch, source, answer):
+def test_query_404_keeps_own_price_until_query_answers(tmp_path, monkeypatch, source, answer):
     path = tmp_path / "prices.json"
     price = ModelPrice(input=Decimal(1), output=Decimal(2))
     write_price_cache(path, {source: price})
     original = pricing.read_price_cache_with_expiry(path)
     monkeypatch.setattr(databricks, "_http_post_json", lambda *_a, **_kw: (None, "HTTP 404"))
-    monkeypatch.setattr(
-        databricks, "_http_get_json", lambda *_a, **_kw: ({"model_service_rates": []}, None)
+    assert (
+        v2._refresh_savings_prices(WORKSPACE, "token", [source], path)
+        is v2.RefreshResult.API_FAILED
     )
-    v2._refresh_savings_prices(WORKSPACE, "token", [source], path)
     assert pricing.read_price_cache_with_expiry(path) == original
     entries = [] if answer == "omitted" else [{"model_source": source, "costs": []}]
     monkeypatch.setattr(

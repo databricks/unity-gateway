@@ -591,7 +591,6 @@ def _refresh_savings_prices(
         return RefreshResult.SKIPPED
     fetched = False
     try:
-        unanswered: set[str] = set()
         rates_timeout = (
             request_timeout if request_timeout is not None else routing.REQUEST_TIMEOUT_S
         )
@@ -601,7 +600,6 @@ def _refresh_savings_prices(
                 token,
                 sorted(set(model_services)),
                 timeout=rates_timeout,
-                unanswered=unanswered,
             )
             if rates_timeout > 0
             else ([], "endpoint rates lookup timed out")
@@ -627,7 +625,7 @@ def _refresh_savings_prices(
             if fetched
             else {}
         )
-        refreshed = sources - unanswered if fetched else set()
+        refreshed = sources if fetched else set()
         if not (prices or refreshed):
             return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
         # A late background response must not recreate an exited launch's directory.

@@ -3769,16 +3769,8 @@ def test_savings_refresh_failure_preserves_cache_and_reports_fallback(
     before = path.read_bytes() if cached else None
 
     def open_request(request, timeout):
-        if request.full_url == (
-            "https://shared.cloud.databricks.com/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
-        ):
-            # The query endpoint answers 404 while its flag is off; exercise the batchGet path.
-            raise databricks.urllib_error.HTTPError(
-                request.full_url, 404, "private response detail", {}, None
-            )
         assert request.full_url == (
-            "https://shared.cloud.databricks.com/api/ai-gateway/v2/endpoint-rates:batchGet"
-            "?databricks_hosted_model_services=system.ai.opus"
+            "https://shared.cloud.databricks.com/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
         )
         headers = {key.lower(): value for key, value in request.header_items()}
         assert headers["x-databricks-workspace-id"] == "111"
@@ -3795,13 +3787,13 @@ def test_savings_refresh_failure_preserves_cache_and_reports_fallback(
             "malformed-rates": None,
             "non-object-rate": ["x"],
             "unidentified-rate": [{}],
-            "mixed-rates": [{"model_service": "system.ai.opus"}, {}],
+            "mixed-rates": [{"model_source": "system.ai.opus"}, {}],
         }[failure]
         return nullcontext(
             Mock(
                 status=200,
                 headers={},
-                read=lambda: json.dumps({"model_service_rates": rates}).encode(),
+                read=lambda: json.dumps({"endpoint_rates": rates}).encode(),
             )
         )
 
@@ -3814,11 +3806,11 @@ def test_savings_refresh_failure_preserves_cache_and_reports_fallback(
     [(duration, http_labels)] = [
         observation
         for observation in metric_observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)
-        if observation[1]["api_operation"] == "endpoint_rates_batch_get"
+        if observation[1]["api_operation"] == "endpoint_rates_query"
     ]
     assert duration >= 0
-    assert http_labels["api_operation"] == "endpoint_rates_batch_get"
-    assert http_labels["http_method"] == "GET"
+    assert http_labels["api_operation"] == "endpoint_rates_query"
+    assert http_labels["http_method"] == "POST"
     assert http_labels["attempt"] == 1
     if failure not in {"network", "exception"}:
         assert http_labels["http_status_code"] == (404 if failure == "http" else 200)

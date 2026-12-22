@@ -3554,26 +3554,24 @@ def fetch_external_model_prices(workspace: str, token: str) -> tuple[list[dict],
 
 
 # Per-token rates from the gateway's pay-per-token endpoint-rates API (see ``fetch_endpoint_rates``).
-_LEGACY_ENDPOINT_RATES_API_PATH = "/api/ai-gateway/v2/endpoint-rates:batchGet"
 _ENDPOINT_RATES_QUERY_API_PATH = "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
 # The query endpoint accepts at most this many `model_sources` per request.
 _ENDPOINT_RATES_QUERY_MAX_SOURCES = 200
-_SYSTEM_AI_MODEL_PREFIX = "system.ai."
 _ENDPOINT_RATES_SHAPE_REASON = "endpoint-rates returned an unexpected response shape"
 
 
-def _identified_rate_entries(payload: object, list_key: str, id_key: str) -> list[dict] | None:
+def _identified_rate_entries(payload: object) -> list[dict] | None:
     """The validated entries of an endpoint-rates response, or None when the shape is wrong.
 
     An unidentifiable entry cannot establish which cached prices should be removed.
     """
     if not isinstance(payload, dict):
         return None
-    entries = payload.get(list_key, [])
+    entries = payload.get("endpoint_rates", [])
     if not isinstance(entries, list) or any(
         not isinstance(entry, dict)
-        or not isinstance(entry.get(id_key), str)
-        or not entry[id_key].strip()
+        or not isinstance(entry.get("model_source"), str)
+        or not entry["model_source"].strip()
         for entry in entries
     ):
         return None
@@ -3585,20 +3583,11 @@ def fetch_endpoint_rates(
     token: str,
     model_services: list[str],
     timeout: float = 30,
-    *,
-    unanswered: set[str] | None = None,
 ) -> tuple[list[dict], str | None]:
-    """Batch-fetch per-token rates for model services, MPS sources, and ``system.ai`` services.
+    """Fetch per-token rates for the requested model sources.
 
-    Tries the ``queryEndpointRates`` POST first with every requested name; while its server-side
-    flag is off it answers 404/NOT_FOUND, and the read falls back to the ``batchGet`` GET within
-    the same time budget. The GET accepts only ``system.ai`` names, and answers empty when none
-    remain, so flag-off callers keep their pre-query behavior. Returns ``(rates, reason)`` with
-    each entry carrying ``model_service`` — set from the queried ``model_source`` on the new
-    endpoint — so callers key prices by one field regardless of which endpoint answered. Models
-    the caller can't see are absent rather than errors. ``reason`` is non-None on failure so
-    callers omit the estimate, not fail. ``unanswered`` receives the requested names when the
-    legacy fallback cannot establish whether omitted names have their own rates.
+    Each rate carries ``model_service``, set from the queried ``model_source``.
+    Models the caller cannot see are absent; failures return a non-None reason.
     """
     names = sorted({name for name in model_services if name.strip()})
     if not names:
@@ -3615,40 +3604,11 @@ def fetch_endpoint_rates(
         sources = names[start : start + _ENDPOINT_RATES_QUERY_MAX_SOURCES]
         payload, reason = _http_post_json(url, token, {"model_sources": sources}, timeout=remaining)
         if reason is not None:
-            # The query endpoint answers 404/NOT_FOUND until its server-side flag ramps.
-            if not _is_not_found_reason(reason):
-                return [], reason
-            # The fallback shares the one time budget; a slow flag-off answer leaves less for it.
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return [], "endpoint rates lookup timed out"
-            if unanswered is not None:
-                unanswered.update(names)
-            return _fetch_hosted_endpoint_rates(origin, token, names, timeout=remaining)
-        entries = _identified_rate_entries(payload, "endpoint_rates", "model_source")
+            return [], reason
+        entries = _identified_rate_entries(payload)
         if entries is None:
             return [], _ENDPOINT_RATES_SHAPE_REASON
         rates.extend({**entry, "model_service": entry["model_source"]} for entry in entries)
-    return rates, None
-
-
-def _fetch_hosted_endpoint_rates(
-    origin: str, token: str, names: list[str], *, timeout: float
-) -> tuple[list[dict], str | None]:
-    """Fetch rates through the legacy ``batchGet`` GET, which accepts only ``system.ai`` names."""
-    hosted = [name for name in names if name.startswith(_SYSTEM_AI_MODEL_PREFIX)]
-    if not hosted:
-        # The legacy GET cannot price the remaining names; that is an empty result, not a
-        # failure, so callers keep treating a flag-off fallback as answered.
-        return [], None
-    query = urlencode([("databricks_hosted_model_services", name) for name in hosted])
-    url = f"{origin}{_LEGACY_ENDPOINT_RATES_API_PATH}?{query}"
-    payload, reason = _http_get_json(url, token, timeout=timeout)
-    if reason is not None:
-        return [], reason
-    rates = _identified_rate_entries(payload, "model_service_rates", "model_service")
-    if rates is None:
-        return [], _ENDPOINT_RATES_SHAPE_REASON
     return rates, None
 
 

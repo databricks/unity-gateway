@@ -3355,9 +3355,8 @@ Collector tests join their background worker before fixture teardown releases th
 
 `test_codex_savings.py` checks that hosted, custom-service and MPS sources use only their
 own endpoint rates without metadata lookups, including equivalent response spellings. An empty or
-omitted query answer hides an estimate; a 404 fallback to the legacy hosted-only API preserves
-cached prices for sources it cannot answer, and a rates outage preserves fresh prices. Old cached
-hosted-alias prices are ignored. Controlled fake HTTP responses cover these cases; they do not
+omitted query answer hides an estimate; a rates outage, including HTTP 404, preserves fresh
+cached prices. Old cached hosted-alias prices are ignored. Controlled fake HTTP responses cover these cases; they do not
 establish live endpoint behavior.
 Native GPT and Claude IDs with numeric dotted versions match their hosted prices while
 custom namespaces, including numeric schemas and names, retain distinct prices and costs.

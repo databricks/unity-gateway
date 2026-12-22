@@ -59,7 +59,11 @@ def test_custom_main_accounting_preserves_errors_without_waiting_for_pending_req
     records = {}
     session = SimpleNamespace(home=tmp_path, record=records.__setitem__)
     request = RecordedRequest(
-        1, "POST", "/api/ai-gateway/v2/endpoint-rates:batchGet", {}, b'{"model_services": []}'
+        1,
+        "POST",
+        "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates",
+        {},
+        b'{"model_sources": []}',
     )
     pending = RecordedRequest(
         2, "GET", "/api/2.1/unity-catalog/model-services/team.models.worker", {}, b""
@@ -85,7 +89,7 @@ def test_custom_main_accounting_preserves_errors_without_waiting_for_pending_req
     assert evidence["exchanges"] == [
         {
             "path": request.path,
-            "request": {"model_services": []},
+            "request": {"model_sources": []},
             "status": 503,
             "response": body.decode("utf-8", errors="replace"),
         }

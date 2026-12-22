@@ -15,7 +15,7 @@ from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import urlsplit
 
 import pytest
 from typer.testing import CliRunner
@@ -621,39 +621,24 @@ class TestEndpointRatesTransport:
         self, tmp_path, workspace, selected, selectors
     ):
         names = ["system.ai.claude-haiku-4-5", "system.ai.claude-sonnet-4-6"]
-        rates = [{"model_service": names[0]}]
-        with EndpointRatesTransport(tmp_path / "tls", {"model_service_rates": rates}) as transport:
+        rates = [{"model_source": names[0]}]
+        with EndpointRatesTransport(tmp_path / "tls", {"endpoint_rates": rates}) as transport:
             assert self.fetch(
                 transport,
                 tmp_path / "home",
                 [names[1], "custom.model", names[0], names[1]],
                 workspace,
                 selected,
-            ) == [rates, None]
-        # Both the query POST and the fallback GET open their own tunnel to the workspace host.
-        assert (
-            transport.targets
-            == [f"{urlsplit(workspace).hostname}:{urlsplit(workspace).port or 443}"] * 2
-        )
-        # The query POST answers 404 by default (its flag is off), so both endpoints are used.
+            ) == [[{**rate, "model_service": rate["model_source"]} for rate in rates], None]
+        assert transport.targets == [
+            f"{urlsplit(workspace).hostname}:{urlsplit(workspace).port or 443}"
+        ]
         assert len(transport.post_requests) == 1
         post = transport.post_requests[0]
         assert post["path"] == "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
         assert post["body"] == {"model_sources": sorted({*names, "custom.model"})}
         assert post["headers"]["authorization"] == f"Bearer {SYNTHETIC_BEARER}"
         assert {name: post["headers"].get(name.lower()) for name in SELECTOR} == {
-            name: selectors.get(name) for name in SELECTOR
-        }
-        # The fallback GET drops the custom name and keeps only the hosted ones.
-        assert len(transport.requests) == 1
-        request = transport.requests[0]
-        url = urlsplit(request["path"])
-        assert url.path == "/api/ai-gateway/v2/endpoint-rates:batchGet"
-        assert parse_qsl(url.query) == [
-            ("databricks_hosted_model_services", name) for name in names
-        ]
-        assert request["headers"]["authorization"] == f"Bearer {SYNTHETIC_BEARER}"
-        assert {name: request["headers"].get(name.lower()) for name in SELECTOR} == {
             name: selectors.get(name) for name in SELECTOR
         }
 
@@ -675,16 +660,13 @@ class TestEndpointRatesTransport:
             }
             for name in names
         ]
-        with EndpointRatesTransport(
-            tmp_path / "tls", {}, post_payload={"endpoint_rates": entries}, post_status=200
-        ) as transport:
+        with EndpointRatesTransport(tmp_path / "tls", {"endpoint_rates": entries}) as transport:
             assert self.fetch(
                 transport, tmp_path / "home", [names[2], names[0], names[1], names[0]]
             ) == [
                 [{**entry, "model_service": entry["model_source"]} for entry in entries],
                 None,
             ]
-        assert transport.requests == []
         assert len(transport.post_requests) == 1
         assert transport.post_requests[0]["body"] == {"model_sources": sorted(set(names))}
 
@@ -724,93 +706,17 @@ class TestEndpointRatesTransport:
     def test_endpoint_rates_preserve_http_origin(self, monkeypatch):
         seen = []
 
-        def get(url, token, *, timeout):
-            seen.append(url)
-            return {"model_service_rates": []}, None
-
         def post(url, token, payload, **_kwargs):
             seen.append(url)
-            # The query endpoint answers 404 while its flag is off.
             return None, "HTTP 404 Not Found: ENDPOINT_NOT_FOUND"
 
-        monkeypatch.setattr(db_mod, "_http_get_json", get)
         monkeypatch.setattr(db_mod, "_http_post_json", post)
         assert db_mod.fetch_endpoint_rates(
             "http://rates.test:8080?w=111", SYNTHETIC_BEARER, ["system.ai.claude-haiku-4-5"]
-        ) == ([], None)
-        assert (
-            seen[0] == "http://rates.test:8080/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
-        )
-        assert seen[1].startswith(
-            "http://rates.test:8080/api/ai-gateway/v2/endpoint-rates:batchGet?"
-        )
-
-    def test_custom_names_make_no_get_request_while_the_flag_is_off(self, tmp_path):
-        # Names outside system.ai reach only the query endpoint; batchGet cannot price
-        # them, so its fallback is an empty answer rather than a failure.
-        with EndpointRatesTransport(tmp_path / "tls", {}) as transport:
-            assert self.fetch(
-                transport, tmp_path / "home", ["custom.model", "claude-sonnet-4-6"]
-            ) == [[], None]
-            assert self.fetch(transport, tmp_path / "home", []) == [
-                [],
-                "no model services to price",
-            ]
-        assert transport.requests == []
-        assert len(transport.post_requests) == 1
-
-    @pytest.mark.parametrize(
-        "payload,expected",
-        [
-            ([], [[], "endpoint-rates returned an unexpected response shape"]),
-            ({}, [[], None]),
-            ({"model_service_rates": []}, [[], None]),
-            (
-                {"model_service_rates": {}},
-                [[], "endpoint-rates returned an unexpected response shape"],
-            ),
-            (
-                {"model_service_rates": None},
-                [[], "endpoint-rates returned an unexpected response shape"],
-            ),
-            (
-                {"model_service_rates": "invalid"},
-                [[], "endpoint-rates returned an unexpected response shape"],
-            ),
-            (
-                {
-                    "model_service_rates": [
-                        None,
-                        "invalid",
-                        [],
-                        {"model_service": "system.ai.example"},
-                    ]
-                },
-                [[], "endpoint-rates returned an unexpected response shape"],
-            ),
-            *[
-                (
-                    {"model_service_rates": [entry]},
-                    [[], "endpoint-rates returned an unexpected response shape"],
-                )
-                for entry in [
-                    "x",
-                    {},
-                    {"model_service": None},
-                    {"model_service": ""},
-                    {"model_service": " "},
-                ]
-            ],
-        ],
-    )
-    def test_response_shapes(self, monkeypatch, query_rates_flag_off, payload, expected):
-        # The TLS cases above cover transport; this matrix exercises the real response parser.
-        # The query endpoint answers 404 so the batchGet parser is under test.
-        monkeypatch.setattr(db_mod, "_http_get_json", lambda *_args, **_kwargs: (payload, None))
-        assert (
-            list(db_mod.fetch_endpoint_rates(WORKSPACE, SYNTHETIC_BEARER, ["system.ai.example"]))
-            == expected
-        )
+        ) == ([], "HTTP 404 Not Found: ENDPOINT_NOT_FOUND")
+        assert seen == [
+            "http://rates.test:8080/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
+        ]
 
     @pytest.mark.parametrize(
         "payload,expected",
@@ -827,10 +733,26 @@ class TestEndpointRatesTransport:
                 {"endpoint_rates": "invalid"},
                 [[], "endpoint-rates returned an unexpected response shape"],
             ),
-            # The GET matrix covers the per-entry shapes; both paths share one validator.
+            *[
+                (
+                    {"endpoint_rates": [entry]},
+                    [[], "endpoint-rates returned an unexpected response shape"],
+                )
+                for entry in [
+                    "x",
+                    {},
+                    {"model_source": None},
+                    {"model_source": ""},
+                    {"model_source": " "},
+                ]
+            ],
             (
                 {"endpoint_rates": [{"model_source": "custom.example"}]},
                 [[{"model_source": "custom.example", "model_service": "custom.example"}], None],
+            ),
+            (
+                {"endpoint_rates": [{"model_source": "system.ai.example"}, {}]},
+                [[], "endpoint-rates returned an unexpected response shape"],
             ),
         ],
     )
@@ -849,7 +771,7 @@ class TestEndpointRatesTransport:
             rates, reason = self.fetch(transport, tmp_path / "home", ["system.ai.example"])
         assert rates == []
         assert reason.startswith("network error:" if disconnect else "HTTP 503")
-        assert len(transport.requests) == 1
+        assert len(transport.post_requests) == 1
 
 
 class TestLoopbackProxy:

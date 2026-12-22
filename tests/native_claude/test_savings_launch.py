@@ -12,7 +12,6 @@ import threading
 import time
 from decimal import Decimal
 from pathlib import Path
-from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
@@ -59,7 +58,7 @@ def test_savings_rates_endpoint_serves_route_selection(tmp_path, monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
     with SavingsRatesEndpoint(
-        tmp_path / "tls", {"model_service_rates": []}, route_selection={"route_selection": []}
+        tmp_path / "tls", {"endpoint_rates": []}, route_selection={"route_selection": []}
     ) as transport:
         proxy = f"http://127.0.0.1:{transport.server.server_port}"
         opener = urllib.request.build_opener(
@@ -222,8 +221,7 @@ def _assert_launch_options(session):
 
 def _assert_rates_request(transport):
     assert transport.validation_finished.wait(timeout=10)
-    # Route validation, then the query POST (404 while its flag is off) and its fallback GET.
-    assert transport.targets == ["rates.test:443"] * 3
+    assert transport.targets == ["rates.test:443"] * 2
     assert len(transport.validation_requests) == 1
     validation = transport.validation_requests[0]
     assert validation["body"] == {
@@ -233,7 +231,6 @@ def _assert_rates_request(transport):
     for name in ("x-databricks-org-id", "x-databricks-workspace-id"):
         assert validation["headers"][name] == WORKSPACE_ID
     assert validation["headers"]["authorization"] == f"Bearer {SYNTHETIC_BEARER}"
-    # The query endpoint answers 404 (its flag is off); the fallback GET carries the same names.
     assert len(transport.post_requests) == 1
     post = transport.post_requests[0]
     assert post["path"] == "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
@@ -241,16 +238,6 @@ def _assert_rates_request(transport):
     for name in ("x-databricks-org-id", "x-databricks-workspace-id"):
         assert post["headers"][name] == WORKSPACE_ID
     assert post["headers"]["authorization"] == f"Bearer {SYNTHETIC_BEARER}"
-    assert len(transport.requests) == 1
-    request = transport.requests[0]
-    url = urlsplit(request["path"])
-    assert url.path == "/api/ai-gateway/v2/endpoint-rates:batchGet"
-    assert parse_qsl(url.query) == [
-        ("databricks_hosted_model_services", model) for model in MODEL_SERVICES
-    ]
-    for name in ("x-databricks-org-id", "x-databricks-workspace-id"):
-        assert request["headers"][name] == WORKSPACE_ID
-    assert request["headers"]["authorization"] == f"Bearer {SYNTHETIC_BEARER}"
 
 
 def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_path):
@@ -259,9 +246,9 @@ def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_
     pricing.write_price_cache(other_cache, {MAIN_MODEL: pricing.ModelPrice(input=Decimal("99"))})
     other_bytes = other_cache.read_bytes()
     payload = {
-        "model_service_rates": [
+        "endpoint_rates": [
             {
-                "model_service": model,
+                "model_source": model,
                 "costs": [
                     {
                         "unit": "USD",
@@ -404,7 +391,7 @@ def test_savings_survive_native_exit_and_new_ug_resume_process(
     # Accounting must survive even when no prices can be shown.
     with (
         SavingsRatesEndpoint(
-            tmp_path / "tls", {"model_service_rates": []}, route_selection={"route_selection": []}
+            tmp_path / "tls", {"endpoint_rates": []}, route_selection={"route_selection": []}
         ) as transport,
         messages_api(replies) as (api, requests),
     ):
