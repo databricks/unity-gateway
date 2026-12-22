@@ -37,13 +37,15 @@ OTHER = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo other
 ON = ["chatgpt-desktop-smart-routing", "on"]
 
 
-def _publish(enabled, *, user=False, static=True):
+def _publish(enabled, *, user=False, static=True, sources=None):
     config = {
         "models": {"model_services": [MODEL]},
         "smart_routing": {"enabled": enabled},
     }
     if not static:
         config.pop("models")
+    if sources is not None:
+        config["models"] = {"sources": sources}
     raw = {"enabled_agents": [{"agent": "CODING_AGENT_CODEX", "config": config}]}
     config_io.atomic_write_json(
         managed_config.USER_MANAGED_CONFIG_PATH if user else managed_config.MANAGED_CONFIG_PATH,
@@ -657,6 +659,88 @@ def test_published_global_routes_fresh_employee_without_user_hooks(
     assert gateway[1] == (WS, "Check this", [(MODEL, "codex")])
     assert not (home / "hooks.json").exists()
     assert not state.load_state()
+
+
+@pytest.mark.parametrize("scope", ["global", "user"])
+@pytest.mark.parametrize("sources", [["system.ai.*"], ["system.ai.*", "other.schema.allowed"]])
+def test_wildcard_policy_configures_and_routes_desktop(
+    home, personal, monkeypatch, gateway, capsys, scope, sources
+):
+    _configure_scope(home, monkeypatch, scope)
+    state.save_config_scope(scope)
+    policy = _publish(True, user=scope == "user", sources=sources)
+    codex.write_tool_config(resolve_state(policy, state.load_state(), "codex"))
+    groups = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"]
+    assert len(groups) == 2 and len(personal) == 1
+    assert _run(_payload(home), monkeypatch, capsys)["model"] == MODEL
+    assert gateway[1] == (WS, "Check this", [(MODEL, "codex")])
+
+
+def test_wildcard_policy_routes_fresh_global_user_without_cache(home, gateway, monkeypatch, capsys):
+    _install_machine_policy(home, monkeypatch, True)
+    _publish(True, sources=["system.ai.*"])
+    assert not state.load_state()
+    assert _run(_payload(home), monkeypatch, capsys, managed=True)["model"] == MODEL
+    assert gateway[1] == (WS, "Check this", [(MODEL, "codex")])
+
+
+def test_wildcard_candidates_never_include_other_sources(home):
+    catalog = home / "models.json"
+    config_io.atomic_write_json(
+        catalog,
+        {
+            "models": [
+                {"slug": MODEL, "visibility": "list"},
+                {"slug": "system.ai.other-provider.model", "visibility": "list"},
+                {"slug": "system.other.model", "visibility": "list"},
+                {"slug": "other.schema.allowed", "visibility": "list"},
+                {"slug": "system.ai.hidden", "visibility": "hide"},
+            ]
+        },
+    )
+    policy = {
+        "enabled_agents": {
+            "codex": {"model_config": {"sources": ["system.ai.*", "other.schema.allowed"]}}
+        }
+    }
+    assert desktop._models({"model_catalog_json": str(catalog)}, {}, policy) == [
+        MODEL,
+        "other.schema.allowed",
+    ]
+
+
+def test_provider_wildcard_uses_visible_provider_ids_without_duplicates(home):
+    catalog = home / "models.json"
+    provider_model = "main.default.provider.system.ai.gpt-6-1-terra"
+    config_io.atomic_write_json(
+        catalog,
+        {
+            "models": [
+                {"slug": provider_model, "visibility": "list"},
+                {"slug": "main.default.provider-other.model", "visibility": "list"},
+                {"slug": "main.default.provider.hidden", "visibility": "hide"},
+            ]
+        },
+    )
+    policy = {
+        "enabled_agents": {
+            "codex": {
+                "model_config": {
+                    "sources": [
+                        "main.default.provider.*",
+                        provider_model,
+                    ]
+                }
+            }
+        }
+    }
+    assert desktop._models({"model_catalog_json": str(catalog)}, {}, policy) == [provider_model]
+
+
+def test_wildcard_without_catalog_still_refuses_unvalidated_models():
+    policy = {"enabled_agents": {"codex": {"model_config": {"sources": ["system.ai.*"]}}}}
+    with pytest.raises(RuntimeError, match="workspace model catalog"):
+        desktop._models({}, {"codex_models": [MODEL]}, policy)
 
 
 def test_manual_on_after_global_install_without_routing(home, gateway, monkeypatch, capsys):

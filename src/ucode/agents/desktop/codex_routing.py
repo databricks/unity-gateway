@@ -19,6 +19,7 @@ from pathlib import Path
 from ucode import config_io, databricks, managed_config, managed_files, tls, workspace
 from ucode.agents import codex
 from ucode.agents.codex_catalog import enable_desktop_collaboration, validate_codex_catalog
+from ucode.agents.model_sources import is_model_source_wildcard
 from ucode.codex_config import ModelVisibility, catalog_slugs
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.custom_oauth import state_cli_profile
@@ -288,7 +289,22 @@ def _models(settings: dict, state: dict, policy: dict) -> list[str]:
         return codex_hooks.routing_models(state)
     catalog = json.loads(Path(reference).read_bytes())
     visible = catalog_slugs(catalog, required_visibility=ModelVisibility.LIST)
-    return [name for name in configured or codex_hooks.routing_models(state) if name in visible]
+    candidates = []
+    for source in configured or codex_hooks.routing_models(state):
+        if not is_model_source_wildcard(source):
+            matches = [source] if source in visible else []
+        else:
+            prefix = source[:-1]
+            schema_wildcard = source.count(".") == 2
+            matches = [
+                name
+                for name in visible
+                if name.startswith(prefix)
+                and name != prefix
+                and (not schema_wildcard or "." not in name[len(prefix) :])
+            ]
+        candidates.extend(name for name in matches if name not in candidates)
+    return candidates
 
 
 def _configuration(
