@@ -42,7 +42,7 @@ from tests.e2e_cuj.helpers.session import (
 from tests.e2e_cuj.helpers.skills import codex_exec_final_answer
 from tests.e2e_cuj.helpers.terminal import Terminal
 from tests.e2e_cuj.helpers.workspace import Workspace
-from tests.e2e_cuj.test_cuj3_models import _catalog_display_names
+from tests.e2e_cuj.test_cuj3_models import _catalog_display_names, _record_codex_catalog_mismatch
 
 
 def _client(headers):
@@ -565,6 +565,41 @@ def _catalog_workspace(pages):
 
     workspace = SimpleNamespace(client=SimpleNamespace(api_client=SimpleNamespace(do=do)))
     return workspace, calls
+
+
+def test_codex_catalog_mismatch_records_only_bounded_request_evidence(tmp_path):
+    def do(method, path, headers, response_headers):
+        assert method == "GET"
+        assert path == "/ai-gateway/codex/v1/models"
+        assert headers == {"Databricks-Model-Service-Parent-Schema": "ug_e2e.models"}
+        assert response_headers == ["X-Databricks-Request-Id", "X-Request-Id"]
+        return {
+            "X-Databricks-Request-Id": "request-123",
+            "X-Request-Id": "Bearer private-token",
+            "models": [{"slug": "ug_e2e.models.gemini_flash", "visibility": "list"}],
+            "secret": "private-token",
+        }
+
+    workspace = SimpleNamespace(client=SimpleNamespace(api_client=SimpleNamespace(do=do)))
+    session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "token")
+    evidence = {}
+    catalog = _catalog_display_names(workspace, CODEX, "ug_e2e.models", evidence=evidence)
+    assert set(catalog) == {"ug_e2e.models.gemini_flash"}
+    _record_codex_catalog_mismatch(session, evidence)
+
+    text = (session.artifacts / "codex-parent-catalog-mismatch.json").read_text()
+    record = json.loads(text)
+    assert record["request_ids"] == {"X-Databricks-Request-Id": "request-123", "X-Request-Id": None}
+    assert record["started_at"] <= record["completed_at"]
+    assert record["parent_schema"] == "ug_e2e.models"
+    assert "private-token" not in text
+
+
+def test_codex_catalog_diagnostics_do_not_mask_storage_failure(tmp_path, capsys):
+    session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "token")
+    session.artifacts = tmp_path / "missing" / "artifacts"
+    _record_codex_catalog_mismatch(session, {"started_at": "now"})
+    assert "Catalog diagnostics unavailable: FileNotFoundError" in capsys.readouterr().out
 
 
 def _anthropic_page(models, last_id=None):
