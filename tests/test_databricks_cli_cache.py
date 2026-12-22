@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -89,7 +90,7 @@ else:
 def test_dbexec_wrapper_resolves_caches_and_bypasses_wrapper_across_processes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    wrapper, _target, _dbexec, log_file = _setup_dbexec_fixture(tmp_path, monkeypatch)
+    wrapper, target, _dbexec, log_file = _setup_dbexec_fixture(tmp_path, monkeypatch)
 
     assert databricks.databricks_cli_version() == (1, 31, 0)
     assert databricks.databricks_cli_path() == str(wrapper)
@@ -106,7 +107,8 @@ def test_dbexec_wrapper_resolves_caches_and_bypasses_wrapper_across_processes(
     )
     assert not any(call.startswith("dbexec:repo run") for call in first_calls)
 
-    # Simulate a fresh process: clear in-memory caches, keep the disk cache under APP_DIR.
+    # Simulate a fresh process after dbexec bumps mtime on the CAS hardlink for LRU tracking.
+    os.utime(target, (time.time() + 10, time.time() + 10))
     log_file.write_text("", encoding="utf-8")
     databricks.clear_databricks_cli_cache()
 

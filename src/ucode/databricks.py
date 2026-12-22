@@ -1185,14 +1185,17 @@ def _cli_cache_path() -> Path:
     return config_io.APP_DIR / "databricks-cli-cache.json"
 
 
-def _file_stat_key(path: str) -> list[int] | None:
+def _file_stat_key(path: str, *, include_mtime: bool = True) -> list[int] | None:
     try:
         st = os.stat(path)
     except OSError:
         return None
     if not stat.S_ISREG(st.st_mode):
         return None
-    return [st.st_ino, st.st_mtime_ns, st.st_size]
+    if include_mtime:
+        return [st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size]
+    # dbexec bumps mtime on its CAS hardlink on every access for LRU tracking.
+    return [st.st_dev, st.st_ino, st.st_size]
 
 
 def _load_cli_cache() -> dict[str, Any]:
@@ -1303,7 +1306,7 @@ def _valid_dbexec_entry(
         and now < expires_at
         and entry.get("wrapper_stat") == wrapper_stat
         and os.access(target, os.X_OK)
-        and _file_stat_key(target) == entry.get("target_stat")
+        and _file_stat_key(target, include_mtime=False) == entry.get("target_stat")
     ):
         return None
     ver = entry.get("version")
@@ -1364,7 +1367,7 @@ def resolve_databricks_cli(path: str) -> str:
         return path
 
     expires_at = now + 3600
-    target_stat = _file_stat_key(target)
+    target_stat = _file_stat_key(target, include_mtime=False)
     with _CLI_CACHE_LOCK:
         _DBEXEC_TARGET_CACHE[path] = (target, expires_at)
         if wrapper_stat is not None and target_stat is not None:
@@ -1408,7 +1411,7 @@ def _store_dbexec_version(
     wrapper_path: str, target_path: str, version: tuple[int, int, int]
 ) -> None:
     real = os.path.realpath(wrapper_path)
-    target_stat = _file_stat_key(target_path)
+    target_stat = _file_stat_key(target_path, include_mtime=False)
     if target_stat is None:
         return
     with _CLI_CACHE_LOCK:
