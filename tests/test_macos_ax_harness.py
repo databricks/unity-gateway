@@ -244,7 +244,7 @@ def diagnostic_app(tmp_path, monkeypatch):
     return app
 
 
-def native_tree(*, windows=0, trusted=True):
+def native_tree(*, windows=0, trusted=True, **overrides):
     metadata = {
         "ax_trusted": trusted,
         "running_application": True,
@@ -254,6 +254,7 @@ def native_tree(*, windows=0, trusted=True):
         "windowserver_windows": windows,
         "windowserver_onscreen_windows": windows,
         "unexpected_prompt": "private-native-prompt",
+        **overrides,
     }
     return subprocess.CompletedProcess(
         [],
@@ -380,3 +381,21 @@ def test_telemetry_failure_never_masks_ui_failure(diagnostic_app, monkeypatch, f
         report = json.loads((app.session.artifacts / "chatgpt-lifecycle.json").read_text())
         assert report["events"][-2]["metadata_invalid"] is True
         assert "private-secret" not in json.dumps(report)
+
+
+def test_lifecycle_drops_private_text_in_known_metadata_keys(diagnostic_app, monkeypatch):
+    app = diagnostic_app
+    monkeypatch.setattr(
+        macos_app.subprocess,
+        "run",
+        lambda *args, **kwargs: native_tree(hidden="private-known-key-text"),
+    )
+
+    with app:
+        app.read_tree()
+
+    text = (app.session.artifacts / "chatgpt-lifecycle.json").read_text()
+    assert "private-known-key-text" not in text
+    tree = json.loads(text)["events"][1]
+    assert tree["hidden"] is None
+    assert tree["running_application"] is True
