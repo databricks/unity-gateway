@@ -1446,7 +1446,7 @@ export function register(on: On, options: PluginOptions): void {
     on('command.describe', { command: ['auto', 'smart-router', 'smart-router-orchestrator'] }, ($, e, next) =>
       next({ ...e, isHidden: !(e.command === 'smart-router' && options.debugChatEnabled === '1' && Boolean(options.isaacExecutable)) }));
     on('skill.prompt', { skill: ['smart-router', 'smart-router-orchestrator'] }, () =>
-      ({ text: 'Routing is controlled only by the user selecting Auto in /model. Do not change routing controls through a skill.' }));
+      ({ text: 'Routing is controlled by the session owner through the native model picker and Smart Router controls. Do not change routing controls through a skill.' }));
     // The native confirmation also fires when Auto was already selected. A model
     // change hook alone misses that first-use/reselection case. Defer the next
     // chooser focus until the model picker has closed; never self-dispatch /auto.
@@ -1680,7 +1680,7 @@ export function register(on: On, options: PluginOptions): void {
   // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
-    if (auto) return { text: 'Choose Auto in /model to enable Smart Routing, or choose a model to turn it off. Use /model auto to customize the main agent model.' };
+    if (auto) return { text: 'Smart Routing is on for this session. Use /smart-router logs to view routing decisions, or ask Claude to turn Smart Router off.' };
     if (!command) return {text: options.debugChatEnabled === '1' && options.isaacExecutable
       ? 'Usage: /smart-router on|off|logs|usage|debug [question]' : 'Usage: /smart-router on|off|logs|usage'};
     if (!launchedEnabled) return {text: 'Smart Router was not enabled for this session.'};
