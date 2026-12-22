@@ -1421,6 +1421,29 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
     )
 
 
+def test_latest_harness_cuj_installs_all_source_contract_prerequisites():
+    workflow = _workflow("harness-latest.yml")
+    step = workflow.split("      - name: Install ug and latest agent CLIs for opted-in CUJs\n", 1)[1]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, "-e", "-c", 'uv() { :; }\nnpm() { printf "%s\\n" "$@"; }\n' + script],
+        env={**os.environ, "CLAUDE_VERSION": "1", "CODEX_VERSION": "2", "COPILOT_VERSION": "3"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "install",
+        "-g",
+        "@anthropic-ai/claude-code@1",
+        "@openai/codex@2",
+        "@github/copilot@3",
+    ]
+
+
 def test_latest_harness_is_scheduled_and_opt_in():
     workflow = _workflow("harness-latest.yml")
     trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
