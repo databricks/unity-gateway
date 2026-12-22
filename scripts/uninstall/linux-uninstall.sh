@@ -748,7 +748,7 @@ main() {
   local scan_home_root scan_var_home_root HOME_SCAN_KEY
   local retained_user_state=0
   local homes=() uids=() valid_users=() user_revert_ok=() trusted_batch_links=() valid_count=0
-  declare -A account_uids=() account_homes=() handled_users=() selected_home_set=() batch_present_users=()
+  declare -A account_uids=() account_homes=() handled_users=() selected_home_set=() inspected_home_set=() batch_present_users=()
   uid_min=$(read_uid_min)
   scan_home_root=$(readlink -f -- /home 2>/dev/null || true)
   scan_var_home_root=$(readlink -f -- /var/home 2>/dev/null || true)
@@ -1285,6 +1285,8 @@ main() {
     if user_has_ug_state_for_user "$other_user" "$other_home"; then
       warn "Unselected user profile $other_home may have UG state; keeping ug runtime (re-run with --all-users to clean all profiles)."
       retained_user_state=1
+    elif [ "$UG_USER_HOME_ABSENT" -eq 0 ] && [ "$UG_USER_STATE_UNCERTAIN" -eq 0 ]; then
+      home_scan_key "$other_home"; inspected_home_set["$HOME_SCAN_KEY"]=1
     fi
   done <<< "$account_records"
 
@@ -1298,6 +1300,7 @@ main() {
       fail "Discovered symlinked home $discovered_home; retaining ug runtime."
       continue
     fi
+    [ -z "${inspected_home_set["$HOME_SCAN_KEY"]+x}" ] || continue
     if [ ! -r "$discovered_home" ] || [ ! -x "$discovered_home" ]; then
       retained_user_state=1
       fail "Cannot inspect discovered home $discovered_home; retaining ug runtime."

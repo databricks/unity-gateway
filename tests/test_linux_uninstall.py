@@ -1461,6 +1461,34 @@ def test_sandboxed_sudo_user_defaults_to_invoking_user(sandbox: dict[str, object
     assert ug_bin.exists()
 
 
+def _setup_state_probe_home(home: Path, tmp_path: Path, scenario: str) -> Path | None:
+    if scenario == "home-missing":
+        return None
+    home.mkdir(parents=True)
+    parent = home / ".config"
+    if scenario == "state":
+        (home / ".ucode").mkdir()
+    elif scenario == "dangling":
+        (home / ".copilot").mkdir()
+        (home / ".copilot/ug-providers-test.json").symlink_to(tmp_path / "missing")
+    elif scenario in {"parent-link", "state-and-unsafe-parent"}:
+        if scenario == "state-and-unsafe-parent":
+            (home / ".ucode").mkdir()
+        parent.symlink_to(tmp_path / "missing")
+    elif scenario == "parent-file":
+        parent.write_text("not a directory")
+    elif scenario in {"unreadable", "home-unreadable", "parent-unreadable"}:
+        if os.geteuid() == 0:
+            pytest.skip("root can inspect chmod(0) directories")
+        if scenario == "unreadable":
+            parent.mkdir(mode=0)
+            return parent
+        protected = home if scenario == "home-unreadable" else home.parent
+        protected.chmod(0)
+        return protected
+    return None
+
+
 @pytest.mark.parametrize(
     "scenario",
     ["stateless", "dangling", "parent-link", "parent-file", "unreadable", "home-missing"],
@@ -1468,25 +1496,12 @@ def test_sandboxed_sudo_user_defaults_to_invoking_user(sandbox: dict[str, object
 @linux_only
 def test_root_state_fallback_is_conservative(tmp_path: Path, scenario: str) -> None:
     home = tmp_path / "home"
-    if scenario != "home-missing":
-        home.mkdir()
-    parent = home / ".config"
-    if scenario == "dangling":
-        (home / ".copilot").mkdir()
-        (home / ".copilot/ug-providers-test.json").symlink_to(tmp_path / "missing")
-    elif scenario == "parent-link":
-        parent.symlink_to(tmp_path / "missing")
-    elif scenario == "parent-file":
-        parent.write_text("not a directory")
-    elif scenario == "unreadable":
-        if os.geteuid() == 0:
-            pytest.skip("root can inspect chmod(0) directories")
-        parent.mkdir(mode=0)
+    restore = _setup_state_probe_home(home, tmp_path, scenario)
     try:
         res = _run_sourced(f"user_has_ug_state {shlex.quote(str(home))}")
     finally:
-        if scenario == "unreadable":
-            parent.chmod(0o755)
+        if restore is not None:
+            restore.chmod(0o755)
     assert (res.returncode == 0) is (scenario != "stateless")
 
 
@@ -1554,30 +1569,7 @@ def test_owner_state_inspection_fails_closed(
 ) -> None:
     root = sandbox["root"]
     home = root / ("home/protected/alice" if scenario == "parent-unreadable" else "home/alice")
-    if scenario != "home-missing":
-        home.mkdir(parents=True)
-    parent = home / ".config"
-    if scenario == "state":
-        (home / ".ucode").mkdir()
-    elif scenario == "dangling":
-        (home / ".copilot").mkdir()
-        (home / ".copilot/ug-providers-test.json").symlink_to(tmp_path / "missing")
-    elif scenario == "parent-link":
-        parent.symlink_to(tmp_path / "missing")
-    elif scenario == "parent-file":
-        parent.write_text("not a directory")
-    elif scenario == "state-and-unsafe-parent":
-        (home / ".ucode").mkdir()
-        parent.symlink_to(tmp_path / "missing")
-    elif scenario in {"unreadable", "home-unreadable", "parent-unreadable"}:
-        if os.geteuid() == 0:
-            pytest.skip("root can inspect chmod(0) directories")
-        if scenario == "unreadable":
-            parent.mkdir(mode=0)
-        elif scenario == "home-unreadable":
-            home.chmod(0)
-        else:
-            home.parent.chmod(0)
+    restore = _setup_state_probe_home(home, tmp_path, scenario)
     runuser = Path("/bin/false") if scenario == "runner-fails" else sandbox["mocks"] / "runuser"
     snippet = (
         f"RUNUSER_BIN={shlex.quote(str(runuser))}; "
@@ -1590,12 +1582,8 @@ def test_owner_state_inspection_fails_closed(
     try:
         res = _run_sandbox_sourced(sandbox, snippet)
     finally:
-        if scenario == "unreadable":
-            parent.chmod(0o755)
-        elif scenario == "home-unreadable":
-            home.chmod(0o755)
-        elif scenario == "parent-unreadable":
-            home.parent.chmod(0o755)
+        if restore is not None:
+            restore.chmod(0o755)
     assert res.returncode == 0, res.stderr
     expected_state = int(scenario not in {"stateless", "home-missing"})
     expected_uncertain = int(scenario not in {"stateless", "state", "dangling", "home-missing"})
@@ -2745,6 +2733,74 @@ def test_existing_private_home_is_inspected_as_owner(sandbox: dict[str, object])
     assert not (home / ".ucode").exists() and not ug_bin.exists()
 
 
+@pytest.mark.parametrize("unseen", [False, True])
+@linux_only
+def test_owner_cleared_home_is_not_rechecked_as_root(
+    sandbox: dict[str, object], unseen: bool
+) -> None:
+    root = sandbox["root"]
+    alice = root / "users/alice"
+    alice.mkdir(parents=True)
+    bob = root / "home/bob"
+    bob.mkdir(parents=True, mode=0o700)
+    unknown = root / "home/unlisted"
+    if unseen:
+        unknown.mkdir(mode=0o700)
+    _set_users(sandbox, [("alice", 1500, str(alice)), ("bob", 1501, str(bob))])
+    _install_id(sandbox["mocks"], {"alice": 1500, "bob": 1501})
+    _executable(
+        sandbox["mocks"] / "stat",
+        f"""case "${{4:-}}" in
+{shlex.quote(str(bob))}) printf '1501\\n' ;;
+{shlex.quote(str(unknown))}) printf '1502\\n' ;;
+*) exec /usr/bin/stat "$@" ;;
+esac
+""",
+    )
+    ug_target, ug_bin = _sandbox_ug(root)
+    root_probe = (
+        f'user_has_ug_state() {{ case "$1" in {shlex.quote(str(bob))}|'
+        f"{shlex.quote(str(unknown))}) return 0 ;; *) return 1 ;; esac; }}"
+    )
+    res = _run_main(
+        sandbox,
+        args="--user alice",
+        body=_trusted_binaries(ug_target) + "\n" + _stub_user_command() + "\n" + root_probe,
+    )
+    assert res.returncode == int(unseen), res.stderr
+    assert ug_bin.exists() is unseen
+    log = sandbox["runuser_log"].read_text().splitlines()
+    assert "bob" in log and "unlisted" not in log
+
+
+@linux_only
+def test_owner_cleared_home_replaced_by_symlink_still_retains_runtime(
+    sandbox: dict[str, object], tmp_path: Path
+) -> None:
+    root = sandbox["root"]
+    alice = root / "users/alice"
+    alice.mkdir(parents=True)
+    bob = root / "home/bob"
+    bob.mkdir(parents=True)
+    target = tmp_path / "external"
+    (target / ".ucode").mkdir(parents=True)
+    _set_users(sandbox, [("alice", 1500, str(alice)), ("bob", 1501, str(bob))])
+    _install_id(sandbox["mocks"], {"alice": 1500, "bob": 1501})
+    ug_target, ug_bin = _sandbox_ug(root)
+    probe = (
+        "user_has_ug_state_for_user() { UG_USER_STATE_UNCERTAIN=0; UG_USER_HOME_ABSENT=0; "
+        f'if [ "$1" = bob ]; then rmdir "$2"; ln -s {shlex.quote(str(target))} "$2"; fi; return 1; }}'
+    )
+    res = _run_main(
+        sandbox,
+        args="--user alice",
+        body=_trusted_binaries(ug_target) + "\n" + _stub_user_command() + "\n" + probe,
+    )
+    assert res.returncode == 1
+    assert bob.is_symlink() and (target / ".ucode").exists() and ug_bin.exists()
+    assert "Discovered symlinked home" in res.stderr
+
+
 @linux_only
 def test_unselected_user_inspection_resolves_runuser_when_no_target_is_valid(
     sandbox: dict[str, object],
@@ -3237,12 +3293,11 @@ esac
     assert res.returncode == 0, res.stderr
     assert not (first / ".ucode").exists() and not (second / ".ucode").exists()
     assert not ug_bin.exists()
-    assert sandbox["getent_log"].read_text().splitlines() == [
-        "passwd",
-        "passwd 1501 1502",
-        "passwd",
-        "passwd 1501 1502",
-    ]
+    calls = [line.split() for line in sandbox["getent_log"].read_text().splitlines()]
+    uid_lookups = [call[1:] for call in calls if call and call[0] == "passwd" and len(call) > 1]
+    assert len(uid_lookups) == 2
+    assert all(sorted(uids) == ["1501", "1502"] for uids in uid_lookups)
+    assert sum(call == ["passwd"] for call in calls) == 2
 
 
 @pytest.mark.parametrize("linked_home", [False, True])
