@@ -27,7 +27,13 @@ from ucode.config_io import (
 )
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.custom_oauth import state_cli_profile
-from ucode.databricks import bare_model_name, build_auth_token_argv, is_mcp_proxy_argv
+from ucode.databricks import (
+    ANTHROPIC_FAMILIES,
+    bare_model_name,
+    build_auth_token_argv,
+    is_mcp_proxy_argv,
+    model_version_sort_key,
+)
 from ucode.state import mark_tool_managed
 from ucode.workspace import workspace_headers
 
@@ -305,6 +311,25 @@ def is_grok_model(model: str) -> bool:
     return bare_model_name(model).startswith("grok-")
 
 
+_CLAUDE_VERSION = re.compile(
+    rf"claude-(?:{'|'.join(ANTHROPIC_FAMILIES)})-(\d+)(?:-(\d{{1,2}}))?(?!\d)"
+)
+
+
+def _older_claude_models(newest: list[str], listed: Sequence[str]) -> list[str]:
+    """The listed Claude models beyond each family's newest that can still call tools.
+
+    Models before 4.5 refuse tool calls through the gateway, so they are left out."""
+
+    def supported(model: str) -> bool:
+        match = _CLAUDE_VERSION.search(model)
+        return match is not None and (int(match[1]), int(match[2] or 0)) >= (4, 5)
+
+    return sorted(
+        (m for m in listed if m not in newest and supported(m)), key=model_version_sort_key
+    )
+
+
 def discovered_models(
     claude: dict[str, str],
     codex: list[str],
@@ -315,10 +340,15 @@ def discovered_models(
     """Return `opencode_models` built from the discovered family lists, without empty buckets.
 
     The buckets follow `default_model`'s order, since `ug status` shows the first model listed
-    as the default. `grok` is last, so offering it never changes a default. `listed` is the whole
-    model listing, which Grok and the extra open-weight models are picked from."""
+    as the default. `grok` is last, so offering it never changes a default. `claude` holds one model
+    per family. `listed` is the whole model listing, which the older Claude models, Grok and the
+    extra open-weight models are picked from. The older Claude models follow each family's newest,
+    so they never become the default."""
+    anthropic = list(claude.values())
+    if anthropic:
+        anthropic += _older_claude_models(anthropic, listed)
     buckets = {
-        "anthropic": list(claude.values()),
+        "anthropic": anthropic,
         "gemini": gemini,
         "oss": [*oss, *(model for model in listed if is_extra_oss_model(model))],
         "openai": openai_models(codex),

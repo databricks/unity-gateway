@@ -208,7 +208,7 @@ class TestDiscoveredClaudeModels:
     NEWEST = {"opus": "system.ai.claude-opus-5-5", "sonnet": "system.ai.claude-sonnet-4-6"}
 
     def _anthropic(self, ids: list[str]) -> list[str]:
-        return opencode_family.discovered_models(self.NEWEST, [], [], [], claude_ids=ids)[
+        return opencode_family.discovered_models(self.NEWEST, [], [], [], listed=ids)[
             "anthropic"
         ]
 
@@ -242,7 +242,7 @@ class TestDiscoveredClaudeModels:
     def test_no_claude_families_means_no_claude_models(self):
         assert (
             opencode_family.discovered_models(
-                {}, [], [], [], claude_ids=["system.ai.claude-sonnet-4-5"]
+                {}, [], [], [], listed=["system.ai.claude-sonnet-4-5"]
             )
             == {}
         )
