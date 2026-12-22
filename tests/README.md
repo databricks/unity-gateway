@@ -533,8 +533,8 @@ default `medium`, including the suffixed `gemini-4-neon-fast`), and Gemini 3.5 F
 Native metadata takes precedence. Provider acceptance is not established by these component checks.
 
 `mdm/windows-provision.Tests.ps1` checks Windows provisioning helpers without running the installer,
-including legacy profile-block removal and that the script passes `--skip-installs` and has no
-Node.js, alias or execution-policy steps.
+including legacy profile-block and PATH-entry removal. Static command checks also cover legacy npm,
+alias and execution-policy commands.
 On Windows it also repairs a temporary package file with a protected ACL, requiring Users read/execute
 but no write access, preserved owner access, and failure on an invalid target. These checks do not
 provision a machine or establish an Intune end-to-end pass.
@@ -546,8 +546,9 @@ credential cleanup before that removal, and configure failures.
 It does not install real packages, contact Databricks, or establish a macOS/Jamf integration pass.
 `test_linux_provision.py` does the same for `scripts/mdm/linux-provision.sh` on Linux. It also
 covers Node.js from earlier runs being left alone, http workspace URLs, non-root runs and missing
-arguments, a legacy alias block with no END line, and token parsing that ignores modules in the
+arguments, malformed legacy alias blocks, and token parsing that ignores modules in the
 working directory. It does not establish a Linux MDM integration pass.
+`test_mdm_marker_validation.py` runs the shell scripts' marker-validation expressions in isolation.
 `test_provision_parser.py` extracts configure flags from all three provisioning scripts and checks
 the real CLI parser accepts them, including the optional override flags.
 

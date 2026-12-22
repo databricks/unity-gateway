@@ -39,7 +39,11 @@ source can instead supply `DATABRICKS_CLIENT_SECRET` to the installer process; I
 provide that source or set the variable automatically.
 
 The script does not change the execution policy or add PowerShell profile functions. Developers
-launch with `ug claude` and `ug codex`.
+launch with `ug claude` and `ug codex`. On re-provisioning, the script removes older marked profile
+functions and the legacy UnityGateway npm and Node.js PATH entries. Tell developers to update scripts
+and shortcuts and restart their shells: bare agent commands then invoke separately installed native
+binaries, if found, rather than `ug`. The old npm/Node.js folders remain on disk and are not updated;
+install agents separately on the system PATH before re-provisioning.
 
 ## 1. Prepare the package
 

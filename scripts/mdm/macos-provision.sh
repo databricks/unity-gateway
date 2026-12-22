@@ -82,6 +82,23 @@ if [ -n "$UG_VERSION" ] && \
   echo "(e.g. 0.2.3, 0.2.3rc1)." >&2
   exit 1
 fi
+# Validate all legacy blocks before changing the machine or rewriting any rc file.
+for rc in /etc/zshrc /etc/bashrc; do
+  [ -f "$rc" ] || continue
+  if ! command -v awk >/dev/null; then
+    echo "Install awk and run this again." >&2
+    exit 1
+  fi
+  if ! awk '
+    /^# BEGIN unity-gateway/ { if (inside) exit 1; inside = 1; next }
+    /^# END unity-gateway/ { if (!inside) exit 1; inside = 0 }
+    END { if (inside) exit 1 }
+  ' "$rc"; then
+    echo "$rc has malformed unity-gateway markers. Fix them and run this again." >&2
+    exit 1
+  fi
+done
+
 UV_URL=https://astral.sh/uv/install.sh
 CLI_URL=https://raw.githubusercontent.com
 CLI_URL="$CLI_URL/databricks/setup-cli/main/install.sh"
@@ -148,9 +165,5 @@ unset DATABRICKS_BEARER resp
 # Remove the aliases that earlier versions of this script added.
 for rc in /etc/zshrc /etc/bashrc; do
   [ -f "$rc" ] || continue
-  if grep -q '^# BEGIN unity-gateway' "$rc" && ! grep -q '^# END unity-gateway' "$rc"; then
-    echo "$rc has a BEGIN unity-gateway line with no END line. Fix it and run this again." >&2
-    exit 1
-  fi
   sed -i '' '/^# BEGIN unity-gateway/,/^# END unity-gateway/d' "$rc"
 done

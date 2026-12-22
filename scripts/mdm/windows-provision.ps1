@@ -227,6 +227,9 @@ try {
   Remove-Item -Recurse -Force -LiteralPath $Tmp -ErrorAction SilentlyContinue
 }
 
+# Do not configure against the agents installed by older versions of this script.
+foreach ($dir in $NpmDir, $NodeDir) { $env:Path = Update-PathEntry $env:Path $dir -Remove }
+
 # Get a provisioning token and configure agents
 $previousBearer = $env:DATABRICKS_BEARER
 $previousSkip = $env:UG_SKIP_OS_SETTINGS
@@ -253,7 +256,8 @@ try {
 # Allow standard users to read and run the shared installation
 Set-SharedReadAccess $Prefix
 
-# Remove the PowerShell aliases that older versions of this script added
+# Remove the PATH entries and PowerShell aliases that older versions added
+foreach ($dir in $NpmDir, $NodeDir) { Set-MachinePath $dir -Remove }
 foreach ($path in $profiles) { Remove-AgentProfileBlock $path }
 
 # Record a completed deployment and keep the script for Intune uninstall

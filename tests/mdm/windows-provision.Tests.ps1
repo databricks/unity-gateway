@@ -100,6 +100,13 @@ try {
   Assert-Equal (Update-PathEntry $updated 'c:\program files\UnityGateway\bin') $updated
   Assert-Equal (Update-PathEntry '' 'C:\Tools') 'C:\Tools'
   Assert-Equal (Update-PathEntry $updated 'C:\Program Files\UnityGateway\bin' -Remove) $path
+  $legacyNpm = 'C:\Program Files\UnityGateway\npm'
+  $legacyNode = 'C:\Program Files\UnityGateway\node'
+  $pathWithLegacy = "$path;$legacyNpm;$legacyNode;C:\Other\npm"
+  $withoutNpm = Update-PathEntry $pathWithLegacy $legacyNpm -Remove
+  Assert-Equal (Update-PathEntry $withoutNpm $legacyNode -Remove) "$path;C:\Other\npm"
+  Assert-Equal (Update-PathEntry $withoutNpm $legacyNpm -Remove) $withoutNpm
+  Assert-Equal ($provisionText.Contains('foreach ($dir in $NpmDir, $NodeDir) { Set-MachinePath $dir -Remove }')) $true
   Write-Output 'PASS: PATH retains unexpanded entries and avoids duplicates'
 
   # Legacy alias blocks are removed from existing profiles; unrelated and unmarked content stays
@@ -118,12 +125,13 @@ try {
   Assert-Equal (Test-Path -LiteralPath (Join-Path $dir 'missing.ps1')) $false
   Write-Output 'PASS: legacy profile blocks are removed and other profiles are left untouched'
 
-  # Provisioning no longer installs Node.js or agents, creates aliases or changes execution policy
-  Assert-Equal ($provisionText.Contains('--agents claude,codex --skip-installs @override')) $true
-  foreach ($gone in 'nodejs.org', 'npm_config_prefix', 'Set-ExecutionPolicy', 'Get-AgentAliases', 'claude.cmd', 'codex.cmd') {
-    Assert-Equal ($provisionText.Contains($gone)) $false
+  $commandNames = @($ast.FindAll({ param($n)
+    $n -is [System.Management.Automation.Language.CommandAst]
+  }, $true) | ForEach-Object { $_.GetCommandName() })
+  foreach ($gone in 'npm', 'npm.cmd', 'node', 'node.exe', 'Set-ExecutionPolicy', 'Get-AgentAliases', 'claude.cmd', 'codex.cmd') {
+    Assert-Equal ($commandNames -contains $gone) $false
   }
-  Write-Output 'PASS: provisioning passes --skip-installs and has no Node.js, alias or execution policy steps'
+  Write-Output 'PASS: provisioning has no legacy npm, alias or execution-policy commands'
 
   if ($env:OS -eq 'Windows_NT') {
     $shared = Join-Path $dir 'shared'

@@ -50,6 +50,16 @@ Code and Codex with `npm install -g`, so that needs Node.js and npm on the devel
 fails otherwise; it has no native installer for them. Install a native build yourself beforehand to
 avoid needing Node.js.
 
+**Upgrading an existing deployment:** Tell developers before re-provisioning that the old marked
+shell aliases or PowerShell profile functions are removed. After a new login shell starts, bare
+`claude` and `codex` invoke the native binaries, if found, rather than `ug`. Use `ug claude` and
+`ug codex` to keep the full Unity Gateway launch; update shell scripts and shortcuts too.
+
+On Windows, re-provisioning removes the old `UnityGateway\npm` and `UnityGateway\node` entries
+from the machine PATH. The old folders and npm agent packages are left on disk and are not updated;
+install agents separately on the system PATH before re-provisioning. Existing shells may retain the
+old PATH until restarted. The bundled `-Uninstall` removes the Unity Gateway prefix and its contents.
+
 Developers launch with `ug claude` or `ug codex`. That is the full Unity Gateway launch: model
 discovery, tracing, smart routing, and per-user MCP servers and skills. Bare `claude` and `codex`
 still route through the gateway using the machine-wide settings, but skip those launch features

@@ -31,7 +31,9 @@ variables.
 3. The script adds no shell aliases. Developers launch with `ug claude` or `ug codex`: the launch
    reads the installed policy, writes only the developer's own settings, and authenticates as the
    developer. Rerunning the policy removes the `claude` and `codex` aliases that older script
-   versions added to `/etc/zshrc` and `/etc/bashrc`.
+   versions added to `/etc/zshrc` and `/etc/bashrc`. Before rerunning, tell developers to update
+   scripts and shortcuts to use `ug claude` and `ug codex`; bare commands in new shells invoke the
+   native binaries instead and do not start the full Unity Gateway launch.
 
 ## Before you start
 

@@ -27,9 +27,7 @@ def provision(tmp_path):
     etc.mkdir()
     for name in ("zshrc", "bashrc"):
         (etc / name).write_text("# existing settings\n")
-    downloads = tmp_path / "downloads"
-    downloads.mkdir()
-    for name in ("mkdir", "mktemp", "rm", "cat", "grep"):
+    for name in ("mkdir", "rm", "cat", "awk"):
         executable = shutil.which(name)
         assert executable is not None
         (mocks / name).symlink_to(executable)
@@ -74,7 +72,7 @@ def provision(tmp_path):
     text = text.replace("/usr/sbin/installer", str(mocks / "installer"))
     script = tmp_path / "provision.sh"
     script.write_text(text)
-    env = {"PATH": str(mocks), "TMPDIR": str(downloads), "TEST_ROOT": str(tmp_path)}
+    env = {"PATH": str(mocks), "TEST_ROOT": str(tmp_path)}
 
     def run(*, extra=(), **overrides):
         return subprocess.run(
@@ -119,13 +117,6 @@ def test_provision_delegates_agents_and_marks_mdm(provision):
         "test-token",
     ]
     assert "Installed Unity Gateway version: 9.9.9" in result.stdout
-    assert list((root / "downloads").iterdir()) == []
-
-
-def test_provision_installs_no_node_and_adds_no_aliases(provision):
-    run, root = provision
-    result = run()
-    assert result.returncode == 0, result.stdout + result.stderr
     assert not (root / "installer-log").exists()
     assert "nodejs.org" not in (root / "curl-log").read_text()
     for name in ("zshrc", "bashrc"):
@@ -235,14 +226,29 @@ def test_provision_trims_the_override_target(provision):
     ]
 
 
-def test_provision_refuses_an_unterminated_legacy_alias_block(provision):
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        "# BEGIN unity-gateway\n# missing end\n",
+        "# END unity-gateway\n# BEGIN unity-gateway\n",
+        "# BEGIN unity-gateway\n# BEGIN unity-gateway\n# END unity-gateway\n",
+        "# BEGIN unity-gateway\n# END unity-gateway\n# BEGIN unity-gateway\n",
+    ],
+)
+def test_provision_refuses_malformed_alias_blocks_before_changes(provision, malformed):
     run, root = provision
-    rc = root / "etc/zshrc"
-    rc.write_text("# BEGIN unity-gateway (managed by MDM)\n# existing settings\n")
+    first = root / "etc/zshrc"
+    rc = root / "etc/bashrc"
+    original = "# BEGIN unity-gateway\nalias claude=ug\n# END unity-gateway\n"
+    first.write_text(original)
+    rc.write_text(malformed)
     result = run()
     assert result.returncode == 1
-    assert "no END line" in result.stderr
-    assert rc.read_text() == "# BEGIN unity-gateway (managed by MDM)\n# existing settings\n"
+    assert "malformed unity-gateway markers" in result.stderr
+    assert first.read_text() == original
+    assert rc.read_text() == malformed
+    assert not (root / "uv-args").exists()
+    assert not (root / "configure-args").exists()
 
 
 def test_provision_propagates_configure_failure(provision):
