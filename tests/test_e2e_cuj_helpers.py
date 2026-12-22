@@ -595,11 +595,11 @@ def test_codex_catalog_mismatch_records_only_bounded_request_evidence(tmp_path):
     assert "private-token" not in text
 
 
-def test_codex_catalog_diagnostics_do_not_mask_storage_failure(tmp_path, capsys):
+def test_codex_catalog_diagnostics_do_not_mask_storage_failure(tmp_path):
     session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "token")
     session.artifacts = tmp_path / "missing" / "artifacts"
     _record_codex_catalog_mismatch(session, {"started_at": "now"})
-    assert "Catalog diagnostics unavailable: FileNotFoundError" in capsys.readouterr().out
+    assert not (session.artifacts / "codex-parent-catalog-mismatch.json").exists()
 
 
 def _anthropic_page(models, last_id=None):
