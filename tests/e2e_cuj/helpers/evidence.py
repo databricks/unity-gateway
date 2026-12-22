@@ -66,7 +66,6 @@ def record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, rep
     exchanges = []
     for request in recorder.requests_after(checkpoint):
         if request.path.startswith("/api/2.1/unity-catalog/model-services/") or request.path in (
-            "/api/ai-gateway/v2/endpoint-rates:batchGet",
             "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates",
         ):
             response = recorder.recorded_response(request)

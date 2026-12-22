@@ -13,7 +13,4 @@ metadata-retry scenario stays under test, `test_orchestrated_app_server_retries_
 expects the custom name in the query sources (alone until its metadata resolves),
 `test_launch_refreshes_prices_for_savings_or_orchestration` prices `catalog.schema.custom` from
 its own echoed rate, and `test_custom_service_lookup_failure_preserves_only_retryable_prices`
-patches `_http_post_json` to the flag-off 404 so the metadata failures stay the ones under test.
-`tests/test_workspace_selection.py::test_custom_names_make_no_get_request_while_the_flag_is_off`
-expects an empty (not failed) fallback, because a flag-off batchGet cannot price non-`system.ai`
-names and callers must treat that as answered.
+checks the metadata-failure behavior.

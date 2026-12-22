@@ -3324,19 +3324,13 @@ absent child events, cold-resume suppression, malformed snapshots, recovery afte
 collector startup failures, footer write failures and queue overflow, delayed controls
 reads, missing/expired rates, and reuse of workspace prices across app-server launches with a
 partial cache miss. Unpriced services are cached per workspace until expiry; failed fetches are not.
-App-server launches share one timeout allowance across metadata and hosted rates.
-Interactive prompt-route launches cap custom metadata at half their wait while keeping
-the background rates request's full timeout. Controlled-clock checks exercise both launch
-paths: metadata that times out leaves time for fast hosted prices before the launch yields.
-Repeated launches with several custom services price the selected main first, then
-make progress on missing prices before revalidating warm entries, within the same budgets.
+App-server and interactive prompt-route launches bound their wait for endpoint rates.
+Controlled-clock checks cover both paths and multiple custom sources.
 `test_claude_smart_routing_v2.py` also checks that rates arriving after the launch stops
 waiting still populate both price caches and clear the temporary failure stamp.
-Trickling metadata and rates can outlast their socket timeouts; a separate launch bound
-keeps the app-server wait bounded. Failed lookups and rate requests remain retryable.
-Cache-copy and prompt-route launch tests verify that a changed custom billing model
-invalidates its persistent price during a rates outage. Older cache copies cannot restore
-that price, and later successful refreshes can replace the retryable invalidation.
+Trickling rates can outlast socket timeouts; a separate launch bound keeps the app-server
+wait bounded. Failed rate requests remain retryable. A rates outage keeps fresh cached
+source prices without resetting their expiry; a successful query can replace them.
 Early child events retain their original baseline, event time and
 controls until native parentage and the hook receipt arrive, including errors while
 routing is enabled, disabled or unknown. Cases cover nested model mismatches from
@@ -3360,20 +3354,11 @@ within their unchanged four-second deadline, preserve persistent permission erro
 invalid JSON immediately. Fresh-session checks use one polled snapshot for both identity and values.
 Collector tests join their background worker before fixture teardown releases the shared locks.
 
-Custom-service coverage in `test_codex_savings.py` resolves every primary, error fallback and
-budget fallback to the same hosted billing model before using its endpoint prices. A completed
-GPT/GLM task remains priceable when metadata arrives after the native usage events. External
-services, differing fallback models and failed lookups without verified cached prices remain
-unpriced, except that a fallback destination with an explicit zero traffic share never serves
-and is ignored, so it does not leave the service unpriced as a differing fallback; custom
-namespaces remain distinct in the cache. Lookup failures retain previously
-verified prices only until their original expiry; confirmed unpriceable destinations remove old
-prices. HTTP 403/404 metadata responses mark a service unpriceable and complete the refresh;
-rejected credentials remain retryable. If the rates API fails, confirmed changed or unpriceable billing still removes the old
-custom price; unchanged verified billing preserves its original expiry.
-Dotted hosted destination IDs are sent unchanged to endpoint-rates, each `databricks-`
-destination together with the alias-stripped spelling the rates API answers; the
-failed-lookup retention cases also verify fallback telemetry for failed and timed-out lookups.
+`test_codex_savings.py` checks that hosted, custom-service and MPS sources use only their
+own endpoint rates without metadata lookups, including equivalent response spellings. An empty or
+omitted query answer hides an estimate; a rates outage, including HTTP 404, preserves fresh
+cached prices. Old cached hosted-alias prices are ignored. Controlled fake HTTP responses cover these cases; they do not
+establish live endpoint behavior.
 Native GPT and Claude IDs with numeric dotted versions match their hosted prices while
 custom namespaces, including numeric schemas and names, retain distinct prices and costs.
 Native cost checks keep custom namespaces such as `glm-5.3.1-flash` separate from the

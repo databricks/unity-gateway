@@ -8,7 +8,6 @@ from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -248,56 +247,22 @@ def test_dotted_native_gpt_child_cache_writes_preserve_savings(events, model):
 def test_custom_services_price_completed_native_usage_after_background_refresh(
     events, monkeypatch, gpt_target, main, child
 ):
-    targets = {main: gpt_target, child: "glm-5-3"}
-    requested = []
+    main_costs = []
+    metadata_requests = []
 
-    def costs_for(name):
-        # GPT-backed customs bill like their hosted GPT model; the other target is cheaper.
-        input_cost, output_cost, cache_read, cache_write = (
-            (10, 20, 5, 12.5) if name.endswith(gpt_target) else (1, 2, 0.5, 1.25)
-        )
-        return [_usd_costs(input_cost, output_cost, cache_read, cache_creation=cache_write)]
-
-    def get_json(url, token, **_kwargs):
-        assert token == "existing-token"
-        request = urlsplit(url)
-        requested.append(request.path)
-        assert "/model-services/" in request.path
-        target = targets[unquote(request.path.rsplit("/", 1)[-1])]
-        hosted = {"pay_per_token_config": {"model": f"models/system.ai.databricks-{target}"}}
-        return {
-            "config": {
-                "routing": {
-                    "destinations": [{**hosted, "traffic_percentage": 100}],
-                    "fallback": {"destinations": [hosted]},
-                    "budget_fallbacks": [{"destination": hosted}],
-                }
-            }
-        }, None
+    def get_json(url, _token, **_kwargs):
+        metadata_requests.append(url)
+        return None, "unexpected metadata request"
 
     def post_json(url, token, payload, **_kwargs):
         assert token == "existing-token"
         assert url == f"{WORKSPACE}/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
-        names = payload["model_sources"]
-        # The refresh queries both the destination spelling and the alias-stripped
-        # one: the rates API carries each hosted model only under the stripped
-        # spelling (measured: system.ai.claude-* answers; the databricks- spelling
-        # returns no entry), which model_key equates.
-        assert set(names) == {main, child} | {
-            f"system.ai.databricks-{target}" for target in targets.values()
-        } | {f"system.ai.{target}" for target in targets.values()}
-        # `main` answers with empty costs, so it keeps its hosted-alias rate; the
-        # other names are priced from their own query rate — the alias
-        # destinations answer only under the stripped spelling, as the live
-        # API does.
+        assert set(payload["model_sources"]) == {main, child}
         return {
             "endpoint_rates": [
-                {"model_source": main, "costs": []},
-                *(
-                    {"model_source": name, "costs": costs_for(name)}
-                    for name in names
-                    if name != main and not name.startswith("system.ai.databricks-")
-                ),
+                {"model_source": main, "costs": main_costs},
+                {"model_source": child, "costs": [_usd_costs(1, 2, 0.5, 1.25)]},
+                {"model_source": f"system.ai.{gpt_target}", "costs": [_usd_costs(10, 20, 5, 12.5)]},
             ]
         }, None
 
@@ -314,14 +279,20 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
 
     v2._refresh_savings_prices(WORKSPACE, "existing-token", [main, child], events.prices)
 
+    # A hosted rate cannot fill in an empty source rate.
+    assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+    assert pricing.model_key(f"system.ai.{gpt_target}") not in (
+        read_price_cache(events.prices) or {}
+    )
+    assert not metadata_requests
+    main_costs.append(_usd_costs(10, 20, 5, 12.5))
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [main, child], events.prices)
     report = events.account.usage_report("root", "usage")
-    # Main: .7m*10 + .2m*5 + .1m*12.5 + .1m*20 = $11.25.
-    # Child: .8m*1 + .2m*.5 + .1m*2 = $1.10; those tokens cost $11 on main.
     assert "Actual estimated cost:   $12.3500" in report
     assert "Baseline estimated cost: $22.2500" in report
     assert "Est. saved: $9.90 (44%)" in report
     assert main in report and child in report
-    assert any("/model-services/" in path for path in requested)
+    assert not metadata_requests
 
 
 def _usd_costs(input_cost, output_cost, cache_read, cache_creation=None):
@@ -347,25 +318,16 @@ def test_identical_endpoint_rates_price_native_cache_writes_for_every_source(
         "model_service": "team.models.custom",
         "mps": "team.providers.openai.gpt-6-luna",
     }[source]
-    rates = [{"model_source": model, "costs": [_usd_costs(2, 10, "0.1", 2.5)]}]
+    rates = [{"model_source": f"{model.upper()}[1m]", "costs": [_usd_costs(2, 10, "0.1", 2.5)]}]
+
+    metadata_requests = []
 
     def get_json(url, _token, **_kwargs):
-        # A custom service's destination is not hosted, so only its own rates can price it.
-        return {
-            "config": {
-                "routing": {
-                    "destinations": [
-                        {
-                            "external_model_config": {"target": {"model": "gpt-6-luna"}},
-                            "traffic_percentage": 100,
-                        }
-                    ]
-                }
-            }
-        }, None
+        metadata_requests.append(url)
+        return None, "unexpected metadata request"
 
     def post_json(_url, _token, payload, **_kwargs):
-        assert model in payload["model_sources"]
+        assert payload["model_sources"] == [model]
         return {"endpoint_rates": rates}, None
 
     monkeypatch.setattr(databricks, "_http_get_json", get_json)
@@ -378,6 +340,35 @@ def test_identical_endpoint_rates_price_native_cache_writes_for_every_source(
     events.start(turn="usage")
     # .7m*2 + .2m*.1 + .1m*2.5 + .1m*10 = $2.67, with the writes at the source's own 5-minute rate.
     assert "Actual estimated cost:   $2.6700" in events.account.usage_report("root", "usage")
+    assert not metadata_requests
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_custom_source_keeps_own_rate_when_hosted_rate_differs(events, monkeypatch):
+    custom, hosted = "team.models.worker", "system.ai.hosted-model"
+    metadata_requests = []
+    monkeypatch.setattr(
+        databricks, "_http_get_json", lambda url, *_a, **_kw: (metadata_requests.append(url), None)
+    )
+
+    def post(_url, _token, payload, **_kwargs):
+        assert set(payload["model_sources"]) == {custom, hosted}
+        return {
+            "endpoint_rates": [
+                {"model_source": custom, "costs": [_usd_costs(1, 2, "0.5")]},
+                {"model_source": hosted, "costs": [_usd_costs(5, 10, "2.5")]},
+            ]
+        }, None
+
+    monkeypatch.setattr(databricks, "_http_post_json", post)
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom, hosted], events.prices)
+    cached = read_price_cache(events.prices)
+    assert cached[custom].input == Decimal(1)
+    assert cached[pricing.model_key(hosted)].input == Decimal(5)
+    events.spawn(model=custom)
+    events.child_turn()
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
+    assert metadata_requests == []
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
@@ -489,8 +480,7 @@ def test_transient_failures_keep_cached_own_prices(events, monkeypatch, model, m
     events.spawn(model=model)
     events.child_turn()
     assert events.display()["savings"] == {"saved": True, "amount": "$8.96", "percent": "81%"}
-    # A later refresh where both the rates query and the metadata lookup fail
-    # transiently must not trade the cached price for an unpriced marker.
+    # A later rates outage must not trade the cached price for an unpriced marker.
     monkeypatch.setattr(databricks, "_http_post_json", lambda *_args, **_kwargs: (None, "HTTP 503"))
     v2._refresh_savings_prices(WORKSPACE, "existing-token", [model], events.prices)
     cached = pricing.read_price_cache_with_expiry(events.prices) or {}
@@ -501,118 +491,67 @@ def test_transient_failures_keep_cached_own_prices(events, monkeypatch, model, m
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
-def test_query_endpoint_404_keeps_hosted_alias_pricing(events, monkeypatch, query_rates_flag_off):
-    custom = "team.models.worker"
-    hosted = "system.ai.databricks-gpt-6-luna"
-
-    def get_json(url, _token, **_kwargs):
-        if "/model-services/" in url:
-            return {
-                "config": {
-                    "routing": {
-                        "destinations": [
-                            {
-                                "pay_per_token_config": {"model": f"models/{hosted}"},
-                                "traffic_percentage": 100,
-                            }
-                        ]
-                    }
-                }
-            }, None
-        # While the query endpoint's flag is off, batchGet carries the hosted
-        # names only — both the destination spelling and the alias-stripped
-        # one, which the live rates API answers where the destination's own
-        # spelling returns no entry.
-        assert url == (
-            f"{WORKSPACE}/api/ai-gateway/v2/endpoint-rates:batchGet"
-            f"?databricks_hosted_model_services={hosted}"
-            f"&databricks_hosted_model_services=system.ai.{hosted.removeprefix('system.ai.databricks-')}"
-        )
-        return {
-            "model_service_rates": [{"model_service": hosted, "costs": [_usd_costs(1, 2, "0.5")]}]
-        }, None
-
-    monkeypatch.setattr(databricks, "_http_get_json", get_json)
-    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
-    events.spawn(model=custom)
-    events.child_turn()
-    # The alias rate prices the custom exactly as before the query endpoint existed:
-    # .8m*1 + .2m*.5 + .1m*2 = $1.10 against the $11 main-model baseline.
-    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
-
-
-@pytest.mark.parametrize("events", ["v2"], indirect=True)
-@pytest.mark.parametrize(
-    ("failure", "retryable", "error_code"),
-    [
-        ("lookup", True, "http_503"),
-        ("deadline", True, "timeout"),
-        ("HTTP 403 Forbidden", False, "http_403"),
-        ("HTTP 404 Not Found", False, "http_404"),
-        ("HTTP 403 Forbidden: Invalid access token", True, "http_403"),
-    ],
-)
-def test_custom_service_lookup_failure_preserves_only_retryable_prices(
-    events, monkeypatch, metrics_recorder, query_rates_flag_off, failure, retryable, error_code
-):
-    custom = "team.models.worker"
-    price = ModelPrice(
-        input=Decimal(1),
-        output=Decimal(2),
-        cache_read=Decimal("0.5"),
-        billing_model="system.ai.gpt-6-luna",
-    )
-    write_price_cache(events.prices, {custom: price})
-    cached = pricing.read_price_cache_with_expiry(events.prices)
-    assert cached is not None
-    _, expiry = cached[custom]
-    events.spawn(model=custom)
-    events.child_turn()
-    before = events.display()["savings"]
-    assert before == {"saved": True, "amount": "$9.90", "percent": "90%"}
-    services = [custom]
-    if failure == "deadline":
-        clock = [0.0]
-        monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-
-        def slow_lookup(_name, _workspace, _token, *, timeout):
-            clock[0] += timeout
-            return {}, None
-
-        # An earlier service lookup consumes the budget before the cached service.
-        services.insert(0, "team.models.first")
-        monkeypatch.setattr(v2, "get_model_service", slow_lookup)
-    else:
-        reason = "HTTP 503" if failure == "lookup" else failure
-        monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, reason))
-
-    answered = []
+def test_rate_outage_reports_refresh_fallback(events, monkeypatch, metrics_recorder):
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_a, **_kw: ([], "HTTP 503"))
     result = v2._refresh_savings_prices(
-        WORKSPACE,
-        "existing-token",
-        services,
-        events.prices,
-        on_answered=lambda: answered.append(True),
+        WORKSPACE, "existing-token", ["system.ai.example"], events.prices
     )
-
-    assert result == (v2.RefreshResult.API_FAILED if retryable else v2.RefreshResult.WROTE)
-    assert answered == ([] if retryable else [True])
-    assert events.display()["savings"] == (before if retryable else None)
-    assert pricing.read_price_cache_with_expiry(events.prices).get(custom) == (
-        (price, expiry) if retryable else None
-    )
-    assert custom not in (read_price_cache(events.prices, now=expiry) or {})
+    assert result is v2.RefreshResult.API_FAILED
     errors = [
         (workspace, attrs)
         for workspace, metric, _value, attrs in metrics_recorder.pending
         if metric == metrics.UG_CLI_ERROR
+        and attrs.get("operation") == metrics.SAVINGS_PRICE_REFRESH_OPERATION
     ]
     assert len(errors) == 1
     workspace, attrs = errors[0]
     assert workspace == WORKSPACE
-    assert attrs["operation"] == metrics.SAVINGS_PRICE_REFRESH_OPERATION
     assert attrs["continued_with_fallback"] is True
-    assert attrs["error_code"] == error_code
+    assert attrs["error_code"] == "http_503"
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_legacy_alias_price_is_unavailable_during_rate_outage(events, monkeypatch):
+    custom = "team.models.worker"
+    payload = json.loads(events.prices.read_text())
+    payload["models"][custom] = {
+        "input": "1",
+        "output": "2",
+        "cache_read": "0.5",
+        "billing_model": "system.ai.hosted",
+        "fetched_at": time.time(),
+    }
+    events.prices.write_text(json.dumps(payload))
+    monkeypatch.setattr(databricks, "_http_post_json", lambda *_a, **_kw: (None, "HTTP 503"))
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    events.spawn(model=custom)
+    events.child_turn()
+    assert events.display()["savings"] is None
+    assert custom not in pricing.read_price_cache_keys(events.prices)
+
+
+@pytest.mark.parametrize(
+    "source", ["system.ai.hosted", "team.models.worker", "team.providers.example.worker"]
+)
+@pytest.mark.parametrize("answer", ["omitted", "empty"])
+def test_query_404_keeps_own_price_until_query_answers(tmp_path, monkeypatch, source, answer):
+    path = tmp_path / "prices.json"
+    price = ModelPrice(input=Decimal(1), output=Decimal(2))
+    write_price_cache(path, {source: price})
+    original = pricing.read_price_cache_with_expiry(path)
+    monkeypatch.setattr(databricks, "_http_post_json", lambda *_a, **_kw: (None, "HTTP 404"))
+    assert (
+        v2._refresh_savings_prices(WORKSPACE, "token", [source], path)
+        is v2.RefreshResult.API_FAILED
+    )
+    assert pricing.read_price_cache_with_expiry(path) == original
+    entries = [] if answer == "omitted" else [{"model_source": source, "costs": []}]
+    monkeypatch.setattr(
+        databricks, "_http_post_json", lambda *_a, **_kw: ({"endpoint_rates": entries}, None)
+    )
+    v2._refresh_savings_prices(WORKSPACE, "token", [source], path)
+    assert pricing.model_key(source) not in (read_price_cache(path) or {})
+    assert pricing.model_key(source) in pricing.read_price_cache_keys(path)
 
 
 @pytest.mark.parametrize("service", ["glm-5.3.1-flash", "kimi-k3.1.2"])
@@ -625,7 +564,6 @@ def test_custom_namespace_and_hosted_version_keep_distinct_native_costs(events, 
                 input=Decimal(10),
                 output=Decimal(20),
                 cache_read=Decimal(5),
-                billing_model=f"system.ai.{MAIN}",
             ),
             hosted: ModelPrice(input=Decimal(1), output=Decimal(2), cache_read=Decimal("0.5")),
         },
@@ -642,45 +580,18 @@ def test_invalid_native_cache_writes_are_not_priced(writes):
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
-@pytest.mark.parametrize("backing", [None, "system.ai.gpt-6-astra", "system.ai.gpt-6-luna"])
-def test_rates_outage_keeps_cached_custom_prices(events, monkeypatch, backing):
-    custom = "team.models.worker"
-    write_price_cache(
-        events.prices,
-        {
-            custom: ModelPrice(
-                input=Decimal(1),
-                output=Decimal(2),
-                cache_read=Decimal("0.5"),
-                billing_model="system.ai.gpt-6-luna",
-            )
-        },
-    )
+@pytest.mark.parametrize("custom", ["team.models.worker", "team.providers.example.worker"])
+def test_rates_outage_keeps_cached_custom_prices(events, monkeypatch, custom):
+    price = ModelPrice(input=Decimal(1), output=Decimal(2), cache_read=Decimal("0.5"))
+    write_price_cache(events.prices, {custom: price})
     cached = pricing.read_price_cache_with_expiry(events.prices)
     events.spawn(model=custom)
     events.child_turn()
     assert events.display()["savings"] is not None
-    destination = (
-        {"pay_per_token_config": {"model": backing}} if backing else {"external_model_config": {}}
-    )
-    monkeypatch.setattr(
-        v2,
-        "get_model_service",
-        lambda *_args, **_kwargs: (
-            {"config": {"routing": {"destinations": [destination]}}},
-            None,
-        ),
-    )
     monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_args, **_kwargs: ([], "HTTP 503"))
-
     v2._refresh_savings_prices(
         WORKSPACE, "existing-token", [custom, f"system.ai.{MAIN}"], events.prices
     )
-
-    # A transient rates failure keeps every unexpired cached price, whatever the metadata
-    # said: only a definitive answer (the query omitting the name or giving it empty costs,
-    # or a 403/404 lookup) may remove one. A changed billing model is re-established by the
-    # next successful refresh.
     assert events.display()["savings"] is not None
     assert pricing.read_price_cache_with_expiry(events.prices) == cached
 
@@ -689,7 +600,7 @@ def test_prompt_route_refresh_keeps_persistent_custom_prices_on_outage(tmp_path,
     """A rates outage keeps the persistent custom price; the next success reprices it."""
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
     custom = "team.models.worker"
-    old_price = ModelPrice(input=Decimal(1), billing_model=f"system.ai.{CHEAP}")
+    old_price = ModelPrice(input=Decimal(1))
     hosted_price = ModelPrice(input=Decimal(10))
     persistent = price_cache_path(v2.APP_DIR / "price-cache", WORKSPACE)
     write_price_cache(persistent, {custom: old_price, MAIN: hosted_price})
@@ -700,20 +611,6 @@ def test_prompt_route_refresh_keeps_persistent_custom_prices_on_outage(tmp_path,
         "codex", WORKSPACE, services, cache, prompt_route_launch=True
     )
     assert read_price_cache(cache)[custom] == old_price
-    monkeypatch.setattr(
-        v2,
-        "get_model_service",
-        lambda *_args, **_kwargs: (
-            {
-                "config": {
-                    "routing": {
-                        "destinations": [{"pay_per_token_config": {"model": f"system.ai.{MAIN}"}}]
-                    }
-                }
-            },
-            None,
-        ),
-    )
     monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_args, **_kwargs: ([], "HTTP 503"))
 
     v2._start_savings_price_refresh(
@@ -726,8 +623,7 @@ def test_prompt_route_refresh_keeps_persistent_custom_prices_on_outage(tmp_path,
     )
 
     assert v2._refresh_failed_recently(persistent)
-    # The outage keeps the unexpired custom price alongside the hosted one; a changed
-    # billing model is re-established by the next successful refresh.
+    # The outage keeps the unexpired custom price alongside the hosted one.
     with_expiry = pricing.read_price_cache_with_expiry(persistent)
     assert set(with_expiry) == {custom, MAIN}
     assert with_expiry[custom][0] == old_price
@@ -741,22 +637,16 @@ def test_prompt_route_refresh_keeps_persistent_custom_prices_on_outage(tmp_path,
 
 
 @pytest.mark.parametrize(
-    ("model", "billing_model"),
-    [
-        ("claude-opus-5-5", None),
-        ("custom.gpt-6-astra", None),
-        ("custom.gpt-6.1-sol", None),
-        ("team.models.glm", "system.ai.glm-5-3"),
-    ],
+    "model",
+    ["claude-opus-5-5", "custom.gpt-6-astra", "custom.gpt-6.1-sol", "team.models.glm"],
 )
-def test_unknown_native_cache_write_ttl_is_not_guessed_from_prices(events, model, billing_model):
+def test_unknown_native_cache_write_ttl_is_not_guessed_from_prices(events, model):
     price = ModelPrice(
         input=Decimal(1),
         output=Decimal(2),
         cache_read=Decimal("0.5"),
         cache_write_5m=Decimal("1.25"),
         cache_write_1h=Decimal(2),
-        billing_model=billing_model,
     )
     write_price_cache(events.prices, {MAIN: price, model: price})
     events.spawn(model=model)
@@ -779,50 +669,25 @@ def test_missing_native_model_with_cache_writes_hides_previous_savings(events):
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
-@pytest.mark.parametrize("failure", ["lookup", "external", "split", "fallback", "budget"])
-def test_custom_service_with_unresolved_billing_has_no_estimate(
-    events, monkeypatch, query_rates_flag_off, failure
-):
-    custom = "ai_devtools_prod.default.gpt-6-luna"
-    hosted = {"pay_per_token_config": {"model": "models/system.ai.databricks-gpt-6-luna"}}
-    other = {"pay_per_token_config": {"model": "models/system.ai.databricks-gpt-6-astra"}}
-    routing = {"destinations": [{**hosted, "traffic_percentage": 100}]}
-    if failure == "external":
-        routing["destinations"] = [
-            {"external_model_config": {"target": {"model": "system.ai.databricks-gpt-6-luna"}}}
-        ]
-    elif failure == "split":
-        routing["destinations"] = [
-            {**hosted, "traffic_percentage": 50},
-            {**other, "traffic_percentage": 50},
-        ]
-    elif failure == "fallback":
-        routing["fallback"] = {"destinations": [other]}
-    elif failure == "budget":
-        routing["budget_fallbacks"] = [{"destination": other}]
-
-    def get_json(url, _token, **_kwargs):
-        assert "/model-services/" in url
-        if failure == "lookup":
-            return None, "not readable"
-        return {"config": {"routing": routing}}, None
-
-    monkeypatch.setattr(databricks, "_http_get_json", get_json)
-    write_price_cache(
-        events.prices,
-        {
-            custom: ModelPrice(
-                input=Decimal(1),
-                output=Decimal(2),
-                cache_read=Decimal("0.5"),
-                billing_model=None if failure == "lookup" else "system.ai.databricks-gpt-6-luna",
-            )
-        },
+@pytest.mark.parametrize("custom", ["team.models.worker", "team.providers.example.worker"])
+def test_successful_own_rate_does_not_need_metadata(events, monkeypatch, custom):
+    calls = []
+    monkeypatch.setattr(
+        databricks, "_http_get_json", lambda url, *_a, **_kw: (calls.append(url), None)
+    )
+    monkeypatch.setattr(
+        databricks,
+        "_http_post_json",
+        lambda *_a, **_kw: (
+            {"endpoint_rates": [{"model_source": custom, "costs": [_usd_costs(1, 2, "0.5")]}]},
+            None,
+        ),
     )
     v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
     events.spawn(model=custom)
     events.child_turn()
-    assert events.display()["savings"] is None
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
+    assert calls == []
 
 
 @pytest.mark.parametrize(
@@ -1654,19 +1519,16 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     started = threading.Event()
     stop = threading.Event()
     finished = threading.Event()
-    get_paths = []
+    post_paths = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length", "0")))
-            # The query endpoint answers 404 while its flag is off; the trickling GET follows.
-            self.send_response(404)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            self.close_connection = True
-
-        def do_GET(self):
-            get_paths.append(self.path)
+            if self.path == "/warmup":
+                self.send_response(204)
+                self.end_headers()
+                return
+            post_paths.append(self.path)
             self.send_response(200)
             self.end_headers()
             started.set()
@@ -1695,12 +1557,7 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     workspace = f"http://127.0.0.1:{server.server_port}"
     try:
         # Keep one-time HTTP client initialization outside the short refresh budget.
-        _, reason = databricks._http_post_json(
-            f"{workspace}{databricks._ENDPOINT_RATES_QUERY_API_PATH}",
-            "token",
-            {"model_sources": [model]},
-        )
-        assert reason is not None and reason.startswith("HTTP 404")
+        databricks._http_post_json(f"{workspace}/warmup", "token", {})
         before = time.monotonic()
         with v2._codex_savings_launch(
             {"workspace": workspace},
@@ -1713,15 +1570,10 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
         ) as refresh:
             elapsed = time.monotonic() - before
             # Socket timeouts bound inactivity; the launch bound also covers
-            # metadata or rates responses that keep sending bytes.
+            # rates responses that keep sending bytes.
             assert elapsed < 1
             assert started.wait(1)
-            expected_path = (
-                databricks._LEGACY_ENDPOINT_RATES_API_PATH
-                if model.startswith("system.ai.")
-                else "/api/2.1/unity-catalog/model-services/"
-            )
-            assert any(path.startswith(expected_path) for path in get_paths)
+            assert post_paths == [databricks._ENDPOINT_RATES_QUERY_API_PATH]
         assert refresh is not None
         # End the trickling response before teardown so the abandoned refresh finishes and
         # cannot publish after close or leak into later tests.
@@ -1780,7 +1632,7 @@ def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypat
     ("interactive", "rate_delay", "priced", "custom_count"),
     [
         (False, 1.0, True, 0),
-        (False, 8.0, False, 0),
+        (False, v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS + 1, False, 0),
         (True, 1.0, True, 0),
         (False, 1.0, True, 6),
         (True, 1.0, True, 6),
@@ -1793,7 +1645,7 @@ def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypat
         "prompt-route-custom-models",
     ],
 )
-def test_bounded_price_refresh_reserves_time_for_hosted_rates(
+def test_bounded_price_refresh_uses_full_rates_budget(
     tmp_path, monkeypatch, rate_delay, priced, interactive, custom_count
 ):
     monkeypatch.setenv(
@@ -1820,97 +1672,54 @@ def test_bounded_price_refresh_reserves_time_for_hosted_rates(
     unavailable = "zzz.models.unavailable"
     models = [*custom, MAIN, unavailable] if custom_count else [MAIN, unavailable]
 
-    def service(name, _workspace, _token, *, timeout):
-        now[0] += min(2, timeout) if name != unavailable else timeout
-        if name == unavailable or timeout < 2:
-            return None, "model service lookup timed out"
-        return {
-            "config": {
-                "routing": {
-                    "destinations": [
-                        {
-                            "pay_per_token_config": {"model": f"models/system.ai.{MAIN}"},
-                            "traffic_percentage": 100,
-                        }
-                    ]
-                }
-            }
-        }, None
-
-    def rates(_workspace, _token, models, *, timeout):
+    def rates(_workspace, _token, models, *, timeout, **_kwargs):
         now[0] += min(rate_delay, timeout)
         if rate_delay > timeout:
             return [], "endpoint rates timed out"
-        # Only the hosted services answer; the customs price through their hosted
-        # alias once their metadata lookup succeeds on a later launch.
         return [
-            {
-                "model_service": model,
-                "costs": [
-                    {"unit": "USD", "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": 1}]}
-                ],
-            }
+            {"model_service": model, "costs": [_usd_costs(1, 2, "0.5")]}
             for model in models
-            if model.startswith("system.ai.")
+            if model != unavailable
         ], None
 
-    monkeypatch.setattr(v2, "get_model_service", service)
     monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
-    previous = set()
-    for attempt in range(custom_count + 1):
-        controls = tmp_path / f"launch-{attempt}" / "env.json"
-        controls.parent.mkdir()
-        controls.write_text("{}")
-        cache = price_cache_path(
-            controls.parent if interactive else v2.APP_DIR / "price-cache", WORKSPACE
-        )
-        writes = SessionFileWrites()
-        before = now[0]
-        try:
-            with v2._codex_savings_launch(
-                {"workspace": WORKSPACE},
-                controls,
-                "token",
-                models,
-                interactive=interactive,
-                prompt_route_launch=True,
-                file_writes=writes,
-            ):
-                # Later prompt-route launches can skip the foreground wait after a
-                # metadata failure; finish their workers before inspecting the cache.
-                for thread in threads:
-                    thread.join(2)
-                    assert not thread.is_alive()
-                elapsed = now[0] - before
-                assert elapsed <= (
-                    10 + rate_delay
-                    if interactive and attempt
-                    else v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
-                )
-                prices = read_price_cache(cache)
-                if not custom_count:
-                    assert prices == ({MAIN: ModelPrice(input=Decimal(1))} if priced else None)
-                else:
-                    assert prices is not None
-                    # The explicitly selected main is useful on the first launch,
-                    # even when many earlier-alphabetical services need metadata.
-                    assert prices[selected_main] == ModelPrice(
-                        input=Decimal(1), billing_model=f"system.ai.{MAIN}"
-                    )
-                    assert prices[MAIN] == ModelPrice(input=Decimal(1))
-                    assert set(prices) > previous
-                    previous = set(prices)
-                # Metadata and rate failures stay retryable on the next launch.
-                assert unavailable not in pricing.read_price_cache_keys(cache)
-                assert pricing.read_price_cache_keys(cache) == set(prices or {})
-        finally:
+    controls = tmp_path / "launch" / "env.json"
+    controls.parent.mkdir()
+    controls.write_text("{}")
+    cache = price_cache_path(
+        controls.parent if interactive else v2.APP_DIR / "price-cache", WORKSPACE
+    )
+    writes = SessionFileWrites()
+    before = now[0]
+    try:
+        with v2._codex_savings_launch(
+            {"workspace": WORKSPACE},
+            controls,
+            "token",
+            models,
+            interactive=interactive,
+            prompt_route_launch=True,
+            file_writes=writes,
+        ):
             for thread in threads:
                 thread.join(2)
-            writes.close()
-        if not custom_count or set(custom) <= previous:
-            break
-    if custom_count:
-        assert set(custom) <= previous
+                assert not thread.is_alive()
+            assert now[0] - before <= v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+            prices = read_price_cache(cache)
+            if priced:
+                assert prices is not None
+                for model in models:
+                    key = pricing.model_key(v2.savings_model_service(model))
+                    if model == unavailable:
+                        assert key not in prices
+                    else:
+                        assert prices[key].input == Decimal(1)
+            else:
+                assert prices is None
+    finally:
+        for thread in threads:
+            thread.join(2)
+        writes.close()
 
 
 def test_app_server_refetches_a_v3_price_cache(tmp_path, monkeypatch):
@@ -2094,47 +1903,17 @@ def test_unpriced_service_survives_later_partial_price_refresh(tmp_path, monkeyp
     assert read_price_cache(cache) == {"gpt-6-luna": ModelPrice(input=Decimal("1"))}
 
 
-@pytest.mark.parametrize(
-    ("model", "failure"),
-    [
-        (MAIN, "rates"),
-        ("team.models.worker", "rates"),
-        ("team.models.worker", "lookup"),
-        ("team.models.worker", "HTTP 403 Forbidden"),
-        ("team.models.worker", "HTTP 404 Not Found"),
-    ],
-)
-def test_orchestrated_app_server_retries_only_failed_price_fetches(
-    tmp_path, monkeypatch, model, failure
-):
+@pytest.mark.parametrize("model", [MAIN, "team.models.worker", "team.providers.example.worker"])
+def test_orchestrated_app_server_retries_only_failed_price_fetches(tmp_path, monkeypatch, model):
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
     requests = []
-    lookups = []
-    definitive = failure.startswith("HTTP")
-
-    def service(name, _workspace, _token, **_kwargs):
-        lookups.append(name)
-        if definitive:
-            return None, failure
-        if failure == "lookup" and len(lookups) == 1:
-            return None, "metadata unavailable"
-        return {
-            "config": {
-                "routing": {
-                    "destinations": [{"pay_per_token_config": {"model": f"system.ai.{MAIN}"}}]
-                }
-            }
-        }, None
 
     def rates(_workspace, _token, models, **_kwargs):
         requests.append(set(models))
-        if failure == "rates" and len(requests) == 1:
-            return [], "rate endpoint unavailable"
-        return [], None
+        return ([], "rate endpoint unavailable") if len(requests) == 1 else ([], None)
 
     monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
-    monkeypatch.setattr(v2, "get_model_service", service)
     controls = tmp_path / "env.json"
     controls.write_text("{}")
     writes = SessionFileWrites()
@@ -2144,7 +1923,7 @@ def test_orchestrated_app_server_retries_only_failed_price_fetches(
                 {"workspace": WORKSPACE},
                 controls,
                 "token",
-                [model, MAIN] if definitive else [model],
+                [model],
                 interactive=False,
                 prompt_route_launch=True,
                 file_writes=writes,
@@ -2152,17 +1931,7 @@ def test_orchestrated_app_server_retries_only_failed_price_fetches(
                 pass
     finally:
         writes.close()
-    # The query call carries the custom name alongside the hosted ones; an unresolved
-    # custom travels alone until its metadata lookup succeeds on a later launch.
-    hosted = f"system.ai.{MAIN}"
-    repeats = 2 if failure == "rates" else 1
-    if model == "team.models.worker":
-        both = {model, hosted}
-        expected_requests = {"rates": [both] * 2, "lookup": [{model}, both]}.get(failure, [both])
-    else:
-        expected_requests = [{hosted}] * repeats
-    assert requests == expected_requests
-    assert lookups == ([model] * (1 if definitive else 2) if model == "team.models.worker" else [])
+    assert requests == [{v2.savings_model_service(model)}] * 2
 
 
 def test_orchestrated_app_server_refreshes_only_missing_prices(tmp_path, monkeypatch):
@@ -2272,7 +2041,6 @@ def test_launch_refreshes_prices_for_savings_or_orchestration(
         ], None
 
     monkeypatch.setattr(v2, "fetch_endpoint_rates", endpoint_rates)
-    monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, "not readable"))
     controls = tmp_path / "launch" / "env.json"
     controls.parent.mkdir()
     controls.write_text("{}")

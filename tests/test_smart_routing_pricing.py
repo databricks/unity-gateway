@@ -148,21 +148,34 @@ class TestTokenCost:
 
 
 class TestPriceCache:
-    def test_custom_service_names_and_verified_billing_model_survive_the_cache(self, tmp_path):
+    def test_custom_service_names_and_own_prices_survive_the_cache(self, tmp_path):
         path = tmp_path / "model-prices.json"
         prices = {
-            "team.one-two.codegen": ModelPrice(
-                input=Decimal(1), billing_model="system.ai.gpt-6-luna"
-            ),
-            "team-one.two.codegen": ModelPrice(
-                input=Decimal(2), billing_model="system.ai.gpt-6-sol"
-            ),
-            "team.123.codegen": ModelPrice(input=Decimal(3), billing_model="system.ai.gpt-6-sol"),
-            "proj-1.2.3": ModelPrice(input=Decimal(4), billing_model="system.ai.gpt-6-luna"),
-            "ml-2.0.5-coder": ModelPrice(input=Decimal(5), billing_model="system.ai.gpt-6-sol"),
+            "team.one-two.codegen": ModelPrice(input=Decimal(1)),
+            "team-one.two.codegen": ModelPrice(input=Decimal(2)),
+            "team.123.codegen": ModelPrice(input=Decimal(3)),
+            "proj-1.2.3": ModelPrice(input=Decimal(4)),
+            "ml-2.0.5-coder": ModelPrice(input=Decimal(5)),
         }
         pricing.write_price_cache(path, prices)
         assert pricing.read_price_cache(path) == prices
+
+    def test_discards_legacy_alias_price_but_keeps_own_rate(self, tmp_path):
+        path = tmp_path / "model-prices.json"
+        pricing.write_price_cache(
+            path, {"team.models.own": ModelPrice(input=Decimal(2))}, now=100.0
+        )
+        payload = json.loads(path.read_text())
+        payload["models"]["team.models.alias"] = {
+            "input": "1",
+            "billing_model": "system.ai.model",
+            "fetched_at": 100.0,
+        }
+        path.write_text(json.dumps(payload))
+        assert pricing.read_price_cache(path, now=100.0) == {
+            "team.models.own": ModelPrice(input=Decimal(2))
+        }
+        assert pricing.read_price_cache_keys(path, now=100.0) == {"team.models.own"}
 
     def test_round_trips_distinct_model_versions(self, tmp_path):
         path = tmp_path / "model-prices.json"
@@ -203,6 +216,7 @@ class TestPriceCache:
         )
         cached = pricing.read_price_cache(path)
         assert cached is not None
+        assert cached[pricing.model_key(mps)] != cached[pricing.model_key(hosted)]
         assert pricing.token_cost(
             cached[pricing.model_key(mps)], TokenUsage(input=1_000_000)
         ) == Decimal(1)
@@ -543,9 +557,7 @@ def test_copy_lets_a_newer_source_entry_replace_an_older_target(tmp_path):
     assert pricing.read_price_cache(target)["m"].input == Decimal(2)
 
 
-@pytest.mark.parametrize("invalidation_age", [120, 60], ids=["same-time", "later"])
-def test_invalidated_prices_stay_retryable_across_cache_copies(tmp_path, invalidation_age):
-    """A late cache copy cannot resurrect a price invalidated by a newer refresh."""
+def test_unpriced_entries_survive_cache_copies(tmp_path):
     source = tmp_path / "source.json"
     target = tmp_path / "target.json"
     stale = tmp_path / "stale.json"
@@ -555,16 +567,13 @@ def test_invalidated_prices_stay_retryable_across_cache_copies(tmp_path, invalid
     pricing.copy_fresh_price_entries(source, stale)
     pricing.copy_fresh_price_entries(source, target)
 
-    pricing.write_price_cache(source, {}, invalidated_models=[model], now=now - invalidation_age)
+    pricing.write_price_cache(source, {}, refreshed_models=[model], now=now - 60)
     pricing.copy_fresh_price_entries(source, target)
-    assert pricing.read_price_cache_keys(target) == {"other"}
+    assert _unpriced(target, model)
     assert pricing.read_price_cache(target) == {"other": OPUS}
 
     pricing.copy_fresh_price_entries(stale, target)
-    assert pricing.read_price_cache_keys(target) == {"other"}
-
-    # A successful later refresh replaces the invalidation, even if the earlier
-    # invalidated cache is copied again afterwards.
+    assert _unpriced(target, model)
     pricing.write_price_cache(target, {model: SONNET_4}, now=now - 30)
     pricing.copy_fresh_price_entries(source, target)
     assert pricing.read_price_cache(target) == {model: SONNET_4, "other": OPUS}
