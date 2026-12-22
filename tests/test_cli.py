@@ -1842,6 +1842,7 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize("subcommand", ["exec", "review", "app"])
     def test_codex_model_before_subcommand_routes_only_exec(self, monkeypatch, subcommand):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ORCH_V0)
+        monkeypatch.setattr(cli_mod.codex_agent, "minimum_version_error", lambda **kw: None)
         with (
             _launch_policy_patches(None) as calls,
             patch("ucode.cli.redirect_output_to_stderr"),
