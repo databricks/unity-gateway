@@ -243,6 +243,14 @@ user_has_retained_relay() {
   "$SETSID_BIN" -w "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user" \
     "PATH=$home/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/sh -c '
       [ -r "$HOME" ] && [ -x "$HOME" ] || exit 0
+      state_dir="$HOME/.ucode"
+      [ -L "$state_dir" ] && exit 0
+      if [ -e "$state_dir" ]; then
+        [ -d "$state_dir" ] && [ -r "$state_dir" ] && [ -x "$state_dir" ] || exit 0
+        for cfg in "$state_dir/background-service.json" "$state_dir/login-service.json"; do
+          { [ -e "$cfg" ] || [ -L "$cfg" ]; } && exit 0
+        done
+      fi
       for name in ug-background.service ug-login.service; do
         unit="$HOME/.config/systemd/user/$name"
         parent=${unit%/*}
@@ -593,6 +601,22 @@ resolve_trusted_python() {
   return 1
 }
 
+# Avoid runuser/PAM home creation only when root can confirm the path is absent.
+home_absent_for_root() {
+  local python
+  python=$(resolve_trusted_python) || return 1
+  "$python" -I -c '
+import os, sys
+try:
+    os.lstat(sys.argv[1])
+except FileNotFoundError:
+    sys.exit(0)
+except OSError:
+    sys.exit(1)
+sys.exit(1)
+  ' "$1" </dev/null
+}
+
 record_mdm_witness() {
   local prefix=$1 witness=$1/uninstalled-mdm-tools.json python
   if [ -L "$prefix" ] || linked_parent "$prefix" || ! trusted_directory "$prefix" || [ -L "$witness" ]; then
@@ -684,6 +708,7 @@ main() {
       fail "Cannot resolve a safe home for $user; retaining ug runtime."
       continue
     fi
+    if [ "$explicit_users" -eq 0 ] && home_absent_for_root "$home"; then continue; fi
     valid_users+=("$user"); homes+=("$home"); uids+=("$uid"); user_revert_ok+=(0); valid_count=$((valid_count + 1))
   done
   local selected_homes=("${homes[@]+"${homes[@]}"}") RUNUSER_BIN= SETSID_BIN=
@@ -721,6 +746,10 @@ main() {
     done
   fi
 
+  if [ "$dry_run" -eq 1 ] && [ -f /etc/github-copilot/managed-settings.json ] && [ -r /etc/github-copilot/managed-settings.json ] && \
+    grep -qE '"copilotInferenceUrl"[[:space:]]*:[[:space:]]*"http://127\.0\.0\.1:[0-9]+/' /etc/github-copilot/managed-settings.json 2>/dev/null; then
+    printf '[dry run] If machine revert leaves the Copilot relay URL, the real run retains its user relay, ~/.ucode, and ug runtime and exits nonzero.\n'
+  fi
   local machine_revert_ok=0 machine_fallback=0 user_has_state
   if [ "$skip" -eq 1 ]; then
     warn 'Revert skipped; shared agent settings may still reference ug.'
@@ -947,17 +976,18 @@ main() {
         linked_parent "$path" && { printf "Refusing linked parent for %s\\n" "$path" >&2; return 1; }
         rm -rf -- "$path"
       }
-      if [ "$remove_ucode" = 1 ]; then
-        [ -r "$HOME" ] && [ -x "$HOME" ] || exit 1
-        for dir in "$HOME/.ucode" "$HOME/.ucode/managed-backups"; do
-          [ -L "$dir" ] && exit 1
-          [ -e "$dir" ] || break
-          [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || exit 1
-        done
-        manifest="$HOME/.ucode/managed-backups/manifest.json"
-        if [ -e "$manifest" ] || [ -L "$manifest" ]; then exit 1; fi
-      fi
       if [ "$remove_ucode" = 1 ] && [ "$relay_retained" = 1 ]; then
+        state_dir="$HOME/.ucode"
+        if [ -L "$state_dir" ] || { [ -e "$state_dir" ] && { [ ! -d "$state_dir" ] || [ ! -r "$state_dir" ] || [ ! -x "$state_dir" ]; }; }; then
+          relay_blocked=1
+          exit 3
+        fi
+        for cfg in "$state_dir/background-service.json" "$state_dir/login-service.json"; do
+          if [ -e "$cfg" ] || [ -L "$cfg" ]; then
+            relay_blocked=1
+            exit 3
+          fi
+        done
         for unit_name in ug-background.service ug-login.service; do
           unit_path="$HOME/.config/systemd/user/$unit_name"
           if linked_parent "$unit_path"; then
@@ -969,6 +999,16 @@ main() {
             exit 3
           fi
         done
+      fi
+      if [ "$remove_ucode" = 1 ]; then
+        [ -r "$HOME" ] && [ -x "$HOME" ] || exit 1
+        for dir in "$HOME/.ucode" "$HOME/.ucode/managed-backups"; do
+          [ -L "$dir" ] && exit 1
+          [ -e "$dir" ] || break
+          [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || exit 1
+        done
+        manifest="$HOME/.ucode/managed-backups/manifest.json"
+        if [ -e "$manifest" ] || [ -L "$manifest" ]; then exit 1; fi
       fi
       if [ "$remove_ucode" = 1 ]; then
         for unit_name in ug-background.service ug-login.service ug-codex-otel.service; do
@@ -1106,6 +1146,7 @@ main() {
       if [ "$selected_home" = "$other_home" ]; then is_selected=1; break; fi
     done
     [ "$is_selected" -eq 0 ] || continue
+    if home_absent_for_root "$other_home"; then continue; fi
     if ! ensure_user_switching; then
       retained_user_state=1
       continue
@@ -1161,7 +1202,7 @@ main() {
     retain_runtime=1
   fi
 
-  local installed package bin link target entry foreign_node_modules
+  local installed package bin link target entry
   if [ "$retain_runtime" -eq 1 ]; then
     if [ "$dry_run" -eq 1 ] && [ "$skip" -eq 1 ] && [ "$retained_active_policy_ref" -eq 0 ]; then
       warn 'Keeping ug runtime (/usr/local/bin/ug and /usr/local/unity-gateway) because revert was skipped and policy or recovery state was retained; retry ug revert or re-run with --purge-agent-settings.'

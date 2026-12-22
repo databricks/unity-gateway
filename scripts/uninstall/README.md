@@ -40,7 +40,8 @@ By default the scripts run `ug revert`, sweep ug-owned files and the Codex telem
 `root` and then reverts each selected user with `UG_SKIP_OS_SETTINGS=1`. Linux does the same, running
 per-user revert and file cleanup under each user's own privileges through
 `setsid -w runuser -u <user> -- env -i` (homes and user enumeration use `getent` with `/etc/passwd` fallback;
-`UID_MIN` from `/etc/login.defs` defaults to 1000; owner-confirmed absent enumerated homes are skipped,
+`UID_MIN` from `/etc/login.defs` defaults to 1000; confirmed absent enumerated homes are skipped before
+user switching when root can confirm absence,
 while explicitly selected absent homes and uninspectable homes retain the runtime; symlinked homes are
 refused, and linked parent paths are allowed only when root-owned and trusted), stripping the managed alias blocks from
 `/etc/bash.bashrc`, `/etc/bashrc`, `/etc/zsh/zshrc` and `/etc/zshrc`, and disabling/stopping then

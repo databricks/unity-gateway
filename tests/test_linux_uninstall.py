@@ -1913,6 +1913,72 @@ def test_failed_machine_revert_does_not_stop_retained_user_relay(
     assert policy.exists() and ug_bin.exists() and (root / "usr/local/unity-gateway/tools").exists()
 
 
+@pytest.mark.parametrize("scenario", ["absent", "symlink", "file", "unreadable"])
+@linux_only
+def test_relay_state_parent_check_fails_closed(
+    sandbox: dict[str, object], tmp_path: Path, scenario: str
+) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    home.mkdir(parents=True)
+    state = home / ".ucode"
+    if scenario == "symlink":
+        state.symlink_to(tmp_path / "missing")
+    elif scenario == "file":
+        state.write_text("not a directory")
+    elif scenario == "unreadable":
+        if os.geteuid() == 0:
+            pytest.skip("root can inspect chmod(0) directories")
+        state.mkdir(mode=0)
+    snippet = (
+        f"RUNUSER_BIN={shlex.quote(str(sandbox['mocks'] / 'runuser'))}; "
+        f"SETSID_BIN={shlex.quote(str(sandbox['mocks'] / 'setsid'))}; "
+        f"user_has_retained_relay alice {shlex.quote(str(home))}"
+    )
+    try:
+        res = _run_sandbox_sourced(sandbox, snippet)
+    finally:
+        if scenario == "unreadable":
+            state.chmod(0o755)
+    assert (res.returncode == 0) is (scenario != "absent")
+
+
+@pytest.mark.parametrize("name", ["background-service.json", "login-service.json"])
+@pytest.mark.parametrize("dangling", [False, True])
+@pytest.mark.parametrize("late_check", [False, True])
+@linux_only
+def test_retained_copilot_policy_preserves_relay_state_without_units(
+    sandbox: dict[str, object], tmp_path: Path, name: str, dangling: bool, late_check: bool
+) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    state = home / ".ucode"
+    state.mkdir(parents=True)
+    config = state / name
+    if dangling:
+        config.symlink_to(tmp_path / "missing-config")
+    else:
+        config.write_text("{}")
+    policy = root / "etc/github-copilot/managed-settings.json"
+    policy.parent.mkdir(parents=True)
+    policy.write_text(
+        json.dumps({"copilotInferenceUrl": "http://127.0.0.1:24680/copilot-seat-relay"})
+    )
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+    body = _trusted_binaries(ug_target) + "\n" + _stub_user_command()
+    if late_check:
+        body += "\nuser_has_retained_relay() { return 1; }"
+    res = _run_main(sandbox, args="--skip-revert --purge-agent-settings --user alice", body=body)
+    assert res.returncode == 1
+    assert config.exists() or config.is_symlink()
+    assert not (state / "managed-backups/manifest.json").exists()
+    assert not (home / ".config/systemd/user/ug-background.service").exists()
+    assert not (home / ".config/systemd/user/ug-login.service").exists()
+    assert state.exists() and ug_bin.exists() and (root / "usr/local/unity-gateway/tools").exists()
+
+
 @pytest.mark.parametrize("unit_name", ["ug-background.service", "ug-login.service"])
 @pytest.mark.parametrize("dangling", [False, True])
 @linux_only
@@ -1995,8 +2061,13 @@ def test_purge_owned_copilot_policy_cleans_relay_in_one_pass(
     assert not (root / "usr/local/unity-gateway/tools").exists()
 
 
+@pytest.mark.parametrize(
+    "url", ["http://127.0.0.1:24680/copilot-seat-relay", "http://127.0.0.1:4321/v1"]
+)
 @linux_only
-def test_dry_run_previews_cleanup_after_machine_revert(sandbox: dict[str, object]) -> None:
+def test_dry_run_previews_cleanup_after_machine_revert(
+    sandbox: dict[str, object], url: str
+) -> None:
     root = sandbox["root"]
     home = root / "home/alice"
     (home / ".ucode").mkdir(parents=True)
@@ -2005,15 +2076,15 @@ def test_dry_run_previews_cleanup_after_machine_revert(sandbox: dict[str, object
     unit.write_text("# Managed by unity-gateway; do not edit.\n")
     policy = root / "etc/github-copilot/managed-settings.json"
     policy.parent.mkdir(parents=True)
-    policy.write_text(
-        json.dumps({"copilotInferenceUrl": "http://127.0.0.1:24680/copilot-seat-relay"})
-    )
+    policy.write_text(json.dumps({"copilotInferenceUrl": url}))
     _set_users(sandbox, [("alice", 1500, str(home))])
     _install_id(sandbox["mocks"], {"alice": 1500})
     ug_target, ug_bin = _sandbox_ug(root)
     res = _run_main(sandbox, args="--dry-run --user alice", body=_trusted_binaries(ug_target))
     assert res.returncode == 0, res.stderr
     assert "assumes machine revert clears shared policy" in res.stdout
+    assert "If machine revert leaves the Copilot relay URL" in res.stdout
+    assert "ug runtime and exits nonzero" in res.stdout
     assert shlex.quote(str(root / "usr/local/unity-gateway/tools")) in res.stdout
     assert unit.exists() and (home / ".ucode").exists() and ug_bin.exists() and policy.exists()
 
@@ -2045,6 +2116,22 @@ def test_skip_revert_dry_run_previews_relay_retention(
     assert "[dry run] Run user cleanup for alice" in res.stdout
     assert "relay_blocked=" not in res.stdout
     assert (home / ".ucode").exists() and ug_bin.exists() and policy.exists()
+
+
+@linux_only
+def test_dry_run_does_not_read_nonregular_copilot_policy(sandbox: dict[str, object]) -> None:
+    root = sandbox["root"]
+    _set_users(sandbox, [])
+    _install_id(sandbox["mocks"], {})
+    policy = root / "etc/github-copilot/managed-settings.json"
+    policy.parent.mkdir(parents=True)
+    os.mkfifo(policy)
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(
+        sandbox, args="--dry-run --all-users", body=_trusted_binaries(ug_target), timeout=5
+    )
+    assert res.returncode == 0, res.stderr
+    assert policy.exists() and ug_bin.exists()
 
 
 @linux_only
@@ -2348,6 +2435,39 @@ def test_sandboxed_remove_mdm_tools_without_deployment_warns(
     assert "Skipping --remove-mdm-tools: no MDM deployment found" in res.stderr
 
 
+@pytest.mark.parametrize(
+    "scenario",
+    ["missing", "private", "symlink", "parent-unreadable", "python-untrusted", "python-error"],
+)
+@linux_only
+def test_root_absence_check_requires_confirmed_enoent(tmp_path: Path, scenario: str) -> None:
+    home = tmp_path / "home"
+    body = ""
+    if scenario == "private":
+        home.mkdir(mode=0o700)
+    elif scenario == "symlink":
+        home.symlink_to(tmp_path / "missing")
+    elif scenario == "parent-unreadable":
+        if os.geteuid() == 0:
+            pytest.skip("root can inspect chmod(0) directories")
+        parent = tmp_path / "protected"
+        parent.mkdir()
+        home = parent / "home"
+        parent.chmod(0)
+    elif scenario == "python-untrusted":
+        body = "resolve_trusted_python() { return 1; }; "
+    elif scenario == "python-error":
+        python = tmp_path / "python"
+        _executable(python, "exit 1\n")
+        body = f"resolve_trusted_python() {{ printf %s {shlex.quote(str(python))}; }}; "
+    try:
+        res = _run_sourced(body + f"home_absent_for_root {shlex.quote(str(home))}")
+    finally:
+        if scenario == "parent-unreadable":
+            parent.chmod(0o755)
+    assert (res.returncode == 0) is (scenario == "missing")
+
+
 @pytest.mark.parametrize("explicit", [False, True])
 @linux_only
 def test_absent_user_home_selection(sandbox: dict[str, object], explicit: bool) -> None:
@@ -2362,7 +2482,10 @@ def test_absent_user_home_selection(sandbox: dict[str, object], explicit: bool) 
     )
     assert res.returncode == int(explicit), res.stderr
     assert ug_bin.is_symlink() is explicit
-    assert "neverloggedin" in sandbox["runuser_log"].read_text().splitlines()
+    if explicit:
+        assert "neverloggedin" in sandbox["runuser_log"].read_text().splitlines()
+    else:
+        assert not sandbox["runuser_log"].exists()
     assert not (root / "nonexistent").exists()
 
 
@@ -2427,7 +2550,7 @@ def test_unselected_user_with_local_state_retains_runtime(
 
 
 @linux_only
-def test_unselected_owner_confirmed_absent_home_is_skipped(sandbox: dict[str, object]) -> None:
+def test_unselected_root_confirmed_absent_home_is_skipped(sandbox: dict[str, object]) -> None:
     root = sandbox["root"]
     alice = root / "home/alice"
     alice.mkdir(parents=True)
@@ -2438,7 +2561,56 @@ def test_unselected_owner_confirmed_absent_home_is_skipped(sandbox: dict[str, ob
     res = _run_main(sandbox, args="--user alice", body=_trusted_binaries(ug_target))
     assert res.returncode == 0, res.stderr
     assert not ug_bin.exists() and not missing.exists()
-    assert "neverloggedin" in sandbox["runuser_log"].read_text().splitlines()
+    assert "neverloggedin" not in sandbox["runuser_log"].read_text().splitlines()
+
+
+@pytest.mark.parametrize("selection", ["--all-users", "--user alice"])
+@pytest.mark.parametrize(
+    "policy_url", [None, "http://127.0.0.1:4321/v1", "http://127.0.0.1:24680/copilot-seat-relay"]
+)
+@linux_only
+def test_missing_home_never_enters_runuser(
+    sandbox: dict[str, object], selection: str, policy_url: str | None
+) -> None:
+    root = sandbox["root"]
+    alice = root / "home/alice"
+    alice.mkdir(parents=True)
+    ghost = root / "home/ghost"
+    _set_users(sandbox, [("alice", 1500, str(alice)), ("ghost", 1501, str(ghost))])
+    _install_id(sandbox["mocks"], {"alice": 1500, "ghost": 1501})
+    if policy_url:
+        policy = root / "etc/github-copilot/managed-settings.json"
+        policy.parent.mkdir(parents=True)
+        policy.write_text(json.dumps({"copilotInferenceUrl": policy_url}))
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(sandbox, args=selection, body=_trusted_binaries(ug_target))
+    active_policy = policy_url == "http://127.0.0.1:24680/copilot-seat-relay"
+    assert res.returncode == int(active_policy), res.stderr
+    assert ug_bin.exists() is active_policy
+    assert "ghost" not in sandbox["runuser_log"].read_text().splitlines()
+    assert not ghost.exists()
+
+
+@pytest.mark.parametrize("root_check_uncertain", [False, True])
+@linux_only
+def test_existing_private_home_is_inspected_as_owner(
+    sandbox: dict[str, object], root_check_uncertain: bool
+) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    (home / ".ucode").mkdir(parents=True)
+    home.chmod(0o700)
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+    body = _trusted_binaries(ug_target, ug_bin) + "\nuser_has_ug_state() { return 1; }"
+    if root_check_uncertain:
+        body += "\nhome_absent_for_root() { return 1; }"
+    res = _run_main(sandbox, args="--all-users", body=body)
+    assert res.returncode == 0, res.stderr
+    assert "alice" in sandbox["runuser_log"].read_text().splitlines()
+    assert (home / ".ug-revert-ran").exists()
+    assert not (home / ".ucode").exists() and not ug_bin.exists()
 
 
 @linux_only
