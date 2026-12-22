@@ -1175,6 +1175,127 @@ def test_session_start_retries_a_transient_validation_timeout(
     ]
 
 
+def _spawn_validation_diagnostics(
+    verdict_path, started, returned, settled, cached_at_return, events
+):
+    verdict = config_io.read_json_safe(verdict_path)
+    reasons = {
+        route_validation.TIMED_OUT_FAILURE_REASON: "timeout",
+        route_validation.CHECK_FAILED_REASON: "check_failed",
+        route_validation.UNREACHABLE_FAILURE_REASON: "unreachable",
+        route_validation.UNEXPECTED_RESPONSE_FAILURE_REASON: "unexpected_response",
+    }
+    reason = verdict.get("validation_failure_reason")
+    category = reasons.get(reason, "other") if isinstance(reason, str) else "none"
+    if isinstance(reason, str) and reason.startswith(
+        route_validation.HTTP_ERROR_FAILURE_REASON.split("{status}")[0]
+    ):
+        category = "http_error"
+    if verdict.get("routing_disabled") is False:
+        category = "supported"
+    elif verdict.get("routing_disabled") is True and category == "none":
+        category = "unsupported_or_other"
+
+    def ci_number(name):
+        value = os.environ.get(name, "")
+        return (
+            value if value.isascii() and value.isdecimal() and len(value) <= 20 else "unavailable"
+        )
+
+    sha = os.environ.get("GITHUB_SHA", "").lower()
+    if len(sha) != 40 or any(char not in "0123456789abcdef" for char in sha):
+        sha = "unavailable"
+    job = os.environ.get("GITHUB_JOB", "")
+    if (
+        not job
+        or len(job) > 64
+        or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in job)
+    ):
+        job = "unavailable"
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    run_id = ci_number("GITHUB_RUN_ID")
+    if (
+        repository.count("/") == 1
+        and len(repository) <= 100
+        and all(c.isascii() and (c.isalnum() or c in "_-./") for c in repository)
+        and run_id != "unavailable"
+    ):
+        run_url = f"https://github.com/{repository}/actions/runs/{run_id}"
+    else:
+        run_url = "unavailable"
+    return json.dumps(
+        {
+            "test": "cowork_spawn_validation_timeout",
+            "run_id": run_id,
+            "run_url": run_url,
+            "run_attempt": ci_number("GITHUB_RUN_ATTEMPT"),
+            "job": job,
+            "job_url": "unavailable",
+            "commit": sha,
+            "request_id": "unavailable",
+            "platform": sys.platform,
+            "python": ".".join(map(str, sys.version_info[:3])),
+            "hook_return_ms": round((returned - started) * 1000),
+            "worker_settled_ms": round((settled - started) * 1000),
+            "cache_at_hook_return": cached_at_return,
+            "verdict_category": category,
+            "validation_events_ms": [
+                [name, round((timestamp - started) * 1000)]
+                for name, timestamp in events[:10]
+                if name in {"request_received", "response_ended"}
+            ],
+        },
+        sort_keys=True,
+    )
+
+
+def _safe_spawn_validation_diagnostics(*args):
+    try:
+        return _spawn_validation_diagnostics(*args)
+    except Exception:
+        return '{"diagnostics": "unavailable"}'
+
+
+def test_spawn_validation_diagnostics_are_bounded_and_private(tmp_path):
+    verdict = tmp_path / "verdict.json"
+    verdict.write_text(
+        json.dumps({"routing_disabled": True, "validation_failure_reason": "secret"})
+    )
+    detail = _spawn_validation_diagnostics(
+        verdict, 10, 10.2, 10.3, False, [("request_received", 10.1), ("secret", 10.2)]
+    )
+    parsed = json.loads(detail)
+    assert parsed["verdict_category"] == "other"
+    assert parsed["cache_at_hook_return"] is False
+    assert parsed["validation_events_ms"] == [["request_received", 100]]
+    assert "secret" not in detail
+    failed = _safe_spawn_validation_diagnostics(
+        verdict, 10, 10.2, 10.3, False, [("request_received", None)]
+    )
+    assert json.loads(failed) == {"diagnostics": "unavailable"}
+    verdict.write_text(json.dumps({"routing_disabled": False}))
+    assert (
+        json.loads(_spawn_validation_diagnostics(verdict, 10, 10.2, 10.3, True, []))[
+            "verdict_category"
+        ]
+        == "supported"
+    )
+    verdict.write_text(
+        json.dumps(
+            {
+                "routing_disabled": True,
+                "validation_failure_reason": route_validation.TIMED_OUT_FAILURE_REASON,
+            }
+        )
+    )
+    assert (
+        json.loads(_spawn_validation_diagnostics(verdict, 10, 10.2, 10.3, False, []))[
+            "verdict_category"
+        ]
+        == "timeout"
+    )
+
+
 @pytest.mark.real_validation_transport
 def test_spawn_validation_timeout_is_not_retried(
     configured, monkeypatch, stallable_router, metrics_recorder
@@ -1188,7 +1309,11 @@ def test_spawn_validation_timeout_is_not_retried(
     # second validation request.
     monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.2)
     existing_threads = set(threading.enumerate())
+    started = time.monotonic()
     output = cowork_routing.hook_output(spawn(), config)
+    returned = time.monotonic()
+    verdict_path = cowork_routing._validation_path(config, spawn())
+    cached_at_return = verdict_path.exists()
     assert "timed out" in output["systemMessage"]
     assert "model" not in output
     # The deadline worker can outlive the hook; wait for it before checking for a retry.
@@ -1203,7 +1328,14 @@ def test_spawn_validation_timeout_is_not_retried(
     ]
     assert len([path for path in requests if path.endswith("routes:validate")]) <= 1
     # A check the budget cut short caches no verdict, so no later spawn is disabled by it.
-    assert not cowork_routing._validation_path(config, spawn()).exists()
+    assert not verdict_path.exists(), _safe_spawn_validation_diagnostics(
+        verdict_path,
+        started,
+        returned,
+        time.monotonic(),
+        cached_at_return,
+        stalls["validation_events"],
+    )
 
 
 def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monkeypatch, tmp_path):
