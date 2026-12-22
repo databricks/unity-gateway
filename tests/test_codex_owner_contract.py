@@ -988,7 +988,10 @@ def test_managed_codex_prompt_deadline_includes_hook_setup(monkeypatch):
     codex_admin.main()
 
     token.assert_called_once_with(
-        launch["host"], None, False, prompt_route._routing_deadline(hook_start)
+        launch["host"],
+        None,
+        False,
+        prompt_route._routing_deadline(hook_start),
     )
 
 

@@ -1857,7 +1857,13 @@ def unrouted_delegate_output() -> dict | None:
     }
 
 
-def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> dict | None:
+def routed_prompt_output(
+    payload: dict,
+    *,
+    agent: str,
+    launch: dict | None,
+    route_decision_provider=None,
+) -> dict | None:
     """The prompt-time route's hook output for this event, or None when this prompt does not route.
 
     A completion notice keeps the current turn, held Claude sessions route nothing
@@ -1966,6 +1972,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             launch.get("models") or [],
             launch.get("provider"),
             started_at=launch.get("started_at"),
+            route_decision_provider=route_decision_provider,
         )
         return prompt_route_output(
             payload,
@@ -2913,7 +2920,13 @@ def _pending_acceptance(payload: dict) -> tuple[str, list[Path]]:
     ), carried
 
 
-def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> dict | None:
+def hook_output(
+    payload: object,
+    *,
+    agent: str,
+    launch: dict | None = None,
+    route_decision_provider=None,
+) -> dict | None:
     if not isinstance(payload, dict):
         return None
     event = payload.get("hook_event_name")
@@ -2938,7 +2951,13 @@ def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> d
                 evidence,
                 receipts,
             )
-    output = _hook_output(payload, agent=agent, launch=launch, evidence=evidence)
+    output = _hook_output(
+        payload,
+        agent=agent,
+        launch=launch,
+        evidence=evidence,
+        route_decision_provider=route_decision_provider,
+    )
     return _deliver_receipts(output, evidence, receipts)
 
 
@@ -2951,7 +2970,14 @@ def _deliver_receipts(output: dict | None, evidence: str, receipts: list[Path]) 
     return output
 
 
-def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: str) -> dict | None:
+def _hook_output(
+    payload: dict,
+    *,
+    agent: str,
+    launch: dict | None,
+    evidence: str,
+    route_decision_provider=None,
+) -> dict | None:
     event = payload.get("hook_event_name")
     if event == "SessionEnd" and agent == AGENT_CLAUDE:
         for receipt in _acceptance_receipts(payload):
@@ -3002,7 +3028,12 @@ def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: st
         return None
     if event == "UserPromptSubmit":
         try:
-            routed = routed_prompt_output(payload, agent=agent, launch=launch)
+            routed = routed_prompt_output(
+                payload,
+                agent=agent,
+                launch=launch,
+                route_decision_provider=route_decision_provider,
+            )
         except Exception as error:  # noqa: BLE001 - a broken route must still answer the turn
             # A failed route must not tell the root to do everything itself: the
             # standing delegation context answers the turn, exactly as if no route

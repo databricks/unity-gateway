@@ -23,6 +23,21 @@ class TestExecOrSpawn:
         execvp.assert_called_once_with("claude", ["claude", "--settings", "x"])
         popen.assert_not_called()
 
+    def test_posix_can_keep_parent_alive_for_scoped_services(self):
+        proc = MagicMock()
+        proc.wait.return_value = 0
+        with (
+            patch.object(launcher.os, "name", "posix"),
+            patch.object(launcher.os, "execvp") as execvp,
+            patch.object(launcher.subprocess_cross_os, "popen", return_value=proc) as popen,
+        ):
+            with pytest.raises(SystemExit) as exc:
+                launcher.exec_or_spawn(["codex", "app-server"], wait_for_exit=True)
+        execvp.assert_not_called()
+        popen.assert_called_once_with(["codex", "app-server"])
+        proc.wait.assert_called_once()
+        assert exc.value.code == 0
+
     def test_quiet_startup_is_not_inherited_by_the_agent(self, monkeypatch):
         # Quiet startup hides ug's own status output only; the agent (and any ug it runs)
         # must print normally.

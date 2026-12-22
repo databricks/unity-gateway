@@ -1444,21 +1444,47 @@ class TestSubcommandRouting:
         assert _routing_env() == env_before
 
     @pytest.mark.parametrize(
-        ("workspace_routing", "version", "routed", "managed_hooks"),
+        (
+            "workspace_routing",
+            "version",
+            "routed",
+            "managed_hooks",
+            "hooks_available",
+            "isaac_marker",
+        ),
         [
-            (True, smart_routing_config.SUBAGENT_ONLY_V0, True, True),
-            (False, smart_routing_config.SUBAGENT_ONLY_V0, True, False),
-            (True, smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY, False, False),
+            (True, smart_routing_config.SUBAGENT_ONLY_V0, True, True, True, False),
+            (False, smart_routing_config.SUBAGENT_ONLY_V0, True, True, True, True),
+            (False, smart_routing_config.SUBAGENT_ONLY_V0, True, False, True, False),
+            (False, smart_routing_config.SUBAGENT_ONLY_V0, True, False, False, True),
+            (True, smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY, False, False, True, True),
         ],
-        ids=["isaac-preset", "no-workspace-opt-in", "ineligible-preset"],
+        ids=[
+            "workspace-routing",
+            "isaac-routing",
+            "direct-ug-unmanaged-fallback",
+            "isaac-hooks-unavailable-fallback",
+            "ineligible-preset",
+        ],
     )
     def test_codex_workspace_hook_approval_preserves_launch_selection(
-        self, monkeypatch, workspace_routing, version, routed, managed_hooks
+        self,
+        monkeypatch,
+        workspace_routing,
+        version,
+        routed,
+        managed_hooks,
+        hooks_available,
+        isaac_marker,
     ):
         from ucode.smart_routing import codex_admin
 
         monkeypatch.setattr(cli_mod.codex_agent, "agent_version", lambda *_a, **_kw: "0.171.0")
-        monkeypatch.setattr(codex_admin, "available", lambda: True)
+        monkeypatch.setattr(codex_admin, "available", lambda: hooks_available)
+        if isaac_marker:
+            monkeypatch.setenv(codex_admin.ISAAC_ROUTING_ENV, "1")
+        else:
+            monkeypatch.delenv(codex_admin.ISAAC_ROUTING_ENV, raising=False)
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
         monkeypatch.setenv("SMART_ROUTER_NAME", "isaac-recipe")
         managed = {"enabled_agents": {"codex": {"smart_routing_enabled": workspace_routing}}}
@@ -1475,9 +1501,33 @@ class TestSubcommandRouting:
             result = runner.invoke(app, ["codex"])
 
         assert result.exit_code == 0, result.output
+        hook_review_note = "may require one-time hook review"
+        assert (hook_review_note not in result.output) is (managed_hooks or not routed)
         assert observed == [
             (routed, managed_hooks, _version_routing_env(version, "codex"), "isaac-recipe")
         ]
+
+    def test_explicit_routing_off_does_not_trust_admin_hooks_when_workspace_is_off(
+        self, monkeypatch
+    ):
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(
+            codex_admin,
+            "available",
+            lambda: pytest.fail("off session must not inspect or select machine hooks"),
+        )
+        monkeypatch.setenv(codex_admin.ISAAC_ROUTING_ENV, "1")
+        managed = {"enabled_agents": {"codex": {"smart_routing_enabled": False}}}
+        observed = []
+        with _launch_policy_patches(managed) as calls:
+            calls["launch"].side_effect = lambda *_a, options, **_kw: observed.append(
+                (options.launch_smart_routing, options.codex_managed_hooks)
+            )
+            result = runner.invoke(app, ["codex", "--disable-smart-routing"])
+
+        assert result.exit_code == 0, result.output
+        assert observed == [(False, False)]
 
     @pytest.mark.parametrize("selector", ["managed", "preset"])
     @pytest.mark.parametrize(
@@ -2948,6 +2998,92 @@ class TestSubcommandRouting:
             "https://example.com", "my-profile", force_refresh=True, deadline=ANY
         )
         assert route.call_args.kwargs["token"] == "refreshed-token"
+
+
+class TestCodexAdminHookProvisioning:
+    def test_requires_administrator_before_reading_policy(self, monkeypatch):
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(codex_admin.system_cross_os, "is_admin", lambda: False)
+        monkeypatch.setattr(
+            codex_admin,
+            "policy_path",
+            lambda: pytest.fail("unprivileged caller must not read policy"),
+        )
+
+        with pytest.raises(PermissionError, match="administrator rights are required"):
+            codex_admin.install()
+
+    def test_installs_only_fixed_hooks_and_preserves_admin_policy(self, monkeypatch, tmp_path):
+        from ucode.smart_routing import codex_admin
+
+        path = tmp_path / "requirements.toml"
+        path.write_text(
+            "allow_managed_hooks_only = true\n"
+            "[features]\n"
+            "hooks = true\n"
+            "[hooks]\n"
+            'PreToolUse = [{ matcher = "user-owned", hooks = [{ type = "command", command = "user-hook" }] }]\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(codex_admin, "policy_path", lambda: path)
+        monkeypatch.setattr(codex_admin, "_protected", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(codex_admin, "_runtime", lambda: ("/opt/ug/python", "/opt/databricks"))
+        monkeypatch.setattr(codex_admin.system_cross_os, "is_admin", lambda: True)
+        writes = []
+
+        def replace(target, text):
+            writes.append((target, text))
+            target.write_text(text, encoding="utf-8")
+
+        monkeypatch.setattr(managed_files, "_privileged_replace", replace)
+
+        assert codex_admin.install()
+        assert not codex_admin.install()
+        assert len(writes) == 1
+
+        policy = tomllib.loads(path.read_text(encoding="utf-8"))
+        assert policy["allow_managed_hooks_only"] is True
+        assert policy["features"]["hooks"] is True
+        assert policy["hooks"]["PreToolUse"][0]["matcher"] == "user-owned"
+        commands = [
+            hook["command"]
+            for groups in policy["hooks"].values()
+            for group in groups
+            for hook in group["hooks"]
+        ]
+        ug_commands = [command for command in commands if command != "user-hook"]
+        assert commands.count("user-hook") == 1
+        assert ug_commands
+        assert all("ucode.smart_routing.codex_admin" in command for command in ug_commands)
+
+    def test_refuses_admin_policy_that_disables_hooks_without_writing(self, monkeypatch, tmp_path):
+        from ucode.smart_routing import codex_admin
+
+        path = tmp_path / "requirements.toml"
+        original = "[features]\nhooks = false\n[hooks]\nPreToolUse = []\n"
+        path.write_text(original, encoding="utf-8")
+        monkeypatch.setattr(codex_admin, "policy_path", lambda: path)
+        monkeypatch.setattr(codex_admin, "_protected", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(codex_admin.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(
+            managed_files,
+            "_privileged_replace",
+            lambda *_args: pytest.fail("disabled hooks policy must not be written"),
+        )
+
+        with pytest.raises(ValueError, match="disabled by administrator policy"):
+            codex_admin.install()
+        assert path.read_text(encoding="utf-8") == original
+
+    def test_cli_exposes_the_fixed_admin_operation(self, monkeypatch):
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(codex_admin, "install", lambda: True)
+        result = runner.invoke(app, ["provision-codex-routing-hooks"])
+
+        assert result.exit_code == 0, result.output
+        assert "Provisioned UG Codex routing hooks" in result.output
 
 
 class TestManagedConfigLaunchSourceGuard:

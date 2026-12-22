@@ -7,13 +7,25 @@ dispatch. Managed wait-hook tests cover the ten-minute cap with missing or corru
 controls and verify that an unrelated Codex process keeps its own timeout. Launch tests also
 cover hook selection when an external command supplies the routing token.
 CLI launch-policy tests check that Isaac-style presets retain their settings and select managed
-hooks only with workspace opt-in and a routed preset. Existing app-server handoff coverage checks
-one hook source; policy/runtime failure cases also cover explicit presets.
+hooks with workspace routing enabled or Isaac's effective routing opt-in, including when workspace
+routing is off. The admin hook-provisioning command tests fixed-hook merging, preservation of
+administrator hooks and restrictions, idempotence, and refusal when hooks are disabled by policy.
+Existing app-server handoff coverage checks one hook source; policy/runtime failure cases also
+cover explicit presets.
+Managed Codex launch regressions cover external-command auth through a private, per-launch
+route-only channel: workspace, profile, provider and offered models stay launch-pinned; the hook
+gets a routing DTO without a bearer; refresh-time requests remain isolated; and explicit routing
+off and HTTP denials remain effective. Protected hooks still ignore inherited auth commands and
+`PATH`. Root and real/effective UID/GID mismatches refuse IPC. A real POSIX parent/child test checks
+direct app-server cleanup after owner-only `SIGTERM` and terminal `SIGINT`; TUI and direct app-server
+component tests check channel lifetime and cleanup. Pre-opt-in launch records remain readable.
+The checks use controlled routing responses and do not exercise a live Isaac TES runtime or a live
+workspace.
 `test_codex_owner_contract.py` covers a slow CLI probe consuming part of the managed prompt hook's routing budget.
 CLI tests cover the ordinary Codex launch after a hook policy disables routing or its
 runtime check times out. The ordinary configure tests check that an invalid hook list leaves the
 previous policy intact. These tests do not exercise a live workspace or native macOS/Windows
-policy admission.
+policy admission, passwordless sudo, or the protected shared UG installation.
 
 Copilot catalog component coverage in `test_cli.py` checks configure and live status with
 synthetic scoped-token gateway listings and full-scope UC listings in both credential orders,

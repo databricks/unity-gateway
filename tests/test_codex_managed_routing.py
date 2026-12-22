@@ -101,6 +101,90 @@ def test_launch_data_is_bounded_and_contains_no_executable(monkeypatch):
         )
 
 
+def test_launch_record_accepts_pre_opt_in_schema():
+    launch = {
+        "protocol": codex_admin.PROTOCOL,
+        "pid": 42,
+        "host": WS,
+        "profile": "isaac-managed",
+        "use_pat": False,
+        "provider": None,
+        "models": ["model"],
+    }
+
+    validated = codex_admin._validate_launch(launch)
+
+    assert validated["prompt_route_launch"] is False
+    assert validated["model_location"] is None
+    assert validated["profile"] == "isaac-managed"
+
+
+def test_launch_record_rejects_unrecognized_fields():
+    launch = {
+        "protocol": codex_admin.PROTOCOL,
+        "pid": 42,
+        "host": WS,
+        "profile": None,
+        "use_pat": False,
+        "provider": None,
+        "models": [],
+        "prompt_route_launch": False,
+        "model_location": None,
+        "unsupported": {"command": "caller supplied"},
+    }
+
+    with pytest.raises(ValueError, match="Invalid managed routing session"):
+        codex_admin._validate_launch(launch)
+
+
+def test_isaac_external_command_auth_uses_scoped_route_ipc(monkeypatch):
+    from ucode.agents import codex
+    from ucode.smart_routing import codex_route_ipc
+
+    monkeypatch.setattr(codex_route_ipc, "is_supported", lambda: True)
+    monkeypatch.setattr(codex_admin, "available", lambda: True)
+    monkeypatch.setattr(codex, "agent_version", lambda *_a, **_kw: "0.171.0")
+    monkeypatch.setenv(codex_admin.ISAAC_ROUTING_ENV, "1")
+    monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", "/user/selected/auth-command")
+    monkeypatch.setenv("PATH", "/user/selected/bin")
+    monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+
+    auth = codex.launch_relay_and_routing(
+        {"workspace": WS},
+        None,
+        provider=None,
+        parent_schema=None,
+        relayed=False,
+        routed=True,
+        managed_routing=False,
+        workspace_routing_enabled=False,
+    )
+
+    assert auth.managed_hooks is codex_route_ipc.is_supported()
+
+
+def test_isaac_routed_launch_uses_provisioned_hooks_with_native_auth(monkeypatch):
+    from ucode.agents import codex
+
+    monkeypatch.setattr(codex_admin, "available", lambda: True)
+    monkeypatch.setattr(codex, "agent_version", lambda *_a, **_kw: "0.171.0")
+    monkeypatch.setenv(codex_admin.ISAAC_ROUTING_ENV, "1")
+    monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+
+    auth = codex.launch_relay_and_routing(
+        {"workspace": WS},
+        None,
+        provider=None,
+        parent_schema=None,
+        relayed=False,
+        routed=True,
+        managed_routing=False,
+        workspace_routing_enabled=False,
+    )
+
+    assert auth.managed_hooks is True
+
+
 def test_launch_env_and_toggle_remain_scoped(tmp_path, monkeypatch):
     monkeypatch.delenv(codex_admin.LAUNCH_ENV, raising=False)
     env = {}
@@ -116,11 +200,20 @@ def test_launch_env_and_toggle_remain_scoped(tmp_path, monkeypatch):
 
 
 def test_dispatch_uses_fixed_cli_and_launch_data(tmp_path, monkeypatch):
+    from ucode.smart_routing import codex_route_ipc
+
     monkeypatch.setattr(codex_admin, "_owns_hook", lambda _pid: True)
     monkeypatch.setattr(codex_admin, "_protected_cli", lambda _path: None)
     monkeypatch.setattr(codex_admin, "_protected_runtime", lambda _path, **_kw: None)
     monkeypatch.setattr(codex_admin.sys, "argv", ["codex_admin", "route-subagent", CLI])
     monkeypatch.setattr(codex_admin.os, "getpid", lambda: 42)
+    monkeypatch.setenv(codex_admin.ISAAC_ROUTING_ENV, "1")
+    monkeypatch.setenv("PATH", "/untrusted/bin:/usr/bin")
+    monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", "/untrusted/auth/mint")
+    route_ipc_configuration = json.dumps(
+        {"socket": "/tmp/ug-codex-route-test/route.sock", "capability": "a" * 43}
+    )
+    monkeypatch.setenv(codex_route_ipc.ROUTE_IPC_ENV, route_ipc_configuration)
     monkeypatch.setenv(
         codex_admin.LAUNCH_ENV,
         codex_admin.launch_data(
@@ -130,28 +223,77 @@ def test_dispatch_uses_fixed_cli_and_launch_data(tmp_path, monkeypatch):
     controls = session_env.start_session(directory=tmp_path)
     assert controls.exists()
     calls = []
-    monkeypatch.setattr(
-        cli, "codex_router_hook_cmd", lambda event, **kwargs: calls.append((event, kwargs))
-    )
+
+    def capture_hook(event, **kwargs):
+        calls.append(
+            (
+                event,
+                kwargs,
+                os.environ.get("DATABRICKS_BEARER_COMMAND"),
+                os.environ["PATH"],
+                os.environ.get(codex_route_ipc.ROUTE_IPC_ENV),
+            )
+        )
+
+    monkeypatch.setattr(cli, "_run_codex_router_hook", capture_hook)
     from ucode import databricks, tls
 
     monkeypatch.setattr(tls, "apply", lambda: None)
     monkeypatch.setattr(databricks, "_read_databricks_cli_version", lambda _path: (1, 0, 0))
     monkeypatch.setattr(databricks, "_DISCOVERED_DATABRICKS_CLIS_ORDERED", None)
-    for key in (
-        "PATH",
-        "PYTHONPATH",
-        "PYTHONHOME",
-        "PYTHONUSERBASE",
-        "DATABRICKS_BEARER_COMMAND",
-        "PYTHONNOUSERSITE",
-    ):
+    for key in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONNOUSERSITE"):
         monkeypatch.setenv(key, os.environ.get(key, ""))
     codex_admin.main()
     assert calls[0][0] == "route-subagent"
     assert calls[0][1]["host"] == WS
     assert calls[0][1]["model"] == ["model"]
+    assert calls[0][2] is None
+    assert calls[0][3] == str(codex_admin.Path(CLI).parent)
+    assert calls[0][4] == route_ipc_configuration
+    assert callable(calls[0][1]["route_decision_provider"])
+    assert os.environ[codex_route_ipc.ROUTE_IPC_ENV] == route_ipc_configuration
     assert databricks.databricks_cli_path() == str(codex_admin.Path(CLI))
+
+
+def test_public_router_hook_does_not_read_caller_route_ipc(monkeypatch):
+    from ucode.smart_routing import codex_metadata, codex_route_ipc, codex_routing, codex_savings
+
+    monkeypatch.setenv(
+        codex_route_ipc.ROUTE_IPC_ENV,
+        json.dumps({"socket": "/caller/socket", "capability": "a" * 43}),
+    )
+    monkeypatch.setattr(
+        codex_route_ipc,
+        "decision_provider_from_environment",
+        lambda *_args: pytest.fail("ordinary CLI entrypoint must not consume route IPC"),
+    )
+    monkeypatch.setattr(
+        cli,
+        "effective_environment",
+        lambda **_kwargs: {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1"},
+    )
+    monkeypatch.setattr(cli.smart_routing_v2, "smart_routing_enabled", lambda *_a, **_kw: True)
+    monkeypatch.setattr(cli.smart_routing_config, "subagent_model_visible", lambda *_a: False)
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_a, **_kw: None)
+    monkeypatch.setattr(codex_routing, "is_spawn_agent_tool", lambda _name: True)
+    monkeypatch.setattr(
+        codex_routing,
+        "route_pre_tool_use",
+        lambda *_a, **_kw: pytest.fail("untrusted launch must not use the supplied endpoint"),
+    )
+    monkeypatch.setattr(codex_savings, "record_spawn", lambda *_a, **_kw: None)
+    monkeypatch.setattr(codex_metadata, "stamp_spawn", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        cli.sys,
+        "stdin",
+        io.TextIOWrapper(
+            io.BytesIO(
+                json.dumps({"tool_name": "spawn_agent", "tool_input": {"task": "test"}}).encode()
+            )
+        ),
+    )
+
+    cli.codex_router_hook_cmd("route-subagent", host=WS, model=["model"])
 
 
 @pytest.mark.parametrize(
@@ -192,17 +334,62 @@ def test_managed_wait_cap_without_readable_controls(
 
 
 @pytest.mark.parametrize(
-    ("workspace_routing", "command", "bearer", "custom_oauth", "managed", "managed_default"),
+    (
+        "workspace_routing",
+        "command",
+        "bearer",
+        "custom_oauth",
+        "profile",
+        "managed",
+        "managed_default",
+        "isaac_routed_launch",
+    ),
     [
-        pytest.param(True, "", "", None, True, True, id="workspace"),
-        pytest.param(True, "", "", None, True, False, id="workspace-preset"),
-        pytest.param(False, "", "", None, False, False, id="flag-only"),
-        pytest.param(True, "broker", "", None, False, True, id="broker"),
-        pytest.param(True, "broker", "static", None, True, True, id="static-bearer"),
+        pytest.param(True, "", "", None, None, True, True, False, id="workspace"),
+        pytest.param(True, "", "", None, None, True, False, False, id="workspace-preset"),
+        pytest.param(False, "", "", None, None, False, False, False, id="flag-only"),
         pytest.param(
-            True, "broker", "", {"profile": "saved"}, False, True, id="cli-profile-broker"
+            True, "mint-external-token", "", None, None, False, True, False, id="external-command"
         ),
-        pytest.param(True, "broker", "", SDK_OAUTH, True, True, id="sdk-oauth"),
+        pytest.param(
+            False,
+            "mint-external-token",
+            "",
+            None,
+            None,
+            True,
+            False,
+            True,
+            id="isaac-external-command",
+        ),
+        pytest.param(
+            True, "mint-external-token", "static", None, None, True, True, False, id="static-bearer"
+        ),
+        pytest.param(
+            False, "", "", None, "isaac-managed", True, False, True, id="isaac-cli-profile"
+        ),
+        pytest.param(
+            True,
+            "mint-external-token",
+            "",
+            {"profile": "saved"},
+            None,
+            False,
+            True,
+            False,
+            id="cli-profile-external-command",
+        ),
+        pytest.param(
+            True,
+            "mint-external-token",
+            "",
+            SDK_OAUTH,
+            None,
+            True,
+            True,
+            False,
+            id="sdk-oauth",
+        ),
     ],
 )
 def test_app_server_uses_one_hook_source(
@@ -212,14 +399,18 @@ def test_app_server_uses_one_hook_source(
     command,
     bearer,
     custom_oauth,
+    profile,
     managed,
     managed_default,
+    isaac_routed_launch,
 ):
     from ucode.agents import codex
     from ucode.agents.args import LaunchOptions
 
     def available():
-        assert workspace_routing, "flag-only launches must not inspect managed policy"
+        assert workspace_routing or isaac_routed_launch, (
+            "flag-only launches must not inspect managed policy"
+        )
         return True
 
     monkeypatch.setattr(codex_admin, "available", available)
@@ -230,14 +421,19 @@ def test_app_server_uses_one_hook_source(
     monkeypatch.setenv("OAUTH_TOKEN", "")
     monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", command)
     monkeypatch.setenv("DATABRICKS_BEARER", bearer)
+    if isaac_routed_launch:
+        monkeypatch.setenv(codex_admin.ISAAC_ROUTING_ENV, "1")
+    else:
+        monkeypatch.delenv(codex_admin.ISAAC_ROUTING_ENV, raising=False)
     monkeypatch.delenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", raising=False)
     monkeypatch.setenv(codex_admin.LAUNCH_ENV, "outer-session")
     monkeypatch.setenv("UG_SKIP_CODEX_CATALOG_BUILD", "1")
     captured = {}
 
-    def handoff(argv):
+    def handoff(argv, **kwargs):
         captured["argv"] = argv
         captured["launch"] = os.environ.get(codex_admin.LAUNCH_ENV)
+        captured["wait_for_exit"] = kwargs.get("wait_for_exit", False)
         assert os.environ["DATABRICKS_BEARER_COMMAND"] == command
         raise SystemExit(0)
 
@@ -245,7 +441,12 @@ def test_app_server_uses_one_hook_source(
     monkeypatch.setattr(v2, "codex_app_server_session_directory", lambda: tmp_path)
     monkeypatch.setattr(v2, "prune_stale_codex_app_server_sessions", lambda: None)
     monkeypatch.setattr(v2, "mark_codex_app_server_session", lambda _path: None)
-    state = {"workspace": WS, "codex_models": ["model"], "custom_oauth": custom_oauth}
+    state = {
+        "workspace": WS,
+        "codex_models": ["model"],
+        "custom_oauth": custom_oauth,
+        "profile": profile,
+    }
     auth = codex.launch_relay_and_routing(
         state,
         None,
@@ -269,10 +470,14 @@ def test_app_server_uses_one_hook_source(
         launch = json.loads(captured["launch"])
         assert launch["host"] == WS
         assert launch["pid"] == os.getpid()
+        assert launch["profile"] == profile
     else:
         assert captured["launch"] is None
     assert any("hooks.PreToolUse=" in arg for arg in captured["argv"]) is (not managed)
     assert os.environ[codex_admin.LAUNCH_ENV] == "outer-session"
+    assert captured["wait_for_exit"] is bool(
+        isaac_routed_launch and command and not bearer and custom_oauth is None
+    )
 
 
 def test_rejects_script_as_databricks_cli(tmp_path, monkeypatch):

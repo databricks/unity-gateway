@@ -2999,7 +2999,15 @@ def launch_relay_and_routing(
             auth,
             routing_unavailable="Smart routing is unavailable with a ChatGPT subscription relay.",
         )
-    approved_routed_launch = workspace_routing_enabled and routed and not auth.relayed
+    from ucode.smart_routing import codex_admin
+
+    isaac_marked_launch = os.environ.get(codex_admin.ISAAC_ROUTING_ENV) == "1"
+    isaac_routed_launch = False
+    if routed and not workspace_routing_enabled:
+        isaac_routed_launch = isaac_marked_launch
+    approved_routed_launch = (
+        (workspace_routing_enabled or isaac_routed_launch) and routed and not auth.relayed
+    )
     if managed_routing or approved_routed_launch:
         try:
             if managed_routing:
@@ -3007,10 +3015,11 @@ def launch_relay_and_routing(
                     AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
                 )
             if routed:
-                from ucode.smart_routing import codex_admin
+                from ucode.smart_routing import codex_admin, codex_route_ipc
 
-                managed_hooks = codex_admin.available() and not launch_token_uses_bearer_command(
-                    state
+                external_auth = launch_token_uses_bearer_command(state)
+                managed_hooks = codex_admin.available() and (
+                    not external_auth or (isaac_marked_launch and codex_route_ipc.is_supported())
                 )
                 return replace(auth, managed_hooks=managed_hooks)
         except (OSError, RuntimeError, ValueError, SubprocessError) as exc:

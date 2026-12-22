@@ -19,6 +19,7 @@ from ucode.os_compatibility import subprocess_cross_os, system_cross_os, windows
 
 MODULE = "ucode.smart_routing.codex_admin"
 LAUNCH_ENV = "UG_CODEX_MANAGED_ROUTING"
+ISAAC_ROUTING_ENV = "ISAAC_CODEX_SMART_ROUTING"
 PROTOCOL = 1
 _EVENTS = {
     "PreToolUse": ("route-subagent", "Agent|.*spawn_agent$"),
@@ -223,6 +224,45 @@ def add_hooks(requirements: dict) -> None:
     requirements["hooks"] = native
 
 
+def install() -> bool:
+    """Install only UG's fixed hooks in Codex's machine-wide requirements file."""
+    if not system_cross_os.is_admin():
+        raise PermissionError("administrator rights are required")
+
+    path = policy_path()
+    _protected(path, required=False)
+    try:
+        before = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        document = tomlkit.document()
+        before = None
+    else:
+        _protected(path)
+        document = tomlkit.parse(before)
+
+    features = document.get("features")
+    if isinstance(features, dict) and features.get("hooks") is False:
+        raise ValueError("Codex hooks are disabled by administrator policy.")
+    add_hooks(document)
+    after = tomlkit.dumps(document)
+    if before == after:
+        return False
+
+    _protected(path, required=False)
+    try:
+        current = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        current = None
+    if current != before:
+        raise RuntimeError("Codex hook policy changed during provisioning.")
+
+    managed_files._privileged_replace(path, after)
+    if path.read_text(encoding="utf-8") != after:
+        raise RuntimeError("Codex hook policy changed while installing UG's hooks.")
+    _protected(path)
+    return True
+
+
 def available() -> bool:
     """Detect published managed hooks, failing closed on malformed or unsafe UG policy."""
     path = policy_path()
@@ -254,7 +294,12 @@ def available() -> bool:
     return True
 
 
-def launch_data(state: dict, models: list[str], *, prompt_route_launch: bool) -> str:
+def launch_data(
+    state: dict,
+    models: list[str],
+    *,
+    prompt_route_launch: bool,
+) -> str:
     from ucode.custom_oauth import state_cli_profile
     from ucode.smart_routing.codex_hooks import codex_model_location
 
@@ -280,7 +325,7 @@ def launch_data(state: dict, models: list[str], *, prompt_route_launch: bool) ->
 def _validate_launch(value: object) -> dict:
     if not isinstance(value, dict):
         raise ValueError("Invalid managed routing session")
-    value = {"prompt_route_launch": False, **value}
+    value = {"prompt_route_launch": False, "model_location": None, **value}
     if set(value) != {
         "protocol",
         "pid",
@@ -461,7 +506,7 @@ def main() -> None:
     except (OSError, ValueError):
         return
     from ucode import databricks, tls
-    from ucode.smart_routing import orchestrator
+    from ucode.smart_routing import codex_route_ipc, orchestrator
     from ucode.workspace import pin, split_workspace_key
 
     databricks._DISCOVERED_DATABRICKS_CLIS_ORDERED = [
@@ -472,9 +517,9 @@ def main() -> None:
     if workspace_id:
         pin(host, workspace_id)
     if operation == "route-subagent":
-        from ucode.cli import codex_router_hook_cmd
+        from ucode.cli import _run_codex_router_hook
 
-        codex_router_hook_cmd(
+        _run_codex_router_hook(
             operation,
             host=launch["host"],
             profile=launch["profile"],
@@ -483,6 +528,7 @@ def main() -> None:
             model_location=launch["model_location"],
             model=launch["models"],
             workspace_id=workspace_id,
+            route_decision_provider=codex_route_ipc.decision_provider_from_environment("subagent"),
         )
         return
     if not orchestrator.feature_enabled(agent="codex"):
@@ -500,6 +546,7 @@ def main() -> None:
             payload,
             agent="codex",
             launch={**launch, "started_at": started_at} if launch["prompt_route_launch"] else None,
+            route_decision_provider=codex_route_ipc.decision_provider_from_environment("prompt"),
         )
     except (OSError, ValueError):
         return

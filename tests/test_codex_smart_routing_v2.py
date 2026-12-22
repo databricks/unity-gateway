@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -26,6 +27,7 @@ from ucode.constants import (
 from ucode.smart_routing import (
     codex_first_prompt_util,
     codex_interposer,
+    codex_route_ipc,
     codex_routing,
     orchestrator,
     pricing,
@@ -34,6 +36,7 @@ from ucode.smart_routing import (
 )
 
 WS = "https://example.databricks.com"
+HAS_UNIX_DOMAIN_SOCKETS = os.name != "nt" and hasattr(socket, "AF_UNIX")
 
 
 @pytest.fixture(autouse=True)
@@ -994,6 +997,9 @@ class TestLaunchCodex:
         observe_launch=None,
         offered_models=None,
         tool_args=None,
+        managed_hooks=False,
+        route_ipc=False,
+        route_ipc_action=None,
     ):
         tool_args = tool_args or ["app-server"]
         # Every launch case redirects the private session root to tmp_path: the real
@@ -1067,13 +1073,21 @@ class TestLaunchCodex:
 
         launch_catalogs = {}
 
-        def hand_off(argv):
+        def hand_off(argv, **handoff_options):
             launches.append(argv)
             # Cleanup must stay inside the redirected test root, never the real /tmp.
             assert actual_controls[-1].is_relative_to(tmp_path)
             owner = actual_controls[-1].parent / ".codex-app-server.pid"
             launch_owners.append(owner.read_text() if owner.is_file() else None)
             config = tomllib.loads("\n".join(argv[1 : -len(tool_args)][1::2]))
+            if route_ipc:
+                assert handoff_options["wait_for_exit"] is True
+                assert codex_route_ipc.ROUTE_IPC_ENV in os.environ
+                assert codex_route_ipc.ROUTE_IPC_ENV not in config.get(
+                    "shell_environment_policy", {}
+                ).get("set", {})
+                if route_ipc_action is not None:
+                    route_ipc_action(argv, config)
             if observe_launch is not None:
                 observe_launch(config, actual_controls[-1])
             if catalog := config.get("model_catalog_json"):
@@ -1104,6 +1118,7 @@ class TestLaunchCodex:
                     if offered_models is not None
                     else ([] if empty_discovery else ["mps-primary"])
                 ),
+                managed_hooks=managed_hooks,
             )
 
         assert exc.value.code == 0
@@ -1123,6 +1138,165 @@ class TestLaunchCodex:
             "token_calls": token_calls,
             "warnings": warnings,
         }
+
+    @pytest.mark.skipif(not HAS_UNIX_DOMAIN_SOCKETS, reason="requires POSIX Unix sockets")
+    def test_external_auth_route_ipc_lives_for_native_app_server_and_cleans_up(
+        self, tmp_path, monkeypatch, native_catalog
+    ):
+        from ucode.smart_routing import codex_admin, routing
+
+        monkeypatch.setattr(codex_route_ipc, "is_supported", lambda: True)
+        monkeypatch.setattr(codex_route_ipc, "tempfile", SimpleNamespace(gettempdir=lambda: "/tmp"))
+        monkeypatch.setenv(codex_admin.ISAAC_ROUTING_ENV, "1")
+        monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", "/ordinary-user/auth-provider")
+        monkeypatch.setattr(v2, "launch_token_uses_bearer_command", lambda _state: True)
+        monkeypatch.setattr(codex_admin, "available", lambda: True)
+        monkeypatch.setenv(codex_route_ipc.ROUTE_IPC_ENV, "caller-controlled-value")
+        monkeypatch.setattr(
+            codex_route_ipc.CodexRouteDecisionServer,
+            "_select",
+            lambda _server, request: (routing.RoutingDecision(model=request["models"][0]), None),
+        )
+        route_requests = []
+
+        def route_request(_argv, _config):
+            configuration = json.loads(os.environ[codex_route_ipc.ROUTE_IPC_ENV])
+            route_requests.append(configuration["socket"])
+            provider = codex_route_ipc.decision_provider_from_environment("subagent")
+            decision, reason = provider(
+                "route this subagent",
+                ["mps-primary"],
+                session_id="session-1",
+                agent_id="agent-1",
+            )
+            assert reason is None
+            assert decision.model == "mps-primary"
+
+        result = self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model=None,
+            catalog_source=None,
+            launch_source=None,
+            offered_models=["mps-primary"],
+            route_ipc=True,
+            route_ipc_action=route_request,
+            managed_hooks=True,
+        )
+
+        [socket_path] = route_requests
+        assert not Path(socket_path).exists()
+        assert os.environ[codex_route_ipc.ROUTE_IPC_ENV] == "caller-controlled-value"
+        assert "hooks" not in result["config"]
+
+    @pytest.mark.skipif(not HAS_UNIX_DOMAIN_SOCKETS, reason="requires POSIX Unix sockets")
+    def test_external_auth_route_ipc_lives_for_tui_and_cleans_up(self, tmp_path, monkeypatch):
+        from ucode.smart_routing import codex_admin, routing
+
+        monkeypatch.setattr(codex_route_ipc, "is_supported", lambda: True)
+        monkeypatch.setattr(codex_route_ipc, "tempfile", SimpleNamespace(gettempdir=lambda: "/tmp"))
+        monkeypatch.setenv(codex_admin.ISAAC_ROUTING_ENV, "1")
+        monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", "/ordinary-user/auth-provider")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "0")
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, sys.executable)
+        monkeypatch.setenv(codex_route_ipc.ROUTE_IPC_ENV, "caller-controlled-value")
+        monkeypatch.setattr(v2, "launch_token_uses_bearer_command", lambda _state: True)
+        monkeypatch.setattr(codex_admin, "available", lambda: True)
+        monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "launch-token")
+        monkeypatch.setattr(v2, "selected_version", lambda: "subagent_orch_v0")
+        monkeypatch.setattr(v2, "record_session_revision", lambda *_args: None)
+        monkeypatch.setattr(v2, "check_resolver_trust_once", lambda *_args: None)
+        monkeypatch.setattr(
+            v2,
+            "_launch_prompt_route",
+            lambda *_args: SimpleNamespace(route_options=False, rate_wait=False),
+        )
+        monkeypatch.setattr(v2, "skip_codex_catalog_build", lambda *_args: True)
+        monkeypatch.setattr(v2, "custom_catalog_path", lambda: None)
+        monkeypatch.setattr(
+            v2, "route_validation", SimpleNamespace(is_route_validation_enabled=lambda _env: False)
+        )
+        monkeypatch.setattr(v2.codex_statusline, "launch_config", lambda _path: {})
+        controls = tmp_path / "session" / "env.json"
+        controls.parent.mkdir()
+        controls.write_text("{}")
+        monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda *_args, **_kwargs: controls)
+        monkeypatch.setattr(v2, "_free_port", lambda: 41001)
+        monkeypatch.setattr(v2, "_wait_for_app_server", lambda *_args, **_kwargs: True)
+        monkeypatch.setattr(
+            codex_route_ipc.CodexRouteDecisionServer,
+            "_select",
+            lambda _server, request: (routing.RoutingDecision(model=request["models"][0]), None),
+        )
+
+        processes = []
+        socket_paths = []
+
+        class Process:
+            def __init__(self, argv, **kwargs):
+                self.argv = argv
+                self.kwargs = kwargs
+                processes.append(self)
+                assert codex_route_ipc.ROUTE_IPC_ENV in kwargs["env"]
+                if "app-server" in argv:
+                    route_configuration = json.loads(kwargs["env"][codex_route_ipc.ROUTE_IPC_ENV])
+                    socket_paths.append(route_configuration["socket"])
+                    provider = codex_route_ipc.decision_provider_from_environment("subagent")
+                    decision, reason = provider(
+                        "route this subagent",
+                        ["model-a"],
+                        session_id="session-1",
+                        agent_id="agent-1",
+                    )
+                    assert reason is None
+                    assert decision.model == "model-a"
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                return None
+
+            def kill(self):
+                pytest.fail("clean TUI shutdown must not kill app-server")
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", Process)
+        monkeypatch.setattr(
+            codex_interposer,
+            "start_interposer_thread",
+            lambda *_args, **_kwargs: (41002, lambda: None),
+        )
+
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_codex(
+                {"workspace": WS, "codex_models": ["model-a"]},
+                [],
+                binary="codex",
+                start_model="model-a",
+                render_overlay=lambda *_args, **_kwargs: {},
+                launch_config={"model_provider": "Databricks"},
+                available_models=["model-a"],
+                managed_hooks=True,
+            )
+
+        assert exc.value.code == 0
+        assert len(processes) == 2
+        assert "--remote" in processes[1].argv
+        for process in processes:
+            config_entries = [
+                process.argv[index + 1]
+                for index, argument in enumerate(process.argv[:-1])
+                if argument == "--config"
+            ]
+            config = tomllib.loads("\n".join(config_entries))
+            assert codex_route_ipc.ROUTE_IPC_ENV not in config.get(
+                "shell_environment_policy", {}
+            ).get("set", {})
+        [socket_path] = socket_paths
+        assert not Path(socket_path).exists()
+        assert os.environ[codex_route_ipc.ROUTE_IPC_ENV] == "caller-controlled-value"
 
     @pytest.mark.parametrize("platform", ["posix", "nt"])
     def test_app_server_hook_reads_refreshed_orchestrator_prices(

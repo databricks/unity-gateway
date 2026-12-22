@@ -189,9 +189,23 @@ pass `--enable-smart-routing` and use the published hooks. For example, Isaac's
 missing, UG uses launch-time hooks. If an installed hook fails validation, UG warns and starts
 Codex with routing off.
 
-When `DATABRICKS_BEARER_COMMAND` supplies the session token, `ug codex` uses launch-time
-routing hooks so the command can refresh the token. These require policy to allow launch-time
-hooks, and Codex may prompt for approval.
+An administrator can run `ug provision-codex-routing-hooks` from the protected shared install to
+preinstall only UG's fixed Codex routing hooks, including when the workspace has smart routing
+off. The command merges those entries into machine-wide `requirements.toml`, preserves existing
+policy and hooks, and refuses an explicit `features.hooks = false`. It does not change
+`allow_managed_hooks_only` or any user's Codex hook trust state. Without a valid machine-wide
+install, Isaac uses launch-time hooks and Codex keeps its normal per-user approval flow.
+When workspace routing is off, only an Isaac-routed launch can reuse the provisioned hooks;
+direct UG launches keep their existing selection behavior.
+
+The Isaac launch marker only selects provisioned hooks for an otherwise routed launch. When
+`DATABRICKS_BEARER_COMMAND` supplies authentication, UG keeps that command in the original
+unprivileged launch context and lets the fixed hook request only a bounded route decision for
+that launch's workspace and model list. The hook never receives a bearer. On POSIX, UG remains
+alive until a direct app-server exits so it can close the per-launch channel; if that channel
+cannot start, or is unsupported, UG falls back to launch-time hooks, which Codex policy must
+allow and may prompt to approve. With a supported saved Databricks CLI profile and no external
+bearer command, an Isaac-routed launch uses the provisioned hooks directly.
 
 Bare `ug configure` can also register these hooks when run as administrator with a protected shared
 UG runtime. An unprivileged run leaves hook approval to Codex.
