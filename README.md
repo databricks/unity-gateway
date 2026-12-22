@@ -970,6 +970,10 @@ requirement. Codex's direct CLI still requires `--feedback-collected`, regardles
 of the feedback setting. After Omnigent has saved feedback, Claude's native
 `/smart-router off --feedback-collected` suppresses duplicate automatic capture in
 Omni mode; other launch modes ignore the marker.
+Omnigent's Codex switch uses the same automatic-capture permissions and opt-out as
+native off when no feedback was saved. This requires Omnigent support for automatic
+routing-off capture in your workspace; older deployments still turn routing off
+without requesting capture. A saved report suppresses duplicate collection.
 
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next

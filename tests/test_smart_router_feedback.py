@@ -13,7 +13,14 @@ from typer.testing import CliRunner
 
 from ucode import cli
 from ucode.constants import SMART_ROUTING_CONFIG_KEYS, SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
+from ucode.smart_routing import (
+    feedback,
+    omni_feedback,
+    route_validation,
+    session_env,
+    session_log,
+    v2,
+)
 from ucode.smart_routing.codex_feedback import (
     TOOL_NAME,
     TOOL_SPEC,
@@ -74,6 +81,99 @@ def off(reason=None, *, agent="codex", feedback_collected=False):
     if feedback_collected:
         args.append("--feedback-collected")
     return runner.invoke(cli.app, args)
+
+
+def test_omni_switch_captures_once_per_transition(inline_feedback, monkeypatch, capsys):
+    controls, run, _, calls = inline_feedback
+    monkeypatch.setenv("ISAAC_LAUNCH_MODE", "omni")
+    monkeypatch.setattr(sys, "argv", ["omni_feedback"])
+
+    assert omni_feedback.main() == 0
+    assert not session_env.session_routing_enabled(controls)
+    assert "Smart Router is off for this session" in capsys.readouterr().out
+    assert omni_feedback.main() == 0
+    assert "already off" in capsys.readouterr().out
+    session_env.set_session_environment({})
+    assert omni_feedback.main() == 0
+
+    run.assert_not_called()
+    observations = [json.loads(kwargs["input"]) for _, kwargs in calls]
+    assert [item["stage"] for item in observations] == ["prepare", "commit", "prepare", "commit"]
+    assert {item["session_id"] for item in observations} == {SESSION_ID}
+    assert observations[0]["feedback_id"] == observations[1]["feedback_id"]
+    assert observations[2]["feedback_id"] == observations[3]["feedback_id"]
+    assert observations[0]["feedback_id"] != observations[2]["feedback_id"]
+
+
+@pytest.mark.parametrize("disabled", ["feedback", "sampling", "collector"])
+def test_omni_switch_keeps_off_available_without_collection(inline_feedback, monkeypatch, disabled):
+    controls, run, popen, _ = inline_feedback
+    monkeypatch.setenv("ISAAC_LAUNCH_MODE", "omni")
+    monkeypatch.setattr(sys, "argv", ["omni_feedback"])
+    if disabled == "feedback":
+        monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "0")
+    elif disabled == "sampling":
+        monkeypatch.setenv("ISAAC_FEEDBACK_SAMPLING_DISABLED", "true")
+    else:
+        monkeypatch.setattr(feedback.shutil, "which", lambda _: None)
+
+    assert omni_feedback.main() == 0
+    assert not session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    popen.assert_not_called()
+
+
+def test_omni_switch_does_not_commit_a_failed_transition(inline_feedback, monkeypatch, capsys):
+    controls, _, _, calls = inline_feedback
+    monkeypatch.setenv("ISAAC_LAUNCH_MODE", "omni")
+    monkeypatch.setattr(sys, "argv", ["omni_feedback"])
+
+    def denied(*args, **kwargs):
+        raise PermissionError("controls are read-only")
+
+    monkeypatch.setattr(session_env, "atomic_write_json", denied)
+    assert omni_feedback.main() == 1
+    assert session_env.session_routing_enabled(controls)
+    error = capsys.readouterr().err
+    assert "Permission denied" in error
+    assert "launcher" in error
+    assert "native command approval" not in error
+    assert [json.loads(kwargs["input"])["stage"] for _, kwargs in calls] == ["prepare"]
+
+
+@pytest.mark.parametrize("failure", ["permission", "invalid"])
+def test_omni_switch_reports_unreadable_controls(inline_feedback, monkeypatch, capsys, failure):
+    controls, run, popen, _ = inline_feedback
+    monkeypatch.setenv("ISAAC_LAUNCH_MODE", "omni")
+    monkeypatch.setattr(sys, "argv", ["omni_feedback"])
+    if failure == "permission":
+        # Simulate filesystem denial consistently on Windows and privileged test runners.
+        def denied(path):
+            raise PermissionError(13, "Permission denied", str(path))
+
+        monkeypatch.setattr(session_env, "open_text_read_shared", denied)
+    else:
+        controls.write_text("{")
+    original = controls.read_bytes()
+
+    assert omni_feedback.main() == 1
+    error = capsys.readouterr().err
+    assert str(controls) in error
+    assert "launcher" in error
+    assert "native command approval" not in error
+    assert controls.read_bytes() == original
+    run.assert_not_called()
+    popen.assert_not_called()
+
+
+def test_omni_switch_rejects_other_launches(inline_feedback, monkeypatch):
+    controls, run, popen, _ = inline_feedback
+    monkeypatch.setattr(sys, "argv", ["omni_feedback"])
+    with pytest.raises(SystemExit, match="2"):
+        omni_feedback.main()
+    assert session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    popen.assert_not_called()
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -435,8 +535,21 @@ def test_native_usage_does_not_block_routing_changes(native_router, inline_feedb
         popen.assert_not_called()
 
 
-def test_native_off_handoffs_freeze_evidence_before_disabling(native_router, inline_feedback):
+@pytest.mark.parametrize("entry", ["native", "omni"])
+def test_native_off_handoffs_freeze_evidence_before_disabling(
+    native_router, inline_feedback, monkeypatch, capsys, entry
+):
     controls, run, popen, calls = inline_feedback
+    if entry == "omni":
+        monkeypatch.setenv("ISAAC_LAUNCH_MODE", "omni")
+        monkeypatch.setattr(sys, "argv", ["omni_feedback"])
+
+    def turn_off():
+        if entry == "omni":
+            assert omni_feedback.main() == 0
+            return capsys.readouterr().out
+        return native_call(native_router, "off")["message"]
+
     routing_context = {
         key: "router-policies-v1" if key == "ROUTER_POLICIES_VERSION" else "1"
         for key in SMART_ROUTING_CONFIG_KEYS
@@ -451,7 +564,7 @@ def test_native_off_handoffs_freeze_evidence_before_disabling(native_router, inl
         return start(args, **kwargs)
 
     popen.side_effect = before_disable
-    result = native_call(native_router, "off")
+    result = turn_off()
     args, options = calls[-1]
     assert args == ["/installed isaac", "feedback", "--automatic-observation"]
     event = json.loads(options["input"])
@@ -459,8 +572,8 @@ def test_native_off_handoffs_freeze_evidence_before_disabling(native_router, inl
     assert event["run_id"] is None
     assert "turn_id" not in event
     assert not session_env.session_routing_enabled(controls)
-    assert "is off" in result["message"]
-    assert "already off" in native_call(native_router, "off")["message"]
+    assert "is off" in result
+    assert "already off" in turn_off()
     run.assert_not_called()
     assert popen.call_count == 2
     events = [json.loads(options["input"]) for _, options in calls]
