@@ -494,8 +494,8 @@ def _route(
         available_models=candidates,
         audit_decision=True,
         show_notice=False,
-        bundled_catalog=not bool(settings.get("model_catalog_json")),
-        allowed_models=frozenset(candidates) if settings.get("model_catalog_json") else None,
+        bundled_catalog=False,
+        allowed_models=frozenset(candidates),
         deadline=deadline,
     )
     if not result or time.monotonic() >= deadline or state != _desktop_state():

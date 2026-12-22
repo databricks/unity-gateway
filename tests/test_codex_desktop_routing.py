@@ -512,7 +512,7 @@ def test_personal_routes_only_unspecified_child_model(
 ):
     desktop.configure(opt_in=True)
     payload = _payload(home, tool=tool)
-    assert _run(payload, monkeypatch, capsys) == {**payload["tool_input"], "model": "gpt-6-sol"}
+    assert _run(payload, monkeypatch, capsys) == {**payload["tool_input"], "model": MODEL}
     assert gateway[0][:3] == (WS, "personal", False)
     assert gateway[1] == (WS, "Check this", [(MODEL, "codex")])
 
@@ -718,7 +718,7 @@ def test_explicit_catalog_rejects_unoffered_router_model(home, personal, monkeyp
 
 
 @pytest.mark.parametrize("managed", [False, True])
-def test_desktop_without_explicit_catalog_uses_bundled_model_alias(
+def test_desktop_without_explicit_catalog_uses_gateway_model_id(
     home, personal, monkeypatch, capsys, managed
 ):
     terra = "system.ai.gpt-6-1-terra"
@@ -735,16 +735,23 @@ def test_desktop_without_explicit_catalog_uses_bundled_model_alias(
         "select_route",
         lambda *args, **kwargs: (routing.RoutingDecision(model=terra, rationale="match"), None),
     )
-    assert _run(_payload(home), monkeypatch, capsys, managed=managed)["model"] == "gpt-6.1-terra"
+    assert _run(_payload(home), monkeypatch, capsys, managed=managed)["model"] == terra
 
 
 def test_global_without_static_list_uses_cli_discovery(home, gateway, monkeypatch, capsys):
+    terra = "system.ai.gpt-6-1-terra"
     _install_machine_policy(home, monkeypatch, True, static=False)
     monkeypatch.setattr(
-        databricks, "discover_model_services", lambda *_: ({}, [MODEL], [], [], None)
+        databricks, "discover_model_services", lambda *_: ({}, [terra], [], [], None)
     )
-    assert _run(_payload(home), monkeypatch, capsys, managed=True)["model"] == "gpt-6-sol"
-    assert gateway[1] == (WS, "Check this", [(MODEL, "codex")])
+
+    def select(workspace, token, task, options, **kwargs):
+        gateway.append((workspace, task, options))
+        return routing.RoutingDecision(model=terra, rationale="match"), None
+
+    monkeypatch.setattr(routing, "select_route", select)
+    assert _run(_payload(home), monkeypatch, capsys, managed=True)["model"] == terra
+    assert gateway[1] == (WS, "Check this", [(terra, "codex")])
     assert not state.load_state()
 
 
