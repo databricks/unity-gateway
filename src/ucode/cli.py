@@ -2951,9 +2951,19 @@ def _sync_claude_cowork_plugin(
     if "claude" not in configured_tools | set(current_state.get("mcp_clients") or []):
         return
 
-    user_mcp_servers = list(current_state.get("mcp_servers") or [])
+    user_mcp_servers = [
+        server
+        for server in (current_state.get("mcp_servers") or [])
+        if isinstance(server, dict) and "claude" in (server.get("clients") or [])
+    ]
     if managed_mcp_servers is None:
         managed_mcp_servers = load_managed_mcp_servers(current_state, {"claude"})
+    else:
+        managed_mcp_servers = [
+            server
+            for server in managed_mcp_servers
+            if isinstance(server, dict) and "claude" in (server.get("clients") or [])
+        ]
     from ucode.agents.desktop.setup import configure_claude_code_plugin, configure_claude_cowork
 
     mcp_servers = [*user_mcp_servers, *managed_mcp_servers]
@@ -3096,15 +3106,9 @@ def mcp_add(
             if requested_agents
             else existing_scope
         )
-        if existing_scope is not None:
-            add_mcp_command(
-                location=location,
-                services=selected,
-                agents=scope,
-                warn_missing_clients=True,
-            )
-        else:
-            add_mcp_command(location=location, services=selected, agents=scope)
+        # Inferred scope (no --agents) still warns about configured-but-missing clients.
+        extra_kwargs = {"warn_missing_clients": True} if existing_scope is not None else {}
+        add_mcp_command(location=location, services=selected, agents=scope, **extra_kwargs)
         added = True
         if scope is None or "claude" in scope:
             _sync_claude_cowork_plugin()

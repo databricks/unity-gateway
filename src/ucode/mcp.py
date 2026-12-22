@@ -1517,6 +1517,7 @@ def reconcile_managed_mcp_servers(
             action_note="Registering for",
             require_auth=not user_only,
             quiet=user_only,
+            warn_missing_clients=True,
         )
         with nullcontext() if user_only else spinner("Loading workspace MCP servers..."):
             working = _resolve_managed_mcp_servers(selector, workspace, profile, clients)
@@ -2683,11 +2684,17 @@ def setup_mcp_clients(
             "for Codex, Claude, Gemini, OpenCode, or GitHub Copilot CLI first."
         )
     configured_tools = set(state.get("available_tools") or [])
+    installed_set = set(installed_clients) | explicit_direct
     # When `--agents` scopes the run, unrequested tools were intentionally excluded. Callers that
-    # pass an inferred scope without `--agents` (e.g. `mcp add --workspace X`) opt back in.
+    # pass an inferred scope without `--agents` (e.g. `mcp add --workspace X` or managed MCP sync)
+    # opt back in, while installed-but-out-of-scope tools are never reported as uninstalled.
     should_warn_missing = agents is None if warn_missing_clients is None else warn_missing_clients
     missing_clients = (
-        [client for client in MCP_CLIENTS if client in configured_tools and client not in clients]
+        [
+            client
+            for client in MCP_CLIENTS
+            if client in configured_tools and client not in clients and client not in installed_set
+        ]
         if should_warn_missing
         else []
     )
