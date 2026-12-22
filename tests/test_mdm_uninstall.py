@@ -949,7 +949,15 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     win_src = (repo_root / "scripts/uninstall/windows-uninstall.ps1").read_text()
     linux_src = (repo_root / "scripts/uninstall/linux-uninstall.sh").read_text()
 
-    from ucode import background_service, config_io, copilot_seat_relay, managed_files, mcp, skills
+    from ucode import (
+        background_service,
+        cli,
+        config_io,
+        copilot_seat_relay,
+        managed_files,
+        mcp,
+        skills,
+    )
     from ucode.agents import TOOL_SPECS
     from ucode.agents import codex as codex_agent
     from ucode.agents import cursor as cursor_agent
@@ -987,6 +995,25 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     for listener in (copilot_seat_relay.LISTENER, *copilot_seat_relay._LEGACY_LISTENERS):
         assert f'"{listener}"' in linux_src or f"'{listener}'" in linux_src
     assert '"legacy_secret"' in linux_src and '"secret"' in linux_src
+    subcommands = re.search(r"local subcommands='([^']+)'", linux_src)
+    assert subcommands is not None
+    registered = {command.name for command in cli.app.registered_commands}
+    for helper in (
+        "auth-token",
+        "mcp-proxy",
+        "otel-headers",
+        "otel-proxy",
+        "smart-router-describe",
+        "smart-router-logs",
+        "claude-router-hook",
+        "codex-router-hook",
+        "cowork-hook",
+        "cowork-router-hook",
+        "claude-desktop-auth",
+        "background-service",
+    ):
+        assert helper in registered
+        assert re.fullmatch(subcommands.group(1), helper)
 
     # Every agent registered in TOOL_SPECS whose config_path lives outside ~/.ucode must appear
     # in all uninstall scripts so adding a new agent harness cannot silently drift.
@@ -1054,8 +1081,14 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     assert _posix_path(managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH) in macos_src
     assert _posix_path(managed_files._POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH) in macos_src
     assert _posix_path(managed_files._POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH) in macos_src
-    assert "/etc/claude-code/managed-settings.json" in linux_src
-    assert _posix_path(managed_files.CLAUDE_HEADER_MOD_ROOTS[managed_files.OS.LINUX]) in linux_src
+    linux_claude_root = managed_files.CLAUDE_HEADER_MOD_ROOTS[managed_files.OS.LINUX]
+    linux_claude_settings = next(
+        path
+        for path in managed_files._SUDO_REPLACE_TARGETS[managed_files.OS.LINUX]
+        if path.parent == linux_claude_root.parent and path.name == "managed-settings.json"
+    )
+    assert _posix_path(linux_claude_settings) in linux_src
+    assert _posix_path(linux_claude_root) in linux_src
     assert _posix_path(managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH) in linux_src
     assert _posix_path(managed_files.CODEX_SYSTEM_CONFIG_PATH) in linux_src
     assert _posix_path(managed_files._POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH) in linux_src
