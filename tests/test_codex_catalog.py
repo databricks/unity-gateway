@@ -140,6 +140,35 @@ def test_gpt_named_custom_service_does_not_infer_destination(bundled, name):
     assert model["default_reasoning_level"] == "medium"
 
 
+def test_dotted_provider_route_gets_native_metadata_and_its_own_label(bundled):
+    name = "us.openai.gpt-5.6-sol"
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+
+    assert model["slug"] == name
+    assert model["display_name"] == "GPT 5.6 Sol"
+    assert model["context_window"] == bundled[1]["context_window"]
+    assert model["supported_reasoning_levels"] == bundled[1]["supported_reasoning_levels"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["openai/gpt-5.6-sol", "eu/gpt-5.6-sol", "system.ai.gpt-5.6-sol"],
+)
+def test_slash_qualified_and_system_names_keep_native_labels(bundled, name):
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+
+    assert model["slug"] == name
+    assert model["display_name"] == bundled[1]["display_name"]
+    assert model["context_window"] == bundled[1]["context_window"]
+
+
+def test_dotted_provider_route_labels_collide_into_full_slugs(bundled):
+    names = ["us.openai.gpt-5.6-sol", "main.other.openai.gpt-5.6-sol"]
+    models = catalog.build_codex_catalog(bundled, names)["models"]
+
+    assert [(m["slug"], m["display_name"]) for m in models] == list(zip(names, names, strict=True))
+
+
 def test_only_selected_gpt_models_get_hidden_routing_aliases(bundled):
     names = ["system.ai.gpt-6-astra", "system.ai.gpt-5-2", "gpt-5.2"]
     models = catalog.build_codex_catalog(bundled, names)["models"]

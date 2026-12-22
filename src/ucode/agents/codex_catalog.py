@@ -100,7 +100,9 @@ def _native_alias_key(slug: str) -> str:
     )
 
 
-def _model_key(slug: str) -> str:
+def _dotted_provider_gpt(slug: str) -> str | None:
+    """The bare GPT id a dotted provider-namespace route (e.g. ``us.openai.gpt-6.1-sol``)
+    resolves to, or None for any other name shape. Version dots are not separators."""
     namespace = re.split(r"\.(?!\d)", slug.lower())[:-1]
     is_provider_model = (
         len(namespace) >= 3
@@ -111,10 +113,21 @@ def _model_key(slug: str) -> str:
             and namespace[1] == "openai"
         )
     )
-    if "/" in slug or is_provider_model:
+    if not is_provider_model:
+        return None
+    bare = bare_model_name(slug)
+    return bare if bare.startswith("gpt-") else None
+
+
+def _model_key(slug: str) -> str:
+    if "/" in slug:
         bare = bare_model_name(slug)
         if bare.startswith("gpt-"):
             slug = bare
+    else:
+        dotted = _dotted_provider_gpt(slug)
+        if dotted is not None:
+            slug = dotted
     return _native_alias_key(slug)
 
 
@@ -266,6 +279,10 @@ def build_codex_catalog(
                 name, _fallback_metadata(name, name, bundled_models, None), destinations
             )
         if name in (model_ids or {}):
+            model["display_name"] = model_picker_label(name)
+        elif native is not None and name not in by_slug and _dotted_provider_gpt(name) is not None:
+            # A dotted provider route resolves native metadata from its bare GPT id alone;
+            # like an unknown route's fallback, it keeps its own picker label.
             model["display_name"] = model_picker_label(name)
         model.update(
             slug=name,
