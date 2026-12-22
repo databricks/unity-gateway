@@ -32,6 +32,7 @@ from typer.core import TyperCommand, TyperGroup
 
 from ucode import cloud_compat, cloud_probe, cloud_saved, cloud_version, ui
 from ucode.cloud_terminal import agent_title, redact, tmux_argv
+from ucode.codex_config import CODEX_SESSION_COMMANDS, CODEX_VALUE_OPTIONS
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
 from ucode.constants import CLOUD_HEADLESS_AUTO_ENV_VAR, UG_FORCE_AGENT_CONFIG_ENV_VAR
 from ucode.custom_oauth import state_cli_profile
@@ -1475,28 +1476,7 @@ def _codex_command_index(args: list[str]) -> int | None:
     Keep argv unchanged for the remote launcher. Unknown options are ambiguous
     (they may consume the next token), so do not infer a command past them.
     """
-    value_options = {
-        "--model",
-        "-m",
-        "--config",
-        "-c",
-        "--profile",
-        "-p",
-        "--sandbox",
-        "-s",
-        "--ask-for-approval",
-        "-a",
-        "--cd",
-        "-C",
-        "--image",
-        "-i",
-        "--add-dir",
-        "--enable",
-        "--disable",
-        "--local-provider",
-        "--remote",
-        "--env",
-        "--remote-auth-token-env",
+    value_options = CODEX_VALUE_OPTIONS | {
         # Options consumed by ug before forwarding to native Codex.
         "--provider",
         "--model-location",
@@ -1551,7 +1531,7 @@ def codex_command(args: list[str]) -> str | None:
 
 def native_session_requested(agent: str, region: list[str]) -> bool:
     if agent == "codex":
-        return codex_command(region) in {"resume", "fork"}
+        return codex_command(region) in CODEX_SESSION_COMMANDS
     return any(
         a.split("=", 1)[0]
         in {"-r", "--resume", "-c", "--continue", "--session-id", "--fork-session"}

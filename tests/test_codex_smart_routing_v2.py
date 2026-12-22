@@ -3179,8 +3179,15 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
 
 @pytest.mark.parametrize(
     ("tool_args", "picker"),
-    [([], True), (["resume"], False), (["--model", "gpt-pinned"], False)],
-    ids=["fresh", "resume", "pinned-model"],
+    [
+        ([], True),
+        (["--cd", "resume"], True),
+        (["resume"], False),
+        (["-c", "developer_instructions=isaac", "resume", "session-name"], False),
+        (["--cd", "/tmp", "fork", "--last"], False),
+        (["--model", "gpt-pinned"], False),
+    ],
+    ids=["fresh", "directory", "resume", "config-resume", "fork", "pinned-model"],
 )
 @pytest.mark.parametrize(
     "version",
@@ -3219,9 +3226,11 @@ def test_codex_session_routing_under_default_and_auto_versions(
 
     monkeypatch.setattr(codex_interposer, "start_interposer_thread", start_interposer)
 
+    commands = []
+
     class Child:
-        def __init__(self, *_args, **_kwargs):
-            pass
+        def __init__(self, argv, **_kwargs):
+            commands.append(argv)
 
         def terminate(self):
             pass
@@ -3267,6 +3276,10 @@ def test_codex_session_routing_under_default_and_auto_versions(
             pass
     [launch] = interposers
     assert launch.get("auto_picker", False) is (picker and auto)
+    tui = commands[-1]
+    assert ("gpt-start" in tui) is picker
+    if tool_args:
+        assert tui[-len(tool_args) :] == tool_args
     routed = version == "subagent_orch_savings_v2_blind_subagent_model" and tool_args != [
         "--model",
         "gpt-pinned",
@@ -3276,6 +3289,48 @@ def test_codex_session_routing_under_default_and_auto_versions(
     # Routing is never switched off for the session; subagent routing and orchestration stay on.
     assert session_updates == []
     assert os.environ.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY") != "0"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--add-dir", "relative dir", "--add-dir=/work"],
+        ["--no-daemon", "resume", "--last"],
+        ["resume", "--last", "--sandbox", "read-only"],
+        ["-aon-request", "fork", "--last"],
+        ["--worktree"],
+    ],
+)
+def test_local_codex_tui_keeps_native_args_and_subagent_hooks(tmp_path, monkeypatch, args):
+    from ucode.smart_routing import config
+
+    monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0)
+    monkeypatch.setattr(v2, "launch_token", lambda *a, **k: "token")
+    monkeypatch.setattr(v2, "_codex_routing_catalog", lambda *a, **k: str(tmp_path / "c.json"))
+    monkeypatch.setattr(v2, "_start_savings_price_refresh", lambda *a, **k: None)
+    commands = []
+
+    def launch(argv, **kwargs):
+        commands.append(argv)
+        return SimpleNamespace(wait=lambda: 7)
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", launch)
+    with config.version_scope(), pytest.raises(SystemExit) as exc:
+        config.apply_enabled_version(agent="codex")
+        v2.launch_codex(
+            {"workspace": WS},
+            args,
+            binary="codex",
+            start_model="gpt-start",
+            render_overlay=lambda *_a, **_k: {"model_provider": "Databricks"},
+            available_models=["gpt-start"],
+        )
+    assert exc.value.code == 7
+    [command] = commands
+    assert command[-len(args) :] == args
+    assert "--remote" not in command
+    assert any("codex-router-hook route-subagent" in arg for arg in command)
+    assert any("responses_api_metadata.smart_router_recipe_name=" in arg for arg in command)
 
 
 def test_config_catalog_is_enriched_for_routing_without_changing_source(monkeypatch, tmp_path):

@@ -23,6 +23,29 @@ from ucode.ui import print_warning
 
 CODEX_PROFILE_NAME = "ucode"
 _CONFIG_OPTIONS = {"-c", "--config"}
+CODEX_VALUE_OPTIONS = {
+    *_CONFIG_OPTIONS,
+    "--model",
+    "-m",
+    "--profile",
+    "-p",
+    "--sandbox",
+    "-s",
+    "--ask-for-approval",
+    "-a",
+    "--cd",
+    "-C",
+    "--image",
+    "-i",
+    "--add-dir",
+    "--enable",
+    "--disable",
+    "--local-provider",
+    "--remote",
+    "--env",
+    "--remote-auth-token-env",
+}
+CODEX_SESSION_COMMANDS = {"resume", "fork"}
 DEFAULT_CODEX_CONFIG_PATH = Path.home() / ".codex" / f"{CODEX_PROFILE_NAME}.config.toml"
 # Codex keeps its hook-trust bookkeeping (each hook source's approved
 # ``trusted_hash``) under ``hooks.state`` in the user's ``config.toml`` and
@@ -260,25 +283,32 @@ def codex_config_args(config: dict) -> list[str]:
 
 
 def is_codex_interactive_launch(tool_args: list[str]) -> bool:
-    """Whether arguments leave no positionals after UG's model/config options."""
-    from ucode.agents.args import has_explicit_model_arg
-
-    index = 0
-    while index < len(tool_args):
-        arg = tool_args[index]
+    """Recognize option-only TUI launches and native session commands."""
+    session = False
+    args = iter(tool_args)
+    for arg in args:
         if arg == "--":
-            return index == len(tool_args) - 1
-        if arg.partition("=")[0] in {"-h", "--help", "-V", "--version", "--remote"}:
+            return session or next(args, None) is None
+        if arg.partition("=")[0] in {
+            "-h",
+            "--help",
+            "-V",
+            "--version",
+            "--remote",
+            "--remote-auth-token-env",
+            "--cloud",
+            "--env",
+            "--local-provider",
+        }:
             return False
-        if not arg.startswith("-") or arg == "-":
-            return False
-        takes_model_value = has_explicit_model_arg([arg]) and "=" not in arg
-        if arg in _CONFIG_OPTIONS or takes_model_value:
-            if index + 1 == len(tool_args):
+        if arg in CODEX_VALUE_OPTIONS:
+            value = next(args, None)
+            if value is None or value.startswith("-"):
                 return False
-            index += 2
-        else:
-            index += 1
+        elif not session and (not arg.startswith("-") or arg == "-"):
+            if arg not in CODEX_SESSION_COMMANDS:
+                return False
+            session = True
     return True
 
 

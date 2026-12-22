@@ -125,6 +125,8 @@ from ucode.smart_routing.config import (
     resolve_environment,
     routed_effort_accepted,
     selected_version,
+    version_chosen,
+    with_default_version,
 )
 from ucode.smart_routing.deadline import commit
 from ucode.smart_routing.session_env import (
@@ -2496,6 +2498,49 @@ def managed_codex_launch_env(value: str | None):
             os.environ[codex_admin.LAUNCH_ENV] = previous
 
 
+def _codex_requires_local_tui(tool_args: list[str]) -> bool:
+    from ucode.cloud import native_session_requested
+
+    options = tool_args[: tool_args.index("--")] if "--" in tool_args else tool_args
+    flags = {arg[:2] if arg.startswith(("-a", "-s")) else arg.partition("=")[0] for arg in options}
+    if flags & {"--add-dir", "--no-daemon", "--worktree"}:
+        return True
+    # Remote resume restores the saved permissions and ignores local overrides.
+    return native_session_requested(AGENT_CODEX, tool_args) and bool(
+        flags
+        & {
+            "--sandbox",
+            "-s",
+            "--ask-for-approval",
+            "-a",
+            "--approve-for-me",
+            "--dangerously-bypass-approvals-and-sandbox",
+        }
+    )
+
+
+def can_route_codex_tui(tool_args: list[str]) -> bool:
+    """A local TUI can run the routing hooks, but has no interposer."""
+    if not _codex_requires_local_tui(tool_args):
+        return True
+    # Managed routing applies its default version after launch eligibility is decided.
+    env = None if version_chosen() else with_default_version()
+    return not (
+        first_prompt_routing_enabled(env, agent=AGENT_CODEX)
+        or savings_enabled(env, agent=AGENT_CODEX)
+        or selected_version(env) in CODEX_AUTO_VERSIONS
+    )
+
+
+def _run_codex_tui(argv: list[str], *, env: dict[str, str] | None = None) -> int:
+    tui = subprocess_cross_os.popen(argv, env=env)
+    try:
+        return tui.wait()
+    except KeyboardInterrupt:
+        tui.send_signal(signal.SIGINT)
+        return tui.wait()
+
+
 def launch_codex(
     state: dict,
     tool_args: list[str],
@@ -2510,6 +2555,7 @@ def launch_codex(
     managed_hooks: bool = False,
 ) -> NoReturn:
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
+    from ucode.cloud import native_session_requested
 
     workspace = state.get("workspace")
     if not workspace:
@@ -2607,11 +2653,11 @@ def launch_codex(
             ] = root_model
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
+    use_start_model = not has_explicit_model_arg(tool_args) and not native_session_requested(
+        AGENT_CODEX, tool_args
+    )
     auto_picker = (
-        selected_version() in CODEX_AUTO_VERSIONS
-        and not app_server_launch
-        and not has_explicit_model_arg(tool_args)
-        and tool_args[:1] != ["resume"]
+        selected_version() in CODEX_AUTO_VERSIONS and not app_server_launch and use_start_model
     )
     try:
         catalog_path = (
@@ -2709,6 +2755,9 @@ def launch_codex(
                     metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
                     print_warning("Could not record app-server cleanup ownership for this launch.")
             exec_or_spawn([binary, *config_args, *tool_args])
+        if _codex_requires_local_tui(tool_args):
+            metrics.agent_handoff()
+            sys.exit(_run_codex_tui([binary, *config_args, *tool_args]))
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()
         app_server_url = _loopback_websocket_url(app_port)
@@ -2786,8 +2835,8 @@ def launch_codex(
                         if key in overlay
                     }
                 )
-            model_args = [] if has_explicit_model_arg(tool_args) else ["--model", start_model]
-            tui = subprocess_cross_os.popen(
+            model_args = ["--model", start_model] if use_start_model else []
+            returncode = _run_codex_tui(
                 [
                     binary,
                     *provider_args,
@@ -2801,11 +2850,6 @@ def launch_codex(
                 ],
                 env={**os.environ, CODEX_INTERPOSER_TOKEN_ENV_VAR: interposer_token},
             )
-            try:
-                returncode = tui.wait()
-            except KeyboardInterrupt:
-                tui.send_signal(signal.SIGINT)
-                returncode = tui.wait()
         finally:
             if stop_interposer is not None:
                 stop_interposer()

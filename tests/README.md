@@ -2041,17 +2041,23 @@ hooks stay with the app-server. This is component coverage, not a live Windows
 sign-in or TUI test.
 `test_cli.py` covers forwarded model arguments under explicit enable/disable, managed
 defaults and routing presets for Claude and Codex, including pinned-root bypass of
-first-prompt routing and Isaac's config-only Codex launch arguments.
+first-prompt routing and Isaac's config-prefixed Codex launches. Native `resume`
+and `fork` stay eligible for routing and honor an explicit opt-out.
 The model-forwarding cases fix Codex's reported version at 0.165.0 so managed routing
 does not depend on an agent installed on the test runner.
 `test_smart_router.py` also runs each agent's orchestrator hook in a fresh Python
 process and requires enabled workflow context, covering hook-startup import cycles.
 Reviewer-outage component tests preserve the spawn while pricing is unavailable, including
 pending/failed refreshes, and decline the same fallback once root pricing is known.
-`test_codex_config.py` distinguishes native options and their
-values from positional prompts and utility subcommands. It reuses UG's model/config
-syntax instead of mirroring all native options. Other options with separate values
-and existing remote attachments retain their unrouted behavior.
+`test_codex_config.py` distinguishes native option values and session arguments
+from positional prompts and utility subcommands. The cloud launcher and the
+routing classifier share the list of options that take values.
+`test_codex_smart_routing_v2.py` checks that resumed and forked sessions skip
+the startup model and Auto picker. Codex rejects `--add-dir`, `--no-daemon`
+and `--worktree` with `--remote`. These launches and session commands with
+explicit sandbox or approval flags use native hooks for subagent-only
+routing. They stay unrouted when first-prompt routing, Auto
+or savings need the interposer.
 Help/version flags and both remote-attachment spellings bypass routing, including
 when forwarded after UG's `--`; option-only suffixes are not mistaken for prompts.
 The launch-policy matrix uses one native model spelling per tool; shared parser,

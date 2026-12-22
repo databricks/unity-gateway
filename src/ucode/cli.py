@@ -4800,10 +4800,10 @@ def _toggle_current_smart_routing_session(
 
 @contextmanager
 def _disable_smart_routing_for_subcommand(tool: str, ctx: Any) -> Iterator[None]:
-    """Keep native agent subcommands out of every smart-routing path.
+    """Keep noninteractive agent subcommands out of every smart-routing path.
 
     The environment flag is also consulted during bootstrap/version checks,
-    before the final launch options are built. Native positional subcommands
+    before the final launch options are built. Noninteractive subcommands
     must therefore suppress the flag for the whole ucode launch flow. An
     explicit prompt after `--` remains eligible for routing.
     """
@@ -5068,7 +5068,11 @@ def _smart_routing_launch_shape(tool: str, tool_args: list[str], explicit_prompt
     if not tool_args or explicit_prompt:
         return True
     if tool == AGENT_CODEX:
-        return is_codex_interactive_launch(tool_args) or is_codex_app_server_launch(tool_args)
+        if is_codex_app_server_launch(tool_args):
+            return True
+        return is_codex_interactive_launch(tool_args) and smart_routing_v2.can_route_codex_tui(
+            tool_args
+        )
     return tool == "claude" and tool_args[0].startswith("-")
 
 
@@ -5458,7 +5462,13 @@ def _launch_tool(
         # Managed smart routing overrides individual routing env vars, but not the flag or a known
         # version. Its version is applied right before launch, after the launch options below.
         workspace_routing_enabled = _managed_smart_routing_enabled(managed, tool)
-        managed_smart_routing_applies = workspace_routing_enabled and not routing_chosen
+        managed_smart_routing_applies = (
+            workspace_routing_enabled
+            and not routing_chosen
+            and (
+                tool != AGENT_CODEX or _smart_routing_launch_shape(tool, ctx.args, explicit_prompt)
+            )
+        )
         # Checked before the managed version is applied, which consumes the selector. A version
         # that leaves this agent unrouted makes the launch a plain one: no skills, hooks, or note.
         # The flag sets routing_chosen, so at most one of these holds.

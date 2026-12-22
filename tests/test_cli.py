@@ -1730,6 +1730,9 @@ class TestSubcommandRouting:
             ("codex", ["--disable-smart-routing"], {}, False, False, False),
             ("codex", ["--disable-smart-routing"], {}, True, False, False),
             ("codex", ["--enable-smart-routing", "app"], {}, False, False, False),
+            ("codex", ["resume", "--last"], {}, True, False, True),
+            ("codex", ["--disable-smart-routing", "resume", "--last"], {}, True, False, False),
+            ("codex", ["--", "--add-dir=/work"], {}, True, False, False),
             ("claude", ["--enable-smart-routing"], {}, False, False, True),
             ("claude", [], {}, True, False, True),
         ],
@@ -1743,6 +1746,9 @@ class TestSubcommandRouting:
             "codex-disable-flag",
             "codex-disable-flag-over-managed",
             "codex-native-subcommand",
+            "codex-managed-resume",
+            "codex-managed-resume-opt-out",
+            "codex-managed-add-dir-needs-savings",
             "claude-enable-flag",
             "claude-managed-default",
         ],
@@ -1829,6 +1835,9 @@ class TestSubcommandRouting:
             ["--remote", "ws://127.0.0.1:1"],
             ["--remote=ws://127.0.0.1:1"],
             ["--model", "gpt-6.2-astra", "--help"],
+            ["resume", "--help"],
+            ["fork", "--remote", "ws://127.0.0.1:1"],
+            ["--add-dir", "/tmp", "review"],
         ],
     )
     def test_codex_utility_options_do_not_enable_routing(self, monkeypatch, native_args):
@@ -1857,8 +1866,27 @@ class TestSubcommandRouting:
             ["-c", "developer_instructions=isaac guidance"],
             ["--", "-c", "developer_instructions=isaac guidance"],
             ["--", "--config=developer_instructions=isaac guidance", "--search"],
+            ["resume"],
+            [
+                "--dangerously-bypass-hook-trust",
+                "--",
+                "-c",
+                "developer_instructions=isaac",
+                "resume",
+                "session-name",
+            ],
+            ["--", "fork", "--last"],
+            ["--", "--add-dir", "/tmp", "--add-dir", "/work"],
         ],
-        ids=["isaac-config", "forwarded-config", "config-and-search"],
+        ids=[
+            "isaac-config",
+            "forwarded-config",
+            "config-and-search",
+            "resume",
+            "isaac-resume",
+            "fork",
+            "add-dirs",
+        ],
     )
     def test_codex_native_options_keep_subagent_routing(self, monkeypatch, launch_args):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ORCH_V0)
@@ -1867,6 +1895,22 @@ class TestSubcommandRouting:
 
         assert result.exit_code == 0, result.output
         assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is True
+
+    @pytest.mark.parametrize(
+        "version",
+        [
+            smart_routing_config.SUBAGENT_AUTO_V0,
+            smart_routing_config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL,
+            smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
+        ],
+    )
+    def test_codex_add_dir_skips_routing_that_needs_remote_tui(self, monkeypatch, version):
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
+        with _launch_policy_patches(None) as calls:
+            result = runner.invoke(app, ["codex", "--", "--add-dir=/work"])
+
+        assert result.exit_code == 0, result.output
+        assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False
 
     def test_bare_launch_keeps_a_known_version_over_managed_smart_routing(self, monkeypatch):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ONLY_V0)
