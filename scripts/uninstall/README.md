@@ -69,7 +69,8 @@ back to ownership-aware direct cleanup:
   can be retried without breaking referenced policy helpers, unless `--purge-agent-settings` /
   `-PurgeAgentSettings` is explicitly passed. macOS preserves user-owned
   `~/.ucode/managed-backups/manifest.json` after a failed revert even under purge; Linux preserves
-  it and retains the runtime regardless of revert exit code or purge.
+  it and retains the runtime regardless of revert exit code or purge. Linux checks backups as the user
+  with a trusted Python interpreter and retains the runtime if the check cannot be completed.
 
 ## Options
 
@@ -91,8 +92,9 @@ from `/etc/login.defs` or defaulting to 1000, excluding `nobody`/`nfsnobody`/655
 unattended as `root`; Windows uses the elevated user, or all real local profiles
 when running as
 `SYSTEM`. Linux also checks trusted `/home` and `/var/home` directories for unenumerated accounts,
-looking up their owners by UID and retaining the runtime when unselected homes have UG state. Explicitly
-select non-enumerable NSS/LDAP accounts outside those directories with `--user`; automatic discovery
+looking up their owners by UID and retaining the runtime when unselected homes have UG state or a
+discovered home is a symlink. Explicitly select non-enumerable NSS/LDAP accounts outside those
+directories with `--user`; automatic discovery
 cannot protect their shared-runtime dependencies. `--user` and `--all-users` (or their Windows
 counterparts) are mutually exclusive. Jamf
 passes its three standard arguments before any macOS script options, and the Linux script tolerates

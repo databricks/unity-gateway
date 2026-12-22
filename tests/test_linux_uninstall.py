@@ -273,7 +273,7 @@ def test_positional_runner_args_and_empty_params() -> None:
     assert "Usage:" in res.stdout
 
 
-@pytest.mark.parametrize("prefix", ["a", "a b", "'' '' ''"])
+@pytest.mark.parametrize("prefix", ["'' '' ''", "/ host alice"])
 @linux_only
 def test_runner_prefix_preserves_dry_run(sandbox: dict[str, object], prefix: str) -> None:
     root = sandbox["root"]
@@ -288,6 +288,16 @@ def test_runner_prefix_preserves_dry_run(sandbox: dict[str, object], prefix: str
     assert "assumes machine revert clears shared policy" in result.stdout
     assert ug_bin.exists() and (root / "usr/local/unity-gateway/tools").exists()
     assert not (root / "root/.ug-revert-ran").exists()
+
+
+@pytest.mark.parametrize("args", ["bob", "a b --dry-run", "a --dry-run"])
+@linux_only
+def test_stray_positional_arguments_are_rejected(sandbox: dict[str, object], args: str) -> None:
+    root = sandbox["root"]
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(sandbox, args=args, body=_trusted_binaries(ug_target))
+    assert res.returncode == 2
+    assert ug_bin.exists() and not (root / "root/.ug-revert-ran").exists()
 
 
 @linux_only
@@ -536,35 +546,17 @@ def test_trusted_directory_and_trusted_binary(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("group", "mode", "members", "acl", "accepted"),
-    [
-        ("staff", "2775", "", "", True),
-        ("users", "775", "", "", False),
-        ("staff", "777", "", "", False),
-        ("staff", "2775", "alice", "", False),
-        ("staff", "2775", "", "user:alice:rwx", False),
-    ],
+    "mode,accepted", [("755", True), ("2775", False), ("775", False), ("777", False)]
 )
 @linux_only
-def test_debian_staff_directory_requires_exclusive_root_access(
-    tmp_path: Path, group: str, mode: str, members: str, acl: str, accepted: bool
-) -> None:
+def test_group_writable_directory_is_untrusted(tmp_path: Path, mode: str, accepted: bool) -> None:
+    """A root:staff 2775 directory remains untrusted even if NSS omits group members."""
     mocks = tmp_path / "bin"
     mocks.mkdir()
     _executable(
         mocks / "stat",
-        f"""if [ "$2" = '%G' ]; then printf '%s\\n' {shlex.quote(group)}
-elif [ "$3" = /usr/local ]; then printf '0 {mode}\\n'
-else printf '0 755\\n'; fi
-""",
+        f"if [ \"$3\" = /usr/local ]; then printf '0 {mode}\\n'; else printf '0 755\\n'; fi\n",
     )
-    _executable(
-        mocks / "getent",
-        f"""if [ "$1" = group ]; then printf 'staff:x:50:{members}\\n'
-else printf 'root:x:0:0::/root:/bin/bash\\nalice:x:1000:1000::/home/alice:/bin/bash\\n'; fi
-""",
-    )
-    _executable(mocks / "getfacl", f"printf '%s\\n' 'user::rwx' 'group::rwx' {shlex.quote(acl)}\n")
     result = _run_sourced(f"PATH={shlex.quote(str(mocks))}:$PATH; trusted_directory /usr/local")
     assert (result.returncode == 0) is accepted
 
@@ -597,23 +589,6 @@ def test_resolve_runuser_fails_with_actionable_error(tmp_path: Path) -> None:
 
 
 @linux_only
-def test_linked_parent_detects_ancestor_symlinks(tmp_path: Path) -> None:
-    real_dir = tmp_path / "real"
-    real_dir.mkdir()
-    link_dir = tmp_path / "linked"
-    link_dir.symlink_to(real_dir)
-    home = link_dir / "alice"
-    ok_home = tmp_path / "plain/alice"
-    ok_home.mkdir(parents=True)
-    res = _run_sourced(
-        f"linked_parent {shlex.quote(str(home))} && echo linked; "
-        f"linked_parent {shlex.quote(str(ok_home))} || echo plain"
-    )
-    assert res.returncode == 0, res.stderr
-    assert res.stdout == "linked\nplain\n"
-
-
-@linux_only
 def test_remove_blocks_linked_parent_and_records_failure_on_rm_error(tmp_path: Path) -> None:
     real_dir = tmp_path / "real"
     real_dir.mkdir()
@@ -622,10 +597,14 @@ def test_remove_blocks_linked_parent_and_records_failure_on_rm_error(tmp_path: P
     link_dir = tmp_path / "linked"
     link_dir.symlink_to(real_dir)
 
-    res = _run_sourced(f"remove {shlex.quote(str(link_dir / 'keep.txt'))}; echo failures=$failures")
+    res = _run_sourced(
+        f"linked_parent {shlex.quote(str(link_dir / 'keep.txt'))} && echo linked; "
+        f"linked_parent {shlex.quote(str(target))} || echo plain; "
+        f"remove {shlex.quote(str(link_dir / 'keep.txt'))}; echo failures=$failures"
+    )
     assert res.returncode == 0
     assert "linked parent" in res.stderr
-    assert "failures=1" in res.stdout
+    assert res.stdout == "linked\nplain\nfailures=1\n"
     assert target.exists()
 
     # Failure in rm must record failure and continue instead of aborting under set -e.
@@ -657,6 +636,17 @@ def test_policy_file_has_ug_ref_patterns(tmp_path: Path) -> None:
     assert (
         _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(local_ug_policy))}").returncode == 0
     )
+    for content, expected in (
+        ('command = "ug pip install foo"', False),
+        (json.dumps({"command": ["ug", "unrelated"]}), False),
+        (json.dumps({"command": ["ug", "mcp-proxy"]}, indent=2), True),
+        ('command = "ug pi"', True),
+    ):
+        policy = tmp_path / "argv-policy"
+        policy.write_text(content)
+        assert (
+            _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(policy))}").returncode == 0
+        ) is expected
     linked_policy = tmp_path / "linked-policy.toml"
     linked_policy.symlink_to(announcement)
     assert _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(linked_policy))}").returncode != 0
@@ -1308,6 +1298,78 @@ def test_manifest_is_preserved_even_after_successful_user_revert(
     assert (root / "usr/local/unity-gateway/tools").exists()
 
 
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "absent",
+        "manifest",
+        "manifest-link",
+        "parent-link",
+        "non-directory",
+        "switch-fails",
+        "python-untrusted",
+    ],
+)
+@linux_only
+def test_manifest_inspection_runs_as_user_and_fails_closed(
+    sandbox: dict[str, object], tmp_path: Path, scenario: str
+) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    state = home / ".ucode"
+    state.mkdir(parents=True)
+    backups = state / "managed-backups"
+    if scenario == "parent-link":
+        target = tmp_path / "backups"
+        target.mkdir()
+        backups.symlink_to(target)
+    elif scenario == "non-directory":
+        backups.write_text("not a directory")
+    elif scenario in {"manifest", "manifest-link"}:
+        backups.mkdir()
+        manifest = backups / "manifest.json"
+        if scenario == "manifest":
+            manifest.write_text("{}")
+        else:
+            manifest.symlink_to(tmp_path / "missing-manifest")
+    runuser = Path("/bin/false") if scenario == "switch-fails" else sandbox["mocks"] / "runuser"
+    snippet = (
+        f"RUNUSER_BIN={shlex.quote(str(runuser))}; "
+        f"SETSID_BIN={shlex.quote(str(sandbox['mocks'] / 'setsid'))}; "
+        + ("trusted_binary() { return 1; }; " if scenario == "python-untrusted" else "")
+        + f"user_has_managed_backup_manifest alice {shlex.quote(str(home))}"
+    )
+    res = _run_sandbox_sourced(sandbox, snippet)
+    assert (res.returncode == 0) is (scenario != "absent")
+
+
+@pytest.mark.parametrize("late_manifest", [False, True])
+@linux_only
+def test_user_manifest_check_preserves_backups_hidden_from_root(
+    sandbox: dict[str, object], late_manifest: bool
+) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    (home / ".ucode").mkdir(parents=True)
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+    manifest = home / ".ucode/managed-backups/manifest.json"
+    if late_manifest:
+        override = f"user_has_managed_backup_manifest() {{ mkdir -p {shlex.quote(str(manifest.parent))}; touch {shlex.quote(str(manifest))}; return 1; }}"
+    else:
+        override = "user_has_managed_backup_manifest() { return 0; }"
+    res = _run_main(
+        sandbox,
+        args="--skip-revert --purge-agent-settings --user alice",
+        body=_trusted_binaries(ug_target) + "\n" + override,
+    )
+    assert res.returncode == 1
+    assert (home / ".ucode").exists() and ug_bin.exists()
+    if late_manifest:
+        assert manifest.exists()
+
+
 @linux_only
 def test_sandboxed_sudo_user_defaults_to_invoking_user(sandbox: dict[str, object]) -> None:
     """Without --user/--all-users, SUDO_USER selects only that user's profile."""
@@ -1315,7 +1377,7 @@ def test_sandboxed_sudo_user_defaults_to_invoking_user(sandbox: dict[str, object
     alice_home = root / "home/alice"
     (alice_home / ".ucode").mkdir(parents=True)
     bob_home = root / "home/bob"
-    bob_home.mkdir()
+    (bob_home / ".ucode").mkdir(parents=True)
     _set_users(sandbox, [("alice", 502, str(alice_home)), ("bob", 503, str(bob_home))])
     _install_id(sandbox["mocks"], {"alice": 502, "bob": 503})  # type: ignore[arg-type]
     ug_target, ug_bin = _sandbox_ug(root)
@@ -1326,10 +1388,10 @@ def test_sandboxed_sudo_user_defaults_to_invoking_user(sandbox: dict[str, object
         env={"SUDO_USER": "alice"},
         body=_trusted_binaries(ug_target) + "\n" + _stub_user_command(),
     )
-    assert res.returncode == 0, res.stderr
+    assert res.returncode == 1
     assert not (alice_home / ".ucode").exists()
-    assert bob_home.exists()
-    assert not ug_bin.exists()
+    assert (bob_home / ".ucode").exists()
+    assert ug_bin.exists()
 
 
 @linux_only
@@ -2081,6 +2143,35 @@ def test_sandboxed_remove_mdm_tools_preserves_foreign_node_symlink(
 
 
 @linux_only
+def test_remove_mdm_tools_preserves_custom_npm_companion(sandbox: dict[str, object]) -> None:
+    setup = _mdm_tools_sandbox(sandbox)
+    root, prefix, bin_dir, modules = (
+        setup["root"],
+        setup["prefix"],
+        setup["bin_dir"],
+        setup["modules"],
+    )
+    foreign = root / "opt/custom/lib/node_modules/@anthropic-ai/claude-code/cli.js"
+    foreign.parent.mkdir(parents=True)
+    foreign.write_text("custom")
+    link = bin_dir / "claude"
+    link.unlink()
+    link.symlink_to(foreign)
+    shutil.rmtree(modules / "@anthropic-ai/claude-code")
+    ug_target = prefix / "tools/unity-gateway/bin/ug"
+    trusted = _trusted_binaries(
+        ug_target, bin_dir / "node", bin_dir / "npm", bin_dir / "claude", bin_dir / "codex"
+    )
+    res = _run_main(
+        sandbox, args="--user alice --remove-mdm-tools", body=trusted + "\n" + _stub_user_command()
+    )
+    assert res.returncode == 0, res.stderr
+    assert link.is_symlink() and link.readlink() == foreign
+    assert foreign.read_text() == "custom"
+    assert not (prefix / "node").exists()
+
+
+@linux_only
 def test_sandboxed_remove_mdm_tools_without_deployment_warns(
     sandbox: dict[str, object],
 ) -> None:
@@ -2094,7 +2185,7 @@ def test_sandboxed_remove_mdm_tools_without_deployment_warns(
     res = _run_main(
         sandbox,
         args="--user alice --remove-mdm-tools",
-        body="trusted_binary() { return 1; }\n" + _stub_user_command(),
+        body=_trusted_binaries() + "\n" + _stub_user_command(),
     )
     assert res.returncode == 0, res.stderr
     assert "Skipping --remove-mdm-tools: no MDM deployment found" in res.stderr
@@ -2206,6 +2297,7 @@ if [ "$1 $2" = "tool uninstall" ]; then exit 1; fi
     res = _run_main(sandbox, args="--all-users", body=_trusted_binaries(ug_target, uv))
     assert res.returncode == 0, res.stderr
     assert "Could not uninstall machine uv tool unity-gateway" in res.stderr
+    assert not (root / "usr/local/unity-gateway/tools").exists()
 
 
 @linux_only
@@ -2283,6 +2375,46 @@ def test_failed_npm_uninstall_preserves_node_and_witness(sandbox: dict[str, obje
     assert (prefix / "node").exists() and witness.exists()
     assert (setup["modules"] / "@anthropic-ai/claude-code").exists()
     assert all((bin_dir / name).is_symlink() for name in ("node", "npm", "npx"))
+
+
+@linux_only
+def test_failed_system_npm_cleanup_records_witness_for_retry(sandbox: dict[str, object]) -> None:
+    setup = _mdm_tools_sandbox(sandbox)
+    prefix, bin_dir, modules = setup["prefix"], setup["bin_dir"], setup["modules"]
+    shutil.rmtree(prefix / "node")
+    for name in ("node", "npm", "npx"):
+        (bin_dir / name).unlink()
+    _executable(bin_dir / "node", "exit 0\n")
+    _executable(bin_dir / "npm", "exit 1\n")
+    ug_target = prefix / "tools/unity-gateway/bin/ug"
+    trusted = _trusted_binaries(
+        ug_target, bin_dir / "node", bin_dir / "npm", bin_dir / "claude", bin_dir / "codex"
+    )
+    body = trusted + "\ntrusted_directory() { return 0; }\n" + _stub_user_command()
+    first = _run_main(sandbox, args="--user alice --remove-mdm-tools", body=body)
+    witness = prefix / "uninstalled-mdm-tools.json"
+    assert first.returncode == 1
+    assert json.loads(witness.read_text()) == {"uninstalled": True}
+    assert prefix.exists() and (modules / "@anthropic-ai/claude-code").exists()
+    _executable(
+        bin_dir / "npm",
+        'if [ "$1" = uninstall ]; then\n'
+        f'  rm -rf -- {shlex.quote(str(modules))}/"$3"\n'
+        f'  case "$3" in @anthropic-ai/claude-code) rm -f {shlex.quote(str(bin_dir / "claude"))} ;; '
+        f"@openai/codex) rm -f {shlex.quote(str(bin_dir / 'codex'))} ;; esac\n"
+        "fi\n",
+    )
+    retry_body = (
+        _trusted_binaries(bin_dir / "node", bin_dir / "npm", bin_dir / "claude", bin_dir / "codex")
+        + "\ntrusted_directory() { return 0; }\n"
+        + _stub_user_command()
+    )
+    second = _run_main(sandbox, args="--user alice --remove-mdm-tools", body=retry_body)
+    assert second.returncode == 0, second.stderr
+    assert not witness.exists() and not prefix.exists()
+    assert not (modules / "@anthropic-ai/claude-code").exists()
+    assert not (bin_dir / "claude").exists()
+    assert (bin_dir / "node").exists() and (bin_dir / "npm").exists()
 
 
 @linux_only
@@ -2464,6 +2596,33 @@ def test_nss_without_enumeration_discovers_or_retains_home(
     assert "passwd 1501" in sandbox["getent_log"].read_text()  # type: ignore[attr-defined]
 
 
+@pytest.mark.parametrize("dangling", [False, True])
+@linux_only
+def test_unenumerated_symlink_home_retains_runtime(
+    sandbox: dict[str, object], dangling: bool
+) -> None:
+    root = sandbox["root"]
+    alice = root / "home/alice"
+    alice.mkdir(parents=True)
+    target = root / "mnt/bob"
+    if not dangling:
+        (target / ".ucode").mkdir(parents=True)
+    link = root / "home/bob"
+    link.symlink_to(target)
+    _set_users(sandbox, [("alice", 1500, str(alice))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(
+        sandbox, args="--all-users", body=_trusted_binaries(ug_target) + "\n" + _stub_user_command()
+    )
+    assert res.returncode == 1
+    assert link.is_symlink() and ug_bin.exists()
+    assert "Discovered symlinked home" in res.stderr
+    assert "bob" not in sandbox["runuser_log"].read_text().splitlines()
+    if not dangling:
+        assert (target / ".ucode").exists()
+
+
 @linux_only
 def test_home_discovery_deduplicates_linked_roots(sandbox: dict[str, object]) -> None:
     root = sandbox["root"]
@@ -2516,6 +2675,8 @@ def test_trusted_python_ignores_path_and_fails_closed_for_witness(
     assert result.returncode == 0 and result.stdout.strip() == "/expected"
     assert not ran.exists()
     setup = _mdm_tools_sandbox(sandbox)
+    _set_users(sandbox, [])
+    _install_id(sandbox["mocks"], {})
     prefix = setup["prefix"]
     ug_target = prefix / "tools/unity-gateway/bin/ug"
     trust = (
@@ -2525,7 +2686,7 @@ def test_trusted_python_ignores_path_and_fails_closed_for_witness(
     )
     result = _run_main(
         sandbox,
-        args="--user alice",
+        args="--all-users",
         body=trust + "\ntrusted_directory() { return 0; }\n" + _stub_user_command(),
     )
     assert result.returncode == (0 if trusted_python else 1), result.stderr
