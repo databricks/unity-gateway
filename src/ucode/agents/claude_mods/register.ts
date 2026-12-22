@@ -1374,12 +1374,7 @@ export function register(on: On, options: PluginOptions): void {
             if (!pane.isPlaced) throw new Error('Claude could not place the chooser pane');
           };
           await focusPane();
-          // Native honours a focus request only while the composer is empty, idle, and
-          // dialog-free, so a /model still settling gets it refused and the Select then
-          // draws no options. Re-ask for the keyboard on a short timer: the first ask is
-          // unconditional because native dismisses /model only after this callback, later
-          // asks stop once the pane holds the keyboard, and an exhausted observable wait
-          // recovers instead of leaving a chooser nobody can use.
+          // The first ask is unconditional: native dismisses /model only after this callback.
           const holdKeyboard = (attempt: number, panesSeen: boolean): void => {
             if (pendingChooser !== request) return;
             pendingSelection = $.clock.after(attempt === 1 ? 0 : CHOOSER_FOCUS_INTERVAL_MS, () => {

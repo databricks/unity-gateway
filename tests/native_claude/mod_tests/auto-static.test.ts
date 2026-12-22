@@ -22,6 +22,8 @@ const AUTO = {
     { model: OTHER, label: 'Haiku 4.5', autoModel: OTHER_ALIAS },
   ],
 };
+// Well past every chooser focus retry, so retry tuning does not change these tests.
+const CHOOSER_FOCUS_WINDOW_MS = 60_000;
 const OPTIONS = {
   ENABLE_SMART_ROUTING_V2: '0',
   ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
@@ -506,10 +508,10 @@ test('a refused focus request is re-asked until the pane holds the keyboard', {o
   await session.clock.advance(0);
   expect(session.keyboard.held).toBe(false);
   expect(session.opened.filter(id => id === 'auto-models').length).toBeGreaterThanOrEqual(2);
-  await session.clock.advance(250 * 25);
+  await session.clock.advance(CHOOSER_FOCUS_WINDOW_MS);
   expect(session.keyboard.held).toBe(true);
   const opens = session.opened.filter(id => id === 'auto-models').length;
-  await session.clock.advance(250 * (20 + 1));
+  await session.clock.advance(CHOOSER_FOCUS_WINDOW_MS);
   expect(session.opened.filter(id => id === 'auto-models').length).toBe(opens);
   await session.choose(OTHER);
   expect(session.store[AUTO.storeKey]).toBe(OTHER);
@@ -521,7 +523,7 @@ test('chooser focus that never lands recovers instead of leaving an empty choose
   session.keyboard.refusals = 1000;
   await $.command.run({command:'auto', args:''});
   await session.clock.advance(0);
-  await session.clock.advance(250 * (20 + 1));
+  await session.clock.advance(CHOOSER_FOCUS_WINDOW_MS);
   expect(session.toasts.at(-1)).toContain('Try /model auto');
   expect(session.closed).toContain('auto-models');
   session.keyboard.refusals = 0;
@@ -537,8 +539,8 @@ test('an unusable ui.panes answer still re-asks for focus without recovering', {
   await $.command.run({command:'auto', args:''});
   await session.clock.advance(0);
   const opens = session.opened.filter(id => id === 'auto-models').length;
-  await session.clock.advance(250 * (20 + 1));
-  expect(session.opened.filter(id => id === 'auto-models').length).toBeGreaterThanOrEqual(opens);
+  await session.clock.advance(CHOOSER_FOCUS_WINDOW_MS);
+  expect(session.opened.filter(id => id === 'auto-models').length).toBeGreaterThan(opens);
   expect(session.toasts).toEqual([]);
   expect(session.closed).not.toContain('auto-models');
   session.keyboard.broken = false;
@@ -556,7 +558,7 @@ test('a chooser that holds the keyboard does not re-ask for it', {options:OPTION
   // The first ask re-opens once whatever the focus state is (native dismisses /model
   // only after the callback); a chooser that already holds the keyboard re-asks never again.
   expect(session.opened.filter(id => id === 'auto-models').length - opens).toBe(1);
-  await session.clock.advance(250 * 25);
+  await session.clock.advance(CHOOSER_FOCUS_WINDOW_MS);
   expect(session.opened.filter(id => id === 'auto-models').length - opens).toBe(1);
   await session.choose(OTHER);
   expect(session.store[AUTO.storeKey]).toBe(OTHER);
