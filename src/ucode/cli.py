@@ -3881,6 +3881,7 @@ def auth_token_cmd(
         and normalize_workspace_url(saved_workspace) == normalize_workspace_url(workspace)
     )
     saved_oauth = state.get("custom_oauth")
+    saved_cli_profile = None
     if (
         uses_saved_choices
         and explicit_host
@@ -3894,7 +3895,7 @@ def auth_token_cmd(
         client_id = saved_oauth["client_id"]
         redirect_url = saved_oauth.get("redirect_url") or None
         scopes = ",".join(saved_oauth["scopes"])
-        profile = saved_oauth.get("profile") or None
+        profile = saved_cli_profile = saved_oauth.get("profile") or None
     if profile is None and uses_saved_choices:
         profile = state.get("profile")
     if client_id is None and (use_pat or (uses_saved_choices and state.get("use_pat"))):
@@ -3921,6 +3922,8 @@ def auth_token_cmd(
                 ),
                 scopes=scopes.split(","),
                 profile=profile,
+                # A saved custom-OAuth login lives in its CLI profile, as for a launch's token.
+                use_saved_cli_profile=saved_cli_profile is not None,
                 force_refresh=force_refresh,
             )
         else:

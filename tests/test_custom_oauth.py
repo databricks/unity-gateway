@@ -275,6 +275,7 @@ class TestCustomClientCommand:
             redirect_url="http://localhost:41735/callback",
             scopes=["offline_access", "catalog.catalogs:read"],
             profile="saved",
+            use_saved_cli_profile=False,
             force_refresh=True,
         )
 
