@@ -4073,18 +4073,17 @@ def provision_codex_routing_hooks() -> None:
     )
 
 
-@app.command("codex-router-hook", hidden=True)
-def codex_router_hook_cmd(
+def _run_codex_router_hook(
     event: str,
-    host: Annotated[str | None, typer.Option("--host")] = None,
-    profile: Annotated[str | None, typer.Option("--profile")] = None,
-    use_pat: Annotated[bool, typer.Option("--use-pat")] = False,
-    model: Annotated[list[str] | None, typer.Option("--model")] = None,
-    provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
-    model_location: Annotated[str | None, typer.Option("--model-location", hidden=True)] = None,
-    workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+    host: str | None = None,
+    profile: str | None = None,
+    use_pat: bool = False,
+    model: list[str] | None = None,
+    provider: str | None = None,
+    model_location: str | None = None,
+    workspace_id: str | None = None,
+    route_decision_provider: Callable[..., Any] | None = None,
 ) -> None:
-    """Run a Codex smart-routing lifecycle hook."""
     if host and workspace_id:
         pin(host, workspace_id)
     import json
@@ -4168,15 +4167,17 @@ def codex_router_hook_cmd(
         if not host:
             return
         deadline = time.monotonic() + smart_routing_routing.SPAWN_ROUTE_BUDGET_S
-        token = smart_routing_routing.run_within(
-            deadline,
-            lambda: _router_hook_token(host, profile, use_pat, deadline),
-        )
-        if token:
+        token = None
+        if route_decision_provider is None:
+            token = smart_routing_routing.run_within(
+                deadline,
+                lambda: _router_hook_token(host, profile, use_pat, deadline),
+            )
+        if token or route_decision_provider is not None:
             output = route_pre_tool_use(
                 payload,
                 workspace=host,
-                token=token,
+                token=token or "",
                 available_models=model or [],
                 audit_decision=True,
                 show_notice=show_subagent_model,
@@ -4184,12 +4185,37 @@ def codex_router_hook_cmd(
                     provider=provider, model_location=model_location
                 ),
                 deadline=deadline,
+                route_decision_provider=route_decision_provider,
                 **({"provider": provider} if provider else {}),
             )
     record_spawn(payload, output, environment)
     output = stamp_spawn(payload, enabled=enabled, output=output)
     if output is not None:
         sys.stdout.write(json.dumps(output))
+
+
+@app.command("codex-router-hook", hidden=True)
+def codex_router_hook_cmd(
+    event: str,
+    host: Annotated[str | None, typer.Option("--host")] = None,
+    profile: Annotated[str | None, typer.Option("--profile")] = None,
+    use_pat: Annotated[bool, typer.Option("--use-pat")] = False,
+    model: Annotated[list[str] | None, typer.Option("--model")] = None,
+    provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
+    model_location: Annotated[str | None, typer.Option("--model-location", hidden=True)] = None,
+    workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+) -> None:
+    """Run a Codex smart-routing lifecycle hook."""
+    _run_codex_router_hook(
+        event,
+        host=host,
+        profile=profile,
+        use_pat=use_pat,
+        model=model,
+        provider=provider,
+        model_location=model_location,
+        workspace_id=workspace_id,
+    )
 
 
 @app.command("smart-router-describe", hidden=True)

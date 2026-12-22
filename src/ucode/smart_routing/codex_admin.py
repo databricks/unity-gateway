@@ -506,7 +506,7 @@ def main() -> None:
     except (OSError, ValueError):
         return
     from ucode import databricks, tls
-    from ucode.smart_routing import orchestrator
+    from ucode.smart_routing import codex_route_ipc, orchestrator
     from ucode.workspace import pin, split_workspace_key
 
     databricks._DISCOVERED_DATABRICKS_CLIS_ORDERED = [
@@ -517,9 +517,9 @@ def main() -> None:
     if workspace_id:
         pin(host, workspace_id)
     if operation == "route-subagent":
-        from ucode.cli import codex_router_hook_cmd
+        from ucode.cli import _run_codex_router_hook
 
-        codex_router_hook_cmd(
+        _run_codex_router_hook(
             operation,
             host=launch["host"],
             profile=launch["profile"],
@@ -528,6 +528,7 @@ def main() -> None:
             model_location=launch["model_location"],
             model=launch["models"],
             workspace_id=workspace_id,
+            route_decision_provider=codex_route_ipc.decision_provider_from_environment("subagent"),
         )
         return
     if not orchestrator.feature_enabled(agent="codex"):
@@ -545,6 +546,7 @@ def main() -> None:
             payload,
             agent="codex",
             launch={**launch, "started_at": started_at} if launch["prompt_route_launch"] else None,
+            route_decision_provider=codex_route_ipc.decision_provider_from_environment("prompt"),
         )
     except (OSError, ValueError):
         return

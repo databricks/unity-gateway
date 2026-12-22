@@ -64,6 +64,7 @@ from ucode.constants import (
 from ucode.custom_oauth import (
     custom_oauth_cli_enabled,
     launch_token,
+    launch_token_uses_bearer_command,
     state_cli_profile,
 )
 from ucode.databricks import (
@@ -2550,7 +2551,7 @@ def launch_codex(
         overlay = dict(launch_config)
         if not app_server_launch:
             overlay["model"] = start_model
-    from ucode.smart_routing import codex_admin
+    from ucode.smart_routing import codex_admin, codex_route_ipc
 
     overlay["hooks"] = (
         {}
@@ -2678,9 +2679,31 @@ def launch_codex(
         if managed_hooks
         else None
     )
+    route_ipc_server = None
+    if (
+        managed_launch is not None
+        and os.environ.get(codex_admin.ISAAC_ROUTING_ENV) == "1"
+        and launch_token_uses_bearer_command(state)
+    ):
+        route_ipc_server = codex_route_ipc.CodexRouteDecisionServer(json.loads(managed_launch))
+        try:
+            route_ipc_server.start()
+        except (OSError, RuntimeError, ValueError) as exc:
+            metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+            print_warning(
+                "Could not start private Codex route selection; using launch-time routing hooks."
+            )
+            route_ipc_server = None
+            managed_hooks = False
+            managed_launch = None
+            overlay.pop(f"shell_environment_policy.set.{codex_admin.LAUNCH_ENV}", None)
+            overlay["hooks"] = _v2_hooks(
+                state, available_models, prompt_route_launch=prompt_route.route_options
+            )
     if managed_launch is not None:
         overlay[f"shell_environment_policy.set.{codex_admin.LAUNCH_ENV}"] = managed_launch
     with (
+        codex_route_ipc.managed_route_ipc_environment(route_ipc_server),
         managed_codex_launch_env(managed_launch),
         _codex_session_files(session_env_path, session_file_writes),
         _codex_savings_launch(
@@ -2713,7 +2736,11 @@ def launch_codex(
                 except (OSError, RuntimeError) as exc:
                     metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
                     print_warning("Could not record app-server cleanup ownership for this launch.")
-            exec_or_spawn([binary, *config_args, *tool_args])
+            argv = [binary, *config_args, *tool_args]
+            if route_ipc_server is not None:
+                exec_or_spawn(argv, wait_for_exit=True)
+            else:
+                exec_or_spawn(argv)
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()
         app_server_url = _loopback_websocket_url(app_port)

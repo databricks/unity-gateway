@@ -12,9 +12,15 @@ routing is off. The admin hook-provisioning command tests fixed-hook merging, pr
 administrator hooks and restrictions, idempotence, and refusal when hooks are disabled by policy.
 Existing app-server handoff coverage checks one hook source; policy/runtime failure cases also
 cover explicit presets.
-Managed Codex launch regressions also check that external-command auth stays on the unprivileged
-launch-time hook path, protected hooks ignore inherited auth commands and `PATH`, and pre-opt-in
-launch records remain readable.
+Managed Codex launch regressions cover external-command auth through a private, per-launch
+route-only channel: workspace, profile, provider and offered models stay launch-pinned; the hook
+gets a routing DTO without a bearer; refresh-time requests remain isolated; and explicit routing
+off and HTTP denials remain effective. Protected hooks still ignore inherited auth commands and
+`PATH`. Root and real/effective UID/GID mismatches refuse IPC. A real POSIX parent/child test checks
+direct app-server cleanup after owner-only `SIGTERM` and terminal `SIGINT`; TUI and direct app-server
+component tests check channel lifetime and cleanup. Pre-opt-in launch records remain readable.
+The checks use controlled routing responses and do not exercise a live Isaac TES runtime or a live
+workspace.
 `test_codex_owner_contract.py` covers a slow CLI probe consuming part of the managed prompt hook's routing budget.
 CLI tests cover the ordinary Codex launch after a hook policy disables routing or its
 runtime check times out. The ordinary configure tests check that an invalid hook list leaves the

@@ -2995,10 +2995,12 @@ def launch_relay_and_routing(
                     AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
                 )
             if routed:
-                from ucode.smart_routing import codex_admin
+                from ucode.smart_routing import codex_admin, codex_route_ipc
 
                 external_auth = launch_token_uses_bearer_command(state)
-                managed_hooks = codex_admin.available() and not external_auth
+                managed_hooks = codex_admin.available() and (
+                    not external_auth or (isaac_marked_launch and codex_route_ipc.is_supported())
+                )
                 return replace(auth, managed_hooks=managed_hooks)
         except (OSError, RuntimeError, ValueError, SubprocessError) as exc:
             if routed and not provider and not parent_schema:

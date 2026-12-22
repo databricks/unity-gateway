@@ -20,7 +20,7 @@ import time
 from contextlib import redirect_stdout, suppress
 
 from ucode import custom_oauth, tls
-from ucode.constants import AGENT_CLAUDE
+from ucode.constants import AGENT_CLAUDE, AGENT_CODEX
 from ucode.databricks import ensure_pat_bearer
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing.attachment_context import ROUTE_REQUEST_RESERVE_S
@@ -245,29 +245,67 @@ def router_hook_token(
 
 
 def prompt_route_decision(
-    payload, agent, host, profile, use_pat, models, provider, started_at=None
+    payload,
+    agent,
+    host,
+    profile,
+    use_pat,
+    models,
+    provider,
+    started_at=None,
+    *,
+    route_decision_provider=None,
 ):
     """Bound the Claude prompt route even if a dependency ignores its timeout."""
     start = started_at if started_at is not None else time.monotonic()
     deadline = _routing_deadline(start)
     if agent != AGENT_CLAUDE:
         return _prompt_route_decision(
-            payload, agent, host, profile, use_pat, models, provider, deadline
+            payload,
+            agent,
+            host,
+            profile,
+            use_pat,
+            models,
+            provider,
+            deadline,
+            route_decision_provider=route_decision_provider,
         )
     deadline = min(deadline, start + CLAUDE_PROMPT_ROUTE_BUDGET_S)
     return run_with_deadline(
         lambda: _prompt_route_decision(
-            payload, agent, host, profile, use_pat, models, provider, deadline
+            payload,
+            agent,
+            host,
+            profile,
+            use_pat,
+            models,
+            provider,
+            deadline,
+            route_decision_provider=route_decision_provider,
         ),
         deadline,
         message="Claude prompt routing timed out at its deadline",
     )
 
 
-def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provider, deadline):
+def _prompt_route_decision(
+    payload,
+    agent,
+    host,
+    profile,
+    use_pat,
+    models,
+    provider,
+    deadline,
+    *,
+    route_decision_provider=None,
+):
     """Resolve a decision before the supplied absolute deadline."""
     prompt = payload.get("prompt")
-    if agent == AGENT_CLAUDE:
+    if agent == AGENT_CODEX and route_decision_provider is not None:
+        token = None
+    elif agent == AGENT_CLAUDE:
         token = (
             router_hook_token(
                 host, profile, use_pat, refresh_deadline(deadline), allow_short_refresh=True
@@ -277,7 +315,12 @@ def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provi
         )
     else:
         token = router_hook_token(host, profile, use_pat, deadline) if host else None
-    if not (host and token and isinstance(prompt, str) and prompt.strip()):
+    if not (
+        host
+        and (token or (agent == AGENT_CODEX and route_decision_provider is not None))
+        and isinstance(prompt, str)
+        and prompt.strip()
+    ):
         return None
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -302,6 +345,8 @@ def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provi
     if remaining <= 0:
         return None
     if agent == AGENT_CLAUDE:
+        if not isinstance(token, str):
+            return None
         decision, _ = v2.request_claude_routing_decision(
             host,
             token,
@@ -314,6 +359,15 @@ def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provi
             timeout=min(ROUTE_SELECTION_TIMEOUT_S, remaining),
         )
         return decision if time.monotonic() < deadline else None
+    if route_decision_provider is not None:
+        decision, _reason = route_decision_provider(
+            prompt,
+            models,
+            attachment_context=attachments,
+        )
+        return decision if time.monotonic() < deadline else None
+    if not isinstance(token, str):
+        return None
     from ucode.smart_routing.codex_routing import request_routing_decision
 
     decision, _ = request_routing_decision(

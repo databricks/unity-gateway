@@ -137,9 +137,11 @@ def test_launch_record_rejects_unrecognized_fields():
         codex_admin._validate_launch(launch)
 
 
-def test_isaac_external_command_auth_stays_on_unprivileged_hooks(monkeypatch):
+def test_isaac_external_command_auth_uses_scoped_route_ipc(monkeypatch):
     from ucode.agents import codex
+    from ucode.smart_routing import codex_route_ipc
 
+    monkeypatch.setattr(codex_route_ipc, "is_supported", lambda: True)
     monkeypatch.setattr(codex_admin, "available", lambda: True)
     monkeypatch.setattr(codex, "agent_version", lambda *_a, **_kw: "0.171.0")
     monkeypatch.setenv(codex_admin.ISAAC_ROUTING_ENV, "1")
@@ -158,7 +160,7 @@ def test_isaac_external_command_auth_stays_on_unprivileged_hooks(monkeypatch):
         workspace_routing_enabled=False,
     )
 
-    assert auth.managed_hooks is False
+    assert auth.managed_hooks is codex_route_ipc.is_supported()
 
 
 def test_isaac_routed_launch_uses_provisioned_hooks_with_native_auth(monkeypatch):
@@ -198,6 +200,8 @@ def test_launch_env_and_toggle_remain_scoped(tmp_path, monkeypatch):
 
 
 def test_dispatch_uses_fixed_cli_and_launch_data(tmp_path, monkeypatch):
+    from ucode.smart_routing import codex_route_ipc
+
     monkeypatch.setattr(codex_admin, "_owns_hook", lambda _pid: True)
     monkeypatch.setattr(codex_admin, "_protected_cli", lambda _path: None)
     monkeypatch.setattr(codex_admin, "_protected_runtime", lambda _path, **_kw: None)
@@ -206,6 +210,10 @@ def test_dispatch_uses_fixed_cli_and_launch_data(tmp_path, monkeypatch):
     monkeypatch.setenv(codex_admin.ISAAC_ROUTING_ENV, "1")
     monkeypatch.setenv("PATH", "/untrusted/bin:/usr/bin")
     monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", "/untrusted/auth/mint")
+    route_ipc_configuration = json.dumps(
+        {"socket": "/tmp/ug-codex-route-test/route.sock", "capability": "a" * 43}
+    )
+    monkeypatch.setenv(codex_route_ipc.ROUTE_IPC_ENV, route_ipc_configuration)
     monkeypatch.setenv(
         codex_admin.LAUNCH_ENV,
         codex_admin.launch_data(
@@ -218,10 +226,16 @@ def test_dispatch_uses_fixed_cli_and_launch_data(tmp_path, monkeypatch):
 
     def capture_hook(event, **kwargs):
         calls.append(
-            (event, kwargs, os.environ.get("DATABRICKS_BEARER_COMMAND"), os.environ["PATH"])
+            (
+                event,
+                kwargs,
+                os.environ.get("DATABRICKS_BEARER_COMMAND"),
+                os.environ["PATH"],
+                os.environ.get(codex_route_ipc.ROUTE_IPC_ENV),
+            )
         )
 
-    monkeypatch.setattr(cli, "codex_router_hook_cmd", capture_hook)
+    monkeypatch.setattr(cli, "_run_codex_router_hook", capture_hook)
     from ucode import databricks, tls
 
     monkeypatch.setattr(tls, "apply", lambda: None)
@@ -235,7 +249,51 @@ def test_dispatch_uses_fixed_cli_and_launch_data(tmp_path, monkeypatch):
     assert calls[0][1]["model"] == ["model"]
     assert calls[0][2] is None
     assert calls[0][3] == str(codex_admin.Path(CLI).parent)
+    assert calls[0][4] == route_ipc_configuration
+    assert callable(calls[0][1]["route_decision_provider"])
+    assert os.environ[codex_route_ipc.ROUTE_IPC_ENV] == route_ipc_configuration
     assert databricks.databricks_cli_path() == str(codex_admin.Path(CLI))
+
+
+def test_public_router_hook_does_not_read_caller_route_ipc(monkeypatch):
+    from ucode.smart_routing import codex_metadata, codex_route_ipc, codex_routing, codex_savings
+
+    monkeypatch.setenv(
+        codex_route_ipc.ROUTE_IPC_ENV,
+        json.dumps({"socket": "/caller/socket", "capability": "a" * 43}),
+    )
+    monkeypatch.setattr(
+        codex_route_ipc,
+        "decision_provider_from_environment",
+        lambda *_args: pytest.fail("ordinary CLI entrypoint must not consume route IPC"),
+    )
+    monkeypatch.setattr(
+        cli,
+        "effective_environment",
+        lambda **_kwargs: {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1"},
+    )
+    monkeypatch.setattr(cli.smart_routing_v2, "smart_routing_enabled", lambda *_a, **_kw: True)
+    monkeypatch.setattr(cli.smart_routing_config, "subagent_model_visible", lambda *_a: False)
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_a, **_kw: None)
+    monkeypatch.setattr(codex_routing, "is_spawn_agent_tool", lambda _name: True)
+    monkeypatch.setattr(
+        codex_routing,
+        "route_pre_tool_use",
+        lambda *_a, **_kw: pytest.fail("untrusted launch must not use the supplied endpoint"),
+    )
+    monkeypatch.setattr(codex_savings, "record_spawn", lambda *_a, **_kw: None)
+    monkeypatch.setattr(codex_metadata, "stamp_spawn", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        cli.sys,
+        "stdin",
+        io.TextIOWrapper(
+            io.BytesIO(
+                json.dumps({"tool_name": "spawn_agent", "tool_input": {"task": "test"}}).encode()
+            )
+        ),
+    )
+
+    cli.codex_router_hook_cmd("route-subagent", host=WS, model=["model"])
 
 
 @pytest.mark.parametrize(
@@ -299,7 +357,7 @@ def test_managed_wait_cap_without_readable_controls(
             "",
             None,
             None,
-            False,
+            True,
             False,
             True,
             id="isaac-external-command",
@@ -372,9 +430,10 @@ def test_app_server_uses_one_hook_source(
     monkeypatch.setenv("UG_SKIP_CODEX_CATALOG_BUILD", "1")
     captured = {}
 
-    def handoff(argv):
+    def handoff(argv, **kwargs):
         captured["argv"] = argv
         captured["launch"] = os.environ.get(codex_admin.LAUNCH_ENV)
+        captured["wait_for_exit"] = kwargs.get("wait_for_exit", False)
         assert os.environ["DATABRICKS_BEARER_COMMAND"] == command
         raise SystemExit(0)
 
@@ -416,6 +475,9 @@ def test_app_server_uses_one_hook_source(
         assert captured["launch"] is None
     assert any("hooks.PreToolUse=" in arg for arg in captured["argv"]) is (not managed)
     assert os.environ[codex_admin.LAUNCH_ENV] == "outer-session"
+    assert captured["wait_for_exit"] is bool(
+        isaac_routed_launch and command and not bearer and custom_oauth is None
+    )
 
 
 def test_rejects_script_as_databricks_cli(tmp_path, monkeypatch):

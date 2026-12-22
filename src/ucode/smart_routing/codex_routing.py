@@ -170,6 +170,7 @@ def route_pre_tool_use(
     show_notice: bool = True,
     bundled_catalog: bool = True,
     deadline: float | None = None,
+    route_decision_provider: Callable[..., tuple[RoutingDecision | None, str | None]] | None = None,
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
     if deadline is None:
@@ -265,18 +266,27 @@ def route_pre_tool_use(
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return routing.BUDGET_SPENT
-                decision, reason = request_routing_decision(
-                    workspace,
-                    token,
-                    task,
-                    available_models,
-                    timeout=min(request_timeout, remaining),
-                    attribution_headers=attribution,
-                    policy_version=policy_version,
-                    latest_user_instruction=user_instruction,
-                    attachment_context=attachments,
-                    **({"provider": provider} if provider else {}),
-                )
+                if route_decision_provider is not None:
+                    decision, reason = route_decision_provider(
+                        task,
+                        available_models,
+                        session_id=payload.get("session_id"),
+                        agent_id=payload.get("agent_id") or payload.get("session_id"),
+                        attachment_context=attachments,
+                    )
+                else:
+                    decision, reason = request_routing_decision(
+                        workspace,
+                        token,
+                        task,
+                        available_models,
+                        timeout=min(request_timeout, remaining),
+                        attribution_headers=attribution,
+                        policy_version=policy_version,
+                        latest_user_instruction=user_instruction,
+                        attachment_context=attachments,
+                        **({"provider": provider} if provider else {}),
+                    )
             # An in-budget pick is an answer, so its refusal is enforced even if the gate lands late.
             if commit(deadline, lambda: True):
                 settled = (task, decision) if decision is not None else None
