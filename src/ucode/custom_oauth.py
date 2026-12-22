@@ -19,7 +19,6 @@ from ucode.databricks import (
     external_bearer_configured,
     get_databricks_token,
     has_valid_databricks_auth,
-    resolve_databricks_cli,
     run,
     save_databricks_cli_oauth_profile,
 )
@@ -173,7 +172,7 @@ def ensure_custom_oauth_cli_token(
     if on_login is not None:
         on_login()
     login_args = [
-        resolve_databricks_cli(databricks_cli_path()),
+        databricks_cli_path(),
         "auth",
         "login",
         "--host",
