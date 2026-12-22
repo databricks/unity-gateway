@@ -3121,6 +3121,9 @@ def test_toggle_logs_validate_readable_model_labels(
     rendered_model,
     passes,
 ):
+    from ucode.agents.desktop.cowork_routing import NO_COMPLETED_REQUESTS, render_usage_report
+    from ucode.smart_routing.codex_savings import USAGE_UNAVAILABLE
+
     if selected_model == "encoded":
         selected_model = (
             "anthropic-aigw-115121115116101109.097105.103108109045053045051045102108097115104"
@@ -3142,6 +3145,30 @@ def test_toggle_logs_validate_readable_model_labels(
             output[0] = f"Smart Router is {action}"
         elif action == "logs":
             output[0] = "1 routed subagents this session abcd1234"
+        elif action == "usage":
+            tokens = dict.fromkeys(
+                ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h"), 1
+            )
+            row = {
+                "at": None,
+                "model": "child",
+                "baseline_model": "parent",
+                "actual": "0.01",
+                "baseline": "0.02",
+                "saved": "0.01",
+            }
+            output[0] = render_usage_report(
+                {
+                    "savings": {"saved": True, "amount": "$0.01", "percent": "50%"},
+                    "usage": {
+                        "actual": "0.01",
+                        "baseline": "0.02",
+                        "requests": [row],
+                        "models": [{"model": "child", "cost": "0.01", "tokens": tokens}],
+                        "request_history_complete": True,
+                    },
+                }
+            )
         else:
             assert action == "logs --id abcd1234"
             output[0] = f"### Routing decision abcd1234\n\n| Selected Model | {rendered_model} |"
@@ -3179,6 +3206,12 @@ def test_toggle_logs_validate_readable_model_labels(
         assert "logsDisplayVerified" not in report["togglePhases"][0]
         return
     tasks.run_session_toggles(desktop, task, report)
+    assert tasks.priced_usage_report(output[0])
+    assert not tasks.priced_usage_report(
+        output[0] + "\nSome requests may be missing; totals may be undercounted."
+    )
+    assert not tasks.priced_usage_report(USAGE_UNAVAILABLE)
+    assert not tasks.priced_usage_report(NO_COMPLETED_REQUESTS)
     assert [phase["action"] for phase in report["togglePhases"]] == ["off", "on"]
     assert all(
         phase["passed"] and phase["nativeCommandVerified"] and phase["logsDisplayVerified"]

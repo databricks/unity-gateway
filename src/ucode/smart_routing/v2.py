@@ -1259,6 +1259,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
     # These are imported by the entry point, so they ship beside it rather than as modules.
     for name in (
         "register.ts",
+        "usage.ts",
         "background-wait.ts",
         "auto-model.ts",
         "constants.ts",

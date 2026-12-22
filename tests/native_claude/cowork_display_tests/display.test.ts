@@ -1,3 +1,4 @@
+import type {On} from 'claude-code';
 import {expect, test} from 'claude-code/testing';
 
 const input = {prompt: 'Read invoice.txt', description: 'Read invoice', subagent_type: 'general-purpose', model: 'sonnet'};
@@ -81,6 +82,7 @@ for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 
     // Only the external router process and native host are controlled; run the real module.
     on('process.run', ($, e) => {
       const payload = JSON.parse(e.init.stdin);
+      if (payload.hook_event_name === 'NativeUsage') return {value: {exitCode: 0, stderr: '', stdout: payload.action === 'load' ? '{"snapshot":null}' : '{"ok":true}'}};
       if (payload.hook_event_name === 'NativeControl') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
       if (payload.hook_event_name === 'NativeDisplay') {
         traces.push(payload); return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
@@ -190,4 +192,182 @@ test('off discards a selection still returning from the router process', async (
   release();
   await call;
   expect(launched).toEqual([spawn('one')]);
+});
+
+async function finishUsageStep(stream: AsyncGenerator<any, any, any>) {
+  let item = await stream.next();
+  while (!item.done) item = await stream.next();
+  return item;
+}
+
+function usageHooks(on: On) {
+  on('session.id', () => ({value: 'session-one'}));
+  on('session.start', (_c, e) => ({cwd: e.cwd}));
+  on('turn.complete', (_c, e) => ({text: e.answer}));
+  on('command.register', () => ({value: undefined}));
+  on('env.get', () => ({value: undefined}));
+  on('env.set', () => ({value: undefined}));
+  on('clock.now', () => ({value: 1700000000000}));
+  on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"]}'}));
+}
+
+test('usage loads and drains saves across restart without blocking steps', async ($, on) => {
+  let loadStarted!: () => void, releaseLoad!: () => void, saveStarted!: () => void, releaseSave!: () => void, failedSave!: () => void;
+  const loading = new Promise<void>(resolve => { loadStarted = resolve; });
+  const loadGate = new Promise<void>(resolve => { releaseLoad = resolve; });
+  const saving = new Promise<void>(resolve => { saveStarted = resolve; });
+  const saveGate = new Promise<void>(resolve => { releaseSave = resolve; });
+  const failed = new Promise<void>(resolve => { failedSave = resolve; });
+  let firstLoad = true, firstSave = true, failNext = false;
+  let persisted: any = {version: 2, session_id: 'session-one', entries: [
+    {agent: 'main', baseline: 'main-model', served: 'main-model', usage: {input_tokens: 10}},
+  ], pending_steps: 0};
+  let report: any;
+  usageHooks(on);
+  on('process.run', async (_c, e) => {
+    const payload = JSON.parse(e.init.stdin);
+    if (payload.hook_event_name !== 'NativeUsage') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+    if (payload.action === 'load') {
+      if (firstLoad) { firstLoad = false; loadStarted(); await loadGate; }
+      return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({snapshot: persisted})}};
+    }
+    if (payload.action === 'save') {
+      if (firstSave) { firstSave = false; saveStarted(); await saveGate; }
+      if (failNext) { failNext = false; failedSave(); return {value: {exitCode: 0, stderr: '', stdout: '{}'}}; }
+      persisted = payload.snapshot;
+      return {value: {exitCode: 0, stderr: '', stdout: '{"ok":true}'}};
+    }
+    report = payload.snapshot;
+    persisted = report;
+    return {value: {exitCode: 0, stderr: '', stdout: '{"text":"priced"}'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 1}};
+  });
+  const first = finishUsageStep($.turn.step({turnId: 'first', index: 0, model: 'main-model', messageCount: 1} as any));
+  await loading;
+  expect((await first).done).toBe(true);
+  releaseLoad();
+  await $.turn.complete({answer: 'Done', isAborted: false});
+  await saving;
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  expect((await finishUsageStep($.turn.step({turnId: 'second', index: 0, model: 'main-model', messageCount: 1} as any))).done).toBe(true);
+  const pendingReport = $.command.run({command: 'smart-router', args: 'usage'});
+  releaseSave();
+  expect((await pendingReport).text).toBe('priced');
+  expect(report.entries[0].usage.input_tokens).toBe(12);
+  failNext = true;
+  await $.turn.complete({answer: 'Done', isAborted: false});
+  await failed;
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect(report.incomplete_usage).toBe(true);
+});
+
+test('usage retries a failed load and keeps completed steps', async ($, on) => {
+  let failures = 2, report: any;
+  let saved: any = {version: 2, session_id: 'session-one', entries: [
+    {agent: 'main', baseline: 'main-model', served: 'main-model', usage: {input_tokens: 10}},
+  ]};
+  usageHooks(on);
+  on('process.run', (_c, e) => {
+    const payload = JSON.parse(e.init.stdin);
+    if (payload.hook_event_name !== 'NativeUsage') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+    if (payload.action === 'load') {
+      if (failures-- > 0) return {value: {exitCode: 1, stderr: '', stdout: ''}};
+      return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({snapshot: saved, incomplete: saved === null})}};
+    }
+    report = saved = payload.snapshot;
+    return {value: {exitCode: 0, stderr: '', stdout: payload.action === 'save' ? '{"ok":true}' : '{"text":"priced"}'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 1}};
+  });
+  expect((await $.command.run({command: 'smart-router', args: 'usage'})).text).toContain('Retry');
+  await finishUsageStep($.turn.step({turnId: 'first', index: 0, model: 'main-model', messageCount: 1} as any));
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect((await $.command.run({command: 'smart-router', args: 'usage'})).text).toBe('priced');
+  expect(report.entries[0].usage.input_tokens).toBe(11);
+  saved = {version: 2, session_id: 'session-one', entries: [null]};
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  expect((await $.command.run({command: 'smart-router', args: 'usage'})).text).toBe('priced');
+  expect(report.entries).toEqual([]);
+  expect(report.incomplete_usage).toBe(true);
+  saved = null;
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect(report.incomplete_usage).toBe(true);
+});
+
+test('a resumed routed child waits for a failed restore to recover', async ($, on) => {
+  let releaseLoad!: () => void, loadStarted!: () => void, releaseChild!: () => void, childStarted!: () => void;
+  const loadGate = new Promise<void>(resolve => { releaseLoad = resolve; });
+  const loading = new Promise<void>(resolve => { loadStarted = resolve; });
+  const childGate = new Promise<void>(resolve => { releaseChild = resolve; });
+  const childRunning = new Promise<void>(resolve => { childStarted = resolve; });
+  let firstLoad = true, report: any;
+  let saved: any = {version: 2, session_id: 'session-one', entries: [],
+    routed_agents: ['resumed-child'], routed_baselines: {'resumed-child': 'parent-model'}};
+  usageHooks(on);
+  on('process.run', async (_c, e) => {
+    const payload = JSON.parse(e.init.stdin);
+    if (payload.hook_event_name !== 'NativeUsage') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+    if (payload.action === 'load') {
+      if (firstLoad) { firstLoad = false; loadStarted(); await loadGate; return {value: {exitCode: 1, stderr: '', stdout: ''}}; }
+      return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({snapshot: saved})}};
+    }
+    report = saved = payload.snapshot;
+    return {value: {exitCode: 0, stderr: '', stdout: payload.action === 'save' ? '{"ok":true}' : '{"text":"priced"}'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    childStarted(); await childGate;
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 3}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await loading;
+  const child = finishUsageStep($.turn.step({turnId: 'resumed', index: 0, agentId: 'resumed-child', model: 'child-model', messageCount: 1} as any));
+  await childRunning;
+  const failedReport = $.command.run({command: 'smart-router', args: 'usage'});
+  releaseLoad();
+  expect((await failedReport).text).toContain('Retry');
+  releaseChild();
+  await child;
+  expect((await $.command.run({command: 'smart-router', args: 'usage'})).text).toBe('priced');
+  expect(report.entries[0]).toMatchObject({agent: 'resumed-child', routed: true, baseline: 'parent-model', served: 'child-model', usage: {input_tokens: 3}});
+  expect(report.requests[0].entry).toMatchObject({routed: true, baseline: 'parent-model'});
+  expect(report.pending_steps).toBe(0);
+  expect(report.incomplete_usage).toBe(false);
+});
+
+test('a displaced child cannot start a stale save', async ($, on) => {
+  let releaseChild!: () => void, childStarted!: () => void;
+  const childGate = new Promise<void>(resolve => { releaseChild = resolve; });
+  const started = new Promise<void>(resolve => { childStarted = resolve; });
+  let persisted: any, released = false, staleSaves = 0;
+  usageHooks(on);
+  on('process.run', (_c, e) => {
+    const payload = JSON.parse(e.init.stdin);
+    if (payload.hook_event_name !== 'NativeUsage') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+    if (payload.action === 'load') return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({snapshot: persisted ?? null})}};
+    if (payload.action === 'save' && released) staleSaves += 1;
+    persisted = payload.snapshot;
+    return {value: {exitCode: 0, stderr: '', stdout: payload.action === 'save' ? '{"ok":true}' : '{"text":"priced"}'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    if (e.agentId) { childStarted(); await childGate; }
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 1}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  const child = finishUsageStep($.turn.step({turnId: 'old', index: 0, agentId: 'child', model: 'child-model', messageCount: 1} as any));
+  await started;
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await finishUsageStep($.turn.step({turnId: 'new', index: 0, model: 'main-model', messageCount: 1} as any));
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  released = true;
+  releaseChild();
+  await child;
+  await new Promise(resolve => setTimeout(resolve, 25));
+  expect(staleSaves).toBe(0);
+  expect(persisted.entries.map((entry: any) => entry.agent)).toEqual(['main']);
+  expect(persisted.incomplete_usage).toBe(true);
 });
