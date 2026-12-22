@@ -2901,6 +2901,59 @@ def test_integration_ci_gate_requires_every_job(failed_job, job_result):
         assert f"Integration jobs did not pass: {failed_job}" in result.stderr
 
 
+def _pytest_monkeypatch_nodes(source):
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.arg) and node.arg == "monkeypatch":
+            yield node
+        elif isinstance(node, ast.Name) and node.id in {"monkeypatch", "MonkeyPatch"}:
+            yield node
+        elif isinstance(node, ast.Attribute) and node.attr == "MonkeyPatch":
+            yield node
+        elif isinstance(node, ast.alias) and (
+            node.name in {"monkeypatch", "MonkeyPatch"}
+            or node.asname in {"monkeypatch", "MonkeyPatch"}
+        ):
+            yield node
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            args = [*node.args, *(keyword.value for keyword in node.keywords)]
+            if node.func.attr in {"getfixturevalue", "usefixtures"} and any(
+                isinstance(arg, ast.Constant) and arg.value == "monkeypatch" for arg in args
+            ):
+                yield node
+
+
+@pytest.mark.parametrize(
+    "source, rejected",
+    [
+        ("def test_example(monkeypatch): pass", True),
+        ("pytest.MonkeyPatch()", True),
+        ("from pytest import MonkeyPatch as patch", True),
+        ('request.getfixturevalue("monkeypatch")', True),
+        ('request.getfixturevalue(argname="monkeypatch")', True),
+        ('pytest.mark.usefixtures("monkeypatch")', True),
+        ('"monkeypatch" in item.fixturenames', False),
+    ],
+)
+def test_live_suite_monkeypatch_guard_recognizes_usage(source, rejected):
+    assert bool(list(_pytest_monkeypatch_nodes(source))) is rejected
+
+
+def test_live_suites_do_not_use_pytest_monkeypatch():
+    root = Path(__file__).parent
+    violations = []
+    for suite in ("e2e_cuj", "integration", "cloud_integration"):
+        paths = sorted((root / suite).rglob("*.py"))
+        assert paths, suite
+        for path in paths:
+            violations.extend(
+                f"{path.relative_to(root)}:{node.lineno}"
+                for node in _pytest_monkeypatch_nodes(path.read_text(encoding="utf-8"))
+            )
+    assert not violations, "pytest monkeypatch is forbidden in live suites:\n" + "\n".join(
+        violations
+    )
+
+
 def test_integration_suite_uses_only_public_process_boundaries():
     violations = []
     for path in (Path(__file__).parent / "integration").rglob("*.py"):
