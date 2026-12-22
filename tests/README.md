@@ -324,6 +324,9 @@ Component tests in `test_smart_routing_config.py`, `test_codex_smart_routing_v2.
 and `test_codex_savings.py` cover `subagent_auto_savings_v0`: both agents receive
 Auto routing and savings, Codex gets its launch-only picker, and terminal launches
 prepare savings prices. Live TUI inference with this preset has not been run locally.
+The pricing and Codex component tests also keep dotted provider-source keys distinct from
+hosted lookalikes and verify a version-3 price cache is refetched. They do not establish
+live endpoint-rate coverage.
 
 CUJ4 covers Codex's native Auto row appearing first, main-model and reasoning-effort
 choices, and completed gateway inference on the selected model and effort. This live
@@ -522,6 +525,12 @@ The same arclet also validated two 50/50 pay-per-token destinations (GPT-6 Luna 
 the shared catalog passed native validation and completed the hidden-file task with `medium`
 on the wire. The mixed primary/error/budget-fallback regression failed against the previous
 implementation (`none` instead of shared `high`).
+
+Known hosted profiles in `test_codex_catalog.py` cover Gemini 4 Argon and Carbon (`low`/`medium`/`high`,
+default `medium`), Hydrogen (`low`/`medium`/`high`/`xhigh`, default `high`), Neon (`low`/`medium`/`high`/`xhigh`,
+default `medium`, including the suffixed `gemini-4-neon-fast`), and Gemini 3.5 Flash
+(`minimal`/`low`/`medium`/`high`, default `low`), all with 1,048,576 tokens and text and image inputs.
+Native metadata takes precedence. Provider acceptance is not established by these component checks.
 
 `mdm/windows-provision.Tests.ps1` checks Windows provisioning helpers without running the installer.
 On Windows it also repairs a temporary package file with a protected ACL, requiring Users read/execute
@@ -2443,6 +2452,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_unmanaged_claude_preserves_preexisting_family_defaults` | Seed Claude's OS-managed family defaults, then configure against one real workspace verified to have no managed config | Every pre-existing Claude family default remains unchanged in the OS-managed settings file |
 | `test_managed_fixture_claude_model_lifecycle`, `test_managed_fixture_codex_model_lifecycle` | Configure across no config -> static A -> static B -> MPS -> no config (stub-injected, `null` for no-config; MPS via a real provider service) | Each agent's model files reconcile to each static config (removed models pruned); switching to an MPS and a workspace with no managed config clears ug's static picker/catalog so no stale list is enforced |
 | `test_case_01_managed_claude_uses_admin_discovery_after_configure` | Restart managed Claude in the same home | Cache timestamp advances past restart time and the real model picker reopens; no inference |
+| `test_ug_configure_global_skip_installs_without_and_with_agents` | Run the MDM `ug configure --global --mdm --agents claude,codex --skip-installs` from a shared installation against a stubbed managed config, first with Claude and Codex hidden from PATH, then with the pinned agents installed | Hidden: exit 0, one not-found warning per agent, no install, Claude/Codex machine-wide files, ug policy with `mdm_os` and marker written, and no Codex catalog; installed: no not-found warning, each agent's path and `--version` unchanged, and the Codex catalog built; `ug revert` removes every file (Linux managed lane; runs once, in the Claude job, which installs both CLIs) |
 | `test_ug_installed_wheel_exposes_help_and_version` | Invoke freshly installed console command | Package version matches; public help works |
 | `test_ug_status_in_fresh_home_is_unconfigured` | Request status before configure | Unconfigured status |
 | `test_ug_auth_without_configuration_explains_how_to_configure` | Request auth before configure | Actionable setup error and nonzero exit |

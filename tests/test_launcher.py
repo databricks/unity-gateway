@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -106,3 +107,64 @@ class TestExecOrSpawn:
 
         assert exc.value.code == 0
         popen.assert_called_once_with([shim, "--model", "m"])
+
+
+class TestSpawnDetached:
+    def test_posix_spawns_detached_without_waiting(self, monkeypatch):
+        monkeypatch.setenv("UCODE_QUIET_STARTUP", "1")
+        proc = MagicMock()
+        with (
+            patch.object(launcher.os, "name", "posix"),
+            patch.object(launcher.subprocess_cross_os, "popen", return_value=proc) as popen,
+            patch.object(launcher.metrics, "agent_handoff") as handoff,
+        ):
+            launcher.spawn_detached(["/Applications/Cursor.app/Contents/MacOS/Cursor"])
+
+        proc.wait.assert_not_called()
+        handoff.assert_called_once()
+        popen.assert_called_once()
+        args, kwargs = popen.call_args
+        assert args == (["/Applications/Cursor.app/Contents/MacOS/Cursor"],)
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        assert kwargs["stdout"] is subprocess.DEVNULL
+        assert kwargs["stderr"] is subprocess.DEVNULL
+        assert kwargs["close_fds"] is True
+        assert kwargs["start_new_session"] is True
+        assert "creationflags" not in kwargs
+        assert "UCODE_QUIET_STARTUP" not in kwargs["env"]
+        assert os.environ.get("UCODE_QUIET_STARTUP") == "1"
+
+    def test_windows_uses_detached_process_flags_and_passes_custom_env(self):
+        proc = MagicMock()
+        custom_env = {"FOO": "bar", "UCODE_QUIET_STARTUP": "1"}
+        with (
+            patch.object(launcher.os, "name", "nt"),
+            patch.object(launcher.subprocess, "DETACHED_PROCESS", 0x00000008, create=True),
+            patch.object(launcher.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200, create=True),
+            patch.object(launcher.subprocess_cross_os, "popen", return_value=proc) as popen,
+            patch.object(launcher.metrics, "agent_handoff") as handoff,
+        ):
+            launcher.spawn_detached([r"C:\Cursor\Cursor.exe", "."], env=custom_env)
+
+        proc.wait.assert_not_called()
+        handoff.assert_called_once()
+        args, kwargs = popen.call_args
+        assert args == ([r"C:\Cursor\Cursor.exe", "."],)
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        assert kwargs["stdout"] is subprocess.DEVNULL
+        assert kwargs["stderr"] is subprocess.DEVNULL
+        assert kwargs["close_fds"] is True
+        assert kwargs["creationflags"] == (0x00000008 | 0x00000200)
+        assert "start_new_session" not in kwargs
+        assert kwargs["env"] == {"FOO": "bar"}
+        assert custom_env["UCODE_QUIET_STARTUP"] == "1"
+
+    def test_os_error_skips_handoff_metric(self):
+        with (
+            patch.object(launcher.os, "name", "posix"),
+            patch.object(launcher.subprocess_cross_os, "popen", side_effect=OSError("bad binary")),
+            patch.object(launcher.metrics, "agent_handoff") as handoff,
+        ):
+            with pytest.raises(OSError, match="bad binary"):
+                launcher.spawn_detached(["/nonexistent/cursor"])
+        handoff.assert_not_called()

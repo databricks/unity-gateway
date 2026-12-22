@@ -15,6 +15,8 @@ Smart Router demo and doctor have [component coverage](../README.md) only.
 Live acceptance still requires real sign-in, recipe eligibility and model access,
 paired task outcomes, router selections and correlated worker and reviewer usage.
 Offline checks cannot establish actual spend or quality on customer workloads.
+Dotted provider-source price-key isolation and old-cache refetch have component coverage;
+no live price-cache migration journey has been run locally.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
@@ -1764,6 +1766,7 @@ test_ug_codex_model_discovery.py        # unmanaged scenarios 10, 12, 14
 test_ug_configure_managed.py            # stubbed static model list/catalog pointer, no agent selector, saved-config replay, --user best-effort apply
 test_ug_configure_managed_models.py     # stubbed model sources, smart-routing banner, Codex fallback metadata
 test_ug_configure_managed_mcp.py        # stubbed managed MCP list
+test_ug_configure_skip_installs.py       # --global --mdm --skip-installs with agents hidden, then installed; settings written, nothing installed; needs both CLIs
 test_ug_configure_managed_skills.py     # stubbed managed skills: download, coexist, reconcile away
 test_ug_configure_managed_lifecycle.py  # none -> A -> B -> MPS -> none: reconcile, clear on MPS/no-config
 test_installation.py                   # fresh installed package

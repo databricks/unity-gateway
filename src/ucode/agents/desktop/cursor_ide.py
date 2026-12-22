@@ -11,7 +11,9 @@ Because Cursor has no settings/policy file for the helper path yet, ``ug cursor-
    across Cmd+Q and cause ``LLM gateway credential missing`` in chat).
 3. Generates ``~/.ucode/cursor-gateway-helper.{sh,cmd}`` pinning the current
    ``sys.executable -m ucode.cli auth-token`` command and preflights workspace auth.
-4. Launches the Cursor IDE binary with the helper environment variables set.
+4. Launches the Cursor IDE binary detached in the background with the helper
+   environment variables set, so ``ug cursor-ide`` returns immediately without
+   streaming Electron logs into the terminal.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from pathlib import Path
 from ucode.agents import cursor
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import get_databricks_token, resolve_pat_token
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import spawn_detached
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.system_cross_os import windows_program_files_dir
 from ucode.ui import print_success
@@ -240,7 +242,7 @@ def launch(state: dict, tool_args: list[str], *, binary: Path | None = None) -> 
     if not isinstance(workspace, str) or not workspace.strip():
         raise RuntimeError("No Databricks workspace configured. Run `ug configure` first.")
 
-    # Preflight auth before replacing the terminal with a GUI app so login errors surface cleanly.
+    # Preflight auth before spawning the GUI app so login errors surface cleanly in the terminal.
     profile = state_cli_profile(state)
     if state.get("use_pat"):
         if not resolve_pat_token(profile):
@@ -253,9 +255,11 @@ def launch(state: dict, tool_args: list[str], *, binary: Path | None = None) -> 
 
     helper_path = cursor.write_gateway_helper(state)
     env_vars = cursor.gateway_helper_env(helper_path)
-    os.environ.update(env_vars)
+    try:
+        spawn_detached([os.fspath(resolved), *tool_args], env={**os.environ, **env_vars})
+    except OSError as exc:
+        raise RuntimeError(f"Failed to launch Cursor IDE ({resolved}): {exc}") from exc
     print_success("Starting Cursor IDE")
-    exec_or_spawn([os.fspath(resolved), *tool_args])
 
 
 def revert_cursor_ide() -> str:

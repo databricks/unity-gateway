@@ -132,7 +132,7 @@ class TestLaunchAndRevert:
         with pytest.raises(RuntimeError, match=r"kill 72373"):
             cursor_ide.launch({"workspace": WS}, [], binary=binary)
 
-    def test_launch_writes_helper_sets_env_and_launchctl_on_macos(self, tmp_path, monkeypatch):
+    def test_launch_writes_helper_and_spawns_detached_with_env(self, tmp_path, monkeypatch):
         binary = _make_macos_cursor_app(tmp_path, "3.35.11")
         monkeypatch.setattr(cursor_ide.sys, "platform", "darwin")
         monkeypatch.setattr(cursor, "APP_DIR", tmp_path)
@@ -146,41 +146,55 @@ class TestLaunchAndRevert:
             lambda ws, prof=None: token_calls.append((ws, prof)) or "tok",
         )
 
-        execs: list[tuple[list[str], str | None, str | None]] = []
+        spawns: list[tuple[list[str], str | None, str | None]] = []
 
-        def fake_exec(argv):
-            execs.append(
+        def fake_spawn(argv, *, env=None):
+            spawns.append(
                 (
                     argv,
-                    os.environ.get(cursor.CURSOR_GATEWAY_HELPER_ENV),
-                    os.environ.get(cursor.CURSOR_GATEWAY_HELPER_TTL_ENV),
+                    env.get(cursor.CURSOR_GATEWAY_HELPER_ENV) if env else None,
+                    env.get(cursor.CURSOR_GATEWAY_HELPER_TTL_ENV) if env else None,
                 )
             )
 
-        monkeypatch.setattr(cursor_ide, "exec_or_spawn", fake_exec)
+        monkeypatch.setattr(cursor_ide, "spawn_detached", fake_spawn)
         monkeypatch.delenv(cursor.CURSOR_GATEWAY_HELPER_ENV, raising=False)
         monkeypatch.delenv(cursor.CURSOR_GATEWAY_HELPER_TTL_ENV, raising=False)
 
-        try:
-            cursor_ide.launch(
-                {"workspace": WS, "profile": "work", "use_pat": False},
-                ["/path/to/repo"],
-                binary=binary,
-            )
-        finally:
-            os.environ.pop(cursor.CURSOR_GATEWAY_HELPER_ENV, None)
-            os.environ.pop(cursor.CURSOR_GATEWAY_HELPER_TTL_ENV, None)
+        cursor_ide.launch(
+            {"workspace": WS, "profile": "work", "use_pat": False},
+            ["/path/to/repo"],
+            binary=binary,
+        )
 
         expected_helper = os.fspath(cursor.gateway_helper_path(tmp_path))
         assert token_calls == [(WS, "work")]
         assert Path(expected_helper).is_file()
-        assert execs == [
+        assert cursor.CURSOR_GATEWAY_HELPER_ENV not in os.environ
+        assert cursor.CURSOR_GATEWAY_HELPER_TTL_ENV not in os.environ
+        assert spawns == [
             (
                 [os.fspath(binary), "/path/to/repo"],
                 expected_helper,
                 str(cursor.CURSOR_GATEWAY_HELPER_TTL_MS),
             )
         ]
+
+    def test_launch_wraps_spawn_os_error_as_runtime_error(self, tmp_path, monkeypatch):
+        binary = _make_macos_cursor_app(tmp_path, "3.35.11")
+        monkeypatch.setattr(cursor_ide.sys, "platform", "darwin")
+        monkeypatch.setattr(cursor, "APP_DIR", tmp_path)
+        monkeypatch.setattr(cursor_ide, "_check_no_running_cursor_ide", lambda _b: None)
+        monkeypatch.setattr(cursor_ide, "_check_no_stale_agent_host", lambda: None)
+        monkeypatch.setattr(cursor_ide, "get_databricks_token", lambda ws, prof=None: "tok")
+
+        def fail_spawn(argv, *, env=None):
+            raise PermissionError("not executable")
+
+        monkeypatch.setattr(cursor_ide, "spawn_detached", fail_spawn)
+
+        with pytest.raises(RuntimeError, match="Failed to launch Cursor IDE"):
+            cursor_ide.launch({"workspace": WS}, [], binary=binary)
 
     def test_revert_removes_helper(self, tmp_path, monkeypatch):
         monkeypatch.setattr(cursor, "APP_DIR", tmp_path)

@@ -131,7 +131,7 @@ explicit-model task requires a completed native answer containing a hidden file
 value and successful recorded inference on the exact model. The routing case uses
 the TUI request recorder to pair `routes:select` with an HTTP 200 response selecting
 an offered source model. It also requires completed child and parent answers.
-For each Claude and Codex source, a separate savings-enabled TUI task checks
+For each Claude and Codex source, a TUI task using the managed default savings preset checks
 successful inference on that source, then invokes `/smart-router usage` or
 `$smart-router usage`. The native pane or completed native tool result must not report
 that the estimate is unavailable. These cases do not require

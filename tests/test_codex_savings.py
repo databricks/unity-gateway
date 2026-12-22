@@ -1739,6 +1739,48 @@ def test_bounded_price_refresh_uses_full_rates_budget(
         writes.close()
 
 
+def test_app_server_refetches_a_v3_price_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
+    cache = price_cache_path(v2.APP_DIR / "price-cache", WORKSPACE)
+    cache.parent.mkdir(parents=True)
+    cache.write_text(
+        json.dumps(
+            {
+                "version": 3,
+                "models": {pricing.model_key(MAIN): {"input": "9", "fetched_at": time.time()}},
+            }
+        )
+    )
+    requests = []
+
+    def rates(_workspace, _token, models, **_kwargs):
+        requests.extend(models)
+        return [
+            {"model_service": model, "costs": [_usd_costs(1, 2, "0.5")]} for model in models
+        ], None
+
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    writes = SessionFileWrites()
+    try:
+        with v2._codex_savings_launch(
+            {"workspace": WORKSPACE},
+            controls,
+            "token",
+            [MAIN],
+            interactive=False,
+            prompt_route_launch=True,
+            file_writes=writes,
+        ):
+            pass
+    finally:
+        writes.close()
+    assert requests == [v2.savings_model_service(MAIN)]
+    assert read_price_cache(cache)[pricing.model_key(MAIN)].input == Decimal(1)
+
+
 def test_orchestrated_app_server_reuses_prices_across_launches(tmp_path, monkeypatch):
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")

@@ -10,7 +10,7 @@ import pytest
 
 from ucode import databricks as db_mod
 from ucode.agents import codex_catalog as catalog
-from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS
+from ucode.constants import CODEX_HOSTED_MODELS
 
 
 @pytest.fixture
@@ -864,14 +864,47 @@ def test_known_hosted_capabilities(bundled, name, modalities, efforts):
     assert model["default_reasoning_level"] == efforts[-1]
 
 
-def test_hosted_modalities_and_efforts_share_exact_keys():
-    assert set(catalog._HOSTED_MODALITIES) == set(CODEX_HOSTED_MODEL_EFFORTS)
+_GEMINI_4_BASE = ["low", "medium", "high"]
+_GEMINI_4_DEEP = [*_GEMINI_4_BASE, "xhigh"]
+
+
+@pytest.mark.parametrize(
+    "name,efforts,default,window",
+    [
+        *[
+            (f"{prefix}gemini-4-{model}", efforts, default, 1048576)
+            for model, efforts, default in (
+                ("argon", _GEMINI_4_BASE, "medium"),
+                ("carbon", _GEMINI_4_BASE, "medium"),
+                ("hydrogen", _GEMINI_4_DEEP, "high"),
+                ("neon", _GEMINI_4_DEEP, "medium"),
+            )
+            for prefix in ("", "system.ai.", "system.ai.databricks-")
+        ],
+        ("system.ai.databricks-gemini-4-neon-fast", _GEMINI_4_DEEP, "medium", 1048576),
+        *[
+            (f"{prefix}gemini-3-5-flash", ["minimal", "low", "medium", "high"], "low", 1048576)
+            for prefix in ("", "system.ai.", "system.ai.databricks-")
+        ],
+    ],
+)
+def test_gemini_hosted_profiles(bundled, name, efforts, default, window):
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+    assert model["input_modalities"] == ["text", "image"]
+    assert [level["effort"] for level in model["supported_reasoning_levels"]] == efforts
+    assert model["context_window"] == model["max_context_window"] == window
+    assert model["default_reasoning_level"] == default
+
+
+def test_hosted_profile_defaults_are_supported_efforts():
+    assert all(p.default_effort in p.efforts for p in CODEX_HOSTED_MODELS.values())
 
 
 @pytest.mark.parametrize(
     "name",
     [
         "custom.schema.kimi-k3",
+        "main.team.gemini-4-neon",
         "kimi-k3.prod.custom",
         "eu/kimi-k3",
         "system.ai.kimi-k30",
@@ -912,9 +945,10 @@ def test_fallback_clears_baseline_comp_hash_while_native_gpt_keeps_its_own(bundl
     assert native["comp_hash"] == "3000"
 
 
-def test_native_non_gpt_metadata_takes_precedence(bundled):
-    native = {**bundled[0], "slug": "kimi-k3", "context_window": 123456}
-    model = catalog.build_codex_catalog([*bundled, native], ["system.ai.kimi-k3"])["models"][0]
+@pytest.mark.parametrize("name", ["kimi-k3", "gemini-4-neon"])
+def test_native_non_gpt_metadata_takes_precedence(bundled, name):
+    native = {**bundled[0], "slug": name, "context_window": 123456}
+    model = catalog.build_codex_catalog([*bundled, native], [f"system.ai.{name}"])["models"][0]
     assert model["context_window"] == 123456
 
 
@@ -1146,14 +1180,14 @@ def test_invalid_bundled_catalog_blocks_without_validation(monkeypatch, stdout):
 
 @pytest.mark.parametrize("fail_validation", [False, True])
 @pytest.mark.parametrize(
-    "error",
+    ("error", "reason"),
     [
-        FileNotFoundError(),
-        subprocess.TimeoutExpired("codex", 30),
-        subprocess.CalledProcessError(1, "codex"),
+        (FileNotFoundError(), "Codex is not installed"),
+        (subprocess.TimeoutExpired("codex", 30), "Upgrade the active Codex"),
+        (subprocess.CalledProcessError(1, "codex"), "Upgrade the active Codex"),
     ],
 )
-def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validation, error):
+def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validation, error, reason):
     calls = []
 
     def run(argv, **kwargs):
@@ -1163,9 +1197,34 @@ def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validati
         raise error
 
     monkeypatch.setattr(catalog.subprocess, "run", run)
-    with pytest.raises(RuntimeError, match="Upgrade the active Codex"):
+    # A missing binary is only "not installed" when PATH can't resolve it either.
+    monkeypatch.setattr(catalog.shutil, "which", lambda _binary: None)
+    with pytest.raises(RuntimeError, match=reason) as raised:
         catalog.prepare_codex_catalog("codex", ["kimi-k3"])
+    # A missing binary is its own error type, so configure can degrade on it alone, and its
+    # message names the next step.
+    assert isinstance(raised.value, catalog.CodexNotInstalledError) is isinstance(
+        error, FileNotFoundError
+    )
+    if isinstance(error, FileNotFoundError):
+        assert "Install Codex (or put it on PATH) and retry `ug configure`." in str(raised.value)
     assert len(calls) == (2 if fail_validation else 1)
+
+
+def test_a_binary_that_resolves_but_fails_to_launch_is_not_reported_missing(monkeypatch):
+    # A shim whose shebang names a missing absolute interpreter raises ENOENT even though
+    # PATH resolves the binary: that is a real catalog failure, never the degrade-on-missing
+    # case.
+    def launch_fails(argv, **kwargs):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(catalog.subprocess, "run", launch_fails)
+    monkeypatch.setattr(catalog.shutil, "which", lambda _binary: "/usr/bin/codex")
+
+    with pytest.raises(RuntimeError, match="Upgrade the active Codex") as raised:
+        catalog.prepare_codex_catalog("codex", ["kimi-k3"])
+
+    assert not isinstance(raised.value, catalog.CodexNotInstalledError)
 
 
 class TestRunCatalogCommand:

@@ -23,7 +23,6 @@ from tests.integration.utils.provider_catalog import (
     parse_codex_provider_catalog,
 )
 from tests.integration.utils.terminal import AgentTerminal
-from ucode.smart_routing.config import SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL
 
 from .base import BaseCujTest
 from .helpers.constants import (
@@ -440,7 +439,7 @@ class TestModelSources(BaseCujTest):
     @pytest.mark.claude
     @pytest.mark.tui
     @pytest.mark.parametrize("model", CLAUDE_MODELS)
-    def test_sources_claude_smart_router_usage(self, cuj, model, source_contract, monkeypatch):
+    def test_sources_claude_smart_router_usage(self, cuj, model, source_contract):
         """Scenario: run a source model and open Claude's native Smart Router usage.
 
         Expected: the exact source serves a completed file task and the native
@@ -448,11 +447,6 @@ class TestModelSources(BaseCujTest):
         """
         session, _, recorder = cuj
         model = _resolved_model(model, source_contract)
-        monkeypatch.setitem(
-            session.env,
-            "SMART_ROUTER_CONFIG_VERSION",
-            SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
-        )
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = claude_file_task(session)
         task.prompt += " Do not delegate."
@@ -507,18 +501,13 @@ class TestModelSources(BaseCujTest):
     @pytest.mark.tui
     @pytest.mark.harness_latest
     @pytest.mark.parametrize("model", CODEX_MODELS)
-    def test_sources_codex_smart_router_usage(self, cuj, model, monkeypatch):
+    def test_sources_codex_smart_router_usage(self, cuj, model):
         """Scenario: run a source model and invoke Codex's native Smart Router usage.
 
         Expected: the exact source serves a completed file task and the completed
         native usage result does not report an unavailable estimate.
         """
         session, _, recorder = cuj
-        monkeypatch.setitem(
-            session.env,
-            "SMART_ROUTER_CONFIG_VERSION",
-            SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
-        )
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = FileTask(session)
         task.prompt += " Do not delegate."

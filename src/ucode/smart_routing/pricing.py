@@ -32,8 +32,8 @@ from ucode.os_compatibility.file_lock_cross_os import (
     release_file_lock,
 )
 
-# Older caches can contain colliding keys for numeric UC namespaces.
-_PRICE_CACHE_VERSION = 3
+# Older caches can contain colliding model-provider and hosted keys.
+_PRICE_CACHE_VERSION = 4
 # Launches refresh rates; failed refreshes may use each model's last rates for one day.
 _PRICE_CACHE_MAX_AGE_SECONDS = 24 * 60 * 60
 _MILLION = Decimal(1_000_000)
@@ -63,21 +63,20 @@ def model_key(model: str) -> str:
     Mirrors ``routing.unwrap_anthropic_gateway_model`` + ``routing.normalize_model`` without
     importing ``routing``, whose ``urllib.request`` import alone costs ~0.2s of pricer startup.
     Also drops a ``[1m]`` context-window selector (a window, not a price), and known provider
-    prefixes and deployment suffixes. Otherwise a three-part name retains its UC namespace:
+    prefixes and deployment suffixes. Otherwise a UC model source retains its namespace:
     ``glm-5.3.1-flash`` can be a custom service with different prices from
     ``system.ai.glm-5-3-1-flash``. Native accounting uses the requested service identity;
     an ambiguous response spelling alone cannot establish its hosted billing identity.
     """
     name = strip_context_suffix((model or "").strip().lower())
     name = _ANTHROPIC_AIGW_PREFIX_RE.sub("", name).rsplit("/", 1)[-1]
+    # Model provider names can contain dots; avoid importing the workspace client here.
     if (
-        not name.startswith("system.ai.")
+        re.fullmatch(r"(?!system\.)[^.]+\.[^.]+\..+", name)
+        and "@" not in name
         and not _PROVIDER_PREFIX_RE.match(name)
         and not _DEPLOYMENT_VERSION_RE.fullmatch(name)
-        and re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", name)
     ):
-        # Preserve UC namespaces, including numeric schemas, while normalizing served
-        # version IDs such as gpt-5.1.2-codex to the hosted model's dashed spelling.
         return name
     for prefix in ("system.ai.", "databricks-"):
         if name.startswith(prefix):

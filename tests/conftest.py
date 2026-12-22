@@ -497,6 +497,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setattr(session_log_mod, "LOG_DIR", state_dir / "smart-router" / "sessions")
     monkeypatch.setattr(cowork_mod, "_code_config_root", lambda: tmp_path / ".claude")
     monkeypatch.setattr(agents_mod, "_vscode_with_copilot", True)
+    monkeypatch.setattr(agents_mod, "_skip_agent_installs", False)
     # Nor may any test touch the developer's shell profiles.
     monkeypatch.setattr(copilot_app_tracing_mod, "_home", lambda: tmp_path / "home")
     monkeypatch.setattr(
@@ -990,7 +991,13 @@ def stallable_router(metrics_recorder):
     a selection. Teardown hurries every in-flight response and waits for it, so a stalled
     probe cannot record into a later test.
     """
-    stalls = {"validations": [], "release": Event(), "hurry": Event(), "validate_status": []}
+    stalls = {
+        "validations": [],
+        "release": Event(),
+        "hurry": Event(),
+        "validate_status": [],
+        "validation_events": [],
+    }
     requests = []
     completions = []
     validate_completions = []
@@ -1006,6 +1013,7 @@ def stallable_router(metrics_recorder):
             completions.append(done)
             if validate:
                 validate_completions.append(done)
+                stalls["validation_events"].append(("request_received", time.monotonic()))
             try:
                 stalled = validate and bool(stalls["validations"])
                 pace = stalls["validations"].pop(0) if stalled else 0
@@ -1040,6 +1048,8 @@ def stallable_router(metrics_recorder):
                 else:
                     self.wfile.write(body)
             finally:
+                if validate:
+                    stalls["validation_events"].append(("response_ended", time.monotonic()))
                 done.set()
 
         def log_message(self, *args):
