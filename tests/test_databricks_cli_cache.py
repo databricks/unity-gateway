@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,20 @@ pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
     reason="dbexec POSIX shell launcher scripts exist only on POSIX platforms",
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_cli_cache() -> Iterator[None]:
+    databricks.clear_databricks_cli_cache()
+    yield
+    databricks.clear_databricks_cli_cache()
+
+
+def _reset_in_memory_cache() -> None:
+    """Simulate a fresh process while keeping the on-disk cache intact."""
+    databricks._DISCOVERED_DATABRICKS_CLIS_ORDERED = None
+    with databricks._CLI_CACHE_LOCK:
+        databricks._DBEXEC_TARGET_CACHE.clear()
 
 
 def _make_executable(path: Path, content: str) -> Path:
@@ -82,7 +97,6 @@ else:
         f"exec '{dbexec}' repo run 'databricks' \"$@\"\n",
     )
     monkeypatch.setenv("PATH", str(bin_dir))
-    databricks.clear_databricks_cli_cache()
     return wrapper, target, dbexec, log_file
 
 
@@ -109,7 +123,7 @@ def test_dbexec_wrapper_resolves_caches_and_bypasses_wrapper_across_processes(
     # Simulate a fresh process after dbexec bumps mtime on the CAS hardlink for LRU tracking.
     os.utime(target, (time.time() + 10, time.time() + 10))
     log_file.write_text("", encoding="utf-8")
-    databricks.clear_databricks_cli_cache()
+    _reset_in_memory_cache()
 
     assert databricks.databricks_cli_version() == (1, 31, 0)
     assert databricks.databricks_cli_path() == str(wrapper)
@@ -141,12 +155,25 @@ def test_dbexec_cache_re_resolves_on_expiry_or_stat_change(
         )
 
     log_file.write_text("", encoding="utf-8")
-    databricks.clear_databricks_cli_cache()
+    _reset_in_memory_cache()
 
     expected_version = (1, 32, 0) if reason == "target_replaced" else (1, 31, 0)
     assert databricks.databricks_cli_version() == expected_version
     calls = log_file.read_text(encoding="utf-8").splitlines()
     assert "dbexec:repo resolve databricks" in calls
+
+
+def test_clear_databricks_cli_cache_drops_disk_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wrapper, _target, _dbexec, log_file = _setup_dbexec_fixture(tmp_path, monkeypatch)
+    assert databricks.databricks_cli_version() == (1, 31, 0)
+
+    log_file.write_text("", encoding="utf-8")
+    databricks.clear_databricks_cli_cache()
+
+    assert databricks.databricks_cli_version() == (1, 31, 0)
+    assert "dbexec:repo resolve databricks" in log_file.read_text(encoding="utf-8").splitlines()
 
 
 def test_in_memory_cache_revalidates_on_ttl_expiry_and_wrapper_replacement(
@@ -176,7 +203,7 @@ def test_in_memory_cache_revalidates_on_ttl_expiry_and_wrapper_replacement(
     ],
     ids=["nonzero-exit", "extra-env"],
 )
-def test_dbexec_resolve_failure_falls_back_to_wrapper_and_retries_after_backoff(
+def test_dbexec_resolve_failure_falls_back_to_wrapper_and_persists_backoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resolve_script: str
 ) -> None:
     now = [1_700_000_000.0]
@@ -189,50 +216,73 @@ def test_dbexec_resolve_failure_falls_back_to_wrapper_and_retries_after_backoff(
     assert databricks.resolve_databricks_cli(str(wrapper)) == str(wrapper)
     profiles = databricks.list_profile_entries()
     assert [p["name"] for p in profiles] == ["wrapper"]
-    assert not databricks._cli_cache_path().exists()
 
-    # Backoff suppresses immediate re-probe, then retries once 60s passes.
+    # Backoff persists across a fresh process so short-lived helpers skip re-probing for 60s.
     log_file.write_text("", encoding="utf-8")
+    _reset_in_memory_cache()
     assert databricks.resolve_databricks_cli(str(wrapper)) == str(wrapper)
     assert log_file.read_text(encoding="utf-8").splitlines() == []
 
+    # After 60s backoff expires, resolution retries.
     now[0] += 61.0
     assert databricks.resolve_databricks_cli(str(wrapper)) == str(wrapper)
     assert log_file.read_text(encoding="utf-8").splitlines() == ["dbexec:repo resolve databricks"]
 
 
-def test_exec_oserror_on_cached_target_invalidates_and_falls_back_to_wrapper(
+def test_exec_oserror_on_cached_target_falls_back_to_wrapper_with_backoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    now = [1_700_000_000.0]
+    monkeypatch.setattr(databricks, "_cli_cache_now", lambda: now[0])
     wrapper, target, _dbexec, log_file = _setup_dbexec_fixture(tmp_path, monkeypatch)
     assert databricks.databricks_cli_version() == (1, 31, 0)
     assert databricks.resolve_databricks_cli(str(wrapper)) == str(target)
 
-    # Keep the target executable on disk so stat/X_OK checks pass, but give it a broken shebang
-    # so execve raises FileNotFoundError inside _run_databricks_cli and triggers wrapper retry.
-    _make_executable(target, "#!/nonexistent/interpreter\n")
+    # Overwrite in place to the exact same byte size so (dev, ino, size) stays identical,
+    # ensuring the warm cache hit passes stat validation and execve raises FileNotFoundError
+    # inside _run_databricks_cli's OSError fallback.
+    original_size = target.stat().st_size
+    broken = "#!/nonexistent/interpreter\n"
+    padded = broken + ("#" * (original_size - len(broken)))
+    assert len(padded.encode("utf-8")) == original_size
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write(padded)
 
+    log_file.write_text("", encoding="utf-8")
     profiles = databricks.list_profile_entries()
     assert [p["name"] for p in profiles] == ["wrapper"]
+    assert log_file.read_text(encoding="utf-8").splitlines() == [
+        "dbexec:repo run databricks auth profiles --skip-validate --output json"
+    ]
 
-    # Confirm the stale entry was evicted: a fresh process must invoke repo resolve again.
+    # Backoff keeps subsequent calls on the wrapper until 60s passes.
     log_file.write_text("", encoding="utf-8")
-    databricks.clear_databricks_cli_cache()
+    _reset_in_memory_cache()
+    assert databricks.resolve_databricks_cli(str(wrapper)) == str(wrapper)
+    assert log_file.read_text(encoding="utf-8").splitlines() == []
+
+    now[0] += 61.0
     databricks.resolve_databricks_cli(str(wrapper))
     assert log_file.read_text(encoding="utf-8").splitlines() == ["dbexec:repo resolve databricks"]
 
 
-def test_unparseable_target_version_invalidates_and_falls_back_to_wrapper(
+def test_unparseable_target_version_falls_back_to_wrapper_for_subsequent_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    wrapper, target, _dbexec, log_file = _setup_dbexec_fixture(tmp_path, monkeypatch)
+    now = [1_700_000_000.0]
+    monkeypatch.setattr(databricks, "_cli_cache_now", lambda: now[0])
+    _wrapper, target, _dbexec, log_file = _setup_dbexec_fixture(tmp_path, monkeypatch)
     _make_executable(target, f"#!{sys.executable}\nprint('not a version')\n")
 
     assert databricks.databricks_cli_version() == (1, 31, 0)
+
+    # Subsequent profile lookup must stay on the wrapper during backoff, not re-run the bad target.
     log_file.write_text("", encoding="utf-8")
-    databricks.clear_databricks_cli_cache()
-    databricks.resolve_databricks_cli(str(wrapper))
-    assert log_file.read_text(encoding="utf-8").splitlines() == ["dbexec:repo resolve databricks"]
+    profiles = databricks.list_profile_entries()
+    assert [p["name"] for p in profiles] == ["wrapper"]
+    assert log_file.read_text(encoding="utf-8").splitlines() == [
+        "dbexec:repo run databricks auth profiles --skip-validate --output json"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -243,6 +293,7 @@ def test_unparseable_target_version_invalidates_and_falls_back_to_wrapper(
         "#!/bin/bash\nexport DBEXEC_VERSION='1.0.0'\nexec '{dbexec}' repo run 'databricks' \"$@\"\n",
         "#!/bin/bash\nexport DBEXEC_LAUNCH_INSTALLED_TOOL='databricks'; exit 1\nexec '{dbexec}' repo run 'databricks' \"$@\"\n",
         "#!/bin/bash\nexec '{notdbexec}' repo run 'databricks' \"$@\"\n",
+        "#!/bin/bash\nexec dbexec repo run 'databricks' \"$@\"\n",
     ],
     ids=[
         "plain-script",
@@ -250,21 +301,29 @@ def test_unparseable_target_version_invalidates_and_falls_back_to_wrapper(
         "other-dbexec-export",
         "shell-operator-in-export",
         "non-dbexec-basename",
+        "relative-dbexec",
     ],
 )
 def test_non_dbexec_scripts_are_not_bypassed_or_disk_cached(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, template: str
 ) -> None:
-    # Point at real executables in tmp_path so only the launcher template/basename guard rejects.
-    dbexec = _make_executable(tmp_path / "dbexec", "#!/bin/sh\nexit 0\n")
-    notdbexec = _make_executable(tmp_path / "notdbexec", "#!/bin/sh\nexit 0\n")
+    # Point at real executables that return a valid resolve payload and log any call,
+    # so only the launcher template/basename/absolute-path guards can reject them.
+    log_file = tmp_path / "resolve.log"
+    resolver = (
+        f"#!{sys.executable}\n"
+        f"open({str(log_file)!r}, 'a', encoding='utf-8').write('called\\n')\n"
+        f'print(\'{{"schema_version": 1, "argv_prefix": ["/bin/sh"]}}\')\n'
+    )
+    dbexec = _make_executable(tmp_path / "dbexec", resolver)
+    notdbexec = _make_executable(tmp_path / "notdbexec", resolver)
     cli = _make_executable(
         tmp_path / "databricks", template.format(dbexec=dbexec, notdbexec=notdbexec)
     )
     monkeypatch.setenv("PATH", str(tmp_path))
-    databricks.clear_databricks_cli_cache()
 
     assert databricks.resolve_databricks_cli(str(cli)) == str(cli)
+    assert not log_file.exists()
     assert not databricks._cli_cache_path().exists()
 
 
@@ -275,20 +334,20 @@ def test_root_process_skips_dbexec_bypass_and_disk_cache(
     monkeypatch.setattr(databricks.os, "geteuid", lambda: 0)
 
     assert databricks.resolve_databricks_cli(str(wrapper)) == str(wrapper)
-    assert log_file.read_text(encoding="utf-8") == "" if log_file.exists() else True
+    assert not log_file.exists()
     assert not databricks._cli_cache_path().exists()
 
 
 def test_group_writable_cache_file_is_ignored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    wrapper, _target, _dbexec, log_file = _setup_dbexec_fixture(tmp_path, monkeypatch)
+    _wrapper, _target, _dbexec, log_file = _setup_dbexec_fixture(tmp_path, monkeypatch)
     assert databricks.databricks_cli_version() == (1, 31, 0)
 
     cache_path = databricks._cli_cache_path()
     cache_path.chmod(0o664)
     log_file.write_text("", encoding="utf-8")
-    databricks.clear_databricks_cli_cache()
+    _reset_in_memory_cache()
 
     assert databricks.databricks_cli_version() == (1, 31, 0)
     assert "dbexec:repo resolve databricks" in log_file.read_text(encoding="utf-8").splitlines()
@@ -306,7 +365,7 @@ def test_corrupt_cli_cache_is_tolerated_and_rebuilt(
 
     # Confirm the rebuilt cache works on a fresh process with zero dbexec calls.
     log_file.write_text("", encoding="utf-8")
-    databricks.clear_databricks_cli_cache()
+    _reset_in_memory_cache()
     assert databricks.databricks_cli_version() == (1, 31, 0)
     assert log_file.read_text(encoding="utf-8").splitlines() == []
 
