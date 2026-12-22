@@ -2510,11 +2510,7 @@ def launch_codex(
     managed_hooks: bool = False,
 ) -> NoReturn:
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
-    from ucode.codex_prompt import (
-        codex_initial_prompt,
-        codex_remote_tui_args,
-        codex_server_options,
-    )
+    from ucode.codex_prompt import codex_remote_tui_args, codex_server_options
 
     workspace = state.get("workspace")
     if not workspace:
@@ -2594,8 +2590,7 @@ def launch_codex(
     # The routing hooks read the recorded revision.
     record_session_revision(selected_version())
     check_resolver_trust_once(AGENT_CODEX, selected_version())
-    native_prompt = codex_initial_prompt(tool_args) is not None
-    config_model = _codex_config_model(tool_args) if app_server_launch or native_prompt else None
+    config_model = _codex_config_model(tool_args) if app_server_launch or model_pinned else None
     # Codex applies --model as a ConfigOverride on top of -c values, so the
     # flag model wins the exported root before the config and overlay defaults.
     root_model = (

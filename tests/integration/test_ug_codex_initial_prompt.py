@@ -49,16 +49,20 @@ def _assert_gateway_turn(recorder, checkpoint, instruction, value, state, *, rou
         assert metadata["smart_router_state"] == state
         assert metadata.get("smart_router_recipe_name")
         served_inference_request(recorder, requests, request, "codex")
+    all_routes = [
+        request for request in requests if request.path == "/ai-gateway/routing/v1/routes:select"
+    ]
+    if not routed:
+        assert not all_routes, "Routing made a selection while disabled or model-pinned"
     routes = [
         request
-        for request in requests
-        if request.path == "/ai-gateway/routing/v1/routes:select"
-        and value in request.payload.get("task", {}).get("prompt", "")
+        for request in all_routes
+        if value in request.payload.get("task", {}).get("prompt", "")
     ]
     assert bool(routes) is routed
     selections = []
     for request in routes:
-        policy = request.payload["smart_router"]
+        policy = request.payload["route_selector"]["config"]["smart_router"]
         assert policy["policy_version"] == "router-policies-v1"
         assert policy["latest_user_instruction"].strip() == instruction.strip()
         response = recorder.response_for(request, timeout=120)
@@ -118,7 +122,8 @@ def test_codex_initial_prompt_keeps_policy_metadata_and_feedback_off(live_sessio
             "--disable-databricks-ai-tools",
             timeout=240,
         )
-        checkpoint = recorder.checkpoint()
+        launch_checkpoint = recorder.checkpoint()
+        checkpoint = launch_checkpoint
         argv = [
             str(session.binary),
             "codex",
@@ -167,7 +172,7 @@ def test_codex_initial_prompt_keeps_policy_metadata_and_feedback_off(live_sessio
             tui.exit_normally()
         validations = [
             request
-            for request in recorder.requests_after(0)
+            for request in recorder.requests_after(launch_checkpoint)
             if request.path == "/ai-gateway/routing/v1/routes:validate"
         ]
         assert validations, "Startup route validation did not reach the gateway"
@@ -179,18 +184,23 @@ def test_codex_initial_prompt_keeps_policy_metadata_and_feedback_off(live_sessio
 @pytest.mark.live
 @pytest.mark.codex
 @pytest.mark.codex_smart_routing
-@pytest.mark.parametrize("selection", ["attached", "attached-equals", "config", "profile"])
+@pytest.mark.parametrize(
+    "selection",
+    ["attached", "attached-equals", "config", "profile", "bare-attached", "bare-config"],
+)
 def test_codex_initial_prompt_preserves_native_model_pin(live_session, workspace, selection):
     """Scenario: start an initial prompt with an attached model, config model or native profile.
 
-    Expected: a completed root turn uses the selected model in actual gateway requests; a
-    first-prompt preset makes no routing selection that could replace that explicit choice.
+    Expected: both initial argv and bare TUI launches complete on the selected model in
+    actual gateway requests, without a routing selection replacing that explicit choice.
     """
     session = live_session
     model = "system.ai.gpt-6-luna"
     session.env["SMART_ROUTER_CONFIG_VERSION"] = (
         "subagent_orch_v0_router_policies_v1_routed_effort_v0"
     )
+    initial_prompt = not selection.startswith("bare-")
+    selection = selection.removeprefix("bare-")
     if selection == "profile":
         profile = Path(session.env["CODEX_HOME"]) / "initial-pin.config.toml"
         profile.parent.mkdir(parents=True, exist_ok=True)
@@ -218,10 +228,12 @@ def test_codex_initial_prompt_preserves_native_model_pin(live_session, workspace
         with AgentTerminal(
             session,
             "codex",
-            [str(session.binary), "codex", "--", *options, prompt],
+            [str(session.binary), "codex", "--", *options, *([prompt] if initial_prompt else [])],
             "codex-initial-model-pin",
         ) as tui:
             tui.boot()
+            if not initial_prompt:
+                tui.submit(prompt)
             _wait_for_answer(tui, session, value)
             tui.exit_normally()
         evidence = _assert_gateway_turn(recorder, checkpoint, prompt, value, "on", routed=False)

@@ -4,7 +4,9 @@
 `--no-daemon`, initial/follow-up policy input, feedback-required off and attached/config/profile
 model pins. The existing HTTP recorder asserts actual `x-codex-turn-metadata`, current
 `latest_user_instruction`, live selections and startup validation responses. These tests
-require the approved CI workspace journey; they have not been run locally through its runner.
+also cover bare attached/config model launches, require zero selections while routing is
+off, and inspect policy input under the request's native `route_selector.config` schema.
+Run these through the approved CI workspace journey.
 The current Arclet's published machine policy pins its configured workspace and deliberately
 prevents the recorder's loopback alias from becoming the selected workspace. Separate
 Codex 0.179.0 Arclet checks use that real configured workspace and inspect completed native

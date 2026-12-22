@@ -127,11 +127,12 @@ def test_real_codex_predicates_disable_headless_task_shapes(args, monkeypatch):
     assert os.environ["ENABLE_SMART_ROUTING_V2"] == "1"
 
 
-def test_app_server_and_single_word_exec_exception_do_not_supply_routed_json_task_shape():
+def test_app_server_routes_but_native_exec_stays_out_of_demo_routing():
     assert cli._smart_routing_launch_shape("codex", ["app-server"], False)
     context = SimpleNamespace(args=["exec"], meta={cli._PROMPT_SUFFIX_KEY: ("exec",)})
     assert cli._has_explicit_prompt(context)
-    assert cli._smart_routing_launch_shape("codex", ["exec"], True)
+    assert not cli._smart_routing_launch_shape("codex", ["exec"], True)
+    assert cli._smart_routing_launch_shape("codex", ["--", "exec"], False)
     assert not cli._smart_routing_launch_shape("codex", ["exec", "--json", "-"], False)
 
 

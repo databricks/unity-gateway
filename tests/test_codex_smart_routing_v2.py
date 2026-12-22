@@ -3516,6 +3516,8 @@ def test_pinned_launch_on_a_hold_revision_waits_for_the_rates_its_hook_routes_wi
     )
     for agent, args in (
         (v2.AGENT_CODEX, ["-m", "gpt-6-luna"]),
+        (v2.AGENT_CODEX, ["-mgpt-6-luna"]),
+        (v2.AGENT_CODEX, ["-c", 'model="gpt-6-luna"']),
         (v2.AGENT_CLAUDE, ["--model", "x"]),
     ):
         route = v2._launch_prompt_route(agent, args, None)
@@ -3635,6 +3637,8 @@ def test_a_refused_resolver_launch_notices_once_on_stderr_and_proceeds(
         ["-m=gpt-pinned", "summarize the diff"],
         ["--no-daemon", "--approve-for-me", "summarize the diff"],
         ["-p", "selected-profile", "summarize the diff"],
+        ["-mgpt-pinned"],
+        ["-c", 'model="gpt-pinned"'],
         ["--", "--help"],
     ],
 )
@@ -3699,3 +3703,7 @@ def test_initial_prompt_retains_interposer_and_native_options(tmp_path, monkeypa
     if 'model="gpt-pinned"' in args:
         assert 'model="gpt-pinned"' in server
         assert "--model" not in tui[: -len(args)]
+        assert (
+            f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR}="
+            '"gpt-pinned"'
+        ) in server

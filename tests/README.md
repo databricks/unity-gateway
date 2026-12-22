@@ -7,6 +7,9 @@ opt-outs, attached model pins, config/profile precedence and retained interposer
 `test_codex_metadata.py` checks current initial/follow-up instructions, per-turn state and
 native off with feedback required. `--no-daemon` uses a fresh engine while literal values
 remain unchanged; incompatible native-only prompt options warn before unrouted fallback.
+Bare attached-model and config-model cases preserve interactive launch eligibility and the
+orchestrator's exported root model. Demo guards reject actual native exec commands even
+after UG's forwarding separator, while preserving a second native literal separator.
 See the integration index for HTTP assertions and separate Arclet verification limits.
 
 Published Codex smart-routing component tests in `test_codex_managed_routing.py` and

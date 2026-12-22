@@ -261,8 +261,6 @@ def codex_config_args(config: dict) -> list[str]:
 
 def is_codex_interactive_launch(tool_args: list[str]) -> bool:
     """Whether arguments leave no positionals after UG's model/config options."""
-    from ucode.agents.args import has_explicit_model_arg
-
     index = 0
     while index < len(tool_args):
         arg = tool_args[index]
@@ -272,7 +270,7 @@ def is_codex_interactive_launch(tool_args: list[str]) -> bool:
             return False
         if not arg.startswith("-") or arg == "-":
             return False
-        takes_model_value = has_explicit_model_arg([arg]) and "=" not in arg
+        takes_model_value = arg in {"-m", "--model"}
         if arg in _CONFIG_OPTIONS or takes_model_value:
             if index + 1 == len(tool_args):
                 return False
