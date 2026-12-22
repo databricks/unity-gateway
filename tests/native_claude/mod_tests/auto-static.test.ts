@@ -552,12 +552,12 @@ test('a chooser that holds the keyboard does not re-ask for it', {options:OPTION
   await $.command.run({command:'auto', args:''});
   expect(session.keyboard.held).toBe(true);
   const opens = session.opened.filter(id => id === 'auto-models').length;
-  await session.clock.advance(250);
-  // The deferred refocus still re-opens once whatever the focus state is.
-  const afterRefocus = session.opened.filter(id => id === 'auto-models').length;
-  expect(afterRefocus - opens).toBeLessThanOrEqual(1);
+  await session.clock.advance(0);
+  // The first ask re-opens once whatever the focus state is (native dismisses /model
+  // only after the callback); a chooser that already holds the keyboard re-asks never again.
+  expect(session.opened.filter(id => id === 'auto-models').length - opens).toBe(1);
   await session.clock.advance(250 * 25);
-  expect(session.opened.filter(id => id === 'auto-models').length).toBe(afterRefocus);
+  expect(session.opened.filter(id => id === 'auto-models').length - opens).toBe(1);
   await session.choose(OTHER);
   expect(session.store[AUTO.storeKey]).toBe(OTHER);
 });
