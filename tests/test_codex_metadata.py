@@ -2522,3 +2522,66 @@ def test_warning_stays_through_a_turn_already_running_when_it_arrives(tmp_path):
     _prompt(metadata, "second")
     _complete(metadata, "second")
     assert dismissed.exists()
+
+
+def test_initial_and_followup_turns_keep_policy_input_and_per_turn_state(
+    running_interposer, monkeypatch
+):
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setenv("ROUTER_POLICIES_VERSION", "router-policies-v1")
+
+    async def run():
+        async with running_interposer() as (_, upstream, tui, controls):
+            for index, instruction in enumerate(
+                ("initial argv prompt", "follow-up user instruction")
+            ):
+                tui.incoming.put_nowait(
+                    {
+                        "id": index,
+                        "method": "turn/start",
+                        "params": {
+                            "threadId": "main",
+                            "input": [{"type": "text", "text": instruction}],
+                        },
+                    }
+                )
+                forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+                assert (
+                    forwarded["params"]["responsesapiClientMetadataPatch"]["smart_router_state"]
+                    == "on"
+                )
+                assert session_env.read_latest_user_instruction(controls) == instruction
+
+    asyncio.run(run())
+
+
+def test_native_skill_off_remains_available_with_feedback_required(running_interposer, monkeypatch):
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
+    monkeypatch.setenv("ISAAC_FEEDBACK_SAMPLING_DISABLED", "1")
+    monkeypatch.delenv("ISAAC_LAUNCH_MODE", raising=False)
+
+    async def run():
+        async with running_interposer() as (_, upstream, tui, controls):
+            thread_id = await register_native_router(upstream, tui)
+            upstream.incoming.put_nowait(native_tool_request(thread_id))
+            response = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert response["result"]["success"] is True
+            assert "Smart Router is off" in response["result"]["contentItems"][0]["text"]
+            assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+            tui.incoming.put_nowait(
+                {
+                    "id": "after-off",
+                    "method": "turn/start",
+                    "params": {
+                        "threadId": thread_id,
+                        "input": [{"type": "text", "text": "follow-up after off"}],
+                    },
+                }
+            )
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert (
+                forwarded["params"]["responsesapiClientMetadataPatch"]["smart_router_state"]
+                == "off"
+            )
+
+    asyncio.run(run())

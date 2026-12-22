@@ -3,9 +3,11 @@
 `test_codex_prompt.py`, `test_cli.py::TestCodexInteractiveInitialPrompts` and
 `test_codex_smart_routing_v2.py` cover native initial prompts, forwarded leading flags,
 Isaac-style config prefixes, literal command/option prompts, native command exclusions,
-opt-outs, unchanged argv, model precedence and routing-hook launch. Auto/savings launches
-keep their interposer. These are component checks; see the integration index for manual
-Arclet validation and remaining platform gaps.
+opt-outs, attached model pins, config/profile precedence and retained interposer launch.
+`test_codex_metadata.py` checks current initial/follow-up instructions, per-turn state and
+native off with feedback required. `--no-daemon` uses a fresh engine while literal values
+remain unchanged; incompatible native-only prompt options warn before unrouted fallback.
+See the integration index for HTTP assertions and separate Arclet verification limits.
 
 Published Codex smart-routing component tests in `test_codex_managed_routing.py` and
 `test_published_agent_config.py` cover managed policy composition and refresh, fixed protected

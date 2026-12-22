@@ -2,7 +2,16 @@
 
 import pytest
 
-from ucode.codex_prompt import codex_initial_prompt
+from ucode import codex_prompt
+from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
+from ucode.codex_prompt import codex_initial_prompt, codex_server_options
+
+
+@pytest.fixture(autouse=True)
+def native_commands(monkeypatch):
+    monkeypatch.setattr(
+        codex_prompt, "_native_commands", lambda: frozenset({"exec", "help", "future-command"})
+    )
 
 
 @pytest.mark.parametrize(
@@ -86,3 +95,61 @@ def test_native_prompt(args, prompt):
 def test_native_command_is_not_a_prompt(command):
     assert codex_initial_prompt(["-c", "developer_instructions=x", command]) is None
     assert codex_initial_prompt(["--", command]) == command
+
+
+@pytest.mark.parametrize("commands", [None, frozenset({"future-command"})])
+def test_unknown_native_command_is_not_assumed_to_be_a_prompt(monkeypatch, commands):
+    monkeypatch.setattr(codex_prompt, "_native_commands", lambda: commands)
+    assert codex_initial_prompt(["future-command"]) is None
+    assert codex_initial_prompt(["--", "future-command"]) == "future-command"
+
+
+@pytest.mark.parametrize("model_arg", ["-mpinned", "-m=pinned", "--model=pinned"])
+def test_attached_model_values_pin_the_launch(model_arg):
+    args = [model_arg, "initial prompt"]
+    assert has_explicit_model_arg(args)
+    assert explicit_model_arg_value(args) == "pinned"
+    assert not has_explicit_model_arg(["--", model_arg])
+    assert explicit_model_arg_value(["--", model_arg]) is None
+
+
+def test_server_options_respect_option_values_and_literal_prompt():
+    args = [
+        "-c",
+        "--dangerously-bypass-hook-trust",
+        "--profile",
+        "team",
+        "-c",
+        'profile="team"',
+        "-cmodel=pinned",
+        "--enable",
+        "hooks",
+        "--",
+        "--dangerously-bypass-hook-trust",
+    ]
+    assert codex_server_options(args) == (
+        [],
+        ["-c", "--dangerously-bypass-hook-trust", "-cmodel=pinned", "--enable", "hooks"],
+    )
+    assert codex_server_options(["--dangerously-bypass-hook-trust", "initial prompt"])[0] == [
+        "--dangerously-bypass-hook-trust"
+    ]
+
+
+def test_no_daemon_selector_moves_to_ug_owned_engine_without_changing_input():
+    from ucode.codex_prompt import codex_remote_tui_args
+
+    args = ["--no-daemon", "-c", "--no-daemon", "initial prompt", "--", "--no-daemon"]
+    before = args.copy()
+    assert codex_remote_tui_args(args) == [
+        "-c",
+        "--no-daemon",
+        "initial prompt",
+        "--",
+        "--no-daemon",
+    ]
+    assert args == before
+    assert codex_remote_tui_args(["--worktree", "initial prompt"]) == [
+        "--worktree",
+        "initial prompt",
+    ]

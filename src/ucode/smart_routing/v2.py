@@ -2510,7 +2510,11 @@ def launch_codex(
     managed_hooks: bool = False,
 ) -> NoReturn:
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
-    from ucode.codex_prompt import codex_initial_prompt
+    from ucode.codex_prompt import (
+        codex_initial_prompt,
+        codex_remote_tui_args,
+        codex_server_options,
+    )
 
     workspace = state.get("workspace")
     if not workspace:
@@ -2532,6 +2536,9 @@ def launch_codex(
             "Run `ucode configure codex` to enable routing."
         )
     app_server_launch = is_codex_app_server_launch(tool_args)
+    model_pinned = not app_server_launch and (
+        has_explicit_model_arg(tool_args) or _codex_model_pinned_by_args(tool_args)
+    )
     # The same launch read as Claude's.
     prompt_route = _launch_prompt_route(AGENT_CODEX, tool_args, None)
     if launch_config is None:
@@ -2612,7 +2619,7 @@ def launch_codex(
     auto_picker = (
         selected_version() in CODEX_AUTO_VERSIONS
         and not app_server_launch
-        and not has_explicit_model_arg(tool_args)
+        and not model_pinned
         and tool_args[:1] != ["resume"]
     )
     try:
@@ -2711,22 +2718,7 @@ def launch_codex(
                     metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
                     print_warning("Could not record app-server cleanup ownership for this launch.")
             exec_or_spawn([binary, *config_args, *tool_args])
-        needs_interposer = (
-            first_prompt_routing_enabled(agent=AGENT_CODEX)
-            or savings_enabled(agent=AGENT_CODEX)
-            or auto_picker
-        )
-        if native_prompt and not needs_interposer:
-            # Native owns config, trust and permissions for the initial conversation.
-            metrics.agent_handoff()
-            tui = subprocess_cross_os.popen([binary, *config_args, *tool_args])
-            try:
-                returncode = tui.wait()
-            except KeyboardInterrupt:
-                tui.send_signal(signal.SIGINT)
-                returncode = tui.wait()
-            sys.exit(returncode)
-        first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
+        first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX) and not model_pinned
         app_port = _free_port()
         app_server_url = _loopback_websocket_url(app_port)
         # The app-server verifies only the digest; the interposer holds the token.
@@ -2738,11 +2730,14 @@ def launch_codex(
         # Preserve the user's normal CODEX_HOME (including MCP servers, skills, and
         # preferences) and layer only ucode's gateway settings at CLI precedence.
         metrics.agent_handoff()
+        server_switches, server_overrides = codex_server_options(tool_args)
         app_server = subprocess_cross_os.popen(
             [
                 binary,
+                *server_switches,
                 "app-server",
                 *config_args,
+                *server_overrides,
                 "--ws-auth",
                 "capability-token",
                 "--ws-token-sha256",
@@ -2803,7 +2798,7 @@ def launch_codex(
                         if key in overlay
                     }
                 )
-            model_args = [] if has_explicit_model_arg(tool_args) else ["--model", start_model]
+            model_args = [] if model_pinned else ["--model", start_model]
             tui = subprocess_cross_os.popen(
                 [
                     binary,
@@ -2814,7 +2809,7 @@ def launch_codex(
                     "--remote-auth-token-env",
                     CODEX_INTERPOSER_TOKEN_ENV_VAR,
                     *model_args,
-                    *tool_args,
+                    *codex_remote_tui_args(tool_args),
                 ],
                 env={**os.environ, CODEX_INTERPOSER_TOKEN_ENV_VAR: interposer_token},
             )

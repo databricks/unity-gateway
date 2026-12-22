@@ -814,9 +814,11 @@ class TestLaunchCodex:
         assert interposer_args["kwargs"]["session_controls"] == Path(
             os.environ["UCODE_SESSION_ENV_FILE"]
         )
-        assert interposer_args["kwargs"]["workspace"] == (WS if first_prompt else None)
+        assert interposer_args["kwargs"]["workspace"] == (
+            WS if first_prompt and not model_args else None
+        )
         assert token_calls == [(WS, "myprof")]
-        if first_prompt:
+        if first_prompt and not model_args:
             assert interposer_args["kwargs"]["token_provider"]() == "token-2"
             assert token_calls == [(WS, "myprof"), (WS, "myprof")]
         else:
@@ -3629,10 +3631,14 @@ def test_a_refused_resolver_launch_notices_once_on_stderr_and_proceeds(
         ["--dangerously-bypass-hook-trust", "--approve-for-me", "summarize the diff"],
         ["-c", 'model="gpt-pinned"', "--sandbox", "read-only", "summarize the diff"],
         ["--model", "gpt-pinned", "summarize the diff"],
+        ["-mgpt-pinned", "summarize the diff"],
+        ["-m=gpt-pinned", "summarize the diff"],
+        ["--no-daemon", "--approve-for-me", "summarize the diff"],
+        ["-p", "selected-profile", "summarize the diff"],
         ["--", "--help"],
     ],
 )
-def test_initial_prompt_uses_native_tui_and_real_routing_hooks(tmp_path, monkeypatch, args):
+def test_initial_prompt_retains_interposer_and_native_options(tmp_path, monkeypatch, args):
     from ucode.smart_routing import config
 
     monkeypatch.setenv(
@@ -3644,13 +3650,26 @@ def test_initial_prompt_uses_native_tui_and_real_routing_hooks(tmp_path, monkeyp
         v2, "_codex_routing_catalog", lambda *_a, **_k: str(tmp_path / "catalog.json")
     )
     monkeypatch.setattr(v2, "_start_savings_price_refresh", lambda *_a, **_k: None)
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda *_a, **_k: True)
+    interposers = []
+    monkeypatch.setattr(
+        codex_interposer,
+        "start_interposer_thread",
+        lambda *_a, **kwargs: (interposers.append(kwargs) or 1234, lambda: None),
+    )
     commands = []
 
-    def launch(argv, **_kwargs):
-        commands.append(argv)
-        return SimpleNamespace(wait=lambda: 7)
+    class Process:
+        def __init__(self, argv, **_kwargs):
+            commands.append(argv)
 
-    monkeypatch.setattr(v2.subprocess_cross_os, "popen", launch)
+        def wait(self, timeout=None):
+            return 7
+
+        def terminate(self):
+            pass
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Process)
     with config.version_scope(), pytest.raises(SystemExit) as exited:
         config.apply_enabled_version(agent="codex")
         v2.launch_codex(
@@ -3658,16 +3677,25 @@ def test_initial_prompt_uses_native_tui_and_real_routing_hooks(tmp_path, monkeyp
             args,
             binary="codex",
             start_model="gpt-start",
-            render_overlay=lambda *_a, **_k: {"model_provider": "Databricks"},
+            render_overlay=codex.render_overlay,
             available_models=["gpt-start", "gpt-pinned"],
         )
     assert exited.value.code == 7
-    [command] = commands
-    assert command[-len(args) :] == args
-    assert "--remote" not in command
-    assert "--model" not in command[: -len(args)]
-    assert any("codex-router-hook route-subagent" in arg for arg in command)
-    assert any("responses_api_metadata.smart_router_recipe_name=" in arg for arg in command)
-    assert ("--dangerously-bypass-hook-trust" in command) is (
+    server, tui = commands
+    forwarded = [arg for arg in args if arg != "--no-daemon"]
+    assert tui[-len(forwarded) :] == forwarded
+    assert "--remote" in tui
+    assert "app-server" in server
+    assert server[server.index("--listen") + 1].startswith("ws://127.0.0.1:")
+    assert "--ws-auth" in server
+    assert "--no-daemon" not in tui
+    assert len(interposers) == 1
+    assert interposers[0]["session_controls"].name == "env.json"
+    assert any("codex-router-hook route-subagent" in arg for arg in server)
+    assert any("responses_api_metadata.smart_router_recipe_name=" in arg for arg in server)
+    assert ("--dangerously-bypass-hook-trust" in server) is (
         "--dangerously-bypass-hook-trust" in args
     )
+    if 'model="gpt-pinned"' in args:
+        assert 'model="gpt-pinned"' in server
+        assert "--model" not in tui[: -len(args)]

@@ -4813,6 +4813,16 @@ def _disable_smart_routing_for_subcommand(tool: str, ctx: Any) -> Iterator[None]
     if _smart_routing_launch_shape(tool, ctx.args, _has_explicit_prompt(ctx)):
         yield
         return
+    if tool == AGENT_CODEX:
+        from ucode.codex_prompt import codex_initial_prompt, codex_local_tui_options
+
+        local_options = codex_local_tui_options(ctx.args)
+        if local_options and codex_initial_prompt(ctx.args) is not None:
+            print_warning(
+                "Codex requires a local TUI for "
+                + ", ".join(sorted(local_options))
+                + ". Running the native launch without smart routing."
+            )
     previous = smart_routing_v2.disable_smart_routing()
     try:
         yield
@@ -5071,8 +5081,10 @@ def _smart_routing_launch_shape(tool: str, tool_args: list[str], explicit_prompt
     if not tool_args:
         return True
     if tool == AGENT_CODEX:
-        from ucode.codex_prompt import codex_initial_prompt
+        from ucode.codex_prompt import codex_initial_prompt, codex_local_tui_options
 
+        if codex_initial_prompt(tool_args) is not None and codex_local_tui_options(tool_args):
+            return False
         return (
             codex_initial_prompt(tool_args) is not None
             or is_codex_interactive_launch(tool_args)
@@ -5469,7 +5481,13 @@ def _launch_tool(
         # Managed smart routing overrides individual routing env vars, but not the flag or a known
         # version. Its version is applied right before launch, after the launch options below.
         workspace_routing_enabled = _managed_smart_routing_enabled(managed, tool)
-        managed_smart_routing_applies = workspace_routing_enabled and not routing_chosen
+        managed_smart_routing_applies = (
+            workspace_routing_enabled
+            and not routing_chosen
+            and (
+                tool != AGENT_CODEX or _smart_routing_launch_shape(tool, ctx.args, explicit_prompt)
+            )
+        )
         # Checked before the managed version is applied, which consumes the selector. A version
         # that leaves this agent unrouted makes the launch a plain one: no skills, hooks, or note.
         # The flag sets routing_chosen, so at most one of these holds.

@@ -1,14 +1,15 @@
 # Integration tests
 
-Native Codex initial prompts have component coverage in `../test_codex_prompt.py`,
-`../test_cli.py::TestCodexInteractiveInitialPrompts` and
-`../test_codex_smart_routing_v2.py`. Manual Linux Arclet validation on Codex 0.179.0 uses
-`subagent_orch_v0_router_policies_v1_routed_effort_v0`: plain positional prompts, leading
-flags after UG's separator, split flag/separator launches and Isaac-style `-c` prefixes
-must complete native child file reads on router-selected models. Explicit opt-out must
-complete without routing decisions. This is not an automated CI journey or a native
-macOS/Windows check; other presets and remote-TUI-only features require separate live
-validation. Machine-managed developer instructions retain precedence over user overrides.
+`test_ug_codex_initial_prompt.py` adds real-workspace journeys for Isaac config/flags,
+`--no-daemon`, initial/follow-up policy input, feedback-required off and attached/config/profile
+model pins. The existing HTTP recorder asserts actual `x-codex-turn-metadata`, current
+`latest_user_instruction`, live selections and startup validation responses. These tests
+require the approved CI workspace journey; they have not been run locally through its runner.
+The current Arclet's published machine policy pins its configured workspace and deliberately
+prevents the recorder's loopback alias from becoming the selected workspace. Separate
+Codex 0.179.0 Arclet checks use that real configured workspace and inspect completed native
+tasks, selected models, controls and interposer logs; those observations are not HTTP evidence.
+Native macOS/Windows behavior remains unverified.
 
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance

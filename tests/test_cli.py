@@ -1212,16 +1212,16 @@ class TestSubcommandRouting:
 
     @pytest.mark.parametrize("tool", ["codex", "claude"])
     @pytest.mark.parametrize(
-        ("tool_args", "explicit_prompt", "model", "provider", "expected"),
+        ("tool_args", "explicit_prompt", "model", "provider", "codex_expected", "claude_expected"),
         [
-            ([], False, None, None, True),
-            (["fix this"], True, None, None, True),
-            (["fix this"], False, None, None, False),
-            (["update"], False, None, None, False),
+            ([], False, None, None, True, True),
+            (["fix this"], True, None, None, True, True),
+            (["fix this"], False, None, None, True, False),
+            (["update"], False, None, None, False, False),
         ],
     )
-    def test_codex_and_claude_share_smart_routing_policy(
-        self, tool, tool_args, explicit_prompt, model, provider, expected
+    def test_agent_smart_routing_launch_policy(
+        self, tool, tool_args, explicit_prompt, model, provider, codex_expected, claude_expected
     ):
         options = cli_mod._launch_options(
             tool,
@@ -1232,7 +1232,7 @@ class TestSubcommandRouting:
             provider=provider,
         )
 
-        expected = expected or (tool == "codex" and tool_args == ["fix this"])
+        expected = codex_expected if tool == "codex" else claude_expected
         assert options.launch_smart_routing is expected
 
     @pytest.mark.parametrize(
@@ -15711,3 +15711,33 @@ class TestCodexInteractiveInitialPrompts:
             result = runner.invoke(app, ["codex", "--", command])
         assert result.exit_code == 0, result.output
         assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False
+
+
+@pytest.mark.parametrize("model_arg", ["-mpinned", "-m=pinned"])
+def test_initial_prompt_attached_model_keeps_first_prompt_routing_off(monkeypatch, model_arg):
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    options = cli_mod._launch_options(
+        "codex",
+        [model_arg, "initial prompt"],
+        smart_routing_enabled=True,
+        explicit_prompt=False,
+        user_pinned_model=None,
+        provider=None,
+    )
+    assert options.launch_smart_routing is False
+
+
+@pytest.mark.parametrize("option", ["--worktree", "--add-dir=/work"])
+def test_native_only_prompt_options_warn_and_keep_original_launch(monkeypatch, option):
+    monkeypatch.setenv(
+        "SMART_ROUTER_CONFIG_VERSION",
+        smart_routing_config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0,
+    )
+    with _launch_policy_patches(
+        {"enabled_agents": {"codex": {"smart_routing_enabled": True}}}
+    ) as calls:
+        result = runner.invoke(app, ["codex", "--", option, "initial prompt"])
+    assert result.exit_code == 0, result.output
+    assert calls["launch"].call_args.args[2] == [option, "initial prompt"]
+    assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False
+    assert "without smart routing" in " ".join(result.output.split())
