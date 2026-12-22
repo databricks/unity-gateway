@@ -13,10 +13,23 @@ from pathlib import Path
 from session import Session, install_header_mod
 
 from tests.native_claude.messages_api import messages_api
+from ucode import claude_answer_delivery
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork_routing
-from ucode.smart_routing import pricing, savings
+from ucode.smart_routing import orchestrator, pricing, savings
+
+
+def _hook_contexts(request, event):
+    """Hook additionalContext the native host delivered in one model request, oldest first."""
+    prefix = f"<system-reminder>\n{event} hook additional context: "
+    return [
+        block["text"].removeprefix(prefix).rpartition("</system-reminder>")[0].strip()
+        for message in request["messages"]
+        if message["role"] == "user" and isinstance(message["content"], list)
+        for block in message["content"]
+        if block.get("type") == "text" and block["text"].startswith(prefix)
+    ]
 
 
 def test_native_cowork_stream_display(native_binary, tmp_path):
@@ -48,7 +61,8 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
 
     The upstream model is controlled; this is protocol coverage, not Desktop UI
     or live gateway inference. The managed mod runs in an isolated policy directory.
-    An inherited CLI routing flag must not override Cowork controls.
+    An inherited CLI routing flag must not override Cowork controls. Parent requests
+    carry the plugin hooks' orchestrator context, including after a manual compaction.
     """
     selected = "system.ai.claude-haiku-4-5"
     parent = "system.ai.claude-sonnet-4-6"
@@ -59,6 +73,14 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
 
     replies = []
     routing_requests = []
+    active = orchestrator.active_context(
+        "claude", role_plugin=cowork_routing.PLUGIN_NAME, note=cowork_routing.ORCHESTRATOR_NOTE
+    )
+    assert active is not None
+    orchestrator_context = {
+        "task_v3": f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}".strip(),
+        "DISABLED": orchestrator.DISABLED_CONTEXT,
+    }
 
     def choose_route(request):
         routing_requests.append(request)
@@ -174,6 +196,13 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                     child_model,
                     parent,
                 ]
+                delegating, child, _ = requests[-3:]
+                # Off supersedes earlier active context rather than erasing it.
+                prompt_contexts = _hook_contexts(delegating, "UserPromptSubmit")
+                assert prompt_contexts[-1] == orchestrator_context[recipe], prompt_contexts
+                assert not _hook_contexts(child, "UserPromptSubmit")
+                if phase == 1:
+                    assert orchestrator_context["task_v3"] in prompt_contexts[:-1]
                 expected_recipes.extend([recipe, recipe, recipe])
                 records = [
                     json.loads(line)
@@ -228,6 +257,19 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                     )
                 assert snapshot["pending_steps"] == 0 and not snapshot["incomplete_usage"]
                 assert len(requests) == count
+
+            # Compaction drops earlier hook context; SessionStart(source=compact) restores it.
+            replies.extend(
+                [reply("<summary>1. Primary Request: delegate.</summary>"), reply("compacted")]
+            )
+            session.send("/compact")
+            assert session.send("Say compacted.")["result"] == "compacted"
+            expected_recipes.extend(["task_v3", "task_v3"])
+            assert _hook_contexts(requests[-1], "SessionStart") == [orchestrator_context["task_v3"]]
+            assert _hook_contexts(requests[-1], "UserPromptSubmit") == [
+                orchestrator_context["task_v3"]
+            ]
+            snapshot = json.loads(snapshots[0].read_text())
 
         loaded = subprocess.run(
             [
