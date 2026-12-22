@@ -1015,6 +1015,33 @@ an indicator to the Codex desktop app or other app-server clients.
 For validation and upgrade behavior, see
 [Codex Smart Router footer](docs/codex-smart-router-statusline.md).
 
+### Headless Codex smart routing
+
+Local `ug codex exec` (also `e`, `exec resume`, and `exec fork`) supports
+subagent smart routing, including the Engineering orchestration, router-policy and
+routed-effort presets. For example:
+
+```bash
+SMART_ROUTER_CONFIG_VERSION=subagent_orch_v0_router_policies_v1_routed_effort_v0 \
+  ug codex -- exec --json "Delegate a small task, then report its result."
+```
+
+UG launches native exec with its routing hooks and recipe metadata. Arguments,
+stdin, pipes, JSONL stdout, stderr, exit status and signals retain native exec behavior.
+Native hook trust and administrator restrictions still apply: UG never bypasses
+hook approval. Approve the reviewed hooks in an interactive session first, or use
+administrator-provisioned hooks. Unsupported Codex versions fail without an upgrade
+prompt; upgrade separately or pass `--disable-smart-routing`.
+
+First-prompt model-switching and Auto-picker presets are rejected for exec; select a
+subagent-only preset or disable routing. The main model stays native, including on
+resume. Exec has no TUI footer, per-turn
+`smart_router_state` interposer updates, or native savings display/accounting.
+Per-prompt routing follows the existing headless policy described below. Remote,
+Cloud, OSS/local-provider, `--no-subagents`, help and review commands keep their
+existing unrouted path.
+`--disable-smart-routing` keeps ordinary exec behavior.
+
 ### Smart Router Orchestrator
 
 Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configuration.

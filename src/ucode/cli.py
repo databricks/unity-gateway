@@ -70,7 +70,11 @@ from ucode.agents.codex import revert_legacy_shared_config
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
 from ucode.cloud import app as cloud_app
 from ucode.cloud_probe import probe_json as cloud_probe_json
-from ucode.codex_config import is_codex_app_server_launch, is_codex_interactive_launch
+from ucode.codex_config import (
+    is_codex_app_server_launch,
+    is_codex_exec_launch,
+    is_codex_interactive_launch,
+)
 from ucode.config_io import is_dry_run, restore_file, set_dry_run
 from ucode.constants import (
     AGENT_CLAUDE,
@@ -4800,10 +4804,10 @@ def _toggle_current_smart_routing_session(
 
 @contextmanager
 def _disable_smart_routing_for_subcommand(tool: str, ctx: Any) -> Iterator[None]:
-    """Keep native agent subcommands out of every smart-routing path.
+    """Keep unsupported native agent subcommands out of every smart-routing path.
 
     The environment flag is also consulted during bootstrap/version checks,
-    before the final launch options are built. Native positional subcommands
+    before the final launch options are built. Unsupported positional subcommands
     must therefore suppress the flag for the whole ucode launch flow. An
     explicit prompt after `--` remains eligible for routing.
     """
@@ -5064,11 +5068,15 @@ def _should_launch_smart_routing(
 
 
 def _smart_routing_launch_shape(tool: str, tool_args: list[str], explicit_prompt: bool) -> bool:
-    """Whether the forwarded arguments represent an interactive launch or Codex's app-server."""
+    """Whether forwarded arguments represent a supported agent session."""
     if not tool_args or explicit_prompt:
         return True
     if tool == AGENT_CODEX:
-        return is_codex_interactive_launch(tool_args) or is_codex_app_server_launch(tool_args)
+        return (
+            is_codex_interactive_launch(tool_args)
+            or is_codex_app_server_launch(tool_args)
+            or is_codex_exec_launch(tool_args)
+        )
     return tool == "claude" and tool_args[0].startswith("-")
 
 
@@ -5684,6 +5692,7 @@ def _launch_tool(
                 ),
                 managed_routing=managed_smart_routing_applies,
                 workspace_routing_enabled=workspace_routing_enabled,
+                allow_upgrade=not is_codex_exec_launch(ctx.args),
             )
             relayed = codex_auth.relayed
             routing_unavailable = codex_auth.routing_unavailable

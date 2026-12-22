@@ -1238,7 +1238,7 @@ class TestSubcommandRouting:
         ("tool_args", "expected"),
         [
             (["app-server", "--listen", "ws://127.0.0.1:1"], True),
-            (["-c", "a=1", "exec", "fix this"], False),
+            (["-c", "a=1", "exec", "fix this"], True),
         ],
     )
     def test_codex_app_server_launch_routes(self, tool_args, expected):
@@ -1840,7 +1840,7 @@ class TestSubcommandRouting:
         assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False
 
     @pytest.mark.parametrize("subcommand", ["exec", "review", "app"])
-    def test_codex_model_before_subcommand_does_not_enable_routing(self, monkeypatch, subcommand):
+    def test_codex_model_before_subcommand_routes_only_exec(self, monkeypatch, subcommand):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ORCH_V0)
         with (
             _launch_policy_patches(None) as calls,
@@ -1849,7 +1849,9 @@ class TestSubcommandRouting:
             result = runner.invoke(app, ["codex", "--", "--model", "gpt-6.2-astra", subcommand])
 
         assert result.exit_code == 0, result.output
-        assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False
+        assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is (
+            subcommand == "exec"
+        )
 
     @pytest.mark.parametrize(
         "launch_args",
@@ -3025,7 +3027,7 @@ class TestManagedConfigLaunchSourceGuard:
             ["--enable-smart-routing", "--", "exec", "-m", "main.team.chatgpt", "hi"],
             ["main.team.chatgpt"],
             False,
-            {"relay"},
+            {"relay", "warning"},
         ),
         (
             [],

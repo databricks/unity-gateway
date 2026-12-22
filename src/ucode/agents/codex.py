@@ -32,6 +32,7 @@ from ucode.codex_config import (
     custom_catalog_models,
     first_config_value,
     is_codex_app_server_launch,
+    is_codex_exec_launch,
     report_default_model,
     skip_codex_catalog_build,
     strip_hook_trust_state,
@@ -2986,6 +2987,7 @@ def launch_relay_and_routing(
     routed: bool,
     managed_routing: bool,
     workspace_routing_enabled: bool,
+    allow_upgrade: bool = True,
 ) -> LaunchAuth:
     """Choose the launch credentials and report why smart routing must be disabled."""
     auth = LaunchAuth(relayed=relayed, login_checked=False, routing_unavailable=None)
@@ -3003,9 +3005,12 @@ def launch_relay_and_routing(
     if managed_routing or approved_routed_launch:
         try:
             if managed_routing:
-                agents.ensure_minimum_version(
-                    AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
-                )
+                if allow_upgrade:
+                    agents.ensure_minimum_version(
+                        AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
+                    )
+                elif version_error := minimum_version_error(smart_routing_enabled=True):
+                    raise RuntimeError(version_error)
             if routed:
                 from ucode.smart_routing import codex_admin
 
@@ -3092,13 +3097,17 @@ def launch(
             "Smart routing can't be used with a ChatGPT subscription relay. Re-run with "
             "`--disable-smart-routing` or pick another provider."
         )
+    if options.launch_smart_routing and is_codex_exec_launch(tool_args):
+        version_error = minimum_version_error(smart_routing_enabled=True)
+        if version_error:
+            raise RuntimeError(version_error)
     if options.launch_smart_routing and _app_server_needs_newer_codex(tool_args):
         print_warning_err(
             f"Smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} or newer; "
             f"found {agent_version(SPEC['binary'])}. Running the app-server without smart routing."
         )
         options = replace(options, launch_smart_routing=False)
-    if options.launch_smart_routing:
+    if options.launch_smart_routing and not is_codex_exec_launch(tool_args):
         agents.ensure_minimum_version(
             "codex", lambda: minimum_version_error(smart_routing_enabled=True)
         )
@@ -3282,7 +3291,7 @@ def _launch_smart_routing(
     configured_catalog: CodexConfigCatalog | None = None,
     managed_hooks: bool = False,
 ) -> None:
-    """Launch the Codex TUI through the smart-routing interposer."""
+    """Launch a Codex session with smart routing."""
     binary = SPEC["binary"]
     settings_model = settings_default_model(state)
     # Prefer the custom catalog if it exists.

@@ -302,3 +302,62 @@ def is_codex_app_server_launch(tool_args: list[str]) -> bool:
     command = tool_args[index:]
     # `app-server` followed by a word is one of its subcommands, such as `generate-ts`.
     return command[:1] == ["app-server"] and (len(command) == 1 or command[1].startswith("-"))
+
+
+def is_codex_exec_launch(tool_args: list[str]) -> bool:
+    """Recognize local exec tasks without interpreting their prompt or consuming stdin."""
+    from ucode.cloud import _codex_command_index
+
+    index = _codex_command_index(tool_args)
+    if index is None or tool_args[index] not in {"exec", "e"}:
+        return False
+    # These modes own their model/server, or only print native command information.
+    unsupported = {
+        "--remote",
+        "--cloud",
+        "--oss",
+        "--local-provider",
+        "--no-subagents",
+        "--help",
+        "-h",
+        "--version",
+        "-V",
+    }
+    value_options = {
+        "-c",
+        "--config",
+        "-m",
+        "--model",
+        "-p",
+        "--profile",
+        "-s",
+        "--sandbox",
+        "-C",
+        "--cd",
+        "--add-dir",
+        "--enable",
+        "--disable",
+        "--color",
+        "--output-schema",
+        "-o",
+        "--output-last-message",
+        "--thread-source",
+        "--cyber-access-program",
+    }
+    args = iter(tool_args)
+    for arg in args:
+        if arg == "--":
+            break
+        if arg.partition("=")[0] in unsupported:
+            return False
+        if arg in value_options:
+            next(args, None)
+    args = iter(tool_args[index + 1 :])
+    for arg in args:
+        if arg == "--":
+            return True
+        if arg in value_options:
+            next(args, None)
+        elif not arg.startswith("-"):
+            return arg not in {"help", "review"}
+    return True

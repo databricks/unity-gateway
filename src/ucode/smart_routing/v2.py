@@ -32,6 +32,7 @@ from ucode.codex_config import (
     custom_catalog_models,
     custom_catalog_path,
     is_codex_app_server_launch,
+    is_codex_exec_launch,
     managed_catalog_path,
     report_default_model,
     skip_codex_catalog_build,
@@ -2511,6 +2512,17 @@ def launch_codex(
 ) -> NoReturn:
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 
+    exec_launch = is_codex_exec_launch(tool_args)
+    if exec_launch and selected_version() in CODEX_AUTO_VERSIONS:
+        raise RuntimeError(
+            "Codex exec cannot use the native Auto picker. "
+            "Select a subagent-only preset or use --disable-smart-routing."
+        )
+    if exec_launch and first_prompt_routing_enabled(agent=AGENT_CODEX):
+        raise RuntimeError(
+            "Codex exec supports subagent smart routing, but not first-prompt model switching. "
+            "Select a subagent-only preset or use --disable-smart-routing."
+        )
     workspace = state.get("workspace")
     if not workspace:
         raise RuntimeError(
@@ -2531,13 +2543,14 @@ def launch_codex(
             "Run `ucode configure codex` to enable routing."
         )
     app_server_launch = is_codex_app_server_launch(tool_args)
+    native_launch = app_server_launch or exec_launch
     # The same launch read as Claude's.
     prompt_route = _launch_prompt_route(AGENT_CODEX, tool_args, None)
     if launch_config is None:
         custom_oauth = state.get("custom_oauth")
         overlay = render_overlay(
             workspace,
-            state.get("codex_default_model") if app_server_launch else start_model,
+            state.get("codex_default_model") if native_launch else start_model,
             state.get("profile"),
             use_pat=bool(state.get("use_pat")),
             custom_oauth=(custom_oauth if custom_oauth_cli_enabled(custom_oauth) else None),
@@ -2545,7 +2558,7 @@ def launch_codex(
         )
     else:
         overlay = dict(launch_config)
-        if not app_server_launch:
+        if not native_launch:
             overlay["model"] = start_model
     from ucode.smart_routing import codex_admin
 
@@ -2568,7 +2581,7 @@ def launch_codex(
         "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
     )
     app_server_directory = None
-    if app_server_launch and os.name != "nt":
+    if native_launch and os.name != "nt":
         try:
             app_server_directory = codex_app_server_session_directory()
         except (OSError, RuntimeError) as exc:
@@ -2576,7 +2589,7 @@ def launch_codex(
             # private root must degrade to the default session directory, not crash the launch.
             metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
             print_warning(
-                "Could not use the app-server session directory; automatic cleanup is unavailable "
+                "Could not use the native Codex session directory; automatic cleanup is unavailable "
                 "for this launch."
             )
     if app_server_directory is None:
@@ -2586,7 +2599,7 @@ def launch_codex(
     # The routing hooks read the recorded revision.
     record_session_revision(selected_version())
     check_resolver_trust_once(AGENT_CODEX, selected_version())
-    config_model = _codex_config_model(tool_args) if app_server_launch else None
+    config_model = _codex_config_model(tool_args) if native_launch else None
     # Codex applies --model as a ConfigOverride on top of -c values, so the
     # flag model wins the exported root before the config and overlay defaults.
     root_model = (
@@ -2596,7 +2609,7 @@ def launch_codex(
         overlay[f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR}"] = (
             str(
                 pricing.price_cache_path(
-                    APP_DIR / "price-cache" if app_server_launch else session_env_path.parent,
+                    APP_DIR / "price-cache" if native_launch else session_env_path.parent,
                     state_workspace_key(state) or workspace,
                 )
             )
@@ -2609,7 +2622,7 @@ def launch_codex(
     # and orchestration stay on as the version set them.
     auto_picker = (
         selected_version() in CODEX_AUTO_VERSIONS
-        and not app_server_launch
+        and not native_launch
         and not has_explicit_model_arg(tool_args)
         and tool_args[:1] != ["resume"]
     )
@@ -2658,6 +2671,9 @@ def launch_codex(
             provider=state.get("_codex_launch_provider"),
             available_harness=AGENT_CODEX,
         )
+        if exec_launch:
+            # exec replaces ug on POSIX, so validation must publish before handoff.
+            startup_verdict.result()
     # Codex constructs tool subprocess environments through its shell policy.
     # Pass both the session marker and its launching interpreter through that policy.
     managed_launch = (
@@ -2673,8 +2689,9 @@ def launch_codex(
     overlay[f"shell_environment_policy.set.{SESSION_PYTHON_ENV_VAR}"] = os.environ[
         SESSION_PYTHON_ENV_VAR
     ]
-    statusline_config = codex_statusline.launch_config(session_env_path)
-    config_io.deep_merge_dict(overlay, statusline_config)
+    if not exec_launch:
+        statusline_config = codex_statusline.launch_config(session_env_path)
+        config_io.deep_merge_dict(overlay, statusline_config)
     with (
         managed_codex_launch_env(managed_launch),
         _codex_session_files(session_env_path, session_file_writes),
@@ -2687,27 +2704,28 @@ def launch_codex(
                 *available_models,
                 start_model,
             ],
-            interactive=not app_server_launch,
+            interactive=not native_launch,
             file_writes=session_file_writes,
             prompt_route_launch=prompt_route.rate_wait,
         ),
     ):
         config_args = codex_config_args(overlay)
-        if app_server_launch:
-            # The caller owns this app-server's address, model and clients, so run its
-            # command as is.
-            codex_first_prompt_util.write_routing_file(state, available_models)
+        if native_launch:
+            if app_server_launch:
+                codex_first_prompt_util.write_routing_file(state, available_models)
             if app_server_directory is not None:
                 try:
                     prune_stale_codex_app_server_sessions()
                 except (OSError, RuntimeError) as exc:
                     metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
-                    print_warning("App-server session cleanup could not remove stale sessions.")
+                    print_warning("Native Codex session cleanup could not remove stale sessions.")
                 try:
                     mark_codex_app_server_session(session_env_path)
                 except (OSError, RuntimeError) as exc:
                     metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
-                    print_warning("Could not record app-server cleanup ownership for this launch.")
+                    print_warning(
+                        "Could not record native Codex cleanup ownership for this launch."
+                    )
             exec_or_spawn([binary, *config_args, *tool_args])
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()

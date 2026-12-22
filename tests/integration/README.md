@@ -1,5 +1,14 @@
 # Integration tests
 
+Native headless Smart Routing has component coverage in
+`../test_codex_exec_smart_routing.py`, with limits described in the main test index.
+The existing headless journeys do not establish routed exec/resume inference.
+Live acceptance must correlate a completed child task with a routes:select result
+and its actual model, and verify JSONL, piped stdin, resume and explicit opt-out.
+Manual Linux/Codex 0.179.0 acceptance covered these paths plus plain output,
+output-last-message, parser exits and signal parity; see the main test index.
+The automated live suite still has no routed exec/resume journey.
+
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance
 must verify answers and follow-ups, cancellation before capture and during inference,
