@@ -26,6 +26,22 @@ PRESET = "subagent_orch_v0_router_policies_v1_routed_effort_v0"
         (["exec", "resume", "--last", "--json", "next task"], True),
         (["exec", "fork", "session-id", "task"], True),
         (["exec", "--", "--help"], True),
+        (["exec", "--image", "review", "--", "task"], True),
+        (["exec", "-i", "help", "--", "task"], True),
+        (["exec", "--image", "-", "review", "--", "task"], True),
+        (["exec", "-i", "first.png", "review", "help", "--", "task"], True),
+        (["exec", "--image", "first.png", "--image", "review", "--", "task"], True),
+        (["exec", "--image=review", "--", "help"], True),
+        (["exec", "-ihelp", "--", "review"], True),
+        (["exec", "-a", "never", "task"], True),
+        (["exec", "-ohelp", "task"], True),
+        (["exec", "--image", "first.png", "review", "--help"], False),
+        (["exec", "--image=first.png", "review"], False),
+        (["exec", "-ifirst.png", "help", "resume"], False),
+        (["exec", "-i", "first.png", "--json", "review"], False),
+        (["exec", "--image", "first.png", "--no-subagents", "task"], False),
+        (["exec", "--image", "first.png", "--", "--no-subagents"], True),
+        (["exec", "--image", "review", "--json", "resume", "--last", "task"], True),
         (["exec", "--json", "review"], False),
         (["exec", "help", "resume"], False),
         (["exec", "--help"], False),
@@ -55,6 +71,7 @@ def test_exec_launch_classification(args, expected):
         ["exec", "task"],
         ["exec", "--json", "-"],
         ["exec", "resume", "--last", "task"],
+        ["exec", "--image", "review", "help", "--json", "task"],
         ["-c", "developer_instructions=caller guidance", "exec", "--json", "task"],
     ],
 )
@@ -114,6 +131,7 @@ def test_native_exec_handoff_preserves_arguments_and_settings(
         raise SystemExit(23)
 
     monkeypatch.setattr(v2, "exec_or_spawn", handoff)
+    launch_config = {"model": "saved-resume-model"} if args[1:2] == ["resume"] else None
     with pytest.raises(SystemExit) as exc:
         v2.launch_codex(
             {"workspace": "https://example.databricks.com", "codex_models": ["model-a"]},
@@ -123,6 +141,7 @@ def test_native_exec_handoff_preserves_arguments_and_settings(
             configured_model="settings-model",
             render_overlay=lambda *a, **kw: {},
             managed_hooks=managed_hooks,
+            launch_config=launch_config,
         )
     assert exc.value.code == 23
     [argv] = captured
@@ -136,7 +155,8 @@ def test_native_exec_handoff_preserves_arguments_and_settings(
     assert 'responses_api_metadata.default_model="settings-model"' in overrides
     assert "features.hooks=true" in overrides
     assert any(value.startswith("hooks.PreToolUse=") for value in overrides) is not managed_hooks
-    assert not any(value.startswith("model=") for value in overrides)
+    model_overrides = [value for value in overrides if value.startswith("model=")]
+    assert model_overrides == (['model="saved-resume-model"'] if launch_config else [])
     assert not any("smart_router_state=" in value for value in overrides)
     assert not any("statusline" in value for value in overrides)
     assert not any("trusted_hash" in value or "bypass-hook-trust" in value for value in argv)

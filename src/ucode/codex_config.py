@@ -10,6 +10,7 @@ from pathlib import Path
 import tomlkit
 from tomlkit.items import Item
 
+from ucode.codex_args import codex_command_index, codex_option_end
 from ucode.config_io import read_json_safe, read_toml_safe
 from ucode.constants import UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR
 from ucode.env import env_bool
@@ -306,9 +307,7 @@ def is_codex_app_server_launch(tool_args: list[str]) -> bool:
 
 def is_codex_exec_launch(tool_args: list[str]) -> bool:
     """Recognize local exec tasks without interpreting their prompt or consuming stdin."""
-    from ucode.cloud import _codex_command_index
-
-    index = _codex_command_index(tool_args)
+    index = codex_command_index(tool_args)
     if index is None or tool_args[index] not in {"exec", "e"}:
         return False
     # These modes own their model/server, or only print native command information.
@@ -323,41 +322,25 @@ def is_codex_exec_launch(tool_args: list[str]) -> bool:
         "--version",
         "-V",
     }
-    value_options = {
-        "-c",
-        "--config",
-        "-m",
-        "--model",
-        "-p",
-        "--profile",
-        "-s",
-        "--sandbox",
-        "-C",
-        "--cd",
-        "--add-dir",
-        "--enable",
-        "--disable",
-        "--color",
-        "--output-schema",
-        "-o",
-        "--output-last-message",
-        "--thread-source",
-        "--cyber-access-program",
-    }
-    args = iter(tool_args)
-    for arg in args:
+    position = 0
+    while position < len(tool_args):
+        arg = tool_args[position]
         if arg == "--":
             break
         if arg.partition("=")[0] in unsupported:
             return False
-        if arg in value_options:
-            next(args, None)
-    args = iter(tool_args[index + 1 :])
-    for arg in args:
+        end = codex_option_end(tool_args, position, exec_options=True)
+        position = end if end is not None else position + 1
+    position = index + 1
+    while position < len(tool_args):
+        arg = tool_args[position]
         if arg == "--":
             return True
-        if arg in value_options:
-            next(args, None)
+        end = codex_option_end(tool_args, position, exec_options=True)
+        if end is not None:
+            position = end
         elif not arg.startswith("-"):
             return arg not in {"help", "review"}
+        else:
+            position += 1
     return True
