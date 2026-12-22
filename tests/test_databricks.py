@@ -6268,7 +6268,8 @@ class TestConfiguredDatabricksCli:
             tmp_path / "path", "databricks", "print('Databricks CLI v1.20.0')\n"
         )
         monkeypatch.setenv("PATH", str(tmp_path / "path"))
-        monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        # Matches the fake's `.cmd` suffix, since discovery spells the path with PATHEXT's case.
+        monkeypatch.setenv("PATHEXT", ".cmd")
         clear_databricks_cli_cache()
         yield
         clear_databricks_cli_cache()
