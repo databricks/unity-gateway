@@ -25,6 +25,7 @@ from ucode.databricks import (
     databricks_cli_path,
     external_bearer_configured,
     get_databricks_token,
+    resolve_databricks_cli,
 )
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import (
@@ -445,6 +446,7 @@ def get_claude_desktop_databricks_token(
             "Databricks CLI was not found. Install it, then start a new Cowork task and try again.",
             kind="cli",
         )
+    cli_path = resolve_databricks_cli(cli_path)
     deadline = time.monotonic() + _HELPER_BUDGET_SECONDS
     fetched: _FetchedToken | None = None
     try:
