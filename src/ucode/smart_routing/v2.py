@@ -61,7 +61,11 @@ from ucode.constants import (
     SMART_ROUTING_ENV_KEYS,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
 )
-from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli_profile
+from ucode.custom_oauth import (
+    custom_oauth_cli_enabled,
+    launch_token,
+    state_cli_profile,
+)
 from ucode.databricks import (
     AnthropicModelCatalog,
     build_auth_token_argv,
@@ -2659,21 +2663,23 @@ def launch_codex(
         )
     # Codex constructs tool subprocess environments through its shell policy.
     # Pass both the session marker and its launching interpreter through that policy.
-    managed_launch = (
-        codex_admin.launch_data(
-            state, available_models, prompt_route_launch=prompt_route.route_options
-        )
-        if managed_hooks
-        else None
-    )
-    if managed_launch is not None:
-        overlay[f"shell_environment_policy.set.{codex_admin.LAUNCH_ENV}"] = managed_launch
     overlay[f"shell_environment_policy.set.{SESSION_ENV_VAR}"] = str(session_env_path)
     overlay[f"shell_environment_policy.set.{SESSION_PYTHON_ENV_VAR}"] = os.environ[
         SESSION_PYTHON_ENV_VAR
     ]
     statusline_config = codex_statusline.launch_config(session_env_path)
     config_io.deep_merge_dict(overlay, statusline_config)
+    managed_launch = (
+        codex_admin.launch_data(
+            state,
+            available_models,
+            prompt_route_launch=prompt_route.route_options,
+        )
+        if managed_hooks
+        else None
+    )
+    if managed_launch is not None:
+        overlay[f"shell_environment_policy.set.{codex_admin.LAUNCH_ENV}"] = managed_launch
     with (
         managed_codex_launch_env(managed_launch),
         _codex_session_files(session_env_path, session_file_writes),

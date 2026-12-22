@@ -12,6 +12,9 @@ routing is off. The admin hook-provisioning command tests fixed-hook merging, pr
 administrator hooks and restrictions, idempotence, and refusal when hooks are disabled by policy.
 Existing app-server handoff coverage checks one hook source; policy/runtime failure cases also
 cover explicit presets.
+Managed Codex launch regressions also check that external-command auth stays on the unprivileged
+launch-time hook path, protected hooks ignore inherited auth commands and `PATH`, and pre-opt-in
+launch records remain readable.
 `test_codex_owner_contract.py` covers a slow CLI probe consuming part of the managed prompt hook's routing budget.
 CLI tests cover the ordinary Codex launch after a hook policy disables routing or its
 runtime check times out. The ordinary configure tests check that an invalid hook list leaves the

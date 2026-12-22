@@ -1499,6 +1499,8 @@ class TestSubcommandRouting:
             result = runner.invoke(app, ["codex"])
 
         assert result.exit_code == 0, result.output
+        hook_review_note = "may require one-time hook review"
+        assert (hook_review_note not in result.output) is (managed_hooks or not routed)
         assert observed == [
             (routed, managed_hooks, _version_routing_env(version, "codex"), "isaac-recipe")
         ]

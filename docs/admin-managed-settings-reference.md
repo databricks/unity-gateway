@@ -198,9 +198,12 @@ install, Isaac uses launch-time hooks and Codex keeps its normal per-user approv
 When workspace routing is off, only an Isaac-routed launch can reuse the provisioned hooks;
 direct UG launches keep their existing selection behavior.
 
-When `DATABRICKS_BEARER_COMMAND` supplies the session token, `ug codex` uses launch-time
-routing hooks so the command can refresh the token. These require policy to allow launch-time
-hooks, and Codex may prompt for approval.
+The Isaac launch marker only selects provisioned hooks for an otherwise routed launch. When
+`DATABRICKS_BEARER_COMMAND` supplies the session token, UG keeps that command on its existing
+unprivileged launch-time hook path so it can use its normal refresh behavior. Codex policy must
+allow those hooks, and Codex may prompt for approval. With a supported saved Databricks CLI
+profile and no external bearer command, an Isaac-routed launch can use the provisioned hooks
+directly.
 
 Bare `ug configure` can also register these hooks when run as administrator with a protected shared
 UG runtime. An unprivileged run leaves hook approval to Codex.

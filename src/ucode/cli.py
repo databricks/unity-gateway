@@ -4033,14 +4033,21 @@ def otel_headers_cmd(
 
 
 def _router_hook_token(
-    host: str, profile: str | None, use_pat: bool, deadline: float | None = None
+    host: str,
+    profile: str | None,
+    use_pat: bool,
+    deadline: float | None = None,
 ) -> str | None:
     from ucode.smart_routing import prompt_route
 
     if deadline is None:
         return prompt_route.router_hook_token(host, profile, use_pat)
     return prompt_route.router_hook_token(
-        host, profile, use_pat, prompt_route.refresh_deadline(deadline), allow_short_refresh=True
+        host,
+        profile,
+        use_pat,
+        prompt_route.refresh_deadline(deadline),
+        allow_short_refresh=True,
     )
 
 
@@ -4162,7 +4169,8 @@ def codex_router_hook_cmd(
             return
         deadline = time.monotonic() + smart_routing_routing.SPAWN_ROUTE_BUDGET_S
         token = smart_routing_routing.run_within(
-            deadline, lambda: _router_hook_token(host, profile, use_pat, deadline)
+            deadline,
+            lambda: _router_hook_token(host, profile, use_pat, deadline),
         )
         if token:
             output = route_pre_tool_use(
@@ -5928,6 +5936,7 @@ def _launch_tool(
             tool in CAN_USE_CACHED_CONFIG_AGENTS
             and smart_routing_enabled
             and _smart_routing_supported(tool, provider)
+            and not (codex_auth is not None and codex_auth.managed_hooks)
         ):
             print_note(
                 f"{TOOL_SPECS[tool]['display']} may require one-time hook review. Open "

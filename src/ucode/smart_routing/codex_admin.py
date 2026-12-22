@@ -294,7 +294,12 @@ def available() -> bool:
     return True
 
 
-def launch_data(state: dict, models: list[str], *, prompt_route_launch: bool) -> str:
+def launch_data(
+    state: dict,
+    models: list[str],
+    *,
+    prompt_route_launch: bool,
+) -> str:
     from ucode.custom_oauth import state_cli_profile
     from ucode.smart_routing.codex_hooks import codex_model_location
 
@@ -320,7 +325,7 @@ def launch_data(state: dict, models: list[str], *, prompt_route_launch: bool) ->
 def _validate_launch(value: object) -> dict:
     if not isinstance(value, dict):
         raise ValueError("Invalid managed routing session")
-    value = {"prompt_route_launch": False, **value}
+    value = {"prompt_route_launch": False, "model_location": None, **value}
     if set(value) != {
         "protocol",
         "pid",
