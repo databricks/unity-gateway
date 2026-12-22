@@ -264,6 +264,36 @@ test('usage loads and drains saves across restart without blocking steps', async
   expect(report.incomplete_usage).toBe(true);
 });
 
+test('usage retries a failed load and keeps completed steps', async ($, on) => {
+  let failures = 2, report: any;
+  let saved: any = {version: 2, session_id: 'session-one', entries: [
+    {agent: 'main', baseline: 'main-model', served: 'main-model', usage: {input_tokens: 10}},
+  ]};
+  usageHooks(on);
+  on('process.run', (_c, e) => {
+    const payload = JSON.parse(e.init.stdin);
+    if (payload.hook_event_name !== 'NativeUsage') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+    if (payload.action === 'load') {
+      if (failures-- > 0) return {value: {exitCode: 1, stderr: '', stdout: ''}};
+      return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({snapshot: saved})}};
+    }
+    report = saved = payload.snapshot;
+    return {value: {exitCode: 0, stderr: '', stdout: payload.action === 'save' ? '{"ok":true}' : '{"text":"priced"}'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 1}};
+  });
+  expect((await $.command.run({command: 'smart-router', args: 'usage'})).text).toContain('Retry');
+  await finishUsageStep($.turn.step({turnId: 'first', index: 0, model: 'main-model', messageCount: 1} as any));
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect((await $.command.run({command: 'smart-router', args: 'usage'})).text).toBe('priced');
+  expect(report.entries[0].usage.input_tokens).toBe(11);
+  saved = {version: 2, session_id: 'session-one', entries: [null]};
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  expect((await $.command.run({command: 'smart-router', args: 'usage'})).text).toBe('priced');
+  expect(report.entries).toEqual([]);
+});
+
 test('a displaced child cannot start a stale save', async ($, on) => {
   let releaseChild!: () => void, childStarted!: () => void;
   const childGate = new Promise<void>(resolve => { releaseChild = resolve; });

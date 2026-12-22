@@ -108,14 +108,18 @@ function restoreUsage(saved: any, state: UsageState): void {
     || (saved.pending_steps !== undefined && (!Number.isInteger(saved.pending_steps) || saved.pending_steps < 0))) {
     throw new Error('Invalid saved usage');
   }
-  state.entries = new Map(saved.entries.map((entry: UsageEntry) => {
+  const entries = new Map<string, UsageEntry>(saved.entries.map((entry: UsageEntry) => {
     const normalized = normalizeEntry(entry);
     return [JSON.stringify([entry.agent, entry.baseline, entry.served, entry.routed]), normalized];
   }));
-  if (state.entries.size !== saved.entries.length) throw new Error('Duplicate saved usage');
+  if (entries.size !== saved.entries.length) throw new Error('Duplicate saved usage');
+  for (const [key, entry] of state.entries) accumulateTokens(entries, key, entry);
+  state.entries = entries;
   const requests: {entry: UsageEntry; at?: number}[] = (saved.requests ?? []).map((request: any) => ({
     entry: normalizeEntry(request.entry), at: request.at,
   }));
+  requests.push(...state.requests);
+  state.historyComplete &&= requests.length <= REQUEST_HISTORY_LIMIT;
   if (requests.length > REQUEST_HISTORY_LIMIT) requests.splice(0, requests.length - REQUEST_HISTORY_LIMIT);
   state.requests = requests;
   for (const agent of Array.isArray(saved.routed_agents) ? saved.routed_agents : []) {
@@ -128,7 +132,7 @@ function restoreUsage(saved: any, state: UsageState): void {
   }
   state.mainModel ??= typeof saved.main_model === 'string' && saved.main_model ? saved.main_model : null;
   state.incomplete ||= saved.incomplete_usage === true || saved.pending_steps > 0;
-  state.historyComplete = saved.request_history_complete !== false
+  state.historyComplete &&= saved.request_history_complete !== false
     && (saved.requests ?? []).length <= REQUEST_HISTORY_LIMIT;
 }
 async function hook($: any, payload: Record<string, any>, timeoutMs = 60000) {
@@ -166,19 +170,21 @@ function ensureUsage($: any, state: UsageState, previous?: UsageState, pendingAt
     void session.catch(() => {});
     state.load = enqueue(state, async () => {
       const sessionId = await session;
-      const output = await usageAction($, 'load', sessionId);
-      if (!Object.hasOwn(output, 'snapshot')) throw new Error('Usage load failed');
-      if (output.snapshot !== null) restoreUsage(output.snapshot, state);
-      state.sessionId = sessionId;
       if (previous && (!previous.sessionId || previous.sessionId === sessionId)
         && (pendingAtRestart || previous.incomplete)) state.incomplete = true;
-    });
+      const output = await usageAction($, 'load', sessionId);
+      if (!Object.hasOwn(output, 'snapshot')) throw new Error('Usage load failed');
+      if (output.snapshot !== null) {
+        try { restoreUsage(output.snapshot, state); } catch { /* Start fresh for invalid snapshots. */ }
+      }
+      state.sessionId = sessionId;
+    }).catch(error => { state.load = null; throw error; });
   }
   return state.load;
 }
 
 function flushUsage($: any, state: UsageState, report = false): Promise<string | undefined> {
-  void ensureUsage($, state);
+  void ensureUsage($, state).catch(() => {});
   return enqueue(state, async () => {
     try {
       if (!state.sessionId) throw new Error('Usage load failed');
@@ -187,7 +193,7 @@ function flushUsage($: any, state: UsageState, report = false): Promise<string |
       if (!report && output.ok === true) return;
       throw new Error('Usage unavailable');
     } catch (error) {
-      if (!report) state.incomplete = true;
+      if (!report && state.sessionId) state.incomplete = true;
       throw error;
     }
   });
@@ -316,7 +322,7 @@ export function register(on: On): void {
     const previous = usage;
     const current = usage = freshUsage();
     current.tail = previous.tail;
-    void ensureUsage($, current, previous, previous.pending > 0);
+    void ensureUsage($, current, previous, previous.pending > 0).catch(() => {});
     return next(event);
   });
 
@@ -329,8 +335,7 @@ export function register(on: On): void {
         if (!text) throw new Error('Usage unavailable');
         return {text};
       }
-      catch { return {text: 'Could not read this task’s usage estimate. '
-        + (!current.sessionId ? 'Start a new task to try again.' : 'Retry the command.')}; }
+      catch { return {text: 'Could not read this task’s usage estimate. Retry the command.'}; }
     }
     const query = action.match(/^logs(?:\s+--id\s+([0-9a-f]{4,32}))?$/);
     if (query) {
@@ -345,7 +350,7 @@ export function register(on: On): void {
   on('turn.step', async function* ($, event, next) {
     // session.start may replace `usage` mid-step; settle against the state we started in.
     const current = usage;
-    void ensureUsage($, current);
+    void ensureUsage($, current).catch(() => {});
     if (!event.agentId && typeof event.model === 'string' && event.model) current.mainModel = event.model;
     current.pending += 1;
     let finished = false;

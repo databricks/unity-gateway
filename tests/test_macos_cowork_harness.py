@@ -3144,9 +3144,9 @@ def test_toggle_logs_validate_readable_model_labels(
             output[0] = "1 routed subagents this session abcd1234"
         elif action == "usage":
             output[0] = (
-                "Smart Routing usage\n**Est. saved: $0.01 (2%)**\n"
-                "Actual estimated cost: $0.01\nBaseline estimated cost: $0.02\n"
-                "**Requests**\n| child | $0.01 |\n**Usage by model**\n| child | $0.01 |"
+                "Smart Routing usage\n**Est. saved: &#36;0.01 &#40;2%)**\n"
+                "Actual estimated cost: &#36;0.01\nBaseline estimated cost: &#36;0.02\n"
+                "**Requests**\n| child | &#36;0.01 |\n**Usage by model**\n| child | &#36;0.01 |"
             )
         else:
             assert action == "logs --id abcd1234"
@@ -3185,6 +3185,7 @@ def test_toggle_logs_validate_readable_model_labels(
         assert "logsDisplayVerified" not in report["togglePhases"][0]
         return
     tasks.run_session_toggles(desktop, task, report)
+    assert not tasks.priced_usage_report("USAGE_UNAVAILABLE")
     assert [phase["action"] for phase in report["togglePhases"]] == ["off", "on"]
     assert all(
         phase["passed"] and phase["nativeCommandVerified"] and phase["logsDisplayVerified"]

@@ -132,8 +132,9 @@ asserts actual parent and fresh-child Messages bodies across on/off/on against c
 upstream responses, including the parent continuation after each child, and correlates usage
 with priced reports and restored snapshots. Native-host tests cover snapshot concurrency;
 the Cowork usage workspace guard and cold-fetch deadline have no unit coverage.
-The macOS routing-on task checks a priced report after delegation, but not a Desktop restart.
-Checkpoints exclude earlier turns while still rejecting any new routing decision during the off phase. Usage-table correlation is performed separately against the live workspace,
+The macOS routing-on task runs same-task off/on commands and checks a priced report after
+delegation, but not a Desktop restart. Checkpoints exclude earlier turns while still rejecting
+any new routing decision during the off phase. Usage-table correlation is performed separately against the live workspace,
 distinguishing primary model requests from auxiliary calls sharing their request IDs.
 
 Every prepared macOS/Windows task prefixes its fixture prompt with a fresh nonce and records

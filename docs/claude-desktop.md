@@ -465,9 +465,10 @@ modified more than 30 days ago.
 
 `/smart-router usage` shows estimated costs and savings, with request and model tables.
 Routed children use the parent model at launch as their baseline; unrouted work uses its
-own rate. Usage persists under `~/.ucode/cowork-savings/` across task restarts. A failed
-restore or incomplete usage hides the estimate without overwriting saved data. Prices
-refresh on demand using the shared workspace cache. The command makes no model request.
+own rate. Usage persists under `~/.ucode/cowork-savings/` across task restarts. An unreadable
+snapshot is retried; a corrupt snapshot starts usage fresh, so earlier usage is omitted.
+Incomplete usage hides the estimate. Prices refresh on demand using the shared workspace cache.
+The command makes no model request.
 
 Anthropic also documents [interactive connectors (MCP Apps)](https://support.claude.com/en/articles/13454812-use-interactive-connectors-in-claude)
 for Cowork, including side-panel and fullscreen views. This plugin's local commands
