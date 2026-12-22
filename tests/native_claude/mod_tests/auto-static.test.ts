@@ -52,7 +52,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
   const opened: string[] = [];
   const closed: string[] = [];
   const toasts: string[] = [];
-  const keyboard = { held: false, refusals: 0 };
+  const keyboard = { held: false, refusals: 0, broken: false };
   const chooser: {
     beforeModel?: () => Promise<void>;
     beforeOpen?: () => Promise<void>;
@@ -115,11 +115,14 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     chooser.beforeClose?.();
     return { value: undefined };
   });
-  on('ui.panes', () => ({
-    value: opened.includes('auto-models')
-      ? [{id:'auto-models', title:'Auto mode: Choose your main model', isShown:true, isFocused:keyboard.held, isPlaced:true}]
-      : [],
-  }));
+  on('ui.panes', () => {
+    if (keyboard.broken) throw new Error('ui.panes unavailable');
+    return {
+      value: opened.includes('auto-models')
+        ? [{id:'auto-models', title:'Auto mode: Choose your main model', isShown:true, isFocused:keyboard.held, isPlaced:true}]
+        : [],
+    };
+  });
   on('ui.render', {component:'Pane'}, ($, e) => $.ui.resolve(e).Box({children:[]}));
   on('ui.toast', ($, e) => { toasts.push(e.text); return {value:undefined}; });
   on('ui.invalidate', () => ({ value: undefined }));
@@ -502,12 +505,43 @@ test('a refused focus request is re-asked until the pane holds the keyboard', {o
   await $.command.run({command:'auto', args:''});
   await session.clock.advance(0);
   expect(session.keyboard.held).toBe(false);
-  expect(session.opened.filter(id => id === 'auto-models').length).toBeGreaterThanOrEqual(3);
-  await session.clock.advance(250);
+  expect(session.opened.filter(id => id === 'auto-models').length).toBeGreaterThanOrEqual(2);
+  await session.clock.advance(250 * 25);
   expect(session.keyboard.held).toBe(true);
   const opens = session.opened.filter(id => id === 'auto-models').length;
   await session.clock.advance(250 * (20 + 1));
   expect(session.opened.filter(id => id === 'auto-models').length).toBe(opens);
+  await session.choose(OTHER);
+  expect(session.store[AUTO.storeKey]).toBe(OTHER);
+});
+
+test('chooser focus that never lands recovers instead of leaving an empty chooser', {options:OPTIONS}, async ($, on) => {
+  const session = staticCatalogSession($, on, DEFAULT_ALIAS, MAIN);
+  await $.session.start(START);
+  session.keyboard.refusals = 1000;
+  await $.command.run({command:'auto', args:''});
+  await session.clock.advance(0);
+  await session.clock.advance(250 * (20 + 1));
+  expect(session.toasts.at(-1)).toContain('Try /model auto');
+  expect(session.closed).toContain('auto-models');
+  session.keyboard.refusals = 0;
+  await $.command.run({command:'auto', args:''});
+  await session.choose(OTHER);
+  expect(session.store[AUTO.storeKey]).toBe(OTHER);
+});
+
+test('an unusable ui.panes answer still re-asks for focus without recovering', {options:OPTIONS}, async ($, on) => {
+  const session = staticCatalogSession($, on, DEFAULT_ALIAS, MAIN);
+  await $.session.start(START);
+  session.keyboard.broken = true;
+  await $.command.run({command:'auto', args:''});
+  await session.clock.advance(0);
+  const opens = session.opened.filter(id => id === 'auto-models').length;
+  await session.clock.advance(250 * (20 + 1));
+  expect(session.opened.filter(id => id === 'auto-models').length).toBeGreaterThanOrEqual(opens);
+  expect(session.toasts).toEqual([]);
+  expect(session.closed).not.toContain('auto-models');
+  session.keyboard.broken = false;
   await session.choose(OTHER);
   expect(session.store[AUTO.storeKey]).toBe(OTHER);
 });
