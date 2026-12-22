@@ -19,6 +19,7 @@ from ucode.os_compatibility import subprocess_cross_os, system_cross_os, windows
 
 MODULE = "ucode.smart_routing.codex_admin"
 LAUNCH_ENV = "UG_CODEX_MANAGED_ROUTING"
+ISAAC_ROUTING_ENV = "ISAAC_CODEX_SMART_ROUTING"
 PROTOCOL = 1
 _EVENTS = {
     "PreToolUse": ("route-subagent", "Agent|.*spawn_agent$"),
@@ -211,6 +212,9 @@ def hook_groups(python: str, cli: str) -> dict[str, list[dict]]:
 
 def add_hooks(requirements: dict) -> None:
     """Merge fixed UG hooks with the current published administrator policy."""
+    features = requirements.get("features")
+    if isinstance(features, dict) and features.get("hooks") is False:
+        raise ValueError("Codex hooks are disabled by administrator policy.")
     native = requirements.get("hooks", {})
     if not isinstance(native, dict):
         raise ValueError("Codex hooks must be a table")
@@ -221,6 +225,42 @@ def add_hooks(requirements: dict) -> None:
         current = native.setdefault(event, [])
         current.extend(entry for entry in entries if entry not in current)
     requirements["hooks"] = native
+
+
+def install() -> bool:
+    """Install only UG's fixed hooks in Codex's machine-wide requirements file."""
+    if not system_cross_os.is_admin():
+        raise PermissionError("administrator rights are required")
+
+    path = policy_path()
+    _protected(path, required=False)
+    try:
+        before = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        document = tomlkit.document()
+        before = None
+    else:
+        _protected(path)
+        document = tomlkit.parse(before)
+
+    add_hooks(document)
+    after = tomlkit.dumps(document)
+    if before == after:
+        return False
+
+    _protected(path, required=False)
+    try:
+        current = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        current = None
+    if current != before:
+        raise RuntimeError("Codex hook policy changed during provisioning.")
+
+    managed_files._privileged_replace(path, after)
+    if path.read_text(encoding="utf-8") != after:
+        raise RuntimeError("Codex hook policy changed while installing UG's hooks.")
+    _protected(path)
+    return True
 
 
 def available() -> bool:

@@ -189,6 +189,15 @@ pass `--enable-smart-routing` and use the published hooks. For example, Isaac's
 missing, UG uses launch-time hooks. If an installed hook fails validation, UG warns and starts
 Codex with routing off.
 
+An administrator can run `ug provision-codex-routing-hooks` from the protected shared install to
+preinstall only UG's fixed Codex routing hooks, including when the workspace has smart routing
+off. The command merges those entries into machine-wide `requirements.toml`, preserves existing
+policy and hooks, and refuses an explicit `features.hooks = false`. It does not change
+`allow_managed_hooks_only` or any user's Codex hook trust state. Without a valid machine-wide
+install, Isaac uses launch-time hooks and Codex keeps its normal per-user approval flow.
+When workspace routing is off, only an Isaac-routed launch can reuse the provisioned hooks;
+direct UG launches keep their existing selection behavior.
+
 When `DATABRICKS_BEARER_COMMAND` supplies the session token, `ug codex` uses launch-time
 routing hooks so the command can refresh the token. These require policy to allow launch-time
 hooks, and Codex may prompt for approval.

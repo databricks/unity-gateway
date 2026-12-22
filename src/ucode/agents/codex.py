@@ -2979,7 +2979,14 @@ def launch_relay_and_routing(
             auth,
             routing_unavailable="Smart routing is unavailable with a ChatGPT subscription relay.",
         )
-    approved_routed_launch = workspace_routing_enabled and routed and not auth.relayed
+    isaac_routed_launch = False
+    if routed and not workspace_routing_enabled:
+        from ucode.smart_routing import codex_admin
+
+        isaac_routed_launch = os.environ.get(codex_admin.ISAAC_ROUTING_ENV) == "1"
+    approved_routed_launch = (
+        (workspace_routing_enabled or isaac_routed_launch) and routed and not auth.relayed
+    )
     if managed_routing or approved_routed_launch:
         try:
             if managed_routing:

@@ -4049,6 +4049,23 @@ def _router_hook_token(
 CODEX_MAX_WAIT_MS = 600000
 
 
+@app.command("provision-codex-routing-hooks", rich_help_panel="Manage")
+def provision_codex_routing_hooks() -> None:
+    """Install UG's fixed Codex routing hooks in machine-wide policy as administrator."""
+    from ucode.smart_routing import codex_admin
+
+    try:
+        changed = codex_admin.install()
+    except (OSError, RuntimeError, ValueError) as exc:
+        print_err(f"Could not provision Codex routing hooks: {exc}")
+        raise typer.Exit(1) from None
+    print_success(
+        "Provisioned UG Codex routing hooks."
+        if changed
+        else "UG Codex routing hooks are already provisioned."
+    )
+
+
 @app.command("codex-router-hook", hidden=True)
 def codex_router_hook_cmd(
     event: str,
