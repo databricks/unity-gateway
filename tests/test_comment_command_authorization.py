@@ -16,9 +16,6 @@ JOBS = [
     ("ug-review.yml", "review", "/ug-review"),
     ("polly-review.yml", "review", "/ug-review"),
 ]
-# Integration runs PR code with CI secrets, so a prior contributor can't start it on
-# their own PR; the review commands run no PR code and still allow that.
-MEMBER_ONLY_WORKFLOWS = {"fork-integration.yml"}
 
 
 def _job_accepts(workflow, job, association, own_pr, comment, *, is_pr=True):
@@ -58,7 +55,7 @@ def _job_accepts(workflow, job, association, own_pr, comment, *, is_pr=True):
         ("MEMBER", True, True),
         ("MEMBER", False, True),
         ("OWNER", False, True),
-        ("CONTRIBUTOR", True, True),
+        ("CONTRIBUTOR", True, False),
         ("CONTRIBUTOR", False, False),
         ("FIRST_TIME_CONTRIBUTOR", True, False),
         ("FIRST_TIMER", True, False),
@@ -66,11 +63,9 @@ def _job_accepts(workflow, job, association, own_pr, comment, *, is_pr=True):
         ("COLLABORATOR", True, False),
     ],
 )
-def test_comment_command_authorizes_members_or_prior_contributors_on_own_pr(
+def test_comment_command_authorizes_only_members_and_owners(
     workflow, job, command, association, own_pr, allowed
 ):
-    if workflow in MEMBER_ONLY_WORKFLOWS and association == "CONTRIBUTOR":
-        allowed = False
     assert _job_accepts(workflow, job, association, own_pr, command) == (
         not allowed if job == "reject" else allowed
     )
@@ -82,5 +77,5 @@ def test_comment_command_ignores_ordinary_comments_and_non_pr_issues(
     workflow, job, command, comment, is_pr
 ):
     assert not _job_accepts(
-        workflow, job, "CONTRIBUTOR", True, command if comment is None else comment, is_pr=is_pr
+        workflow, job, "MEMBER", True, command if comment is None else comment, is_pr=is_pr
     )

@@ -2783,8 +2783,9 @@ It runs main's workflow definitions and never caches fork builds. `/ug-review` r
 Open Code Review with the trusted UG rubric and inline findings.
 It reuses the review service principal through the Databricks gateway's Anthropic route.
 Adding either `ug-review` or `code-review`, or marking a draft ready for review, also
-requests review on in-repository PRs. Fork reviews accept a member comment, or the author's
-comment when GitHub classifies them as a `CONTRIBUTOR`; the fork's PR-triggered run has no secrets.
+requests review on in-repository PRs. Only members and owners can request `/ug-review`.
+On forks this runs Open Code Review alone. Polly checks the head repository ID
+before authentication and skips fork or missing heads.
 Label removal and ordinary pushes do not rerun reviews. `test_ug_review_bot.py` covers
 gateway authentication,
 OIDC-authenticated npm-proxy configuration and credential cleanup, and the workflow contract,
@@ -2799,8 +2800,8 @@ is removed. `test_polly_review.py` covers the Polly review workflow contract and
 summary helper. `/user-journey-check` runs the user-journey gate,
 which runs automatically only for in-repo PRs.
 `test_comment_command_authorization.py` evaluates integration/review job guards with synthetic
-GitHub events: members on any PR, prior contributors on their own PR for review only (rejected
-for integration), rejected first-time and unrelated contributors, integration commands with or
+GitHub events covering member and owner requests, rejected contributors even on
+their own PRs, rejected first-time and unrelated contributors, integration commands with or
 without a SHA, ordinary comments, and non-PR issues. These component checks do not establish live GitHub event delivery or
 the timing of GitHub's contributor classification.
 
