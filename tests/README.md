@@ -3,17 +3,12 @@
 `test_codex_exec_smart_routing.py` covers native exec/e/resume/fork classification,
 real Typer passthrough contexts, preset restoration and explicit opt-out, native
 handoff without a TUI or stdin reads, managed versus launch-only hooks, recipe and
-default-model metadata, retained resume settings, first-prompt/Auto refusal, and
-non-interactive version failures. Existing routing tests exercise route selection,
+default-model metadata, retained resume settings, first-prompt/Auto/legacy fallback,
+and non-interactive version fallback. CLI coverage checks managed and explicit
+fallbacks preserve stdin, JSONL stdout and native exit status while warning on stderr.
+Existing routing tests exercise route selection,
 spawn model/effort rewrites and policy attribution. These are component checks;
 live gateway and native exec acceptance remains separate.
-
-Manual Linux Arclet acceptance on Codex 0.179.0 completed routed JSONL and stdin
-tasks and exec resume, correlating router selections with the native child's
-actual model and result. Plain exec, output-last-message, explicit opt-out,
-native parser errors, SIGTERM and SIGINT were also checked. Hook trust was
-approved through native UI in an isolated test home; no trust bypass was used.
-These manual checks are not an automated integration-suite case.
 
 Published Codex smart-routing component tests in `test_codex_managed_routing.py` and
 `test_published_agent_config.py` cover managed policy composition and refresh, fixed protected

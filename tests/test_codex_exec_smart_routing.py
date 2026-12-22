@@ -1,5 +1,6 @@
 """Native headless dispatch, without replacing exec with a TUI or consuming stdin."""
 
+import io
 import json
 import os
 from concurrent.futures import Future
@@ -141,29 +142,60 @@ def test_native_exec_handoff_preserves_arguments_and_settings(
     assert not any("trusted_hash" in value or "bypass-hook-trust" in value for value in argv)
 
 
-def test_first_prompt_preset_refuses_headless_switch_before_auth(monkeypatch):
-    monkeypatch.setenv(
-        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0
-    )
-    monkeypatch.setattr(v2, "launch_token", lambda *_: pytest.fail("must refuse before auth"))
-    with pytest.raises(RuntimeError, match="not first-prompt model switching"):
-        v2.launch_codex({}, ["exec", "-"], binary="codex", start_model=None, render_overlay=dict)
-
-
-@pytest.mark.parametrize("version", config.CODEX_AUTO_VERSIONS)
-def test_auto_picker_is_explicitly_unsupported_headlessly(monkeypatch, version):
-    monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
-    with pytest.raises(RuntimeError, match="cannot use the native Auto picker"):
-        v2.launch_codex({}, ["exec", "-"], binary="codex", start_model=None, render_overlay=dict)
-
-
-def test_outdated_headless_codex_never_prompts_for_upgrade(monkeypatch):
-    monkeypatch.setattr(codex, "agent_version", lambda *_: "0.170.0")
+@pytest.mark.parametrize(
+    "preset,installed,reason",
+    [
+        (config.SUBAGENT_AUTO_V0, "0.179.0", "Auto picker"),
+        (config.SUBAGENT_AUTO_SAVINGS_V0, "0.179.0", "Auto picker"),
+        (config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0, "0.179.0", "first-prompt"),
+        (config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0, "0.179.0", "first-prompt"),
+        (None, "0.179.0", "first-prompt"),
+        (PRESET, "0.170.0", "requires Codex 0.171.0"),
+        (PRESET, "unknown", "Could not determine"),
+    ],
+)
+@pytest.mark.parametrize("args", [["exec", "--json", "-"], ["exec", "resume", "--last", "next"]])
+def test_headless_fallback_keeps_native_streams_status_and_environment(
+    monkeypatch, tmp_path, capsys, preset, installed, reason, args
+):
+    if preset is None:
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+    else:
+        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, preset)
+    inherited = dict(os.environ)
+    profile = tmp_path / "ucode.config.toml"
+    profile.write_text('model_provider = "Databricks"\n')
+    monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", profile)
+    monkeypatch.setattr(codex, "agent_version", lambda *a, **kw: installed)
+    monkeypatch.setattr(codex, "_use_legacy_layout", lambda: False)
+    monkeypatch.setattr(codex, "settings_default_model", lambda _: None)
     monkeypatch.setattr(
         codex.agents, "ensure_minimum_version", lambda *a, **kw: pytest.fail("interactive upgrade")
     )
-    with pytest.raises(RuntimeError, match="requires Codex 0.171.0"):
-        codex.launch({}, ["exec", "-"], options=LaunchOptions(launch_smart_routing=True))
+    monkeypatch.setattr(
+        codex, "_launch_smart_routing", lambda *a, **kw: pytest.fail("unavailable routing")
+    )
+    stdin = io.StringIO("caller's piped prompt\n")
+    monkeypatch.setattr("sys.stdin", stdin)
+
+    def native(argv):
+        assert argv[-len(args) :] == args
+        assert stdin.read() == "caller's piped prompt\n"
+        assert not v2.smart_routing_enabled(None, default=False, agent="codex")
+        assert not any("smart_router_recipe_name" in a or "hooks." in a for a in argv)
+        print('{"type":"native-result"}')
+        raise SystemExit(7)
+
+    monkeypatch.setattr(codex, "exec_or_spawn", native)
+    with pytest.raises(SystemExit) as exc:
+        codex.launch({}, args, options=LaunchOptions(launch_smart_routing=True))
+    assert exc.value.code == 7
+    captured = capsys.readouterr()
+    assert captured.out == '{"type":"native-result"}\n'
+    assert reason in captured.err
+    assert "without smart routing" in captured.err
+    for key in (*v2.SMART_ROUTING_CONFIG_KEYS, config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR):
+        assert os.getenv(key) == inherited.get(key)
 
 
 def test_managed_headless_version_fallback_never_prompts(monkeypatch):

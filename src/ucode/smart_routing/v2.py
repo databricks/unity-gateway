@@ -2513,16 +2513,6 @@ def launch_codex(
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 
     exec_launch = is_codex_exec_launch(tool_args)
-    if exec_launch and selected_version() in CODEX_AUTO_VERSIONS:
-        raise RuntimeError(
-            "Codex exec cannot use the native Auto picker. "
-            "Select a subagent-only preset or use --disable-smart-routing."
-        )
-    if exec_launch and first_prompt_routing_enabled(agent=AGENT_CODEX):
-        raise RuntimeError(
-            "Codex exec supports subagent smart routing, but not first-prompt model switching. "
-            "Select a subagent-only preset or use --disable-smart-routing."
-        )
     workspace = state.get("workspace")
     if not workspace:
         raise RuntimeError(
@@ -2671,7 +2661,7 @@ def launch_codex(
             provider=state.get("_codex_launch_provider"),
             available_harness=AGENT_CODEX,
         )
-        if exec_launch:
+        if exec_launch and os.name != "nt":
             # exec replaces ug on POSIX, so validation must publish before handoff.
             startup_verdict.result()
     # Codex constructs tool subprocess environments through its shell policy.

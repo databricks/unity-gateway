@@ -1,7 +1,7 @@
 - date: 2026-12-22
 - test: `tests/test_cli.py::TestSubcommandRouting::test_codex_app_server_launch_routes`, `tests/test_cli.py::TestSubcommandRouting::test_codex_model_before_subcommand_routes_only_exec`
 - kind: caught regression
-- PR: pending
+- PR: #2650
 
 Native exec was classified as a utility command, clearing the Engineering routing
 preset before launch. Exec now retains subagent routing and hands off to native

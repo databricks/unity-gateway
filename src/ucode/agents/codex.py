@@ -3085,22 +3085,46 @@ def _app_server_needs_newer_codex(tool_args: list[str]) -> bool:
     return _parse_version(version) is not None and not smart_routing_version_supported(version)
 
 
+def exec_smart_routing_unavailable(tool_args: list[str]) -> str | None:
+    """Explain a headless routing fallback without prompting or reading stdin."""
+    if not is_codex_exec_launch(tool_args):
+        return None
+    from ucode.smart_routing.config import CODEX_AUTO_VERSIONS, selected_version
+
+    if selected_version() in CODEX_AUTO_VERSIONS:
+        return "Codex exec does not support the native Auto picker."
+    if smart_routing_v2.first_prompt_routing_enabled(agent=AGENT_CODEX):
+        return "Codex exec does not support first-prompt model switching."
+    try:
+        return minimum_version_error(smart_routing_enabled=True)
+    except RuntimeError as exc:
+        return str(exc)
+
+
 def launch(
     state: dict,
     tool_args: list[str],
     *,
     options: LaunchOptions,
 ) -> None:
+    if options.launch_smart_routing and (reason := exec_smart_routing_unavailable(tool_args)):
+        print_warning_err(f"{reason} Running native Codex exec without smart routing.")
+        previous = smart_routing_v2.disable_smart_routing()
+        try:
+            launch(
+                state,
+                tool_args,
+                options=replace(options, launch_smart_routing=False, codex_managed_hooks=False),
+            )
+        finally:
+            smart_routing_v2.restore_smart_routing_env(previous)
+        return
     relayed = bool(state.get("codex_relayed"))
     if options.launch_smart_routing and relayed:
         raise RuntimeError(
             "Smart routing can't be used with a ChatGPT subscription relay. Re-run with "
             "`--disable-smart-routing` or pick another provider."
         )
-    if options.launch_smart_routing and is_codex_exec_launch(tool_args):
-        version_error = minimum_version_error(smart_routing_enabled=True)
-        if version_error:
-            raise RuntimeError(version_error)
     if options.launch_smart_routing and _app_server_needs_newer_codex(tool_args):
         print_warning_err(
             f"Smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} or newer; "

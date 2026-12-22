@@ -1030,14 +1030,16 @@ UG launches native exec with its routing hooks and recipe metadata. Arguments,
 stdin, pipes, JSONL stdout, stderr, exit status and signals retain native exec behavior.
 Native hook trust and administrator restrictions still apply: UG never bypasses
 hook approval. Approve the reviewed hooks in an interactive session first, or use
-administrator-provisioned hooks. Unsupported Codex versions fail without an upgrade
-prompt; upgrade separately or pass `--disable-smart-routing`.
+administrator-provisioned hooks. Unsupported or unidentifiable Codex versions warn
+on stderr and run native exec without routing or an upgrade prompt.
 
-First-prompt model-switching and Auto-picker presets are rejected for exec; select a
-subagent-only preset or disable routing. The main model stays native, including on
-resume. Exec has no TUI footer, per-turn
+First-prompt model-switching and Auto-picker presets also warn on stderr and run
+exec unrouted, including when inherited from managed configuration or legacy
+routing flags. Select a supported subagent-only preset to route headless tasks.
+The main model stays native, including on resume. Exec has no TUI footer, per-turn
 `smart_router_state` interposer updates, or native savings display/accounting.
-Per-prompt routing follows the existing headless policy described below. Remote,
+Supported exec presets use the standing orchestration workflow without per-prompt
+route selection. Remote,
 Cloud, OSS/local-provider, `--no-subagents`, help and review commands keep their
 existing unrouted path.
 `--disable-smart-routing` keeps ordinary exec behavior.
@@ -1200,12 +1202,14 @@ or `ug claude`.
 A pinned or headless launch drops the per-prompt route and its prompt-price wait for
 revisions without a first-prompt hold (for example the opt-in above and `subagent_orch_v3`).
 A hold revision (any `first_prompt_and_subagent_orch_*` preset) keeps routing every prompt on
-pinned and headless launches as before, and `first_prompt_and_subagent_orch_v1`, whose revision
+pinned interactive launches and headless Claude launches, and `first_prompt_and_subagent_orch_v1`, whose revision
 also carries the per-prompt route, waits for prices. The hook still supplies the standing workflow.
 
 - Pinned: an explicit root model (`--model`, `-m`), a Codex `-c model=...` or `-c profile=...`
   override, or a Codex `-p`/`--profile`.
 - Headless: Claude `-p`/`--print`, or Codex `exec`, `e` or `review`.
+- Codex exec: hold and Auto presets warn and run unrouted; supported subagent-only
+  presets retain subagent routing without per-prompt routing. Review stays unrouted.
 - Codex app-server: its `-c model=...`, `--model` and `-p/--profile` name only its default
   root or the machine's own config, so its client threads keep the per-prompt route.
 - `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` applies only to a launch with no revision selector, and

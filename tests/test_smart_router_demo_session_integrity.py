@@ -115,24 +115,25 @@ def test_shipped_manifest_supports_controlled_codex(demo_content, monkeypatch):
         ["--config", 'model="system.ai.main"', "exec", "--json", "task"],
     ],
 )
-def test_real_codex_predicates_disable_headless_task_shapes(args, monkeypatch):
+def test_real_codex_predicates_allow_supported_headless_task_shapes(args, monkeypatch):
     from ucode.smart_routing import v2
 
     context = SimpleNamespace(args=args, meta={cli._PROMPT_SUFFIX_KEY: tuple(args)})
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    preset = "subagent_orch_v0_router_policies_v1_routed_effort_v0"
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", preset)
     assert not cli._has_explicit_prompt(context)
-    assert not cli._smart_routing_launch_shape("codex", args, False)
+    assert cli._smart_routing_launch_shape("codex", args, False)
     with cli._disable_smart_routing_for_subcommand("codex", context):
-        assert not v2.smart_routing_enabled(None, default=False, agent="codex")
-    assert os.environ["ENABLE_SMART_ROUTING_V2"] == "1"
+        assert v2.smart_routing_enabled(None, default=False, agent="codex")
+    assert os.environ["SMART_ROUTER_CONFIG_VERSION"] == preset
 
 
-def test_app_server_and_single_word_exec_exception_do_not_supply_routed_json_task_shape():
+def test_app_server_and_exec_are_routing_candidate_shapes():
     assert cli._smart_routing_launch_shape("codex", ["app-server"], False)
     context = SimpleNamespace(args=["exec"], meta={cli._PROMPT_SUFFIX_KEY: ("exec",)})
     assert cli._has_explicit_prompt(context)
     assert cli._smart_routing_launch_shape("codex", ["exec"], True)
-    assert not cli._smart_routing_launch_shape("codex", ["exec", "--json", "-"], False)
+    assert cli._smart_routing_launch_shape("codex", ["exec", "--json", "-"], False)
 
 
 def test_codex_refuses_uncontrolled_manifest(tmp_path, monkeypatch):

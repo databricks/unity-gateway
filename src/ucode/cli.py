@@ -5676,13 +5676,22 @@ def _launch_tool(
         routing_unavailable = None
         codex_auth = None
         if tool == AGENT_CODEX:
+            with _smart_routing_v2_flag(
+                True if managed_smart_routing_applies else None, agent=tool
+            ):
+                exec_routing_unavailable = (
+                    codex_agent.exec_smart_routing_unavailable(ctx.args)
+                    if smart_routing_enabled
+                    else None
+                )
             codex_auth = codex_agent.launch_relay_and_routing(
                 state,
                 selected_service,
                 provider=provider,
                 parent_schema=parent_schema,
                 relayed=relayed,
-                routed=_routes_launch(
+                routed=not exec_routing_unavailable
+                and _routes_launch(
                     tool,
                     ctx.args,
                     smart_routing_enabled=smart_routing_enabled,
@@ -5690,12 +5699,12 @@ def _launch_tool(
                     model=selected_service,
                     provider=provider,
                 ),
-                managed_routing=managed_smart_routing_applies,
+                managed_routing=managed_smart_routing_applies and not exec_routing_unavailable,
                 workspace_routing_enabled=workspace_routing_enabled,
                 allow_upgrade=not is_codex_exec_launch(ctx.args),
             )
             relayed = codex_auth.relayed
-            routing_unavailable = codex_auth.routing_unavailable
+            routing_unavailable = exec_routing_unavailable or codex_auth.routing_unavailable
         if routing_unavailable:
             print_warning(f"{routing_unavailable} Running without smart routing.")
             smart_routing_enabled = False
