@@ -578,7 +578,10 @@ def test_plugin_only_mode_fails_when_a_quarantined_case_is_deselected(tmp_path, 
         tmp_path, str(tmp_path / "test_inner.py"), env, numprocesses=workers, extra=("-k", "plain")
     )
     assert result.returncode != 0, result.stdout + result.stderr
-    assert "deselected" in result.stdout + result.stderr
+    assert (
+        "Quarantined recovery tests were deselected: test_inner.py::TestK::test_case[a]"
+        in result.stdout
+    ), result.stdout + result.stderr
 
 
 def test_plugin_only_mode_never_reaches_a_nested_pytest(tmp_path):
