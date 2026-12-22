@@ -34,7 +34,7 @@ usage() {
     'Default: revert selected users and machine settings, remove ug-owned files, and uninstall ug (pass --all-users for unattended MDM runs).' \
     '--purge-agent-settings deletes listed agent settings on the device, including user-authored configs, skills, Claude-3p profiles, and .ucode backups; it removes shared policy only when fully UG-owned and machine revert did not clear it, leaving foreign or unmarked mixed policy intact.' \
     '--skip-revert skips ug revert (preserving recovery state, shared managed files, and ug runtime unless --purge-agent-settings removes fully UG-owned policy).' \
-    '--remove-mdm-tools also removes MDM companion tools (global npm @anthropic-ai/claude-code and @openai/codex under /usr/local, the shared Node.js under /usr/local/unity-gateway only when /usr/local/lib/node_modules and scoped directories are safe to inspect and no unrelated packages remain, and symlinks into /usr/local/unity-gateway).'
+    '--remove-mdm-tools also removes MDM companion tools (global npm @anthropic-ai/claude-code and @openai/codex under /usr/local, the shared Node.js under /usr/local/unity-gateway only when global module directories are safe to inspect and no unrelated packages remain, and symlinks into /usr/local/unity-gateway).'
 }
 
 warn() { printf 'WARNING: %s\n' "$*" >&2; warnings=$((warnings + 1)); }
@@ -181,30 +181,41 @@ resolve_runuser() {
 }
 
 trusted_runuser_binary() { trusted_binary "$1"; }
+trusted_setsid_binary() { trusted_binary "$1"; }
+
+resolve_setsid() {
+  local binary
+  for binary in "$(command -v setsid 2>/dev/null || true)" /usr/bin/setsid /bin/setsid; do
+    case "$binary" in /*) ;; *) continue ;; esac
+    if trusted_setsid_binary "$binary"; then SETSID_BIN=$binary; return 0; fi
+  done
+  fail 'Cannot find a trusted setsid; install util-linux or restore the trusted system binary.'
+  return 1
+}
 
 user_command() {
   local user=$1 home=$2; shift 2
-  local command=("$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user"
+  local command=("$SETSID_BIN" -w "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user"
     "PATH=$home/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@")
   if [ "${1:-}" = /bin/sh ] && [ "${2:-}" = -c ] && [[ "${3:-}" == *$'\n'* ]]; then
     printf '%sRun user cleanup for %s\n' "$( [ "$dry_run" -eq 1 ] && printf '[dry run] ' )" "$user"
-    [ "$dry_run" -eq 1 ] || "${command[@]}"
+    [ "$dry_run" -eq 1 ] || "${command[@]}" </dev/null
   else
-    run "${command[@]}"
+    run "${command[@]}" </dev/null
   fi
 }
 
 user_has_ug_command() {
   local user=$1 home=$2
-  "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user" \
+  "$SETSID_BIN" -w "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user" \
     "PATH=$home/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
-    /bin/sh -c 'command -v ug >/dev/null 2>&1'
+    /bin/sh -c 'command -v ug >/dev/null 2>&1' </dev/null
 }
 
 # Inspect user-controlled unit paths without granting them root privileges.
 user_has_retained_relay() {
   local user=$1 home=$2 status=0
-  "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user" \
+  "$SETSID_BIN" -w "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user" \
     "PATH=$home/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/sh -c '
       for name in ug-background.service ug-login.service; do
         unit="$HOME/.config/systemd/user/$name"
@@ -221,7 +232,7 @@ user_has_retained_relay() {
         fi
       done
       exit 42
-    ' || status=$?
+    ' </dev/null || status=$?
   # A failed privilege switch or unit inspection must not stop a potentially live relay.
   [ "$status" -ne 42 ]
 }
@@ -230,13 +241,16 @@ user_has_retained_relay() {
 user_has_legacy_copilot_policy() {
   local user=$1 home=$2 python status=0
   python=$(resolve_trusted_python) || return 0
-  "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user" \
+  "$SETSID_BIN" -w "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user" \
     "$python" -I -c '
 import json, os, re, stat, sys
 from pathlib import Path
 
-def read_json(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+def read_json(path, *, follow_symlinks=False):
+    flags = os.O_RDONLY | os.O_NONBLOCK
+    if not follow_symlinks:
+        flags |= os.O_NOFOLLOW
+    fd = os.open(path, flags)
     with os.fdopen(fd, encoding="utf-8") as f:
         info = os.fstat(f.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > 1048576:
@@ -247,7 +261,7 @@ def read_json(path):
         return json.loads(data)
 
 try:
-    policy = read_json(Path(sys.argv[1]))
+    policy = read_json(Path(sys.argv[1]), follow_symlinks=True)
     url = policy.get("copilotInferenceUrl")
     match = re.fullmatch(r"http://127\.0\.0\.1:[0-9]+/(.+)", url) if isinstance(url, str) else None
     if not match:
@@ -269,7 +283,7 @@ try:
     sys.exit(42)
 except (OSError, ValueError, AttributeError):
     sys.exit(2)
-    ' /etc/github-copilot/managed-settings.json || status=$?
+    ' /etc/github-copilot/managed-settings.json </dev/null || status=$?
   [ "$status" -ne 42 ]
 }
 
@@ -284,8 +298,49 @@ user_has_ug_state() {
   return 1
 }
 
+handle_invalid_enumerated_user() {
+  local user=$1 home
+  home=$(resolve_user_home "$user")
+  case "$home" in /*) ;; *) retained_user_state=1; fail "Cannot safely inspect invalid enumerated user $user; retaining ug runtime."; return ;; esac
+  case "$home/" in */../*|*/./*) retained_user_state=1; fail "Cannot safely inspect invalid enumerated user $user; retaining ug runtime."; return ;; esac
+  if [ -n "$home" ] && [ ! -e "$home" ] && [ ! -L "$home" ] && trusted_linked_parent "$home"; then
+    warn "Skipping invalid enumerated user entry: $user (home absent)."
+  elif [ -n "$home" ] && [ "$home" != / ] && [ ! -L "$home" ] && [ -d "$home" ] && \
+    [ -r "$home" ] && [ -x "$home" ] && trusted_linked_parent "$home" && ! user_has_ug_state "$home"; then
+    warn "Skipping invalid enumerated user entry: $user (no UG state)."
+  else
+    retained_user_state=1
+    fail "Cannot safely inspect invalid enumerated user $user; retaining ug runtime."
+  fi
+}
+
+trusted_home_scan_directory() {
+  local dir=$1
+  [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || return 1
+  if [ -L "$dir" ]; then trusted_linked_parent "$dir/.scan"; else trusted_directory "$dir"; fi
+}
+
+list_home_directories() {
+  local base resolved previous= home uid uid_min
+  uid_min=$(read_uid_min)
+  for base in /home /var/home; do
+    trusted_home_scan_directory "$base" || continue
+    resolved=$(readlink -f -- "$base") || continue
+    [ "$resolved" != "$previous" ] || continue
+    previous=$resolved
+    for home in "$base"/*; do
+      [ ! -L "$home" ] && [ -d "$home" ] || continue
+      uid=$(stat -c '%u' -- "$home" 2>/dev/null || true)
+      case "$uid" in ''|*[!0-9]*) printf '%s\0' "$home"; continue ;; esac
+      [ "$uid" -ge "$uid_min" ] && [ "$uid" -ne 65534 ] || continue
+      printf '%s\0' "$home"
+    done
+  done
+}
+
 list_local_users() {
-  local uid_min user uid accounts=
+  local uid_min user uid home accounts= canonical known found record record_uid entry
+  local seen_users=() seen_homes=()
   uid_min=$(read_uid_min)
   if command -v getent >/dev/null 2>&1; then
     accounts=$(getent passwd 2>/dev/null || true)
@@ -293,14 +348,34 @@ list_local_users() {
   if [ -z "$accounts" ] && [ -r /etc/passwd ]; then
     accounts=$(< /etc/passwd)
   fi
-  while IFS=: read -r user _ uid _; do
+  while IFS=: read -r user _ uid _ _ home _; do
     [ -n "$user" ] && [ -n "$uid" ] || continue
     case "$uid" in *[!0-9]*) continue ;; esac
-    [ "$uid" -ge "$uid_min" ] || continue
-    [ "$uid" -eq 65534 ] && continue
+    [ "$uid" -ge "$uid_min" ] && [ "$uid" -ne 65534 ] || continue
     case "$user" in nobody|nfsnobody) continue ;; esac
+    found=0
+    for known in "${seen_users[@]+"${seen_users[@]}"}"; do [ "$known" != "$user" ] || found=1; done
+    [ "$found" -eq 0 ] || continue
+    seen_users+=("$user")
+    canonical=$(readlink -f -- "$home" 2>/dev/null || true)
+    [ -z "$canonical" ] || seen_homes+=("$canonical")
     printf '%s\n' "$user"
   done <<< "$accounts"
+  while IFS= read -r -d '' entry; do
+    canonical=$(readlink -f -- "$entry") || continue
+    found=0
+    for known in "${seen_homes[@]+"${seen_homes[@]}"}"; do [ "$known" != "$canonical" ] || found=1; done
+    [ "$found" -eq 0 ] || continue
+    uid=$(stat -c '%u' -- "$entry" 2>/dev/null) || continue
+    record=$(getent passwd "$uid" 2>/dev/null || true)
+    IFS=: read -r user _ record_uid _ <<< "$record"
+    [ -n "$user" ] && [ "$record_uid" = "$uid" ] || continue
+    found=0
+    for known in "${seen_users[@]+"${seen_users[@]}"}"; do [ "$known" != "$user" ] || found=1; done
+    [ "$found" -eq 0 ] || continue
+    seen_users+=("$user")
+    printf '%s\n' "$user"
+  done < <(list_home_directories)
 }
 
 policy_file_has_ug_ref() {
@@ -449,7 +524,7 @@ main() {
   parse_args "$@"
   [ "$(id -u)" -eq 0 ] || { printf 'Run this script as root with sudo.\n' >&2; exit 1; }
 
-  local user home uid i uid_min
+  local user home uid i uid_min python
   local retained_user_state=0
   uid_min=$(read_uid_min)
   if [ "$all_users" -eq 1 ]; then
@@ -482,7 +557,7 @@ main() {
         retained_user_state=1
         fail "Refusing invalid user entry: $user; retaining ug runtime."
       else
-        warn "Skipping invalid enumerated user entry: $user."
+        handle_invalid_enumerated_user "$user"
       fi
       continue
     fi
@@ -502,8 +577,8 @@ main() {
     fi
     valid_users+=("$user"); homes+=("$home"); uids+=("$uid"); user_revert_ok+=(0); valid_count=$((valid_count + 1))
   done
-  local selected_homes=("${homes[@]+"${homes[@]}"}") RUNUSER_BIN=
-  if [ "$valid_count" -gt 0 ] && ! resolve_runuser >/dev/null; then
+  local selected_homes=("${homes[@]+"${homes[@]}"}") RUNUSER_BIN= SETSID_BIN=
+  if [ "$valid_count" -gt 0 ] && { ! resolve_runuser >/dev/null || ! resolve_setsid; }; then
     retained_user_state=1
     valid_count=0
   fi
@@ -863,7 +938,7 @@ main() {
   local other_user other_home other_uid is_selected selected_home
   while IFS= read -r other_user; do
     if ! valid_username "$other_user"; then
-      warn "Skipping invalid enumerated user entry: $other_user."
+      handle_invalid_enumerated_user "$other_user"
       continue
     fi
     other_uid=$(id -u "$other_user" 2>/dev/null || true)
@@ -889,6 +964,29 @@ main() {
       retained_user_state=1
     fi
   done < <(list_local_users)
+
+  # NSS may resolve a user by UID without listing it, or not resolve the UID at all.
+  local discovered_home discovered_real selected_real
+  while IFS= read -r -d '' discovered_home; do
+    discovered_real=$(readlink -f -- "$discovered_home") || {
+      retained_user_state=1
+      fail "Cannot resolve discovered home $discovered_home; retaining ug runtime."
+      continue
+    }
+    is_selected=0
+    for selected_home in "${selected_homes[@]+"${selected_homes[@]}"}"; do
+      selected_real=$(readlink -f -- "$selected_home" 2>/dev/null || true)
+      if [ "$selected_real" = "$discovered_real" ]; then is_selected=1; break; fi
+    done
+    [ "$is_selected" -eq 0 ] || continue
+    if [ ! -r "$discovered_home" ] || [ ! -x "$discovered_home" ]; then
+      retained_user_state=1
+      fail "Cannot inspect discovered home $discovered_home; retaining ug runtime."
+    elif user_has_ug_state "$discovered_home"; then
+      warn "Discovered unselected home $discovered_home still has UG state; retaining ug runtime."
+      retained_user_state=1
+    fi
+  done < <(list_home_directories)
 
   # Keep the ug runtime if active policy refs, uncleaned user state, or recovery state depends on it.
   local retain_runtime=0
@@ -951,38 +1049,48 @@ main() {
         warn "Skipping --remove-mdm-tools: no MDM deployment found under $prefix."
       else
         local has_other_modules=0 node_modules_safe=1 companions_ok=1 node_modules_dir=/usr/local/lib/node_modules
-        local scope
-        if [ -e "$node_modules_dir" ] || [ -L "$node_modules_dir" ]; then
-          if [ -L "$node_modules_dir" ] || [ ! -d "$node_modules_dir" ] || [ ! -r "$node_modules_dir" ]; then
+        local scope scan_modules_dir
+        for scan_modules_dir in "$node_modules_dir" "$prefix/node/lib/node_modules"; do
+          [ -e "$scan_modules_dir" ] || [ -L "$scan_modules_dir" ] || continue
+          if [ -L "$scan_modules_dir" ] || linked_parent "$scan_modules_dir" || [ ! -d "$scan_modules_dir" ] || [ ! -r "$scan_modules_dir" ]; then
             has_other_modules=1; node_modules_safe=0
-            fail "Cannot safely inspect $node_modules_dir; retaining MDM Node and its symlinks."
-          else
-            for scope in "$node_modules_dir"/@*; do
-              [ -e "$scope" ] || [ -L "$scope" ] || continue
-              if [ -L "$scope" ] || [ ! -d "$scope" ] || [ ! -r "$scope" ]; then
-                has_other_modules=1; node_modules_safe=0
-                fail "Cannot safely inspect scoped npm directory $scope; retaining MDM Node and its symlinks."
-                continue
-              fi
-              for entry in "$scope"/*; do
-                [ -e "$entry" ] || [ -L "$entry" ] || continue
-                case "$entry" in
-                  "$node_modules_dir/@anthropic-ai/claude-code"|"$node_modules_dir/@openai/codex")
-                    if [ -L "$entry" ] || [ ! -d "$entry" ] || [ ! -r "$entry" ]; then
-                      has_other_modules=1; node_modules_safe=0
-                      fail "Cannot safely inspect MDM npm package $entry; retaining MDM Node and its symlinks."
-                    fi
-                    ;;
-                  *) has_other_modules=1 ;;
-                esac
-              done
-            done
-            for entry in "$node_modules_dir"/*; do
-              [ -e "$entry" ] || [ -L "$entry" ] || continue
-              case "$entry" in "$node_modules_dir"/@*) ;; *) has_other_modules=1 ;; esac
-            done
+            fail "Cannot safely inspect $scan_modules_dir; retaining MDM Node and its symlinks."
+            continue
           fi
-        fi
+          for scope in "$scan_modules_dir"/@*; do
+            [ -e "$scope" ] || [ -L "$scope" ] || continue
+            if [ -L "$scope" ] || [ ! -d "$scope" ] || [ ! -r "$scope" ]; then
+              has_other_modules=1; node_modules_safe=0
+              fail "Cannot safely inspect scoped npm directory $scope; retaining MDM Node and its symlinks."
+              continue
+            fi
+            for entry in "$scope"/*; do
+              [ -e "$entry" ] || [ -L "$entry" ] || continue
+              case "$entry" in
+                "$scan_modules_dir/@anthropic-ai/claude-code"|"$scan_modules_dir/@openai/codex")
+                  if [ -L "$entry" ] || [ ! -d "$entry" ] || [ ! -r "$entry" ]; then
+                    has_other_modules=1; node_modules_safe=0
+                    fail "Cannot safely inspect MDM npm package $entry; retaining MDM Node and its symlinks."
+                  fi
+                  ;;
+                *) has_other_modules=1 ;;
+              esac
+            done
+          done
+          for entry in "$scan_modules_dir"/*; do
+            [ -e "$entry" ] || [ -L "$entry" ] || continue
+            case "$entry" in
+              "$scan_modules_dir"/@*) ;;
+              "$prefix/node/lib/node_modules/npm"|"$prefix/node/lib/node_modules/corepack")
+                if [ -L "$entry" ] || [ ! -d "$entry" ] || [ ! -r "$entry" ]; then
+                  has_other_modules=1; node_modules_safe=0
+                  fail "Cannot safely inspect bundled npm package $entry; retaining MDM Node and its symlinks."
+                fi
+                ;;
+              *) has_other_modules=1 ;;
+            esac
+          done
+        done
         if [ "$node_modules_safe" -eq 1 ]; then
           for bin in claude codex; do
             link=/usr/local/bin/$bin
@@ -1039,7 +1147,7 @@ main() {
         fi
         # Keep Node and the witness if any prerequisite cleanup failed.
         if [ "$has_other_modules" -ne 0 ] || [ "$companions_ok" -ne 1 ] || [ "$failures" -ne 0 ]; then
-          warn "Leaving $prefix/node and its symlinks (unrelated or unsafe global npm packages or failed companion cleanup remain under $node_modules_dir)."
+          warn "Leaving $prefix/node and its symlinks (unrelated or unsafe global npm packages or failed companion cleanup remain)."
         else
           remove "$prefix/node"
           for bin in node npm npx; do

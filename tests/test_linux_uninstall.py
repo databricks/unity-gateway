@@ -48,7 +48,7 @@ def _rewrite_for_sandbox(source: str, root: Path) -> str:
         else:
             out_lines.append(
                 re.sub(
-                    r"(?<![\w$}])(/usr/local/|/etc/|/root\b)",
+                    r"(?<![\w$}])(/usr/local/|/etc/|/root\b|/var/home\b|/home\b)",
                     lambda m: str(root) + m.group(1),
                     line,
                 )
@@ -75,7 +75,15 @@ def sandbox(tmp_path: Path) -> dict[str, object]:
     users_file.write_text("")
     (root / "etc/login.defs").write_text("UID_MIN 500\n")
     runuser_log = tmp_path / "runuser.log"
+    setsid_log = tmp_path / "setsid.log"
+    setsid_stdin_log = tmp_path / "setsid-stdin.log"
     getent_log = tmp_path / "getent.log"
+    _executable(
+        mocks / "setsid",
+        'printf "%s\\n" "$@" >> "$UG_SETSID_LOG"\n'
+        '/usr/bin/readlink /proc/self/fd/0 >> "$UG_SETSID_STDIN_LOG"\n'
+        '[ "$1" = -w ] || exit 1\nshift\nexec "$@"\n',
+    )
     _executable(
         mocks / "runuser",
         'printf "%s\\n" "$@" >> "$UG_RUNUSER_LOG"\nshift 3\nexec "$@"\n',
@@ -86,7 +94,7 @@ def sandbox(tmp_path: Path) -> dict[str, object]:
         'if [ "$#" -eq 1 ]; then\n'
         '  cat "$UG_USERS_FILE"\n'
         'elif [ "$#" -eq 2 ]; then\n'
-        '  awk -F: -v u="$2" \'$1 == u\' "$UG_USERS_FILE"\n'
+        '  awk -F: -v u="$2" \'$1 == u || $3 == u\' "$UG_USERS_FILE"\n'
         "fi\n",
     )
     # The isolated user PATH must not invoke tools installed on the test host.
@@ -106,10 +114,14 @@ def sandbox(tmp_path: Path) -> dict[str, object]:
         "script": test_script,
         "users_file": users_file,
         "runuser_log": runuser_log,
+        "setsid_log": setsid_log,
+        "setsid_stdin_log": setsid_stdin_log,
         "getent_log": getent_log,
         "env": {
             "UG_USERS_FILE": str(users_file),
             "UG_RUNUSER_LOG": str(runuser_log),
+            "UG_SETSID_LOG": str(setsid_log),
+            "UG_SETSID_STDIN_LOG": str(setsid_stdin_log),
             "UG_GETENT_LOG": str(getent_log),
         },
     }
@@ -144,6 +156,8 @@ def _run_main(
         f"PATH={shlex.quote(str(mocks))}:$PATH\n"
         f"{body}\n"
         f'trusted_runuser_binary() {{ [ "$1" = {shlex.quote(str(mocks / "runuser"))} ] && return 0; trusted_binary "$1"; }}\n'
+        f'trusted_setsid_binary() {{ [ "$1" = {shlex.quote(str(mocks / "setsid"))} ] && return 0; trusted_binary "$1"; }}\n'
+        'trusted_home_scan_directory() { [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ]; }\n'
         f"main {args}"
     )
     full_env = os.environ.copy()
@@ -670,8 +684,14 @@ def test_foreign_copilot_policy_does_not_block_uninstall(
     sandbox: dict[str, object], tmp_path: Path, symlink_policy: bool, url: str
 ) -> None:
     root = sandbox["root"]
-    _set_users(sandbox, [])
-    _install_id(sandbox["mocks"], {})
+    home = root / "home/alice"
+    state = home / ".ucode"
+    state.mkdir(parents=True)
+    (state / "background-service.json").write_text(
+        json.dumps({"listeners": {"copilot-app-relay": {"args": {"secret": "different"}}}})
+    )
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
     policy = root / "etc/github-copilot/managed-settings.json"
     policy.parent.mkdir(parents=True)
     contents = json.dumps({"copilotInferenceUrl": url})
@@ -682,19 +702,43 @@ def test_foreign_copilot_policy_does_not_block_uninstall(
     else:
         policy.write_text(contents)
     ug_target, ug_bin = _sandbox_ug(root)
-    res = _run_main(sandbox, args="--all-users", body=_trusted_binaries(ug_target))
+    res = _run_main(sandbox, args="--all-users", body=_trusted_binaries(ug_target, ug_bin))
     assert res.returncode == 0, res.stderr
     assert policy.read_text() == contents
-    assert not ug_bin.exists()
+    assert (home / ".ug-revert-ran").exists()
+    assert not state.exists() and not ug_bin.exists()
+
+
+@linux_only
+def test_legacy_state_symlink_fails_closed(sandbox: dict[str, object], tmp_path: Path) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    state = home / ".ucode"
+    state.mkdir(parents=True)
+    external = tmp_path / "background-service.json"
+    external.write_text("{}")
+    (state / "background-service.json").symlink_to(external)
+    policy = root / "etc/github-copilot/managed-settings.json"
+    policy.parent.mkdir(parents=True)
+    policy.write_text(json.dumps({"copilotInferenceUrl": "http://127.0.0.1:4321/v1"}))
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(sandbox, args="--user alice", body=_trusted_binaries(ug_target, ug_bin))
+    assert res.returncode == 1
+    assert (state / "background-service.json").is_symlink()
+    assert ug_bin.exists() and not (home / ".ug-revert-ran").exists()
 
 
 @pytest.mark.parametrize(
-    "state_file,key",
-    [("background-service.json", "legacy_secret"), ("login-service.json", "secret")],
+    "state_file,key,legacy_owned,unit_exists,url_path",
+    [
+        ("background-service.json", "legacy_secret", True, False, "v1"),
+        ("background-service.json", "legacy_secret", False, True, "v1"),
+        ("login-service.json", "secret", True, True, "A" * 43),
+        ("login-service.json", "secret", False, False, "A" * 43),
+    ],
 )
-@pytest.mark.parametrize("legacy_owned", [False, True])
-@pytest.mark.parametrize("unit_exists", [False, True])
-@pytest.mark.parametrize("url_path", ["v1", "A" * 43])
 @linux_only
 def test_legacy_copilot_url_compares_saved_user_secret(
     sandbox: dict[str, object],
@@ -1508,6 +1552,9 @@ exit 0
         body=_trusted_binaries(ug_target, ug_bin),
     )
     assert res.returncode == 0, res.stderr
+    setsid_log = sandbox["setsid_log"].read_text().splitlines()  # type: ignore[attr-defined]
+    assert setsid_log[:3] == ["-w", str(sandbox["mocks"] / "runuser"), "-u"]
+    assert set(sandbox["setsid_stdin_log"].read_text().splitlines()) == {"/dev/null"}
     log = sandbox["runuser_log"].read_text().splitlines()  # type: ignore[attr-defined]
     assert "-u" in log and "alice" in log and "--" in log
     assert "/usr/bin/env" in log and "-i" in log
@@ -1894,15 +1941,18 @@ def test_sandboxed_default_run_preserves_companions_and_records_witness(
     assert not prefix.exists()
 
 
+@pytest.mark.parametrize("location", ["usr-local", "node-prefix"])
 @linux_only
 def test_sandboxed_remove_mdm_tools_keeps_node_for_foreign_npm_packages(
-    sandbox: dict[str, object],
+    sandbox: dict[str, object], location: str
 ) -> None:
     """A foreign global npm package keeps the shared Node runtime and its symlinks."""
     setup = _mdm_tools_sandbox(sandbox)
     prefix, bin_dir = setup["prefix"], setup["bin_dir"]
     ug_target = prefix / "tools/unity-gateway/bin/ug"
-    (setup["modules"] / "express").mkdir()
+    modules = setup["modules"] if location == "usr-local" else prefix / "node/lib/node_modules"
+    foreign = modules / "express"
+    foreign.mkdir(parents=True)
 
     trusted = _trusted_binaries(
         ug_target, bin_dir / "node", bin_dir / "npm", bin_dir / "claude", bin_dir / "codex"
@@ -1918,11 +1968,29 @@ def test_sandboxed_remove_mdm_tools_keeps_node_for_foreign_npm_packages(
     assert not (bin_dir / "codex").exists()
     assert not (setup["modules"] / "@anthropic-ai/claude-code").exists()
     assert not (setup["modules"] / "@openai/codex").exists()
-    assert (setup["modules"] / "express").exists()
+    assert foreign.exists()
     assert (prefix / "node").exists()
     for name in ("node", "npm", "npx"):
         assert (bin_dir / name).exists(), name
     assert (bin_dir / "databricks").exists()
+
+
+@linux_only
+def test_bundled_node_packages_do_not_block_mdm_node_removal(sandbox: dict[str, object]) -> None:
+    setup = _mdm_tools_sandbox(sandbox)
+    prefix, bin_dir = setup["prefix"], setup["bin_dir"]
+    for name in ("npm", "corepack", "@anthropic-ai/claude-code", "@openai/codex"):
+        (prefix / "node/lib/node_modules" / name).mkdir(parents=True)
+    ug_target = prefix / "tools/unity-gateway/bin/ug"
+    trusted = _trusted_binaries(
+        ug_target, bin_dir / "node", bin_dir / "npm", bin_dir / "claude", bin_dir / "codex"
+    )
+    res = _run_main(
+        sandbox, args="--user alice --remove-mdm-tools", body=trusted + "\n" + _stub_user_command()
+    )
+    assert res.returncode == 0, res.stderr
+    assert not (prefix / "node").exists()
+    assert all(not (bin_dir / name).exists() for name in ("node", "npm", "npx"))
 
 
 @pytest.mark.parametrize(
@@ -2318,6 +2386,116 @@ def test_invalid_enumerated_user_skipped_but_explicit_refused(
     res = _run_main(sandbox, args="--user 'bad!name'" if explicit else "--all-users")
     assert res.returncode == int(explicit), res.stderr
     assert "invalid" in res.stderr
+
+
+@pytest.mark.parametrize("selection", ["--all-users", "--user alice"])
+@pytest.mark.parametrize(
+    "home_state", ["state", "empty", "absent", "symlink", "file", "unresolved"]
+)
+@linux_only
+def test_invalid_enumerated_user_home_retention(
+    sandbox: dict[str, object], selection: str, home_state: str
+) -> None:
+    root = sandbox["root"]
+    alice = root / "home/alice"
+    alice.mkdir(parents=True)
+    invalid = root / "home/invalid"
+    if home_state == "state":
+        (invalid / ".ucode").mkdir(parents=True)
+    elif home_state == "empty":
+        invalid.mkdir()
+    elif home_state == "symlink":
+        target = root / "home/other"
+        target.mkdir()
+        invalid.symlink_to(target)
+    elif home_state == "file":
+        invalid.write_text("not a directory")
+    home_entry = "" if home_state == "unresolved" else str(invalid)
+    _set_users(sandbox, [("alice", 1500, str(alice)), ("alice$", 1501, home_entry)])
+    _install_id(sandbox["mocks"], {"alice": 1500, "alice$": 1501})
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(
+        sandbox, args=selection, body=_trusted_binaries(ug_target) + "\n" + _stub_user_command()
+    )
+    retained = home_state in {"state", "symlink", "file", "unresolved"}
+    assert res.returncode == int(retained), res.stderr
+    assert ug_bin.exists() is retained
+    assert "alice$" in res.stderr
+    if home_state == "state":
+        assert (invalid / ".ucode").exists()
+
+
+@pytest.mark.parametrize("resolved", [False, True])
+@linux_only
+def test_nss_without_enumeration_discovers_or_retains_home(
+    sandbox: dict[str, object], resolved: bool
+) -> None:
+    root = sandbox["root"]
+    alice = root / "home/alice"
+    alice.mkdir(parents=True)
+    domain = root / "home/domainuser"
+    (domain / ".ucode").mkdir(parents=True)
+    _set_users(sandbox, [("alice", 1500, str(alice))])
+    _install_id(sandbox["mocks"], {"alice": 1500, "domainuser": 1501})
+    record = f"domainuser:x:1501:1501::{domain}:/bin/bash"
+    _executable(
+        sandbox["mocks"] / "getent",
+        'printf "%s\\n" "$*" >> "$UG_GETENT_LOG"\n'
+        'if [ "$#" -eq 1 ]; then /bin/cat "$UG_USERS_FILE"\n'
+        + (
+            f'elif [ "$2" = 1501 ] || [ "$2" = domainuser ]; then printf "%s\\n" {shlex.quote(record)}\n'
+            if resolved
+            else ""
+        )
+        + 'else /usr/bin/awk -F: -v u="$2" \'$1 == u || $3 == u\' "$UG_USERS_FILE"; fi\n',
+    )
+    _executable(
+        sandbox["mocks"] / "stat",
+        f'if [ "${{4:-}}" = {shlex.quote(str(domain))} ] && [ "$2" = "%u" ]; then printf "1501\\n"\n'
+        'else exec /usr/bin/stat "$@"; fi\n',
+    )
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(
+        sandbox, args="--all-users", body=_trusted_binaries(ug_target) + "\n" + _stub_user_command()
+    )
+    assert res.returncode == (0 if resolved else 1), res.stderr
+    assert (domain / ".ucode").exists() is not resolved
+    assert ug_bin.exists() is not resolved
+    assert "passwd 1501" in sandbox["getent_log"].read_text()  # type: ignore[attr-defined]
+
+
+@linux_only
+def test_home_discovery_deduplicates_linked_roots(sandbox: dict[str, object]) -> None:
+    root = sandbox["root"]
+    target = root / "var/home"
+    (target / "domainuser").mkdir(parents=True)
+    (root / "home").symlink_to(target)
+    _executable(sandbox["mocks"] / "stat", "printf '1501\\n'\n")
+    res = _run_sandbox_sourced(
+        sandbox, 'trusted_home_scan_directory() { [ -d "$1" ]; }; list_home_directories'
+    )
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.split("\0") == [str(root / "home/domainuser"), ""]
+
+
+@pytest.mark.parametrize("missing", [False, True])
+@linux_only
+def test_unavailable_setsid_retains_runtime(sandbox: dict[str, object], missing: bool) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    (home / ".ucode").mkdir(parents=True)
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+    (sandbox["mocks"] / "setsid").unlink()
+    body = _trusted_binaries(ug_target)
+    if missing:
+        body += '\ncommand() { if [ "$1" = -v ] && [ "$2" = setsid ]; then return 1; else builtin command "$@"; fi; }'
+    res = _run_main(sandbox, args="--user alice", body=body)
+    assert res.returncode == 1
+    assert "setsid" in res.stderr
+    assert (home / ".ucode").exists() and ug_bin.exists()
+    assert not sandbox["runuser_log"].exists()
 
 
 @linux_only

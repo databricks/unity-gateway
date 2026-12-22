@@ -157,10 +157,12 @@ with any tool that passes it as an argument. The service principal setup in
 [linux-uninstall.sh](../uninstall/linux-uninstall.sh) removes what this script installs: the alias
 blocks from the four rc files, machine-wide settings under `/etc/unitygateway/`, `/etc/claude-code/`,
 `/etc/codex/` and `/etc/kilo/`, and the `ug` runtime under `/usr/local/unity-gateway`. The device-wide
-Copilot policy is cleared only by trusted machine revert; user-owned background-service state is not
-used to strip it. With `--remove-mdm-tools` the script also uninstalls npm-installed Claude Code and
-Codex plus the shared Node.js under `/usr/local/unity-gateway/node`, only when `/usr/local/lib/node_modules`
-and scoped package directories are safe to inspect and no unrelated packages remain. The standalone
+Copilot policy is cleared by trusted machine revert or, with `--purge-agent-settings`, removal of a
+fully UG-owned policy; user-owned background-service state is not used to strip it. With
+`--remove-mdm-tools` the script also uninstalls npm-installed Claude Code and Codex plus the shared
+Node.js under `/usr/local/unity-gateway/node`, only when both `/usr/local/lib/node_modules` and
+`/usr/local/unity-gateway/node/lib/node_modules` and their scoped directories are safe to inspect
+and no unrelated packages remain. The standalone
 Databricks CLI is never removed.
 
 ## Uninstall

@@ -39,7 +39,7 @@ By default the scripts run `ug revert`, sweep ug-owned files and the Codex telem
 `ug` and legacy `ucode`, and leave companion tools installed. macOS reverts machine-wide files as
 `root` and then reverts each selected user with `UG_SKIP_OS_SETTINGS=1`. Linux does the same, running
 per-user revert and file cleanup under each user's own privileges through
-`runuser -u <user> -- env -i` (homes and user enumeration use `getent` with `/etc/passwd` fallback;
+`setsid -w runuser -u <user> -- env -i` (homes and user enumeration use `getent` with `/etc/passwd` fallback;
 `UID_MIN` from `/etc/login.defs` defaults to 1000; absent enumerated homes are skipped, symlinked
 homes are refused, and linked parent paths are allowed only when root-owned and trusted), stripping the managed alias blocks from
 `/etc/bash.bashrc`, `/etc/bashrc`, `/etc/zsh/zshrc` and `/etc/zshrc`, and disabling/stopping then
@@ -80,7 +80,7 @@ back to ownership-aware direct cleanup:
 | `--all-users` | `-AllUsers` | Select all real local user profiles. |
 | `--purge-agent-settings` | `-PurgeAgentSettings` | Delete listed user-authored agent settings (Claude/Codex/Copilot/Gemini/Genie/Cursor configs, skills, Claude-3p profiles, `.ucode` backups, VS Code extension) and only fully UG-owned shared policy left after machine revert; foreign or unmarked mixed policy remains intact and is reported as a failure. |
 | `--skip-revert` | `-SkipRevert` | Do not run `ug revert`. |
-| `--remove-mdm-tools` | `-RemoveMdmTools` | Also remove MDM companion tools (on macOS, symlinks into `/usr/local/unity-gateway` and global npm `@anthropic-ai/claude-code`/`@openai/codex` under `/usr/local`; on Linux, those npm packages plus the shared Node.js under `/usr/local/unity-gateway` and its `node`/`npm`/`npx` symlinks — only when `/usr/local/lib/node_modules` and scoped package directories are safe to inspect and no unrelated packages remain; never the standalone Databricks CLI; on Windows, requires a ug deployment marker inside `-Prefix`). |
+| `--remove-mdm-tools` | `-RemoveMdmTools` | Also remove MDM companion tools (on macOS, symlinks into `/usr/local/unity-gateway` and global npm `@anthropic-ai/claude-code`/`@openai/codex` under `/usr/local`; on Linux, those npm packages plus the shared Node.js under `/usr/local/unity-gateway` and its `node`/`npm`/`npx` symlinks — only when both `/usr/local/lib/node_modules` and `/usr/local/unity-gateway/node/lib/node_modules` and their scoped package directories are safe to inspect and no unrelated packages remain; never the standalone Databricks CLI; on Windows, requires a ug deployment marker inside `-Prefix`). |
 | `--help`, `-h` | — | Show macOS/Linux usage. |
 | — | `-Prefix PATH` | Override the Windows installation prefix (default `%ProgramW6432%\UnityGateway`). |
 
@@ -90,9 +90,11 @@ real users with local homes (from `getent passwd`, or `/etc/passwd` as fallback,
 from `/etc/login.defs` or defaulting to 1000, excluding `nobody`/`nfsnobody`/65534) when it runs
 unattended as `root`; Windows uses the elevated user, or all real local profiles
 when running as
-`SYSTEM`. On Linux, explicitly select non-enumerable NSS/LDAP accounts with `--user`; when NSS
-enumeration is disabled, automatic discovery cannot protect those accounts' shared-runtime
-dependencies. `--user` and `--all-users` (or their Windows counterparts) are mutually exclusive. Jamf
+`SYSTEM`. Linux also checks trusted `/home` and `/var/home` directories for unenumerated accounts,
+looking up their owners by UID and retaining the runtime when unselected homes have UG state. Explicitly
+select non-enumerable NSS/LDAP accounts outside those directories with `--user`; automatic discovery
+cannot protect their shared-runtime dependencies. `--user` and `--all-users` (or their Windows
+counterparts) are mutually exclusive. Jamf
 passes its three standard arguments before any macOS script options, and the Linux script tolerates
 the same leading positional arguments for configuration-management runners; unlike provisioning, the
 uninstall scripts need no credentials or workspace parameters.

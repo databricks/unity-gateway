@@ -979,7 +979,7 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     )
     assert "copilotInferenceUrl" in linux_src
     assert "GitHubCopilot\\managed-settings.json" in win_src
-    for src in (macos_src, win_src):
+    for src in (macos_src, win_src, linux_src):
         assert "copilotInferenceUrl" in src and background_service.config_path().name in src
         assert '"copilot-seat-relay"' in src or "'copilot-seat-relay'" in src
 
