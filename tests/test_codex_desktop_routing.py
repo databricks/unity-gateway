@@ -82,6 +82,7 @@ def home(monkeypatch, tmp_path):
     monkeypatch.setattr(codex, "relay_model_services", lambda *a, **kw: [])
     monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: _catalog())
     monkeypatch.setattr(codex, "_explicit_configure", True)
+    monkeypatch.setattr(desktop, "validate_codex_catalog", lambda *args: None)
     return home
 
 
@@ -589,3 +590,87 @@ def test_managed_hook_skips_cli_spawn_before_protected_runtime_probe(home, gatew
     codex_admin.main()
     assert not probes
     assert not gateway
+
+
+def test_manual_on_repairs_missing_legacy_desktop_catalog(home, personal):
+    state.save_state({**state.load_state(), "codex_static_models": [MODEL]})
+    config = config_io.read_toml_safe(home / "config.toml")
+    missing = codex.CODEX_MODEL_CATALOG_PATH.with_name("codex-model-catalog-desktop.json")
+    config["model_catalog_json"] = str(missing)
+    config["custom_instructions"] = "keep this"
+    config_io.write_toml_file(home / "config.toml", config)
+    config_io.atomic_write_json(codex.CODEX_MODEL_CATALOG_PATH, _catalog())
+    result = CliRunner().invoke(cli.app, ON)
+    assert result.exit_code == 0, result.output
+    repaired = config_io.read_toml_safe(home / "config.toml")
+    assert repaired["model_catalog_json"] == str(codex.CODEX_MODEL_CATALOG_PATH)
+    assert repaired["custom_instructions"] == "keep this"
+    assert personal
+    assert desktop._models(*[desktop._native_config()[0], state.load_state(), {}]) == [MODEL]
+
+
+def test_manual_on_missing_legacy_catalog_without_static_fallback_fails_safely(home, personal):
+    state.save_state({**state.load_state(), "codex_static_models": [MODEL]})
+    config = config_io.read_toml_safe(home / "config.toml")
+    config["model_catalog_json"] = str(
+        codex.CODEX_MODEL_CATALOG_PATH.with_name("codex-model-catalog-desktop.json")
+    )
+    config_io.write_toml_file(home / "config.toml", config)
+    before = (home / "config.toml").read_bytes()
+    result = CliRunner().invoke(cli.app, ON)
+    assert result.exit_code == 1
+    assert "Reconfigure Codex" in result.output
+    assert (home / "config.toml").read_bytes() == before
+    assert not personal
+    assert desktop.ENABLED_STATE_KEY not in state.load_state()
+
+
+def test_manual_on_does_not_repair_missing_custom_catalog(home, personal):
+    config = config_io.read_toml_safe(home / "config.toml")
+    config["model_catalog_json"] = str(home / "custom.json")
+    config_io.write_toml_file(home / "config.toml", config)
+    before = (home / "config.toml").read_bytes()
+    config_io.atomic_write_json(codex.CODEX_MODEL_CATALOG_PATH, _catalog())
+    result = CliRunner().invoke(cli.app, ON)
+    assert result.exit_code == 1
+    assert (home / "config.toml").read_bytes() == before
+    assert not personal
+
+
+def test_manual_on_missing_legacy_catalog_uses_system_default(home, personal):
+    state.save_state({**state.load_state(), "codex_static_models": [MODEL]})
+    config = config_io.read_toml_safe(home / "config.toml")
+    config["model_catalog_json"] = str(
+        codex.CODEX_MODEL_CATALOG_PATH.with_name("codex-model-catalog-desktop.json")
+    )
+    config_io.write_toml_file(home / "config.toml", config)
+    system_catalog = home.parent / "system-catalog.json"
+    config_io.atomic_write_json(system_catalog, _catalog())
+    config_io.write_toml_file(
+        codex.codex_system_config_path(), {"model_catalog_json": str(system_catalog)}
+    )
+    result = CliRunner().invoke(cli.app, ON)
+    assert result.exit_code == 0, result.output
+    assert "model_catalog_json" not in config_io.read_toml_safe(home / "config.toml")
+    assert desktop._native_config()[0]["model_catalog_json"] == str(system_catalog)
+
+
+def test_manual_on_rejects_invalid_native_catalog(home, personal, monkeypatch):
+    state.save_state({**state.load_state(), "codex_static_models": [MODEL]})
+    config = config_io.read_toml_safe(home / "config.toml")
+    config["model_catalog_json"] = str(
+        codex.CODEX_MODEL_CATALOG_PATH.with_name("codex-model-catalog-desktop.json")
+    )
+    config_io.write_toml_file(home / "config.toml", config)
+    before = (home / "config.toml").read_bytes()
+    config_io.atomic_write_json(codex.CODEX_MODEL_CATALOG_PATH, _catalog())
+
+    def reject_invalid_catalog(*args):
+        raise RuntimeError("Invalid native catalog")
+
+    monkeypatch.setattr(desktop, "validate_codex_catalog", reject_invalid_catalog)
+    result = CliRunner().invoke(cli.app, ON)
+    assert result.exit_code == 1
+    assert "Invalid native catalog" in result.output
+    assert (home / "config.toml").read_bytes() == before
+    assert not personal

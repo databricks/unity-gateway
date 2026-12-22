@@ -15,7 +15,7 @@ from pathlib import Path
 
 from ucode import config_io, databricks, managed_config, managed_files, tls, workspace
 from ucode.agents import codex
-from ucode.agents.codex_catalog import enable_desktop_collaboration
+from ucode.agents.codex_catalog import enable_desktop_collaboration, validate_codex_catalog
 from ucode.codex_config import ModelVisibility, catalog_slugs
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.custom_oauth import state_cli_profile
@@ -153,7 +153,7 @@ def enabled(state: dict, policy: dict | None) -> bool:
     return managed_smart_routing_enabled(policy, "codex") or state.get(ENABLED_STATE_KEY) is True
 
 
-def _native_config() -> tuple[dict, bool]:
+def _native_config(*, skip_user_catalog: bool = False) -> tuple[dict, bool]:
     settings: dict = {}
     managed = False
     # Desktop has no -c or ucode.config.toml launch overlay.
@@ -169,6 +169,8 @@ def _native_config() -> tuple[dict, bool]:
         layer = tomllib.loads(path.read_text(encoding="utf-8-sig"))
         if path == codex_admin.policy_path():
             managed = codex_admin.MODULE in str(layer.get("hooks", {}))
+        if skip_user_catalog and path == _home() / "config.toml":
+            layer.pop("model_catalog_json", None)
         if reference := layer.get("model_catalog_json"):
             layer["model_catalog_json"] = str(path.parent / Path(reference).expanduser())
         config_io.deep_merge_dict(settings, layer)
@@ -223,13 +225,15 @@ def _models(settings: dict, state: dict, policy: dict) -> list[str]:
     ]
 
 
-def _configuration(state: dict, policy: dict) -> tuple[dict, list[str], bool]:
+def _configuration(
+    state: dict, policy: dict, native: tuple[dict, bool] | None = None
+) -> tuple[dict, list[str], bool]:
     if not state.get("workspace"):
         raise RuntimeError("Run ug configure --agents codex first.")
     reject_disabled_agent(policy, "codex")
     if managed_provider_service(policy, "codex") or managed_unity_catalog_location(policy, "codex"):
         raise RuntimeError("Desktop routing requires the direct gateway provider.")
-    settings, managed = _native_config()
+    settings, managed = native if native is not None else _native_config()
     entry = (policy.get("enabled_agents") or {}).get("codex", {})
     requirements = native_config_section(entry, "codex", "requirements") or {}
     if any(doc.get("features", {}).get("hooks") is False for doc in (settings, requirements)):
@@ -243,6 +247,38 @@ def _configuration(state: dict, policy: dict) -> tuple[dict, list[str], bool]:
     return settings, models, managed
 
 
+def _repair_missing_desktop_catalog(state: dict, policy: dict) -> None:
+    path = _home() / "config.toml"
+    if not path.exists() or path.is_symlink():
+        return
+    doc = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    reference = doc.get("model_catalog_json")
+    legacy = codex.CODEX_MODEL_CATALOG_PATH.with_name("codex-model-catalog-desktop.json")
+    if not isinstance(reference, str) or Path(reference).expanduser() != legacy or legacy.exists():
+        return
+    settings, managed = _native_config()
+    if settings.get("model_catalog_json") != str(legacy):
+        return
+    settings, managed = _native_config(skip_user_catalog=True)
+    fallback = codex.CODEX_MODEL_CATALOG_PATH
+    if not settings.get("model_catalog_json") and fallback.is_file():
+        settings["model_catalog_json"] = str(fallback)
+    _configuration(state, policy, (settings, managed))
+    if candidate := settings.get("model_catalog_json"):
+        validate_codex_catalog(codex.SPEC["binary"], json.loads(Path(candidate).read_bytes()))
+    import tomlkit
+
+    original = path.read_text(encoding="utf-8")
+    editable = tomlkit.parse(original)
+    if editable.get("model_catalog_json") != reference:
+        raise RuntimeError("Codex settings changed during setup. Retry the command.")
+    if settings.get("model_catalog_json") == str(fallback):
+        editable["model_catalog_json"] = str(fallback)
+    else:
+        editable.pop("model_catalog_json", None)
+    config_io.write_toml_file(path, editable)
+
+
 def configure(*, opt_in: bool = False) -> None:
     if config_io.is_dry_run() or managed_files.machine_wide_only():
         return
@@ -252,6 +288,7 @@ def configure(*, opt_in: bool = False) -> None:
         remove_user_hook()
         return
     try:
+        _repair_missing_desktop_catalog(state, policy)
         settings, _, managed = _configuration(state, policy)
     except (AttributeError, TypeError, KeyError) as exc:
         raise RuntimeError(

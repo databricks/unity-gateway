@@ -2,7 +2,7 @@
 
 `test_codex_desktop_routing.py` covers bare and user configure, published global
 setup with a fresh employee home, workspace opt-in, hook identity and approval,
-policy withdrawal, opt-out, revert and subagent model selection. It uses isolated settings
+policy withdrawal, opt-out, revert, subagent model selection, and recovery from a missing legacy Desktop catalog with valid user or system fallback. It uses isolated settings
 and simulated Codex approval, authentication and gateway responses. The macOS and Windows
 Desktop integration jobs also complete a routed subagent task and correlate the native child model
 with the real router decision and unchanged parent model.
