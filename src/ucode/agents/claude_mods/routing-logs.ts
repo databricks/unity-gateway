@@ -15,7 +15,6 @@ const ROUTE_VALIDATION_REASONS: Record<string, string> = {
 };
 const ROUTE_VALIDATION_GENERIC_REASON = "Smart Routing does not support this agent's model list.";
 export const ROUTE_VALIDATION_FAILED_REASON = "Smart Router couldn't validate this agent's model list.";
-export const AUTO_RETRY_HINT = 'Choose Auto in /model to retry.';
 const MODEL_REASONS: Record<string, string> = {
   model_not_supported: 'Model source not supported',
   model_not_in_recipe: 'Not available in Smart Router',
@@ -419,7 +418,7 @@ function explanationSection(
   return children;
 }
 
-export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnabled: boolean, canRetryInAuto: boolean): void {
+export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnabled: boolean): void {
   // The open decision and its request token: a newer open or a logs rerun retires a load.
   let detail: Detail | null = null;
   let validationDetail: RouteValidation | null = null;
@@ -481,7 +480,6 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         labeledRow(labelWidth, 'Reason: ', Text({ children: [validationReason(validationDetail)] })),
         labeledRow(labelWidth, 'Validation Time: ', Text({ children: [`${(validationDetail.validation_ms / 1000).toFixed(1)}s`] })),
       ];
-      if (canRetryInAuto && validationDetail.validation_failed) children.push(Text({ dimColor: true, children: [AUTO_RETRY_HINT] }));
       if (eligible.length || ineligible.length) {
         children.push(Text({ dimColor: true, children: ['Models'] }));
         for (const option of eligible) {

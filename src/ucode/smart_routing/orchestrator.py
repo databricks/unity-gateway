@@ -30,7 +30,6 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
-    ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
@@ -1676,8 +1675,7 @@ def brief_attachment_available(
         return False
     if not environment:
         return False
-    auto_models = environment.get(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR) == "1"
-    if auto_models or not subagent_model_visible(environment):
+    if not subagent_model_visible(environment):
         return False
     flags = {flag: os.environ.get(flag) for flag in BRIEF_ATTACHMENT_FLAGS}
     if flags["CLAUDE_CODE_AUTO_MODE_SERVER"] == "1":
@@ -2661,8 +2659,6 @@ def _session_root_model(payload: dict, agent: str) -> str:
     def resolve(model: str, environment: dict) -> str:
         if agent != AGENT_CLAUDE:
             return model
-        if model == "ug-auto" or model.startswith("ug-auto-"):
-            return ""
         from ucode.agents.claude import resolve_picker_model_id
 
         return resolve_picker_model_id(model, environment)

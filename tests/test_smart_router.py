@@ -478,7 +478,7 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
             current = (
                 {}
                 if flag == "--disable-smart-routing"
-                else dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")
+                else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
             )
             session_file.write_text(json.dumps(current))
             before = session_file.read_bytes()
@@ -529,7 +529,7 @@ def test_omni_launches_turn_routing_off_without_a_reason(tmp_path, launch_mode, 
 
     assert result.exit_code == (0 if turned_off else 2), result.output
     saved = json.loads(session_file.read_text())
-    assert saved == (dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0") if turned_off else {})
+    assert saved == (dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if turned_off else {})
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])

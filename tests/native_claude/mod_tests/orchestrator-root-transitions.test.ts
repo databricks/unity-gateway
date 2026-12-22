@@ -156,27 +156,6 @@ test('a non-model command append records nothing', async () => {
   expect(runs).toEqual([]);
 });
 
-test('a static Auto variant records the variant\'s fresh main model', async () => {
-  const runs: Run[] = [];
-  const auto = {
-    models: [{ model: 'previous-main', label: 'Previous', autoModel: 'ug-auto-alias' }],
-    mainModel: 'previous-main',
-    variant: 'fresh-main',
-    staticModel: 'ug-auto-alias',
-    storeKey: 'main-model',
-  };
-  await recordOnModelConfirm(
-    switchEngine(runs, { model: 'ug-auto-alias' }), modelSetEvent('ug-auto-alias'),
-    {
-      orchestratorInstructions: 'Delegate under the orchestrator.',
-      ENABLE_SMART_ROUTER_AUTO_MODE: '1',
-      autoPicker: JSON.stringify(auto),
-    },
-    'ug-auto-alias',
-  );
-  expect(runs.map(run => run.argv[run.argv.length - 1])).toEqual(['fresh-main']);
-});
-
 test('a failing recorder probe surfaces its underlying error', async () => {
   const failure = new Error('recorder probe failed');
   let caught: unknown;

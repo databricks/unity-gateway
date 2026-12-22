@@ -1,5 +1,4 @@
 import type { On, PluginOptions } from 'claude-code'
-import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
 import { isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
@@ -512,7 +511,7 @@ const card = ($: any, e: any, record: RoutingRecord) => {
   })
 }
 
-const routing: { options?: PluginOptions; autoModels?: readonly string[]; auto?: AutoPicker; waitForRoot?: ($: any) => Promise<void> | undefined } = {}
+const routing: { options?: PluginOptions; waitForRoot?: ($: any) => Promise<void> | undefined } = {}
 const names = new Map<string, string>()
 const unusedNames = [...ANIMALS]
 // Calls waiting on the router, by when routing started, shown with a spinner and timer.
@@ -612,11 +611,8 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
 const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
   [input.effort, input.reasoning_effort].some(value => typeof value === 'string' && Boolean(value.trim()))
 
-export function servingRootModel(selected: string, auto?: AutoPicker): string | null {
-  if (!selected) return null
-  const target = auto ? autoTarget(auto, selected) : undefined
-  if (target) return target
-  return selected.startsWith('ug-auto-') ? null : selected
+export function servingRootModel(selected: string): string | null {
+  return selected || null
 }
 
 // The harness surface routeCall needs, narrowed from the runtime's $. `$` stays
@@ -638,9 +634,9 @@ export function routeIo($: any) {
   }
 }
 
-// Route each call once without altering the input auto mode may have reviewed.
+// Route each call once without altering the input review may have seen.
 async function routeCall($: any, e: any, retry: boolean): Promise<string | undefined> {
-  const { options, autoModels } = routing
+  const { options } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   if (!command.length || e.subagent_type === 'fork' || e.resume) return
@@ -652,18 +648,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   if (tool_use_id) attempted.add(tool_use_id)
   let selected = ''
   try { selected = await $.session.model() } catch {}
-  const rootModel = servingRootModel(selected, routing.auto)
-  if (autoModels) {
-    try {
-      if (!autoModels.some(model => matchesAutoModel(model, selected)) || !await $.routingEnabled()) {
-        if (tool_use_id) attempted.delete(tool_use_id)
-        return
-      }
-    } catch (error) {
-      if (tool_use_id) attempted.delete(tool_use_id)
-      throw error
-    }
-  }
+  const rootModel = servingRootModel(selected)
   let route
   let sessionId: string | undefined
   let refusal: string | undefined
@@ -802,9 +787,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
     reviewable = typeof $.reviewableSpawn === 'function' && await $.reviewableSpawn()
   } catch {}
   if (!reviewable) return yield* source
-  // Auto keeps the original input: its picker alias cannot identify the serving root
-  // for a local review fallback.
-  if (!(routing.options?.routeCommand as readonly string[] | undefined)?.length || routing.autoModels
+  if (!(routing.options?.routeCommand as readonly string[] | undefined)?.length
       || routing.options?.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI === '0') {
     return yield* source
   }
@@ -885,15 +868,12 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
 export const registerSubagentRouting = (
   on: On,
   options: PluginOptions,
-  auto?: AutoPicker,
   waitForRoot?: ($: any) => Promise<void> | undefined,
 ): void => {
   routedModels.reset()
   const showModel = options.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'
   routing.options = options
-  routing.auto = auto
   routing.waitForRoot = waitForRoot
-  routing.autoModels = auto?.models.map(row => row.autoModel)
   // A fresh registration is a fresh session: no remembered or queued user request.
   resetSessionUserPrompt()
   spawnedToolUses.clear()

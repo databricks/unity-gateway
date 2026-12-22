@@ -45,7 +45,6 @@ from ucode.config_io import (
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
-    ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
@@ -58,7 +57,6 @@ from ucode.constants import (
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
-    SMART_ROUTING_ENV_KEYS,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli_profile
@@ -115,7 +113,6 @@ from ucode.smart_routing.config import (
     CODEX_AUTO_VERSIONS,
     apply_config,
     apply_enabled_version,
-    auto_mode_enabled,
     first_prompt_routing_enabled,
     prompt_route_selected,
     resolve_environment,
@@ -215,13 +212,25 @@ def remove_smart_router_session_skills(agent: str) -> None:
             print_warning(f"Could not remove the {skill} skill: {exc}")
 
 
+def model_available(model: str, settings: dict) -> bool:
+    """Conservatively keep exact configured targets, including context suffixes."""
+
+    def matches(entry: object) -> bool:
+        return isinstance(entry, str) and entry in (model, model.split("[", 1)[0])
+
+    allowed = settings.get("availableModels")
+    denied = settings.get("deniedModels")
+    return (not allowed or any(matches(entry) for entry in allowed)) and not (
+        isinstance(denied, list) and any(matches(entry) for entry in denied)
+    )
+
+
 def model_picker_catalog(*, include_user: bool = True) -> AnthropicModelCatalog | None:
     """Read model-picker rows using the managed-settings then ucode-settings waterfall.
 
     A managed picker is authoritative for smart routing: its rows are the models the
     administrator exposed, so there is no need to query the gateway catalog first.
     """
-    from ucode.agents.claude_auto import is_auto_model, model_available
 
     try:
         from ucode.agents.claude import (
@@ -257,7 +266,7 @@ def model_picker_catalog(*, include_user: bool = True) -> AnthropicModelCatalog 
             if not isinstance(row, dict) or not isinstance(row.get("model"), str):
                 continue
             model_id = row["model"].strip()
-            if not model_id or is_auto_model(model_id) or model_id in seen:
+            if not model_id or model_id in seen:
                 continue
             if not model_available(model_id, policy):
                 policy_filtered = True
@@ -456,15 +465,9 @@ def _routed_claude_agent_definitions(model_ids: list[str]) -> dict[str, dict[str
     }
 
 
-def _claude_mod_launch_options(
-    env: Mapping[str, str] | None = None, *, config_version: str | None = None
-) -> dict:
+def _claude_mod_launch_options(env: Mapping[str, str] | None = None) -> dict:
     launch_env = env if env is not None else os.environ
     source = resolve_environment(env, agent=AGENT_CLAUDE)
-    version = selected_version(env) if config_version is None else config_version
-    source[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] = (
-        "1" if auto_mode_enabled({SMART_ROUTER_CONFIG_VERSION_ENV_VAR: version}) else "0"
-    )
     isaac = shutil.which("isaac")
     return {
         **{key: source.get(key, "") for key in SMART_ROUTING_CONFIG_KEYS},
@@ -475,14 +478,6 @@ def _claude_mod_launch_options(
         "orchestratorInstructions": (
             orchestrator.CLAUDE_AGENT_DESCRIPTION
             if orchestrator.enabled(source, agent=AGENT_CLAUDE)
-            or (
-                # Auto begins with routing off until the native picker resolves.
-                source.get(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR) == "1"
-                and source.get(SESSION_ENV_VAR, "").strip()
-                and Path(source[SESSION_ENV_VAR]).is_file()
-                and orchestrator.feature_enabled(source, agent=AGENT_CLAUDE)
-                and smart_routing_enabled(source, default=False, agent=AGENT_CLAUDE)
-            )
             else ""
         ),
         # The native mod cannot read the transcript, so it reads this record the hooks keep.
@@ -1006,12 +1001,6 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
             "description": "Launch-scoped agents for Unity Gateway smart routing.",
             "author": {"name": "Databricks"},
             "userConfig": {
-                "autoPicker": {
-                    "type": "string",
-                    "default": "",
-                    "title": "Auto model picker",
-                    "description": "Launch catalog for the native Auto and main-model controls",
-                },
                 "orchestratorInstructions": {
                     "type": "string",
                     "default": "",
@@ -1137,7 +1126,6 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
         "register.ts",
         "usage.ts",
         "background-wait.ts",
-        "auto-model.ts",
         "constants.ts",
         "extra-body.ts",
         "isaac-cli-errors.ts",
@@ -1790,8 +1778,6 @@ def launch_claude(
         resolve_picker_model_id,
         setting_sources_include_user,
     )
-    from ucode.agents.claude_auto import AUTO_CUSTOM_MODEL_ENV_KEYS, AUTO_MODEL, picker_config
-
     if os.name != "nt":
         from ucode.smart_routing import claude_pty
 
@@ -1822,108 +1808,10 @@ def launch_claude(
     settings, remaining = compose_settings(tool_args)
     if relayed:
         apply_relayed_overrides(settings)
-    # Auto's native model selection collects Isaac feedback before disabling routing.
-    # Explicit first-prompt presets retain their own launch behavior.
-    auto_picker = (
-        auto_mode_enabled() and not route_first_prompt and not claude_print_mode(remaining)
-    )
     from ucode.agents.claude import _managed_settings_path
-    from ucode.agents.claude_auto import (
-        add_picker_entry,
-        is_auto_model,
-        picker_is_configured,
-        static_auto_model,
-    )
 
     managed_path = _managed_settings_path()
     managed_auto = read_json_safe(managed_path) if managed_path is not None else {}
-    if auto_picker:
-        denied_models = [
-            entry
-            for source in (settings, managed_auto)
-            if isinstance(source.get("deniedModels"), list)
-            for entry in source["deniedModels"]
-        ]
-        managed_picker = managed_auto.get("modelPicker")
-        managed_env = managed_auto.get("env", {})
-        custom = (
-            managed_env.get("ANTHROPIC_CUSTOM_MODEL_OPTION")
-            if isinstance(managed_env, dict)
-            else None
-        )
-        auto_settings = None
-        if picker_is_configured(managed_auto):
-            auto_settings = {**managed_auto, "deniedModels": denied_models}
-        elif (
-            (
-                "modelPicker" not in managed_auto
-                or isinstance(managed_picker, dict)
-                and managed_picker.get("replaceBuiltInOptions", False) is False
-            )
-            # Native managed sources outrank launch settings even when empty.
-            and "modelOverrides" not in managed_auto
-            and "availableModels" not in managed_auto
-            and isinstance(managed_env, dict)
-            and (not custom or isinstance(custom, str) and is_auto_model(custom))
-        ):
-            if isinstance(managed_picker, dict):
-                settings = {**settings, "modelPicker": managed_picker}
-            settings.setdefault(
-                "modelPicker",
-                {
-                    "replaceBuiltInOptions": True,
-                    "options": [
-                        {
-                            "model": model,
-                            "label": catalog.model_id_to_display_name.get(model, model),
-                        }
-                        for model in model_ids
-                    ],
-                },
-            )
-            generated = add_picker_entry({**settings, "deniedModels": denied_models})
-            auto_settings = generated if picker_is_configured(generated) else None
-            if "deniedModels" in settings:
-                generated["deniedModels"] = settings["deniedModels"]
-            else:
-                generated.pop("deniedModels", None)
-            settings = generated
-        if auto_settings is None:
-            print_warning(
-                "Auto is unavailable under Claude's current managed picker or custom-model policy. "
-                "`ug configure --agent claude` can repair only a UG-owned picker. "
-                "Other pickers require Auto support from their own manager; this setup is currently unsupported."
-            )
-            auto_picker = False
-    if auto_picker:
-        try:
-            auto_config = picker_config(
-                catalog,
-                workspace,
-                auto_settings,
-                launch_settings=settings,
-                managed_settings=managed_auto,
-                default_model=launch_model
-                or default_model
-                or (managed_auto.get("env") or {}).get("ANTHROPIC_MODEL")
-                or (settings.get("env") or {}).get("ANTHROPIC_MODEL")
-                or os.environ.get("ANTHROPIC_MODEL")
-                or state.get("claude_models", {}).get("opus"),
-            )
-        except ValueError as exc:
-            print_warning(f"Skipped Claude Auto: {exc}")
-            auto_picker = False
-        else:
-            static_model = static_auto_model(auto_settings or {})
-            if static_model and any(
-                row["autoModel"] == static_model for row in auto_config["models"]
-            ):
-                # The static catalog's Auto row is immutable: native stays on it so /model
-                # checks Auto, and the mod holds the main model. Without a launch-only
-                # model, the session starts on the user's saved main model.
-                auto_config["model"] = static_model
-                auto_config["staticModel"] = static_model
-                auto_config["preferSaved"] = not (launch_model or default_model)
     routed_model: str | None = None
     stdin_prompt: bytes | None = None
     if route_first_prompt and claude_print_mode(remaining):
@@ -1952,7 +1840,6 @@ def launch_claude(
     if not isinstance(env, dict):
         raise RuntimeError("Claude settings 'env' must be an object for smart routing.")
     env.pop("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", None)
-    env[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] = "1" if auto_mode_enabled() else "0"
     env[ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR] = (
         "1" if orchestrator.feature_enabled(agent=AGENT_CLAUDE) else "0"
     )
@@ -2021,7 +1908,6 @@ def launch_claude(
     launch_env_before = {
         key: os.environ.get(key)
         for key in (
-            *AUTO_CUSTOM_MODEL_ENV_KEYS,
             claude_statusline.ESTIMATE_ENV_VAR,
             UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
         )
@@ -2046,10 +1932,6 @@ def launch_claude(
             # Claude Code loads --plugin-dir plugins outside its cache; the hook reads the
             # recorded roots to recognize their agents as caller-defined.
             orchestrator.record_caller_plugin_roots(session_path, remaining)
-            if auto_picker:
-                # Initialization is not a user-requested disable. Start OFF until
-                # the native session resolves its model (including resume).
-                write_json_file(session_path, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
             if route_validation.is_route_validation_enabled(os.environ):
                 route_validation.start(
                     workspace,
@@ -2071,7 +1953,7 @@ def launch_claude(
             route_command = routing_hook_argv(routing_state, ROUTE_SUBAGENT_MOD_EVENT)
             launch_source = {**resolve_environment(agent=AGENT_CLAUDE), **env}
             mod_options = {
-                **_claude_mod_launch_options(launch_source, config_version=selected_version()),
+                **_claude_mod_launch_options(launch_source),
                 "routeCommand": route_command,
                 "logsCommand": [route_command[0], "smart-router-logs"],
                 **_claude_savings_launch_options(
@@ -2089,31 +1971,10 @@ def launch_claude(
                 mod_options["validateCommand"] = routing_hook_argv(
                     routing_state, ROUTE_VALIDATION_MOD_EVENT
                 )
-            if auto_picker:
-                mod_options["autoPicker"] = json.dumps(auto_config)
-                # Settings env is reapplied when /model saves a native selection.
-                # Keep this pointer process-local, so it cannot revert to a shared default.
-                os.environ["ANTHROPIC_CUSTOM_MODEL_OPTION"] = auto_config["model"]
-                os.environ["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"] = "Auto"
-                os.environ["ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"] = auto_config["description"]
             settings.setdefault("pluginConfigs", {}).setdefault(CLAUDE_ROUTING_PLUGIN_NAME, {})[
                 "options"
             ] = mod_options
             start_model = routed_model or launch_model
-            native_args = remaining[: remaining.index("--")] if "--" in remaining else remaining
-            resuming = any(
-                arg.partition("=")[0] in {"--resume", "-r", "--continue", "-c", "--from-pr"}
-                for arg in native_args
-            )
-            if (
-                auto_picker
-                and not start_model
-                and not has_explicit_model_arg(remaining)
-                and not resuming
-            ):
-                start_model = auto_config["model"]
-            if auto_picker and start_model == AUTO_MODEL:
-                start_model = auto_config["model"]
             if orchestrator.feature_enabled(agent=AGENT_CLAUDE):
                 # The price rules use this launch's live rates and starting model.
                 # Unknown values stay unset rather than inheriting a parent session's state.
@@ -2126,22 +1987,9 @@ def launch_claude(
                     or default_model
                     or orchestrator_root_model
                 )
-                if auto_picker:
-                    root_model = next(
-                        (
-                            row["model"]
-                            for row in auto_config["models"]
-                            if row["autoModel"] == root_model
-                        ),
-                        root_model,
-                    )
                 env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = (
                     # A family alias prices as the model its default-model env names.
-                    resolve_picker_model_id(root_model, effective_model_env)
-                    if root_model
-                    and root_model != AUTO_MODEL
-                    and not root_model.startswith("ug-auto-")
-                    else ""
+                    resolve_picker_model_id(root_model, effective_model_env) if root_model else ""
                 )
             else:
                 env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = ""

@@ -254,7 +254,7 @@ def test_feedback_disabled_keeps_ordinary_toggle(inline_feedback, monkeypatch, f
 
 def test_turning_on_needs_no_feedback(inline_feedback):
     controls, run, popen, _ = inline_feedback
-    controls.write_text(json.dumps(dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")))
+    controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
 
     result = runner.invoke(cli.app, ["codex", "--enable-smart-routing"])
 

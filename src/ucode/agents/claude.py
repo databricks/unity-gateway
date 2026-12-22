@@ -149,7 +149,6 @@ from ucode.smart_routing.claude_hooks import (
     sync_smart_routing_hooks,
 )
 from ucode.smart_routing.claude_routing import CLAUDE_VALUE_OPTIONS
-from ucode.smart_routing.config import auto_mode_enabled, version_chosen, with_default_version
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import (
     CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY,
@@ -610,118 +609,6 @@ def revert_managed_settings() -> str:
     )
     _remove_header_mod()
     return status
-
-
-def auto_configuration_enabled(managed_manifest: dict | None = None) -> bool:
-    """Whether configure should write Claude Auto settings.
-
-    A workspace that enables smart routing for Claude launches with ``DEFAULT_ENABLED_VERSION``
-    unless a known version was chosen, so configure resolves the same version.
-    """
-    managed = (((managed_manifest or {}).get("enabled_agents") or {}).get(AGENT_CLAUDE) or {}).get(
-        "smart_routing_enabled"
-    ) is True
-    env = with_default_version() if managed and not version_chosen() else None
-    return auto_mode_enabled(env) and smart_routing_v2.smart_routing_enabled(
-        env, default=False, agent=AGENT_CLAUDE
-    )
-
-
-def _auto_configuration_files() -> tuple[dict[Path, dict], Path | None]:
-    managed_path = None if managed_settings_skipped() else _managed_settings_path()
-    paths = [] if machine_wide_only() else [CLAUDE_USER_SETTINGS_PATH, CLAUDE_SETTINGS_PATH]
-    if managed_path is not None:
-        paths.append(managed_path)
-    documents = {}
-    for path in paths:
-        try:
-            text = (
-                read_managed_file(path)
-                if path == managed_path
-                else (path.read_text(encoding="utf-8") if path.exists() else None)
-            )
-            if text is not None:
-                documents[path] = _parse_managed_settings(text)
-        except (OSError, RuntimeError) as exc:
-            raise RuntimeError(f"Cannot read Claude Auto settings at {path}: {exc}") from exc
-    return documents, managed_path
-
-
-def _auto_model_targets(documents: dict[Path, dict]) -> dict[str, str]:
-    from ucode.agents.claude_auto import is_auto_model
-
-    targets = {}
-    for document in documents.values():
-        overrides = document.get("modelOverrides")
-        if isinstance(overrides, dict):
-            targets.update(
-                (alias, target)
-                for alias, target in overrides.items()
-                if isinstance(alias, str) and is_auto_model(alias) and isinstance(target, str)
-            )
-    return targets
-
-
-def auto_model_targets() -> dict[str, str]:
-    """Capture mappings before revert restores files that may contain the saved model's target."""
-    documents, _ = _auto_configuration_files()
-    return _auto_model_targets(documents)
-
-
-def cleanup_auto_configuration(*, alias_targets: dict[str, str] | None = None) -> None:
-    """Remove UG Auto settings in the command's scope, preserving all other settings."""
-    from ucode.agents.claude_auto import remove_auto_configuration
-
-    if is_dry_run():
-        return
-    documents, managed_path = _auto_configuration_files()
-    targets = {**(alias_targets or {}), **_auto_model_targets(documents)}
-    cleaned = {}
-    try:
-        for path, document in documents.items():
-            if path != CLAUDE_USER_SETTINGS_PATH:
-                cleaned[path] = remove_auto_configuration(document, alias_targets=targets)
-        if CLAUDE_USER_SETTINGS_PATH in documents:
-            policy = {
-                **cleaned.get(CLAUDE_SETTINGS_PATH, {}),
-                **cleaned.get(managed_path, {}),
-            }
-            cleaned[CLAUDE_USER_SETTINGS_PATH] = remove_auto_configuration(
-                documents[CLAUDE_USER_SETTINGS_PATH], alias_targets=targets, model_policy=policy
-            )
-    except ValueError as exc:
-        raise RuntimeError(f"Cannot remove Claude Auto settings: {exc}") from exc
-    changed = {path: document for path, document in cleaned.items() if document != documents[path]}
-    for path in changed:
-        if path.is_symlink():
-            raise RuntimeError(
-                f"Cannot remove Claude Auto settings through symlink {path}. "
-                "Remove its Auto settings at the link target and retry."
-            )
-    ordered_paths = sorted(changed, key=lambda path: path != CLAUDE_USER_SETTINGS_PATH)
-    if preserve_sessions():
-        gated = [
-            path for path in ordered_paths if path in (managed_path, CLAUDE_USER_SETTINGS_PATH)
-        ]
-        if gated:
-            for path in gated:
-                record_preserve_sessions_skip("claude", str(path))
-            return
-    for path in ordered_paths:
-        document = changed[path]
-        try:
-            if path == managed_path:
-                reconcile_privileged_files(
-                    {path: _dump_managed_settings(document)}, display="Claude Code"
-                )
-            else:
-                mode = path.stat().st_mode & 0o777
-                atomic_write_json(path, document)
-                path.chmod(mode)
-        except (OSError, RuntimeError) as exc:
-            raise RuntimeError(
-                f"Could not remove Claude Auto settings at {path}: {exc}. Fix the file and retry."
-            ) from exc
 
 
 def _ug_added_parent_settings_merge() -> bool:
@@ -2356,13 +2243,6 @@ def write_tool_config(
             else:
                 _warn_unrecorded_allow_list(merged, managed_settings_snapshots)
         sync_smart_routing_hooks(merged, state, enabled=False)
-        if _explicit_configure and not auto_configuration_enabled(managed_manifest):
-            from ucode.agents.claude_auto import remove_auto_configuration
-
-            try:
-                merged = remove_auto_configuration(merged)
-            except ValueError as exc:
-                raise RuntimeError(f"Cannot remove Claude Auto settings: {exc}") from exc
         return merged
 
     managed_snapshots = managed_file_snapshots("claude", _parse_managed_settings)
@@ -2464,21 +2344,6 @@ def write_tool_config(
         passthrough_leaves=passthrough.record(),
         tracing_paths=otel_reserved_paths,
         expected_relay_headers=overlay["env"].get(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY),
-        auto_picker=not (provider or parent_schema or relayed)
-        and auto_configuration_enabled(managed_manifest),
-        # Managed smart routing whose configure-time environment resolves to the
-        # Auto config version serves Auto from the static catalog itself. The
-        # managed config carries no version of its own: it is the version selected for
-        # configure (SMART_ROUTER_CONFIG_VERSION), else DEFAULT_ENABLED_VERSION.
-        managed_auto_catalog=(
-            not (provider or parent_schema or relayed)
-            and auto_configuration_enabled(managed_manifest)
-            and (managed_manifest or {})
-            .get("enabled_agents", {})
-            .get(AGENT_CLAUDE, {})
-            .get("smart_routing_enabled")
-            is True
-        ),
     )
     removed_unreplaced = [
         key for key in removed_legacy_allow_list if [key] not in passthrough.paths
@@ -3023,8 +2888,6 @@ def _reconcile_managed_settings(
     picker_keys: list[str],
     withdrawn_denies: list | None = None,
     passthrough_leaves: list | None = None,
-    auto_picker: bool = False,
-    managed_auto_catalog: bool = False,
     tracing_paths: Sequence[list[str]] = (),
     expected_relay_headers: str | None = None,
 ) -> bool:
@@ -3105,48 +2968,6 @@ def _reconcile_managed_settings(
             header_mod_root, managed_file_exists=current_text is not None
         )
     desired_settings = _enable_header_mod(compose(existing), header_mod_root if installed else None)
-    if auto_picker or not _explicit_configure:
-        from ucode.agents.claude_auto import (
-            AUTO_CUSTOM_MODEL_ENV_KEYS,
-            add_picker_entry,
-            is_auto_model,
-            picker_has_auto_row,
-            picker_is_configured,
-        )
-
-        # The native picker and startup allowlist read their source directly,
-        # before the merged settings.read hook. Install the row at configure;
-        # subsequent launches preserve an installed row independently of their
-        # Auto flag. Only explicit configure may change the installed mode.
-        if "modelPicker" in picker_keys and (
-            _explicit_configure or picker_is_configured(managed_before)
-        ):
-            # Managed smart routing with the Auto config version keeps the static
-            # catalog's replacement picker and adds one Auto row to it; every
-            # other case exposes Auto through the native custom-model option.
-            static_auto_row = (
-                managed_auto_catalog if _explicit_configure else picker_has_auto_row(managed_before)
-            )
-            desired_settings = add_picker_entry(desired_settings, static_auto_row=static_auto_row)
-            before_env = managed_before.get("env")
-            before_env = before_env if isinstance(before_env, dict) else {}
-            desired_env = desired_settings.get("env")
-            desired_env = desired_env if isinstance(desired_env, dict) else {}
-            owned_paths = [
-                *owned_paths,
-                ["modelPicker"],
-                *[
-                    ["modelOverrides", key]
-                    for source in (managed_before, desired_settings)
-                    for key in (source.get("modelOverrides") or {})
-                    if isinstance(key, str) and is_auto_model(key)
-                ],
-                *[
-                    ["env", key]
-                    for key in AUTO_CUSTOM_MODEL_ENV_KEYS
-                    if key in before_env and key not in desired_env
-                ],
-            ]
     # Only the explicit `ug configure` path adds the blanks.
     _settle_blank_env_keys(desired_settings, managed_before, add=_explicit_configure)
     if _explicit_configure:
@@ -3494,25 +3315,6 @@ def _compose_v2_settings(
     return settings, remaining
 
 
-def _resolve_auto_alias_target(model: str, managed: dict) -> str | None:
-    """An Auto alias's concrete target model: the managed or ucode settings'
-    ``modelOverrides`` first, then the alias's own verifiable digest. ``None`` when no
-    override names a concrete target and the digest target is unavailable for the managed
-    file — never a lower tier's model."""
-    from ucode.agents.claude_auto import auto_model_target, is_auto_model, model_available
-
-    for source in (managed, read_json_safe(CLAUDE_SETTINGS_PATH)):
-        overrides = source.get("modelOverrides")
-        if isinstance(overrides, dict):
-            target = overrides.get(model, overrides.get(model + "[1m]"))
-            if isinstance(target, str) and not is_auto_model(target):
-                return target
-    target = auto_model_target(model)
-    if target and model_available(target, managed):
-        return target
-    return None
-
-
 def effective_launch_settings(cwd: Path | None = None) -> dict:
     """Layer UG launch settings between native user/project and managed policy settings."""
 
@@ -3539,20 +3341,10 @@ def effective_launch_settings(cwd: Path | None = None) -> dict:
 def settings_default_model(state: dict, *, cwd: Path | None = None) -> str | None:
     """The default model a Claude session is configured with: the workspace's managed
     default, else the first one Claude's own settings files set."""
-    from ucode.agents.claude_auto import is_auto_model
-
     model = state.get("claude_default_model")
     if not (isinstance(model, str) and model):
         model = _settings_default_model_from_files(cwd=cwd)
-    if not (isinstance(model, str) and model):
-        return None
-    if not is_auto_model(model):
-        return model
-    # An Auto alias stands for its target model; one that cannot be verified reports
-    # nothing, never a lower tier's model.
-    managed_path = _managed_settings_path()
-    managed = read_json_safe(managed_path) if managed_path is not None else {}
-    return _resolve_auto_alias_target(model, managed)
+    return model if isinstance(model, str) and model else None
 
 
 def _settings_default_model_from_files(*, cwd: Path | None = None) -> str | None:
@@ -4192,22 +3984,6 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     managed_env = managed_env if isinstance(managed_env, dict) else {}
     managed_model = managed_env.get("ANTHROPIC_MODEL")
     managed_model = managed_model if isinstance(managed_model, str) else None
-    auto_mode = auto_mode_enabled() and options.launch_smart_routing
-    if not auto_mode:
-        from ucode.agents.claude_auto import AUTO_CUSTOM_MODEL_ENV_KEYS, is_auto_model
-
-        saved = read_json_safe(CLAUDE_USER_SETTINGS_PATH).get("model")
-        if (
-            isinstance(saved, str)
-            and is_auto_model(saved)
-            and not managed_env.get("ANTHROPIC_MODEL")
-        ):
-            target = _resolve_auto_alias_target(saved, managed)
-            if target:
-                session_model = session_model or target
-        if is_auto_model(os.environ.get("ANTHROPIC_CUSTOM_MODEL_OPTION", "")):
-            for key in AUTO_CUSTOM_MODEL_ENV_KEYS:
-                os.environ.pop(key, None)
     routing_setup_failed = False
     if options.launch_smart_routing:
         # A missing recipe mod costs routed requests their recipe; a stale header mod only

@@ -1956,17 +1956,11 @@ class TestV2Launch:
         }
 
     @pytest.mark.parametrize("omnigent", [False, True])
-    @pytest.mark.parametrize("auto_picker", [False, True])
-    def test_subagent_only_launch_skips_first_prompt_routing(
-        self, tmp_path, monkeypatch, auto_picker, omnigent
-    ):
+    def test_subagent_only_launch_skips_first_prompt_routing(self, tmp_path, monkeypatch, omnigent):
         parent_estimate = '{"session_id":"parent-session","amount":"$99.00"}'
         monkeypatch.setenv("UCODE_CLAUDE_SAVINGS", parent_estimate)
         if omnigent:
             monkeypatch.setenv(ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE)
-        monkeypatch.setenv(
-            "SMART_ROUTER_CONFIG_VERSION", "subagent_auto_v0_claude_only" if auto_picker else ""
-        )
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: tmp_path / "absent")
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
         user_settings = tmp_path / "settings.json"
@@ -2048,12 +2042,7 @@ class TestV2Launch:
         settings = captured["settings"]
         assert "deniedModels" not in settings
         plugin_config = settings["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]
-        if auto_picker:
-            auto = json.loads(plugin_config["options"].pop("autoPicker"))
-            assert auto["mainModel"] == "system.ai.claude-opus-4-8"
-        assert captured["controls"] == (
-            dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if auto_picker else {}
-        )
+        assert captured["controls"] == {}
         route_argv = [
             "/bin/ug",
             "claude-router-hook",
@@ -2094,19 +2083,14 @@ class TestV2Launch:
         # The managed recipe mod reads its recipe from the environment, not pluginConfigs.
         assert env[routing.ROUTER_NAME_ENV_VAR] == routing.ROUTER_NAME
         # Subagent routing is fully wired; only the first-prompt machinery is absent.
-        assert ("UserPromptSubmit" in settings["hooks"]) is auto_picker
+        assert "UserPromptSubmit" not in settings["hooks"]
         # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
         pretooluse = settings["hooks"]["PreToolUse"]
         assert len(pretooluse) == 1
         assert_poll_hold_hook(pretooluse[0])
-        expected_overrides = {"claude-opus-4-8": "system.ai.claude-opus-4-8"}
-        if auto_picker:
-            expected_overrides[auto["model"]] = "system.ai.claude-opus-4-8"
-        assert settings["modelOverrides"] == expected_overrides
-        assert captured["plugin_models"] == ({"sonnet"} if auto_picker else set())
-        if auto_picker:
-            assert captured["argv"][3:5] == ["--system-prompt-snapshot", "off"]
-        model_index = 5 if auto_picker else 3
+        assert settings["modelOverrides"] == {"claude-opus-4-8": "system.ai.claude-opus-4-8"}
+        assert captured["plugin_models"] == set()
+        model_index = 3
         assert captured["argv"][model_index : model_index + 2] == ["--model", "opus"]
         assert captured["argv"].count("--agents") == 1
         assert captured["argv"].count("--plugin-dir") == 2
@@ -2115,298 +2099,6 @@ class TestV2Launch:
         assert not captured["plugin_dir"].exists()
         # The model-setting guard is a first-prompt concern; user settings stay untouched.
         assert json.loads(user_settings.read_text()) == {"model": "opus"}
-
-    @pytest.mark.parametrize(
-        ("replace", "managed_policy", "auto_enabled"),
-        [
-            (False, {}, True),
-            (None, {}, True),
-            (False, {"modelOverrides": {}}, False),
-            (False, {"availableModels": []}, False),
-            (True, {}, False),
-            (False, {"env": {"ANTHROPIC_CUSTOM_MODEL_OPTION": "admin-model"}}, False),
-        ],
-    )
-    def test_auto_launch_respects_managed_policy_with_session_aliases(
-        self, tmp_path, monkeypatch, replace, managed_policy, auto_enabled
-    ):
-        from ucode.agents.claude_auto import auto_variant, is_auto_model
-
-        models = ["team.models.admin", "system.ai.claude-sonnet-5", "claude-haiku-4-5"]
-        rows = [{"model": model} for model in models]
-        rows[0]["behavesAs"] = "claude-opus-4-8[1m]"
-        managed = tmp_path / "managed-settings.json"
-        managed.write_text(
-            json.dumps(
-                {
-                    "modelPicker": {
-                        **({"replaceBuiltInOptions": replace} if replace is not None else {}),
-                        "options": rows,
-                    },
-                    "deniedModels": [models[1]],
-                    **managed_policy,
-                }
-            )
-        )
-        before = managed.read_bytes()
-        launch_settings = {"deniedModels": [auto_variant({"model": models[2]})]}
-        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_auto_v0_claude_only")
-        monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
-        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
-        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
-        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["/bin/ug"])
-        monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
-        captured = {}
-
-        def fake_popen(argv, **_kwargs):
-            captured.update(json.loads(Path(argv[argv.index("--settings") + 1]).read_text()))
-            return Mock(wait=lambda: 0)
-
-        monkeypatch.setattr(v2.subprocess, "Popen", fake_popen)
-        with pytest.raises(SystemExit) as exc:
-            v2.launch_claude(
-                {"workspace": "https://example.com"},
-                [],
-                binary="claude",
-                user_settings_path=tmp_path / "settings.json",
-                launch_model=None,
-                compose_settings=lambda args: (launch_settings, args),
-                launch_model_args=claude._launch_model_args,
-                model_name=claude._maybe_add_1m_suffix,
-            )
-
-        assert exc.value.code == 0
-        assert managed.read_bytes() == before
-        assert captured["deniedModels"] == launch_settings["deniedModels"]
-        options = captured["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"]
-        if not auto_enabled:
-            assert "autoPicker" not in options
-            assert not any(is_auto_model(k) for k in captured["modelOverrides"])
-            return
-        auto = json.loads(options["autoPicker"])
-        assert [row["model"] for row in auto["models"]] == [models[0]]
-        assert {k: v for k, v in captured["modelOverrides"].items() if is_auto_model(k)} == {
-            auto_variant(rows[0]): models[0]
-        }
-
-    def test_auto_launch_serves_configured_static_catalog_row(self, tmp_path, monkeypatch):
-        """A managed static Auto catalog drives the mod without a custom-model slot.
-
-        Configure wrote the replacement picker with one Auto row (the default
-        variant) plus per-main-model aliases; the launch recognizes it as Auto's
-        source and keeps the managed file untouched.
-        """
-        from ucode.agents.claude_auto import auto_variant, is_auto_model, picker_has_auto_row
-
-        models = ["team.models.admin", "system.ai.claude-sonnet-5", "claude-haiku-4-5"]
-        rows = [{"model": model} for model in models]
-        rows[0]["behavesAs"] = "claude-opus-4-8[1m]"
-        aliases = {auto_variant(row): row["model"] for row in rows}
-        managed = tmp_path / "managed-settings.json"
-        managed.write_text(
-            json.dumps(
-                {
-                    "availableModels": [*models, *aliases],
-                    "enforceAvailableModels": True,
-                    "modelOverrides": aliases,
-                    "modelPicker": {
-                        "replaceBuiltInOptions": True,
-                        "options": [
-                            *rows,
-                            {
-                                "model": auto_variant(rows[0]),
-                                "label": "Auto",
-                                "description": "Delivers frontier-model quality.",
-                            },
-                        ],
-                    },
-                }
-            )
-        )
-        before = managed.read_bytes()
-        assert picker_has_auto_row(json.loads(before)) is True
-        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_auto_v0_claude_only")
-        monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
-        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
-        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
-        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["/bin/ug"])
-        monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
-        captured = {}
-
-        def fake_popen(argv, **_kwargs):
-            captured["argv"] = argv
-            captured.update(json.loads(Path(argv[argv.index("--settings") + 1]).read_text()))
-            return Mock(wait=lambda: 0)
-
-        monkeypatch.setattr(v2.subprocess, "Popen", fake_popen)
-        with pytest.raises(SystemExit) as exc:
-            v2.launch_claude(
-                {"workspace": "https://example.com"},
-                [],
-                binary="claude",
-                user_settings_path=tmp_path / "settings.json",
-                launch_model=None,
-                compose_settings=lambda args: ({}, list(args)),
-                launch_model_args=claude._launch_model_args,
-                model_name=claude._maybe_add_1m_suffix,
-            )
-
-        assert exc.value.code == 0
-        assert managed.read_bytes() == before
-        options = captured["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"]
-        assert options["orchestratorInstructions"] == orchestrator.CLAUDE_AGENT_DESCRIPTION
-        auto = json.loads(options["autoPicker"])
-        assert auto["mainModel"] == models[0]
-        assert auto["model"] == auto_variant(rows[0])
-        # Native stays on the immutable static row; the mod holds the main model and,
-        # without a launch-only model, restores the user's saved one.
-        assert auto["staticModel"] == auto_variant(rows[0])
-        assert auto["preferSaved"] is True
-        assert captured["argv"][captured["argv"].index("--model") + 1] == auto_variant(rows[0])
-        assert [row["model"] for row in auto["models"]] == models
-        assert {row["autoModel"] for row in auto["models"]} == set(aliases)
-        # The managed aliases stay in the managed file; launch settings carry no copies.
-        assert not any(is_auto_model(k) for k in captured.get("modelOverrides", {}))
-
-    @pytest.mark.parametrize(
-        ("launch_model", "tool_args", "expected_model"),
-        [
-            (None, [], None),
-            ("system.ai.claude-sonnet-5", [], "system.ai.claude-sonnet-5"),
-            (None, ["--model", "claude-haiku-4-5"], "claude-haiku-4-5"),
-        ],
-        ids=["plain", "launch-model", "forwarded-model"],
-    )
-    def test_installed_static_auto_row_enters_auto_with_the_auto_version(
-        self, tmp_path, monkeypatch, launch_model, tool_args, expected_model
-    ):
-        """The exact Auto version enables the installed picker without changing its file."""
-        from ucode.agents.claude_auto import add_picker_entry, auto_variant
-
-        models = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5", "claude-haiku-4-5"]
-        managed = tmp_path / "managed-settings.json"
-        managed.write_text(
-            json.dumps(
-                add_picker_entry(
-                    {
-                        "env": {"ANTHROPIC_MODEL": models[0]},
-                        "availableModels": models,
-                        "modelPicker": {
-                            "replaceBuiltInOptions": True,
-                            "options": [{"model": model} for model in models],
-                        },
-                    },
-                    static_auto_row=True,
-                )
-            )
-        )
-        before = managed.read_bytes()
-        static_alias = auto_variant({"model": models[0]})
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_AUTO_MODE", "0")
-        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_auto_v0_claude_only")
-        monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
-        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
-        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
-        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["/bin/ug"])
-        monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
-        captured = {}
-
-        def fake_popen(argv, **_kwargs):
-            captured["argv"] = argv
-            captured.update(json.loads(Path(argv[argv.index("--settings") + 1]).read_text()))
-            return Mock(wait=lambda: 0)
-
-        monkeypatch.setattr(v2.subprocess, "Popen", fake_popen)
-        with pytest.raises(SystemExit) as exc:
-            v2.launch_claude(
-                {"workspace": "https://example.com"},
-                list(tool_args),
-                binary="claude",
-                user_settings_path=tmp_path / "settings.json",
-                launch_model=launch_model,
-                orchestrator_root_model=models[0],
-                compose_settings=lambda args: ({}, list(args)),
-                launch_model_args=claude._launch_model_args,
-                model_name=claude._maybe_add_1m_suffix,
-            )
-
-        assert exc.value.code == 0
-        assert managed.read_bytes() == before
-        assert os.environ["ENABLE_SMART_ROUTER_AUTO_MODE"] == "0"
-        assert captured["env"]["ENABLE_SMART_ROUTER_AUTO_MODE"] == "1"
-        options = captured["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"]
-        assert options["ENABLE_SMART_ROUTER_AUTO_MODE"] == "1"
-        auto = json.loads(options["autoPicker"])
-        assert auto["staticModel"] == static_alias
-        argv = captured["argv"]
-        assert argv[argv.index("--model") + 1] == (expected_model or static_alias)
-        assert argv.count("--model") == 1
-        assert auto["preferSaved"] is (launch_model is None)
-
-    @pytest.mark.parametrize("version", [None, "", "unknown_v99", "subagent_orch_v0_claude_only"])
-    def test_static_auto_row_without_auto_version_stays_ordinary(
-        self, tmp_path, monkeypatch, version
-    ):
-        from ucode.agents.claude_auto import add_picker_entry
-
-        models = ["system.ai.claude-opus-5-5"]
-        managed = tmp_path / "managed-settings.json"
-        managed.write_text(
-            json.dumps(
-                add_picker_entry(
-                    {
-                        "availableModels": models,
-                        "modelPicker": {
-                            "replaceBuiltInOptions": True,
-                            "options": [{"model": models[0]}],
-                        },
-                    },
-                    static_auto_row=True,
-                )
-            )
-        )
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_AUTO_MODE", "1")
-        if version is None:
-            monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
-        else:
-            monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
-        monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
-        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
-        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
-        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["/bin/ug"])
-        monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
-        captured = {}
-
-        def fake_popen(argv, **_kwargs):
-            captured.update(json.loads(Path(argv[argv.index("--settings") + 1]).read_text()))
-            return Mock(wait=lambda: 0)
-
-        monkeypatch.setattr(v2.subprocess, "Popen", fake_popen)
-        with pytest.raises(SystemExit):
-            v2.launch_claude(
-                {"workspace": "https://example.com"},
-                [],
-                binary="claude",
-                user_settings_path=tmp_path / "settings.json",
-                launch_model=None,
-                compose_settings=lambda args: ({}, list(args)),
-                launch_model_args=claude._launch_model_args,
-                model_name=claude._maybe_add_1m_suffix,
-            )
-
-        options = captured["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"]
-        assert "autoPicker" not in options
-        assert options["ENABLE_SMART_ROUTER_AUTO_MODE"] == "0"
-        assert captured["env"]["ENABLE_SMART_ROUTER_AUTO_MODE"] == "0"
-        assert os.environ["ENABLE_SMART_ROUTER_AUTO_MODE"] == "1"
 
     def test_subagent_only_launch_keeps_the_forwarded_model(self, tmp_path, monkeypatch):
         model = "system.ai.claude-opus-5-5"
@@ -4635,14 +4327,11 @@ class TestInstalledSkillYield:
         assert v2.installed_skill_refusal(traversal, hook_output=False) is None
 
 
-@pytest.mark.parametrize("auto_mode", [False, True])
 @pytest.mark.parametrize(
     ("managed_model", "expected"),
     [("system.ai.claude-opus-5-5", "system.ai.claude-opus-5-5"), (123, None)],
 )
-def test_launch_uses_managed_settings_root_model(
-    tmp_path, monkeypatch, auto_mode, managed_model, expected
-):
+def test_launch_uses_managed_settings_root_model(tmp_path, monkeypatch, managed_model, expected):
     managed = tmp_path / "managed-settings.json"
     managed.write_text(json.dumps({"env": {"ANTHROPIC_MODEL": managed_model}}))
     user_settings = tmp_path / "settings.json"
@@ -4654,7 +4343,6 @@ def test_launch_uses_managed_settings_root_model(
 
     monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", user_settings)
     monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
-    monkeypatch.setattr(claude, "auto_mode_enabled", lambda: auto_mode)
     monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
     monkeypatch.setattr(claude, "recipe_mod_active", lambda: True)
     monkeypatch.setattr(claude, "header_mod_active", lambda **_kwargs: True)
@@ -4801,63 +4489,6 @@ def test_managed_family_target_overrides_private_root_in_price_refresh(
     assert expected in services
     assert excluded not in services
     assert captured["env"][v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] == expected
-
-
-def test_auto_root_uses_serving_model_not_picker_alias(tmp_path, monkeypatch):
-    from ucode.agents import claude_auto
-
-    monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
-    monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
-    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
-    monkeypatch.setattr(v2, "auto_mode_enabled", lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(v2, "first_prompt_routing_enabled", lambda **_kwargs: False)
-    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-    monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
-    monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kwargs: None)
-    monkeypatch.setattr(
-        v2,
-        "list_anthropic_model_catalog",
-        lambda *_args, **_kwargs: AnthropicModelCatalog(
-            model_ids=["system.ai.claude-opus-5"], model_id_to_display_name={}
-        ),
-    )
-    monkeypatch.setattr(
-        claude_auto,
-        "picker_config",
-        lambda *_args, **_kwargs: {
-            "model": "ug-auto-test",
-            "mainModel": "system.ai.claude-opus-5",
-            "models": [{"autoModel": "ug-auto-test", "model": "system.ai.claude-opus-5"}],
-            "description": "Auto",
-            "storeKey": "main",
-        },
-    )
-    monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
-    monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["/bin/ug"])
-    monkeypatch.setattr(v2, "_start_savings_price_refresh", lambda *_args, **_kwargs: None)
-    captured = {}
-
-    def launch(argv, **_kwargs):
-        captured.update(json.loads(Path(argv[argv.index("--settings") + 1]).read_text()))
-        return Mock(wait=lambda: 0)
-
-    monkeypatch.setattr(v2.subprocess_cross_os, "popen", launch)
-    with pytest.raises(SystemExit):
-        v2.launch_claude(
-            {"workspace": "https://example.com"},
-            [],
-            binary="claude",
-            user_settings_path=tmp_path / "settings.json",
-            launch_model=None,
-            compose_settings=lambda args: ({"env": {}}, list(args)),
-            launch_model_args=claude._launch_model_args,
-            model_name=claude._maybe_add_1m_suffix,
-        )
-    assert (
-        captured["env"][v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR]
-        == "system.ai.claude-opus-5"
-    )
 
 
 @pytest.mark.parametrize("source", ["file", "env"])
@@ -5165,21 +4796,6 @@ def test_mod_routes_without_legacy_hook_leave_no_markers(
             == "model"
         )
     assert not list(tmp_path.glob("orchestrator-mod-route-*"))
-
-
-@pytest.mark.parametrize("source", ["file", "env"])
-def test_unknown_auto_alias_is_not_used_as_a_serving_root(tmp_path, monkeypatch, source):
-    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    payload = {"session_id": "s1"}
-    if source == "file":
-        orchestrator._session_file(payload, "root-model").write_text("ug-auto-unmapped")
-    else:
-        monkeypatch.setattr(
-            orchestrator,
-            "effective_environment",
-            lambda *_a, **_k: {v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR: "ug-auto-unmapped"},
-        )
-    assert orchestrator._session_root_model(payload, AGENT_CLAUDE) == ""
 
 
 def test_session_end_removes_private_task_and_completed_markers(tmp_path, monkeypatch):

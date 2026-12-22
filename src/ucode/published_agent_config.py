@@ -277,13 +277,6 @@ def build_claude(
     root = claude_agent.claude_header_mod_root()
     if root is not None:
         claude_agent.enable_managed_mods(composed.doc, root, (claude_agent.CLAUDE_ROUTER_MOD_ID,))
-    if not claude_agent.auto_configuration_enabled(manifest):
-        from ucode.agents.claude_auto import remove_auto_configuration
-
-        try:
-            composed.doc = remove_auto_configuration(composed.doc)
-        except ValueError as exc:
-            raise ManagedRunError(EXIT_USAGE, f"Cannot remove Claude Auto settings: {exc}") from exc
     return composed
 
 

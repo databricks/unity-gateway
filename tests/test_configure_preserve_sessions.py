@@ -537,12 +537,12 @@ class TestMergeAndUserPreserveSessions:
         user_settings = home / ".claude" / "settings.json"
         user_settings.parent.mkdir(parents=True)
         user_settings.write_text(
-            json.dumps({"model": "ug-auto-old", "modelOverrides": {"ug-auto-old": "sonnet"}}),
+            json.dumps({"model": "sonnet", "modelOverrides": {"sonnet": "sonnet"}}),
             encoding="utf-8",
         )
         ucode_settings = home / ".claude" / "ucode-settings.json"
         ucode_settings.write_text(
-            json.dumps({"modelOverrides": {"ug-auto-old": "sonnet"}}), encoding="utf-8"
+            json.dumps({"modelOverrides": {"sonnet": "sonnet"}}), encoding="utf-8"
         )
         monkeypatch.setattr(claude, "claude_code_config_path", lambda: claude_json)
         monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", user_settings)
@@ -555,11 +555,6 @@ class TestMergeAndUserPreserveSessions:
         removed = claude.write_user_mcp_servers({"slack": {"type": "http", "url": WS}}, set())
         assert removed == set()
         assert json.loads(claude_json.read_text(encoding="utf-8")) == {"mcpServers": {}}
-
-        claude.cleanup_auto_configuration()
-        assert "ug-auto-old" in user_settings.read_text(encoding="utf-8")
-        # ucode-settings.json is skipped together with settings.json so aliases stay consistent.
-        assert "ug-auto-old" in ucode_settings.read_text(encoding="utf-8")
 
         dest = skills_mod.install_skill(skills_mod.SMART_ROUTER_SKILL, "claude", home=home)
         assert not dest.exists()
@@ -724,7 +719,6 @@ class TestMergeAndUserPreserveSessions:
         monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
         monkeypatch.setattr(cli_mod, "save_requested_mdm_os", lambda: None)
         monkeypatch.setattr(cli_mod, "save_config_scope", lambda scope: seen_scope.append(scope))
-        monkeypatch.setattr(claude, "cleanup_auto_configuration", lambda: None)
         monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **kw: None)
 
         def fake_configure(*args, **kwargs):

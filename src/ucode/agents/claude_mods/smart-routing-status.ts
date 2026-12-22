@@ -1,5 +1,4 @@
 import type { AgentInfo, On, PluginOptions } from 'claude-code'
-import { autoTarget, type AutoPicker } from './auto-model.ts'
 import {
   LOGS_DETAILS_HINT, SMART_ROUTING_KEY, SUBAGENT_ONLY_KEY, UNSUPPORTED_MODEL_LIST_WARNING, UNSUPPORTED_ROUTER_STATE,
   VALIDATION_FAILED_WARNING,
@@ -185,7 +184,7 @@ async function describeRunning($: any, showModel: boolean): Promise<string> {
   return ` · ${running.length} subagent${running.length === 1 ? '' : 's'} running: ${helperSummary(rows)}`
 }
 
-export const registerStatusBand = (on: On, auto?: AutoPicker, options?: PluginOptions): void => {
+export const registerStatusBand = (on: On, options?: PluginOptions): void => {
   // Same reading as the routing cards: only an explicit 0 hides the model from the main TUI.
   const showModel = options?.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'
   let shown = ''
@@ -211,13 +210,7 @@ export const registerStatusBand = (on: On, auto?: AutoPicker, options?: PluginOp
     })
     const warning = routingWarning()
     const routerState = enabled ? 'ON' : warning ? UNSUPPORTED_ROUTER_STATE : 'OFF'
-    let state = validation.isPending ? '' : `smart router ${routerState}${agents}`
-    if (auto && state) {
-      // The static Auto row is the default variant's alias; name the session's main model.
-      const target = autoTarget(auto, await $.session.model())
-      const main = target === undefined ? undefined : auto.models.find((row) => row.model === target)
-      if (main) state = `Auto (${main.label}) · ${state}`
-    }
+    const state = validation.isPending ? '' : `smart router ${routerState}${agents}`
     const tail = state && e.props.tail ? `${e.props.tail} · ${state}` : state || e.props.tail
     return next({ ...e, props: { ...e.props, tail } })
   })
@@ -233,9 +226,9 @@ export const registerStatusBand = (on: On, auto?: AutoPicker, options?: PluginOp
     const pill = enabled
       ? Text({ bold: true, color: 'black', backgroundColor: 'green', children: [' ON '] })
       : Text({ bold: true, color: 'black', backgroundColor: warning ? 'yellow' : 'gray', children: [' OFF '] })
-    const reenable = auto && validation.isModelListUnsupported
+    const reenable = validation.isModelListUnsupported
       ? undefined
-      : Text({ dimColor: true, children: [auto ? "— Reenable with Auto in '/model'" : "— Reenable with '/smart-router on'"] })
+      : Text({ dimColor: true, children: ["— Reenable with '/smart-router on'"] })
     const trailer = warning
       ? Text({ color: 'yellow', children: [`${warning} ${LOGS_DETAILS_HINT}`] })
       : enabled

@@ -38,7 +38,6 @@ class Session:
         options=None,
         resume=None,
         hooks=None,
-        auto_picker=None,
         user_settings=None,
         launch_settings=None,
         model="claude-sonnet-4-6",
@@ -51,7 +50,7 @@ class Session:
         enable_elegant_meadow=True,
     ):
         assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
-            "Use env and auto_picker to configure the native session fixture"
+            "Use env to configure the native session fixture"
         )
         self.root = root
         root.mkdir(exist_ok=True)
@@ -82,8 +81,6 @@ class Session:
             **(options or {}),
             "routeCommand": list(route_command),
         }
-        if auto_picker is not None:
-            options["autoPicker"] = json.dumps(auto_picker)
         session_env = resolve_environment(env, agent=AGENT_CLAUDE)
         if extra_body is None:
             session_env.pop("CLAUDE_CODE_EXTRA_BODY", None)

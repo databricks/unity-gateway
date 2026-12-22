@@ -33,7 +33,6 @@ def test_plugin_contains_mod_entry_point(tmp_path):
         "register.ts",
         "usage.ts",
         "background-wait.ts",
-        "auto-model.ts",
         "constants.ts",
         "extra-body.ts",
         "isaac-cli-errors.ts",
@@ -49,7 +48,9 @@ def test_plugin_contains_mod_entry_point(tmp_path):
         assert (tmp_path / "hooks" / name).read_bytes() == (mods / name).read_bytes()
     setters = set(re.findall(r"\$\.env\.set\('([^']+)'", (mods / "register.ts").read_text()))
     # The revision flag must reach the mod, so its setter set is the config-key set.
-    assert set(SMART_ROUTING_CONFIG_KEYS) <= setters
+    # The Auto-mode flag stays a session key for Codex's picker; Claude's mod no longer
+    # manages it after the Auto model picker removal.
+    assert set(SMART_ROUTING_CONFIG_KEYS) - {"ENABLE_SMART_ROUTER_AUTO_MODE"} <= setters
     constants_source = (mods / "constants.ts").read_text()
     definitions = dict(re.findall(r"export const (\w+) = '([^']*)';", constants_source))
     control_keys = re.search(
@@ -59,9 +60,10 @@ def test_plugin_contains_mod_entry_point(tmp_path):
     )
     assert control_keys is not None
     keys = [key.strip() for key in control_keys[1].split(",") if key.strip()]
+    # Claude's control keys drop the Auto-mode flag: its mod no longer manages it.
     assert {key[1:-1] if key.startswith("'") else definitions[key] for key in keys} == set(
         SMART_ROUTING_CONFIG_KEYS
-    )
+    ) - {"ENABLE_SMART_ROUTER_AUTO_MODE"}
     assert {path.name for path in (tmp_path / "hooks").iterdir()} == {*filenames, "hooks.json"}
     settings = json.loads((tmp_path / "settings.json").read_text())
     assert settings == {
@@ -255,7 +257,7 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": "",
         "ENABLE_SMART_ROUTING_SAVINGS": "",
-        "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
+        "ENABLE_SMART_ROUTER_AUTO_MODE": "",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
         "ENABLE_SMART_ROUTING_EFFORT": "",
         "ENABLE_SMART_ROUTER_PROMPT_ROUTE": "",
@@ -263,7 +265,7 @@ def test_launch_options_preserve_empty_and_absent_values():
         "unset": [
             key
             for key in SMART_ROUTING_CONFIG_KEYS
-            if key not in ("ENABLE_SMART_ROUTING_V2", "ENABLE_SMART_ROUTER_AUTO_MODE")
+            if key != "ENABLE_SMART_ROUTING_V2"
         ],
         "routeCommand": [],
         "logsCommand": [],
@@ -285,25 +287,3 @@ def test_debug_chat_requires_launch_opt_in():
     assert (
         v2._claude_mod_launch_options({"ISAAC_DEBUG_CHAT_ENABLED": "0"})["debugChatEnabled"] == ""
     )
-
-
-@pytest.mark.parametrize("version", [None, "", "unknown_v99", *config._VERSIONS])
-def test_mod_auto_flag_is_derived_only_from_version(version):
-    env = {"ENABLE_SMART_ROUTER_AUTO_MODE": "1"}
-    if version is not None:
-        env["SMART_ROUTER_CONFIG_VERSION"] = version
-    before = env.copy()
-    options = v2._claude_mod_launch_options(env)
-    assert options["ENABLE_SMART_ROUTER_AUTO_MODE"] == (
-        "1"
-        if version
-        in (
-            config.SUBAGENT_AUTO_V0,
-            config.SUBAGENT_AUTO_SAVINGS_V0,
-            config.SUBAGENT_AUTO_V0_CLAUDE_ONLY,
-            config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
-        )
-        else "0"
-    )
-    assert "ENABLE_SMART_ROUTER_AUTO_MODE" not in options["unset"]
-    assert env == before

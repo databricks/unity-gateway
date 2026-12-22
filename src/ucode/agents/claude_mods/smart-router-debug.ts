@@ -1,5 +1,4 @@
 import type { EngineInterface, On, PluginOptions } from 'claude-code';
-import { autoTarget, type AutoPicker } from './auto-model.ts';
 import { freezeFeedbackEnvironment, restoreFeedbackEnvironment } from './isaac-feedback.ts';
 import { clean, unsupportedOption } from './isaac-cli-errors.ts';
 
@@ -226,7 +225,7 @@ async function investigate(
 type DebugSession = {
   current?: Investigation; input: string; note: string; opening: boolean; generation: number; showDetails: boolean;
   active: Map<string, Investigation>; restoreFailed: boolean;
-  target: { lastPromptId?: string | null }; auto?: AutoPicker; executable: string; instructions: string;
+  target: { lastPromptId?: string | null }; executable: string; instructions: string;
 };
 
 async function readSavedInvestigation($: EngineInterface, state: DebugSession): Promise<void> {
@@ -295,7 +294,6 @@ async function submit($: EngineInterface, state: DebugSession, question: string)
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
         ENABLE_SMART_ROUTER_ORCHESTRATOR: await $.env.get('ENABLE_SMART_ROUTER_ORCHESTRATOR'),
         ENABLE_SMART_ROUTING_SAVINGS: await $.env.get('ENABLE_SMART_ROUTING_SAVINGS'),
-        ENABLE_SMART_ROUTER_AUTO_MODE: await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE'),
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
         ENABLE_SMART_ROUTING_EFFORT: await $.env.get('ENABLE_SMART_ROUTING_EFFORT'),
         ENABLE_SMART_ROUTER_PROMPT_ROUTE: await $.env.get('ENABLE_SMART_ROUTER_PROMPT_ROUTE'),
@@ -310,7 +308,7 @@ async function submit($: EngineInterface, state: DebugSession, question: string)
       }
       // Isaac's debug-start saves metadata only when no turn ID is supplied.
       state.current = { id: crypto.randomUUID(), sessionId, turnId: turnId ?? '',
-        model: (state.auto && autoTarget(state.auto, selectedModel)) || selectedModel, question,
+        model: selectedModel, question,
         history: [], revision: 0, executing: false, busy: false, cancelled: false, environment, note: '', answer: '' };
     }
     state.current.busy = true;
@@ -332,13 +330,13 @@ async function submit($: EngineInterface, state: DebugSession, question: string)
 }
 
 export function registerSmartRouterDebug(
-  on: On, options: PluginOptions, auto: AutoPicker | undefined, target: { lastPromptId?: string | null },
+  on: On, options: PluginOptions, target: { lastPromptId?: string | null },
 ): void {
   if (options.debugChatEnabled !== '1') return;
   const executable = options.isaacExecutable as string;
   const state: DebugSession = {
     input: '', note: INITIAL_NOTE, opening: false, generation: 0, showDetails: false, restoreFailed: false,
-    target, auto, executable, instructions: options.debugInstructions as string, active: new Map(),
+    target, executable, instructions: options.debugInstructions as string, active: new Map(),
   };
 
   const cancel = () => {
@@ -350,8 +348,8 @@ export function registerSmartRouterDebug(
   };
 
   const commandDetails = {
-    description: auto ? 'Diagnose Smart Routing' : 'Smart Routing controls, logs and diagnosis',
-    argumentHint: auto ? 'debug [question]' : 'on|off|logs|usage|debug [question]',
+    description: 'Smart Routing controls, logs and diagnosis',
+    argumentHint: 'on|off|logs|usage|debug [question]',
   };
   if (executable) {
     on('session.start', { surface: 'terminal' }, async ($, e, next) => {

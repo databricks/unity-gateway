@@ -48,7 +48,6 @@ CONFIG_SCOPE_KEY = "config_scope"
 # next configure without --global runs that workspace-switch reconcile even though it sees no switch.
 PENDING_USER_MCP_RECONCILE_KEY = "pending_user_mcp_reconcile"
 USER_MCP_DELIVERY_KEY = "user_mcp_delivery"
-CLAUDE_AUTO_REVERT_TARGETS_KEY = "claude_auto_revert_targets"
 DATABRICKS_CLI_KEY = "databricks_cli_path"
 # Transient key holding the developer's own values for whatever a managed config layered over them.
 # Present only in memory: the layered values render the agent settings files, while `save_state`
@@ -71,31 +70,6 @@ def load_full_state() -> dict:
 def load_config_scope() -> str:
     scope = load_full_state().get(CONFIG_SCOPE_KEY)
     return scope if scope in CONFIG_SCOPES else DEFAULT_CONFIG_SCOPE
-
-
-def get_claude_auto_revert_targets() -> dict[str, str]:
-    targets = load_full_state().get(CLAUDE_AUTO_REVERT_TARGETS_KEY)
-    if not isinstance(targets, dict):
-        return {}
-    return {
-        alias: target
-        for alias, target in targets.items()
-        if isinstance(alias, str) and isinstance(target, str)
-    }
-
-
-def set_claude_auto_revert_targets(targets: dict[str, str]) -> None:
-    if is_dry_run() or get_claude_auto_revert_targets() == targets:
-        return
-    full = load_full_state()
-    if targets:
-        full[CLAUDE_AUTO_REVERT_TARGETS_KEY] = targets
-    else:
-        full.pop(CLAUDE_AUTO_REVERT_TARGETS_KEY, None)
-    try:
-        atomic_write_json(STATE_PATH, full)
-    except OSError as exc:
-        raise RuntimeError(f"Failed to retain Claude Auto model targets at {STATE_PATH}") from exc
 
 
 def recorded_databricks_cli() -> str | None:
@@ -469,7 +443,6 @@ def clear_state() -> None:
     full = load_full_state()
     full.pop(CONFIG_SCOPE_KEY, None)
     full.pop(TRUST_STORE_STATE_KEY, None)
-    full.pop(CLAUDE_AUTO_REVERT_TARGETS_KEY, None)
     full.pop(USER_MCP_DELIVERY_KEY, None)
     key = current_workspace_key(full)
     if key:

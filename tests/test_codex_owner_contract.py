@@ -1776,29 +1776,21 @@ def test_note_quoting_part_of_the_request_is_still_composed(monkeypatch, tmp_pat
 @pytest.mark.parametrize(
     ("setting", "value"),
     [
-        ("ENABLE_SMART_ROUTER_AUTO_MODE", "1"),
         ("CLAUDE_CODE_AUTO_MODE_SERVER", "1"),
         ("DISABLE_TELEMETRY", "1"),
         ("DO_NOT_TRACK", "yes"),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
     ],
 )
-def test_claude_attach_promise_is_withheld_by_auto_models_and_review_opt_outs(
-    monkeypatch, setting, value
-):
-    """Auto models and the review opt-outs never attach, even in a permission mode that would.
+def test_claude_attach_promise_is_withheld_by_review_opt_outs(monkeypatch, setting, value):
+    """The review opt-outs never attach, even in a permission mode that would.
 
     The mod never rewrites such a spawn, so the root writes the full brief itself. The
     main TUI is on here, so the withholding comes from the setting under test alone.
     """
     _prompt_route_revision_on(monkeypatch)
-    if setting == "ENABLE_SMART_ROUTER_AUTO_MODE":
-        session_env.set_session_environment(
-            {setting: value, "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"}
-        )
-    else:
-        session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
-        monkeypatch.setenv(setting, value)
+    session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
+    monkeypatch.setenv(setting, value)
     _priced_root(monkeypatch, AGENT_CLAUDE)
     _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
     payload = _prompt_event()

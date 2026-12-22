@@ -101,10 +101,8 @@ SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v1_blind_
 # context stays off because the revision is not in _ATTACHMENT_CONTEXT_REVISIONS.
 SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v2_blind_subagent_model"
 
-SUBAGENT_AUTO_V0_CLAUDE_ONLY = "subagent_auto_v0_claude_only"
 SUBAGENT_AUTO_V0 = "subagent_auto_v0"
 SUBAGENT_AUTO_SAVINGS_V0 = "subagent_auto_savings_v0"
-SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY = "subagent_auto_savings_v0_claude_only"
 
 CODEX_AUTO_VERSIONS = (SUBAGENT_AUTO_V0, SUBAGENT_AUTO_SAVINGS_V0)
 
@@ -485,20 +483,12 @@ _VERSIONS = {
         AGENT_CODEX: _ROUTING_OFF,
     },
     SUBAGENT_AUTO_V0: {
-        AGENT_CLAUDE: _AUTO_V0,
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
         AGENT_CODEX: _AUTO_V0,
     },
-    SUBAGENT_AUTO_V0_CLAUDE_ONLY: {
-        AGENT_CLAUDE: _AUTO_V0,
-        AGENT_CODEX: _ROUTING_OFF,
-    },
     SUBAGENT_AUTO_SAVINGS_V0: {
-        AGENT_CLAUDE: {**_AUTO_V0, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1"},
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL],
         AGENT_CODEX: {**_AUTO_V0, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1"},
-    },
-    SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY: {
-        AGENT_CLAUDE: {**_AUTO_V0, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1"},
-        AGENT_CODEX: _ROUTING_OFF,
     },
     # Codex opts out of routing and orchestration; Claude keeps first_prompt_and_subagent_orch_v0.
     FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY: {
@@ -634,11 +624,7 @@ def version_scope() -> Iterator[None]:
 
 def auto_mode_enabled(env: Mapping[str, str] | None = None) -> bool:
     """Whether this launch selected an Auto configuration version."""
-    return selected_version(env) in (
-        *CODEX_AUTO_VERSIONS,
-        SUBAGENT_AUTO_V0_CLAUDE_ONLY,
-        SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
-    )
+    return selected_version(env) in CODEX_AUTO_VERSIONS
 
 
 def subagent_model_visible(env: Mapping[str, str]) -> bool:
