@@ -1899,10 +1899,15 @@ processes for both agents; this covers hook startup without live inference.
 Its reviewer-outage component cases keep the spawn during unavailable price refreshes
 and decline the fallback after root pricing is known; these are not live outage tests.
 Component classifiers share native value-option definitions, including multiple
-image paths. Component launch coverage includes resume/fork, local directory and
-permission flags, preserved startup models and legacy routing flags, and warnings
-when first-prompt routing, Auto or savings cannot use the local TUI. These scenarios
-have no live inference coverage.
+image paths. Component launch coverage includes resume/fork, directory and permission
+flags, preserved config/attached-short model pins, and legacy routing flags. The live
+native-v2 split-model journey also uses `--no-daemon` and `--add-dir`, validates
+effective writable roots, and checks root `smart_router_state` on recorded inference
+requests. The empty-tree toggle journey exercises the same launch with feedback
+required, retaining native off/on and next-turn attribution. Native `--worktree`
+continues through the original native launch, with routing disabled and an explicit
+warning. UG live tests do not exercise native worktree preparation or non-Linux
+trust/lifecycle behavior.
 Component tests also keep forwarded help/version and split/equals remote attachments
 unrouted. Model spelling coverage stays in parser/classifier/launcher tests rather
 than multiplying the policy matrix or forwarding Claude an unsupported `-m`.

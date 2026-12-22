@@ -3299,21 +3299,31 @@ def test_codex_session_routing_under_default_and_auto_versions(
         ["resume", "--last", "--sandbox", "read-only"],
         ["resume", "--last", "--full-auto"],
         ["-aon-request", "fork", "--last"],
-        ["--worktree"],
+        ["--add-dir", "/work", "-mchosen"],
+        ["--add-dir", "/work", "-c", 'model="chosen"'],
     ],
 )
-def test_local_codex_tui_keeps_native_args_and_subagent_hooks(tmp_path, monkeypatch, args):
+def test_directory_and_resume_flags_keep_the_full_interposer(tmp_path, monkeypatch, args):
     from ucode.smart_routing import config
+    from ucode.smart_routing.codex_launch import CodexLaunch
 
     monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0)
     monkeypatch.setattr(v2, "launch_token", lambda *a, **k: "token")
     monkeypatch.setattr(v2, "_codex_routing_catalog", lambda *a, **k: str(tmp_path / "c.json"))
     monkeypatch.setattr(v2, "_start_savings_price_refresh", lambda *a, **k: None)
     commands = []
+    launches = []
+
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda *a, **k: True)
+    monkeypatch.setattr(
+        codex_interposer,
+        "start_interposer_thread",
+        lambda *a, **k: (launches.append(k) or 1234, lambda: None),
+    )
 
     def launch(argv, **kwargs):
         commands.append(argv)
-        return SimpleNamespace(wait=lambda: 7)
+        return SimpleNamespace(wait=lambda **kwargs: 7, terminate=lambda: None)
 
     monkeypatch.setattr(v2.subprocess_cross_os, "popen", launch)
     with config.version_scope(), pytest.raises(SystemExit) as exc:
@@ -3323,19 +3333,27 @@ def test_local_codex_tui_keeps_native_args_and_subagent_hooks(tmp_path, monkeypa
             args,
             binary="codex",
             start_model="gpt-start",
-            render_overlay=lambda *_a, **_k: {"model_provider": "Databricks"},
+            render_overlay=codex.render_overlay,
             available_models=["gpt-start"],
         )
     assert exc.value.code == 7
-    [command] = commands
-    assert command[-len(args) :] == args
-    assert "--remote" not in command
-    if args[0] in {"--add-dir", "--worktree"}:
-        assert command[-len(args) - 2 : -len(args)] == ["--model", "gpt-start"]
+    server, command = commands
+    native = CodexLaunch.parse(args)
+    assert command[-len(native.tui_args) :] == native.tui_args if native.tui_args else True
+    assert "--remote" in command
+    if not v2.codex_model_pinned_by_args(args) and not any(a in args for a in ("resume", "fork")):
+        assert command[
+            -len(native.tui_args) - 2 : -len(native.tui_args) if native.tui_args else None
+        ] == ["--model", "gpt-start"]
     else:
         assert "--model" not in command
-    assert any("codex-router-hook route-subagent" in arg for arg in command)
-    assert any("responses_api_metadata.smart_router_recipe_name=" in arg for arg in command)
+    assert any("codex-router-hook route-subagent" in arg for arg in server)
+    assert any("responses_api_metadata.smart_router_recipe_name=" in arg for arg in server)
+    assert launches[0]["launch"].tui_args == native.tui_args
+    assert launches[0]["session_controls"]
+    assert "--no-daemon" not in command
+    if "chosen" in " ".join(args):
+        assert "gpt-start" not in command
 
 
 def test_config_catalog_is_enriched_for_routing_without_changing_source(monkeypatch, tmp_path):

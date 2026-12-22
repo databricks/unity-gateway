@@ -125,8 +125,6 @@ from ucode.smart_routing.config import (
     resolve_environment,
     routed_effort_accepted,
     selected_version,
-    version_chosen,
-    with_default_version,
 )
 from ucode.smart_routing.deadline import commit
 from ucode.smart_routing.session_env import (
@@ -801,7 +799,7 @@ def _launch_prompt_route(
         headless = codex_command(tool_args) in {"exec", "e", "review"}
         # App-server threads own their models, so server defaults and profiles
         # do not pin; a TUI launch's model flag, override or profile does.
-        profile_pinned = not app_server and _codex_model_pinned_by_args(tool_args)
+        profile_pinned = not app_server and codex_model_pinned_by_args(tool_args)
         model_arg = not app_server and has_explicit_model_arg(tool_args)
     pinned = bool(headless or launch_model or profile_pinned or model_arg)
     # Before start_session, the controls file still belongs to the parent.
@@ -820,14 +818,16 @@ def _launch_prompt_route(
     return LaunchPromptRoute(route_options, rate_wait)
 
 
-def _codex_model_pinned_by_args(tool_args: list[str]) -> bool:
+def codex_model_pinned_by_args(tool_args: list[str]) -> bool:
     """Whether Codex arguments pin the root model through config or a profile.
 
     One grammar with `_codex_config_model`: any model override that parser
     reads pins, plus `-p/--profile` and a `profile=` config override, whose
     machine config the launch shape cannot resolve here.
     """
-    if _codex_config_model(tool_args) is not None:
+    from ucode.agents.args import has_explicit_model_arg
+
+    if has_explicit_model_arg(tool_args) or _codex_config_model(tool_args) is not None:
         return True
     args = iter(tool_args)
     for arg in args:
@@ -2498,38 +2498,11 @@ def managed_codex_launch_env(value: str | None):
             os.environ[codex_admin.LAUNCH_ENV] = previous
 
 
-def _codex_requires_local_tui(tool_args: list[str]) -> bool:
-    from ucode.cloud import native_session_requested
-
-    options = tool_args[: tool_args.index("--")] if "--" in tool_args else tool_args
-    flags = {arg[:2] if arg.startswith(("-a", "-s")) else arg.partition("=")[0] for arg in options}
-    if flags & {"--add-dir", "--no-daemon", "--worktree"}:
-        return True
-    # Remote resume restores the saved permissions and ignores local overrides.
-    return native_session_requested(AGENT_CODEX, tool_args) and bool(
-        flags
-        & {
-            "--sandbox",
-            "-s",
-            "--ask-for-approval",
-            "-a",
-            "--approve-for-me",
-            "--dangerously-bypass-approvals-and-sandbox",
-            "--full-auto",
-        }
-    )
-
-
-def can_route_codex_tui(tool_args: list[str], *, managed: bool = False) -> bool:
-    """A local TUI can run the routing hooks, but has no interposer."""
-    if not _codex_requires_local_tui(tool_args):
-        return True
-    # Managed routing applies its default version after launch eligibility is decided.
-    env = with_default_version() if managed and not version_chosen() else None
-    return not (
-        first_prompt_routing_enabled(env, agent=AGENT_CODEX)
-        or savings_enabled(env, agent=AGENT_CODEX)
-        or selected_version(env) in CODEX_AUTO_VERSIONS
+def can_route_codex_tui(tool_args: list[str]) -> bool:
+    """Native worktree preparation cannot run through a remote TUI."""
+    return (
+        "--worktree"
+        not in tool_args[: tool_args.index("--") if "--" in tool_args else len(tool_args)]
     )
 
 
@@ -2555,7 +2528,7 @@ def launch_codex(
     configured_catalog_path: Path | None = None,
     managed_hooks: bool = False,
 ) -> NoReturn:
-    from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
+    from ucode.agents.args import explicit_model_arg_value
     from ucode.cloud import native_session_requested
 
     workspace = state.get("workspace")
@@ -2633,7 +2606,7 @@ def launch_codex(
     # The routing hooks read the recorded revision.
     record_session_revision(selected_version())
     check_resolver_trust_once(AGENT_CODEX, selected_version())
-    config_model = _codex_config_model(tool_args) if app_server_launch else None
+    config_model = _codex_config_model(tool_args)
     # Codex applies --model as a ConfigOverride on top of -c values, so the
     # flag model wins the exported root before the config and overlay defaults.
     root_model = (
@@ -2654,7 +2627,7 @@ def launch_codex(
             ] = root_model
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
-    use_start_model = not has_explicit_model_arg(tool_args) and not native_session_requested(
+    use_start_model = not codex_model_pinned_by_args(tool_args) and not native_session_requested(
         AGENT_CODEX, tool_args
     )
     auto_picker = (
@@ -2756,10 +2729,9 @@ def launch_codex(
                     metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
                     print_warning("Could not record app-server cleanup ownership for this launch.")
             exec_or_spawn([binary, *config_args, *tool_args])
-        if _codex_requires_local_tui(tool_args):
-            metrics.agent_handoff()
-            model_args = ["--model", start_model] if use_start_model else []
-            sys.exit(_run_codex_tui([binary, *config_args, *model_args, *tool_args]))
+        from ucode.smart_routing.codex_launch import CodexLaunch
+
+        native_launch = CodexLaunch.parse(tool_args)
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()
         app_server_url = _loopback_websocket_url(app_port)
@@ -2777,6 +2749,7 @@ def launch_codex(
                 binary,
                 "app-server",
                 *config_args,
+                *native_launch.server_args,
                 "--ws-auth",
                 "capability-token",
                 "--ws-token-sha256",
@@ -2825,6 +2798,7 @@ def launch_codex(
                 ),
                 ws_token=interposer_token,
                 bundled_catalog=codex_catalog_is_bundled(state),
+                launch=native_launch,
             )
             tui_url = _loopback_websocket_url(tui_port)
             provider_args = []
@@ -2848,7 +2822,7 @@ def launch_codex(
                     "--remote-auth-token-env",
                     CODEX_INTERPOSER_TOKEN_ENV_VAR,
                     *model_args,
-                    *tool_args,
+                    *native_launch.tui_args,
                 ],
                 env={**os.environ, CODEX_INTERPOSER_TOKEN_ENV_VAR: interposer_token},
             )

@@ -45,6 +45,8 @@ def explicit_model_arg_value(tool_args: list[str]) -> str | None:
             value = arg.partition("=")[2]
             if value:
                 model = value
+        elif arg.startswith("-m") and len(arg) > 2:
+            model = arg[2:].removeprefix("=") or model
         index += 1
     return model
 
@@ -54,6 +56,6 @@ def has_explicit_model_arg(tool_args: list[str]) -> bool:
     for arg in tool_args:
         if arg == "--":
             return False
-        if arg in {"--model", "-m"} or arg.startswith("--model="):
+        if arg in {"--model", "-m"} or arg.startswith(("--model=", "-m")):
             return True
     return False

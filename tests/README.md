@@ -2052,15 +2052,17 @@ pending/failed refreshes, and decline the same fallback once root pricing is kno
 `test_codex_config.py` distinguishes native option values and session arguments
 from positional prompts and utility subcommands. The cloud launcher and the
 routing classifier share the list of options that take values.
-`test_codex_smart_routing_v2.py` checks that resumed and forked sessions skip
-the startup model and Auto picker. Codex rejects `--add-dir`, `--no-daemon`
-and `--worktree` with `--remote`. These launches and session commands with
-explicit sandbox or approval flags use native hooks for subagent-only
-routing. They stay unrouted when first-prompt routing, Auto
-or savings need the interposer; `test_cli.py` covers that fallback and its
-warning, while legacy subagent flags retain local routing. Fresh local launches
-keep their startup model, and resumed `--full-auto` uses the local TUI so its
-permission choices apply. Image arguments accept multiple paths.
+`test_codex_smart_routing_v2.py` checks that resumed, forked and model-pinned
+sessions skip the startup model and Auto picker. Directory and permission options
+retain the complete interposer. `test_codex_launch.py` covers supported thread
+request inputs, configured roots, read-only policy, approval precedence and native
+trust choices. `--no-daemon` uses UG's fresh owned app-server; the flag is removed
+only from its remote TUI. `test_codex_metadata.py` checks native off with feedback
+required, latest-user-instruction capture, per-turn metadata and validation-warning
+lifecycle across the adapted entry points. Native `--worktree` preparation has no
+faithful remote equivalent: `test_cli.py` requires an explicit warning and an
+unrouted native launch with its arguments preserved. Image arguments accept
+multiple paths.
 Help/version flags and both remote-attachment spellings bypass routing, including
 when forwarded after UG's `--`; option-only suffixes are not mistaken for prompts.
 The launch-policy matrix uses one native model spelling per tool; shared parser,
@@ -2072,7 +2074,8 @@ in a session copy while preserving the original catalog. This exposes plaintext 
 the exact multiline assignment reaches the real hook, router, and native
 child; the child completes on the routed model while the parent stays pinned.
 The saved-model and `--model VALUE` variants cover native TUI launch;
-the explicit variant enables routing through the CLI and overrides the saved root model.
+the explicit variant also uses `--no-daemon` and an additional directory, checks
+effective writable roots and validates root request metadata on the real HTTP path.
 The managed variant covers `--model=VALUE` with an offered model, only in the managed CI lane.
 Launcher tests retain split, equals, and short option syntax coverage.
 The audit's SHA-256 digest and character count identify that exact assignment without

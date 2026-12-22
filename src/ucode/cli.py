@@ -4807,7 +4807,9 @@ def _disable_smart_routing_for_subcommand(tool: str, ctx: Any) -> Iterator[None]
     must therefore suppress the flag for the whole ucode launch flow. An
     explicit prompt after `--` remains eligible for routing.
     """
-    if _smart_routing_launch_shape(tool, ctx.args, _has_explicit_prompt(ctx)):
+    if _smart_routing_launch_shape(tool, ctx.args, _has_explicit_prompt(ctx)) or (
+        tool == AGENT_CODEX and not smart_routing_v2.can_route_codex_tui(ctx.args)
+    ):
         yield
         return
     previous = smart_routing_v2.disable_smart_routing()
@@ -5056,7 +5058,11 @@ def _should_launch_smart_routing(
     explicit_prompt: bool,
     model: str | None,
 ) -> bool:
-    pinned = model is not None or has_explicit_model_arg(tool_args)
+    pinned = (
+        model is not None
+        or has_explicit_model_arg(tool_args)
+        or (tool == AGENT_CODEX and smart_routing_v2.codex_model_pinned_by_args(tool_args))
+    )
     # Subagent-only routing keeps a pinned root model; first-prompt routing would replace it.
     if pinned and smart_routing_v2.first_prompt_routing_enabled(agent=tool):
         return False
@@ -5464,7 +5470,9 @@ def _launch_tool(
             workspace_routing_enabled
             and not routing_chosen
             and (
-                tool != AGENT_CODEX or _smart_routing_launch_shape(tool, ctx.args, explicit_prompt)
+                tool != AGENT_CODEX
+                or _smart_routing_launch_shape(tool, ctx.args, explicit_prompt)
+                or not smart_routing_v2.can_route_codex_tui(ctx.args)
             )
         )
         # Checked before the managed version is applied, which consumes the selector. A version
@@ -5482,14 +5490,11 @@ def _launch_tool(
         if (
             tool == AGENT_CODEX
             and smart_routing_enabled
-            and _smart_routing_launch_shape(tool, ctx.args, explicit_prompt)
-            and not smart_routing_v2.can_route_codex_tui(
-                ctx.args, managed=managed_smart_routing_applies
-            )
+            and not smart_routing_v2.can_route_codex_tui(ctx.args)
         ):
             print_warning(
-                "Smart routing on Codex needs the remote TUI for this preset, but these options "
-                "require a local TUI. Running without smart routing."
+                "Smart routing cannot preserve native --worktree preparation. "
+                "Running Codex with its original arguments and without smart routing."
             )
             smart_routing_enabled = False
             managed_smart_routing_applies = False

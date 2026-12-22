@@ -26,6 +26,7 @@ from ucode.smart_routing.codex_feedback import (
     CodexSmartRouter,
     ValidateModelList,
 )
+from ucode.smart_routing.codex_launch import CodexLaunch
 from ucode.smart_routing.codex_metadata import RoutingMetadata
 
 SETTINGS_UPDATED = "thread/settings/updated"
@@ -781,6 +782,7 @@ async def _handle_tui(
     startup_verdict: Future[dict] | None = None,
     ws_token: str | None = None,
     bundled_catalog: bool = True,
+    launch: CodexLaunch | None = None,
 ) -> None:
     path = getattr(getattr(tui, "request", None), "path", "/") or "/"
     uri = upstream_uri.rstrip("/") + path
@@ -830,6 +832,19 @@ async def _handle_tui(
         )
         tool_tasks: set[asyncio.Task] = set()
         queued_frames: asyncio.Queue = asyncio.Queue()
+        launch_requests: dict[str, asyncio.Future] = {}
+
+        async def launch_request(method: str, params: dict) -> dict:
+            request_id = f"ug-launch-{uuid.uuid4().hex}"
+            future = asyncio.get_running_loop().create_future()
+            launch_requests[request_id] = future
+            try:
+                await upstream.send(
+                    json.dumps({"id": request_id, "method": method, "params": params})
+                )
+                return await asyncio.wait_for(future, timeout=10)
+            finally:
+                launch_requests.pop(request_id, None)
 
         def parse(frame) -> dict | None:
             if not isinstance(frame, str):
@@ -880,6 +895,22 @@ async def _handle_tui(
             async for frame in tui_frames():
                 if isinstance(frame, str):
                     message = parse(frame)
+                    if launch is not None and message is not None:
+                        try:
+                            await launch.before_tui(message, launch_request)
+                        except (RuntimeError, TimeoutError) as exc:
+                            await tui.send(
+                                json.dumps(
+                                    {
+                                        "id": message.get("id"),
+                                        "error": {
+                                            "code": -32602,
+                                            "message": f"Could not preserve native launch settings: {exc}",
+                                        },
+                                    }
+                                )
+                            )
+                            continue
                     if controller is not None and message is not None:
                         assert smart_router is not None
                         if picker is not None and await picker.before_tui(message):
@@ -973,6 +1004,18 @@ async def _handle_tui(
         async def app_to_tui():
             async for frame in upstream:
                 message = parse(frame)
+                if message is not None and message.get("method") is None:
+                    request_id = message.get("id")
+                    future = (
+                        launch_requests.get(request_id) if isinstance(request_id, str) else None
+                    )
+                    if future is not None:
+                        if not future.done():
+                            if "error" in message:
+                                future.set_exception(RuntimeError(str(message["error"])))
+                            else:
+                                future.set_result(message.get("result") or {})
+                        continue
                 if savings is not None and message is not None:
                     # Snapshot native billing fields before Auto rewrites models for the TUI.
                     savings.submit("engine", message)
@@ -1097,6 +1140,7 @@ async def _serve(
     startup_verdict: Future[dict] | None = None,
     ws_token: str | None = None,
     bundled_catalog: bool = True,
+    launch: CodexLaunch | None = None,
 ):
     # Browsers send Origin, so refusing it keeps web pages off the port; no token means no access.
     expected = f"Bearer {ws_token}".encode() if ws_token else None
@@ -1128,6 +1172,7 @@ async def _serve(
                 startup_verdict,
                 ws_token=ws_token,
                 bundled_catalog=bundled_catalog,
+                launch=launch,
             )
         except Exception as exc:  # noqa: BLE001
             log(f"[ERR] session: {exc!r}")
@@ -1157,6 +1202,7 @@ def start_interposer_thread(
     startup_verdict: Future[dict] | None = None,
     ws_token: str | None = None,
     bundled_catalog: bool = True,
+    launch: CodexLaunch | None = None,
 ) -> tuple[int, Callable[[], None]]:
     def log(message: str) -> None:
         if log_path is None:
@@ -1194,6 +1240,7 @@ def start_interposer_thread(
                     startup_verdict,
                     ws_token=ws_token,
                     bundled_catalog=bundled_catalog,
+                    launch=launch,
                 )
             )
             holder["port"] = holder["server"].sockets[0].getsockname()[1]

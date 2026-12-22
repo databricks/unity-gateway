@@ -1498,6 +1498,8 @@ def _codex_command_index(args: list[str]) -> int | None:
         "--oss",
         "--full-auto",
         "--approve-for-me",
+        "--not-so-yolo",
+        "--yolo",
         "--strict-config",
         "--no-alt-screen",
         "--no-daemon",

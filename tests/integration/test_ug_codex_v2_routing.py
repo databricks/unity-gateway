@@ -176,6 +176,13 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         if model_args:
             start_model = model_args[-1].removeprefix("--model=")
             launch_args = ["--enable-smart-routing", "--", *model_args]
+        additional_dir = None
+        if model_args and not managed_catalog:
+            additional_dir = session.home / "additional native root"
+            additional_dir.mkdir()
+            launch_args.extend(
+                ["--no-daemon", "--add-dir", str(additional_dir), "--sandbox", "workspace-write"]
+            )
         session.record("launch-model.json", {"model": start_model, "args": launch_args})
         request_checkpoint = recorder.checkpoint()
 
@@ -281,6 +288,32 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         assert native_assignment in routing_prompts, (
             "No route request carried the complete assignment"
         )
+        root_ids = {
+            row["payload"]["id"]
+            for path, records in agent_sessions(session, "codex").items()
+            if not is_child_session("codex", path, records)
+            for row in records
+            if row.get("type") == "session_meta"
+        }
+        main_requests = []
+        for request in recorder.requests_after(request_checkpoint):
+            if request.method != "POST" or not request.path.endswith("/responses"):
+                continue
+            metadata = request.payload.get("client_metadata", {})
+            if metadata.get("thread_id") not in root_ids:
+                continue
+            turn_metadata = json.loads(metadata["x-codex-turn-metadata"])
+            assert turn_metadata["smart_router_state"] == "on", request.sequence
+            response = recorder.response_for(request, timeout=240)
+            main_requests.append(
+                {
+                    "sequence": request.sequence,
+                    "status": response.status_code,
+                    "state": turn_metadata["smart_router_state"],
+                }
+            )
+        assert main_requests and any(request["status"] == 200 for request in main_requests)
+        session.record("codex-main-routing-metadata.json", main_requests)
 
     # Native trust records may be added; user settings must remain intact.
     before, after = tomllib.loads(original_config.decode()), tomllib.loads(config.read_text())
@@ -363,6 +396,11 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         if row.get("type") == "turn_context" and row["payload"]["turn_id"] not in parent_turns
     ]
     assert parent_contexts and child_contexts
+    if additional_dir is not None:
+        assert all(
+            str(additional_dir) in context["sandbox_policy"].get("writable_roots", [])
+            for context in parent_contexts
+        )
     assert all(r.get("multi_agent_version") == "v2" for r in parent_contexts + child_contexts)
     parent_models = [
         (metadata["id"], codex.completed_task_models(records, None))
