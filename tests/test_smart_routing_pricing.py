@@ -160,21 +160,16 @@ class TestPriceCache:
 
     def test_discards_legacy_alias_price_but_keeps_own_rate(self, tmp_path):
         path = tmp_path / "model-prices.json"
-        path.write_text(
-            json.dumps(
-                {
-                    "version": 3,
-                    "models": {
-                        "team.models.alias": {
-                            "input": "1",
-                            "billing_model": "system.ai.model",
-                            "fetched_at": 100.0,
-                        },
-                        "team.models.own": {"input": "2", "fetched_at": 100.0},
-                    },
-                }
-            )
+        pricing.write_price_cache(
+            path, {"team.models.own": ModelPrice(input=Decimal(2))}, now=100.0
         )
+        payload = json.loads(path.read_text())
+        payload["models"]["team.models.alias"] = {
+            "input": "1",
+            "billing_model": "system.ai.model",
+            "fetched_at": 100.0,
+        }
+        path.write_text(json.dumps(payload))
         assert pricing.read_price_cache(path, now=100.0) == {
             "team.models.own": ModelPrice(input=Decimal(2))
         }
