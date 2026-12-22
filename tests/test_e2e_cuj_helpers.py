@@ -37,6 +37,7 @@ from tests.e2e_cuj.helpers.session import (
     UserSession,
     dirty_runner_message,
     record_machine_wide_leak,
+    temporary_session_environment,
 )
 from tests.e2e_cuj.helpers.skills import codex_exec_final_answer
 from tests.e2e_cuj.helpers.terminal import Terminal
@@ -59,6 +60,18 @@ def test_bearer_returns_the_token_from_the_authorization_header():
 def test_bearer_rejects_a_missing_or_non_bearer_authorization(headers):
     with pytest.raises(RuntimeError, match="did not return a bearer token"):
         bearer(_client(headers))
+
+
+def test_temporary_session_environment_restores_values_after_failure():
+    session = SimpleNamespace(env={"existing": "before", "empty": "", "removed": "keep"})
+    original = session.env.copy()
+    with pytest.raises(RuntimeError, match="test failure"):
+        with temporary_session_environment(
+            session, {"existing": "during", "empty": None, "removed": None, "new": "value"}
+        ):
+            assert session.env == {"existing": "during", "new": "value"}
+            raise RuntimeError("test failure")
+    assert session.env == original
 
 
 def test_refresh_bearer_keeps_a_journey_selected_workspace_bearer(tmp_path):
