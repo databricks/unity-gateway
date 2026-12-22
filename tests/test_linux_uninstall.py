@@ -492,19 +492,26 @@ def test_trusted_directory_and_trusted_binary(tmp_path: Path) -> None:
     )
     assert ok.returncode == 0
 
-    # Group-writable 775 is rejected.
-    _executable(mocks / "stat", "printf '0 775\\n'\n")
-    bad_mode = _run_sourced(
-        f"PATH={shlex.quote(str(mocks))}:$PATH; trusted_binary {shlex.quote(str(target))}"
-    )
-    assert bad_mode.returncode != 0
+    # Reach the executable's own ownership and mode checks, with safe ancestors.
+    for owner, mode in ((0, "775"), (0, "757"), (1000, "755")):
+        _executable(
+            mocks / "stat",
+            f'if [ "$3" = {shlex.quote(str(target))} ]; then printf "{owner} {mode}\\n"; '
+            "else printf '0 755\\n'; fi\n",
+        )
+        result = _run_sourced(
+            f"PATH={shlex.quote(str(mocks))}:$PATH; trusted_binary {shlex.quote(str(target))}"
+        )
+        assert result.returncode != 0, (owner, mode)
 
-    # Non-root owner is rejected.
-    _executable(mocks / "stat", "printf '1000 755\\n'\n")
-    bad_owner = _run_sourced(
-        f"PATH={shlex.quote(str(mocks))}:$PATH; trusted_directory {shlex.quote(str(target.parent))}"
-    )
-    assert bad_owner.returncode != 0
+    # A root:staff 2775 /usr/local remains untrusted even if NSS omits members.
+    for mode, accepted in (("755", True), ("2775", False), ("775", False), ("777", False)):
+        _executable(
+            mocks / "stat",
+            f'if [ "$3" = /usr/local ]; then printf "0 {mode}\\n"; else printf "0 755\\n"; fi\n',
+        )
+        result = _run_sourced(f"PATH={shlex.quote(str(mocks))}:$PATH; trusted_directory /usr/local")
+        assert (result.returncode == 0) is accepted
 
     # Writable unresolved intermediate symlink ancestor is rejected even if the
     # resolved target directory is 755.
@@ -543,22 +550,6 @@ def test_trusted_directory_and_trusted_binary(tmp_path: Path) -> None:
         f"PATH={shlex.quote(str(mocks))}:$PATH; trusted_binary {shlex.quote(str(data_file))}"
     )
     assert not_exec.returncode != 0
-
-
-@pytest.mark.parametrize(
-    "mode,accepted", [("755", True), ("2775", False), ("775", False), ("777", False)]
-)
-@linux_only
-def test_group_writable_directory_is_untrusted(tmp_path: Path, mode: str, accepted: bool) -> None:
-    """A root:staff 2775 directory remains untrusted even if NSS omits group members."""
-    mocks = tmp_path / "bin"
-    mocks.mkdir()
-    _executable(
-        mocks / "stat",
-        f"if [ \"$3\" = /usr/local ]; then printf '0 {mode}\\n'; else printf '0 755\\n'; fi\n",
-    )
-    result = _run_sourced(f"PATH={shlex.quote(str(mocks))}:$PATH; trusted_directory /usr/local")
-    assert (result.returncode == 0) is accepted
 
 
 @pytest.mark.parametrize("relative_path", ["sbin", "usr/sbin"])
@@ -854,7 +845,7 @@ def test_user_background_service_state_never_controls_device_copilot_policy(
     assert config.exists()
     assert (root / "usr/local/unity-gateway/tools").exists()
     assert "background-service.json" not in res.stderr
-    assert res.returncode == 0, res.stderr
+    assert res.returncode == 1
 
 
 @linux_only
@@ -1394,8 +1385,113 @@ def test_sandboxed_sudo_user_defaults_to_invoking_user(sandbox: dict[str, object
     assert ug_bin.exists()
 
 
+@pytest.mark.parametrize(
+    "scenario",
+    ["stateless", "dangling", "parent-link", "parent-file", "unreadable", "home-missing"],
+)
 @linux_only
-def test_stateless_account_skips_revert(sandbox: dict[str, object]) -> None:
+def test_root_state_fallback_is_conservative(tmp_path: Path, scenario: str) -> None:
+    home = tmp_path / "home"
+    if scenario != "home-missing":
+        home.mkdir()
+    parent = home / ".config"
+    if scenario == "dangling":
+        (home / ".copilot").mkdir()
+        (home / ".copilot/ug-providers-test.json").symlink_to(tmp_path / "missing")
+    elif scenario == "parent-link":
+        parent.symlink_to(tmp_path / "missing")
+    elif scenario == "parent-file":
+        parent.write_text("not a directory")
+    elif scenario == "unreadable":
+        if os.geteuid() == 0:
+            pytest.skip("root can inspect chmod(0) directories")
+        parent.mkdir(mode=0)
+    try:
+        res = _run_sourced(f"user_has_ug_state {shlex.quote(str(home))}")
+    finally:
+        if scenario == "unreadable":
+            parent.chmod(0o755)
+    assert (res.returncode == 0) is (scenario != "stateless")
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "stateless",
+        "state",
+        "dangling",
+        "parent-link",
+        "parent-file",
+        "state-and-unsafe-parent",
+        "unreadable",
+        "home-unreadable",
+        "parent-unreadable",
+        "home-missing",
+        "runner-fails",
+        "python-untrusted",
+    ],
+)
+@linux_only
+def test_owner_state_inspection_fails_closed(
+    sandbox: dict[str, object], tmp_path: Path, scenario: str
+) -> None:
+    root = sandbox["root"]
+    home = root / ("home/protected/alice" if scenario == "parent-unreadable" else "home/alice")
+    if scenario != "home-missing":
+        home.mkdir(parents=True)
+    parent = home / ".config"
+    if scenario == "state":
+        (home / ".ucode").mkdir()
+    elif scenario == "dangling":
+        (home / ".copilot").mkdir()
+        (home / ".copilot/ug-providers-test.json").symlink_to(tmp_path / "missing")
+    elif scenario == "parent-link":
+        parent.symlink_to(tmp_path / "missing")
+    elif scenario == "parent-file":
+        parent.write_text("not a directory")
+    elif scenario == "state-and-unsafe-parent":
+        (home / ".ucode").mkdir()
+        parent.symlink_to(tmp_path / "missing")
+    elif scenario in {"unreadable", "home-unreadable", "parent-unreadable"}:
+        if os.geteuid() == 0:
+            pytest.skip("root can inspect chmod(0) directories")
+        if scenario == "unreadable":
+            parent.mkdir(mode=0)
+        elif scenario == "home-unreadable":
+            home.chmod(0)
+        else:
+            home.parent.chmod(0)
+    runuser = Path("/bin/false") if scenario == "runner-fails" else sandbox["mocks"] / "runuser"
+    snippet = (
+        f"RUNUSER_BIN={shlex.quote(str(runuser))}; "
+        f"SETSID_BIN={shlex.quote(str(sandbox['mocks'] / 'setsid'))}; "
+        + ("trusted_binary() { return 1; }; " if scenario == "python-untrusted" else "")
+        + "UG_USER_STATE_UNCERTAIN=1; UG_USER_HOME_ABSENT=1; "
+        + f"if user_has_ug_state_for_user alice {shlex.quote(str(home))}; then state=1; else state=0; fi; "
+        + 'printf "state=%s uncertain=%s absent=%s\\n" "$state" "$UG_USER_STATE_UNCERTAIN" "$UG_USER_HOME_ABSENT"'
+    )
+    try:
+        res = _run_sandbox_sourced(sandbox, snippet)
+    finally:
+        if scenario == "unreadable":
+            parent.chmod(0o755)
+        elif scenario == "home-unreadable":
+            home.chmod(0o755)
+        elif scenario == "parent-unreadable":
+            home.parent.chmod(0o755)
+    assert res.returncode == 0, res.stderr
+    expected_state = int(scenario not in {"stateless", "home-missing"})
+    expected_uncertain = int(scenario not in {"stateless", "state", "dangling", "home-missing"})
+    expected_absent = int(scenario == "home-missing")
+    assert (
+        res.stdout
+        == f"state={expected_state} uncertain={expected_uncertain} absent={expected_absent}\n"
+    )
+
+
+@pytest.mark.parametrize("root_invisible", [False, True])
+@linux_only
+def test_stateless_account_skips_revert(sandbox: dict[str, object], root_invisible: bool) -> None:
     root = sandbox["root"]
     alice_home = root / "home/alice"
     (alice_home / ".ucode").mkdir(parents=True)
@@ -1405,12 +1501,38 @@ def test_stateless_account_skips_revert(sandbox: dict[str, object]) -> None:
     _install_id(sandbox["mocks"], {"alice": 502, "bob": 503})
     ug_target, ug_bin = _sandbox_ug(root)
 
-    res = _run_main(sandbox, args="--all-users", body=_trusted_binaries(ug_target, ug_bin))
+    body = _trusted_binaries(ug_target, ug_bin)
+    if root_invisible:
+        body += "\nuser_has_ug_state() { return 1; }"
+    res = _run_main(sandbox, args="--all-users", body=body)
     assert res.returncode == 0, res.stderr
     assert (alice_home / ".ug-revert-ran").exists()
     assert not (bob_home / ".ug-revert-ran").exists()
     assert not (alice_home / ".ucode").exists()
     assert not ug_bin.exists()
+
+
+@pytest.mark.parametrize("purge", [False, True])
+@linux_only
+def test_failed_owner_state_inspection_preserves_user_and_runtime(
+    sandbox: dict[str, object], purge: bool
+) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    (home / ".ucode").mkdir(parents=True)
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+    body = (
+        _trusted_binaries(ug_target, ug_bin)
+        + "\nuser_has_ug_state_for_user() { UG_USER_STATE_UNCERTAIN=1; return 0; }"
+    )
+    res = _run_main(
+        sandbox, args=("--purge-agent-settings " if purge else "") + "--user alice", body=body
+    )
+    assert res.returncode == 1
+    assert (home / ".ug-revert-ran").exists()
+    assert (home / ".ucode").exists() and ug_bin.exists()
 
 
 @linux_only
@@ -1623,7 +1745,7 @@ exit 0
     assert f"HOME={alice_home}" in log
     assert "USER=alice" in log and "LOGNAME=alice" in log
     assert "ug revert" in " ".join(log)
-    assert "bob" not in log
+    assert f"HOME={bob_home}" in log  # Unselected Bob is inspected, not reverted.
     # Both the machine revert (HOME=/root) and alice's user revert ran; bob's did not.
     assert (root / "root/.ug-revert-ran").exists()
     assert (alice_home / ".ug-revert-ran").exists()
@@ -1700,7 +1822,7 @@ exit 0
         body=_trusted_binaries(ug_target) + "\n" + _stub_user_command(path=user_bin),
     )
     if relay:
-        assert res.returncode == (0 if skip and not purge else 1), res.stderr
+        assert res.returncode == 1, res.stderr
         assert policy.exists()
         assert not (home / ".ucode/managed-backups/manifest.json").exists()
         assert all((units / name).exists() and (wants / name).is_symlink() for name in owned)
@@ -1716,6 +1838,41 @@ exit 0
         assert set(systemctl_log.read_text().splitlines()) == {f"{name} existed" for name in owned}
     assert (units / foreign).exists()
     assert (wants / foreign).is_symlink()
+
+
+@pytest.mark.parametrize("scenario", ["unreadable", "inspection-error"])
+@linux_only
+def test_uninspectable_relay_unit_does_not_run_user_revert(
+    sandbox: dict[str, object], scenario: str
+) -> None:
+    if scenario == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root can inspect chmod(0) directories")
+    root = sandbox["root"]
+    home = root / "home/alice"
+    (home / ".ucode").mkdir(parents=True)
+    config = home / ".config"
+    if scenario == "unreadable":
+        config.mkdir(mode=0)
+    policy = root / "etc/github-copilot/managed-settings.json"
+    policy.parent.mkdir(parents=True)
+    policy.write_text(
+        json.dumps({"copilotInferenceUrl": "http://127.0.0.1:24680/copilot-seat-relay"})
+    )
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+    body = _trusted_binaries(ug_target, ug_bin)
+    if scenario == "inspection-error":
+        body += "\nuser_has_retained_relay() { return 1; }"
+        body += "\nuser_has_ug_state_for_user() { UG_USER_STATE_UNCERTAIN=1; return 0; }"
+    try:
+        res = _run_main(sandbox, args="--user alice", body=body)
+    finally:
+        if scenario == "unreadable":
+            config.chmod(0o755)
+    assert res.returncode == 1
+    assert not (home / ".ug-revert-ran").exists()
+    assert (home / ".ucode").exists() and ug_bin.exists()
 
 
 @pytest.mark.parametrize("purge", [False, True])
@@ -2193,7 +2350,7 @@ def test_sandboxed_remove_mdm_tools_without_deployment_warns(
 
 @pytest.mark.parametrize("explicit", [False, True])
 @linux_only
-def test_absent_enumerated_home_is_skipped(sandbox: dict[str, object], explicit: bool) -> None:
+def test_absent_user_home_selection(sandbox: dict[str, object], explicit: bool) -> None:
     root = sandbox["root"]
     _set_users(sandbox, [("neverloggedin", 1500, str(root / "nonexistent"))])
     _install_id(sandbox["mocks"], {"neverloggedin": 1500})
@@ -2204,28 +2361,100 @@ def test_absent_enumerated_home_is_skipped(sandbox: dict[str, object], explicit:
         body=_trusted_binaries(ug_target),
     )
     assert res.returncode == int(explicit), res.stderr
-    assert ug_bin.is_symlink() == explicit
-    assert not sandbox["runuser_log"].exists()
+    assert ug_bin.is_symlink() is explicit
+    assert "neverloggedin" in sandbox["runuser_log"].read_text().splitlines()
+    assert not (root / "nonexistent").exists()
 
 
+@pytest.mark.parametrize("explicit", [False, True])
 @linux_only
-def test_unselected_user_with_local_state_retains_runtime(sandbox: dict[str, object]) -> None:
+def test_home_disappearing_during_revert_uses_absent_home_rules(
+    sandbox: dict[str, object], explicit: bool
+) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    (home / ".ucode").mkdir(parents=True)
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+    body = (
+        _trusted_binaries(ug_target)
+        + '\nuser_command() { local h=$2; shift 2; case "$*" in *"ug revert"*) rm -rf -- "$h"; return 1 ;; *) return 0 ;; esac; }'
+    )
+    res = _run_main(sandbox, args="--user alice" if explicit else "--all-users", body=body)
+    assert res.returncode == int(explicit), res.stderr
+    assert not home.exists()
+    assert ug_bin.exists() is explicit
+
+
+@pytest.mark.parametrize("scenario", ["state", "root-invisible", "unreadable", "home-unreadable"])
+@linux_only
+def test_unselected_user_with_local_state_retains_runtime(
+    sandbox: dict[str, object], scenario: str
+) -> None:
     root = sandbox["root"]
     alice = root / "home/alice"
     alice.mkdir(parents=True)
     remote = root / "home/networkuser"
-    (remote / ".ucode").mkdir(parents=True)
+    remote.mkdir()
+    if scenario in {"unreadable", "home-unreadable"}:
+        if os.geteuid() == 0:
+            pytest.skip("root can inspect chmod(0) directories")
+        if scenario == "unreadable":
+            (remote / ".config").mkdir(mode=0)
+        else:
+            remote.chmod(0)
+    else:
+        (remote / ".ucode").mkdir()
     _set_users(sandbox, [("alice", 1500, str(alice)), ("networkuser", 1501, str(remote))])
     _install_id(sandbox["mocks"], {"alice": 1500, "networkuser": 1501})
     ug_target, ug_bin = _sandbox_ug(root)
-    res = _run_main(
-        sandbox,
-        args="--user alice",
-        body=_trusted_binaries(ug_target) + "\n" + _stub_user_command(),
-    )
+    body = _trusted_binaries(ug_target) + "\n" + _stub_user_command()
+    if scenario == "root-invisible":
+        body += "\nuser_has_ug_state() { return 1; }"
+    try:
+        res = _run_main(sandbox, args="--user alice", body=body)
+    finally:
+        if scenario == "unreadable":
+            (remote / ".config").chmod(0o755)
+        elif scenario == "home-unreadable":
+            remote.chmod(0o755)
     assert res.returncode == 1
     assert "Unselected user profile" in res.stderr
-    assert ug_bin.is_symlink() and (remote / ".ucode").exists()
+    assert ug_bin.is_symlink()
+    if scenario not in {"unreadable", "home-unreadable"}:
+        assert (remote / ".ucode").exists()
+
+
+@linux_only
+def test_unselected_owner_confirmed_absent_home_is_skipped(sandbox: dict[str, object]) -> None:
+    root = sandbox["root"]
+    alice = root / "home/alice"
+    alice.mkdir(parents=True)
+    missing = root / "home/neverloggedin"
+    _set_users(sandbox, [("alice", 1500, str(alice)), ("neverloggedin", 1501, str(missing))])
+    _install_id(sandbox["mocks"], {"alice": 1500, "neverloggedin": 1501})
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(sandbox, args="--user alice", body=_trusted_binaries(ug_target))
+    assert res.returncode == 0, res.stderr
+    assert not ug_bin.exists() and not missing.exists()
+    assert "neverloggedin" in sandbox["runuser_log"].read_text().splitlines()
+
+
+@linux_only
+def test_unselected_user_inspection_resolves_runuser_when_no_target_is_valid(
+    sandbox: dict[str, object],
+) -> None:
+    root = sandbox["root"]
+    home = root / "home/bob"
+    (home / ".ucode").mkdir(parents=True)
+    _set_users(sandbox, [("bob", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"bob": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(sandbox, args="--user missing", body=_trusted_binaries(ug_target))
+    assert res.returncode == 1
+    assert "bob" in sandbox["runuser_log"].read_text().splitlines()
+    assert (home / ".ucode").exists() and ug_bin.exists()
 
 
 @pytest.mark.parametrize("has_state", [False, True])
@@ -2455,6 +2684,26 @@ def test_systemctl_failure_preserves_state_unless_bus_unavailable(
     if not benign:
         assert not uv_log.exists()
         assert "Could not disable and stop" in res.stderr
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("purge", [False, True])
+@linux_only
+def test_skip_revert_exit_reflects_retained_runtime(
+    sandbox: dict[str, object], dry_run: bool, purge: bool
+) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    (home / ".ucode").mkdir(parents=True)
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+    args = ("--dry-run " if dry_run else "") + "--skip-revert "
+    args += ("--purge-agent-settings " if purge else "") + "--user alice"
+    res = _run_main(sandbox, args=args, body=_trusted_binaries(ug_target))
+    assert res.returncode == int(not dry_run and not purge), res.stderr
+    assert (home / ".ucode").exists() is (dry_run or not purge)
+    assert ug_bin.exists() is (dry_run or not purge)
 
 
 @linux_only

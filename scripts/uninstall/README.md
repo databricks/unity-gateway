@@ -40,8 +40,9 @@ By default the scripts run `ug revert`, sweep ug-owned files and the Codex telem
 `root` and then reverts each selected user with `UG_SKIP_OS_SETTINGS=1`. Linux does the same, running
 per-user revert and file cleanup under each user's own privileges through
 `setsid -w runuser -u <user> -- env -i` (homes and user enumeration use `getent` with `/etc/passwd` fallback;
-`UID_MIN` from `/etc/login.defs` defaults to 1000; absent enumerated homes are skipped, symlinked
-homes are refused, and linked parent paths are allowed only when root-owned and trusted), stripping the managed alias blocks from
+`UID_MIN` from `/etc/login.defs` defaults to 1000; owner-confirmed absent enumerated homes are skipped,
+while explicitly selected absent homes and uninspectable homes retain the runtime; symlinked homes are
+refused, and linked parent paths are allowed only when root-owned and trusted), stripping the managed alias blocks from
 `/etc/bash.bashrc`, `/etc/bashrc`, `/etc/zsh/zshrc` and `/etc/zshrc`, and disabling/stopping then
 removing UG-marked per-user systemd units and wants links. With `--skip-revert`, units remain when
 user state is kept. Whenever a device Copilot relay policy survives machine revert or purge, its
@@ -71,6 +72,9 @@ back to ownership-aware direct cleanup:
   `~/.ucode/managed-backups/manifest.json` after a failed revert even under purge; Linux preserves
   it and retains the runtime regardless of revert exit code or purge. Linux checks backups as the user
   with a trusted Python interpreter and retains the runtime if the check cannot be completed.
+
+A real Linux uninstall exits nonzero whenever it retains the shared `ug` runtime, including with
+`--skip-revert`. A dry run remains a preview and does not change files.
 
 ## Options
 

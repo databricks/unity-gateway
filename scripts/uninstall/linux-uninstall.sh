@@ -190,6 +190,11 @@ resolve_setsid() {
   return 1
 }
 
+ensure_user_switching() {
+  [ -n "${RUNUSER_BIN:-}" ] || resolve_runuser >/dev/null || return 1
+  [ -n "${SETSID_BIN:-}" ] || resolve_setsid || return 1
+}
+
 user_command() {
   local user=$1 home=$2; shift 2
   local command=("$SETSID_BIN" -w "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user"
@@ -237,11 +242,15 @@ user_has_retained_relay() {
   local user=$1 home=$2 status=0
   "$SETSID_BIN" -w "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user" \
     "PATH=$home/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/sh -c '
+      [ -r "$HOME" ] && [ -x "$HOME" ] || exit 0
       for name in ug-background.service ug-login.service; do
         unit="$HOME/.config/systemd/user/$name"
         parent=${unit%/*}
         while [ -n "$parent" ] && [ "$parent" != "$HOME" ] && [ "$parent" != / ]; do
           [ -L "$parent" ] && exit 0
+          if [ -e "$parent" ]; then
+            [ -d "$parent" ] && [ -r "$parent" ] && [ -x "$parent" ] || exit 0
+          fi
           parent=${parent%/*}
         done
         [ -L "$unit" ] && exit 0
@@ -308,7 +317,15 @@ except (OSError, ValueError, AttributeError):
 }
 
 user_has_ug_state() {
-  local home=$1 check_path pattern
+  local home=$1 check_path pattern parent
+  [ -d "$home" ] && [ ! -L "$home" ] && [ -r "$home" ] && [ -x "$home" ] || return 0
+  for parent in "$home/.claude" "$home/.codex" "$home/.copilot" "$home/.gemini" \
+    "$home/.config" "$home/.config/systemd" "$home/.config/systemd/user"; do
+    [ -L "$parent" ] && return 0
+    if [ -e "$parent" ]; then
+      [ -d "$parent" ] && [ -r "$parent" ] && [ -x "$parent" ] || return 0
+    fi
+  done
   for pattern in "${user_sidecar_paths[@]}" .config/systemd/user/ug-background.service \
     .config/systemd/user/ug-login.service .config/systemd/user/ug-codex-otel.service; do
     for check_path in "$home"/$pattern; do
@@ -316,6 +333,75 @@ user_has_ug_state() {
     done
   done
   return 1
+}
+
+# The owner can see root-squashed state; unexpected inspection failures retain recovery data.
+user_has_ug_state_for_user() {
+  local user=$1 home=$2 python status=0
+  UG_USER_STATE_UNCERTAIN=0; UG_USER_HOME_ABSENT=0
+  if [ -z "${RUNUSER_BIN:-}" ] || [ -z "${SETSID_BIN:-}" ] || ! python=$(resolve_trusted_python); then
+    UG_USER_STATE_UNCERTAIN=1
+    return 0
+  fi
+  "$SETSID_BIN" -w "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "$python" -I -c '
+import fnmatch, os, stat, sys
+from pathlib import Path
+
+def directory(path):
+    info = path.lstat()
+    return stat.S_ISDIR(info.st_mode) and os.access(path, os.R_OK | os.X_OK)
+
+home = Path(os.environ["HOME"])
+try:
+    home_info = home.lstat()
+except FileNotFoundError:
+    sys.exit(44)
+except OSError:
+    sys.exit(43)
+
+try:
+    if not stat.S_ISDIR(home_info.st_mode) or not os.access(home, os.R_OK | os.X_OK):
+        sys.exit(43)
+    found = False
+    for pattern in sys.argv[1:]:
+        parts = Path(pattern).parts
+        parent = home
+        missing = False
+        for part in parts[:-1]:
+            parent /= part
+            try:
+                if not directory(parent):
+                    sys.exit(43)
+            except FileNotFoundError:
+                missing = True
+                break
+        if missing:
+            continue
+        name = parts[-1]
+        if any(c in name for c in "*?["):
+            with os.scandir(parent) as entries:
+                for entry in entries:
+                    if fnmatch.fnmatchcase(entry.name, name):
+                        entry.stat(follow_symlinks=False)
+                        found = True
+                        break
+        else:
+            try:
+                (parent / name).lstat()
+            except FileNotFoundError:
+                continue
+            found = True
+    sys.exit(0 if found else 42)
+except OSError:
+    sys.exit(43)
+  ' "${user_sidecar_paths[@]}" .config/systemd/user/ug-background.service \
+    .config/systemd/user/ug-login.service .config/systemd/user/ug-codex-otel.service </dev/null || status=$?
+  case "$status" in
+    42) return 1 ;;
+    44) UG_USER_HOME_ABSENT=1; return 1 ;;
+    0) return 0 ;;
+    *) UG_USER_STATE_UNCERTAIN=1; return 0 ;;
+  esac
 }
 
 handle_invalid_enumerated_user() {
@@ -598,17 +684,10 @@ main() {
       fail "Cannot resolve a safe home for $user; retaining ug runtime."
       continue
     fi
-    if [ ! -e "$home" ]; then
-      if [ "$explicit_users" -eq 1 ]; then
-        retained_user_state=1
-        fail "Cannot resolve a safe home for $user; retaining ug runtime."
-      fi
-      continue
-    fi
     valid_users+=("$user"); homes+=("$home"); uids+=("$uid"); user_revert_ok+=(0); valid_count=$((valid_count + 1))
   done
   local selected_homes=("${homes[@]+"${homes[@]}"}") RUNUSER_BIN= SETSID_BIN=
-  if [ "$valid_count" -gt 0 ] && { ! resolve_runuser >/dev/null || ! resolve_setsid; }; then
+  if [ "$valid_count" -gt 0 ] && ! ensure_user_switching; then
     retained_user_state=1
     valid_count=0
   fi
@@ -763,45 +842,70 @@ main() {
       fi
     fi
   fi
-  local relay_user_retained=()
+  local relay_user_retained=() user_state_uncertain=() user_home_absent=() user_state_present
   for ((i=0; i<valid_count; i++)); do
-    relay_user_retained+=(0)
+    relay_user_retained+=(0); user_state_uncertain+=(0); user_home_absent+=(0)
     if [ "$copilot_relay_retained" -eq 1 ] && { [ "${legacy_relay_users[$i]:-0}" -eq 1 ] || user_has_retained_relay "${valid_users[$i]}" "${homes[$i]}"; }; then
       relay_user_retained[$i]=1
       retained_user_state=1
       warn "Device Copilot relay policy may depend on ${valid_users[$i]}'s background service; skipping user revert and cleanup."
       continue
     fi
+    user_state_present=0; UG_USER_HOME_ABSENT=0
+    if user_has_ug_state_for_user "${valid_users[$i]}" "${homes[$i]}"; then user_state_present=1; fi
+    if [ "$UG_USER_HOME_ABSENT" -eq 1 ]; then
+      user_home_absent[$i]=1
+      if [ "$explicit_users" -eq 1 ]; then
+        retained_user_state=1
+        fail "Cannot resolve a safe home for ${valid_users[$i]}; retaining ug runtime."
+      fi
+      continue
+    fi
+    if [ "$UG_USER_STATE_UNCERTAIN" -eq 1 ]; then
+      user_state_uncertain[$i]=1
+      retained_user_state=1
+      fail "Cannot inspect UG state for ${valid_users[$i]}; retaining recovery state and runtime."
+      if [ "$copilot_relay_retained" -eq 1 ]; then
+        relay_user_retained[$i]=1
+        continue
+      fi
+    fi
     [ "$skip" -eq 0 ] || continue
-    if [ "$dry_run" -eq 1 ]; then
+    if [ "$user_state_present" -eq 0 ]; then
+      user_revert_ok[$i]=1
+    elif [ "$dry_run" -eq 1 ]; then
       if user_has_ug_command "${valid_users[$i]}" "${homes[$i]}"; then
         user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && UG_SKIP_OS_SETTINGS=1 ug revert </dev/null'
-        user_revert_ok[$i]=1
-      elif ! user_has_ug_state "${homes[$i]}"; then
         user_revert_ok[$i]=1
       else
         printf '[dry run] ug not found for %s; ~/.ucode and ug runtime would be retained unless --purge-agent-settings is set.\n' "${valid_users[$i]}"
       fi
-    else
-      # Machine revert already ran as root; pass UG_SKIP_OS_SETTINGS=1 so per-user revert never attempts elevation.
-      if ! user_has_ug_state "${homes[$i]}"; then
-        user_revert_ok[$i]=1
-      elif user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && UG_SKIP_OS_SETTINGS=1 ug revert </dev/null'; then
-        user_revert_ok[$i]=1
-      elif ! user_has_ug_state "${homes[$i]}"; then
-        user_revert_ok[$i]=1
-      else
-        if [ "$purge" -eq 1 ]; then
-          warn "ug revert failed or ug is missing for ${valid_users[$i]}; continuing with --purge-agent-settings."
-        else
-          fail "ug revert failed or ug is missing for ${valid_users[$i]}; keeping ~/.ucode recovery state."
+    elif user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && UG_SKIP_OS_SETTINGS=1 ug revert </dev/null'; then
+      # Machine revert already ran as root; per-user revert never attempts elevation.
+      user_revert_ok[$i]=1
+    elif ! user_has_ug_state_for_user "${valid_users[$i]}" "${homes[$i]}"; then
+      if [ "$UG_USER_HOME_ABSENT" -eq 1 ]; then
+        user_home_absent[$i]=1
+        if [ "$explicit_users" -eq 1 ]; then
+          retained_user_state=1
+          fail "Cannot resolve a safe home for ${valid_users[$i]}; retaining ug runtime."
         fi
+      else
+        user_revert_ok[$i]=1
       fi
+    elif [ "$UG_USER_STATE_UNCERTAIN" -eq 1 ]; then
+      user_state_uncertain[$i]=1
+      retained_user_state=1
+      fail "Cannot inspect UG state for ${valid_users[$i]}; retaining recovery state and runtime."
+    elif [ "$purge" -eq 1 ]; then
+      warn "ug revert failed or ug is missing for ${valid_users[$i]}; continuing with --purge-agent-settings."
+    else
+      fail "ug revert failed or ug is missing for ${valid_users[$i]}; keeping ~/.ucode recovery state."
     fi
   done
 
   for ((i=0; i<valid_count; i++)); do
-    [ "${relay_user_retained[$i]}" -eq 0 ] || continue
+    [ "${relay_user_retained[$i]}" -eq 0 ] && [ "${user_state_uncertain[$i]}" -eq 0 ] && [ "${user_home_absent[$i]}" -eq 0 ] || continue
     user=${valid_users[$i]} home=${homes[$i]} uid=${uids[$i]}
     remove_user_ucode=0
     if [ -e "$home/.ucode/managed-backups/manifest.json" ] || [ -L "$home/.ucode/managed-backups/manifest.json" ] || user_has_managed_backup_manifest "$user" "$home"; then
@@ -810,9 +914,13 @@ main() {
     elif [ "${user_revert_ok[$i]}" -eq 1 ] || [ "$purge" -eq 1 ]; then
       remove_user_ucode=1
     else
-      if user_has_ug_state "$home"; then
-        warn "Keeping UG state in $home for $user because ug revert did not succeed."
+      if user_has_ug_state_for_user "$user" "$home"; then
         retained_user_state=1
+        if [ "$UG_USER_STATE_UNCERTAIN" -eq 1 ]; then
+          fail "Cannot inspect UG state for $user; retaining recovery state and runtime."
+          continue
+        fi
+        warn "Keeping UG state in $home for $user because ug revert did not succeed."
       fi
     fi
     # Clean user-owned files as the user so links cannot redirect root's deletions.
@@ -919,7 +1027,7 @@ main() {
       cleanup_status=$?
       retained_user_state=1
       if [ "$cleanup_status" -eq 3 ]; then
-        warn "Device Copilot relay policy still depends on $user's background service; keeping the unit, ~/.ucode, and ug runtime."
+        fail "Device Copilot relay policy still depends on $user's background service; keeping the unit, ~/.ucode, and ug runtime."
       else
         fail "Could not remove all user files for $user; retaining user tools and ug runtime."
       fi
@@ -993,14 +1101,17 @@ main() {
       fail "Cannot resolve a safe home for local user $other_user; retaining ug runtime."
       continue
     fi
-    [ -e "$other_home" ] || continue
     is_selected=0
     for selected_home in "${selected_homes[@]+"${selected_homes[@]}"}"; do
       if [ "$selected_home" = "$other_home" ]; then is_selected=1; break; fi
     done
     [ "$is_selected" -eq 0 ] || continue
-    if user_has_ug_state "$other_home"; then
-      warn "Unselected user profile $other_home still has UG state; keeping ug runtime (re-run with --all-users to clean all profiles)."
+    if ! ensure_user_switching; then
+      retained_user_state=1
+      continue
+    fi
+    if user_has_ug_state_for_user "$other_user" "$other_home"; then
+      warn "Unselected user profile $other_home may have UG state; keeping ug runtime (re-run with --all-users to clean all profiles)."
       retained_user_state=1
     fi
   done < <(list_local_users)
@@ -1052,7 +1163,7 @@ main() {
 
   local installed package bin link target entry foreign_node_modules
   if [ "$retain_runtime" -eq 1 ]; then
-    if [ "$skip" -eq 1 ] && [ "$retained_active_policy_ref" -eq 0 ]; then
+    if [ "$dry_run" -eq 1 ] && [ "$skip" -eq 1 ] && [ "$retained_active_policy_ref" -eq 0 ]; then
       warn 'Keeping ug runtime (/usr/local/bin/ug and /usr/local/unity-gateway) because revert was skipped and policy or recovery state was retained; retry ug revert or re-run with --purge-agent-settings.'
     else
       fail 'Keeping ug runtime (/usr/local/bin/ug and /usr/local/unity-gateway) because shared policy or user UG state was retained; resolve the warnings above and retry.'
