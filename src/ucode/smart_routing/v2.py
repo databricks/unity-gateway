@@ -17,6 +17,7 @@ import tomllib
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, MutableMapping
 from contextlib import closing, contextmanager, suppress
+from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
@@ -644,7 +645,7 @@ class RefreshResult(Enum):
 
 def _refresh_savings_prices(
     workspace: str,
-    token: str,
+    token: str | Callable[[], str],
     model_services: list[str],
     price_cache: Path,
     file_writes: SessionFileWrites | None = None,
@@ -665,6 +666,12 @@ def _refresh_savings_prices(
     fetched = False
     try:
         deadline = time.monotonic() + request_timeout if request_timeout is not None else None
+        if not isinstance(token, str):
+            token = token()
+            if deadline is not None:
+                request_timeout = max(0, deadline - time.monotonic())
+                if not request_timeout:
+                    return RefreshResult.API_FAILED
         metadata_timeout = 10 if metadata_timeout is None else metadata_timeout
         if request_timeout is not None:
             # App-server launches have one allowance for both request phases.
@@ -765,6 +772,34 @@ def _refresh_savings_prices(
         )
         # Only an API failure should stop later launches from waiting.
         return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
+
+
+def _bounded_savings_price_refresh(
+    workspace: str,
+    token: str | Callable[[], str],
+    models: list[str],
+    price_cache: Path,
+    *,
+    timeout: float,
+    file_writes: SessionFileWrites | None = None,
+) -> threading.Thread:
+    """Bound the wait and retire owned writers before a late response can publish."""
+    writes = file_writes or SessionFileWrites()
+    context = copy_context()
+    worker = threading.Thread(
+        target=context.run,
+        args=(_refresh_savings_prices, workspace, token, models, price_cache),
+        kwargs={"file_writes": writes, "request_timeout": timeout},
+        name="ug-bounded-prices",
+        daemon=True,
+    )
+    try:
+        worker.start()
+        worker.join(timeout)
+    finally:
+        if file_writes is None:
+            writes.close()
+    return worker
 
 
 class LaunchPromptRoute(NamedTuple):
@@ -1090,20 +1125,14 @@ def _codex_savings_launch(
             cached = pricing.read_price_cache_keys(price_cache)
             missing = [service for service in services if pricing.model_key(service) not in cached]
             if missing:
-                prepared = threading.Thread(
-                    target=_refresh_savings_prices,
-                    args=(workspace, token, missing, price_cache),
-                    kwargs={
-                        "file_writes": file_writes,
-                        "request_timeout": APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
-                    },
-                    name="ug-app-server-prices",
-                    daemon=True,
+                prepared = _bounded_savings_price_refresh(
+                    workspace,
+                    token,
+                    missing,
+                    price_cache,
+                    file_writes=file_writes,
+                    timeout=APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
                 )
-                prepared.start()
-                # A slow rates API may still be mid-response when this bound expires; that
-                # session routes without those prices until the next launch refreshes them.
-                prepared.join(APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS)
     except (OSError, RuntimeError, ValueError) as exc:
         metrics.failure(
             metrics.SAVINGS_SETUP_OPERATION,
@@ -1259,6 +1288,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
     # These are imported by the entry point, so they ship beside it rather than as modules.
     for name in (
         "register.ts",
+        "usage.ts",
         "background-wait.ts",
         "auto-model.ts",
         "constants.ts",

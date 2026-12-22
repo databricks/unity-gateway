@@ -3100,6 +3100,83 @@ def test_wait_diagnostics_redact_ui_and_console(harness, capsys):
     assert "fake-value" not in saved_snapshot and "quoted-value" not in saved_snapshot
 
 
+PRICED_USAGE_REPORT = """Smart Routing usage
+
+**Est. saved: <$0.01 (22%)**
+
+Actual estimated cost:   $0.000525
+
+Baseline estimated cost: $0.000675
+
+**Requests**
+
+| WHEN | MODEL | BASELINE | WOULD COST | ACTUAL | SAVED |
+| --- | --- | --- | --- | --- | --- |
+| just now | child | parent | $0.000675 | $0.000525 | $0.000150 |
+
+**Usage by model**
+
+| MODEL | COST | INPUT | OUTPUT | CACHE READ | CACHE WRITE |
+| --- | --- | --- | --- | --- | --- |
+| child | $0.000525 | 100 | 10 | 0 | 0 |
+"""
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "A Smart Routing usage estimate is not available yet.",
+        "Smart Routing usage\n\nNo completed requests yet.",
+        PRICED_USAGE_REPORT.replace("(22%)", "(22)"),
+        PRICED_USAGE_REPORT.replace("**Est. saved:", "Est. saved:"),
+        PRICED_USAGE_REPORT.replace("Baseline estimated cost:", "Baseline:"),
+        PRICED_USAGE_REPORT.replace("| child | $0.000525 | 100 | 10 | 0 | 0 |", ""),
+        PRICED_USAGE_REPORT.replace(
+            "| child | $0.000525 | 100 | 10 | 0 | 0 |", "| --- | --- | --- | --- | --- | --- |"
+        ),
+        PRICED_USAGE_REPORT.replace(
+            "| just now | child | parent | $0.000675 | $0.000525 | $0.000150 |", ""
+        ),
+    ],
+)
+def test_usage_report_requires_priced_tables(tasks, report):
+    assert not tasks.priced_usage_report(report)
+
+
+def test_usage_report_accepts_priced_extra_cost_and_escaped_model(tasks):
+    report = PRICED_USAGE_REPORT.replace("Est. saved:", "Est. extra cost:").replace(
+        "| child | $0.000525", "| child&#124;model | &#36;0.000525"
+    )
+    assert tasks.priced_usage_report(report)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "A Smart Routing usage estimate is not available yet.",
+        "Smart Routing usage\n\nNo completed requests yet.",
+    ],
+)
+def test_session_usage_rejects_unpriced_result(harness, tasks, monkeypatch, output):
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text("")
+    monkeypatch.setattr(tasks, "type_followup", lambda *_a, **_k: None)
+    command = {
+        "commandRun": {"command": "ug:smart-router", "args": "usage"},
+        "type": "assistant",
+        "message": {"model": "<synthetic>", "content": output},
+    }
+    monkeypatch.setattr(
+        tasks, "submit_followup", lambda *_a: transcript.write_text(json.dumps(command) + "\n")
+    )
+    desktop = SimpleNamespace(ui=lambda *_a: "[]", save=harness.probe.save)
+    with pytest.raises(RuntimeError, match="did not complete locally"):
+        tasks.run_session_command(
+            desktop, transcript, "usage", ["Smart Routing usage"], task_page="page"
+        )
+    assert (harness.probe.EVIDENCE / "usage-report.txt").read_text() == output
+
+
 @pytest.mark.parametrize("native_format", ["system", "assistant"])
 @pytest.mark.parametrize(
     ("display_model", "selected_model", "rendered_model", "passes"),
@@ -3142,6 +3219,8 @@ def test_toggle_logs_validate_readable_model_labels(
             output[0] = f"Smart Router is {action}"
         elif action == "logs":
             output[0] = "1 routed subagents this session abcd1234"
+        elif action == "usage":
+            output[0] = PRICED_USAGE_REPORT
         else:
             assert action == "logs --id abcd1234"
             output[0] = f"### Routing decision abcd1234\n\n| Selected Model | {rendered_model} |"
@@ -3160,13 +3239,26 @@ def test_toggle_logs_validate_readable_model_labels(
     # Native UI and follow-up inference are unavailable; keep command parsing and validation real.
     monkeypatch.setattr(tasks, "type_followup", type_followup)
     monkeypatch.setattr(tasks, "submit_followup", submit)
-    monkeypatch.setattr(tasks, "run_task", lambda desktop, task, report: report.update(passed=True))
+    monkeypatch.setattr(
+        tasks,
+        "run_task",
+        lambda desktop, task, report: report.update(passed=True, taskFinished=True),
+    )
     monkeypatch.setattr(tasks, "capture_sessions", lambda *args: None)
     desktop = SimpleNamespace(
         EVIDENCE=harness.probe.EVIDENCE,
-        save=harness.probe.save,
         ui=lambda *args: json.dumps([["AXStaticText", output[0], "", "", ""]]),
     )
+
+    def save(name, text):
+        original = harness.probe.EVIDENCE
+        harness.probe.EVIDENCE = desktop.EVIDENCE
+        try:
+            harness.probe.save(name, text)
+        finally:
+            harness.probe.EVIDENCE = original
+
+    desktop.save = save
     report = {
         "taskPage": "Greeting - Claude",
         "session": {"transcript": str(transcript), "routingDecisions": [decision]},
@@ -3179,11 +3271,41 @@ def test_toggle_logs_validate_readable_model_labels(
         assert "logsDisplayVerified" not in report["togglePhases"][0]
         return
     tasks.run_session_toggles(desktop, task, report)
+    assert (
+        harness.probe.EVIDENCE / "session-on/usage-report.txt"
+    ).read_text() == PRICED_USAGE_REPORT
     assert [phase["action"] for phase in report["togglePhases"]] == ["off", "on"]
     assert all(
         phase["passed"] and phase["nativeCommandVerified"] and phase["logsDisplayVerified"]
         for phase in report["togglePhases"]
     )
+
+
+def test_usage_waits_for_a_completed_routed_followup(harness, tasks, monkeypatch):
+    transcript = harness.root / "parent.jsonl"
+    transcript.write_text(json.dumps({"uuid": "checkpoint"}) + "\n")
+    actions = []
+    monkeypatch.setattr(
+        tasks, "run_session_command", lambda _d, _t, action, *_a, **_k: actions.append(action)
+    )
+    monkeypatch.setattr(tasks, "capture_sessions", lambda *_a: None)
+    monkeypatch.setattr(
+        tasks,
+        "run_task",
+        lambda _d, phase, result: result.update(taskFinished=not phase["routingEnabled"]),
+    )
+    report = {
+        "taskPage": "Greeting - Claude",
+        "session": {
+            "transcript": str(transcript),
+            "routingDecisions": [{"decision_id": "abcd1234", "selected_model": "system.ai.model"}],
+        },
+    }
+    with pytest.raises(RuntimeError, match="did not complete before usage"):
+        tasks.run_session_toggles(
+            harness.probe, {"routerLogDirectory": str(harness.root), "prompt": "greet"}, report
+        )
+    assert "usage" not in actions
 
 
 def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks, monkeypatch):
@@ -3208,7 +3330,7 @@ def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks,
 
     def run_task(desktop, task, report):
         followups.append(task)
-        report.update(passed=True)
+        report.update(passed=True, taskFinished=True)
 
     monkeypatch.setattr(tasks, "run_task", run_task)
     transcript = harness.root / "parent.jsonl"

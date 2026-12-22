@@ -172,10 +172,10 @@ task controls disable routing and orchestration until explicitly enabled again; 
 recipe tests cover the same malformed/unreadable inputs and disabled attribution.
 Native extension tests exercise local commands, immutable main-turn/child attribution and
 resumed children. A real native process with controlled upstream responses checks actual
-Messages request bodies across on/off/on, including first-request attribution. These are
-protocol checks, not live workspace or Desktop UI proof. The macOS routing-on journey also
-exercises local off/on commands in the same Desktop task, with checkpointed delegated
-inference and transcript/decision assertions; live results must be checked per run.
+Messages request bodies across on/off/on and correlates usage with priced reports and restored
+snapshots. Component tests cover workspace pinning, pricing deadlines and snapshot safety; these
+are not live Desktop restart checks. The macOS routing-on journey also checks local off/on commands
+and delegated inference; live usage and restart results must be checked per run.
 
 Prepared macOS and Windows file/skill/MCP/routing prompts carry a fresh task nonce.
 The shared Cowork evidence reader matches the full native user prompt, with transcript mtime

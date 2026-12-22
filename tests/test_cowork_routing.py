@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import html
 import io
 import json
 import os
@@ -985,6 +986,9 @@ def test_stale_workspace_plugin_does_not_authenticate_or_send_assignment(
         source["workspace_id"] = "111"
         state.save_state(source)
     path.write_text(json.dumps(configured))
+    cowork_routing.save_usage(configured, "session", usage_snapshot())
+    saved_path = cowork_routing.usage_path(configured, "session")
+    before = saved_path.read_bytes()
     directory = desktop.claude_desktop_directory()
     if mismatch in {"workspace", "workspace-id"}:
         desktop.configure_claude_desktop(
@@ -1010,6 +1014,19 @@ def test_stale_workspace_plugin_does_not_authenticate_or_send_assignment(
     monkeypatch.setattr(routing.urllib.request, "urlopen", unexpected)
     assert cowork_routing.run_hook(spawn(), path, WORKSPACE) == {}
     assert session_log.read_decisions("cowork", "session") == []
+    from ucode.smart_routing.codex_savings import USAGE_UNAVAILABLE
+
+    monkeypatch.setattr(db, "_http_open", unexpected)
+    snapshot = usage_snapshot()
+    snapshot["entries"][0]["served"] = "foreign.models.private-model"
+    args = ["smart-router-usage", "--config", str(path), "--session", "session"]
+    for flags in ([], ["--save"], ["--load"]):
+        result = CliRunner().invoke(cli.app, [*args, *flags], input=json.dumps(snapshot))
+        if flags:
+            assert result.exit_code != 0
+        else:
+            assert result.exit_code == 0 and USAGE_UNAVAILABLE in result.output
+        assert saved_path.read_bytes() == before
 
 
 def test_session_toggles_preserve_other_sessions_and_workspace(configured, monkeypatch):
@@ -1363,6 +1380,273 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     )
     assert empty.exit_code == 0, empty.output
     assert "No routed subagents" in empty.output
+
+
+def usage_snapshot(**overrides):
+    child = {
+        "agent": "child-1",
+        "served": HAIKU,
+        "baseline": SONNET,
+        "routed": True,
+        "usage": {"input_tokens": 50, "output_tokens": 5},
+    }
+    snapshot = {
+        "version": 2,
+        "session_id": "session",
+        "main_model": SONNET,
+        "routed_agents": ["child-1"],
+        "entries": [
+            {
+                "agent": "main",
+                "served": SONNET,
+                "baseline": SONNET,
+                "usage": {"input_tokens": 100, "output_tokens": 10},
+            },
+            child,
+        ],
+        "requests": [{"entry": child.copy(), "at": 1700000000.0}],
+        "request_history_complete": True,
+        "incomplete_usage": False,
+        "pending_steps": 0,
+    }
+    snapshot.update(overrides)
+    return snapshot
+
+
+def write_usage_prices(config):
+    from decimal import Decimal
+
+    from ucode.smart_routing import pricing
+
+    pricing.write_price_cache(
+        cowork_routing._usage_price_cache(config),
+        {
+            HAIKU: pricing.ModelPrice(input=Decimal("1"), output=Decimal("5")),
+            SONNET: pricing.ModelPrice(input=Decimal("3"), output=Decimal("15")),
+        },
+    )
+
+
+def test_cowork_usage_report_prices_unrouted_and_encoded_models(configured):
+    from decimal import Decimal
+
+    from ucode.smart_routing import pricing
+
+    write_usage_prices(configured)
+    glm = "system.ai.glm-5-3"
+    pricing.write_price_cache(
+        cowork_routing._usage_price_cache(configured),
+        {glm: pricing.ModelPrice(input=Decimal("1"), output=Decimal("5"))},
+    )
+    snapshot = usage_snapshot()
+    snapshot["entries"][1]["served"] = glm
+    for entry in snapshot["entries"]:
+        entry["served"] = routing.encode_anthropic_gateway_model(entry["served"])
+        entry["baseline"] = routing.encode_anthropic_gateway_model(entry["baseline"])
+    snapshot["requests"][0]["entry"]["served"] = routing.encode_anthropic_gateway_model(glm)
+    snapshot["requests"][0]["entry"]["baseline"] = routing.encode_anthropic_gateway_model(SONNET)
+    snapshot["entries"].append(
+        {
+            "agent": "unrouted",
+            "served": HAIKU,
+            "baseline": HAIKU,
+            "routed": False,
+            "usage": {"input_tokens": 50, "output_tokens": 5},
+        }
+    )
+    report = cowork_routing.usage_report(configured, "session", snapshot)
+    assert "Actual estimated cost:   &#36;0.000600" in report
+    assert "Baseline estimated cost: &#36;0.000750" in report
+    assert cowork_routing.read_usage(configured, "session")["entries"] == snapshot["entries"]
+
+
+@pytest.mark.parametrize("model", ["system.ai.gpt-6-1-terra", "main.team.source"])
+@pytest.mark.parametrize("has_one_hour_rate", [False, True])
+def test_cowork_unsplit_writes_use_source_rates(configured, model, has_one_hour_rate):
+    from decimal import Decimal
+
+    from ucode.smart_routing import pricing
+
+    served = routing.encode_anthropic_gateway_model(model)
+    entry = {
+        "agent": "main",
+        "served": served,
+        "baseline": served,
+        "usage": {
+            "input_tokens": 1000,
+            "output_tokens": 4000,
+            "cache_creation_input_tokens": 20000,
+        },
+    }
+    pricing.write_price_cache(
+        cowork_routing._usage_price_cache(configured),
+        {
+            model: pricing.ModelPrice(
+                input=Decimal("1"),
+                output=Decimal("5"),
+                cache_write_5m=Decimal("1.25"),
+                cache_write_1h=Decimal("2") if has_one_hour_rate else None,
+            )
+        },
+    )
+    report = cowork_routing.usage_report(configured, "session", usage_snapshot(entries=[entry]))
+    cost = "0.0610" if has_one_hour_rate else "0.0460"
+    assert f"Actual estimated cost:   &#36;{cost}" in report
+    assert f"Baseline estimated cost: &#36;{cost}" in report
+
+
+@pytest.mark.parametrize("blocked", ["auth", "rates"])
+def test_cowork_cold_prices_have_an_elapsed_deadline(configured, monkeypatch, blocked):
+    from ucode.smart_routing import codex_savings, pricing, v2
+
+    release, finished = Event(), Event()
+    refresh = v2._refresh_savings_prices
+    calls = []
+
+    def token(_config):
+        if blocked == "auth":
+            assert release.wait(3)
+        return "synthetic"
+
+    def slow_rates(_workspace, _token, models, **kwargs):
+        calls.append(True)
+        if blocked == "rates":
+            assert release.wait(3)
+        return [
+            {
+                "model_service": model,
+                "costs": [
+                    {
+                        "unit": "USD",
+                        "token_costs": [
+                            {"token_type": "TOKEN_TYPE_INPUT", "cost": 1},
+                            {"token_type": "TOKEN_TYPE_OUTPUT", "cost": 5},
+                        ],
+                    }
+                ],
+            }
+            for model in models
+        ], None
+
+    def worker(*args, **kwargs):
+        try:
+            return refresh(*args, **kwargs)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(cowork_routing, "_token", token)
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", slow_rates)
+    monkeypatch.setattr(v2, "_refresh_savings_prices", worker)
+    monkeypatch.setattr(cowork_routing, "USAGE_REFRESH_TIMEOUT_SECONDS", 0.05)
+    started = time.monotonic()
+    try:
+        report = cowork_routing.usage_report(configured, "session", usage_snapshot())
+        assert time.monotonic() - started < 1
+        assert report == codex_savings.USAGE_UNAVAILABLE
+    finally:
+        release.set()
+        assert finished.wait(3)
+    assert bool(calls) == (blocked == "rates")
+    assert not pricing.read_price_cache(cowork_routing._usage_price_cache(configured))
+
+
+def test_cowork_usage_markdown_renders_shared_summary():
+    report = {
+        "savings": {"saved": True, "amount": "$0.28", "percent": "50%"},
+        "usage": {
+            "actual": "0.2822",
+            "baseline": "0.5644",
+            "request_history_complete": True,
+            "requests": [
+                {
+                    "at": None,
+                    "model": "team.model_name",
+                    "baseline_model": "baseline",
+                    "baseline": "0.5644",
+                    "actual": "0.2822",
+                    "saved": "0.2822",
+                }
+            ],
+            "models": [
+                {
+                    "model": "team.model_name",
+                    "cost": "0.2822",
+                    "tokens": {
+                        "input": 21530,
+                        "output": 226,
+                        "cache_read": 39819,
+                        "cache_write_5m": 66133,
+                        "cache_write_1h": 0,
+                    },
+                }
+            ],
+        },
+    }
+    markdown = cowork_routing.render_usage_report(report)
+    assert html.unescape(markdown).split("\n\n")[:5] == [
+        "Smart Routing usage",
+        "**Est. saved: $0.28 (50%)**",
+        "Actual estimated cost:   $0.2822",
+        "Baseline estimated cost: $0.5644",
+        "**Requests**",
+    ]
+    assert "model&#95;name" in markdown and "\n\n**Usage by model**\n\n" in markdown
+    assert "Completed turns;" not in markdown
+
+
+def test_cowork_usage_report_empty_session_names_no_completed_requests(configured):
+    report = cowork_routing.usage_report(
+        configured, "session", usage_snapshot(entries=[], requests=[], routed_agents=[])
+    )
+    assert report == cowork_routing.NO_COMPLETED_REQUESTS
+    assert "\n\n" in report
+    assert "current command excluded" not in report
+
+
+@pytest.mark.parametrize("session_id", ["other-session", None])
+def test_cowork_usage_save_rejects_another_sessions_snapshot(configured, session_id):
+    with pytest.raises(ValueError):
+        cowork_routing.save_usage(configured, "session", usage_snapshot(session_id=session_id))
+    assert cowork_routing.read_usage(configured, "session") is None
+
+
+def test_cowork_usage_command_save_load_and_report(configured, tmp_path):
+    config_path = tmp_path / "cowork-routing.json"
+    config_path.write_text(json.dumps(configured), encoding="utf-8")
+    args = ["smart-router-usage", "--config", str(config_path), "--session", "session"]
+    runner = CliRunner()
+    empty = runner.invoke(cli.app, [*args, "--load"])
+    assert empty.exit_code == 0, empty.output
+    assert empty.output == ""
+    saved = runner.invoke(cli.app, [*args, "--save"], input=json.dumps(usage_snapshot()))
+    assert saved.exit_code == 0, saved.output
+    loaded = runner.invoke(cli.app, [*args, "--load"])
+    assert loaded.exit_code == 0, loaded.output
+    assert json.loads(loaded.output)["main_model"] == SONNET
+    write_usage_prices(configured)
+    report = runner.invoke(cli.app, args, input=json.dumps(usage_snapshot()))
+    assert report.exit_code == 0, report.output
+    assert "Est. saved: <$0.01 (22%)" in html.unescape(report.output)
+    malformed = runner.invoke(cli.app, args, input="{broken")
+    assert malformed.exit_code == 0, malformed.output
+    assert "not available yet" in malformed.output
+
+
+@pytest.mark.parametrize("contents", ["{broken", "null", '{"version": 2, "entries": []}'])
+def test_cowork_usage_load_rejects_corrupt_or_misattributed_snapshot(
+    configured, tmp_path, contents
+):
+    config_path = tmp_path / "cowork-routing.json"
+    config_path.write_text(json.dumps(configured), encoding="utf-8")
+    path = cowork_routing.usage_path(configured, "session")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents, encoding="utf-8")
+    result = CliRunner().invoke(
+        cli.app,
+        ["smart-router-usage", "--config", str(config_path), "--session", "session", "--load"],
+    )
+    assert result.exit_code != 0
+    assert path.read_text(encoding="utf-8") == contents
 
 
 def test_cowork_smart_routing_without_action_shows_examples_without_loading_state(monkeypatch):
@@ -1826,6 +2110,12 @@ def test_plugin_keeps_connector_hooks(configured, tmp_path):
         "smart-router-logs",
         "--harness",
         "cowork",
+    ]
+    assert native["usageCommand"] == [
+        sys.executable,
+        "-m",
+        "ucode.cli",
+        "smart-router-usage",
     ]
     assert json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())["models"] == [
         HAIKU,

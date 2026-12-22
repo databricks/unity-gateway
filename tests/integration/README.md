@@ -129,10 +129,13 @@ child-routing behavior; it does not run live Desktop inference. Component checks
 cover a status write overlapping CLI disable and invalid controls disabling both routing
 and recipe attribution. The native process check
 asserts actual parent and fresh-child Messages bodies across on/off/on against controlled
-upstream responses, including the parent continuation after each child. It is not live
-gateway inference. The macOS routing-on task also runs same-task `/smart-router off` and
-`on` phases with completed delegated inference and child/model assertions. Checkpoints exclude earlier
-turns while still rejecting any new routing decision during the off phase. Usage-table correlation is performed separately against the live workspace,
+upstream responses, including the parent continuation after each child, and correlates usage
+with priced reports and restored snapshots. Component tests cover snapshot safety and pricing;
+these are not live gateway inference or a Desktop restart check.
+The macOS routing-on task also runs same-task `/smart-router off` and
+`on` phases with completed delegated inference and child/model assertions, then requires a priced
+usage report with request and model rows. Checkpoints exclude earlier turns while still rejecting
+any new routing decision during the off phase. Usage-table correlation is performed separately against the live workspace,
 distinguishing primary model requests from auxiliary calls sharing their request IDs.
 
 Every prepared macOS/Windows task prefixes its fixture prompt with a fresh nonce and records

@@ -632,10 +632,55 @@ def _run_task(desktop, task, report, deadline, record):
     )
 
 
+def priced_usage_report(output):
+    """Require the complete Markdown report, not a readable fallback message."""
+    text = html.unescape(output)
+    if re.search(r"not\s+available|no\s+completed\s+requests|usage_unavailable", text, re.I):
+        return False
+    money = r"<?\$[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?"
+    required = (
+        r"Smart Routing usage",
+        rf"(?m)^\*\*Est\. (?:saved|extra cost):[ \t]*{money} \([0-9]+(?:\.[0-9]+)?%\)\*\*[ \t]*$",
+        rf"(?m)^Actual estimated cost:[ \t]*{money}[ \t]*$",
+        rf"(?m)^Baseline estimated cost:[ \t]*{money}[ \t]*$",
+    )
+    if not all(re.search(pattern, text) for pattern in required):
+        return False
+    if "**Requests**" not in output or "**Usage by model**" not in output:
+        return False
+    requests, separator, models = output.split("**Requests**", 1)[1].partition("**Usage by model**")
+    if not separator:
+        return False
+
+    def has_row(section, headers):
+        rows = [
+            line.strip().strip("|").split("|")
+            for line in section.splitlines()
+            if line.strip().startswith("|")
+        ]
+        rows = [[cell.strip() for cell in row] for row in rows]
+        return (
+            len(rows) >= 3
+            and rows[0] == headers
+            and len(rows[1]) == len(headers)
+            and all(re.fullmatch(r":?-{3,}:?", cell) for cell in rows[1])
+            and any(
+                len(row) == len(headers)
+                and all(row)
+                and not all(re.fullmatch(r":?-{3,}:?", cell) for cell in row)
+                for row in rows[2:]
+            )
+        )
+
+    return has_row(
+        requests, ["WHEN", "MODEL", "BASELINE", "WOULD COST", "ACTUAL", "SAVED"]
+    ) and has_row(models, ["MODEL", "COST", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE"])
+
+
 def run_session_command(desktop, transcript, action, expected, name="command", *, task_page):
     phase = (
         action
-        if action in {"off", "on", "logs"}
+        if action in {"off", "on", "logs", "usage"}
         else "logs-detail"
         if name == "logs-detail"
         else "other"
@@ -667,9 +712,15 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
             record("observed")
             break
         time.sleep(1)
-    output = session_evidence["command_output"](command, action) if command else ""
-    output = html.unescape(output)
-    if command is None or any(value not in output for value in expected):
+    raw_output = session_evidence["command_output"](command, action) if command else ""
+    output = html.unescape(raw_output)
+    if action == "usage" and command is not None:
+        desktop.save("usage-report.txt", output)
+    if (
+        command is None
+        or any(value not in output for value in expected)
+        or (action == "usage" and not priced_usage_report(raw_output))
+    ):
         raise RuntimeError(f"Native /smart-router {action} did not complete locally")
     if any(row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows):
         raise RuntimeError("Smart Router command unexpectedly invoked inference")
@@ -784,6 +835,25 @@ def run_session_toggles(desktop, task, report):
                 "logs-detail",
                 task_page=task_page,
             )
+            if action == "on":
+                if phase_report.get("taskFinished") is not True:
+                    raise RuntimeError("Routed follow-up did not complete before usage")
+                run_session_command(
+                    desktop,
+                    transcript,
+                    "usage",
+                    [
+                        "Smart Routing usage",
+                        "Est.",
+                        "Actual estimated cost:",
+                        "Baseline estimated cost:",
+                        "Requests",
+                        "Usage by model",
+                    ],
+                    "usage",
+                    task_page=task_page,
+                )
+                phase_report["usageVerified"] = True
             phase_report["pendingWork"] = None
             phase_report["passed"] = True
             phase_report["logsDisplayVerified"] = True

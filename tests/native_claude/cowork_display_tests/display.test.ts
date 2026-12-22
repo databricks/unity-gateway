@@ -1,4 +1,23 @@
+import type {On} from 'claude-code';
 import {expect, test} from 'claude-code/testing';
+
+async function finishStep(stream: AsyncGenerator<any, any, any>) {
+  let item = await stream.next();
+  while (!item.done) item = await stream.next();
+  return item;
+}
+
+function usageHooks(on: On, fallbackOff = false) {
+  on('session.id', () => ({value: 'session-one'}));
+  on('session.start', (_c, e) => ({cwd: e.cwd}));
+  on('turn.complete', (_c, e) => ({text: e.answer}));
+  on('command.register', () => ({value: undefined}));
+  on('env.get', (_c, e) => ({value: fallbackOff && e.name === 'DISABLE_TELEMETRY' ? '1' : undefined}));
+  on('env.set', () => ({value: undefined}));
+  on('clock.now', () => ({value: 1700000000000}));
+  on('fs.read', () => ({value: '{"routeCommand":["/runtime/python","-m","ucode.cli","cowork-router-hook"],'
+    + '"usageCommand":["/runtime/python","-m","ucode.cli","smart-router-usage"]}'}));
+}
 
 const input = {prompt: 'Read invoice.txt', description: 'Read invoice', subagent_type: 'general-purpose', model: 'sonnet'};
 const spawn = (id: string) => ({tool_use_id: id, prompt: input.prompt, description: input.description,
@@ -62,6 +81,268 @@ test('logs use the local Cowork reader and native command output without inferen
     response = failure;
     expect((await $.command.run({command: 'smart-router', args: 'logs'})).text).toContain('Retry the command');
   }
+});
+
+for (const fallbackOff of [false, true]) {
+  test(`usage prices parent and routed child with fallback off: ${fallbackOff}`, async ($, on) => {
+    const host = $;
+    const runs: {argv: string[]; snapshot: any}[] = [];
+    const alias = 'anthropic-aigw-' + ['system', 'ai', 'glm-5-3']
+      .map(part => [...part].map(char => char.charCodeAt(0).toString().padStart(3, '0')).join('')).join('.');
+    const usageMarkdown = 'Smart Routing usage\n\n| MODEL | COST |\n| --- | --- |\n| sample&#95;service | &#36;0.1233 |';
+    let response: any = {exitCode: 0, stderr: '', stdout: usageMarkdown + '\n'};
+    let bare = false;
+    usageHooks(on, fallbackOff);
+    on('process.run', (_c, e) => {
+      if (e.argv.includes('smart-router-usage')) {
+        if (e.argv.includes('--load') || e.argv.includes('--save')) return {value: {exitCode: 0, stderr: '', stdout: ''}};
+        runs.push({argv: e.argv, snapshot: JSON.parse(e.init.stdin)});
+        if (response instanceof Error) throw response;
+        return {value: response};
+      }
+      const payload = JSON.parse(e.init.stdin);
+      if (payload.hook_event_name === 'NativeControl') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+      return {value: {exitCode: 0, stderr: '', stdout: '{"model":"system.ai.glm-5-3","rationale":"Simple task."}'}};
+    });
+    on('tool.call', async (_c, e) => ({result: 'Started'}));
+    on('agent.spawn', (_c, e) => ({agentId: `child-${e.tool_use_id}`, model: e.model || e.parentModel}));
+    const usageOf = (turn: any) => turn.agentId
+      ? {input_tokens: 50, output_tokens: 5} : {input_tokens: 100, output_tokens: 10};
+    on('turn.step', async function* (_c, e) {
+      return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: bare ? null : usageOf(e)};
+    });
+    await finishStep(host.turn.step({turnId: 'parent', index: 0, model: 'system.ai.claude-sonnet-5-5', messageCount: 1} as any));
+    await host.tool.call({tool: 'Agent', tool_use_id: 'one', ...input});
+    await host.agent.spawn(spawn('one'));
+    await finishStep(host.turn.step({turnId: 'switch', index: 0, model: 'system.ai.claude-opus-5-5', messageCount: 1} as any));
+    await finishStep(host.turn.step({turnId: 'child', index: 0, agentId: 'child-one', model: alias, messageCount: 1} as any));
+    await finishStep(host.turn.step({turnId: 'unrouted', index: 0, agentId: 'child-unrouted', model: 'system.ai.claude-haiku-5-5', messageCount: 1} as any));
+    const report = await host.command.run({command: 'smart-router', args: 'usage'});
+    expect(report.text).toBe(usageMarkdown);
+    expect(runs.length).toBe(1);
+    const argv = runs[0].argv;
+    expect(argv[argv.indexOf('--session') + 1]).toBe('session-one');
+    expect(argv[argv.indexOf('--config') + 1].endsWith('cowork-routing.json')).toBe(true);
+    const snapshot = runs[0].snapshot;
+    expect(snapshot.version).toBe(2);
+    expect(snapshot.session_id).toBe('session-one');
+    expect(snapshot.main_model).toBe('system.ai.claude-opus-5-5');
+    expect(snapshot.routed_agents).toEqual(['child-one']);
+    expect(snapshot.routed_baselines).toEqual({'child-one': 'system.ai.claude-sonnet-5-5'});
+    expect(snapshot.pending_steps).toBe(0);
+    expect(snapshot.incomplete_usage).toBe(false);
+    expect(snapshot.entries).toEqual([
+      {agent: 'main', baseline: 'system.ai.claude-sonnet-5-5', served: 'system.ai.claude-sonnet-5-5',
+        usage: {input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
+      {agent: 'main', baseline: 'system.ai.claude-opus-5-5', served: 'system.ai.claude-opus-5-5',
+        usage: {input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
+      {agent: 'child-one', baseline: 'system.ai.claude-sonnet-5-5', served: alias, routed: true,
+        usage: {input_tokens: 50, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
+      {agent: 'child-unrouted', baseline: 'system.ai.claude-haiku-5-5', served: 'system.ai.claude-haiku-5-5', routed: false,
+        usage: {input_tokens: 50, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
+    ]);
+    expect(snapshot.requests.map((request: any) => request.at)).toEqual([1700000000, 1700000000, 1700000000, 1700000000]);
+    response = new Error('Reader timed out');
+    expect((await host.command.run({command: 'smart-router', args: 'usage'})).text).toContain('Retry the command');
+    // A step whose response reached the provider without usable usage hides the estimate.
+    runs.length = 0;
+    bare = true;
+    await finishStep(host.turn.step({turnId: 'parent', index: 1, model: 'system.ai.claude-sonnet-5-5', messageCount: 1} as any));
+    response = {exitCode: 0, stderr: '', stdout: 'Smart Routing usage\n'};
+    await host.command.run({command: 'smart-router', args: 'usage'});
+    expect(runs[0].snapshot.incomplete_usage).toBe(true);
+  });
+}
+
+for (const late of ['report', 'step']) {
+  test(`late module load restores before ${late} can overwrite saved usage`, async ($, on) => {
+    let persisted: any = {version: 2, session_id: 'session-one',
+      entries: [{agent: 'main', baseline: 'main-model', served: 'main-model', usage: {input_tokens: 100}}],
+      pending_steps: 0};
+    let loads = 0;
+    usageHooks(on);
+    on('process.run', async (_c, e) => {
+      if (e.argv.includes('--load')) {
+        loads += 1;
+        return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify(persisted)}};
+      }
+      if (e.argv.includes('smart-router-usage')) {
+        persisted = JSON.parse(e.init.stdin);
+        return {value: {exitCode: 0, stderr: '', stdout: 'Smart Routing usage'}};
+      }
+      return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+    });
+    on('turn.step', async function* (_c, e) {
+      return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 10}};
+    });
+    // Cowork can load this module after session.start has already fired.
+    if (late === 'step') await finishStep($.turn.step({turnId: 'late', index: 0, model: 'main-model', messageCount: 1} as any));
+    await $.command.run({command: 'smart-router', args: 'usage'});
+    expect(loads).toBe(1);
+    expect(persisted.entries[0].usage.input_tokens).toBe(late === 'step' ? 110 : 100);
+    expect(persisted.incomplete_usage).toBe(false);
+  });
+}
+
+test('a failed usage save marks the estimate incomplete', async ($, on) => {
+  let snapshot: any;
+  usageHooks(on);
+  on('process.run', (_c, e) => {
+    if (e.argv.includes('--load')) return {value: {exitCode: 0, stderr: '', stdout: ''}};
+    if (e.argv.includes('--save')) return {value: {exitCode: 1, stderr: 'disk full', stdout: ''}};
+    if (e.argv.includes('smart-router-usage')) {
+      snapshot = JSON.parse(e.init.stdin);
+      return {value: {exitCode: 0, stderr: '', stdout: 'Smart Routing usage'}};
+    }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 1}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await finishStep($.turn.step({turnId: 'turn', index: 0, model: 'main-model', messageCount: 1} as any));
+  await $.turn.complete({answer: 'Done', isAborted: false});
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect(snapshot.incomplete_usage).toBe(true);
+});
+
+test('restart waits for an in-flight save before restoring usage', async ($, on) => {
+  let releaseSave!: () => void;
+  let signalSave!: () => void;
+  let signalChild!: () => void;
+  const gate = new Promise<void>(resolve => { releaseSave = resolve; });
+  const started = new Promise<void>(resolve => { signalSave = resolve; });
+  const childSaved = new Promise<void>(resolve => { signalChild = resolve; });
+  let persisted: any;
+  usageHooks(on);
+  on('process.run', async (_c, e) => {
+    if (e.argv.includes('--load')) return {value: {exitCode: 0, stderr: '', stdout: persisted ? JSON.stringify(persisted) : ''}};
+    if (e.argv.includes('smart-router-usage')) {
+      const snapshot = JSON.parse(e.init.stdin);
+      if (e.argv.includes('--save')) { signalSave(); await gate; }
+      persisted = snapshot;
+      if (e.argv.includes('--save') && snapshot.entries.some((entry: any) => entry.agent === 'background')) signalChild();
+      return {value: {exitCode: 0, stderr: '', stdout: 'Smart Routing usage'}};
+    }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 1}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await finishStep($.turn.step({turnId: 'first', index: 0, model: 'main-model', messageCount: 1} as any));
+  await $.turn.complete({answer: 'Done', isAborted: false});
+  await started;
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await finishStep($.turn.step({turnId: 'second', index: 0, model: 'main-model', messageCount: 1} as any));
+  const report = $.command.run({command: 'smart-router', args: 'usage'});
+  releaseSave();
+  await report;
+  expect(persisted.entries[0].usage.input_tokens).toBe(2);
+  await finishStep($.turn.step({turnId: 'child', index: 0, agentId: 'background', model: 'child-model', messageCount: 1} as any));
+  await childSaved;
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect(persisted.entries.map((entry: any) => entry.usage.input_tokens)).toEqual([2, 1]);
+  expect(persisted.incomplete_usage).toBe(false);
+});
+
+test('routed child falls back to the native parent model before a parent step', async ($, on) => {
+  let snapshot: any;
+  usageHooks(on);
+  on('process.run', (_c, e) => {
+    if (e.argv.includes('--load')) return {value: {exitCode: 0, stderr: '', stdout: ''}};
+    if (e.argv.includes('smart-router-usage')) {
+      snapshot = JSON.parse(e.init.stdin);
+      return {value: {exitCode: 0, stderr: '', stdout: 'Smart Routing usage'}};
+    }
+    const payload = JSON.parse(e.init.stdin);
+    return {value: {exitCode: 0, stderr: '', stdout: payload.hook_event_name === 'NativeControl'
+      ? '{"enabled":true}' : '{"model":"child-model","rationale":"Simple task."}'}};
+  });
+  on('tool.call', () => ({result: 'Started'}));
+  on('agent.spawn', (_c, e) => ({agentId: `child-${e.tool_use_id}`, model: e.model}));
+  on('turn.step', async function* (_c, e) {
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 10}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await $.tool.call({tool: 'Agent', tool_use_id: 'one', ...input});
+  await $.agent.spawn(spawn('one'));
+  await finishStep($.turn.step({turnId: 'child', index: 0, agentId: 'child-one', model: 'child-model', messageCount: 1} as any));
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect(snapshot.entries[0].baseline).toBe('parent-model');
+  expect(snapshot.entries[0].routed).toBe(true);
+  expect(snapshot.incomplete_usage).toBe(false);
+});
+
+test('a child completing after restart cannot overwrite newer usage', async ($, on) => {
+  let releaseStep!: () => void;
+  let signalStep!: () => void;
+  const gate = new Promise<void>(resolve => { releaseStep = resolve; });
+  const stepped = new Promise<void>(resolve => { signalStep = resolve; });
+  let persisted: any;
+  usageHooks(on);
+  on('process.run', (_c, e) => {
+    if (e.argv.includes('--load')) return {value: {exitCode: 0, stderr: '', stdout: persisted ? JSON.stringify(persisted) : ''}};
+    if (e.argv.includes('smart-router-usage')) {
+      persisted = JSON.parse(e.init.stdin);
+      return {value: {exitCode: 0, stderr: '', stdout: 'Smart Routing usage'}};
+    }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    if (e.agentId) { signalStep(); await gate; }
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 1}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  const child = finishStep($.turn.step({turnId: 'child', index: 0, agentId: 'child', model: 'child-model', messageCount: 1} as any));
+  await stepped;
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await finishStep($.turn.step({turnId: 'parent', index: 0, model: 'main-model', messageCount: 1} as any));
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  releaseStep();
+  await child;
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect(persisted.entries.map((entry: any) => entry.agent)).toEqual(['main']);
+  expect(persisted.incomplete_usage).toBe(true);
+});
+
+test('aborted forwarded usage remains incomplete', async ($, on) => {
+  let snapshot: any;
+  usageHooks(on);
+  on('process.run', (_c, e) => {
+    if (e.argv.includes('--load')) return {value: {exitCode: 0, stderr: '', stdout: ''}};
+    if (e.argv.includes('smart-router-usage')) {
+      snapshot = JSON.parse(e.init.stdin);
+      return {value: {exitCode: 0, stderr: '', stdout: e.argv.includes('--save') ? '' : 'Smart Routing usage'}};
+    }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+  });
+  on('turn.step', async function* () { throw new Error('interrupted'); });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  let failed = false;
+  try { await finishStep($.turn.step({turnId: 'turn', index: 0, model: 'main-model', messageCount: 1} as any)); }
+  catch { failed = true; }
+  expect(failed).toBe(true);
+  await $.turn.complete({answer: '', isAborted: true});
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect(snapshot.incomplete_usage).toBe(true);
+});
+
+test('failed usage restore never overwrites saved accounting', async ($, on) => {
+  const calls: string[][] = [];
+  usageHooks(on);
+  on('process.run', (_c, e) => {
+    if (e.argv.includes('smart-router-usage')) { calls.push(e.argv); return {value: {exitCode: 1, stderr: 'failed', stdout: ''}}; }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await $.turn.complete({answer: 'Done', isAborted: false});
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect((await $.command.run({command: 'smart-router', args: 'usage'})).text).toContain('Start a new task');
+  }
+  expect(calls.length).toBe(1);
+  expect(calls[0]).toContain('--load');
 });
 
 for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input', 'host-no-spawn']) {
