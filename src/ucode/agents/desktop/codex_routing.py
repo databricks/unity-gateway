@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ucode import config_io, databricks, managed_config, managed_files, tls, workspace
-from ucode.agents import codex
+from ucode.agents import codex, model_sources
 from ucode.agents.codex_catalog import enable_desktop_collaboration, validate_codex_catalog
 from ucode.agents.model_sources import is_model_source_wildcard
 from ucode.codex_config import ModelVisibility, catalog_slugs
@@ -35,7 +35,13 @@ from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_loc
 from ucode.os_compatibility.system_cross_os import windows_system32_dir
 from ucode.smart_routing import codex_admin, codex_hooks, codex_routing, routing
 from ucode.smart_routing.session_env import SESSION_ENV_VAR
-from ucode.state import load_config_scope, load_full_state, load_state, save_state
+from ucode.state import (
+    get_managed_model_source_expansions,
+    load_config_scope,
+    load_full_state,
+    load_state,
+    save_state,
+)
 
 ENABLED_STATE_KEY = "codex_desktop_smart_routing_enabled"
 _MODULE = "ucode.agents.desktop.codex_routing"
@@ -280,11 +286,75 @@ def _validate_provider(settings: dict, state: dict) -> None:
         )
 
 
-def _models(settings: dict, state: dict, policy: dict) -> list[str]:
+def _matches_source(source: str, model: str) -> bool:
+    if not is_model_source_wildcard(source):
+        return source == model
+    prefix = source[:-1]
+    return (
+        model.startswith(prefix)
+        and bool(model[len(prefix) :])
+        and "*" not in model
+        and (source.count(".") != 2 or "." not in model[len(prefix) :])
+    )
+
+
+def _uncatalogued_wildcard_models(sources: list[str], state: dict, deadline: float) -> list[str]:
+    from ucode.smart_routing.prompt_route import router_hook_token_with_deadline
+
+    host = state["workspace"]
+    if workspace_id := state.get("workspace_id"):
+        workspace.pin(host, workspace_id)
+    cache = get_managed_model_source_expansions(state, "codex")
+    token = None
+    candidates: list[str] = []
+    for source in sources:
+        if not is_model_source_wildcard(source):
+            matches = [source]
+        else:
+            matches = cache.get(source, [])
+            if not matches:
+                if token is None:
+                    token = routing.run_within(
+                        deadline,
+                        lambda: router_hook_token_with_deadline(
+                            host, state_cli_profile(state), bool(state.get("use_pat")), deadline
+                        ),
+                    )
+                result = (
+                    routing.run_within(
+                        deadline,
+                        lambda source=source, token=token: model_sources._expand_wildcard_source(
+                            source, "codex", host, token
+                        ),
+                    )
+                    if token
+                    else None
+                )
+                matches = result[0] if result else []
+            matches = [
+                name for name in matches if isinstance(name, str) and _matches_source(source, name)
+            ]
+        candidates.extend(name for name in matches if name not in candidates)
+    if not candidates:
+        raise RuntimeError("Could not resolve the workspace model source for Desktop routing.")
+    return candidates
+
+
+def _models(
+    settings: dict, state: dict, policy: dict, *, deadline: float | None = None
+) -> list[str]:
     configured = managed_static_models(policy, "codex") or state.get("codex_static_models")
     reference = settings.get("model_catalog_json")
     if not reference:
         if configured:
+            if any(is_model_source_wildcard(source) for source in configured):
+                return _uncatalogued_wildcard_models(
+                    configured,
+                    state,
+                    deadline
+                    if deadline is not None
+                    else time.monotonic() + routing.SPAWN_ROUTE_BUDGET_S,
+                )
             raise RuntimeError("Reconfigure Codex to install the workspace model catalog.")
         return codex_hooks.routing_models(state)
     catalog = json.loads(Path(reference).read_bytes())
@@ -294,21 +364,18 @@ def _models(settings: dict, state: dict, policy: dict) -> list[str]:
         if not is_model_source_wildcard(source):
             matches = [source] if source in visible else []
         else:
-            prefix = source[:-1]
-            schema_wildcard = source.count(".") == 2
-            matches = [
-                name
-                for name in visible
-                if name.startswith(prefix)
-                and name != prefix
-                and (not schema_wildcard or "." not in name[len(prefix) :])
-            ]
+            matches = [name for name in visible if _matches_source(source, name)]
         candidates.extend(name for name in matches if name not in candidates)
     return candidates
 
 
 def _configuration(
-    state: dict, policy: dict, native: tuple[dict, bool] | None = None
+    state: dict,
+    policy: dict,
+    native: tuple[dict, bool] | None = None,
+    *,
+    deadline: float | None = None,
+    resolved_models: list[str] | None = None,
 ) -> tuple[dict, list[str], bool]:
     if not state.get("workspace"):
         raise RuntimeError("Run ug configure --agents codex first.")
@@ -323,7 +390,11 @@ def _configuration(
     if not managed and any(doc.get("allow_managed_hooks_only") for doc in (settings, requirements)):
         raise RuntimeError("Codex requires administrator-managed hooks.")
     _validate_provider(settings, state)
-    models = _models(settings, state, policy)
+    models = (
+        resolved_models
+        if resolved_models is not None
+        else _models(settings, state, policy, deadline=deadline)
+    )
     if not models and settings.get("model_catalog_json"):
         raise RuntimeError("No eligible Desktop routing models. Run ug configure --agents codex.")
     return settings, models, managed
@@ -467,7 +538,9 @@ def _route(
     policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
     if not enabled(state, policy):
         return None
-    settings, models, managed = _configuration(state, policy)
+    if managed_cli is not None:
+        codex_admin.pin_cli(managed_cli)
+    settings, models, managed = _configuration(state, policy, deadline=deadline)
     if managed != (managed_cli is not None):
         return None
     v2 = settings.get("features", {}).get("multi_agent_v2")
@@ -482,8 +555,6 @@ def _route(
         return None
     from ucode.smart_routing.prompt_route import router_hook_token_with_deadline
 
-    if managed_cli is not None:
-        codex_admin.pin_cli(managed_cli)
     host = state["workspace"]
     if workspace_id := state.get("workspace_id"):
         workspace.pin(host, workspace_id)
@@ -513,7 +584,12 @@ def _route(
     if not result or time.monotonic() >= deadline or state != _desktop_state():
         return None
     current = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
-    if current != policy or _configuration(state, current) != (settings, models, managed):
+    if current != policy or _configuration(
+        state,
+        current,
+        deadline=deadline,
+        resolved_models=models if not settings.get("model_catalog_json") else None,
+    ) != (settings, models, managed):
         return None
     return result
 

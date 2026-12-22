@@ -23,7 +23,7 @@ from ucode import (
     published_agent_config,
     state,
 )
-from ucode.agents import codex
+from ucode.agents import codex, model_sources
 from ucode.agents.desktop import codex_hook_approval as approval
 from ucode.agents.desktop import codex_routing as desktop
 from ucode.managed_resolve import resolve_state
@@ -737,10 +737,58 @@ def test_provider_wildcard_uses_visible_provider_ids_without_duplicates(home):
     assert desktop._models({"model_catalog_json": str(catalog)}, {}, policy) == [provider_model]
 
 
-def test_wildcard_without_catalog_still_refuses_unvalidated_models():
-    policy = {"enabled_agents": {"codex": {"model_config": {"sources": ["system.ai.*"]}}}}
-    with pytest.raises(RuntimeError, match="workspace model catalog"):
-        desktop._models({}, {"codex_models": [MODEL]}, policy)
+@pytest.mark.parametrize("sources", [["system.ai.*"], ["system.ai.*", "other.schema.allowed"]])
+def test_wildcard_without_catalog_uses_cached_expansion(
+    home, personal, gateway, monkeypatch, capsys, sources
+):
+    _publish(True, sources=sources)
+    saved = state.load_state()
+    state.set_managed_model_source_expansions(saved, "codex", {"system.ai.*": [MODEL]})
+    state.save_state(saved)
+    monkeypatch.setattr(
+        model_sources, "_expand_wildcard_source", lambda *args: pytest.fail("cache should be used")
+    )
+    desktop.configure()
+    assert _run(_payload(home), monkeypatch, capsys)["model"] == MODEL
+    assert gateway[1][2] == [(name, "codex") for name in ([MODEL] + sources[1:])]
+
+
+def test_wildcard_without_catalog_fresh_managed_user_uses_source_discovery(
+    home, gateway, monkeypatch, capsys
+):
+    _install_machine_policy(home, monkeypatch, True, static=False)
+    _publish(True, sources=["system.ai.*", "other.schema.allowed"])
+    calls = []
+
+    def discover(source, tool, host, token):
+        calls.append((source, tool, host, token))
+        return [MODEL, "other.schema.outside", "system.ai.*"], None
+
+    monkeypatch.setattr(model_sources, "_expand_wildcard_source", discover)
+    assert not state.load_state()
+    assert _run(_payload(home), monkeypatch, capsys, managed=True)["model"] == MODEL
+    assert calls == [("system.ai.*", "codex", WS, "test")]
+    assert gateway[-1][2] == [(MODEL, "codex"), ("other.schema.allowed", "codex")]
+
+
+def test_wildcard_without_catalog_unavailable_source_never_widens_policy(
+    home, gateway, monkeypatch, capsys
+):
+    _install_machine_policy(home, monkeypatch, True, static=False)
+    _publish(True, sources=["system.ai.*"])
+    monkeypatch.setattr(model_sources, "_expand_wildcard_source", lambda *args: ([], "unavailable"))
+    assert _run(_payload(home), monkeypatch, capsys, managed=True) is None
+    assert len(gateway) == 1
+
+
+def test_wildcard_without_catalog_keeps_explicit_model_when_source_unavailable(
+    home, gateway, monkeypatch, capsys
+):
+    _install_machine_policy(home, monkeypatch, True, static=False)
+    _publish(True, sources=["other.schema.*", MODEL])
+    monkeypatch.setattr(model_sources, "_expand_wildcard_source", lambda *args: ([], "unavailable"))
+    assert _run(_payload(home), monkeypatch, capsys, managed=True)["model"] == MODEL
+    assert gateway[-1][2] == [(MODEL, "codex")]
 
 
 def test_manual_on_after_global_install_without_routing(home, gateway, monkeypatch, capsys):
