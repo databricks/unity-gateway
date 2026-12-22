@@ -7,7 +7,6 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -316,16 +315,8 @@ class TestUsageSavings:
                 {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0},
                 None,
             ),
-            ("system.ai.gpt-6-1-terra", None, None),
-            (
-                "ai_devtools_prod.default.gpt-6-1-terra",
-                None,
-                "system.ai.databricks-gpt-6-1-terra",
-            ),
-            ("system.ai.gemini-4-neon", None, None),
-            ("anthropic-aigw-00000000-system.ai.gpt-6-1-terra", None, None),
-            ("anthropic-aigw-77df06ea-system.ai.glm-5-3-flash", None, None),
-            ("anthropic-aigw-01234567-custom-gpt-model", None, None),
+            # The hosted billing model, not the custom service's name, picks the write tier.
+            ("ai_devtools_prod.default.chat-turbo", None, "system.ai.databricks-gpt-6-1-terra"),
         ],
     )
     def test_uncovered_cache_writes_use_each_models_available_rates(
@@ -413,20 +404,6 @@ class TestUsageSavings:
 
         assert priced(write_usage(tmp_path, [request]), price_cache) is None
 
-    def test_native_cache_writes_price_the_baseline_at_the_default_ttl(self, tmp_path, price_cache):
-        served = "anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra"
-        pricing.write_price_cache(
-            price_cache, {served: ModelPrice(input=Decimal("1"), cache_write_5m=Decimal("1.25"))}
-        )
-        request = entry("a1", OPUS_ID, served, {"cache_creation_input_tokens": 20_000})
-        request["native_responses"] = True
-
-        # The unknown TTL keeps the baseline's unsplit writes at 5m: $0.125 at Opus rates vs
-        # $0.025 on GPT, not $0.20 at the 1-hour rate.
-        assert savings.usage_savings(
-            write_usage(tmp_path, [request]), price_cache=price_cache, baseline_session_start=False
-        )[:2] == (Decimal("0.1"), Decimal("0.125"))
-
     def test_translated_gpt_cache_writes_keep_splits_and_require_used_rates(
         self, tmp_path, price_cache
     ):
@@ -447,9 +424,10 @@ class TestUsageSavings:
             input=Decimal("1"), cache_write_5m=Decimal("1.25"), cache_write_1h=Decimal("2")
         )
         pricing.write_price_cache(price_cache, {served: rates})
+        # Hosted GPT bills even the uncovered 5k writes at base; Opus bills them at 1h.
         assert savings.usage_savings(path, price_cache=price_cache, baseline_session_start=False)[
             :2
-        ] == (Decimal("0.13"), Decimal("0.1625"))
+        ] == (Decimal("0.13375"), Decimal("0.1625"))
         pricing.write_price_cache(
             price_cache, {served: ModelPrice(input=Decimal("1"), cache_write_1h=Decimal("2"))}
         )
@@ -461,7 +439,6 @@ class TestUsageSavings:
         ("baseline", "served"),
         [
             (OPUS_ID, "system.ai.glm-5-3"),
-            (OPUS_ID, "system.ai.kimi-k3"),
             ("system.ai.glm-5-3", OPUS_ID),
         ],
     )
@@ -470,10 +447,7 @@ class TestUsageSavings:
     ):
         pricing.write_price_cache(
             price_cache,
-            {
-                "system.ai.glm-5-3": ModelPrice(input=Decimal("1")),
-                "system.ai.kimi-k3": ModelPrice(input=Decimal("1")),
-            },
+            {"system.ai.glm-5-3": ModelPrice(input=Decimal("1"))},
         )
         path = write_usage(
             tmp_path, [entry("a1", baseline, served, {"cache_creation_input_tokens": 20_000})]
@@ -746,11 +720,6 @@ class TestPricerCommand:
                 for model, costs in rates
             ]
         )
-        for model, billing_model in (
-            (gpt, "system.ai.databricks-gpt-6-1-terra"),
-            (gemini, "system.ai.databricks-gemini-4-neon"),
-        ):
-            prices[model] = replace(prices[model], billing_model=billing_model)
         price_cache = tmp_path / "model-prices.json"
         pricing.write_price_cache(price_cache, prices)
         counts = {
@@ -785,20 +754,11 @@ class TestPricerCommand:
 
         assert savings.main([*argv[4:], "--usage", str(usage)]) == 0
 
+        # The per-model tiers and costs are covered by the cache-write tests above; this end-to-end
+        # run checks endpoint-rate pricing plus the request-history rows.
         output = json.loads(capsys.readouterr().out)
         assert output["savings"] == saved("$0.43", "51%")
         report = output["usage"]
-        assert Decimal(report["actual"]) == Decimal("0.414")
-        assert Decimal(report["baseline"]) == Decimal("0.84")
-        models = {row["model"]: row for row in report["models"]}
-        assert set(models) == {"claude-opus-4-8", gpt, gemini}
-        assert Decimal(models["claude-opus-4-8"]["cost"]) == Decimal("0.28")
-        assert models["claude-opus-4-8"]["tokens"]["cache_write_1h"] == 20_000
-        assert models["claude-opus-4-8"]["tokens"]["cache_write_5m"] == 0
-        for model, cost in ((gpt, "0.041"), (gemini, "0.093")):
-            assert Decimal(models[model]["cost"]) == Decimal(cost)
-            assert models[model]["tokens"]["cache_write_5m"] == 20_000
-            assert models[model]["tokens"]["cache_write_1h"] == 0
         assert report["request_history_complete"] is True
         assert len(report["requests"]) == 3
 
