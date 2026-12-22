@@ -57,10 +57,16 @@ def clean_environment(home: Path) -> dict[str, str]:
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
         "REQUESTS_CA_BUNDLE",
+        "CODEX_CA_CERTIFICATE",
         "NODE_EXTRA_CA_CERTS",
         "HTTPS_PROXY",
         "HTTP_PROXY",
+        "ALL_PROXY",
         "NO_PROXY",
+        "https_proxy",
+        "http_proxy",
+        "no_proxy",
+        "UG_TLS_TRUST_STORE",
         # Public package downloads can be shared without inheriting npm auth or settings.
         "NPM_CONFIG_CACHE",
         # ug's background service is installed with the session's systemd user manager or, on
@@ -69,6 +75,14 @@ def clean_environment(home: Path) -> dict[str, str]:
         "DBUS_SESSION_BUS_ADDRESS",
         "USERNAME",
         "USERDOMAIN",
+        "UG_MOCK_LLM_URL",
+        "UG_MOCK_LLM_MODE",
+        "UG_MOCK_LLM_STATE_DIR",
+        "UG_MOCK_WHITELIST",
+        "UG_MOCK_STRICT",
+        "UG_MOCK_CA_CERT",
+        "UG_MOCK_CA_BUNDLE",
+        "UG_MOCK_CA_SPKI",
     )
     env = {key: os.environ[key] for key in keep if key in os.environ}
     env.update(

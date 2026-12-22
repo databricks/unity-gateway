@@ -20,6 +20,12 @@ SCRIPT = ROOT / "scripts" / "ci_time_budget.py"
 BUDGETS = ROOT / ".github" / "ci-time-budgets.json"
 
 
+@pytest.fixture(autouse=True)
+def _default_budget_multiplier(monkeypatch):
+    # CI may export a budget multiplier for the jobs themselves; these tests pin the 1x limits.
+    monkeypatch.delenv("UG_CI_TIME_BUDGET_MULTIPLIER", raising=False)
+
+
 def _workflow_jobs(name):
     source = (WORKFLOWS / name).read_text(encoding="utf-8")
     return dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", source))
@@ -673,6 +679,40 @@ def test_every_integration_matrix_variant_has_a_budget():
         for version in versions.split(",")
     }
     assert set(budgets["publish-skills-test"]["tests"]) == expected_publishers
+
+
+@pytest.mark.parametrize(("multiplier", "exit_code"), [("", 1), ("1", 1), ("2", 0)])
+def test_time_budget_multiplier_scales_every_limit(tmp_path, multiplier, exit_code):
+    budgets = tmp_path / "budgets.json"
+    budgets.write_text(
+        json.dumps({"ci": {"sample": {"sample": {"setup": 10, "run": 20, "total": 30}}}})
+    )
+    env = {**os.environ, "UG_CI_TIME_BUDGET_MULTIPLIER": multiplier}
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(budgets),
+            "--workflow",
+            "ci",
+            "--job",
+            "sample",
+            "--name",
+            "sample",
+            "--started",
+            "100",
+            "--run-started",
+            "110",
+            "--ended",
+            "145",
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == exit_code, result.stdout + result.stderr
 
 
 def test_budget_steps_do_not_inherit_job_level_secrets():

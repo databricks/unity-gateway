@@ -1,0 +1,43 @@
+name: Start loopback Mock LLM server
+description: Starts the plain-HTTP loopback Mock LLM proxy on 127.0.0.1 and exports UG_MOCK_LLM_URL
+
+inputs:
+  upstream:
+    description: Default Databricks workspace URL for forwarding non-inference /ai-gateway/ requests
+    default: ''
+    required: false
+  mode:
+    description: Server mode (mock or passthrough)
+    default: mock
+    required: false
+  install_venv_sitecustomize:
+    description: Optional path to a disposable test venv Python executable to equip with proxy sitecustomize.py
+    default: ''
+    required: false
+
+runs:
+  using: composite
+  steps:
+    - name: Start loopback Mock LLM server
+      shell: bash
+      env:
+        MOCK_LLM_UPSTREAM: ${{ inputs.upstream }}
+        MOCK_LLM_MODE: ${{ inputs.mode }}
+        MOCK_LLM_VENV_PYTHON: ${{ inputs.install_venv_sitecustomize }}
+      run: |
+        set -euo pipefail
+        state_dir="$RUNNER_TEMP/ug-mock-llm"
+        extra_args=()
+        if [[ -n "$MOCK_LLM_VENV_PYTHON" ]]; then
+          extra_args+=(--install-venv-sitecustomize "$MOCK_LLM_VENV_PYTHON")
+        fi
+        if command -v uv >/dev/null 2>&1; then
+          uv run --no-project --python 3.12 python scripts/mock_llm/start_loopback.py \
+            --upstream "$MOCK_LLM_UPSTREAM" --mode "$MOCK_LLM_MODE" --state-dir "$state_dir" ${extra_args[@]+"${extra_args[@]}"}
+        elif command -v python3 >/dev/null 2>&1; then
+          python3 scripts/mock_llm/start_loopback.py \
+            --upstream "$MOCK_LLM_UPSTREAM" --mode "$MOCK_LLM_MODE" --state-dir "$state_dir" ${extra_args[@]+"${extra_args[@]}"}
+        else
+          python scripts/mock_llm/start_loopback.py \
+            --upstream "$MOCK_LLM_UPSTREAM" --mode "$MOCK_LLM_MODE" --state-dir "$state_dir" ${extra_args[@]+"${extra_args[@]}"}
+        fi
