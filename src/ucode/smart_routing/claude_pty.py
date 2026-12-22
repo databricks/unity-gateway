@@ -37,7 +37,7 @@ from ucode.smart_routing.claude_hooks import (
     held_prompt_digest,
     held_prompt_record,
 )
-from ucode.smart_routing.prompt_route import run_with_deadline
+from ucode.smart_routing.deadline import run_with_deadline
 from ucode.smart_routing.v2 import ClaudeRoutingSetupError, format_routing_notice
 
 MAX_MODEL_NAME_LEN = 200

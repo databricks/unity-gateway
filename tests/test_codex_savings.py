@@ -336,6 +336,75 @@ def _usd_costs(input_cost, output_cost, cache_read, cache_creation=None):
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
+@pytest.mark.parametrize(
+    "source", ["hosted", "model_service", "mps"], ids=["hosted", "model-service", "mps"]
+)
+def test_identical_endpoint_rates_price_native_cache_writes_for_every_source(
+    events, monkeypatch, source
+):
+    model = {
+        "hosted": "system.ai.gpt-6-luna",
+        "model_service": "team.models.custom",
+        "mps": "team.providers.openai.gpt-6-luna",
+    }[source]
+    rates = [{"model_source": model, "costs": [_usd_costs(2, 10, "0.1", 2.5)]}]
+
+    def get_json(url, _token, **_kwargs):
+        # A custom service's destination is not hosted, so only its own rates can price it.
+        return {
+            "config": {
+                "routing": {
+                    "destinations": [
+                        {
+                            "external_model_config": {"target": {"model": "gpt-6-luna"}},
+                            "traffic_percentage": 100,
+                        }
+                    ]
+                }
+            }
+        }, None
+
+    def post_json(_url, _token, payload, **_kwargs):
+        assert model in payload["model_sources"]
+        return {"endpoint_rates": rates}, None
+
+    monkeypatch.setattr(databricks, "_http_get_json", get_json)
+    monkeypatch.setattr(databricks, "_http_post_json", post_json)
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [model], events.prices)
+    events.open(model=model)
+    events.start()
+    events.response(usage={**USAGE, "cacheWriteInputTokens": 100_000})
+    events.complete()
+    events.start(turn="usage")
+    # .7m*2 + .2m*.1 + .1m*2.5 + .1m*10 = $2.67, with the writes at the source's own 5-minute rate.
+    assert "Actual estimated cost:   $2.6700" in events.account.usage_report("root", "usage")
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_native_cache_writes_stay_unavailable_without_a_five_minute_rate(events, monkeypatch):
+    model = "system.ai.gpt-6-luna"
+    token_costs = [
+        {"token_type": "TOKEN_TYPE_INPUT", "cost": 2},
+        {"token_type": "TOKEN_TYPE_OUTPUT", "cost": 10},
+        {"token_type": "TOKEN_TYPE_CACHE_READ", "cost": "0.1"},
+        {"token_type": "TOKEN_TYPE_CACHE_CREATION_1H", "cost": 4},
+    ]
+    rates = [{"model_source": model, "costs": [{"unit": "USD", "token_costs": token_costs}]}]
+    monkeypatch.setattr(
+        databricks,
+        "_http_post_json",
+        lambda *_args, **_kwargs: ({"endpoint_rates": rates}, None),
+    )
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [model], events.prices)
+    events.open(model=model)
+    events.start()
+    events.response(usage={**USAGE, "cacheWriteInputTokens": 100_000})
+    events.complete()
+    events.start(turn="usage")
+    assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
 def test_external_custom_service_prices_from_its_own_discounted_rate(events, monkeypatch):
     custom = "team.models.external"
 
@@ -691,8 +760,13 @@ def test_unknown_native_cache_write_ttl_is_not_guessed_from_prices(events, model
     )
     write_price_cache(events.prices, {MAIN: price, model: price})
     events.spawn(model=model)
-    events.child_turn(usage={**USAGE, "cacheWriteInputTokens": 1})
-    assert events.display()["savings"] is None
+    events.child_turn(usage={**USAGE, "cacheWriteInputTokens": 100_000})
+    events.complete()
+    events.start(turn="usage")
+    # Native Responses has no TTL, so its writes bill at the 5-minute rate, never 1h.
+    # 700,000 input at $1 + 200,000 reads at $0.5 + 100,000 writes at $1.25 + 100,000 output at $2
+    # = $1.1250; at the 1-hour rate the writes would cost $1.1500.
+    assert "Actual estimated cost:   $1.1250" in events.account.usage_report("root", "usage")
 
 
 def test_missing_native_model_with_cache_writes_hides_previous_savings(events):
@@ -1580,9 +1654,11 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     started = threading.Event()
     stop = threading.Event()
     finished = threading.Event()
+    get_paths = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
             # The query endpoint answers 404 while its flag is off; the trickling GET follows.
             self.send_response(404)
             self.send_header("Content-Length", "0")
@@ -1590,6 +1666,7 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
             self.close_connection = True
 
         def do_GET(self):
+            get_paths.append(self.path)
             self.send_response(200)
             self.end_headers()
             started.set()
@@ -1615,10 +1692,18 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     controls = tmp_path / "env.json"
     controls.write_text("{}")
     writes = SessionFileWrites()
+    workspace = f"http://127.0.0.1:{server.server_port}"
     try:
+        # Keep one-time HTTP client initialization outside the short refresh budget.
+        _, reason = databricks._http_post_json(
+            f"{workspace}{databricks._ENDPOINT_RATES_QUERY_API_PATH}",
+            "token",
+            {"model_sources": [model]},
+        )
+        assert reason is not None and reason.startswith("HTTP 404")
         before = time.monotonic()
         with v2._codex_savings_launch(
-            {"workspace": f"http://127.0.0.1:{server.server_port}"},
+            {"workspace": workspace},
             controls,
             "token",
             [model],
@@ -1631,6 +1716,12 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
             # metadata or rates responses that keep sending bytes.
             assert elapsed < 1
             assert started.wait(1)
+            expected_path = (
+                databricks._LEGACY_ENDPOINT_RATES_API_PATH
+                if model.startswith("system.ai.")
+                else "/api/2.1/unity-catalog/model-services/"
+            )
+            assert any(path.startswith(expected_path) for path in get_paths)
         assert refresh is not None
         # End the trickling response before teardown so the abandoned refresh finishes and
         # cannot publish after close or leak into later tests.
@@ -1820,6 +1911,48 @@ def test_bounded_price_refresh_reserves_time_for_hosted_rates(
             break
     if custom_count:
         assert set(custom) <= previous
+
+
+def test_app_server_refetches_a_v3_price_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
+    cache = price_cache_path(v2.APP_DIR / "price-cache", WORKSPACE)
+    cache.parent.mkdir(parents=True)
+    cache.write_text(
+        json.dumps(
+            {
+                "version": 3,
+                "models": {pricing.model_key(MAIN): {"input": "9", "fetched_at": time.time()}},
+            }
+        )
+    )
+    requests = []
+
+    def rates(_workspace, _token, models, **_kwargs):
+        requests.extend(models)
+        return [
+            {"model_service": model, "costs": [_usd_costs(1, 2, "0.5")]} for model in models
+        ], None
+
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    writes = SessionFileWrites()
+    try:
+        with v2._codex_savings_launch(
+            {"workspace": WORKSPACE},
+            controls,
+            "token",
+            [MAIN],
+            interactive=False,
+            prompt_route_launch=True,
+            file_writes=writes,
+        ):
+            pass
+    finally:
+        writes.close()
+    assert requests == [v2.savings_model_service(MAIN)]
+    assert read_price_cache(cache)[pricing.model_key(MAIN)].input == Decimal(1)
 
 
 def test_orchestrated_app_server_reuses_prices_across_launches(tmp_path, monkeypatch):

@@ -1322,13 +1322,18 @@ def note_subagent_start(payload: object, *, agent: str) -> None:
         _record_spawn_id(payload, payload.get("agent_id"))
 
 
+_SPAWN_HISTORY_LOCK_TIMEOUT_S = 2.0
+
+
 def _record_spawn_id(payload: dict, spawn_id: object) -> None:
     path = _session_file(payload, "spawned-tool-uses")
     if not isinstance(spawn_id, str) or not spawn_id or path is None:
         return
     try:
         with path.with_name(path.name + ".lock").open("a+") as lock:
-            acquire_exclusive_file_lock(lock)
+            # A held lock must not stall the hook past its registered limit; a skipped record
+            # only loses one spawn id from the history.
+            acquire_exclusive_file_lock(lock, timeout=_SPAWN_HISTORY_LOCK_TIMEOUT_S)
             try:
                 try:
                     entries = path.read_text(encoding="utf-8").splitlines()
@@ -1524,6 +1529,7 @@ def record_codex_first_prompt_decision(
         "explanation": decision.explanation if decision else None,
         "route_options": list(decision.route_options) if decision else [],
         "reasoning_effort": decision.reasoning_effort if decision else None,
+        "canonical_model": decision.canonical_model if decision else None,
     }
     with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
         _write_private_text(path, json.dumps(state))
@@ -1540,6 +1546,7 @@ def _first_prompt_decision_matches(state: object, prompt: str) -> bool:
         and (
             state.get("reasoning_effort") is None or isinstance(state.get("reasoning_effort"), str)
         )
+        and (state.get("canonical_model") is None or isinstance(state.get("canonical_model"), str))
     )
 
 
@@ -1709,6 +1716,7 @@ def prompt_route_output(
     route_options=(),
     explanation: dict | None = None,
     reasoning_effort: str | None = None,
+    canonical_model: str | None = None,
     brief_environment: Mapping[str, str] | None,
     prompt_route_revision: bool = False,
 ):
@@ -1783,6 +1791,7 @@ def prompt_route_output(
                     "reasoning_effort": reasoning_effort
                     if isinstance(reasoning_effort, str) and reasoning_effort
                     else None,
+                    "canonical_model": canonical_model or None,
                 }
             ),
         )
@@ -1942,6 +1951,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
                 route_options=handoff["route_options"],
                 explanation=handoff.get("explanation"),
                 reasoning_effort=handoff.get("reasoning_effort"),
+                canonical_model=handoff.get("canonical_model"),
                 brief_environment=brief_environment,
                 prompt_route_revision=prompt_route_revision,
             )
@@ -1967,6 +1977,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             route_options=decision.route_options if decision else (),
             explanation=decision.explanation if decision else None,
             reasoning_effort=decision.reasoning_effort if decision else None,
+            canonical_model=decision.canonical_model if decision else None,
             brief_environment=brief_environment,
             prompt_route_revision=prompt_route_revision,
         )
@@ -2153,12 +2164,14 @@ def pinned_pick(
     except (OSError, UnicodeError, ValueError, TypeError) as error:
         _log_state_failure("owner pin read", error)
         return None
+    canonical_model = pick.get("canonical_model")
     return routing.RoutingDecision(
         model=model,
         rationale=str(pick.get("rationale") or ""),
         explanation=routing.stored_explanation(pick.get("explanation"), payload),
         route_options=route_options,
         reasoning_effort=effort,
+        canonical_model=canonical_model if isinstance(canonical_model, str) else None,
     )
 
 
@@ -2170,8 +2183,12 @@ def record_owner_pick(
     task_sha256: str | None = None,
     request_cache: dict[str, str | None] | None = None,
     persist_guarded: bool = False,
+    deadline: float | None = None,
 ) -> RoutingDecision | None:
     """Publish one complete owner pick, replacing only a verified obsolete task's pick.
+
+    ``deadline`` bounds the wait for the pick lock: a contended lock past the spawn's
+    deadline publishes nothing, so no record outlives the pick the caller discards.
 
     ``persist_guarded`` stores the pick without the decision's request-derived
     text — a composed brief's rationale and explanation — while the returned
@@ -2190,8 +2207,14 @@ def record_owner_pick(
         return None
     try:
         with path.with_name(path.name + ".lock").open("a+") as lock:
-            acquire_exclusive_file_lock(lock)
+            acquire_exclusive_file_lock(
+                lock,
+                timeout=None if deadline is None else max(0.0, deadline - time.monotonic()),
+            )
             try:
+                # A free lock accepts a zero timeout, so the deadline is checked once it is held.
+                if deadline is not None and time.monotonic() >= deadline:
+                    return None
                 if task_sha256 is not None and task_sha256 != owner_task_digest(payload):
                     return None
                 previous = pinned_pick(payload, agent=agent, request_cache=request_cache)
@@ -2217,6 +2240,11 @@ def record_owner_pick(
                         else {}
                     ),
                     "route_options": persisted.route_options,
+                    **(
+                        {"canonical_model": decision.canonical_model}
+                        if decision.canonical_model
+                        else {}
+                    ),
                     **(
                         {"reasoning_effort": decision.reasoning_effort}
                         if decision.reasoning_effort

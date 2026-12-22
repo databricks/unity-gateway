@@ -35,7 +35,14 @@ SELECTED = "[›❯>]"
 
 def claude_workspace_trust_dialog_shown(screen: str, cwd: PurePath) -> bool:
     """Match the disposable project's full path even when the terminal wraps it."""
-    return "Accessing workspace:" in screen and "".join(str(cwd).split()) in "".join(screen.split())
+    # Claude Code 2.1.353 renamed the header from "Accessing workspace:" to
+    # "Trust this folder?" (same options and default). Requiring "No, exit"
+    # keeps Codex's own "Trust this folder? ..." dialog from matching.
+    return (
+        ("Accessing workspace:" in screen or "Trust this folder?" in screen)
+        and "No, exit" in screen
+        and "".join(str(cwd).split()) in "".join(screen.split())
+    )
 
 
 def codex_trust_dialog_shown(screen: str, cwd: PurePath) -> bool:
@@ -580,7 +587,12 @@ class AgentTerminal(TerminalProcess):
                 text, self.session.cwd
             ):
                 ready_since = None
-                self.choose("Accessing workspace:", "Yes, I trust this folder")
+                self.choose(
+                    "Accessing workspace:"
+                    if "Accessing workspace:" in text
+                    else "Trust this folder?",
+                    "Yes, I trust this folder",
+                )
                 continue
             if "Hooks need review" in text:
                 ready_since = None
@@ -695,6 +707,7 @@ class AgentTerminal(TerminalProcess):
             if (
                 title in text
                 and "Accessing workspace:" not in text
+                and "Trust this folder?" not in text
                 and "Confirm folder trust" not in text
                 and "loading" not in text.lower()
                 and not re.search(r"(?m)^\s*>\s+You are in\b", text)

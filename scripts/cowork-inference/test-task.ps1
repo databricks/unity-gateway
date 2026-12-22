@@ -59,6 +59,19 @@ if ($Capability -eq 'file') { Initialize-CoworkFolderActivation }
 $evidence = $OutputDirectory
 New-Item -ItemType Directory -Path $evidence -Force | Out-Null
 $report = [ordered]@{ capability = $Capability; passed = $false; submitted = $false }
+$folderDialogName = 'Add folders to this session'
+$folderEvents = $null
+if ($Capability -eq 'file') {
+    try {
+        . "$PSScriptRoot/folder-dialog-events.ps1"
+        $folderEvents = [CoworkFolderDialogEvents]::new($folderDialogName)
+    } catch {
+        $cause = $_.Exception
+        while ($cause.InnerException) { $cause = $cause.InnerException }
+        $report.folderEventStartError = $cause.GetType().Name
+        if ($cause -is [ComponentModel.Win32Exception]) { $report.folderEventStartErrorCode = $cause.NativeErrorCode }
+    }
+}
 $taskPath = Join-Path $env:RUNNER_TEMP "cowork-$Capability-task.json"
 $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
 $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json'
@@ -99,11 +112,20 @@ function Find-Control {
     return $null
 }
 
+function Get-FolderEventTick {
+    try { return [CoworkFolderDialogEvents]::GetTickCount() }
+    catch { $report.folderEventClockError = $_.Exception.GetType().Name; return $null }
+}
+
 function Wait-Control {
-    param([string[]]$Names, [int]$Seconds = 60, $Root = $script:window, [string]$ControlType = '')
+    param([string[]]$Names, [int]$Seconds = 60, $Root = $script:window, [string]$ControlType = '', [switch]$TrackFolderPicker)
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
-        $control = Find-Control -Names $Names -Root $Root -ControlType $ControlType
+        if ($TrackFolderPicker -and $folderEvents) { $report.folderPickerWait.lastScanStartTick = Get-FolderEventTick }
+        try { $control = Find-Control -Names $Names -Root $Root -ControlType $ControlType }
+        finally {
+            if ($TrackFolderPicker -and $folderEvents) { $report.folderPickerWait.lastScanEndTick = Get-FolderEventTick }
+        }
         if ($control) { return $control }
         Start-Sleep -Milliseconds 500
     } until ([DateTime]::UtcNow -ge $deadline)
@@ -180,7 +202,13 @@ function Select-Folder {
     $desktop = [Windows.Automation.AutomationElement]::RootElement
     Start-Sleep -Seconds 1
     Save-UI 'folder-dialog' -Root $desktop
-    $dialog = Wait-Control -Names @('Add folders to this session') -Seconds 20 -Root $desktop
+    $report.folderPickerWait = [ordered]@{ startedAt = [DateTime]::UtcNow.ToString('o') }
+    if ($folderEvents) { $report.folderPickerWait.startTick = Get-FolderEventTick }
+    try { $dialog = Wait-Control -Names @($folderDialogName) -Seconds 20 -Root $desktop -TrackFolderPicker }
+    finally {
+        $report.folderPickerWait.endedAt = [DateTime]::UtcNow.ToString('o')
+        if ($folderEvents) { $report.folderPickerWait.endTick = Get-FolderEventTick }
+    }
     if (-not [CapabilityWindow]::SetForegroundWindow([IntPtr]$dialog.Current.NativeWindowHandle)) {
         throw 'Could not activate the native folder picker'
     }
@@ -365,6 +393,7 @@ try {
             } finally { $graphics.Dispose(); $bitmap.Dispose() }
         }
     } catch { $report.captureError = $_.Exception.Message }
+    if ($folderEvents) { Set-CoworkFolderEventEvidence -Observer $folderEvents -Report $report }
     $processes = @(Get-Process -Name Claude -ErrorAction SilentlyContinue)
     if (-not $report.passed) {
         $report.desktopProcessCount = $processes.Count

@@ -19,8 +19,9 @@ import ucode.databricks as databricks_mod
 import ucode.managed_config as managed_config_mod
 import ucode.managed_files as managed_files_mod
 import ucode.published_agent_config as machine
-from ucode import ownership
+from ucode import entrypoint, metrics, ownership
 from ucode.agents import claude, codex
+from ucode.constants import UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR
 from ucode.mcp import McpRevertResult
 
 WS = "https://example.cloud.databricks.com"
@@ -306,7 +307,8 @@ class TestClaudeFile:
             "source": {"source": "directory", "path": str(root)}
         }
         assert doc["enabledPlugins"][claude.CLAUDE_ROUTER_MOD_ID] is True
-        assert doc["prependPlugins"] == [claude.CLAUDE_ROUTER_MOD_ID, "sec-default@builtin"]
+        assert doc["prependPlugins"] == ["sec-default@builtin"]
+        assert doc["appendPlugins"] == [claude.CLAUDE_ROUTER_MOD_ID]
         assert claude.CLAUDE_HEADER_MOD_ID not in doc["enabledPlugins"]
         mod_files = list(claude.managed_mod_files(root))
         assert set(mod_files).issubset(plan.files)
@@ -315,18 +317,14 @@ class TestClaudeFile:
         assert recorded.index(settings) < min(recorded.index(path) for path in mod_files)
 
     def test_an_admin_prepend_list_keeps_its_entries_the_guard_and_no_duplicates(self):
-        """The recipe mod joins an administrator's `prependPlugins` without displacing it, and a
-        set list still names the built-in guard, which an admin's list may omit."""
+        """Keep the admin's entries and guard while placing the recipe in the append tier."""
         cases = (
-            # The admin's entries stay ahead of ug's, and the guard ug adds is no duplicate.
-            (
-                ["acme-guard@acme"],
-                ["acme-guard@acme", claude.CLAUDE_ROUTER_MOD_ID, "sec-default@builtin"],
-            ),
+            (["acme-guard@acme"], ["acme-guard@acme", "sec-default@builtin"]),
             (
                 ["sec-default@builtin", "acme-guard@acme"],
-                ["sec-default@builtin", "acme-guard@acme", claude.CLAUDE_ROUTER_MOD_ID],
+                ["sec-default@builtin", "acme-guard@acme"],
             ),
+            ([claude.CLAUDE_ROUTER_MOD_ID], ["sec-default@builtin"]),
         )
         for admin_list, expected in cases:
             manifest = _manifest(
@@ -338,6 +336,13 @@ class TestClaudeFile:
             )
             doc = machine.build_claude(manifest, WS).doc
             assert doc["prependPlugins"] == expected
+            assert doc["appendPlugins"] == [claude.CLAUDE_ROUTER_MOD_ID]
+
+    def test_admin_append_precedes_recipe(self):
+        native = {"appendPlugins": [claude.CLAUDE_ROUTER_MOD_ID, "admin@market"]}
+        config = {"claude_code": {"managed_settings": native}}
+        doc = machine.build_claude(_manifest(_raw_config(claude_config=config)), WS).doc
+        assert doc["appendPlugins"] == ["admin@market", claude.CLAUDE_ROUTER_MOD_ID]
 
     def test_every_option_stays_inside_the_ownership_table(self):
         """Coverage: with every UG feature on, compose accepts all of UG's keys."""
@@ -713,6 +718,35 @@ class TestCodexFiles:
         assert (machine.codex_machine_catalog_path() in removals) is earlier_run
         assert any("could not be built locally" in w for w in plan.warnings)
         assert "`ug codex` still applies the list" in " ".join(plan.warnings)
+
+    @pytest.mark.parametrize(
+        ("on_disk", "recorded"),
+        [(False, False), (True, True), (True, False)],
+        ids=["fresh", "earlier-catalog", "catalog-ug-did-not-write"],
+    )
+    def test_skip_env_var_keeps_the_machine_catalog_as_is(self, monkeypatch, on_disk, recorded):
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda *a, **k: pytest.fail("the catalog must not be built"),
+        )
+        monkeypatch.setenv(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+        cat = machine.codex_machine_catalog_path()
+        if on_disk:
+            cat.parent.mkdir(parents=True)
+            cat.write_text('{"models": [{"slug": "cat.sch.gpt-a"}]}\n')
+        previous = {"agents": {"codex": {"paths": [str(cat)]}}} if recorded else None
+        [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, previous)
+        config = tomllib.loads(plan.files[managed_files_mod.CODEX_SYSTEM_CONFIG_PATH])
+        if recorded:
+            # The earlier catalog stays named, byte for byte, and the marker still records it.
+            assert config["model_catalog_json"] == str(cat)
+            assert machine.file_action(cat, plan.files[cat]) == machine.UNCHANGED
+            assert cat in machine._written_paths(plan)
+        else:
+            # Only a catalog an earlier run wrote is kept, so config.toml names none.
+            assert "model_catalog_json" not in config
+            assert cat not in plan.files
 
     def test_the_marker_records_the_files_and_revert_removes_them(
         self, monkeypatch, writes, catalog
@@ -1246,8 +1280,9 @@ class TestRun:
         assert exc.value.code == machine.EXIT_PRIVILEGES
 
     def test_agents_default_to_every_managed_agent_and_reject_others(self):
-        assert machine.parse_agents(None) == ["claude", "codex", "kilo"]
+        assert machine.parse_agents(None) == ["claude", "codex", "kilo", "opencode"]
         assert machine.parse_agents("kilo-code") == ["kilo"]
+        assert machine.parse_agents("open-code") == ["opencode"]
         with pytest.raises(machine.ManagedRunError) as exc:
             machine.parse_agents("gemini")
         assert exc.value.code == machine.EXIT_USAGE
@@ -1370,6 +1405,26 @@ class TestGlobalCli:
         assert credentials and all(credential == (WS, profile) for credential in credentials)
         assert global_cli == [{"workspace": WS, "profile": profile}]
         assert not managed_files_mod.machine_wide_only()
+
+    def test_published_config_records_configure_duration(
+        self, monkeypatch, writes, global_cli, metrics_recorder
+    ):
+        raw = _raw_config(claude_config={})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        monkeypatch.setattr(machine, "get_databricks_token", lambda *a, **kw: "token")
+        monkeypatch.setenv("UG_ENABLE_METRICS_EXPORT", "1")
+        monkeypatch.setattr(
+            entrypoint.sys,
+            "argv",
+            ["ug", "configure", "--global", "--workspace", WS, "--agents", "claude"],
+        )
+        captured = []
+        monkeypatch.setattr(metrics.Recorder, "flush", lambda self: captured.extend(self.pending))
+        with pytest.raises(SystemExit) as exited:
+            entrypoint.main()
+        assert exited.value.code == 0
+        assert claude.managed_settings_path() in writes[0]
+        assert [n for _, n, _, _ in captured].count(metrics.UG_CONFIGURE_DURATION_MS) == 1
 
     def test_mismatched_profile_host_stops_before_sign_in(self, monkeypatch, writes, global_cli):
         monkeypatch.setattr(
@@ -2623,6 +2678,271 @@ class TestGlobalKilo:
         assert cli_mod.GLOBAL_RUN_TOOLS == machine.MANAGED_AGENTS
 
 
+def _opencode_manifest(managed_config: dict) -> dict:
+    return _manifest(
+        {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_OPENCODE",
+                    "config": {
+                        "default_models": {"default_model": "system.ai.claude-sonnet-5"},
+                        "agent_native_config": {"opencode": {"managed_config": managed_config}},
+                    },
+                }
+            ]
+        }
+    )
+
+
+class TestOrdinaryOpencodeNativeConfig:
+    @pytest.fixture(autouse=True)
+    def native_writes(self, monkeypatch):
+        def replace(path, text):
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        monkeypatch.setattr(managed_files_mod, "_privileged_replace", replace)
+        monkeypatch.setattr(
+            managed_files_mod, "_privileged_remove", lambda path: path.unlink(missing_ok=True)
+        )
+        monkeypatch.setattr(managed_files_mod, "managed_writes_allowed", lambda **kwargs: True)
+        monkeypatch.setattr(managed_files_mod, "_sudo_may_prompt", lambda: False)
+
+    @staticmethod
+    def path() -> Path:
+        return managed_files_mod.OPENCODE_SYSTEM_CONFIG_PATHS[managed_files_mod.OS.LINUX]
+
+    def state(self, managed_config: dict) -> dict:
+        return {
+            "workspace": WS,
+            "opencode_native_config_manifest": _opencode_manifest(managed_config),
+        }
+
+    @staticmethod
+    def listed_state(sources: list[str], managed_config: dict | None = None) -> dict:
+        config: dict = {"models": {"sources": sources}}
+        if managed_config is not None:
+            config["agent_native_config"] = {"opencode": {"managed_config": managed_config}}
+        manifest = _manifest(
+            {"enabled_agents": [{"agent": "CODING_AGENT_OPENCODE", "config": config}]}
+        )
+        return {"workspace": WS, "opencode_native_config_manifest": manifest}
+
+    LISTED = [
+        "system.ai.claude-sonnet-5-5",
+        "system.ai.gpt-5-5",
+        "system.ai.gemini-3-1-pro",
+        "system.ai.kimi-k3-1-pro",
+    ]
+
+    def test_writes_admin_keys_without_the_keys_ug_owns_v1_or_v2(self, capsys):
+        machine.reconcile_opencode_native_config(
+            self.state(
+                {
+                    "share": "disabled",
+                    "model": "anthropic/claude",
+                    "provider": {
+                        "databricks-anthropic": {"options": {"baseURL": "https://elsewhere"}},
+                        "corp-proxy": {"name": "Corp"},
+                    },
+                    "providers": {
+                        "databricks-oss": {"settings": {"baseURL": "https://elsewhere"}},
+                        "other-v2": {"name": "Other"},
+                    },
+                }
+            )
+        )
+        assert json.loads(self.path().read_text()) == {
+            "share": "disabled",
+            "provider": {"corp-proxy": {"name": "Corp"}},
+            "providers": {"other-v2": {"name": "Other"}},
+        }
+        warnings = capsys.readouterr().out
+        assert "Skipped managed OpenCode setting model" in warnings
+        assert "provider.databricks-anthropic.options.baseURL" in warnings
+        assert "providers.databricks-oss.settings.baseURL" in warnings
+
+    def test_refresh_and_removal_keep_settings_ug_did_not_write(self):
+        path = self.path()
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"autoupdate": False, "share": "manual"}))
+        machine.reconcile_opencode_native_config(self.state({"share": "disabled"}))
+        assert json.loads(path.read_text()) == {"autoupdate": False, "share": "disabled"}
+        machine.reconcile_opencode_native_config({"workspace": WS})
+        assert json.loads(path.read_text()) == {"autoupdate": False}
+
+    def test_revert_removes_a_file_ug_created(self):
+        machine.reconcile_opencode_native_config(self.state({"share": "disabled"}))
+        assert self.path().exists()
+        assert machine.revert_opencode_native_config() == "removed"
+        assert not self.path().exists()
+
+    def test_windows_writes_program_data(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(
+            managed_files_mod.system_cross_os, "windows_program_data_dir", lambda: tmp_path / "pd"
+        )
+        machine.reconcile_opencode_native_config(self.state({"share": "disabled"}))
+        written = tmp_path / "pd" / "opencode" / "opencode.json"
+        assert json.loads(written.read_text()) == {"share": "disabled"}
+        assert not self.path().exists()
+
+    def test_configure_withdraws_keys_once_opencode_is_no_longer_enabled(self):
+        machine.reconcile_opencode_native_config(self.state({"share": "disabled"}))
+        cli_mod._withdraw_opencode_native_config()
+        assert not self.path().exists()
+
+    @pytest.mark.parametrize("explicit", [True, False], ids=["configure", "launch"])
+    def test_only_an_explicit_configure_writes_the_machine_file(
+        self, monkeypatch, tmp_path, explicit
+    ):
+        from ucode.agents import opencode
+
+        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", tmp_path / "user" / "opencode.json")
+        monkeypatch.setattr(
+            opencode, "OPENCODE_BACKUP_PATH", tmp_path / "user" / "opencode-backup.json"
+        )
+        monkeypatch.setattr(opencode, "save_state", lambda state: None)
+        monkeypatch.setattr(
+            managed_files_mod, "_explicit_managed_command", "ug configure" if explicit else None
+        )
+        state = {
+            **self.state({"share": "disabled"}),
+            "base_urls": {"opencode": {"anthropic": f"{WS}/ai-gateway/anthropic"}},
+            "opencode_models": {"anthropic": ["claude-sonnet"]},
+            "managed_configs": {},
+        }
+        opencode.write_tool_config(state, "claude-sonnet", token="tok")
+        assert self.path().exists() is explicit
+
+    def test_the_admin_list_is_written_as_each_providers_whitelist(self):
+        machine.reconcile_opencode_native_config(
+            self.listed_state(self.LISTED, {"share": "disabled"})
+        )
+        assert json.loads(self.path().read_text()) == {
+            "share": "disabled",
+            "provider": {
+                "databricks-anthropic": {"whitelist": ["system.ai.claude-sonnet-5-5"]},
+                "databricks-google": {"whitelist": ["system.ai.gemini-3-1-pro"]},
+                "databricks-oss": {"whitelist": ["system.ai.kimi-k3-1-pro"]},
+                "databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]},
+            },
+        }
+        assert machine.opencode_allow_list_installed() is True
+        assert machine.opencode_system_config_overrides_gateway() is False
+
+    def test_global_expands_wildcards_before_writing_the_allow_list(self, monkeypatch):
+        import ucode.databricks as db_mod
+        from ucode.agents import model_sources
+
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_a, **_k: "tok")
+        monkeypatch.setattr(
+            model_sources,
+            "list_model_service_entries",
+            lambda *_a, **_k: ([db_mod.ModelServiceEntry("main.default.gpt-5-5")], None),
+        )
+        managed = _manifest(
+            {
+                "enabled_agents": [
+                    {
+                        "agent": "CODING_AGENT_OPENCODE",
+                        "config": {"models": {"sources": ["main.default.*"]}},
+                    }
+                ]
+            }
+        )
+        assert cli_mod._apply_opencode_native_config_machine_wide(managed, {"workspace": WS})
+        assert json.loads(self.path().read_text())["provider"]["databricks-openai"] == {
+            "whitelist": ["main.default.gpt-5-5"]
+        }
+
+    def test_user_scope_writes_no_machine_file(self, monkeypatch):
+        monkeypatch.setattr(managed_files_mod, "_config_scope", "user")
+        assert not machine.reconcile_opencode_native_config(self.listed_state(self.LISTED))
+        assert not self.path().exists()
+
+    @pytest.mark.parametrize("installed", [True, False], ids=["installed", "not-installed"])
+    def test_unservable_warning_says_no_models_only_when_the_allow_list_is_installed(
+        self, capsys, installed
+    ):
+        if installed:
+            machine.reconcile_opencode_native_config(self.listed_state(["system.ai.gpt-oss-120b"]))
+        cli_mod._warn_unservable_managed_models("opencode", ["system.ai.gpt-oss-120b"])
+        output = " ".join(capsys.readouterr().out.split())
+        assert ("OpenCode offers no Databricks models" in output) is installed
+        assert ("your discovered models stay available" in output) is not installed
+
+
+class TestGlobalOpencode:
+    @staticmethod
+    def path() -> Path:
+        return managed_files_mod.OPENCODE_SYSTEM_CONFIG_PATHS[managed_files_mod.OS.LINUX]
+
+    @pytest.fixture(autouse=True)
+    def linux(self, monkeypatch):
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+
+    def plan(self, manifest: dict, previous: dict | None = None) -> machine.AgentPlan:
+        (plan,) = machine.plan_agents(manifest, WS, ["opencode"], {}, previous)
+        return plan
+
+    def test_writes_only_the_admin_keys(self):
+        plan = self.plan(_opencode_manifest({"share": "disabled", "model": "anthropic/claude"}))
+        assert plan.outcome == "written"
+        assert json.loads(plan.files[self.path()]) == {"share": "disabled"}
+        ((_, composed),) = plan.reports
+        assert (ownership.SKIPPED, "model") in [(i.outcome, i.path) for i in composed.items]
+
+    def test_nothing_to_write_records_no_path(self):
+        plan = self.plan(_opencode_manifest({}))
+        assert plan.files == {}
+        assert machine._next_state(WS, [plan], None)["agents"]["opencode"] == {"paths": []}
+
+    def test_dropping_opencode_removes_only_a_file_ug_wrote(self):
+        previous = {"agents": {"opencode": {"paths": [str(self.path())]}}}
+        assert self.plan({"enabled_agents": {}}, previous).files == {self.path(): None}
+        assert self.plan(_opencode_manifest({}), previous).files == {self.path(): None}
+        unrecorded = {"agents": {"opencode": {"paths": []}}}
+        assert self.plan({"enabled_agents": {}}, unrecorded).files == {}
+
+    def test_model_list_writes_provider_whitelists(self):
+        manifest = _manifest(
+            {
+                "enabled_agents": [
+                    {
+                        "agent": "CODING_AGENT_OPENCODE",
+                        "config": {
+                            "models": {
+                                "sources": [
+                                    "system.ai.claude-sonnet-5-5",
+                                    "system.ai.gpt-5-5",
+                                ]
+                            },
+                            "agent_native_config": {
+                                "opencode": {"managed_config": {"share": "disabled"}}
+                            },
+                        },
+                    }
+                ]
+            }
+        )
+        plan = self.plan(manifest)
+        assert plan.outcome == "written"
+        assert json.loads(plan.files[self.path()]) == {
+            "share": "disabled",
+            "provider": {
+                "databricks-anthropic": {"whitelist": ["system.ai.claude-sonnet-5-5"]},
+                "databricks-google": {"whitelist": []},
+                "databricks-oss": {"whitelist": []},
+                "databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]},
+            },
+        }
+
+
 class TestOrdinaryCodexNativeConfig:
     @pytest.fixture(autouse=True)
     def native_writes(self, monkeypatch):
@@ -2650,6 +2970,190 @@ class TestOrdinaryCodexNativeConfig:
             "workspace": WS,
             "codex_native_config_manifest": _manifest(_raw_config(codex_config={"codex": native})),
         }
+
+    @pytest.mark.parametrize(
+        ("scope", "admin", "enabled", "expect_hooks"),
+        [
+            ("global", True, True, True),
+            ("global", False, True, False),
+            ("user", True, True, False),
+            ("global", True, False, False),
+        ],
+        ids=["bare-admin", "bare-unprivileged", "user", "routing-off"],
+    )
+    def test_configure_routing_hooks_require_admin_and_workspace_opt_in(
+        self, monkeypatch, tmp_path, scope, admin, enabled, expect_hooks
+    ):
+        from ucode.managed_resolve import resolve_state
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: admin)
+        monkeypatch.setattr(managed_files_mod, "_config_scope", scope)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        calls = []
+        monkeypatch.setattr(
+            codex_admin,
+            "_runtime",
+            lambda: calls.append(True) or ("/opt/ug/bin/python", "/usr/bin/databricks"),
+        )
+        manifest = _manifest(_raw_config(codex_config={"smart_routing": {"enabled": enabled}}))
+        codex.write_tool_config(resolve_state(manifest, {"workspace": WS}, "codex"))
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        doc = tomllib.loads(path.read_text()) if path.exists() else {}
+        assert ("hooks" in doc) is expect_hooks
+        assert bool(calls) is expect_hooks
+
+    def test_admin_configure_removes_hooks_when_routing_is_disabled(self, monkeypatch):
+        from ucode.managed_resolve import resolve_state
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(
+            codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+        )
+        enabled = _manifest(_raw_config(codex_config={"smart_routing": {"enabled": True}}))
+        disabled = _manifest(_raw_config(codex_config={"smart_routing": {"enabled": False}}))
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        foreign = {"hooks": [{"type": "command", "command": "/admin/check"}]}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(tomlkit.dumps({"hooks": {"PreToolUse": [foreign]}}))
+        machine.reconcile_codex_native_config(resolve_state(enabled, {"workspace": WS}, "codex"))
+        assert foreign in tomllib.loads(path.read_text())["hooks"]["PreToolUse"]
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: False)
+        machine.reconcile_codex_native_config(resolve_state(disabled, {"workspace": WS}, "codex"))
+        assert "hooks" in tomllib.loads(path.read_text())
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        machine.reconcile_codex_native_config(resolve_state(disabled, {"workspace": WS}, "codex"))
+        assert tomllib.loads(path.read_text())["hooks"] == {"PreToolUse": [foreign]}
+
+    def test_unsafe_runtime_does_not_break_ordinary_configure(self, monkeypatch):
+        from ucode.managed_resolve import resolve_state
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+
+        def reject_runtime():
+            raise RuntimeError("unsafe runtime")
+
+        monkeypatch.setattr(codex_admin, "_runtime", reject_runtime)
+        manifest = _manifest(_raw_config(codex_config={"smart_routing": {"enabled": True}}))
+        machine.reconcile_codex_native_config(resolve_state(manifest, {"workspace": WS}, "codex"))
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        assert not path.exists() or "hooks" not in tomllib.loads(path.read_text())
+
+    def test_invalid_workspace_hooks_leave_last_policy_intact(self, monkeypatch):
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(
+            codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+        )
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        policy = "allow_managed_hooks_only = true\n"
+        path.write_text(policy)
+        state = self.state(requirements={"hooks": {"UserPromptSubmit": "invalid"}})
+        state["codex_native_config_manifest"]["enabled_agents"]["codex"][
+            "smart_routing_enabled"
+        ] = True
+        with pytest.raises(
+            machine.ManagedRunError, match=r"hooks\.UserPromptSubmit must be an array"
+        ):
+            machine.reconcile_codex_native_config(state)
+        assert path.read_text() == policy
+
+    def test_unprivileged_configure_does_not_promote_workspace_hooks(self, monkeypatch):
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: False)
+        state = self.state(
+            requirements={
+                "hooks": {
+                    "SessionStart": [{"hooks": [{"type": "command", "command": "/tmp/untrusted"}]}]
+                }
+            }
+        )
+        machine.reconcile_codex_native_config(state)
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        assert not path.exists() or "hooks" not in tomllib.loads(path.read_text())
+
+    def test_unprivileged_configure_preserves_admin_hook_restrictions(self, monkeypatch):
+        from ucode.managed_resolve import resolve_state
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(
+            codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+        )
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "smart_routing": {"enabled": True},
+                    "codex": {
+                        "requirements": {
+                            "allow_managed_hooks_only": True,
+                            "features": {"hooks": False},
+                            "hooks": {
+                                "PreToolUse": [
+                                    {"hooks": [{"type": "command", "command": "/admin/check"}]}
+                                ]
+                            },
+                        },
+                    },
+                }
+            )
+        )
+        state = resolve_state(manifest, {"workspace": WS}, "codex")
+        machine.reconcile_codex_native_config(state)
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        original = tomllib.loads(path.read_text())
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: False)
+        machine.reconcile_codex_native_config(state)
+
+        updated = tomllib.loads(path.read_text())
+        assert updated["allow_managed_hooks_only"] is True
+        assert updated["features"]["hooks"] is False
+        assert updated["hooks"] == original["hooks"]
+
+    @pytest.mark.parametrize(
+        ("scope", "admin", "expected"),
+        [([], True, True), ([], False, False), (["--user"], True, False)],
+    )
+    def test_public_configure_routes_workspace_opt_in_to_writer(
+        self, monkeypatch, tmp_path, scope, admin, expected
+    ):
+        from ucode.smart_routing import codex_admin
+
+        manifest = _manifest(_raw_config(codex_config={"smart_routing": {"enabled": True}}))
+        state = {"workspace": WS}
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: admin)
+        monkeypatch.setattr(
+            codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+        )
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
+        monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (manifest, False))
+
+        def configure(tool, resolved, **kwargs):
+            codex.write_tool_config(resolved)
+            return resolved
+
+        monkeypatch.setattr(cli_mod, "configure_single_tool", configure)
+        monkeypatch.setattr(cli_mod, "_configure_managed_mcp_servers", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "_configure_managed_skills", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "install_databricks_ai_tools_for_agents", lambda *a, **k: None)
+        result = CliRunner().invoke(
+            cli_mod.app, ["configure", *scope, "--agent", "codex", "--workspace", WS]
+        )
+        assert result.exit_code == 0, result.output
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        doc = tomllib.loads(path.read_text()) if path.exists() else {}
+        assert ("hooks" in doc) is expected
 
     def test_ordinary_writer_delivers_native_defaults_and_requirements(self, monkeypatch, tmp_path):
         monkeypatch.setattr(codex, "_explicit_configure", True)
@@ -3961,3 +4465,87 @@ class TestWindowsPublishedAgentConfig:
         assert not any(
             path.exists() for path in (claude_file, codex_req, codex_cfg, policy, marker)
         )
+
+
+def test_published_codex_hooks_rebuild_from_current_admin_config(monkeypatch):
+    from ucode.smart_routing import codex_admin
+
+    monkeypatch.setattr(
+        codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+    )
+    foreign = {"hooks": [{"type": "command", "command": "/admin/check"}]}
+    manifest = {
+        "enabled_agents": {
+            "codex": {
+                "smart_routing_enabled": True,
+                "codex": {
+                    "requirements": {
+                        "allow_managed_hooks_only": True,
+                        "features": {"hooks": False},
+                        "hooks": {"PreToolUse": [foreign]},
+                    }
+                },
+            }
+        }
+    }
+    first, _ = machine.build_codex(manifest, WS, published_hooks=True)
+    assert first.doc["allow_managed_hooks_only"] is True
+    assert first.doc["features"]["hooks"] is False
+    assert first.doc["hooks"]["PreToolUse"][0] == foreign
+    assert (
+        first.doc["hooks"]["PreToolUse"][1:]
+        == codex_admin.hook_groups("/opt/ug/bin/python", "/usr/bin/databricks")["PreToolUse"]
+    )
+    manifest["enabled_agents"]["codex"]["codex"]["requirements"]["hooks"] = {}
+    refreshed, _ = machine.build_codex(manifest, WS, published_hooks=True)
+    assert foreign not in refreshed.doc["hooks"]["PreToolUse"]
+    assert machine.build_codex(manifest, WS)[0].doc.get("hooks") == {}
+
+
+@pytest.mark.parametrize("enabled", [True, False, None])
+def test_published_plan_emits_managed_codex_hooks(monkeypatch, enabled):
+    from ucode.smart_routing import codex_admin
+
+    monkeypatch.setattr(
+        codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+    )
+    manifest = {"enabled_agents": {"codex": {"smart_routing_enabled": enabled}}}
+    [plan] = machine.plan_agents(manifest, WS, ["codex"], {}, None)
+    requirements = tomllib.loads(plan.files[managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH])
+    if enabled:
+        assert requirements["hooks"] == codex_admin.hook_groups(
+            "/opt/ug/bin/python", "/usr/bin/databricks"
+        )
+    else:
+        assert "hooks" not in requirements
+
+
+def test_published_plan_rejects_unsafe_hook_runtime(monkeypatch):
+    from ucode.smart_routing import codex_admin
+
+    def reject_runtime():
+        raise RuntimeError("unsafe runtime")
+
+    monkeypatch.setattr(codex_admin, "_runtime", reject_runtime)
+    manifest = {"enabled_agents": {"codex": {"smart_routing_enabled": True}}}
+    with pytest.raises(machine.ManagedRunError, match="Cannot provision.*unsafe runtime"):
+        machine.plan_agents(manifest, WS, ["codex"], {}, None)
+
+
+@pytest.mark.parametrize("codex_setting", [{}, {"smart_routing": {"enabled": False}}])
+def test_published_plan_never_checks_runtime_without_codex_opt_in(monkeypatch, codex_setting):
+    from ucode.smart_routing import codex_admin
+
+    def unexpected_runtime():
+        pytest.fail("unrelated configure inspected the protected runtime")
+
+    monkeypatch.setattr(codex_admin, "_runtime", unexpected_runtime)
+    manifest = _manifest(
+        _raw_config(
+            codex_config=codex_setting,
+            claude_config={"smart_routing": {"enabled": True}},
+        )
+    )
+    [plan] = machine.plan_agents(manifest, WS, ["codex"], {}, None)
+    requirements = tomllib.loads(plan.files[managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH])
+    assert "hooks" not in requirements

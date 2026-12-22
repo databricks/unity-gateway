@@ -97,6 +97,10 @@ def managed_otel_tracing_enabled(managed: dict, tool: str) -> bool:
     return _agent_entry(managed, tool).get("otel_tracing_enabled") is True
 
 
+def managed_smart_routing_enabled(managed: dict | None, tool: str) -> bool:
+    return _agent_entry(managed or {}, tool).get("smart_routing_enabled") is True
+
+
 def native_config_section(entry: dict, variant: str, field: str) -> dict | None:
     native = _as_dict(entry.get(variant))
     value = native.get(field)
@@ -135,8 +139,8 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
             # OpenCode and Kilo select `provider/model`, so their state is bucketed by provider
             # rather than flat; Kilo reads OpenCode's `opencode_models` view. No override when
             # nothing buckets: an empty dict would replace the developer's own models, leaving the
-            # agent with none at all. Kilo's machine-wide allow-list still denies those models
-            # (see `kilo_provider_allow_lists`).
+            # agent with none at all. The machine-wide allow-list still denies those models
+            # (see `opencode_family_provider_allow_lists`).
             buckets = _bucket_by_provider(models)
             if buckets:
                 overrides["opencode_models"] = buckets
@@ -164,30 +168,34 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
             overrides["claude_settings_passthrough"] = settings
         if claude_legacy_settings_ignored(claude_entry):
             overrides["claude_legacy_native_settings_ignored"] = True
-    if tool == "codex":
-        if isinstance(_agent_entry(managed, tool).get("codex"), dict):
-            overrides["codex_native_config_manifest"] = managed
-    if tool == "kilo" and (
-        isinstance(_agent_entry(managed, tool).get("kilo"), dict)
-        or kilo_provider_allow_lists(managed)
+    if tool == "codex" and (
+        isinstance(_agent_entry(managed, tool).get("codex"), dict)
+        or managed_smart_routing_enabled(managed, tool)
     ):
-        # Written to Kilo's machine-wide file, so the admin's keys and the model allow-lists ride
-        # along with the manifest.
-        overrides["kilo_native_config_manifest"] = managed
+        overrides["codex_native_config_manifest"] = managed
+    if tool in PROVIDER_BUCKET_TOOLS and (
+        isinstance(_agent_entry(managed, tool).get(tool), dict)
+        or opencode_family_provider_allow_lists(managed, tool)
+    ):
+        # Written to the agent's machine-wide file, so the admin's keys and the model allow-lists
+        # ride along with the manifest.
+        overrides[f"{tool}_native_config_manifest"] = managed
     return overrides
 
 
-def kilo_provider_allow_lists(managed: dict) -> dict[str, list[str]] | None:
-    """Each Databricks provider's model allow-list for Kilo, or None when the config sets no list.
+def opencode_family_provider_allow_lists(managed: dict, tool: str) -> dict[str, list[str]] | None:
+    """Each Databricks provider's model allow-list for Kilo or OpenCode, or None when no list is set.
 
-    Kilo's machine-wide file carries these as `provider.<id>.whitelist`, so only the admin's models
-    are usable through any Databricks provider, whatever a developer adds to their own config.
-    Every provider gets an entry once there is a list, even an empty one: an empty whitelist hides
-    that provider's models, which is what an admin who selected none for it means. A non-empty list
-    that buckets into nothing (say, only gpt-oss, which no Kilo provider serves) yields all-empty
+    The machine-wide config file carries these as `provider.<id>.whitelist`, so only the admin's
+    models are usable through any Databricks provider, whatever a developer adds to their own
+    config. Every provider gets an entry once there is a list, even an empty one: an empty whitelist
+    hides that provider's models, which is what an admin who selected none for it means. A non-empty
+    list that buckets into nothing (say, only gpt-oss, which no provider serves) yields all-empty
     whitelists rather than no filter, so the list fails closed: no Databricks model stays usable.
     """
-    models = _manifest_models(managed, "kilo")
+    if tool not in PROVIDER_BUCKET_TOOLS:
+        return None
+    models = _manifest_models(managed, tool)
     if not isinstance(models, list):
         return None
     buckets = _bucket_by_provider(models)
@@ -196,14 +204,24 @@ def kilo_provider_allow_lists(managed: dict) -> dict[str, list[str]] | None:
     }
 
 
+def kilo_provider_allow_lists(managed: dict) -> dict[str, list[str]] | None:
+    """Each Databricks provider's model allow-list for Kilo, or None when the config sets no list."""
+    return opencode_family_provider_allow_lists(managed, "kilo")
+
+
+def opencode_provider_allow_lists(managed: dict) -> dict[str, list[str]] | None:
+    """Each Databricks provider's model allow-list for OpenCode, or None when the config sets no list."""
+    return opencode_family_provider_allow_lists(managed, "opencode")
+
+
 def managed_unservable_models(managed: dict, tool: str) -> list[str]:
     """The models the manifest names for ``tool`` when it has no provider to serve any of them.
 
     Only non-empty when *every* named model is unservable, which is when the translation yields
-    nothing, so the caller can say why the admin's list had no effect. opencode leaves out gpt-oss
-    and pi has no OSS provider, so each can be handed a valid model FQN it cannot route, and copilot
-    serves only Claude and GPT. For Kilo the developer's own Databricks models are then denied by the
-    machine-wide allow-list, not left usable.
+    nothing, so the caller can say why the admin's list had no effect. opencode and kilo leave out
+    gpt-oss and pi has no OSS provider, so each can be handed a valid model FQN it cannot route,
+    and copilot serves only Claude and GPT. For Kilo and OpenCode the developer's own Databricks
+    models are then denied by the machine-wide allow-list when installed, not left usable.
     """
     if tool == "copilot":
         from ucode.agents.copilot import classify_copilot_model
@@ -214,13 +232,27 @@ def managed_unservable_models(managed: dict, tool: str) -> list[str]:
         return []
     models = _manifest_models(managed, tool)
     if tool in FAMILY_FILTERED_TOOLS:
-        # Names to report when nothing in the list is servable: the static list, or the legacy key
-        # when the static list is absent, unless the legacy key holds servable models.
-        if isinstance(models, list) and _servable_models(tool, models):
-            return []
-        return static_model_list(_agent_model_config(managed, tool)) or (
-            models if isinstance(models, list) else []
-        )
+        # Static lists are filtered by family, so report when none is servable (unless a legacy
+        # fallback applies). For Pi, its writer also drops unclassifiable legacy models, so an
+        # unservable legacy list is still reported; Gemini and Antigravity pass legacy `models`
+        # straight through without family filtering, so never warn on legacy-only lists for them.
+        model_config = _agent_model_config(managed, tool)
+        static = static_model_list(model_config)
+        if static:
+            if _servable_models(tool, static):
+                return []
+            legacy = model_config.get("models")
+            legacy_list = (
+                [m for m in (_str(item) for item in legacy) if m]
+                if isinstance(legacy, list)
+                else []
+            )
+            if legacy_list and (tool != "pi" or _servable_models(tool, legacy_list)):
+                return []
+            return static
+        if tool == "pi" and isinstance(models, list) and not _servable_models(tool, models):
+            return models
+        return []
     if not isinstance(models, list):
         return []
     servable = _bucket_by_provider(models) if tool in ("opencode", "kilo") else None
@@ -230,8 +262,9 @@ def managed_unservable_models(managed: dict, tool: str) -> list[str]:
 def _servable_models(tool: str, models: list[str]) -> list[str]:
     """The models in ``models`` that ``tool``'s writer can route, in the admin's order.
 
-    Gemini CLI and Antigravity speak only the Gemini API; Pi has Claude, GPT and Gemini providers
-    and no open-weight one. Families come from name classification, as discovery buckets them.
+    Gemini CLI and Antigravity speak only the Gemini API; Pi has Claude, GPT (excluding gpt-oss)
+    and Gemini providers and no open-weight one. Families come from name classification, as
+    discovery buckets them.
     """
     if tool == "antigravity":
         from ucode.agents.antigravity import is_agent_model
@@ -240,7 +273,10 @@ def _servable_models(tool: str, models: list[str]) -> list[str]:
     if tool == "gemini":
         return [m for m in models if classify_model_family(m) == "gemini"]
     return [
-        m for m in models if classify_model_family(m) in (*ANTHROPIC_FAMILIES, "codex", "gemini")
+        m
+        for m in models
+        if (family := classify_model_family(m)) in (*ANTHROPIC_FAMILIES, "gemini")
+        or (family == "codex" and bool(opencode_family.openai_models([m])))
     ]
 
 
@@ -342,9 +378,10 @@ def managed_supplies_models(managed: dict | None, tool: str) -> bool:
         # A list that buckets into at least one provider is complete for OpenCode and Kilo.
         return True
     if tool in FAMILY_FILTERED_TOOLS:
-        # Only models the agent can serve replace discovery; an unservable list leaves it in place.
-        family_models = _manifest_models(managed or {}, tool)
-        return isinstance(family_models, list) and bool(_servable_models(tool, family_models))
+        # A servable static list replaces discovery; otherwise fall through to legacy `models`
+        # checks so custom FQNs and dict-shaped legacy configs stay backward-compatible.
+        if _servable_models(tool, static_model_list(model_config)):
+            return True
     models = model_config.get("models")
     if isinstance(models, dict):
         return any(_str(value) for value in models.values())

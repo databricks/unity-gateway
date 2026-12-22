@@ -134,8 +134,8 @@ class TestSchemaWildcardOutcomes:
         assert "main.default.*" in notes[0]
 
 
-class TestOpenCodeFamilySchemaWildcards:
-    """Kilo and OpenCode expand a schema wildcard to every model the schema lists, as discovery does."""
+class TestSchemaWildcardCatalogTools:
+    """Tools with a schema catalog expand a wildcard to every model the schema lists, then filter per agent."""
 
     @pytest.mark.parametrize("tool", ["opencode", "kilo", "gemini", "pi", "antigravity"])
     def test_schema_wildcard_expands_to_the_schema_models(self, monkeypatch, tool):
@@ -160,8 +160,15 @@ class TestOpenCodeFamilySchemaWildcards:
     def test_kilo_and_opencode_are_expandable_tools(self):
         assert {"kilo", "opencode"} <= set(model_sources.SCHEMA_MODEL_CATALOGS)
 
-    @pytest.mark.parametrize("tool", ["gemini", "pi", "antigravity"])
-    def test_a_provider_wildcard_expands_for_the_tool(self, monkeypatch, tool):
+    @pytest.mark.parametrize(
+        ("tool", "expected_models"),
+        [
+            ("gemini", ["main.default.svc.gemini-3-1-pro"]),
+            ("antigravity", ["main.default.svc.gemini-3-1-pro"]),
+            ("pi", ["main.default.svc.gemini-3-1-pro", "main.default.svc.claude-opus-5"]),
+        ],
+    )
+    def test_a_provider_wildcard_expands_for_the_tool(self, monkeypatch, tool, expected_models):
         # The managed expansion only runs for tools with a schema catalog, so a 4-part provider
         # wildcard reaches the generic provider listing only through that gate.
         monkeypatch.setattr(
@@ -184,3 +191,5 @@ class TestOpenCodeFamilySchemaWildcards:
             "main.default.svc.gemini-3-1-pro",
             "main.default.svc.claude-opus-5",
         ]
+        overrides = managed_resolve.managed_state_overrides(expanded, tool)
+        assert overrides[f"{tool}_models"] == expected_models

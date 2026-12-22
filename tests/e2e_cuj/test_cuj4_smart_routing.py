@@ -53,6 +53,7 @@ from .helpers.evidence import (
     served_inference_request,
     task_inference_request,
 )
+from .helpers.session import temporary_session_environment
 from .helpers.terminal import Terminal
 from .helpers.tui_request_recorder import RecordedRequest, RecordedResponse
 from .helpers.workspace import Workspace
@@ -1004,8 +1005,9 @@ class TestCujSmartRouting(BaseCujTest):
                 assert completed_children, (agent, children.keys())
                 decisions = read_jsonl(decisions_path)[decision_count:]
                 requests = recorder.requests_after(checkpoint)
+                # These launches list Codex's bundled catalog, so a GPT child spawns under its slug.
                 routed_requests = assert_subagent_routing_evidence(
-                    recorder, requests, agent, decisions
+                    recorder, requests, agent, decisions, bundled_catalog=True
                 )
                 assert bool(routed_requests) == subagent_routed, (agent, routed_requests)
                 if subagent_routed:
@@ -1428,7 +1430,7 @@ class TestCujSmartRouting(BaseCujTest):
 
     @pytest.mark.parametrize("version", (FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0, SUBAGENT_ORCH_V0))
     def test_codex_app_server_route_command_prints_the_routers_first_prompt_pick(
-        self, cuj, monkeypatch, version
+        self, cuj, version
     ):
         """Scenario: launch `ug codex app-server` with a routing file path, then run its command.
 
@@ -1439,10 +1441,9 @@ class TestCujSmartRouting(BaseCujTest):
         """
         with smart_router_preset(cuj, version) as (session, _, recorder, _):
             routing_file = session.home / f"{version}-first-prompt-routing.json"
-            with monkeypatch.context() as patch:
-                patch.setitem(
-                    session.env, codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(routing_file)
-                )
+            with temporary_session_environment(
+                session, {codex_first_prompt_util.ROUTING_FILE_ENV_VAR: str(routing_file)}
+            ):
                 session.app_server_handshake(
                     ["app-server", "--listen", "stdio://"], name=f"first-prompt-route-{version}"
                 )
@@ -1452,11 +1453,10 @@ class TestCujSmartRouting(BaseCujTest):
             route = json.loads(routing_file.read_text())
             task = FileTask(session)
             checkpoint = recorder.checkpoint()
-            with monkeypatch.context() as patch:
-                # The client didn't launch ug, so only the file's env may select the preset.
-                patch.delitem(session.env, "SMART_ROUTER_CONFIG_VERSION")
-                for name, value in route["env"].items():
-                    patch.setitem(session.env, name, value)
+            # The client didn't launch ug, so only the file's env may select the preset.
+            with temporary_session_environment(
+                session, {"SMART_ROUTER_CONFIG_VERSION": None, **route["env"]}
+            ):
                 printed = session.run(
                     *route["command"][1:], binary=Path(route["command"][0]), input_text=task.prompt
                 ).stdout

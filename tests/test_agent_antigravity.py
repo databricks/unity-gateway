@@ -115,19 +115,19 @@ class TestModelNames:
         managed = ["system.ai.gemini-3-1-pro", "system.ai.gemini-3-flash"]
         state = _state(antigravity_models=managed)
 
-        assert antigravity.model_catalog(state) == {
-            antigravity.agy_model_name(model): model for model in managed
-        }
+        assert list(antigravity.model_catalog(state).items()) == [
+            (antigravity.agy_model_name(model), model) for model in managed
+        ]
 
     def test_managed_models_antigravity_cannot_run_fall_back_to_discovery(self):
         state = _state(antigravity_models=["system.ai.gemini-3-1-flash-image"])
 
         assert antigravity.model_catalog(state) == antigravity.model_catalog(_state())
 
-    def test_managed_default_model_starts_the_session(self):
-        state = _state(antigravity_default_model="system.ai.gemini-3-1-pro")
+    def test_unservable_managed_default_falls_back_to_newest_catalog_model(self):
+        state = _state(antigravity_default_model="system.ai.gemini-3-1-flash-image")
 
-        assert antigravity.default_model(state) == "system.ai.gemini-3-1-pro"
+        assert antigravity.default_model(state) == "system.ai.gemini-4-argon"
 
     @pytest.mark.parametrize(
         ("requested", "expected"),
@@ -572,6 +572,29 @@ class TestLaunch:
             "-p",
             "hi",
         ]
+
+    def test_unrunnable_managed_default_still_launches_on_catalog_model(self, monkeypatch):
+        captured = self._launch(
+            monkeypatch,
+            _state(antigravity_default_model="system.ai.gemini-3-1-flash-image"),
+            ["-p", "hi"],
+        )
+
+        assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-4-argon", "-p", "hi"]
+
+    def test_managed_default_mps_route_wins_over_colliding_hosted_model(self, monkeypatch):
+        state = _state(
+            antigravity_models=[
+                "system.ai.gemini-3-8-flash",
+                "main.default.svc.gemini-3.8-flash",
+            ],
+            antigravity_default_model="main.default.svc.gemini-3.8-flash",
+        )
+        assert antigravity.model_catalog(state) == {
+            "gemini-3.8-flash": "main.default.svc.gemini-3.8-flash"
+        }
+        captured = self._launch(monkeypatch, state, ["-p", "hi"])
+        assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.8-flash", "-p", "hi"]
 
     def test_ug_model_option_selects_and_leads_the_catalog(self, monkeypatch):
         captured = self._launch(

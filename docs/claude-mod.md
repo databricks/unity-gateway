@@ -1,7 +1,7 @@
 # Claude mod entry point
 
 UG's Claude launcher loads `hooks/register.ts` through the existing launch-scoped
-`ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
+`ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.323 or
 newer is required.
 
 Orchestrated headless launches (`claude -p`/`isaac -p` with the orchestrator enabled) wait
@@ -346,7 +346,15 @@ untouched, and UG no longer adds a recipe header to Claude's settings.
 Recipe line breaks and extra bodies that are not JSON objects are rejected.
 A failed write attempts to restore prior values and reports failure; the native environment API does not provide an atomic transaction.
 
-The launch and explicit toggles replace any existing `smart_router_recipe_name` body field.
+On Claude Code 2.1.321+, known UC routes carry recipes; classified legacy routes omit UG-written recipes while preserving caller-owned ones. Older or
+unknown versions stay ungated. Native aliases use their configured defaults; unreadable routes use
+unclassified behavior, which can send recipes to legacy. Marker-only sessions preserve callers' recipes.
+
+`CLAUDE_CODE_EXTRA_BODY` is process-wide. On 2.1.321+:
+- Compatible steps may run together; a matching engine capture or first chunk releases a child.
+- After one second of contention, UG may warn and use unclassified behavior; legacy may reject a recipe.
+- The gate deadline is nine seconds or remaining budget minus one second, if shorter (minimum zero); host I/O can extend it.
+- Successful settings reads are cached per turn; failed reads retry, each bounded at 500 ms.
 The gateway must support body-recipe parsing.
 
 A ug-launched session gets a root `default_model` in its request body, routed or not. `ug`
@@ -499,7 +507,7 @@ It also checks Agent/Task descriptions in those requests: orchestrator instructi
 active phases, native guidance otherwise, without the conflicting native advice to avoid
 spawning when unsure.
 
-The `Claude mod · 2.1.290` CI job validates the packaged module and checks event
+The `Claude mod · 2.1.323` CI job validates the packaged module and checks event
 forwarding and launch-local options. Native request-construction checks cover description
 changes across native and CLI on/off/on toggles, a resume input containing a saved
 prompt snapshot, retained lifecycle guidance, an unchanged Agent schema, and
@@ -509,7 +517,7 @@ establish successful inference or delegation quality. To run those component che
 
 ```bash
 UCODE_TEST_CLAUDE_BINARY=/absolute/path/to/claude \
-UCODE_TEST_CLAUDE_VERSION=2.1.290 \
+UCODE_TEST_CLAUDE_VERSION=2.1.323 \
 uv run pytest tests/native_claude/test_mod.py -q
 ```
 

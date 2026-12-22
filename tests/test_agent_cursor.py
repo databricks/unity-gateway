@@ -1,8 +1,10 @@
-"""Tests for the Cursor MCP-only agent integration."""
+"""Tests for the Cursor CLI agent integration (LLM Gateway helper + MCP)."""
 
 from __future__ import annotations
 
 import json
+import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -120,15 +122,282 @@ class TestRemoveMcpServerConfig:
         assert cursor.remove_mcp_server_config("databricks-sql") is False
 
 
+class TestGatewayCliVersionAndHelper:
+    @pytest.mark.parametrize(
+        ("output", "expected"),
+        [
+            ("2026.12.14-abc123", (2026, 12, 14)),
+            ("2026.12.15-99da7c2\n", (2026, 12, 15)),
+            ("not-a-version", None),
+            ("", None),
+        ],
+    )
+    def test_parse_cli_version(self, output, expected):
+        assert cursor.parse_cli_version(output) == expected
+
+    def test_require_gateway_cli_version_accepts_min_and_newer(self, monkeypatch):
+        monkeypatch.setattr(
+            cursor.subprocess_cross_os,
+            "run",
+            lambda *a, **k: SimpleNamespace(returncode=0, stdout="2026.12.14-abc123"),
+        )
+        assert cursor.require_gateway_cli_version("/usr/local/bin/cursor-agent") == (2026, 12, 14)
+
+    def test_require_gateway_cli_version_rejects_older_build(self, monkeypatch):
+        monkeypatch.setattr(
+            cursor.subprocess_cross_os,
+            "run",
+            lambda *a, **k: SimpleNamespace(returncode=0, stdout="2026.12.10-878bda3"),
+        )
+        with pytest.raises(RuntimeError, match=r"2026\.12\.14"):
+            cursor.require_gateway_cli_version("/usr/local/bin/cursor-agent")
+
+    def test_require_gateway_cli_version_rejects_unreadable_version(self, monkeypatch):
+        monkeypatch.setattr(
+            cursor.subprocess_cross_os,
+            "run",
+            lambda *a, **k: SimpleNamespace(returncode=1, stdout=""),
+        )
+        with pytest.raises(RuntimeError, match=r"2026\.12\.14"):
+            cursor.require_gateway_cli_version("/usr/local/bin/cursor-agent")
+
+    def test_build_gateway_auth_argv_uses_sys_executable_and_state_cli_profile(self):
+        state = {
+            "workspace": f"{WS}/",
+            "profile": "generic",
+            "custom_oauth": {
+                "client_id": "cid",
+                "redirect_url": "http://localhost:8020",
+                "scopes": ["offline_access", "all-apis"],
+                "profile": "custom-prof",
+            },
+        }
+        argv = cursor.build_gateway_auth_argv(state)
+        assert argv == [
+            os.path.abspath(sys.executable),
+            "-m",
+            "ucode.cli",
+            "auth-token",
+            "--host",
+            WS,
+            "--profile",
+            "custom-prof",
+        ]
+
+    def test_build_gateway_auth_argv_includes_use_pat(self):
+        argv = cursor.build_gateway_auth_argv({"workspace": WS, "profile": "p", "use_pat": True})
+        assert argv[-3:] == ["--profile", "p", "--use-pat"]
+
+    def test_build_gateway_auth_argv_requires_workspace(self):
+        with pytest.raises(RuntimeError, match="ug configure"):
+            cursor.build_gateway_auth_argv({})
+
+    def test_write_and_remove_gateway_helper(self, tmp_path):
+        path = cursor.write_gateway_helper({"workspace": WS, "profile": "work"}, app_dir=tmp_path)
+        assert path.is_file()
+        text = path.read_text(encoding="utf-8")
+        assert "ucode.cli" in text
+        assert "auth-token" in text
+        assert WS in text
+        assert "work" in text
+        assert cursor.remove_gateway_helper(app_dir=tmp_path) is True
+        assert not path.exists()
+        assert cursor.remove_gateway_helper(app_dir=tmp_path) is False
+
+    def test_render_windows_helper_quotes_arguments(self):
+        script = cursor.render_gateway_helper_script(
+            [r"C:\Program Files\ug\python.exe", "-m", "ucode.cli", "auth-token", "--host", WS],
+            windows=True,
+        )
+        assert script.startswith("@echo off\r\n")
+        assert '"C:\\Program Files\\ug\\python.exe"' in script
+
+
 class TestLaunch:
-    def test_execs_cursor_agent_without_token_wiring(self, monkeypatch):
-        # No OAUTH_TOKEN is set: the proxy handles auth, so launch is a thin exec.
-        execs: list[list[str]] = []
-        monkeypatch.setattr(cursor, "exec_or_spawn", lambda argv: execs.append(argv))
+    def test_default_launch_keeps_mcp_only_behavior_without_experimental(
+        self, tmp_path, monkeypatch
+    ):
+        execs: list[tuple[list[str], str | None]] = []
+        monkeypatch.setattr(cursor, "APP_DIR", tmp_path)
+        monkeypatch.delenv(cursor.CURSOR_GATEWAY_HELPER_ENV, raising=False)
+        monkeypatch.setattr(
+            cursor,
+            "exec_or_spawn",
+            lambda argv: execs.append((argv, os.environ.get(cursor.CURSOR_GATEWAY_HELPER_ENV))),
+        )
 
-        cursor.launch({"workspace": WS}, ["--resume"])
+        cursor.launch({"workspace": WS}, ["--resume"], binary="/usr/local/bin/cursor-agent")
 
-        assert execs == [["cursor-agent", "--resume"]]
+        assert execs == [(["/usr/local/bin/cursor-agent", "--resume"], None)]
+        assert not cursor.gateway_helper_path(tmp_path).exists()
+
+    def test_experimental_sets_gateway_helper_env_and_execs_cursor_agent(
+        self, tmp_path, monkeypatch
+    ):
+        execs: list[tuple[list[str], str | None, str | None]] = []
+        monkeypatch.setattr(cursor, "APP_DIR", tmp_path)
+        monkeypatch.setattr(
+            cursor.subprocess_cross_os,
+            "run",
+            lambda *a, **k: SimpleNamespace(returncode=0, stdout="2026.12.15-99da7c2"),
+        )
+        monkeypatch.delenv(cursor.CURSOR_GATEWAY_HELPER_ENV, raising=False)
+        monkeypatch.delenv(cursor.CURSOR_GATEWAY_HELPER_TTL_ENV, raising=False)
+
+        def fake_exec(argv):
+            execs.append(
+                (
+                    argv,
+                    os.environ.get(cursor.CURSOR_GATEWAY_HELPER_ENV),
+                    os.environ.get(cursor.CURSOR_GATEWAY_HELPER_TTL_ENV),
+                )
+            )
+
+        monkeypatch.setattr(cursor, "exec_or_spawn", fake_exec)
+
+        try:
+            cursor.launch(
+                {"workspace": WS, "profile": "work"},
+                ["--resume"],
+                binary="/usr/local/bin/cursor-agent",
+                experimental=True,
+            )
+        finally:
+            os.environ.pop(cursor.CURSOR_GATEWAY_HELPER_ENV, None)
+            os.environ.pop(cursor.CURSOR_GATEWAY_HELPER_TTL_ENV, None)
+
+        expected_helper = os.fspath(cursor.gateway_helper_path(tmp_path))
+        assert execs == [
+            (
+                ["/usr/local/bin/cursor-agent", "--resume"],
+                expected_helper,
+                str(cursor.CURSOR_GATEWAY_HELPER_TTL_MS),
+            )
+        ]
+
+    def test_experimental_rejects_cursor_agent_below_min_version(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(cursor, "APP_DIR", tmp_path)
+        monkeypatch.setattr(
+            cursor.subprocess_cross_os,
+            "run",
+            lambda *a, **k: SimpleNamespace(returncode=0, stdout="2026.12.04-old"),
+        )
+        with pytest.raises(RuntimeError, match=r"2026\.12\.14"):
+            cursor.launch(
+                {"workspace": WS},
+                [],
+                binary="/usr/local/bin/cursor-agent",
+                experimental=True,
+            )
+        assert not cursor.gateway_helper_path(tmp_path).exists()
+
+
+class TestConfigureManagedMcpSync:
+    @pytest.mark.parametrize("agent_name", ["cursor", "cursor-ide"])
+    @pytest.mark.parametrize("scope_flags", [[], ["--user"]])
+    def test_configure_cursor_syncs_managed_mcp_servers(
+        self, tmp_path, monkeypatch, agent_name, scope_flags
+    ):
+        from typer.testing import CliRunner
+
+        from ucode import cli as cli_mod
+
+        saved_state = {"workspace": WS, "profile": "work"}
+        synced: list[tuple[dict | None, set[str] | None]] = []
+
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(
+            cli_mod,
+            "_configure_shared_workspace_states",
+            lambda *a, **k: [dict(saved_state)],
+        )
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a, **k: None)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: saved_state)
+        monkeypatch.setattr(cli_mod, "save_state", lambda st: saved_state.update(st))
+        monkeypatch.setattr(
+            cli_mod,
+            "_refresh_configured_policy",
+            lambda *a, **k: (
+                {"mcp_servers": {"sources": ["system.ai.web_search"]}},
+                "published",
+            ),
+        )
+        monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_files", lambda *a, **k: None)
+        monkeypatch.setattr(cli_mod, "note_user_scope_over_managed_config", lambda *a, **k: None)
+        monkeypatch.setattr(
+            cli_mod,
+            "_configure_managed_mcp_servers",
+            lambda managed, *, extra_agents=None, only_agents=None: (
+                synced.append((managed, only_agents if only_agents is not None else extra_agents))
+                or []
+            ),
+        )
+
+        result = CliRunner().invoke(
+            cli_mod.app,
+            ["configure", "--workspace", WS, *scope_flags, "--agents", agent_name],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "cursor" in saved_state.get("mcp_clients", [])
+        assert synced == [({"mcp_servers": {"sources": ["system.ai.web_search"]}}, {"cursor"})]
+
+    def test_configure_global_skips_cursor_ide(self, monkeypatch):
+        from typer.testing import CliRunner
+
+        from ucode import cli as cli_mod
+
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **k: None)
+        monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
+        called = False
+
+        def fail_configure(*a, **k):
+            nonlocal called
+            called = True
+
+        monkeypatch.setattr(cli_mod, "configure_workspace_command", fail_configure)
+        monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", fail_configure)
+
+        result = CliRunner().invoke(
+            cli_mod.app,
+            ["configure", "--workspace", WS, "--global", "--agents", "cursor-ide"],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert not called
+        assert "cursor-ide" in result.output
+
+    @pytest.mark.parametrize(
+        ("machine_only", "installed", "expect_cursor"),
+        [
+            (False, ["claude", "cursor"], True),
+            (False, ["claude"], False),
+            (True, ["claude", "cursor"], False),
+        ],
+        ids=["bare-or-user-with-cursor", "bare-or-user-without-cursor", "global-skips-cursor"],
+    )
+    def test_configure_managed_mcp_auto_includes_installed_cursor(
+        self, monkeypatch, machine_only, installed, expect_cursor
+    ):
+        from ucode import cli as cli_mod
+
+        seen: dict[str, set[str]] = {}
+        monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": WS})
+        monkeypatch.setattr(cli_mod, "machine_wide_only", lambda: machine_only)
+        monkeypatch.setattr(cli_mod, "available_mcp_clients", lambda: list(installed))
+        monkeypatch.setattr(
+            cli_mod,
+            "reconcile_managed_mcp_servers",
+            lambda _managed, agents: seen.update(agents=agents) or [],
+        )
+
+        cli_mod._configure_managed_mcp_servers(
+            {"enabled_agents": {"claude": {}}, "mcp_servers": {"sources": ["system.ai.dbsql"]}}
+        )
+
+        expected = {"claude", "cursor"} if expect_cursor else {"claude"}
+        assert seen["agents"] == expected
 
 
 class TestWriteUserMcpServers:

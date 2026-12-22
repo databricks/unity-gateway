@@ -15,6 +15,8 @@ Smart Router demo and doctor have [component coverage](../README.md) only.
 Live acceptance still requires real sign-in, recipe eligibility and model access,
 paired task outcomes, router selections and correlated worker and reviewer usage.
 Offline checks cannot establish actual spend or quality on customer workloads.
+Dotted provider-source price-key isolation and old-cache refetch have component coverage;
+no live price-cache migration journey has been run locally.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
@@ -460,8 +462,9 @@ unsolicited comparisons with the requested model; comparisons remain available w
 Native registration checks cover model-catalog guidance in routing-only and orchestration
 modes, retained host Usage notes, and unchanged descriptions when routing is off.
 The logs-pane component tests group rendering/background refresh, reader failures
-including truncated output, missing configuration, and launch gating. Their controlled reader
-does not establish live pane coverage; exact styling and missing-width fallback are not asserted.
+including truncated output, missing configuration, launch gating, and bounded list labels for
+long model names with complete names in the detail. Their controlled reader does not establish
+live pane coverage; exact styling and missing-width fallback are not asserted.
 The pending-reader cases check that turn completion/status cleanup and subagent startup are
 nonblocking, parallel spawns queue refreshes, and resumed/denied spawns or closed panes do not
 trigger reads. Missing/unreadable log behavior is covered through the CLI tests; the redundant
@@ -580,15 +583,20 @@ deliveries, and wrong-child or unrelated parent peer messages. Continuation chec
 only parent calls/results, allowing the child to reply through SendMessage. A
 differently tasked spawn, a second child session or Agent/Task call during the follow-up
 phase, or a follow-up resumed child that was not spawned before it fails the test.
-Select it through the runner with `--claude-version 2.1.314` and
+Select it through the runner with `--claude-version 2.1.323` and
 `-- -k test_smart_router_claude_resumes_same_subagent_with_send_message`.
 Offline evidence checks accept both recipient forms and reject a missing recipient,
 a wrong resumed child, a failed send, or a missing/crossed tool result.
 
 `../test_agent_claude.py` covers relayed argv construction and settings merging: credential blanks
 override caller values while preferences survive, normal launches remain unchanged, and managed
-settings conflicts remain rejected. Subscription-status argv uses the fixed credential blanks.
-These component checks do not establish native or live subscription/gateway behavior.
+settings conflicts remain rejected. User scope and MCP are left to native loading unless the caller
+selects sources. Subscription-status argv uses credential and provider blanks; process OAuth is
+pinned in private launch settings.
+These component checks do not establish native or live subscription/gateway behavior. `../native_claude/test_credentials.py` also tests native user hooks,
+skills, MCP, scope exclusion, headless OAuth pinning and credential isolation through a local relay
+and simulated upstream;
+CI is configured for Claude 2.1.323 and 2.1.325. It does not test a live gateway or browser OAuth.
 
 `../test_claude_launch_settings.py` covers oversized Windows Claude launch
 settings with controlled process boundaries: UTF-16 command length, merged
@@ -961,7 +969,7 @@ patch application functions, substitute agent executables, run a fake gateway,
 or construct ug state files. The normal test suite checks these boundaries.
 
 The Claude mod entry point has separate native component checks in
-`../native_claude/test_mod.py`. Claude 2.1.290 validates the module and runs its
+`../native_claude/test_mod.py`. Claude 2.1.323 validates the module and runs its
 TypeScript event-forwarding and launch-option tests in a dedicated CI job. The
 existing Claude skill-toggle journeys check the live recipe payload field (launch recipe at launch and after off/on, DISABLED after off).
 See the [routing-off feedback coverage](../README.md#routing-off-feedback-coverage) for native
@@ -1410,7 +1418,7 @@ export UCODE_TEST_WORKSPACE=https://your-existing-e2e-workspace
 
 python3.12 scripts/run_integration.py \
   --ug-version checkout \
-  --claude-version 2.1.268 \
+  --claude-version 2.1.323 \
   --codex-version 0.156.0 \
   --profile YOUR_PROFILE
 ```
@@ -1459,7 +1467,7 @@ including when the caller supplied `1`; this component check does not run the na
 ```bash
 # Constrain the suspected dependency while keeping the real CLI and gateway.
 python3.12 scripts/run_integration.py \
-  --ug-version checkout --claude-version 2.1.268 --codex-version 0.156.0 \
+  --ug-version checkout --claude-version 2.1.323 --codex-version 0.156.0 \
   --claude-model YOUR_CLAUDE_MODEL --codex-model YOUR_CODEX_MODEL \
   --opencode-version 1.18.31 --opencode-model YOUR_OPENCODE_MODEL \
   --profile YOUR_PROFILE --dependency tomlkit==0.14.0 \
@@ -1474,7 +1482,7 @@ For package-only validation without credentials:
 
 ```bash
 python3.12 scripts/run_integration.py \
-  --ug-version checkout --claude-version 2.1.268 --installation-only
+  --ug-version checkout --claude-version 2.1.323 --installation-only
 ```
 
 This explicitly selects only the installation checks; it does not claim a live
@@ -1490,7 +1498,7 @@ just as for a POSIX live run. This is not TUI coverage. Windows live PTY/TUI
 journeys, managed settings, and signal behavior remain outside this subset.
 
 ```powershell
-python scripts/run_integration.py --ug-version checkout --claude-version 2.1.268 --headless-only
+python scripts/run_integration.py --ug-version checkout --claude-version 2.1.323 --headless-only
 ```
 
 Use `--codex-version 0.156.0` instead of or alongside the Claude version to test
@@ -1507,7 +1515,7 @@ The Claude journey also opens `/model` after a plain `ug claude` launch, require
 its native gateway cache to contain `system.ai` models, and checks that a discovered
 model appears in the picker. No managed config, provider, model location, discovery
 flag, or inherited discovery environment variable enables this path. This runs with
-the pinned Claude version (currently 2.1.280 in CI).
+the pinned Claude version (currently 2.1.323 in CI).
 
 Desktop credential-helper coverage remains in `../test_desktop_auth.py`,
 `../test_desktop_auth_cli.py`, and `../test_file_lock_cross_os.py`. These component
@@ -1753,6 +1761,7 @@ test_ug_codex_model_discovery.py        # unmanaged scenarios 10, 12, 14
 test_ug_configure_managed.py            # stubbed static model list/catalog pointer, no agent selector, saved-config replay, --user best-effort apply
 test_ug_configure_managed_models.py     # stubbed model sources, smart-routing banner, Codex fallback metadata
 test_ug_configure_managed_mcp.py        # stubbed managed MCP list
+test_ug_configure_skip_installs.py       # --global --mdm --skip-installs with agents hidden, then installed; settings written, nothing installed; needs both CLIs
 test_ug_configure_managed_skills.py     # stubbed managed skills: download, coexist, reconcile away
 test_ug_configure_managed_lifecycle.py  # none -> A -> B -> MPS -> none: reconcile, clear on MPS/no-config
 test_installation.py                   # fresh installed package
@@ -1894,7 +1903,8 @@ unrouted. Model spelling coverage stays in parser/classifier/launcher tests rath
 than multiplying the policy matrix or forwarding Claude an unsupported `-m`.
 
 The Claude route-subagent-mod journey checks that the response contains only the
-selected model and rationale and matches the decision log. The native mod applies
+selected model and rationale, the decision pointer, and optionally an explanation
+summary, an effort or the router's canonical model name, and matches the decision log. The native mod applies
 that model at spawn without rewriting the reviewed tool input. Native task-header
 rendering is outside that CLI-contract check.
 
@@ -1980,7 +1990,7 @@ MPS CUJs select preprovisioned services:
   profile authorized there:
 
   ```bash
-  python3.12 scripts/run_integration.py --claude-version 2.1.290 \
+  python3.12 scripts/run_integration.py --claude-version 2.1.323 \
     --workspace https://dbc-1bb9e8f5-bf3a.staging.cloud.databricks.com \
     --profile YOUR_STAGING_CI_PROFILE -- -m 'anthropic_mps and claude'
   ```
@@ -2220,7 +2230,7 @@ enables both. Supply the second workspace and its bearer explicitly:
 ```bash
 # DATABRICKS_SECOND_BEARER must already contain a token for SECOND_WORKSPACE_URL.
 python3.12 scripts/run_integration.py \
-  --ug-version checkout --claude-version 2.1.268 --codex-version 0.156.0 \
+  --ug-version checkout --claude-version 2.1.323 --codex-version 0.156.0 \
   --workspace FIRST_WORKSPACE_URL --profile FIRST_WORKSPACE_PROFILE \
   --second-workspace SECOND_WORKSPACE_URL -- -m workspace_switch
 ```
@@ -2322,7 +2332,7 @@ the image behind the runner label. The two POSIX version-floor journeys are outs
 It installs only Claude as the runner prerequisite; the five selected checks
 exercise ug and its local helpers, not either agent's inference path.
 A **Windows headless journey · Claude** job installs the temporary Windows-pinned
-Claude version (currently 2.1.278)
+Claude version (currently 2.1.323)
 on a native Windows runner from public PyPI and npm,
 reuses the existing e2e workspace/bearer,
 and requires the unpredictable file value in the agent's structured final answer.
@@ -2667,7 +2677,7 @@ To run only the two Claude defaults cases locally, select them by name with the 
 
 ```bash
 python3.12 scripts/run_integration.py \
-  --ug-version checkout --claude-version 2.1.268 --codex-version 0.156.0 \
+  --ug-version checkout --claude-version 2.1.323 --codex-version 0.156.0 \
   -- -k 'test_managed_claude_mps_defaults_accompany_discovery or test_managed_claude_parent_schema_defaults_accompany_discovery'
 ```
 
@@ -2696,8 +2706,9 @@ comment removes the label and reruns the gate; manually adding the label does no
 
 The separate comment-triggered `/ug-review` workflow runs the pinned Open Code Review
 action through the Databricks gateway's Anthropic route. Adding `ug-review` or `code-review` also
-requests review on in-repository PRs. Members can request reviews on any PR; GitHub-classified
-`CONTRIBUTOR`s can request them on their own PR. `/integration-test <sha>` requires a member
+requests review on in-repository PRs. Only members and owners can request `/ug-review`.
+Fork PRs get Open Code Review only. Polly requires an in-repository head.
+`/integration-test <sha>` requires a member
 or owner and the full 40-character reviewed head SHA because it runs PR code with CI secrets.
 `../test_comment_command_authorization.py` covers the job
 conditions with synthetic events, including bare and SHA-bearing commands whose syntax is
@@ -2716,7 +2727,7 @@ From the CLI:
 ```bash
 gh workflow run integration.yml -R databricks/unity-gateway --ref YOUR_BRANCH \
   -f ug_version=checkout \
-  -f claude_version=2.1.268 -f codex_version=0.156.0
+  -f claude_version=2.1.323 -f codex_version=0.156.0
 gh run list -R databricks/unity-gateway --workflow integration.yml
 gh run watch RUN_ID -R databricks/unity-gateway --exit-status
 ```
@@ -2853,7 +2864,7 @@ docker run --rm --init \
   -v ug-integration-results:/results \
   ug-integration \
   --ug-version YOUR_RELEASE_VERSION \
-  --claude-version 2.1.268 --codex-version 0.156.0 \
+  --claude-version 2.1.323 --codex-version 0.156.0 \
   --installation-only
 ```
 
@@ -2913,7 +2924,7 @@ DATABRICKS_BEARER=$(databricks auth token --host "$integration_workspace" \
 uv run --no-project --python 3.12 python scripts/run_integration.py \
   --python 3.12 --ug-version checkout --workspace "$integration_workspace" \
   --default-index "$integration_index" --npm-registry "$integration_registry" \
-  --claude-version 2.1.268 --codex-version 0.156.0 -- -m 'live and not anthropic_mps'
+  --claude-version 2.1.323 --codex-version 0.156.0 -- -m 'live and not anthropic_mps'
 unset DATABRICKS_BEARER
 ```
 
@@ -3101,11 +3112,12 @@ eight-digit hashes, clean fallback descriptions, preserved explicit descriptions
 context hints. Shared unwrapping checks leave malformed aliases unchanged. Native TUI rendering
 is not covered by these component checks.
 Launch fallback, workspace-cache isolation, and wildcard configure failures lack dedicated
-component coverage. Dedicated CUJ9 adds 14 installed-agent cases for mixed sources and
-qualified MPS inference on its separate workspace. Smart routing is enabled only for
-Claude Code. The workspace directly publishes its configuration as of 2026-11-16;
+component coverage. Dedicated CUJ9 collects 23 installed-agent cases for mixed sources,
+qualified MPS inference and native Claude/Codex savings usage on its separate workspace.
+The published configuration enables smart routing only for Claude Code; the usage cases
+explicitly enable it for both. The workspace directly publishes its configuration as of 2026-11-16;
 tests validate it without a local configuration artifact. Claude and Codex use custom
-defaults, while Copilot uses hosted `system.ai.gpt-6-luna`. 11 of the 14 cases are active;
+defaults, while Copilot uses hosted `system.ai.gpt-6-luna`. 20 of the 23 cases are active;
 the three Copilot per-source inference cases are skipped (gap) pending AIGTWY-5588.
 These are implemented assertions, not a live pass. See the
 [CUJ9 published configuration and run command](../e2e_cuj/README.md#model-sources-in-cuj9).
@@ -3114,6 +3126,7 @@ These are implemented assertions, not a live pass. See the
 | --- | --- |
 | Claude, Codex, and Copilot discovery and defaults | Exact native Claude/Codex picker inventories without an Auto row under the managed default, Codex model/list, active Copilot registry IDs and wire providers, followed by completed native TUI tasks on custom Claude/Codex or hosted Copilot defaults and exact-model HTTP 200 inference |
 | Explicit inference on every source model | Hidden-value tasks on MPS deep links, custom model services, schema wildcards and a provider wildcard; Codex and Copilot send no routing request |
+| Claude and Codex Smart Router usage on each source | Completed exact-model TUI inference, then the native usage pane or completed native tool result without an unavailable estimate |
 | Claude-only delegated task | At least one routing request; every `routes:select` request names the task, offers Claude models from the expanded catalog, and has its own HTTP 200 response selecting one offered model. Native recovery may issue additional requests; the child and parent must complete their answers |
 
 Antigravity MCP web-search evidence compares homepage slash variants and ignores
@@ -3300,6 +3313,13 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+The managed Codex fallback journey checks the generated 200K catalog entry, its cleared
+`comp_hash`, a compaction limit within the window, its `medium` reasoning default, and the
+native model picker. This suite has no live fallback
+compaction-boundary or `comp_hash` model-switch journey; provider overflow for services with
+smaller windows and reasoning-effort rejections from non-reasoning backends remain unverified.
+See [component coverage](../README.md) for the fallback defaults.
 
 Desktop startup/cleanup follow-up component coverage checks delayed sidebar transitions under
 startup deadlines, separate warm-up completion time, snapshot polling before relaunch,

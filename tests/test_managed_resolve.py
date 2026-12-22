@@ -24,6 +24,7 @@ from ucode.managed_resolve import (
     managed_supplies_models,
     managed_unity_catalog_location,
     managed_unservable_models,
+    opencode_provider_allow_lists,
     recommended_agent,
     resolve_state,
 )
@@ -617,7 +618,24 @@ class TestManagedStateOverrides:
                 "gemini": ["system.ai.gemini-3-flash"],
                 "oss": ["system.ai.kimi-k2-7-code"],
                 "openai": ["system.ai.gpt-5-6-sol"],
+            },
+            "opencode_native_config_manifest": managed,
+        }
+
+    def test_opencode_gets_opencode_buckets_and_its_native_config_manifest(self):
+        managed = {
+            "enabled_agents": {
+                "opencode": {
+                    "model_config": {
+                        "models": ["system.ai.claude-opus-4-8", "system.ai.gpt-oss-120b"]
+                    },
+                    "opencode": {"managed_config": {"share": "disabled"}},
+                }
             }
+        }
+        assert managed_state_overrides(managed, "opencode") == {
+            "opencode_models": {"anthropic": ["system.ai.claude-opus-4-8"]},
+            "opencode_native_config_manifest": managed,
         }
 
     def test_kilo_gets_opencode_buckets_and_its_native_config_manifest(self):
@@ -675,15 +693,18 @@ class TestManagedStateOverrides:
             }
         }
         assert managed_state_overrides(managed, "opencode") == {
-            "opencode_models": {"anthropic": ["system.ai.claude-opus-4-8"]}
+            "opencode_models": {"anthropic": ["system.ai.claude-opus-4-8"]},
+            "opencode_native_config_manifest": managed,
         }
 
     def test_no_override_when_nothing_is_servable(self):
         # An all-unservable list must not replace the developer's buckets with an empty dict —
-        # that would leave OpenCode with no models at all.
+        # the machine-wide allow-list is what hides those models, carried via the manifest.
         managed = {"enabled_agents": {"opencode": {"model_config": {"models": ["mystery-model"]}}}}
         state = _state(opencode_models={"anthropic": ["local-opus"]})
-        assert managed_state_overrides(managed, "opencode") == {}
+        assert managed_state_overrides(managed, "opencode") == {
+            "opencode_native_config_manifest": managed,
+        }
         assert resolve_state(managed, state, "opencode")["opencode_models"] == {
             "anthropic": ["local-opus"]
         }
@@ -693,7 +714,9 @@ class TestManagedStateOverrides:
 class TestManagedDefaultModelStateOverrides:
     """The managed default_model should be layered into state for each agent."""
 
-    @pytest.mark.parametrize("tool", ["pi", "copilot", "gemini", "opencode", "kilo", "codex"])
+    @pytest.mark.parametrize(
+        "tool", ["pi", "copilot", "gemini", "opencode", "kilo", "codex", "antigravity"]
+    )
     def test_emits_a_per_agent_default_model_key(self, tool):
         managed = {"enabled_agents": {tool: {"model_config": {"default_model": "admin-default"}}}}
         assert managed_state_overrides(managed, tool) == {f"{tool}_default_model": "admin-default"}
@@ -1094,14 +1117,23 @@ class TestFamilyFilteredStaticLists:
 
         assert managed_state_overrides(managed, "pi")["pi_models"] == ["system.ai.gpt-5"]
 
-    def test_the_managed_default_model_is_emitted_for_each(self):
-        for tool in ("gemini", "pi", "antigravity"):
-            managed = {
-                "enabled_agents": {tool: {"model_config": {"default_model": "admin-default"}}}
-            }
-            assert managed_state_overrides(managed, tool)[f"{tool}_default_model"] == (
-                "admin-default"
-            )
+    def test_pi_drops_gpt_oss_from_static_lists(self):
+        managed = self._managed("pi", ["system.ai.gpt-oss-120b", "system.ai.gpt-5"])
+
+        assert managed_state_overrides(managed, "pi")["pi_models"] == ["system.ai.gpt-5"]
+        oss_only = self._managed("pi", ["system.ai.gpt-oss-120b"])
+        assert managed_unservable_models(oss_only, "pi") == ["system.ai.gpt-oss-120b"]
+        assert managed_supplies_models(oss_only, "pi") is False
+
+    def test_legacy_custom_fqn_and_dict_models_remain_backward_compatible(self):
+        custom_legacy = self._managed("gemini", legacy=["main.default.my-gemini"])
+        assert managed_supplies_models(custom_legacy, "gemini") is True
+        assert managed_unservable_models(custom_legacy, "gemini") == []
+
+        dict_legacy = {
+            "enabled_agents": {"gemini": {"model_config": {"models": {"default": "my-gemini"}}}}
+        }
+        assert managed_supplies_models(dict_legacy, "gemini") is True
 
 
 class TestKiloProviderAllowLists:
@@ -1137,7 +1169,28 @@ class TestKiloProviderAllowLists:
             "databricks-openai": [],
         }
 
-    def test_opencode_gets_no_allow_list(self):
-        # Only Kilo's machine-wide file carries the allow-list; OpenCode has no machine-wide file.
+    def test_opencode_entry_does_not_leak_into_kilo_allow_list(self):
         managed = {"enabled_agents": {"opencode": {"model_config": {"sources": KILO_STATIC_LIST}}}}
         assert kilo_provider_allow_lists(managed) is None
+
+    def test_opencode_gets_its_own_provider_allow_lists(self):
+        managed = {"enabled_agents": {"opencode": {"model_config": {"sources": KILO_STATIC_LIST}}}}
+        assert opencode_provider_allow_lists(managed) == {
+            "databricks-anthropic": ["system.ai.claude-sonnet-5-5", "system.ai.claude-haiku-5-5"],
+            "databricks-google": ["system.ai.gemini-3-1-pro"],
+            "databricks-oss": ["system.ai.kimi-k3-1-pro"],
+            "databricks-openai": ["system.ai.gpt-5-5"],
+        }
+        assert opencode_provider_allow_lists(_static_kilo(KILO_STATIC_LIST)) is None
+        assert opencode_provider_allow_lists(
+            {
+                "enabled_agents": {
+                    "opencode": {"model_config": {"sources": ["system.ai.gpt-oss-120b"]}}
+                }
+            }
+        ) == {
+            "databricks-anthropic": [],
+            "databricks-google": [],
+            "databricks-oss": [],
+            "databricks-openai": [],
+        }

@@ -306,6 +306,7 @@ class TestLaunchCodex:
                     "launch_config": None,
                     "available_models": None,
                     "configured_catalog_path": None,
+                    "managed_hooks": options.codex_managed_hooks,
                 },
             )
         ]
@@ -2820,12 +2821,11 @@ class TestInterposerSession:
         assert sess.take_upstream_requests()[0]["params"] == {"threadId": "t1", "effort": "low"}
         assert sess.routed_effort is None
 
-    def test_restore_falls_back_to_target_default_when_target_rejects_pre_route(self, monkeypatch):
+    def test_restore_falls_back_to_target_default_when_target_rejects_pre_route(self):
         # glm-5-2 takes only high or max, so the pre-route low cannot be restored there.
         sess = self._routed_effort_session(
             effort="max", thread_effort="low", routed_model="glm-5-2"
         )
-        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
         sess.on_engine_frame(self._model_list(["glm-5-2"], ["high", "max"], default="high"))
         sess.on_tui_frame(self._turn_start("gpt-6-astra"))
         sess.note_effort_applied()
@@ -2850,16 +2850,14 @@ class TestInterposerSession:
         sess.on_tui_frame(self._turn_start("gpt-6-astra"))
         assert sess.routed_effort == "high"
 
-    def test_hosted_model_resolves_its_effort_from_the_catalog(self, monkeypatch):
-        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
+    def test_hosted_model_resolves_its_effort_from_the_catalog(self):
         sess = self._routed_effort_session(
             effort="max", thread_effort="high", routed_model="glm-5-2"
         )
         sess.on_tui_frame(self._turn_start("gpt-6-astra"))
         assert sess.routed_effort == "max"
 
-    def test_hosted_model_variant_resolves_its_effort_by_family_prefix(self, monkeypatch):
-        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
+    def test_hosted_model_variant_resolves_its_effort_by_family_prefix(self):
         sess = self._routed_effort_session(
             effort="max", thread_effort="high", routed_model="system.ai.databricks-glm-5-2-fast"
         )
@@ -3547,3 +3545,73 @@ def test_codex_profile_scan_skips_option_values(monkeypatch):
     monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V3)
     assert v2._launch_prompt_route(v2.AGENT_CODEX, ["-c", "-pteam"], None).route_options is True
     assert v2._launch_prompt_route(v2.AGENT_CODEX, ["-c", "x=1"], None).route_options is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits do not exist on Windows")
+def test_a_refused_resolver_launch_notices_once_on_stderr_and_proceeds(
+    tmp_path, monkeypatch, capsys
+):
+    """A refused resolver's notice comes from the launch (one stderr line); it still launches."""
+    from ucode import config_io
+    from ucode.smart_routing import attachment_context, config
+
+    monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V3)
+    monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
+    resolver_directory = tmp_path / "resolver-dir"
+    resolver_directory.mkdir()
+    resolver = resolver_directory / "resolver.py"
+    resolver.write_text("def routing_context(*args, **kwargs):\n    return None\n")
+    monkeypatch.setattr(attachment_context, "_user_private_group", lambda _gid: False)
+    resolver_directory.chmod(0o700)
+    resolver.chmod(0o620)
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(resolver_directory))
+    monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: tmp_path / "s.env")
+    monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
+    monkeypatch.setattr(v2, "launch_token", lambda *a, **k: "token")
+    monkeypatch.setattr(v2, "_codex_routing_catalog", lambda *a, **k: str(tmp_path / "c.json"))
+    monkeypatch.setattr(session_env, "set_session_environment", lambda *_args, **_kwargs: None)
+    interposers = []
+
+    def start_interposer(*_args, **kwargs):
+        interposers.append(kwargs)
+        return 1234, lambda: None
+
+    monkeypatch.setattr(codex_interposer, "start_interposer_thread", start_interposer)
+
+    handoff_notices = []
+
+    class Child:
+        def __init__(self, *_args, **_kwargs):
+            # The notice must already be on stderr when the spawn runs: the
+            # TUI it starts owns the terminal from here on.
+            handoff_notices.append(capsys.readouterr())
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: True)
+    with config.version_scope():
+        config.apply_enabled_version(agent="codex")
+        with pytest.raises(SystemExit) as exited:
+            v2.launch_codex(
+                {"workspace": WS},
+                [],
+                binary="codex",
+                start_model="gpt-start",
+                render_overlay=lambda *_a, **_k: {"model_provider": "Databricks"},
+                available_models=["gpt-start"],
+            )
+        assert exited.value.code == 0
+    assert len(interposers) == 1
+    # The notice precedes the first spawn; a later spawn sees nothing new.
+    assert handoff_notices, "codex was never spawned"
+    assert handoff_notices[0].err.count("not in use") == 1
+    assert all(handoff.out == "" for handoff in handoff_notices)
+    assert all(handoff.err == "" for handoff in handoff_notices[1:])
+    notice = capsys.readouterr()
+    assert notice.err == ""
+    assert notice.out == ""
