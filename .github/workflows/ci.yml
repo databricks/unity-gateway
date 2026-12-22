@@ -449,7 +449,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - claude-version: '2.1.290'
+          - claude-version: '2.1.323'
             os: ubuntu-22.04
             managed-policy: true
             run-diagnostics: true

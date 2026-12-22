@@ -991,7 +991,13 @@ def stallable_router(metrics_recorder):
     a selection. Teardown hurries every in-flight response and waits for it, so a stalled
     probe cannot record into a later test.
     """
-    stalls = {"validations": [], "release": Event(), "hurry": Event(), "validate_status": []}
+    stalls = {
+        "validations": [],
+        "release": Event(),
+        "hurry": Event(),
+        "validate_status": [],
+        "validation_events": [],
+    }
     requests = []
     completions = []
     validate_completions = []
@@ -1007,6 +1013,7 @@ def stallable_router(metrics_recorder):
             completions.append(done)
             if validate:
                 validate_completions.append(done)
+                stalls["validation_events"].append(("request_received", time.monotonic()))
             try:
                 stalled = validate and bool(stalls["validations"])
                 pace = stalls["validations"].pop(0) if stalled else 0
@@ -1041,6 +1048,8 @@ def stallable_router(metrics_recorder):
                 else:
                     self.wfile.write(body)
             finally:
+                if validate:
+                    stalls["validation_events"].append(("response_ended", time.monotonic()))
                 done.set()
 
         def log_message(self, *args):

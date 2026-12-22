@@ -93,6 +93,10 @@ def managed_otel_tracing_enabled(managed: dict, tool: str) -> bool:
     return _agent_entry(managed, tool).get("otel_tracing_enabled") is True
 
 
+def managed_smart_routing_enabled(managed: dict | None, tool: str) -> bool:
+    return _agent_entry(managed or {}, tool).get("smart_routing_enabled") is True
+
+
 def native_config_section(entry: dict, variant: str, field: str) -> dict | None:
     native = _as_dict(entry.get(variant))
     value = native.get(field)
@@ -158,9 +162,11 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
             overrides["claude_settings_passthrough"] = settings
         if claude_legacy_settings_ignored(claude_entry):
             overrides["claude_legacy_native_settings_ignored"] = True
-    if tool == "codex":
-        if isinstance(_agent_entry(managed, tool).get("codex"), dict):
-            overrides["codex_native_config_manifest"] = managed
+    if tool == "codex" and (
+        isinstance(_agent_entry(managed, tool).get("codex"), dict)
+        or managed_smart_routing_enabled(managed, tool)
+    ):
+        overrides["codex_native_config_manifest"] = managed
     if tool in PROVIDER_BUCKET_TOOLS and (
         isinstance(_agent_entry(managed, tool).get(tool), dict)
         or opencode_family_provider_allow_lists(managed, tool)

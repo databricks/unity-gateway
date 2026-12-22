@@ -1443,6 +1443,111 @@ class TestSubcommandRouting:
         assert observed == [(tool in routed_tools, expected_env)]
         assert _routing_env() == env_before
 
+    @pytest.mark.parametrize(
+        ("workspace_routing", "version", "routed", "managed_hooks"),
+        [
+            (True, smart_routing_config.SUBAGENT_ONLY_V0, True, True),
+            (False, smart_routing_config.SUBAGENT_ONLY_V0, True, False),
+            (True, smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY, False, False),
+        ],
+        ids=["isaac-preset", "no-workspace-opt-in", "ineligible-preset"],
+    )
+    def test_codex_workspace_hook_approval_preserves_launch_selection(
+        self, monkeypatch, workspace_routing, version, routed, managed_hooks
+    ):
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(cli_mod.codex_agent, "agent_version", lambda *_a, **_kw: "0.171.0")
+        monkeypatch.setattr(codex_admin, "available", lambda: True)
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
+        monkeypatch.setenv("SMART_ROUTER_NAME", "isaac-recipe")
+        managed = {"enabled_agents": {"codex": {"smart_routing_enabled": workspace_routing}}}
+        observed = []
+        with _launch_policy_patches(managed) as calls:
+            calls["launch"].side_effect = lambda *_a, options, **_kw: observed.append(
+                (
+                    options.launch_smart_routing,
+                    options.codex_managed_hooks,
+                    _routing_env(),
+                    os.environ["SMART_ROUTER_NAME"],
+                )
+            )
+            result = runner.invoke(app, ["codex"])
+
+        assert result.exit_code == 0, result.output
+        assert observed == [
+            (routed, managed_hooks, _version_routing_env(version, "codex"), "isaac-recipe")
+        ]
+
+    @pytest.mark.parametrize("selector", ["managed", "preset"])
+    @pytest.mark.parametrize(
+        ("problem", "reason"),
+        [
+            ("disabled", "disabled by administrator policy"),
+            ("probe timeout", "timed out"),
+            ("incomplete", "Invalid managed Codex routing policy"),
+        ],
+    )
+    def test_workspace_codex_starts_without_routing_when_hooks_are_unavailable(
+        self, monkeypatch, tmp_path, problem, reason, selector
+    ):
+        import tomlkit
+
+        from ucode.smart_routing import codex_admin
+
+        codex = cli_mod.codex_agent
+        policy = tmp_path / "requirements.toml"
+        hooks = codex_admin.hook_groups("/opt/ug/python", "/opt/ug/databricks")
+        if problem == "incomplete":
+            del hooks["PreToolUse"]
+        policy.write_text(
+            tomlkit.dumps({"features": {"hooks": problem != "disabled"}, "hooks": hooks})
+        )
+        monkeypatch.setattr(codex_admin, "policy_path", lambda: policy)
+        monkeypatch.setattr(codex_admin, "_protected", lambda _path: None)
+
+        def runtime():
+            if problem == "disabled":
+                pytest.fail("routing is disabled by policy")
+            if problem == "probe timeout":
+                raise subprocess.TimeoutExpired("python probe", 30)
+            return "/opt/ug/python", "/opt/ug/databricks"
+
+        monkeypatch.setattr(codex_admin, "_runtime", runtime)
+        monkeypatch.setattr(codex, "agent_version", lambda *_a, **_kw: "0.171.0")
+        monkeypatch.setattr(codex, "_launch_token", lambda *_a, **_kw: "token")
+        monkeypatch.setattr(cli_mod.smart_routing_v2, "launch_token", lambda *_a, **_kw: "token")
+        monkeypatch.setattr(agents.shutil, "which", lambda binary: f"/tools/{binary}")
+        profile = tmp_path / "config.toml"
+        profile.write_text('model_provider = "Databricks"\n', encoding="utf-8")
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", profile)
+        monkeypatch.setenv(codex_admin.LAUNCH_ENV, "inherited-session")
+        handoffs = []
+        monkeypatch.setattr(
+            codex,
+            "exec_or_spawn",
+            lambda argv: handoffs.append((argv, _routing_env(), os.getenv(codex_admin.LAUNCH_ENV))),
+        )
+        launch = cli_mod.launch_agent
+        managed = {"enabled_agents": {"codex": {"smart_routing_enabled": True}}}
+        with _launch_policy_patches(managed) as calls:
+            calls["launch"].side_effect = launch
+            if selector == "preset":
+                monkeypatch.setenv(
+                    "SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ONLY_V0
+                )
+            result = runner.invoke(app, ["codex"])
+
+        assert result.exit_code == 0, result.output
+        output = " ".join(_strip_ansi(result.output).split())
+        assert output.count("Running without smart routing.") == 1
+        assert reason in output
+        [(argv, routing_env, launch_marker)] = handoffs
+        assert not any("hooks.PreToolUse=" in arg for arg in argv)
+        assert all(routing_env[key] in (None, "0") for key in ROUTING_OFF)
+        assert launch_marker is None
+        assert os.environ[codex_admin.LAUNCH_ENV] == "inherited-session"
+
     @pytest.mark.parametrize("bare", [False, True])
     @pytest.mark.parametrize(
         ("version", "legacy_flag", "enabled", "disabled"),
@@ -2038,7 +2143,7 @@ class TestSubcommandRouting:
         )
         monkeypatch.setattr(claude, "_resolve_web_search_model", lambda state: None)
         monkeypatch.setattr(claude, "save_state", lambda state: None)
-        monkeypatch.setattr(claude, "agent_version", lambda binary: "2.1.290")
+        monkeypatch.setattr(claude, "agent_version", lambda binary: "2.1.323")
         with _launch_policy_patches(None) as calls:
             calls["configure"].side_effect = agents.configure_tool
             ordinary = runner.invoke(app, ["claude"])
@@ -8814,6 +8919,7 @@ class TestConfigureAgentsSelection:
         import ucode.cli as cli_mod
 
         seen: dict = {}
+        monkeypatch.setattr(cli_mod, "available_mcp_clients", lambda: ["claude", "codex"])
         monkeypatch.setattr(
             cli_mod,
             "reconcile_managed_mcp_servers",
