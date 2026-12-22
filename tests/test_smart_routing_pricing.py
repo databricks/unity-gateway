@@ -164,24 +164,6 @@ class TestPriceCache:
         pricing.write_price_cache(path, prices)
         assert pricing.read_price_cache(path) == prices
 
-    def test_dotted_mps_and_hosted_lookalike_keep_distinct_prices(self, tmp_path):
-        path = tmp_path / "model-prices.json"
-        mps = "team.providers.example.model.v1"
-        hosted = "system.ai.team-providers-example-model-v1"
-        assert pricing.model_key(mps) == mps
-        assert pricing.model_key(mps) != pricing.model_key(hosted)
-        pricing.write_price_cache(
-            path, {mps: ModelPrice(input=Decimal(1)), hosted: ModelPrice(input=Decimal(9))}
-        )
-        cached = pricing.read_price_cache(path)
-        assert cached is not None
-        assert pricing.token_cost(
-            cached[pricing.model_key(mps)], TokenUsage(input=1_000_000)
-        ) == Decimal(1)
-        assert pricing.token_cost(
-            cached[pricing.model_key(hosted)], TokenUsage(input=1_000_000)
-        ) == Decimal(9)
-
     def test_round_trips_distinct_model_versions(self, tmp_path):
         path = tmp_path / "model-prices.json"
         prices = {
@@ -201,6 +183,24 @@ class TestPriceCache:
 
         assert cached is not None
         assert cached == prices
+
+    def test_dotted_mps_and_hosted_lookalike_keep_distinct_prices(self, tmp_path):
+        path = tmp_path / "model-prices.json"
+        mps = "team.providers.example.model.v1"
+        hosted = "system.ai.team-providers-example-model-v1"
+        assert pricing.model_key(mps) == mps
+        assert pricing.model_key(mps) != pricing.model_key(hosted)
+        pricing.write_price_cache(
+            path, {mps: ModelPrice(input=Decimal(1)), hosted: ModelPrice(input=Decimal(9))}
+        )
+        cached = pricing.read_price_cache(path)
+        assert cached is not None
+        assert pricing.token_cost(
+            cached[pricing.model_key(mps)], TokenUsage(input=1_000_000)
+        ) == Decimal(1)
+        assert pricing.token_cost(
+            cached[pricing.model_key(hosted)], TokenUsage(input=1_000_000)
+        ) == Decimal(9)
 
     def test_round_trips_prices_under_model_keys(self, tmp_path):
         path = tmp_path / "cache" / "model-prices.json"
