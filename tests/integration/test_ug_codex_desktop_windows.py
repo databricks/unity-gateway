@@ -16,13 +16,15 @@ from utils.codex_desktop import (
     write_search_skill,
 )
 from utils.evidence import (
+    SubagentCalculation,
     agent_sessions,
     assert_completed_task_model,
+    assert_subagent_routed,
     assistant_answers,
     completed_task_models,
     fresh_id,
 )
-from utils.managed import use_managed_config_fixture
+from utils.managed import use_managed_config_fixture, use_smart_routing_fixture
 from utils.windows_app import WindowsApp
 
 pytestmark = [pytest.mark.managed_fixture, pytest.mark.windows_desktop, pytest.mark.codex]
@@ -32,6 +34,7 @@ CHATGPT_PACKAGE = "OpenAI.Codex"
 CHATGPT_EXECUTABLE = "app/ChatGPT.exe"
 # The managed_workspace_default fixture's Codex default model.
 MANAGED_CODEX_MODEL = "system.ai.gpt-5-6-sol"
+SMART_ROUTING_CODEX_MODEL = "system.ai.gpt-6-sol"
 # How the app's picker names that model, and the composer's model-and-effort picker button.
 MANAGED_CODEX_MODEL_LABEL = "5.6 Sol"
 MODEL_PICKER = f"{MANAGED_CODEX_MODEL_LABEL} Light"
@@ -111,6 +114,55 @@ def test_ug_codex_desktop_windows_completes_a_gateway_turn(live_session, workspa
     answers = [answer for records in sessions for answer in assistant_answers("codex", records)]
     assert [answer.strip() for answer in answers] == [marker], answers
     assert_completed_task_model(session, "codex", marker, MANAGED_CODEX_MODEL)
+
+
+def test_ug_codex_desktop_windows_routes_a_completed_subagent(live_session, workspace):
+    """Scenario: configure routing-enabled Codex and delegate a calculation in Desktop.
+
+    Expected: the registered Desktop hook records a real router decision, a native child completes
+    the tagged calculation on that selected model, and the parent completes on its configured
+    model. The UI is driven through onboarding and sandbox controls and real keystrokes. Disabled
+    routing and explicit child-model choices are covered by component and CLI hook tests.
+    """
+    session = live_session
+    task = SubagentCalculation("41 + 44", "85")
+    use_smart_routing_fixture(session, "codex", workspace)
+    session.run(
+        "configure", "--agents", "codex", "--workspace", workspace, "--skip-upgrade", timeout=240
+    )
+
+    with WindowsApp(session, CHATGPT_PACKAGE, CHATGPT_EXECUTABLE, "chatgpt") as app:
+        app.click("ControlType.RadioButton", "Engineering")
+        app.click("ControlType.Button", "Continue")
+        app.click("ControlType.Button", "Skip")
+        app.click("ControlType.Button", "Go to ChatGPT")
+        try:
+            app.mark_setup_phase("banner-wait-start")
+            if wait_for_windows_setup(app):
+                app.mark_setup_phase("setup-click-start")
+                app.click("ControlType.Button", "Continue")
+            deadline = time.monotonic() + 180
+            wait_for_windows_sandbox(app, timeout=max(0, deadline - time.monotonic()))
+            app.mark_setup_phase("sandbox-mode-observed")
+            app.wait_for_setup_restart(deadline)
+            app.mark_setup_phase("first-interaction-start")
+            app.click("ControlType.Edit", None)
+            app.type_line(task.prompt, submit=False)
+            app.wait_for("ControlType.Edit", task.prompt)
+            finish_windows_readiness_check(app)
+            app.click("ControlType.Button", "Send")
+            wait_for_submitted_prompt(session, task.prompt)
+            app.wait_for("ControlType.Text", task.value, ANSWER_TIMEOUT)
+        finally:
+            session.record("agent-sessions.json", agent_sessions(session, "codex"))
+        deadline = time.monotonic() + 60
+        while not completed_task_models(session, "codex", task.value):
+            assert time.monotonic() < deadline, "The parent never recorded the completed turn"
+            time.sleep(1)
+
+    task.assert_completed(session, "codex", child=True)
+    assert_subagent_routed(session, "codex", task)
+    assert_completed_task_model(session, "codex", task.value, SMART_ROUTING_CODEX_MODEL)
 
 
 def test_ug_codex_desktop_windows_skill_calls_mcp(live_session, workspace):

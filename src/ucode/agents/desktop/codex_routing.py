@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import os
+import shlex
 import sys
 import time
 import tomllib
@@ -51,9 +52,22 @@ def _user_group(workspace_id: str | None) -> dict:
 
 def _owned_group(group: dict) -> bool:
     try:
-        command = group["hooks"][0]["command"]
-        _, marker, value = command.rpartition(" --workspace-id ")
-        return group == _user_group(value if marker else None)
+        hook = group["hooks"][0]
+        command_key = "command_windows" if sys.platform == "win32" else "command"
+        command = hook[command_key]
+        argv = shlex.split(command, posix=sys.platform != "win32")
+        module_index = argv.index("-m")
+        if argv[module_index + 1] != _MODULE or "-I" not in argv[:module_index]:
+            return False
+        workspace_index = argv.index("--workspace-id") if "--workspace-id" in argv else None
+        workspace_id = argv[workspace_index + 1] if workspace_index is not None else None
+        expected = _user_group(workspace_id)
+        expected_hook = expected["hooks"][0]
+        expected_argv = shlex.split(expected_hook[command_key], posix=sys.platform != "win32")
+        if len(argv) != len(expected_argv) or argv[1:] != expected_argv[1:]:
+            return False
+        expected_hook[command_key] = command
+        return len(group["hooks"]) == 1 and hook.get("type") == "command" and group == expected
     except (AttributeError, IndexError, KeyError, RuntimeError, TypeError, ValueError):
         return False
 
@@ -78,25 +92,42 @@ def _sync_user_hook(group: dict | None) -> bool:
             if not isinstance(hooks, dict) or not isinstance(hooks.get("PreToolUse", []), list):
                 raise RuntimeError(f"Cannot safely update malformed hooks at {path}.")
             groups = hooks.get("PreToolUse", [])
-            kept = [item for item in groups if not _owned_group(item)]
+            owned = [item for item in groups if _owned_group(item)]
+            kept = [item for item in groups if item not in owned]
             if group is not None:
                 if _MODULE in json.dumps(kept):
                     raise RuntimeError(f"Review the modified Desktop routing hook at {path}.")
                 if group in groups and len(groups) == len(kept) + 1:
                     return False
                 kept.append(group)
-            if groups == kept:
-                return False
-            if kept:
-                doc.setdefault("hooks", {})["PreToolUse"] = kept
-            else:
-                hooks.pop("PreToolUse", None)
-                if not hooks:
-                    doc.pop("hooks", None)
-            if _read_hooks(path) != before:
-                raise RuntimeError("Codex hooks changed during setup. Retry configure.")
-            config_io.atomic_write_json(path, doc)
-            return True
+            errors = []
+            obsolete = owned if group is None else [item for item in owned if item != group]
+            if obsolete:
+                from ucode.agents.desktop import codex_hook_approval
+
+                for item in obsolete:
+                    hook = item["hooks"][0]
+                    command_key = "command_windows" if sys.platform == "win32" else "command"
+                    try:
+                        codex_hook_approval.forget(path, item["matcher"], hook[command_key])
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        errors.append(exc)
+            changed = groups != kept
+            if changed:
+                if kept:
+                    doc.setdefault("hooks", {})["PreToolUse"] = kept
+                else:
+                    hooks.pop("PreToolUse", None)
+                    if not hooks:
+                        doc.pop("hooks", None)
+                if _read_hooks(path) != before:
+                    raise RuntimeError("Codex hooks changed during setup. Retry configure.")
+                config_io.atomic_write_json(path, doc)
+            if errors:
+                raise RuntimeError(
+                    "Could not clear Codex Desktop hook approval state."
+                ) from errors[0]
+            return changed
         finally:
             release_file_lock(lock)
 
@@ -285,6 +316,8 @@ def _desktop_spawn(payload: dict) -> bool:
             codex_admin.policy_path(),
             codex.codex_managed_config_path(),
             home / "hooks.json",
+            codex.codex_system_config_path(),
+            home / "config.toml",
         )
     ):
         return False
@@ -328,7 +361,7 @@ def _route(
         f"{namespace}spawn_agent",
     ):
         return None
-    from ucode.cli import _router_hook_token
+    from ucode.smart_routing.prompt_route import router_hook_token_with_deadline
 
     if managed_cli is not None:
         codex_admin.pin_cli(managed_cli)
@@ -337,7 +370,7 @@ def _route(
         workspace.pin(host, workspace_id)
     token = routing.run_within(
         deadline,
-        lambda: _router_hook_token(
+        lambda: router_hook_token_with_deadline(
             host, state_cli_profile(state), bool(state.get("use_pat")), deadline
         ),
     )
@@ -352,6 +385,7 @@ def _route(
         workspace=host,
         token=token,
         available_models=candidates,
+        audit_decision=True,
         show_notice=False,
         deadline=deadline,
     )
@@ -363,16 +397,19 @@ def _route(
     return result
 
 
-def main(*, managed_cli: Path | None = None, workspace_id: str | None = None) -> None:
+def main(
+    *, managed_cli: Path | None = None, workspace_id: str | None = None, payload: dict | None = None
+) -> None:
     if os.environ.get(SESSION_ENV_VAR) or os.environ.get(codex_admin.LAUNCH_ENV):
         return
     try:
         deadline = time.monotonic() + routing.SPAWN_ROUTE_BUDGET_S
         tls.apply()
-        data = sys.stdin.buffer.read(_MAX_INPUT + 1)
-        if len(data) > _MAX_INPUT:
-            return
-        payload = json.loads(data)
+        if payload is None:
+            data = sys.stdin.buffer.read(_MAX_INPUT + 1)
+            if len(data) > _MAX_INPUT:
+                return
+            payload = json.loads(data)
         output = _route(payload, managed_cli, workspace_id, deadline)
         if output is not None:
             print(json.dumps(output))

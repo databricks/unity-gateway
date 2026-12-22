@@ -2,8 +2,10 @@
 
 `test_codex_desktop_routing.py` covers bare and user configure, published global
 setup with a fresh employee home, workspace opt-in, hook identity and approval,
-policy withdrawal, revert and subagent model selection. It uses isolated settings
-and simulated Codex approval, authentication and gateway responses.
+policy withdrawal, opt-out, revert and subagent model selection. It uses isolated settings
+and simulated Codex approval, authentication and gateway responses. The macOS and Windows
+Desktop integration jobs also complete a routed subagent task and correlate the native child model
+with the real router decision and unchanged parent model.
 
 Published Codex smart-routing component tests in `test_codex_managed_routing.py` and
 `test_published_agent_config.py` cover managed policy composition and refresh, fixed protected

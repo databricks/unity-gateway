@@ -160,3 +160,65 @@ def approve(path, matcher: str, command: str) -> None:
         subprocess.TimeoutExpired,
     ) as exc:
         raise RuntimeError(MANUAL_APPROVAL_GUIDANCE) from exc
+
+
+def _user_hook_state(request, config_path, key):
+    response = request("config/read", {"includeLayers": True})
+    layers = response.get("layers") if isinstance(response, dict) else None
+    if not isinstance(layers, list):
+        raise RuntimeError("Codex did not return configuration layers")
+    user_layers = [
+        layer
+        for layer in layers
+        if isinstance(layer, dict)
+        and isinstance(layer.get("name"), dict)
+        and layer["name"].get("type") == "user"
+        and layer["name"].get("file") == str(config_path)
+    ]
+    if len(user_layers) != 1:
+        raise RuntimeError("Codex did not identify the user configuration layer")
+    layer = user_layers[0]
+    config = layer.get("config")
+    hooks = config.get("hooks") if isinstance(config, dict) else None
+    state = hooks.get("state") if isinstance(hooks, dict) else None
+    if not isinstance(state, dict) or key not in state or not isinstance(layer.get("version"), str):
+        raise RuntimeError("Codex did not return the UG hook trust record")
+    remaining = {name: value for name, value in state.items() if name != key}
+    return remaining, layer["version"]
+
+
+def forget(path, matcher: str, command: str) -> None:
+    """Remove only the native trust record Codex assigned to this UG hook."""
+    try:
+        with _native_client(path.parent) as request:
+            hook = _reviewable_hook(request, path, matcher, command)
+            config_path = path.parent / "config.toml"
+            state, version = _user_hook_state(request, config_path, hook["key"])
+            result = request(
+                "config/value/write",
+                {
+                    "keyPath": "hooks.state",
+                    "value": state,
+                    "mergeStrategy": "replace",
+                    "filePath": str(config_path),
+                    "expectedVersion": version,
+                },
+            )
+            verified = _reviewable_hook(request, path, matcher, command)
+            if (
+                result.get("status") != "ok"
+                or verified["key"] != hook["key"]
+                or verified["trustStatus"] == "trusted"
+            ):
+                raise RuntimeError("Codex did not confirm hook approval cleanup")
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+        subprocess.TimeoutExpired,
+    ) as exc:
+        raise RuntimeError(
+            "Codex could not remove the UG hook's trust record. Check Desktop Settings > Hooks."
+        ) from exc

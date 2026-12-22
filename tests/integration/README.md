@@ -1,9 +1,9 @@
 # Integration tests
 
-Codex Desktop smart routing has [component coverage](../README.md). The Desktop
-inference jobs do not verify routing. Live verification requires a new chat after
-configure, a completed subagent task with a matching router decision, and a
-second task whose explicit model stays unchanged.
+The macOS and Windows Codex Desktop jobs include a routing-enabled configure journey. Each must
+complete a real child task, correlate the child's model with the router decision, and confirm the
+parent completed on its configured model. Component and CLI-hook tests cover disabled routing,
+explicit child models, and router failure. Live Desktop coverage does not test those bypass cases.
 
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance
@@ -803,6 +803,9 @@ again, within 45 seconds, if the app took focus back while reloading models, and
 60-second response timeout so its own error and focus metrics are reported.
 The Windows inference-only journey explicitly completes sandbox setup and the same
 post-restart readiness check as the skill journey before sending its first prompt.
+Both modules also run `test_ug_codex_desktop_*_routes_a_completed_subagent` with a routing-enabled
+fixture. They require a correlated router decision, a completed native child on that selected
+model, and a completed parent turn on its configured model.
 Both inference cases wait for the rendered draft, click Send, and require the user prompt in
 the native rollout before the answer wait. Failed answer waits also retain rollout evidence.
 Each module also runs `test_ug_codex_desktop_*_skill_calls_mcp`. It reuses the same

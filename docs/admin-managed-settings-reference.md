@@ -281,6 +281,7 @@ Check the tables for the `ug` version that your fleet runs.
 | `model` | Reserved |  | Yes |  | The default model comes from `default_models.default_model`. |
 | `model_catalog_json` | Reserved |  | Yes |  | Use `models.sources`. Unity Gateway names its model catalog here when the workspace curates models; a developer's own `model_catalog_json` overrides it. |
 | `mcp_servers` | Shared table |  | Yes |  | Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. Your entries with the same names are dropped. |
+| `hooks.state` | Reserved while a feature is on | `smart_routing` | No |  | Native hook trust is scoped to a handler hash; UG removes only its own Desktop handler record. |
 
 ### Kilo Code: `kilo.managed_config`
 

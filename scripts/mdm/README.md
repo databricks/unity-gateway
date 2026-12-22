@@ -105,8 +105,10 @@ warns and starts Codex with smart routing off for that session. Reconfigure rebu
 the current published configuration, and `--preserve-sessions` defers changes to it.
 
 The managed spawn hook also routes eligible Codex Desktop subagents on the configured gateway. No employee setup or
-per-user hook approval is needed. Restart Desktop and open a new chat after the policy changes.
-Bare Codex CLI sessions keep their normal behavior.
+per-user hook approval is needed. The managed catalog enables plaintext subagent tools in code
+mode for eligible v2 models. If the router cannot select a model, Codex keeps its normal delegation
+behavior. The managed hook routes Desktop-originated sessions only; Codex CLI sessions use their
+existing launch path. Restart Desktop and open a new chat after the policy changes.
 
 ## 5. Verify as a developer
 
