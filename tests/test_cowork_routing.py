@@ -1196,45 +1196,11 @@ def _spawn_validation_diagnostics(
     elif verdict.get("routing_disabled") is True and category == "none":
         category = "unsupported_or_other"
 
-    def ci_number(name):
-        value = os.environ.get(name, "")
-        return (
-            value if value.isascii() and value.isdecimal() and len(value) <= 20 else "unavailable"
-        )
-
-    sha = os.environ.get("GITHUB_SHA", "").lower()
-    if len(sha) != 40 or any(char not in "0123456789abcdef" for char in sha):
-        sha = "unavailable"
-    job = os.environ.get("GITHUB_JOB", "")
-    if (
-        not job
-        or len(job) > 64
-        or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in job)
-    ):
-        job = "unavailable"
-    repository = os.environ.get("GITHUB_REPOSITORY", "")
-    run_id = ci_number("GITHUB_RUN_ID")
-    if (
-        repository.count("/") == 1
-        and len(repository) <= 100
-        and all(c.isascii() and (c.isalnum() or c in "_-./") for c in repository)
-        and run_id != "unavailable"
-    ):
-        run_url = f"https://github.com/{repository}/actions/runs/{run_id}"
-    else:
-        run_url = "unavailable"
+    # CI identity and runtime versions are in this shard's unit-lifecycle.jsonl artifact.
     return json.dumps(
         {
             "test": "cowork_spawn_validation_timeout",
-            "run_id": run_id,
-            "run_url": run_url,
-            "run_attempt": ci_number("GITHUB_RUN_ATTEMPT"),
-            "job": job,
-            "job_url": "unavailable",
-            "commit": sha,
-            "request_id": "unavailable",
-            "platform": sys.platform,
-            "python": ".".join(map(str, sys.version_info[:3])),
+            "unavailable": ["job_url", "request_id"],
             "hook_return_ms": round((returned - started) * 1000),
             "worker_settled_ms": round((settled - started) * 1000),
             "cache_at_hook_return": cached_at_return,
@@ -1267,6 +1233,7 @@ def test_spawn_validation_diagnostics_are_bounded_and_private(tmp_path):
     parsed = json.loads(detail)
     assert parsed["verdict_category"] == "other"
     assert parsed["cache_at_hook_return"] is False
+    assert parsed["unavailable"] == ["job_url", "request_id"]
     assert parsed["validation_events_ms"] == [["request_received", 100]]
     assert "secret" not in detail
     failed = _safe_spawn_validation_diagnostics(
