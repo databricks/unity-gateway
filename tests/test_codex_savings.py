@@ -749,9 +749,7 @@ def test_prompt_route_refresh_keeps_persistent_custom_prices_on_outage(tmp_path,
         ("team.models.glm", "system.ai.glm-5-3"),
     ],
 )
-def test_native_cache_writes_price_at_the_five_minute_rate_despite_one_hour_rate(
-    events, model, billing_model
-):
+def test_unknown_native_cache_write_ttl_is_not_guessed_from_prices(events, model, billing_model):
     price = ModelPrice(
         input=Decimal(1),
         output=Decimal(2),
@@ -762,8 +760,13 @@ def test_native_cache_writes_price_at_the_five_minute_rate_despite_one_hour_rate
     )
     write_price_cache(events.prices, {MAIN: price, model: price})
     events.spawn(model=model)
-    events.child_turn(usage={**USAGE, "cacheWriteInputTokens": 1})
-    assert events.display()["savings"] is not None
+    events.child_turn(usage={**USAGE, "cacheWriteInputTokens": 100_000})
+    events.complete()
+    events.start(turn="usage")
+    # Native Responses has no TTL, so its writes bill at the 5-minute rate, never 1h.
+    # 700,000 input at $1 + 200,000 reads at $0.5 + 100,000 writes at $1.25 + 100,000 output at $2
+    # = $1.1250; at the 1-hour rate the writes would cost $1.1500.
+    assert "Actual estimated cost:   $1.1250" in events.account.usage_report("root", "usage")
 
 
 def test_missing_native_model_with_cache_writes_hides_previous_savings(events):

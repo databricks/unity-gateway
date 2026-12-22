@@ -5,4 +5,4 @@
 
 Claude's custom GPT source reported cache writes without a TTL split. The pricer billed them
 at the 1-hour rate, which that source does not publish, and hid the estimate. Unsplit cache
-writes now bill at the source's 5-minute rate, the same rule Codex's native writes use.
+writes now take the source's own published rate: 1-hour when it has one, otherwise 5-minute.

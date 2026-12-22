@@ -3304,7 +3304,7 @@ checks reject missing routes and bad later responses or selections after an earl
 CUJ7 uses the existing native-retry reader for both parent and child inference.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
-cache-write pricing (including native `gpt-6.1-sol` aliases), missing cache-write rate
+cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
 suppression, missing served models with positive cache writes, reasoning output,
 deduplication, routed/unrouted child attribution through both v2 activity and legacy
 collaboration receipts, disabled turns, first-prompt baselines,
@@ -3368,9 +3368,11 @@ custom namespaces, including numeric schemas and names, retain distinct prices a
 Native cost checks keep custom namespaces such as `glm-5.3.1-flash` separate from the
 hosted service `system.ai.glm-5-3-1-flash`, even when their prices differ.
 Older caches with ambiguous numeric keys are discarded before refreshing prices.
-Cache writes with no stated lifetime, including every native Codex write, bill at the source's own
-5-minute rate for hosted, custom-service and MPS sources alike. Explicit TTL splits keep their
-per-TTL rates, and a source without a 5-minute rate leaves the estimate unavailable.
+Unsplit cache writes take the source's own rate from its endpoint rates: the 1-hour rate when it
+publishes one, otherwise the 5-minute rate. Native Codex Responses writes carry no TTL, so they
+always bill at the 5-minute rate. Explicit TTL splits keep their per-TTL rates, and a source
+without the rate for the class used leaves the estimate unavailable. These rules hold for hosted,
+custom-service and MPS sources alike; no model name decides them.
 `test_smart_routing_savings.py` and `test_codex_savings.py` cover this, including the CI
 `codex_decoy` snapshot shape.
 
