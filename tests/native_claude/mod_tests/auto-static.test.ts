@@ -52,6 +52,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
   const opened: string[] = [];
   const closed: string[] = [];
   const toasts: string[] = [];
+  const keyboard = { held: false, refusals: 0 };
   const chooser: {
     beforeModel?: () => Promise<void>;
     beforeOpen?: () => Promise<void>;
@@ -101,13 +102,24 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
   on('ui.open', async ($, e) => {
     if (e.id === 'auto-models') await chooser.beforeOpen?.();
     opened.push(e.id);
+    if (e.focus) {
+      // Model the surface refusing a focus request while it is still settling.
+      if (keyboard.refusals > 0) keyboard.refusals -= 1;
+      else keyboard.held = true;
+    }
     return { value: { isPlaced: true } };
   });
   on('ui.close', ($, e) => {
     closed.push(e.id);
+    if (e.id === 'auto-models') keyboard.held = false;
     chooser.beforeClose?.();
     return { value: undefined };
   });
+  on('ui.panes', () => ({
+    value: opened.includes('auto-models')
+      ? [{id:'auto-models', title:'Auto mode: Choose your main model', isShown:true, isFocused:keyboard.held, isPlaced:true}]
+      : [],
+  }));
   on('ui.render', {component:'Pane'}, ($, e) => $.ui.resolve(e).Box({children:[]}));
   on('ui.toast', ($, e) => { toasts.push(e.text); return {value:undefined}; });
   on('ui.invalidate', () => ({ value: undefined }));
@@ -115,7 +127,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
   on('session.start', () => ({ cwd: '/work' }));
   on('session.end', () => ({sessionId:'session'}));
   return {
-    env, writes, runs, opened, closed, toasts, store, commands, clock, chooser,
+    env, writes, runs, opened, closed, toasts, store, commands, clock, chooser, keyboard,
     async picker() {
       return $.ui.mount({
         plugin:'ug-smart-router', component:'Pane', requestId:'auto-models', surface:'terminal',
@@ -479,6 +491,39 @@ test('a failed deferred refocus cannot close a newer chooser', {options:OPTIONS}
   await refocus;
   expect(session.toasts).toEqual([]);
   expect(session.closed.length).toBe(closeCount);
+  await session.choose(OTHER);
+  expect(session.store[AUTO.storeKey]).toBe(OTHER);
+});
+
+test('a refused focus request is re-asked until the pane holds the keyboard', {options:OPTIONS}, async ($, on) => {
+  const session = staticCatalogSession($, on, DEFAULT_ALIAS, MAIN);
+  await $.session.start(START);
+  session.keyboard.refusals = 3;
+  await $.command.run({command:'auto', args:''});
+  await session.clock.advance(0);
+  expect(session.keyboard.held).toBe(false);
+  expect(session.opened.filter(id => id === 'auto-models').length).toBeGreaterThanOrEqual(3);
+  await session.clock.advance(250);
+  expect(session.keyboard.held).toBe(true);
+  const opens = session.opened.filter(id => id === 'auto-models').length;
+  await session.clock.advance(250 * (20 + 1));
+  expect(session.opened.filter(id => id === 'auto-models').length).toBe(opens);
+  await session.choose(OTHER);
+  expect(session.store[AUTO.storeKey]).toBe(OTHER);
+});
+
+test('a chooser that holds the keyboard does not re-ask for it', {options:OPTIONS}, async ($, on) => {
+  const session = staticCatalogSession($, on, DEFAULT_ALIAS, MAIN);
+  await $.session.start(START);
+  await $.command.run({command:'auto', args:''});
+  expect(session.keyboard.held).toBe(true);
+  const opens = session.opened.filter(id => id === 'auto-models').length;
+  await session.clock.advance(250);
+  // The deferred refocus still re-opens once whatever the focus state is.
+  const afterRefocus = session.opened.filter(id => id === 'auto-models').length;
+  expect(afterRefocus - opens).toBeLessThanOrEqual(1);
+  await session.clock.advance(250 * 25);
+  expect(session.opened.filter(id => id === 'auto-models').length).toBe(afterRefocus);
   await session.choose(OTHER);
   expect(session.store[AUTO.storeKey]).toBe(OTHER);
 });

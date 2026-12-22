@@ -226,6 +226,10 @@ const MODEL_SWITCH_RETRY = /^The model changed while you were confirming; pick a
 const MODEL_SWITCH_CANCELLED = /^(?:Model switch cancelled(?:$|<)|Model switch to .+ was blocked by a PreModelSwitch hook)/;
 // Two instruction lines, eight visible options and the overflow count.
 const AUTO_MODELS_PANE = {id:'auto-models', title:AUTO_MAIN_TITLE, rows:11, closeOnEscape:true} as const;
+// Native refuses a pane's focus request while the /model command that opened the
+// chooser is still settling; without the keyboard its Select draws no option rows.
+const CHOOSER_FOCUS_INTERVAL_MS = 250;
+const CHOOSER_FOCUS_ATTEMPTS = 20;
 const MODEL_COMMAND_ECHO = /^(<command-name>\/model<\/command-name>\s*<command-message>model<\/command-message>\s*<command-args>)([^<]+)(<\/command-args>)$/;
 
 function sameOrigin(a: PromptOrigin, b: PromptOrigin): boolean {
@@ -1372,6 +1376,22 @@ export function register(on: On, options: PluginOptions): void {
           await focusPane();
           // Native dismisses /model after this callback and then accepts keyboard focus.
           if (pendingChooser === request) pendingSelection = $.clock.after(0, () => focusPane().catch(recover));
+          // Native honours a focus request only while the composer is empty, idle, and
+          // dialog-free, so a /model still settling gets it refused and the Select then
+          // draws no options. Re-ask until this pane holds the keyboard.
+          const holdKeyboard = (attempt: number): void => {
+            if (pendingChooser !== request) return;
+            void (async () => {
+              const panes = await $.ui.panes().catch(() => undefined);
+              if (pendingChooser !== request || panes === undefined) return;
+              if (panes.some(row => row.id === AUTO_MODELS_PANE.id && row.isFocused)) return;
+              if (attempt < CHOOSER_FOCUS_ATTEMPTS) {
+                pendingSelection = $.clock.after(CHOOSER_FOCUS_INTERVAL_MS, () => holdKeyboard(attempt + 1));
+              }
+              await focusPane();
+            })().catch(recover);
+          };
+          holdKeyboard(1);
         } catch (error) {
           await recover(error);
         }
