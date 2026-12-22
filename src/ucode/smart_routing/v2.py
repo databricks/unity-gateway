@@ -844,7 +844,7 @@ def _start_savings_price_refresh(
             if persistent_cache is not None and refreshed is not RefreshResult.SKIPPED:
                 # Later launches of this workspace start warm: copy this
                 # session's fresh rates under the cache's own lock, keeping
-                # each entry's own fetch time and invalidations.
+                # each entry's own fetch time.
                 with suppress(OSError, RuntimeError, ValueError):
                     pricing.copy_fresh_price_entries(price_cache, persistent_cache)
 
