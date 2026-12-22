@@ -5292,6 +5292,45 @@ def test_flaky_pytest_lanes_run_only_the_quarantined_cases(lane):
     assert re.search(r"mapfile -t ids < \"\$RUNNER_TEMP/flaky-plan/", job)
 
 
+def test_every_direct_flaky_pytest_job_requires_the_list_and_inversion():
+    jobs = _flaky_jobs()
+    direct = {
+        name: job
+        for name, job in jobs.items()
+        if name != "flaky-plan"
+        and ("scripts/run_integration.py" in job or re.search(r"(?m)^\s+[^#\n]*\bpytest\b", job))
+    }
+    assert {
+        "flaky-unit",
+        "flaky-e2e",
+        "flaky-claude-mod",
+        "flaky-managed",
+        "flaky-managed-opencode",
+        "flaky-codex-desktop",
+        "flaky-headless-windows",
+        "flaky-installation",
+        "flaky-installation-windows",
+        "flaky-cuj",
+    } <= direct.keys()
+    for name, job in direct.items():
+        steps = job.split("\n      - ")
+        downloads = [
+            step for step in steps if re.search(r"(?m)^          name: quarantine-list$", step)
+        ]
+        assert len(downloads) == 1, name
+        assert "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" in downloads[0]
+        assert "path: ${{ runner.temp }}/quarantine" in downloads[0]
+        assert "continue-on-error" not in downloads[0]
+        runs = [
+            step
+            for step in steps
+            if "scripts/run_integration.py" in step or re.search(r"(?m)^\s+[^#\n]*\bpytest\b", step)
+        ]
+        assert runs, name
+        for step in runs:
+            assert "UG_QUARANTINE_ONLY=1" in step or "UG_QUARANTINE_ONLY: '1'" in step, name
+
+
 @pytest.mark.parametrize(
     ("job_name", "matrix_input", "axis"),
     [
@@ -5398,7 +5437,12 @@ def test_flaky_integration_lanes_run_exact_ids_in_their_lanes_environment():
 def test_live_steps_runs_exact_ids_when_the_flaky_lanes_pass_them():
     """The shared live action selects with the lane's marker unless a caller passes an
     ids file, in which case exactly those node ids run (docs/flaky-test-quarantine.md)."""
-    run = LIVE_STEPS.read_text().split("    - name: Run the selected live cases", 1)[1]
+    action = LIVE_STEPS.read_text()
+    download = action.split("    - name: Download the quarantine list\n", 1)[1].split("    - ", 1)[
+        0
+    ]
+    assert "continue-on-error: ${{ inputs.ids_file == '' }}" in download
+    run = action.split("    - name: Run the selected live cases", 1)[1]
     # run_integration.py takes pytest filters only after `--` (an argparse REMAINDER).
     assert 'selection=(-- -m "$TEST_MARKER")' in run
     # The input reaches the script through env, never template expansion.

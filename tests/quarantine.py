@@ -28,6 +28,7 @@ ONLY_ENV = "UG_QUARANTINE_ONLY"
 # The workerinput key carrying the controller's inverted-mode decision to an xdist worker.
 _ONLY_WORKER_KEY = "ug_quarantine_only"
 _ONLY_SESSION = pytest.StashKey[bool]()
+_DESELECTED = pytest.StashKey[list[str]]()
 
 
 @functools.cache
@@ -123,6 +124,51 @@ def pytest_collection_modifyitems(config, items):
         reason = quarantined.get(canonical_test_id(item))
         if reason is not None:
             item.add_marker(pytest.mark.skip(reason=f"{REASON_PREFIX}: {reason}"))
+
+
+def pytest_deselected(items):
+    if not items or not items[0].config.stash.get(_ONLY_SESSION, False):
+        return
+    quarantined = load_quarantine(quarantine_path())
+    dropped = [canonical_test_id(item) for item in items if canonical_test_id(item) in quarantined]
+    items[0].config.stash.setdefault(_DESELECTED, []).extend(dropped)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    dropped = getattr(node, "workeroutput", {}).get("ug_quarantine_deselected", [])
+    node.config.stash.setdefault(_DESELECTED, []).extend(dropped)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session, exitstatus):
+    config = session.config
+    if not config.stash.get(_ONLY_SESSION, False):
+        return
+    dropped = config.stash.get(_DESELECTED, [])
+    if hasattr(config, "workerinput"):
+        config.workeroutput["ug_quarantine_deselected"] = dropped
+        return
+    if exitstatus != pytest.ExitCode.OK:
+        return
+    reporter = config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is None:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        return
+    if dropped:
+        reporter.write_line(
+            f"Quarantined recovery tests were deselected: {', '.join(sorted(set(dropped)))}"
+        )
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        return
+    stats = reporter.stats
+    if (
+        stats.get("skipped")
+        or stats.get("xfailed")
+        or not (stats.get("passed") or stats.get("xpassed"))
+    ):
+        reporter.write_line("Recovery requires executed tests and no skipped tests.")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def pytest_terminal_summary(terminalreporter):

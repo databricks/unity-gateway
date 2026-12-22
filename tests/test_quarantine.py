@@ -489,11 +489,11 @@ def _write_inner_suite(tmp_path):
     (tmp_path / "test_inner.py").write_text(_INNER_SUITE)
 
 
-def _plugin_pytest(tmp_path, target, env, numprocesses="0"):
+def _plugin_pytest(tmp_path, target, env, numprocesses="0", extra=()):
     """Run a throwaway suite with the plugin loaded in a fresh pytest process."""
     return subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "tests.quarantine", "-p", "no:cacheprovider",
-         "-n", numprocesses, "-rs", "-q", target, "--rootdir", str(tmp_path)],
+         "-n", numprocesses, "-rs", "-q", target, "--rootdir", str(tmp_path), *extra],
         capture_output=True, text=True, cwd=REPO_ROOT, env={**_base_env(), **env}, check=False,
     )  # fmt: skip
 
@@ -544,6 +544,41 @@ def test_plugin_only_mode_with_an_empty_list_runs_nothing(tmp_path):
     result = _run_inner(tmp_path, listing, only=True)
     assert "3 deselected" in result.stdout, result.stdout + result.stderr
     assert result.returncode == 5  # "no tests ran": never a green full pass
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+@pytest.mark.parametrize("passing", [False, True])
+def test_plugin_only_mode_fails_on_any_skipped_test(tmp_path, workers, passing):
+    if workers != "0":
+        pytest.importorskip("xdist")
+    (tmp_path / "test_inner.py").write_text(
+        "import pytest\n"
+        "@pytest.mark.skip(reason='quarantined (flaky): unexpected skip')\n"
+        "def test_skipped(): pass\n" + ("def test_passed(): pass\n" if passing else "")
+    )
+    ids = ["test_inner.py::test_skipped"] + (["test_inner.py::test_passed"] if passing else [])
+    listing = tmp_path / "q.json"
+    listing.write_text(json.dumps({"tests": [{"test_id": test_id} for test_id in ids]}))
+    env = {"UG_QUARANTINE_FILE": str(listing), "UG_QUARANTINE_ONLY": "1"}
+    result = _plugin_pytest(tmp_path, str(tmp_path / "test_inner.py"), env, numprocesses=workers)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "skipped" in result.stdout
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_plugin_only_mode_fails_when_a_quarantined_case_is_deselected(tmp_path, workers):
+    if workers != "0":
+        pytest.importorskip("xdist")
+    _write_inner_suite(tmp_path)
+    listing = tmp_path / "q.json"
+    ids = ["test_inner.py::TestK::test_case[a]", "test_inner.py::test_plain"]
+    listing.write_text(json.dumps({"tests": [{"test_id": test_id} for test_id in ids]}))
+    env = {"UG_QUARANTINE_FILE": str(listing), "UG_QUARANTINE_ONLY": "1"}
+    result = _plugin_pytest(
+        tmp_path, str(tmp_path / "test_inner.py"), env, numprocesses=workers, extra=("-k", "plain")
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "deselected" in result.stdout + result.stderr
 
 
 def test_plugin_only_mode_never_reaches_a_nested_pytest(tmp_path):
@@ -645,6 +680,9 @@ def test_integration_runner_tolerates_only_quarantine_skips(tmp_path):
         require_only_quarantine_skips(_junit(tmp_path, [quarantined, "needs a binary"]), 2)
     with pytest.raises(RuntimeError, match="skipped"):
         require_only_quarantine_skips(_junit(tmp_path, ["quarantined by hand"]), 1)
+    with pytest.raises(RuntimeError, match="skipped"):
+        require_only_quarantine_skips(_junit(tmp_path, [quarantined]), 1, recovery=True)
+    assert require_only_quarantine_skips(_junit(tmp_path, []), 0, recovery=True) == 0
 
 
 def test_integration_runner_distinguishes_quarantined_from_unselected_tests(tmp_path):
