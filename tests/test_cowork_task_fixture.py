@@ -21,7 +21,7 @@ def test_macos_file_fixture_uses_a_short_value_without_revealing_it(tmp_path):
             "print(json.dumps({'task': task, 'contents': Path(task['expectedFile']).read_text()}))",
             str(scripts),
         ],
-        env={**os.environ, "HOME": str(tmp_path)},
+        env={**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)},
         cwd=tmp_path,
         stdin=subprocess.DEVNULL,
         capture_output=True,
