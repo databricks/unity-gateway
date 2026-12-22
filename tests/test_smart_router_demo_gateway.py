@@ -484,6 +484,41 @@ def test_uc_namespace_prices_use_own_rates_and_hosted_check_remains_separate(
     assert model_key("main.models.model-a[1m]") == "main.models.model-a"
 
 
+@pytest.mark.parametrize("source", ["main.models.worker", "main.providers.example.model"])
+def test_demo_legacy_rates_leave_custom_source_unpriced(configured_gateway, monkeypatch, source):
+    hosted = "system.ai.example"
+    requests = []
+
+    def post(_url, _token, payload, **_kwargs):
+        assert set(payload["model_sources"]) == {source, hosted}
+        return None, "HTTP 404"
+
+    def get(url, _token, **_kwargs):
+        requests.append(url)
+        assert "/endpoint-rates:batchGet?" in url
+        assert source not in url
+        return {
+            "model_service_rates": [
+                {
+                    "model_service": hosted,
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": 1}],
+                        }
+                    ],
+                }
+            ]
+        }, None
+
+    monkeypatch.setattr(databricks, "_http_post_json", post)
+    monkeypatch.setattr(databricks, "_http_get_json", get)
+    prices = configured_gateway.prices([source, hosted])
+    assert set(prices) == {hosted}
+    assert prices[hosted].input == 1
+    assert len(requests) == 1
+
+
 @pytest.mark.parametrize("harness", ["claude", "codex"])
 def test_probe_strips_context_suffix_and_codex_uses_minimum_output_limit(
     configured_gateway, monkeypatch, harness

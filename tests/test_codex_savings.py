@@ -281,6 +281,9 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
 
     # A hosted rate cannot fill in an empty source rate.
     assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+    assert pricing.model_key(f"system.ai.{gpt_target}") not in (
+        read_price_cache(events.prices) or {}
+    )
     assert not metadata_requests
     main_costs.append(_usd_costs(10, 20, 5, 12.5))
     v2._refresh_savings_prices(WORKSPACE, "existing-token", [main, child], events.prices)
@@ -1659,7 +1662,7 @@ def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypat
         "prompt-route-custom-models",
     ],
 )
-def test_bounded_price_refresh_reserves_time_for_hosted_rates(
+def test_bounded_price_refresh_uses_full_rates_budget(
     tmp_path, monkeypatch, rate_delay, priced, interactive, custom_count
 ):
     monkeypatch.setenv(
