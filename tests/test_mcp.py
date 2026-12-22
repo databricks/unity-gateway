@@ -211,6 +211,43 @@ class TestConfigOnlyMcpClients:
         )
         assert clients == ["codex"]
 
+    def test_explicit_agents_filter_does_not_warn_about_unrequested_tools(self, monkeypatch):
+        warnings: list[str] = []
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex", "cursor"])
+        monkeypatch.setattr(mcp, "print_warning", warnings.append)
+        state = {"workspace": WS, "available_tools": ["claude", "codex"]}
+
+        _, _, clients = mcp.setup_mcp_clients(
+            state,
+            "Add MCP Servers",
+            agents={"cursor"},
+            require_auth=False,
+            purge_foreign=False,
+        )
+
+        assert clients == ["cursor"]
+        assert warnings == []
+
+    def test_inferred_scope_warns_only_for_uninstalled_configured_tools(self, monkeypatch):
+        warnings: list[str] = []
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "copilot"])
+        monkeypatch.setattr(mcp, "print_warning", warnings.append)
+        state = {"workspace": WS, "available_tools": ["claude", "codex", "copilot"]}
+
+        _, _, clients = mcp.setup_mcp_clients(
+            state,
+            "Add MCP Servers",
+            agents={"claude"},
+            require_auth=False,
+            purge_foreign=False,
+            warn_missing_clients=True,
+        )
+
+        assert clients == ["claude"]
+        assert len(warnings) == 1
+        assert "Codex" in warnings[0]
+        assert "Copilot" not in warnings[0]
+
 
 class TestAddCodexMcpServer:
     def test_registers_stdio_proxy_command(self, monkeypatch):

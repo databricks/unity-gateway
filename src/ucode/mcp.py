@@ -1517,6 +1517,7 @@ def reconcile_managed_mcp_servers(
             action_note="Registering for",
             require_auth=not user_only,
             quiet=user_only,
+            warn_missing_clients=True,
         )
         with nullcontext() if user_only else spinner("Loading workspace MCP servers..."):
             working = _resolve_managed_mcp_servers(selector, workspace, profile, clients)
@@ -2628,6 +2629,7 @@ def setup_mcp_clients(
     agents: set[str] | None = None,
     quiet: bool = False,
     purge_foreign: bool = True,
+    warn_missing_clients: bool | None = None,
 ) -> tuple[str, str | None, list[str]]:
     """Validate the workspace, resolve configured MCP clients, and prepare auth.
 
@@ -2682,9 +2684,20 @@ def setup_mcp_clients(
             "for Codex, Claude, Gemini, OpenCode, or GitHub Copilot CLI first."
         )
     configured_tools = set(state.get("available_tools") or [])
-    missing_clients = [
-        client for client in MCP_CLIENTS if client in configured_tools and client not in clients
-    ]
+    installed_set = set(installed_clients) | explicit_direct
+    # When `--agents` scopes the run, unrequested tools were intentionally excluded. Callers that
+    # pass an inferred scope without `--agents` (e.g. `mcp add --workspace X` or managed MCP sync)
+    # opt back in, while installed-but-out-of-scope tools are never reported as uninstalled.
+    should_warn_missing = agents is None if warn_missing_clients is None else warn_missing_clients
+    missing_clients = (
+        [
+            client
+            for client in MCP_CLIENTS
+            if client in configured_tools and client not in clients and client not in installed_set
+        ]
+        if should_warn_missing
+        else []
+    )
 
     profile = state.get("profile")
     if require_auth:
@@ -2760,6 +2773,8 @@ def add_mcp_command(
     location: str | None = None,
     services: set[str] | None = None,
     agents: set[str] | None = None,
+    *,
+    warn_missing_clients: bool | None = None,
 ) -> int:
     """`ucode mcp add`: register Databricks MCP servers WITHOUT removing any that
     are already configured.
@@ -2777,7 +2792,13 @@ def add_mcp_command(
         # so it's a no-op (and doesn't need --location the way a real subset does).
         print_note("No MCP services given to add (empty --names); nothing to do.")
         return 0
-    return configure_mcp_command(location=location, services=services, append=True, agents=agents)
+    return configure_mcp_command(
+        location=location,
+        services=services,
+        append=True,
+        agents=agents,
+        warn_missing_clients=warn_missing_clients,
+    )
 
 
 def _configure_v2_mcp_selectors(
@@ -2785,6 +2806,7 @@ def _configure_v2_mcp_selectors(
     *,
     append: bool,
     agents: set[str] | None,
+    warn_missing_clients: bool | None = None,
 ) -> int:
     """Non-interactive add for V2 Unity Gateway MCP servers named by typed `--names`
     selectors (`vector-search:`/`uc-functions:`/`external:`/`genie-space:`/`app:`).
@@ -2802,6 +2824,7 @@ def _configure_v2_mcp_selectors(
         "Add MCP Servers" if append else "MCP Servers",
         agents=agents,
         purge_foreign=not append,
+        warn_missing_clients=warn_missing_clients,
     )
 
     # `app:` selectors need the app's off-workspace URL, which only discovery knows. A 403 here
@@ -2872,6 +2895,7 @@ def configure_mcp_command(
     exclude_sources: set[str] | None = None,
     append: bool = False,
     agents: set[str] | None = None,
+    warn_missing_clients: bool | None = None,
 ) -> int:
     """Interactive MCP picker. ``exclude_sources`` hides search sources the caller can't use —
     `ucode setup` passes ``{"apps"}`` because a managed config can't carry an app's off-workspace
@@ -2895,7 +2919,12 @@ def configure_mcp_command(
                     "can't be combined with --location or plain MCP-service names in one call; add "
                     "them in a separate command."
                 )
-            return _configure_v2_mcp_selectors(v2_selectors, append=append, agents=agents)
+            return _configure_v2_mcp_selectors(
+                v2_selectors,
+                append=append,
+                agents=agents,
+                warn_missing_clients=warn_missing_clients,
+            )
     if services is not None and location is None:
         # `--names` works standalone with full names (`system.ai.github`): the
         # `<catalog>.<schema>` to configure is derived from them. Bare short names
@@ -2919,6 +2948,7 @@ def configure_mcp_command(
         "Add MCP Servers" if append else "MCP Servers",
         agents=agents,
         purge_foreign=not append,
+        warn_missing_clients=warn_missing_clients,
     )
 
     managed_names = managed_mcp_server_names(state, set(clients))

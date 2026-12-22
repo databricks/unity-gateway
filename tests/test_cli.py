@@ -4025,6 +4025,40 @@ class TestMcpSubcommands:
         mock_add.assert_called_once_with(location=None, services={"system.ai.github"}, agents=None)
         mock_sync.assert_called_once_with()
 
+    def test_mcp_add_skips_claude_cowork_when_scoped_to_non_claude_agent(self):
+        with (
+            patch("ucode.cli._configure_agents_for_mcp", return_value={"cursor"}),
+            patch("ucode.cli.add_mcp_command") as mock_add,
+            patch("ucode.cli._sync_claude_cowork_plugin") as mock_sync,
+        ):
+            result = runner.invoke(
+                app,
+                ["mcp", "add", "--agents", "cursor", "--names", "system.ai.github"],
+            )
+
+        assert result.exit_code == 0, result.output
+        mock_add.assert_called_once_with(
+            location=None, services={"system.ai.github"}, agents={"cursor"}
+        )
+        mock_sync.assert_not_called()
+
+    def test_mcp_add_syncs_claude_cowork_when_claude_in_agents(self):
+        with (
+            patch("ucode.cli._configure_agents_for_mcp", return_value={"claude", "cursor"}),
+            patch("ucode.cli.add_mcp_command") as mock_add,
+            patch("ucode.cli._sync_claude_cowork_plugin") as mock_sync,
+        ):
+            result = runner.invoke(
+                app,
+                ["mcp", "add", "--agents", "claude,cursor", "--names", "system.ai.github"],
+            )
+
+        assert result.exit_code == 0, result.output
+        mock_add.assert_called_once_with(
+            location=None, services={"system.ai.github"}, agents={"claude", "cursor"}
+        )
+        mock_sync.assert_called_once_with()
+
     @pytest.mark.parametrize(
         ("operation", "message"),
         [
@@ -4070,6 +4104,53 @@ class TestMcpSubcommands:
         assert result.exit_code == 0, result.output
         mock_remove.assert_called_once_with(agents=None)
         mock_sync.assert_called_once_with()
+
+    def test_mcp_remove_skips_claude_cowork_when_scoped_to_non_claude_agent(self):
+        with (
+            patch("ucode.cli.remove_mcp_command") as mock_remove,
+            patch("ucode.cli._sync_claude_cowork_plugin") as mock_sync,
+        ):
+            result = runner.invoke(app, ["mcp", "remove", "--agents", "cursor"])
+
+        assert result.exit_code == 0, result.output
+        mock_remove.assert_called_once_with(agents={"cursor"})
+        mock_sync.assert_not_called()
+
+    def test_mcp_remove_syncs_claude_cowork_when_claude_in_agents(self):
+        with (
+            patch("ucode.cli.remove_mcp_command") as mock_remove,
+            patch("ucode.cli._sync_claude_cowork_plugin") as mock_sync,
+        ):
+            result = runner.invoke(app, ["mcp", "remove", "--agents", "claude,cursor"])
+
+        assert result.exit_code == 0, result.output
+        mock_remove.assert_called_once_with(agents={"claude", "cursor"})
+        mock_sync.assert_called_once_with()
+
+    def test_mcp_add_workspace_without_agents_preserves_missing_client_warning(self):
+        ws = "https://ws.cloud.databricks.com"
+        state = {"workspace": ws, "available_tools": ["claude", "codex"]}
+        full_state = {"current": ws, "workspaces": {ws: state}}
+
+        with (
+            patch("ucode.cli.load_full_state", return_value=full_state),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli._configure_agents_for_mcp", return_value=set()),
+            patch("ucode.cli.add_mcp_command") as mock_add,
+            patch("ucode.cli._sync_claude_cowork_plugin"),
+        ):
+            result = runner.invoke(
+                app, ["mcp", "add", "--workspace", ws, "--names", "system.ai.github"]
+            )
+
+        assert result.exit_code == 0, result.output
+        mock_add.assert_called_once_with(
+            location=None,
+            services={"system.ai.github"},
+            agents={"claude"},
+            warn_missing_clients=True,
+        )
 
 
 @pytest.mark.usefixtures("isolated_databricks_bearer")
@@ -7453,6 +7534,46 @@ class TestConfigureAgentFlag:
             mock_code.assert_called_once_with(servers)
         else:
             mock_code.assert_not_called()
+
+    def test_cowork_sync_excludes_non_claude_servers(self):
+        import ucode.cli as cli_mod
+
+        claude_server = {
+            "name": "claude-server",
+            "url": "https://workspace.example/claude",
+            "clients": ["claude", "cursor"],
+        }
+        cursor_only = {
+            "name": "cursor-only-server",
+            "url": "https://workspace.example/cursor",
+            "clients": ["cursor"],
+        }
+        managed_claude = {
+            "name": "managed-claude",
+            "url": "https://workspace.example/managed-claude",
+            "clients": ["claude"],
+        }
+        managed_cursor_only = {
+            "name": "managed-cursor",
+            "url": "https://workspace.example/managed-cursor",
+            "clients": ["cursor"],
+        }
+        state = {
+            **MINIMAL_STATE,
+            "available_tools": ["claude"],
+            "mcp_servers": [claude_server, cursor_only],
+        }
+        with (
+            patch("ucode.agents.desktop.setup.configure_claude_code_plugin") as mock_code,
+            patch("ucode.agents.desktop.setup.configure_claude_cowork") as mock_configure,
+        ):
+            cli_mod._sync_claude_cowork_plugin(
+                state, managed_mcp_servers=[managed_claude, managed_cursor_only]
+            )
+
+        expected = [claude_server, managed_claude]
+        mock_code.assert_called_once_with(expected)
+        mock_configure.assert_called_once_with(state, expected, sync_plugin=True)
 
     def test_optional_setup_decline_does_nothing(self):
         import ucode.cli as cli_mod
