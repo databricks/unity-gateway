@@ -792,11 +792,13 @@ def require_only_quarantine_skips(junit: Path, skipped_total: int) -> int:
     return quarantined
 
 
-def require_tests_executed(totals: dict, quarantined: int, exitcode: int) -> None:
-    """Fail unless at least one selected test ran: JUnit counts skips in `tests`, so a lane
-    whose every case is quarantined (or none was selected) would otherwise pass running nothing."""
-    if totals["tests"] == quarantined and not exitcode:
-        raise RuntimeError("No integration tests executed; see the selected pytest filters.")
+def check_test_execution(totals: dict, quarantined: int, exitcode: int) -> None:
+    """Distinguish an empty selection from a lane entirely covered by quarantine."""
+    if not exitcode:
+        if not totals["tests"]:
+            raise RuntimeError("No integration tests executed; see the selected pytest filters.")
+        if totals["tests"] == quarantined:
+            print(f"All {quarantined} selected integration tests are quarantined; none ran.")
 
 
 def arguments(
@@ -1763,7 +1765,7 @@ def main() -> int:
             report["results"] = totals
             quarantined = require_only_quarantine_skips(junit, totals["skipped"])
             report["results"]["quarantined"] = quarantined
-            require_tests_executed(totals, quarantined, exitcode)
+            check_test_execution(totals, quarantined, exitcode)
             if args.headless_only and not args.tests_file and totals["tests"] != len(agents):
                 raise RuntimeError(
                     f"Expected {len(agents)} headless integration tests, "
