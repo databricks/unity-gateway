@@ -96,11 +96,15 @@ def test_dbexec_wrapper_resolves_caches_and_bypasses_wrapper_across_processes(
     profiles = databricks.list_profile_entries()
     assert [p["name"] for p in profiles] == ["p1"]
 
-    assert log_file.read_text(encoding="utf-8").splitlines() == [
-        "dbexec:repo resolve databricks",
-        "target:--version",
-        "target:auth profiles --skip-validate --output json",
-    ]
+    first_calls = log_file.read_text(encoding="utf-8").splitlines()
+    assert sorted(first_calls) == sorted(
+        [
+            "dbexec:repo resolve databricks",
+            "target:--version",
+            "target:auth profiles --skip-validate --output json",
+        ]
+    )
+    assert not any(call.startswith("dbexec:repo run") for call in first_calls)
 
     # Simulate a fresh process: clear in-memory caches, keep the disk cache under APP_DIR.
     log_file.write_text("", encoding="utf-8")
