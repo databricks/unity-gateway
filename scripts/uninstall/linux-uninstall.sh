@@ -214,11 +214,10 @@ user_has_ug_command() {
     /bin/sh -c 'command -v ug >/dev/null 2>&1' </dev/null
 }
 
-# Inspect backups as the owner: root may not see files on root-squashed homes.
-user_has_managed_backup_manifest() {
-  local user=$1 home=$2 python status=0
-  python=$(resolve_trusted_python) || return 0
-  "$SETSID_BIN" -w "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "$python" -I -c '
+# Inspect backup paths without following links; errors retain recovery state.
+run_backup_manifest_probe() {
+  local python=$1; shift
+  "$@" "$python" -I -c '
 import os, stat, sys
 from pathlib import Path
 home = Path(os.environ["HOME"])
@@ -233,7 +232,21 @@ except FileNotFoundError:
     sys.exit(42)
 except OSError:
     sys.exit(0)
-  ' </dev/null || status=$?
+  ' </dev/null
+}
+
+root_has_managed_backup_manifest() {
+  local python status=0
+  python=$(resolve_trusted_python) || return 0
+  run_backup_manifest_probe "$python" /usr/bin/env -i HOME=/root || status=$?
+  [ "$status" -ne 42 ]
+}
+
+# Root may not see backups on root-squashed user homes.
+user_has_managed_backup_manifest() {
+  local user=$1 home=$2 python status=0
+  python=$(resolve_trusted_python) || return 0
+  run_backup_manifest_probe "$python" "$SETSID_BIN" -w "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" || status=$?
   [ "$status" -ne 42 ]
 }
 
@@ -408,7 +421,7 @@ user_has_ug_state_for_user() {
 
 handle_invalid_enumerated_user() {
   local user=$1 home
-  home=$(resolve_user_home "$user")
+  if [ "$#" -ge 2 ]; then home=$2; else home=$(resolve_user_home "$user"); fi
   case "$home" in /*) ;; *) retained_user_state=1; fail "Cannot safely inspect invalid enumerated user $user; retaining ug runtime."; return ;; esac
   case "$home/" in */../*|*/./*) retained_user_state=1; fail "Cannot safely inspect invalid enumerated user $user; retaining ug runtime."; return ;; esac
   if [ -n "$home" ] && home_absent_for_root "$home" && trusted_linked_parent "$home"; then
@@ -428,8 +441,8 @@ trusted_home_scan_directory() {
   if [ -L "$dir" ]; then trusted_linked_parent "$dir/.scan"; else trusted_directory "$dir"; fi
 }
 
-list_home_directories() {
-  local base resolved previous= home uid uid_min
+list_home_entries() {
+  local base resolved previous= home uid uid_min canonical
   uid_min=$(read_uid_min)
   for base in /home /var/home; do
     trusted_home_scan_directory "$base" || continue
@@ -437,19 +450,30 @@ list_home_directories() {
     [ "$resolved" != "$previous" ] || continue
     previous=$resolved
     for home in "$base"/*; do
-      if [ -L "$home" ]; then printf '%s\0' "$home"; continue; fi
+      canonical=${resolved%/}/${home##*/}
+      if [ "${1:-}" = skip-selected ] && { [ -n "${selected_home_set["$home"]+x}" ] || [ -n "${selected_home_set["$canonical"]+x}" ]; }; then continue; fi
+      if [ -L "$home" ]; then printf '%s\0\0' "$home"; continue; fi
       [ -d "$home" ] || continue
+      if [ "${1:-}" = skip-known ] && { [ -n "${seen_homes["$home"]+x}" ] || [ -n "${seen_homes["$canonical"]+x}" ]; }; then continue; fi
       uid=$(stat -c '%u' -- "$home" 2>/dev/null || true)
-      case "$uid" in ''|*[!0-9]*) printf '%s\0' "$home"; continue ;; esac
+      case "$uid" in ''|*[!0-9]*) printf '%s\0\0' "$home"; continue ;; esac
       [ "$uid" -ge "$uid_min" ] && [ "$uid" -ne 65534 ] || continue
-      printf '%s\0' "$home"
+      printf '%s\0%s\0' "$home" "$uid"
     done
   done
 }
 
-list_local_users() {
-  local uid_min user uid home accounts= canonical known found record record_uid entry
-  local seen_users=() seen_homes=()
+list_home_directories() {
+  local home uid
+  while IFS= read -r -d '' home && IFS= read -r -d '' uid; do
+    printf '%s\0' "$home"
+  done < <(list_home_entries "${1:-}")
+}
+
+list_local_user_records() {
+  local uid_min user uid home accounts= entry offset lookup_count=0
+  local lookup_uids=()
+  declare -A seen_users=() seen_homes=() seen_uids=()
   uid_min=$(read_uid_min)
   if command -v getent >/dev/null 2>&1; then
     accounts=$(getent passwd 2>/dev/null || true)
@@ -462,30 +486,33 @@ list_local_users() {
     case "$uid" in *[!0-9]*) continue ;; esac
     [ "$uid" -ge "$uid_min" ] && [ "$uid" -ne 65534 ] || continue
     case "$user" in nobody|nfsnobody) continue ;; esac
-    found=0
-    for known in "${seen_users[@]+"${seen_users[@]}"}"; do [ "$known" != "$user" ] || found=1; done
-    [ "$found" -eq 0 ] || continue
-    seen_users+=("$user")
-    canonical=$(readlink -f -- "$home" 2>/dev/null || true)
-    [ -z "$canonical" ] || seen_homes+=("$canonical")
-    printf '%s\n' "$user"
+    [ -z "${seen_users["$user"]+x}" ] || continue
+    seen_users["$user"]=1
+    while [ "$home" != / ] && [[ "$home" == */ ]]; do home=${home%/}; done
+    [ -z "$home" ] || seen_homes["$home"]=1
+    printf '%s\t%s\t%s\n' "$user" "$uid" "$home"
   done <<< "$accounts"
-  while IFS= read -r -d '' entry; do
-    [ ! -L "$entry" ] || continue
-    canonical=$(readlink -f -- "$entry") || continue
-    found=0
-    for known in "${seen_homes[@]+"${seen_homes[@]}"}"; do [ "$known" != "$canonical" ] || found=1; done
-    [ "$found" -eq 0 ] || continue
-    uid=$(stat -c '%u' -- "$entry" 2>/dev/null) || continue
-    record=$(getent passwd "$uid" 2>/dev/null || true)
-    IFS=: read -r user _ record_uid _ <<< "$record"
-    [ -n "$user" ] && [ "$record_uid" = "$uid" ] || continue
-    found=0
-    for known in "${seen_users[@]+"${seen_users[@]}"}"; do [ "$known" != "$user" ] || found=1; done
-    [ "$found" -eq 0 ] || continue
-    seen_users+=("$user")
-    printf '%s\n' "$user"
-  done < <(list_home_directories)
+  while IFS= read -r -d '' entry && IFS= read -r -d '' uid; do
+    [ ! -L "$entry" ] && [ -n "$uid" ] || continue
+    [ -z "${seen_uids["$uid"]+x}" ] || continue
+    seen_uids["$uid"]=1
+    lookup_uids+=("$uid"); lookup_count=$((lookup_count + 1))
+  done < <(list_home_entries skip-known)
+  for ((offset=0; offset<lookup_count; offset+=256)); do
+    accounts=$(getent passwd "${lookup_uids[@]:offset:256}" 2>/dev/null || true)
+    while IFS=: read -r user _ uid _ _ home _; do
+      [ -n "$user" ] && [ -n "$uid" ] && [ -n "${seen_uids["$uid"]+x}" ] || continue
+      [ -z "${seen_users["$user"]+x}" ] || continue
+      seen_users["$user"]=1
+      while [ "$home" != / ] && [[ "$home" == */ ]]; do home=${home%/}; done
+      printf '%s\t%s\t%s\n' "$user" "$uid" "$home"
+    done <<< "$accounts"
+  done
+}
+
+list_local_users() {
+  local user uid home
+  while IFS=$'\t' read -r user uid home; do printf '%s\n' "$user"; done < <(list_local_user_records)
 }
 
 policy_file_has_ug_ref() {
@@ -494,14 +521,14 @@ policy_file_has_ug_ref() {
   # An unreadable or non-regular policy may still reference the runtime.
   if [ ! -f "$p" ] || [ ! -r "$p" ]; then return 0; fi
   # Legacy secret paths are matched against saved state under the user's identity below.
-  if grep -qE 'ucode-plugins|ug-model-catalog|"copilotInferenceUrl"[[:space:]]*:[[:space:]]*"http://127\.0\.0\.1:[0-9]+/(copilot-seat-relay|copilot-app-relay)/?"|/usr/local/unity-gateway/|/usr/local/bin/ug([^a-zA-Z0-9_-]|$)|/root/\.local/bin/ug([^a-zA-Z0-9_-]|$)|(^|[^a-zA-Z0-9_-])ug[[:space:]]+(auth-token|mcp-proxy|claude|codex|copilot|gemini|opencode|kilo|pi)([^a-zA-Z0-9_-]|$)|^# Generated by Unity Gateway' "$p" 2>/dev/null; then
+  if grep -qE 'ucode-plugins|ug-model-catalog|"copilotInferenceUrl"[[:space:]]*:[[:space:]]*"http://127\.0\.0\.1:[0-9]+/(copilot-seat-relay|copilot-app-relay)/?"|/usr/local/unity-gateway/|/usr/local/bin/ug([^a-zA-Z0-9_-]|$)|/root/\.local/bin/ug([^a-zA-Z0-9_-]|$)|(^|[^a-zA-Z0-9_-])ug[[:space:]]+(auth-token|mcp-proxy|otel-[a-z0-9-]+|smart-router(-[a-z0-9-]+)?|claude(-router-hook|-desktop-auth)?|codex(-router-hook)?|cowork(-router-hook|-hook|-smart-routing)?|background-service|copilot|gemini|opencode|kilo|pi)([^a-zA-Z0-9_-]|$)|^# Generated by Unity Gateway' "$p" 2>/dev/null; then
     return 0
   else
     status=$?
     [ "$status" -eq 1 ] || return 0
   fi
   # OpenCode writes argv arrays over multiple lines.
-  if tr '\n' ' ' < "$p" | grep -qE '"([^"[:space:]]*/)?ug"[[:space:]]*,[[:space:]]*"(auth-token|mcp-proxy|claude|codex|copilot|gemini|opencode|kilo|pi)"'; then
+  if tr '\n' ' ' < "$p" | grep -qE '"([^"[:space:]]*/)?ug"[[:space:]]*,[[:space:]]*"(auth-token|mcp-proxy|otel-[a-z0-9-]+|smart-router(-[a-z0-9-]+)?|claude(-router-hook|-desktop-auth)?|codex(-router-hook)?|cowork(-router-hook|-hook|-smart-routing)?|background-service|copilot|gemini|opencode|kilo|pi)"'; then
     return 0
   else
     status=$?
@@ -598,6 +625,7 @@ resolve_trusted_python() {
 # Avoid runuser/PAM home creation only when root can confirm the path is absent.
 home_absent_for_root() {
   local python
+  if [ -e "$1" ] || [ -L "$1" ]; then return 1; fi
   python=$(resolve_trusted_python) || return 1
   "$python" -I -c '
 import os, sys
@@ -609,6 +637,64 @@ except OSError:
     sys.exit(1)
 sys.exit(1)
   ' "$1" </dev/null
+}
+
+# Batch lstat keeps ENOENT distinct from EACCES without a Python process per account.
+filter_absent_user_records() {
+  local python
+  python=$(resolve_trusted_python) || return 1
+  "$python" -I -c '
+import os, stat, sys
+trusted_links = {os.fsencode(path) for path in sys.argv[1:]}
+for line in sys.stdin.buffer:
+    fields = line.rstrip(b"\n").split(b"\t", 2)
+    if len(fields) != 3:
+        sys.stdout.buffer.write(line)
+        continue
+    _, _, home = fields
+    if not home.startswith(b"/") or b"/../" in home + b"/" or b"/./" in home + b"/":
+        sys.stdout.buffer.write(line)
+        continue
+    try:
+        os.lstat(home)
+    except FileNotFoundError:
+        parent = os.path.dirname(home)
+        while parent not in (b"", b"/"):
+            try:
+                info = os.lstat(parent)
+            except FileNotFoundError:
+                parent = os.path.dirname(parent)
+                continue
+            except OSError:
+                break
+            if stat.S_ISLNK(info.st_mode) and parent not in trusted_links:
+                break
+            parent = os.path.dirname(parent)
+        else:
+            continue
+    except OSError:
+        pass
+    sys.stdout.buffer.write(line)
+  ' "$@"
+}
+
+load_filtered_user_records() {
+  local records=$1 filtered; shift
+  FILTERED_USER_RECORDS=$records; FILTERED_USER_RECORDS_CHECKED=0
+  if [ -z "$records" ]; then FILTERED_USER_RECORDS_CHECKED=1; return 0; fi
+  if filtered=$(printf '%s\n' "$records" | filter_absent_user_records "$@"); then
+    FILTERED_USER_RECORDS=$filtered
+    FILTERED_USER_RECORDS_CHECKED=1
+  fi
+}
+
+# Resolve only the two trusted scan roots once; do not follow individual home entries.
+home_scan_key() {
+  HOME_SCAN_KEY=$1
+  case "$1" in
+    /home/*) [ -z "$scan_home_root" ] || HOME_SCAN_KEY=${scan_home_root%/}/${1#/home/} ;;
+    /var/home/*) [ -z "$scan_var_home_root" ] || HOME_SCAN_KEY=${scan_var_home_root%/}/${1#/var/home/} ;;
+  esac
 }
 
 record_mdm_witness() {
@@ -658,61 +744,84 @@ main() {
   parse_args "$@"
   [ "$(id -u)" -eq 0 ] || { printf 'Run this script as root with sudo.\n' >&2; exit 1; }
 
-  local user home uid i uid_min
+  local user home uid i uid_min account_records FILTERED_USER_RECORDS FILTERED_USER_RECORDS_CHECKED
+  local scan_home_root scan_var_home_root HOME_SCAN_KEY
   local retained_user_state=0
+  local homes=() uids=() valid_users=() user_revert_ok=() trusted_batch_links=() valid_count=0
+  declare -A account_uids=() account_homes=() handled_users=() selected_home_set=() batch_present_users=()
   uid_min=$(read_uid_min)
-  if [ "$all_users" -eq 1 ]; then
-    while IFS= read -r user; do
-      [ -n "$user" ] || continue
-      users+=("$user"); user_count=$((user_count + 1))
-    done < <(list_local_users)
-  elif [ "$user_count" -eq 0 ]; then
+  scan_home_root=$(readlink -f -- /home 2>/dev/null || true)
+  scan_var_home_root=$(readlink -f -- /var/home 2>/dev/null || true)
+  if [ -L /home ] && trusted_home_scan_directory /home; then trusted_batch_links+=(/home); fi
+  if [ -L /var/home ] && trusted_home_scan_directory /var/home; then trusted_batch_links+=(/var/home); fi
+  if [ "$all_users" -eq 0 ] && [ "$user_count" -eq 0 ]; then
     user=${SUDO_USER:-}
     if [ -n "$user" ] && [ "$user" != root ]; then
       users+=("$user"); user_count=$((user_count + 1))
     else
-      # Unattended MDM run with no invoking user: clean every real local profile, like Windows SYSTEM.
       all_users=1
-      while IFS= read -r user; do
-        [ -n "$user" ] || continue
-        users+=("$user"); user_count=$((user_count + 1))
-      done < <(list_local_users)
     fi
+  fi
+  local selected_records_checked=0
+  if [ "$all_users" -eq 1 ]; then
+    account_records=$(list_local_user_records)
+    load_filtered_user_records "$account_records" "${trusted_batch_links[@]+"${trusted_batch_links[@]}"}"
+    selected_records_checked=$FILTERED_USER_RECORDS_CHECKED
+    if [ "$selected_records_checked" -eq 1 ]; then
+      while IFS=$'\t' read -r user uid home; do
+        [ -n "$user" ] || continue
+        batch_present_users["$user"]=1
+      done <<< "$FILTERED_USER_RECORDS"
+    fi
+    while IFS=$'\t' read -r user uid home; do
+      [ -n "$user" ] || continue
+      if [ "$selected_records_checked" -eq 1 ] && [ -z "${batch_present_users["$user"]+x}" ]; then
+        handled_users["$user"]=1
+        if ! valid_username "$user"; then warn "Skipping invalid enumerated user entry: $user (home absent)."; fi
+        continue
+      fi
+      users+=("$user"); user_count=$((user_count + 1))
+      account_uids["$user"]=$uid; account_homes["$user"]=$home
+    done <<< "$account_records"
   fi
   if [ "$user_count" -eq 0 ]; then warn 'No target users found; use --user or --all-users to clean user profiles.'; fi
 
   # Resolve homes from the account database; refuse symlinked homes and untrusted linked parents.
   local explicit_users=0
   [ "$all_users" -eq 0 ] && [ "$user_count" -gt 0 ] && explicit_users=1
-  local homes=() uids=() valid_users=() user_revert_ok=() handled_invalid_users=() valid_count=0
   for user in "${users[@]+"${users[@]}"}"; do
+    handled_users["$user"]=1
     if ! valid_username "$user"; then
-      handled_invalid_users+=("$user")
       if [ "$explicit_users" -eq 1 ]; then
         retained_user_state=1
         fail "Refusing invalid user entry: $user; retaining ug runtime."
       else
-        handle_invalid_enumerated_user "$user"
+        handle_invalid_enumerated_user "$user" "${account_homes["$user"]}"
       fi
       continue
     fi
-    uid=$(id -u "$user" 2>/dev/null || true)
-    home=$(resolve_user_home "$user")
+    if [ "$all_users" -eq 1 ]; then
+      uid=${account_uids["$user"]}; home=${account_homes["$user"]}
+    else
+      uid=$(id -u "$user" 2>/dev/null || true)
+      home=$(resolve_user_home "$user")
+    fi
     if ! safe_user_home "$uid" "$home" "$uid_min"; then
       retained_user_state=1
       fail "Cannot resolve a safe home for $user; retaining ug runtime."
       continue
     fi
-    if home_absent_for_root "$home"; then
+    if { [ "$all_users" -eq 0 ] || [ "$selected_records_checked" -eq 0 ] || linked_parent "$home"; } && home_absent_for_root "$home"; then
       if [ "$explicit_users" -eq 1 ]; then
         retained_user_state=1
         fail "Cannot resolve a safe home for $user; retaining ug runtime."
       fi
       continue
     fi
+    home_scan_key "$home"; selected_home_set["$HOME_SCAN_KEY"]=1
     valid_users+=("$user"); homes+=("$home"); uids+=("$uid"); user_revert_ok+=(0); valid_count=$((valid_count + 1))
   done
-  local selected_homes=("${homes[@]+"${homes[@]}"}") RUNUSER_BIN= SETSID_BIN= user_switching_failed=0
+  local RUNUSER_BIN= SETSID_BIN= user_switching_failed=0
   if [ "$valid_count" -gt 0 ] && ! ensure_user_switching; then
     retained_user_state=1
     user_switching_failed=1
@@ -1092,7 +1201,14 @@ main() {
     fi
   done
 
-  if [ "$machine_revert_ok" -eq 1 ] || { [ "$purge" -eq 1 ] && [ "$retained_active_policy_ref" -eq 0 ]; }; then
+  local root_backups_retained=0
+  if root_has_managed_backup_manifest; then
+    root_backups_retained=1
+    retained_machine_state=1
+    retained_active_policy_ref=1
+    fail "Root has machine-file backups in /root/.ucode/managed-backups; run 'ug revert' as root before uninstalling (or inspect and remove /root/.ucode/managed-backups/manifest.json if admin files are already restored)."
+  fi
+  if [ "$root_backups_retained" -eq 0 ] && { [ "$machine_revert_ok" -eq 1 ] || { [ "$purge" -eq 1 ] && [ "$retained_active_policy_ref" -eq 0 ]; }; }; then
     # Leave /etc/codex/ug-model-catalog.json cleanup to ownership-aware ug revert unless purging above.
     remove /root/.ucode /etc/unitygateway/managed-settings.json /etc/unitygateway/agents-state.json
     if [ "$kept_claude_policy" -eq 0 ]; then
@@ -1125,18 +1241,28 @@ main() {
   for rc in /etc/bash.bashrc /etc/bashrc /etc/zsh/zshrc /etc/zshrc; do strip_rc_block "$rc"; done
 
   # Always check unselected local accounts so removing ug does not strand configs.
-  local other_user other_home other_uid is_selected selected_home handled_invalid
-  while IFS= read -r other_user; do
-    if ! valid_username "$other_user"; then
-      is_selected=0
-      for handled_invalid in "${handled_invalid_users[@]+"${handled_invalid_users[@]}"}"; do
-        if [ "$handled_invalid" = "$other_user" ]; then is_selected=1; break; fi
-      done
-      [ "$is_selected" -eq 1 ] || handle_invalid_enumerated_user "$other_user"
+  local other_user other_home other_uid
+  account_records=$(list_local_user_records)
+  load_filtered_user_records "$account_records" "${trusted_batch_links[@]+"${trusted_batch_links[@]}"}"
+  local unselected_records_checked=$FILTERED_USER_RECORDS_CHECKED
+  batch_present_users=()
+  if [ "$unselected_records_checked" -eq 1 ]; then
+    while IFS=$'\t' read -r other_user other_uid other_home; do
+      [ -n "$other_user" ] || continue
+      batch_present_users["$other_user"]=1
+    done <<< "$FILTERED_USER_RECORDS"
+  fi
+  while IFS=$'\t' read -r other_user other_uid other_home; do
+    [ -n "$other_user" ] || continue
+    [ -z "${handled_users["$other_user"]+x}" ] || continue
+    if [ "$unselected_records_checked" -eq 1 ] && [ -z "${batch_present_users["$other_user"]+x}" ]; then
+      if ! valid_username "$other_user"; then warn "Skipping invalid enumerated user entry: $other_user (home absent)."; fi
       continue
     fi
-    other_uid=$(id -u "$other_user" 2>/dev/null || true)
-    other_home=$(resolve_user_home "$other_user")
+    if ! valid_username "$other_user"; then
+      handle_invalid_enumerated_user "$other_user" "$other_home"
+      continue
+    fi
     # Reading state below a linked parent is safe; mutating a selected home there is not.
     if ! safe_user_home "$other_uid" "$other_home" "$uid_min" && ! {
       [ -n "$other_home" ] && [ "$other_home" != / ] && [ ! -L "$other_home" ] &&
@@ -1147,12 +1273,9 @@ main() {
       fail "Cannot resolve a safe home for local user $other_user; retaining ug runtime."
       continue
     fi
-    is_selected=0
-    for selected_home in "${selected_homes[@]+"${selected_homes[@]}"}"; do
-      if [ "$selected_home" = "$other_home" ]; then is_selected=1; break; fi
-    done
-    [ "$is_selected" -eq 0 ] || continue
-    if home_absent_for_root "$other_home"; then continue; fi
+    home_scan_key "$other_home"
+    [ -z "${selected_home_set["$HOME_SCAN_KEY"]+x}" ] || continue
+    if { [ "$unselected_records_checked" -eq 0 ] || linked_parent "$other_home"; } && home_absent_for_root "$other_home"; then continue; fi
     [ "$user_switching_failed" -eq 0 ] || continue
     if ! ensure_user_switching; then
       retained_user_state=1
@@ -1163,36 +1286,18 @@ main() {
       warn "Unselected user profile $other_home may have UG state; keeping ug runtime (re-run with --all-users to clean all profiles)."
       retained_user_state=1
     fi
-  done < <(list_local_users)
+  done <<< "$account_records"
 
   # NSS may resolve a user by UID without listing it, or not resolve the UID at all.
-  local discovered_home discovered_real selected_real discovered_parent selected_parent
+  local discovered_home
   while IFS= read -r -d '' discovered_home; do
+    home_scan_key "$discovered_home"
+    [ -z "${selected_home_set["$HOME_SCAN_KEY"]+x}" ] || continue
     if [ -L "$discovered_home" ]; then
-      is_selected=0
-      discovered_parent=$(readlink -f -- "${discovered_home%/*}" 2>/dev/null || true)
-      for selected_home in "${selected_homes[@]+"${selected_homes[@]}"}"; do
-        selected_parent=$(readlink -f -- "${selected_home%/*}" 2>/dev/null || true)
-        if [ -n "$discovered_parent" ] && [ "$selected_parent" = "$discovered_parent" ] && \
-          [ "${selected_home##*/}" = "${discovered_home##*/}" ]; then is_selected=1; break; fi
-      done
-      if [ "$is_selected" -eq 0 ]; then
-        retained_user_state=1
-        fail "Discovered symlinked home $discovered_home; retaining ug runtime."
-      fi
+      retained_user_state=1
+      fail "Discovered symlinked home $discovered_home; retaining ug runtime."
       continue
     fi
-    discovered_real=$(readlink -f -- "$discovered_home") || {
-      retained_user_state=1
-      fail "Cannot resolve discovered home $discovered_home; retaining ug runtime."
-      continue
-    }
-    is_selected=0
-    for selected_home in "${selected_homes[@]+"${selected_homes[@]}"}"; do
-      selected_real=$(readlink -f -- "$selected_home" 2>/dev/null || true)
-      if [ "$selected_real" = "$discovered_real" ]; then is_selected=1; break; fi
-    done
-    [ "$is_selected" -eq 0 ] || continue
     if [ ! -r "$discovered_home" ] || [ ! -x "$discovered_home" ]; then
       retained_user_state=1
       fail "Cannot inspect discovered home $discovered_home; retaining ug runtime."
@@ -1200,7 +1305,7 @@ main() {
       warn "Discovered unselected home $discovered_home still has UG state; retaining ug runtime."
       retained_user_state=1
     fi
-  done < <(list_home_directories)
+  done < <(list_home_directories skip-selected)
 
   # Keep the ug runtime if active policy refs, uncleaned user state, or recovery state depends on it.
   local retain_runtime=0

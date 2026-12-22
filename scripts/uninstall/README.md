@@ -71,8 +71,9 @@ back to ownership-aware direct cleanup:
   can be retried without breaking referenced policy helpers, unless `--purge-agent-settings` /
   `-PurgeAgentSettings` is explicitly passed. macOS preserves user-owned
   `~/.ucode/managed-backups/manifest.json` after a failed revert even under purge; Linux preserves
-  it and retains the runtime regardless of revert exit code or purge. Linux checks backups as the user
-  with a trusted Python interpreter and retains the runtime if the check cannot be completed.
+  it and retains the runtime regardless of revert exit code or purge. Linux also retains root's
+  machine-file backups and ownership marker. It checks each user's backups as that user, and root's as
+  root, using a trusted Python interpreter; an incomplete inspection retains the runtime.
 
 A real Linux uninstall exits nonzero whenever it retains the shared `ug` runtime, including with
 `--skip-revert`. A dry run remains a preview and does not change files.
