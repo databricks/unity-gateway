@@ -3,7 +3,9 @@
 The macOS and Windows Codex Desktop jobs include a routing-enabled configure journey. Each must
 complete a real child task, correlate the child's model with the router decision, and confirm the
 parent completed on its configured model. Component and CLI-hook tests cover disabled routing,
-explicit child models, and router failure. Live Desktop coverage does not test those bypass cases or manual opt-in with a missing legacy catalog. Component tests cover the missing catalog and fallback validation.
+explicit child models, and router failure. Live Desktop coverage does not test those bypass cases,
+legacy hook migration, or manual opt-in with a missing legacy catalog. Component tests cover
+legacy hook migration, the missing catalog and fallback validation.
 
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance

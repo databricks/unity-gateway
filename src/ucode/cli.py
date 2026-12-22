@@ -4109,8 +4109,12 @@ def codex_router_hook_cmd(
     provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
     model_location: Annotated[str | None, typer.Option("--model-location", hidden=True)] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+    desktop_routing_v1: Annotated[bool, typer.Option("--desktop-routing-v1", hidden=True)] = False,
+    desktop_binding: Annotated[str | None, typer.Option("--desktop-binding", hidden=True)] = None,
 ) -> None:
     """Run a Codex smart-routing lifecycle hook."""
+    if desktop_routing_v1:
+        return
     if host and workspace_id:
         pin(host, workspace_id)
     import json

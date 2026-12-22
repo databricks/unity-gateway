@@ -1,5 +1,6 @@
 """Desktop configuration, native trust and spawn behavior in isolated Codex homes."""
 
+import base64
 import io
 import json
 import os
@@ -26,6 +27,7 @@ from ucode.agents import codex
 from ucode.agents.desktop import codex_hook_approval as approval
 from ucode.agents.desktop import codex_routing as desktop
 from ucode.managed_resolve import resolve_state
+from ucode.os_compatibility.system_cross_os import windows_system32_dir
 from ucode.smart_routing import codex_admin, prompt_route, routing
 from ucode.smart_routing.session_env import SESSION_ENV_VAR
 
@@ -224,6 +226,95 @@ def test_old_interpreter_hook_is_replaced_and_its_trust_removed(home, personal, 
     groups = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"]
     assert groups == [OTHER, current]
     assert len(revoked) == 1
+
+
+def _legacy_group(home):
+    binding = {
+        "python": sys.executable,
+        "workspace": WS,
+        "profile": "personal",
+        "tools": ["spawn_agent", "multi_agent_v1.spawn_agent", "collaborationspawn_agent"],
+    }
+    argv = [
+        sys.executable,
+        "-P",
+        "-m",
+        "ucode.cli",
+        "codex-router-hook",
+        "route-subagent",
+        "--desktop-routing-v1",
+        "--desktop-binding",
+        json.dumps(binding, separators=(",", ":")),
+        "--host",
+        WS,
+        "--profile",
+        "personal",
+    ]
+    windows_argv = argv.copy()
+    windows_argv[8] = "base64:" + base64.b64encode(argv[8].encode()).decode("ascii")
+    script = (
+        "& "
+        + " ".join("'" + arg.replace("'", "''") + "'" for arg in windows_argv)
+        + "; exit $LASTEXITCODE"
+    )
+    powershell = windows_system32_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    windows_command = subprocess.list2cmdline(
+        [
+            str(powershell),
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            base64.b64encode(script.encode("utf-16-le")).decode("ascii"),
+        ]
+    )
+    return {
+        "matcher": "^spawn_agent$|^multi_agent_v1\\.spawn_agent$|^collaborationspawn_agent$",
+        "hooks": [
+            {
+                "type": "command",
+                "command": shlex.join(argv),
+                "command_windows": windows_command,
+                "timeout": 35,
+                "statusMessage": "Routing subagent model",
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("action", ["on", "configure"])
+def test_legacy_hook_is_replaced_without_touching_other_hooks(home, personal, monkeypatch, action):
+    codex.write_tool_config(state.load_state())
+    old = _legacy_group(home)
+    edited = json.loads(json.dumps(old))
+    edited["matcher"] = "custom"
+    config_io.atomic_write_json(
+        home / "hooks.json", {"hooks": {"PreToolUse": [OTHER, old, edited]}}
+    )
+    revoked = []
+    monkeypatch.setattr(approval, "forget", lambda *args: revoked.append(args))
+    if action == "on":
+        result = CliRunner().invoke(cli.app, ON)
+        assert result.exit_code == 0, result.output
+    else:
+        _publish(True, static=False)
+        codex.write_tool_config(state.load_state())
+    groups = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"]
+    assert groups == [OTHER, edited, desktop._user_group(None)]
+    key = "command_windows" if sys.platform == "win32" else "command"
+    assert revoked == [(home / "hooks.json", old["matcher"], old["hooks"][0][key])]
+    assert len(personal) == 1
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_legacy_hook_command_is_a_successful_noop(home, managed):
+    argv = shlex.split(_legacy_group(home)["hooks"][0]["command"])
+    if managed:
+        argv[1] = "-I"
+    completed = subprocess.run(
+        argv, input="{}", text=True, capture_output=True, timeout=15, check=False
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == ""
 
 
 @pytest.mark.parametrize("scope", ["dry", "machine", "managed_only", "disabled"])

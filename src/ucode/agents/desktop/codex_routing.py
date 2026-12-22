@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import logging
 import os
+import re
 import shlex
+import subprocess
 import sys
 import time
 import tomllib
@@ -28,6 +31,7 @@ from ucode.managed_resolve import (
     reject_disabled_agent,
 )
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
+from ucode.os_compatibility.system_cross_os import windows_system32_dir
 from ucode.smart_routing import codex_admin, codex_hooks, codex_routing, routing
 from ucode.smart_routing.session_env import SESSION_ENV_VAR
 from ucode.state import load_config_scope, load_full_state, load_state, save_state
@@ -72,6 +76,77 @@ def _owned_group(group: dict) -> bool:
         return False
 
 
+def _legacy_owned_group(group: dict) -> bool:
+    try:
+        command = group["hooks"][0]["command"]
+        argv = shlex.split(command)
+        if (
+            len(argv) < 10
+            or argv[1:7]
+            != [
+                "-P",
+                "-m",
+                "ucode.cli",
+                "codex-router-hook",
+                "route-subagent",
+                "--desktop-routing-v1",
+            ]
+            or argv[7] != "--desktop-binding"
+        ):
+            return False
+        binding = json.loads(argv[8])
+        if (
+            binding.get("managed") is True
+            or binding["python"] != argv[0]
+            or not os.path.isabs(argv[0])
+        ):
+            return False
+        expected_argv = argv[:8] + [
+            json.dumps(binding, separators=(",", ":")),
+            "--host",
+            binding["workspace"],
+        ]
+        if binding.get("profile"):
+            expected_argv += ["--profile", binding["profile"]]
+        if binding.get("workspace_id"):
+            expected_argv += ["--workspace-id", binding["workspace_id"]]
+        tools = binding["tools"]
+        if (
+            not isinstance(tools, list)
+            or not tools
+            or not all(isinstance(name, str) for name in tools)
+        ):
+            return False
+        windows_argv = expected_argv.copy()
+        windows_argv[8] = "base64:" + base64.b64encode(expected_argv[8].encode()).decode("ascii")
+        script = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in windows_argv)
+        script += "; exit $LASTEXITCODE"
+        powershell = windows_system32_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        windows_command = subprocess.list2cmdline(
+            [
+                str(powershell),
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                base64.b64encode(script.encode("utf-16-le")).decode("ascii"),
+            ]
+        )
+        return group == {
+            "matcher": "|".join(f"^{re.escape(name)}$" for name in tools),
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": shlex.join(expected_argv),
+                    "command_windows": windows_command,
+                    "timeout": 35,
+                    "statusMessage": "Routing subagent model",
+                }
+            ],
+        }
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return False
+
+
 def _read_hooks(path: Path) -> bytes | None:
     if path.is_symlink():
         raise RuntimeError(f"Cannot update linked Codex hooks at {path}.")
@@ -92,7 +167,7 @@ def _sync_user_hook(group: dict | None) -> bool:
             if not isinstance(hooks, dict) or not isinstance(hooks.get("PreToolUse", []), list):
                 raise RuntimeError(f"Cannot safely update malformed hooks at {path}.")
             groups = hooks.get("PreToolUse", [])
-            owned = [item for item in groups if _owned_group(item)]
+            owned = [item for item in groups if _owned_group(item) or _legacy_owned_group(item)]
             kept = [item for item in groups if item not in owned]
             if group is not None:
                 if _MODULE in json.dumps(kept):
