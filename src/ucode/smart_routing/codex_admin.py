@@ -212,9 +212,6 @@ def hook_groups(python: str, cli: str) -> dict[str, list[dict]]:
 
 def add_hooks(requirements: dict) -> None:
     """Merge fixed UG hooks with the current published administrator policy."""
-    features = requirements.get("features")
-    if isinstance(features, dict) and features.get("hooks") is False:
-        raise ValueError("Codex hooks are disabled by administrator policy.")
     native = requirements.get("hooks", {})
     if not isinstance(native, dict):
         raise ValueError("Codex hooks must be a table")
@@ -243,6 +240,9 @@ def install() -> bool:
         _protected(path)
         document = tomlkit.parse(before)
 
+    features = document.get("features")
+    if isinstance(features, dict) and features.get("hooks") is False:
+        raise ValueError("Codex hooks are disabled by administrator policy.")
     add_hooks(document)
     after = tomlkit.dumps(document)
     if before == after:
