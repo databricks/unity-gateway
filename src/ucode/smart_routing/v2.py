@@ -612,29 +612,24 @@ def _refresh_savings_prices(
                 workspace=workspace,
             )
         fetched = reason is None
-        if fetched and on_answered is not None:
+        if not fetched:
+            return RefreshResult.API_FAILED
+        if on_answered is not None:
             on_answered()
         sources = set(model_services)
         source_keys = {pricing.model_key(name) for name in sources}
-        prices = (
-            {
-                name: price
-                for name, price in pricing.prices_from_endpoint_rates(rates).items()
-                if pricing.model_key(name) in source_keys
-            }
-            if fetched
-            else {}
-        )
-        refreshed = sources if fetched else set()
-        if not (prices or refreshed):
-            return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
+        prices = {
+            name: price
+            for name, price in pricing.prices_from_endpoint_rates(rates).items()
+            if pricing.model_key(name) in source_keys
+        }
         # A late background response must not recreate an exited launch's directory.
         with (file_writes or SessionFileWrites()).publish() as active:
             if active:
                 pricing.write_price_cache(
                     price_cache,
                     prices,
-                    refreshed_models=refreshed,
+                    refreshed_models=sources,
                     create_parent=False,
                 )
                 return RefreshResult.WROTE

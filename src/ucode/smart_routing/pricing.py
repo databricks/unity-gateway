@@ -262,14 +262,10 @@ def price_cache_path(directory: Path, workspace: str) -> Path:
 class _PriceEntry(NamedTuple):
     price: ModelPrice | None
     fetched_at: float
-    # Unlike an authoritative unpriced result, invalidation must allow a retry.
-    invalidated: bool = False
 
 
 def _dump_price_entry(entry: _PriceEntry) -> dict:
-    if entry.invalidated:
-        payload = {"invalidated": True}
-    elif entry.price is None:
+    if entry.price is None:
         payload = {"unpriced": True}
     else:
         payload = _dump_price(entry.price)
@@ -285,8 +281,7 @@ def _merge_price_entries(
     """Merge validated entries into a cache under its lock.
 
     A refresh replaces each model's entry; with ``newer_wins`` (the copy path)
-    an entry replaces the target's only when its fetch time is newer or an
-    invalidation wins a timestamp tie. The
+    an entry replaces the target's only when its fetch time is newer. The
     target is read inside the lock, so a concurrent writer's entries survive
     the replace. Errors propagate so a late refresh still reports failure.
     """
@@ -299,10 +294,7 @@ def _merge_price_entries(
                     merged[model] = entry
                     continue
                 existing = merged.get(model)
-                if existing is None or (entry.fetched_at, entry.invalidated) > (
-                    existing.fetched_at,
-                    existing.invalidated,
-                ):
+                if existing is None or entry.fetched_at > existing.fetched_at:
                     merged[model] = entry
             payload = {
                 "version": _PRICE_CACHE_VERSION,
@@ -325,8 +317,7 @@ def _merge_price_entries(
 def copy_fresh_price_entries(source: Path, target: Path) -> None:
     """Copy another cache's fresh entries into this one, keeping the newer
     fetch time per model so stale source entries never overwrite fresh target
-    rates. Retryable invalidations travel with the entries so an older copy
-    cannot restore a price invalidated by a later refresh.
+    rates.
 
     Reading goes through the same validated entries every consumer uses, and
     writing through the one shared locked writer. A failed copy leaves the
@@ -345,7 +336,6 @@ def write_price_cache(
     prices: Mapping[str, ModelPrice],
     *,
     refreshed_models: Iterable[str] = (),
-    invalidated_models: Iterable[str] = (),
     now: float | None = None,
     create_parent: bool = True,
 ) -> None:
@@ -353,17 +343,11 @@ def write_price_cache(
 
     Models requested but absent from ``prices`` are recorded as unpriced until the same
     expiry as priced models. They remain absent from the prices returned to consumers.
-    Invalidated models retain a timestamped marker that prevents older copies from
-    restoring the price. Readers exclude them from fresh keys, allowing a retry.
     """
     if create_parent:
         path.parent.mkdir(parents=True, exist_ok=True)
     fetched_at = time.time() if now is None else now
-    entries = {
-        model_key(model): _PriceEntry(None, fetched_at, invalidated=True)
-        for model in invalidated_models
-    }
-    entries.update({model_key(model): _PriceEntry(None, fetched_at) for model in refreshed_models})
+    entries = {model_key(model): _PriceEntry(None, fetched_at) for model in refreshed_models}
     entries.update(
         {model_key(model): _PriceEntry(price, fetched_at) for model, price in prices.items()}
     )
@@ -391,9 +375,7 @@ def _read_price_entries(path: Path, *, now: float) -> dict[str, _PriceEntry]:
             or not 0 <= now - fetched_at < _PRICE_CACHE_MAX_AGE_SECONDS
         ):
             continue
-        if raw.get("invalidated") is True:
-            entries[key] = _PriceEntry(None, fetched_at, invalidated=True)
-        elif raw.get("unpriced") is True:
+        if raw.get("unpriced") is True:
             entries[key] = _PriceEntry(None, fetched_at)
         else:
             price = load_price(raw)
@@ -405,7 +387,7 @@ def _read_price_entries(path: Path, *, now: float) -> dict[str, _PriceEntry]:
 def read_price_cache_keys(path: Path, *, now: float | None = None) -> set[str]:
     """Return fresh priced and explicitly unpriced model keys."""
     entries = _read_price_entries(path, now=time.time() if now is None else now)
-    return {key for key, entry in entries.items() if not entry.invalidated}
+    return set(entries)
 
 
 def read_price_cache_with_expiry(

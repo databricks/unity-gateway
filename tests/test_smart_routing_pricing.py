@@ -555,30 +555,3 @@ def test_copy_lets_a_newer_source_entry_replace_an_older_target(tmp_path):
     pricing.write_price_cache(source, {"m": new_price}, now=now)
     pricing.copy_fresh_price_entries(source, target)
     assert pricing.read_price_cache(target)["m"].input == Decimal(2)
-
-
-@pytest.mark.parametrize("invalidation_age", [120, 60], ids=["same-time", "later"])
-def test_invalidated_prices_stay_retryable_across_cache_copies(tmp_path, invalidation_age):
-    """A late cache copy cannot resurrect a price invalidated by a newer refresh."""
-    source = tmp_path / "source.json"
-    target = tmp_path / "target.json"
-    stale = tmp_path / "stale.json"
-    now = time.time()
-    model = "team.models.worker"
-    pricing.write_price_cache(source, {model: OPUS, "other": OPUS}, now=now - 120)
-    pricing.copy_fresh_price_entries(source, stale)
-    pricing.copy_fresh_price_entries(source, target)
-
-    pricing.write_price_cache(source, {}, invalidated_models=[model], now=now - invalidation_age)
-    pricing.copy_fresh_price_entries(source, target)
-    assert pricing.read_price_cache_keys(target) == {"other"}
-    assert pricing.read_price_cache(target) == {"other": OPUS}
-
-    pricing.copy_fresh_price_entries(stale, target)
-    assert pricing.read_price_cache_keys(target) == {"other"}
-
-    # A successful later refresh replaces the invalidation, even if the earlier
-    # invalidated cache is copied again afterwards.
-    pricing.write_price_cache(target, {model: SONNET_4}, now=now - 30)
-    pricing.copy_fresh_price_entries(source, target)
-    assert pricing.read_price_cache(target) == {model: SONNET_4, "other": OPUS}
