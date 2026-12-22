@@ -146,21 +146,39 @@ class TestTokenCost:
 
 
 class TestPriceCache:
-    def test_custom_service_names_and_verified_billing_model_survive_the_cache(self, tmp_path):
+    def test_custom_service_names_and_own_prices_survive_the_cache(self, tmp_path):
         path = tmp_path / "model-prices.json"
         prices = {
-            "team.one-two.codegen": ModelPrice(
-                input=Decimal(1), billing_model="system.ai.gpt-6-luna"
-            ),
-            "team-one.two.codegen": ModelPrice(
-                input=Decimal(2), billing_model="system.ai.gpt-6-sol"
-            ),
-            "team.123.codegen": ModelPrice(input=Decimal(3), billing_model="system.ai.gpt-6-sol"),
-            "proj-1.2.3": ModelPrice(input=Decimal(4), billing_model="system.ai.gpt-6-luna"),
-            "ml-2.0.5-coder": ModelPrice(input=Decimal(5), billing_model="system.ai.gpt-6-sol"),
+            "team.one-two.codegen": ModelPrice(input=Decimal(1)),
+            "team-one.two.codegen": ModelPrice(input=Decimal(2)),
+            "team.123.codegen": ModelPrice(input=Decimal(3)),
+            "proj-1.2.3": ModelPrice(input=Decimal(4)),
+            "ml-2.0.5-coder": ModelPrice(input=Decimal(5)),
         }
         pricing.write_price_cache(path, prices)
         assert pricing.read_price_cache(path) == prices
+
+    def test_discards_legacy_alias_price_but_keeps_own_rate(self, tmp_path):
+        path = tmp_path / "model-prices.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "version": 3,
+                    "models": {
+                        "team.models.alias": {
+                            "input": "1",
+                            "billing_model": "system.ai.model",
+                            "fetched_at": 100.0,
+                        },
+                        "team.models.own": {"input": "2", "fetched_at": 100.0},
+                    },
+                }
+            )
+        )
+        assert pricing.read_price_cache(path, now=100.0) == {
+            "team.models.own": ModelPrice(input=Decimal(2))
+        }
+        assert pricing.read_price_cache_keys(path, now=100.0) == {"team.models.own"}
 
     def test_round_trips_distinct_model_versions(self, tmp_path):
         path = tmp_path / "model-prices.json"

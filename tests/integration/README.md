@@ -259,6 +259,9 @@ CUJ 4's Claude Auto preset journey checks the same startup request and response,
 switching to a manual model and choosing Auto again sends no second validate request.
 No live unsupported or classifier journey is claimed.
 
+Savings price-refresh component tests cover source-owned rates, missing answers, and cache
+behavior during outages. They do not establish live endpoint-rate availability.
+
 The Codex footer has offline protocol, process-isolation, and launcher coverage in
 `../test_codex_statusline.py` and `../test_codex_smart_routing_v2.py`. Those component
 checks cover green ON/gray OFF badges, nullable snapshots, selected Git branches,

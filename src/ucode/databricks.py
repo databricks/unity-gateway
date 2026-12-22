@@ -3581,7 +3581,12 @@ def _identified_rate_entries(payload: object, list_key: str, id_key: str) -> lis
 
 
 def fetch_endpoint_rates(
-    workspace: str, token: str, model_services: list[str], timeout: float = 30
+    workspace: str,
+    token: str,
+    model_services: list[str],
+    timeout: float = 30,
+    *,
+    unanswered: set[str] | None = None,
 ) -> tuple[list[dict], str | None]:
     """Batch-fetch per-token rates for model services, MPS sources, and ``system.ai`` services.
 
@@ -3592,7 +3597,8 @@ def fetch_endpoint_rates(
     each entry carrying ``model_service`` — set from the queried ``model_source`` on the new
     endpoint — so callers key prices by one field regardless of which endpoint answered. Models
     the caller can't see are absent rather than errors. ``reason`` is non-None on failure so
-    callers omit the estimate, not fail.
+    callers omit the estimate, not fail. ``unanswered`` receives the requested names when the
+    legacy fallback cannot establish whether omitted names have their own rates.
     """
     names = sorted({name for name in model_services if name.strip()})
     if not names:
@@ -3616,6 +3622,8 @@ def fetch_endpoint_rates(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return [], "endpoint rates lookup timed out"
+            if unanswered is not None:
+                unanswered.update(names)
             return _fetch_hosted_endpoint_rates(origin, token, names, timeout=remaining)
         entries = _identified_rate_entries(payload, "endpoint_rates", "model_source")
         if entries is None:

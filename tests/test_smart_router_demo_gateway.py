@@ -418,7 +418,7 @@ def test_public_recipe_inspection_keeps_success_payload(monkeypatch):
     assert calls[0]["route_selector"]["router_name"] == "stable"
 
 
-def test_uc_namespace_prices_reuse_verified_savings_billing_mapping(
+def test_uc_namespace_prices_use_own_rates_and_hosted_check_remains_separate(
     configured_gateway, monkeypatch
 ):
     import json
@@ -426,8 +426,18 @@ def test_uc_namespace_prices_reuse_verified_savings_billing_mapping(
     from ucode.smart_routing.pricing import model_key
 
     rates = json.loads((FIXTURE / "workspace-endpoint-rates.json").read_text())
+    rates.append(
+        {
+            "model_service": "main.models.model-a",
+            "costs": [
+                {"unit": "USD", "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": "7"}]}
+            ],
+        }
+    )
+    lookups = []
 
     def service(name, *args, **kwargs):
+        lookups.append(name)
         if name.endswith("external"):
             destination = {"external_model_config": {"target": {"model": "external-model"}}}
         else:
@@ -439,7 +449,6 @@ def test_uc_namespace_prices_reuse_verified_savings_billing_mapping(
             }
         return {"config": {"routing": routing}}, None
 
-    monkeypatch.setattr(v2, "get_model_service", service)
     monkeypatch.setattr(databricks, "get_model_service", service)
     requested = []
 
@@ -453,15 +462,22 @@ def test_uc_namespace_prices_reuse_verified_savings_billing_mapping(
             "main.models.model-a[1m]",
             "main.models.mixed",
             "main.models.external",
+            "system.ai.model-a",
             "system.ai.model-unpriced",
         ]
     )
-    assert "main.models.model-a" in prices
-    assert prices["main.models.model-a"].billing_model == "system.ai.model-a"
-    assert prices["main.models.model-a"].input == prices["system.ai.model-a"].input
+    assert str(prices["main.models.model-a"].input) == "7"
+    assert prices["main.models.model-a"].input != prices["system.ai.model-a"].input
     assert "main.models.mixed" not in prices and "main.models.external" not in prices
     assert "system.ai.model-unpriced" not in prices
-    assert all(model.startswith("system.ai.") for model in requested)
+    assert set(requested) == {
+        "main.models.model-a",
+        "main.models.mixed",
+        "main.models.external",
+        "system.ai.model-a",
+        "system.ai.model-unpriced",
+    }
+    assert lookups == []
     assert configured_gateway.hosted("main.models.model-a[1m]")[0] is True
     assert configured_gateway.hosted("main.models.mixed")[0] is True  # hosted, but no single price
     assert configured_gateway.hosted("main.models.external")[0] is False

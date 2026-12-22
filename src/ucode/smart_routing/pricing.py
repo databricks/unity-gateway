@@ -100,11 +100,9 @@ class ModelPrice:
     cache_read: Decimal | None = None
     cache_write_5m: Decimal | None = None
     cache_write_1h: Decimal | None = None
-    # Set only after resolving every destination of a custom service to this hosted model.
-    billing_model: str | None = None
 
 
-_RATE_FIELDS = tuple(field.name for field in fields(ModelPrice) if field.name != "billing_model")
+_RATE_FIELDS = tuple(field.name for field in fields(ModelPrice))
 
 
 class TokenUsage(NamedTuple):
@@ -183,24 +181,17 @@ def _rate(raw: object) -> Decimal | None:
 
 
 def _dump_price(price: ModelPrice) -> dict[str, str]:
-    values = {
+    return {
         name: str(value) for name in _RATE_FIELDS if (value := getattr(price, name)) is not None
     }
-    if price.billing_model is not None:
-        values["billing_model"] = price.billing_model
-    return values
 
 
 def load_price(raw: object) -> ModelPrice | None:
     """Read one model's rates from a price-cache entry shape."""
-    if not isinstance(raw, Mapping):
+    # A cached alias rate is not the source's own endpoint rate.
+    if not isinstance(raw, Mapping) or "billing_model" in raw:
         return None
-    billing_model = raw.get("billing_model")
-    if billing_model is not None and not isinstance(billing_model, str):
-        return None
-    return ModelPrice(
-        **{name: _rate(raw.get(name)) for name in _RATE_FIELDS}, billing_model=billing_model
-    )
+    return ModelPrice(**{name: _rate(raw.get(name)) for name in _RATE_FIELDS})
 
 
 # The endpoint-rates API groups each model's costs by unit; the estimate is in dollars.
