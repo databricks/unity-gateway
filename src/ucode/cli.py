@@ -5068,10 +5068,18 @@ def _should_launch_smart_routing(
 
 def _smart_routing_launch_shape(tool: str, tool_args: list[str], explicit_prompt: bool) -> bool:
     """Whether the forwarded arguments represent an interactive launch or Codex's app-server."""
-    if not tool_args or explicit_prompt:
+    if not tool_args:
         return True
     if tool == AGENT_CODEX:
-        return is_codex_interactive_launch(tool_args) or is_codex_app_server_launch(tool_args)
+        from ucode.codex_prompt import codex_initial_prompt
+
+        return (
+            codex_initial_prompt(tool_args) is not None
+            or is_codex_interactive_launch(tool_args)
+            or is_codex_app_server_launch(tool_args)
+        )
+    if explicit_prompt:
+        return True
     return tool == "claude" and tool_args[0].startswith("-")
 
 

@@ -1,5 +1,12 @@
 # Test suites and user journeys
 
+`test_codex_prompt.py`, `test_cli.py::TestCodexInteractiveInitialPrompts` and
+`test_codex_smart_routing_v2.py` cover native initial prompts, forwarded leading flags,
+Isaac-style config prefixes, literal command/option prompts, native command exclusions,
+opt-outs, unchanged argv, model precedence and routing-hook launch. Auto/savings launches
+keep their interposer. These are component checks; see the integration index for manual
+Arclet validation and remaining platform gaps.
+
 Published Codex smart-routing component tests in `test_codex_managed_routing.py` and
 `test_published_agent_config.py` cover managed policy composition and refresh, fixed protected
 runtime checks, opt-in and ordinary configure scopes, launch scoping, session toggles and hook

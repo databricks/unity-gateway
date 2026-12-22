@@ -3179,8 +3179,13 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
 
 @pytest.mark.parametrize(
     ("tool_args", "picker"),
-    [([], True), (["resume"], False), (["--model", "gpt-pinned"], False)],
-    ids=["fresh", "resume", "pinned-model"],
+    [
+        ([], True),
+        (["resume"], False),
+        (["--model", "gpt-pinned"], False),
+        (["initial prompt"], True),
+    ],
+    ids=["fresh", "resume", "pinned-model", "initial-prompt"],
 )
 @pytest.mark.parametrize(
     "version",
@@ -3615,3 +3620,54 @@ def test_a_refused_resolver_launch_notices_once_on_stderr_and_proceeds(
     notice = capsys.readouterr()
     assert notice.err == ""
     assert notice.out == ""
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["summarize the diff"],
+        ["--dangerously-bypass-hook-trust", "--approve-for-me", "summarize the diff"],
+        ["-c", 'model="gpt-pinned"', "--sandbox", "read-only", "summarize the diff"],
+        ["--model", "gpt-pinned", "summarize the diff"],
+        ["--", "--help"],
+    ],
+)
+def test_initial_prompt_uses_native_tui_and_real_routing_hooks(tmp_path, monkeypatch, args):
+    from ucode.smart_routing import config
+
+    monkeypatch.setenv(
+        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0,
+    )
+    monkeypatch.setattr(v2, "launch_token", lambda *_a, **_k: "token")
+    monkeypatch.setattr(
+        v2, "_codex_routing_catalog", lambda *_a, **_k: str(tmp_path / "catalog.json")
+    )
+    monkeypatch.setattr(v2, "_start_savings_price_refresh", lambda *_a, **_k: None)
+    commands = []
+
+    def launch(argv, **_kwargs):
+        commands.append(argv)
+        return SimpleNamespace(wait=lambda: 7)
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", launch)
+    with config.version_scope(), pytest.raises(SystemExit) as exited:
+        config.apply_enabled_version(agent="codex")
+        v2.launch_codex(
+            {"workspace": WS},
+            args,
+            binary="codex",
+            start_model="gpt-start",
+            render_overlay=lambda *_a, **_k: {"model_provider": "Databricks"},
+            available_models=["gpt-start", "gpt-pinned"],
+        )
+    assert exited.value.code == 7
+    [command] = commands
+    assert command[-len(args) :] == args
+    assert "--remote" not in command
+    assert "--model" not in command[: -len(args)]
+    assert any("codex-router-hook route-subagent" in arg for arg in command)
+    assert any("responses_api_metadata.smart_router_recipe_name=" in arg for arg in command)
+    assert ("--dangerously-bypass-hook-trust" in command) is (
+        "--dangerously-bypass-hook-trust" in args
+    )

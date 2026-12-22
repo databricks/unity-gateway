@@ -1232,6 +1232,7 @@ class TestSubcommandRouting:
             provider=provider,
         )
 
+        expected = expected or (tool == "codex" and tool_args == ["fix this"])
         assert options.launch_smart_routing is expected
 
     @pytest.mark.parametrize(
@@ -15645,3 +15646,68 @@ class TestExternalCodexConfigCatalog:
         config.write_text("")
         monkeypatch.setattr(cli_mod.codex_agent, "codex_system_config_path", lambda: None)
         assert cli_mod.codex_agent._catalog_supplied_below_launch(args)
+
+
+class TestCodexInteractiveInitialPrompts:
+    @pytest.mark.parametrize(
+        "args,forwarded",
+        [
+            (["summarize the diff"], ["summarize the diff"]),
+            (["--", "summarize the diff"], ["summarize the diff"]),
+            (
+                ["--", "--dangerously-bypass-hook-trust", "--approve-for-me", "summarize the diff"],
+                ["--dangerously-bypass-hook-trust", "--approve-for-me", "summarize the diff"],
+            ),
+            (
+                ["--dangerously-bypass-hook-trust", "--", "summarize the diff"],
+                ["--dangerously-bypass-hook-trust", "summarize the diff"],
+            ),
+            (
+                [
+                    "--dangerously-bypass-hook-trust",
+                    "-c",
+                    "developer_instructions=isaac",
+                    "--",
+                    "summarize the diff",
+                ],
+                [
+                    "--dangerously-bypass-hook-trust",
+                    "-c",
+                    "developer_instructions=isaac",
+                    "summarize the diff",
+                ],
+            ),
+            (["--", "--", "exec"], ["--", "exec"]),
+            (["--", "--", "--help"], ["--", "--help"]),
+        ],
+    )
+    @pytest.mark.parametrize("disabled", [False, True])
+    def test_real_launch_options_preserve_prompt_and_routing(
+        self, monkeypatch, args, forwarded, disabled
+    ):
+        version = smart_routing_config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
+        monkeypatch.setattr(cli_mod.codex_agent, "agent_version", lambda *_a: "0.179.0")
+        before = _routing_env()
+        with _launch_policy_patches(None) as calls:
+            result = runner.invoke(
+                app, ["codex", *(["--disable-smart-routing"] if disabled else []), *args]
+            )
+        assert result.exit_code == 0, result.output
+        launch = calls["launch"].call_args
+        assert launch.args[2] == forwarded
+        assert launch.kwargs["options"].launch_smart_routing is (not disabled)
+        assert _routing_env() == before
+
+    @pytest.mark.parametrize(
+        "command", ["exec", "e", "review", "app", "doctor", "help", "resume", "fork"]
+    )
+    def test_ug_separator_does_not_turn_native_command_into_prompt(self, monkeypatch, command):
+        monkeypatch.setenv(
+            "SMART_ROUTER_CONFIG_VERSION",
+            smart_routing_config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0,
+        )
+        with _launch_policy_patches(None) as calls, patch("ucode.cli.redirect_output_to_stderr"):
+            result = runner.invoke(app, ["codex", "--", command])
+        assert result.exit_code == 0, result.output
+        assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False

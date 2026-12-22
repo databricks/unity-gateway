@@ -2510,6 +2510,7 @@ def launch_codex(
     managed_hooks: bool = False,
 ) -> NoReturn:
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
+    from ucode.codex_prompt import codex_initial_prompt
 
     workspace = state.get("workspace")
     if not workspace:
@@ -2586,7 +2587,8 @@ def launch_codex(
     # The routing hooks read the recorded revision.
     record_session_revision(selected_version())
     check_resolver_trust_once(AGENT_CODEX, selected_version())
-    config_model = _codex_config_model(tool_args) if app_server_launch else None
+    native_prompt = codex_initial_prompt(tool_args) is not None
+    config_model = _codex_config_model(tool_args) if app_server_launch or native_prompt else None
     # Codex applies --model as a ConfigOverride on top of -c values, so the
     # flag model wins the exported root before the config and overlay defaults.
     root_model = (
@@ -2709,6 +2711,21 @@ def launch_codex(
                     metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
                     print_warning("Could not record app-server cleanup ownership for this launch.")
             exec_or_spawn([binary, *config_args, *tool_args])
+        needs_interposer = (
+            first_prompt_routing_enabled(agent=AGENT_CODEX)
+            or savings_enabled(agent=AGENT_CODEX)
+            or auto_picker
+        )
+        if native_prompt and not needs_interposer:
+            # Native owns config, trust and permissions for the initial conversation.
+            metrics.agent_handoff()
+            tui = subprocess_cross_os.popen([binary, *config_args, *tool_args])
+            try:
+                returncode = tui.wait()
+            except KeyboardInterrupt:
+                tui.send_signal(signal.SIGINT)
+                returncode = tui.wait()
+            sys.exit(returncode)
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()
         app_server_url = _loopback_websocket_url(app_port)

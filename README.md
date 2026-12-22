@@ -923,13 +923,21 @@ For a routed launch, UG's `-c` overrides take precedence over saved values for
 `features.multi_agent_v2.subagent_usage_hint_text` (set to UG's collaboration guidance).
 Custom values for these fields do not apply during that session. The saved config
 files are unchanged, as are native delegation-mode controls. Requests use the
-configured Databricks provider directly. Routed Codex terminal launches use the app-server
-interposer, including subagent-only presets. First-prompt model selection still follows
+configured Databricks provider directly. A fresh positional prompt uses the native TUI
+and routing hooks when the preset needs neither first-prompt selection, Auto nor savings.
+This keeps native flags, config overrides, model choices and hook trust on the same process.
+Other routed terminal launches use the app-server interposer. First-prompt model selection still follows
 the selected preset. A routed `ug codex app-server` instead runs that command with UG's
 routing settings. Of models, UG passes only the workspace's managed default, or the model
 a Model Provider Service or Unity Catalog location launch pins, and a model the caller
 passes with `-c` takes precedence. The caller connects its own clients, so
 subagents are routed but no interposer or first-prompt routing runs.
+
+Initial prompts work both directly (`ug codex "summarize the diff"`) and with forwarded
+flags (`ug codex -- --approve-for-me "summarize the diff"`), including Isaac's leading
+flags and `-c` settings. UG's first `--` separates its options from native arguments;
+use a second one for a literal command or option prompt, such as `ug codex -- -- help`.
+Native utility commands, remote/cloud launches and unknown options are not newly routed.
 
 A program that runs `ug codex app-server` for its own clients can set
 `UG_CODEX_CALLER_OWNS_APP_SERVER=1` on that command. UG then treats any launch whose
