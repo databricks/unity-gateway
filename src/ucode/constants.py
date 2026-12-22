@@ -148,6 +148,8 @@ UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR = "UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_M
 UG_FORCE_AGENT_CONFIG_ENV_VAR = "UG_FORCE_AGENT_CONFIG"
 # Interim: skip the Codex catalog build outside `ug configure --global` and model locations.
 UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR = "UG_SKIP_CODEX_CATALOG_BUILD"
+# Absolute path of the `databricks` CLI to run, skipping the PATH scan that probes every copy.
+UG_DATABRICKS_CLI_ENV_VAR = "UG_DATABRICKS_CLI"
 # Set to "1" by `ug cloud` for a headless Claude run in a Sandbox; the Sandbox's ug reads and
 # removes it, so it never reaches the agent.
 CLOUD_HEADLESS_AUTO_ENV_VAR = "UCODE_CLOUD_HEADLESS_AUTO"

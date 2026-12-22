@@ -30,6 +30,7 @@ from tests.conftest import (
     write_fake_executable,
 )
 from ucode import metrics
+from ucode.constants import UG_DATABRICKS_CLI_ENV_VAR
 from ucode.databricks import (
     _format_subprocess_result,
     _parse_databricks_cli_version,
@@ -6253,6 +6254,78 @@ class TestDatabricksCliResolution:
     def test_installed_false_when_nothing_discovered(self, monkeypatch):
         monkeypatch.setattr(db_mod, "_discover_databricks_clis", lambda **kw: [])
         assert databricks_cli_installed() is False
+
+
+class TestConfiguredDatabricksCli:
+    """`UG_DATABRICKS_CLI` names the CLI to run instead of probing every one on PATH."""
+
+    @pytest.fixture(autouse=True)
+    def _cli_on_path(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(db_mod.sys, "platform", "win32" if os.name == "nt" else "linux")
+        for directory in ("path", "configured"):
+            (tmp_path / directory).mkdir()
+        self.on_path = write_fake_executable(
+            tmp_path / "path", "databricks", "print('Databricks CLI v1.20.0')\n"
+        )
+        monkeypatch.setenv("PATH", str(tmp_path / "path"))
+        monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        self.probes = []
+        original_run = db_mod.run
+
+        def record_probe(args, **kwargs):
+            self.probes.append(args[0])
+            return original_run(args, **kwargs)
+
+        monkeypatch.setattr(db_mod, "run", record_probe)
+        clear_databricks_cli_cache()
+        yield
+        clear_databricks_cli_cache()
+
+    def _configure(self, tmp_path, monkeypatch, version_output: str) -> str:
+        cli = write_fake_executable(
+            tmp_path / "configured", "databricks", f"print({version_output!r})\n"
+        )
+        monkeypatch.setenv(UG_DATABRICKS_CLI_ENV_VAR, cli)
+        return cli
+
+    def test_configured_cli_is_used_without_probing_path(self, tmp_path, monkeypatch):
+        cli = self._configure(tmp_path, monkeypatch, "Databricks CLI v1.5.0")
+
+        ensure_databricks_cli_version()
+        assert databricks_cli_path() == os.path.abspath(cli)
+        assert self.probes == [os.path.abspath(cli)]
+
+    @pytest.mark.parametrize("problem", ["missing", "not_executable", "no_version"])
+    def test_unusable_configured_cli_falls_back_to_path(self, tmp_path, monkeypatch, problem):
+        if problem == "not_executable" and os.name == "nt":
+            pytest.skip("Windows has no execute bit")
+        if problem == "no_version":
+            self._configure(tmp_path, monkeypatch, "not a version")
+        else:
+            configured = tmp_path / "configured" / "databricks"
+            if problem == "not_executable":
+                configured.write_text("#!/bin/sh\necho 'Databricks CLI v1.5.0'\n")
+                configured.chmod(0o644)
+            monkeypatch.setenv(UG_DATABRICKS_CLI_ENV_VAR, str(configured))
+
+        assert databricks_cli_path() == self.on_path
+
+    def test_configured_cli_below_minimum_falls_back_to_path(self, tmp_path, monkeypatch):
+        self._configure(tmp_path, monkeypatch, "Databricks CLI v0.299.2")
+        installer = Mock(side_effect=AssertionError("PATH already has a new enough CLI"))
+        monkeypatch.setattr(db_mod, "_run_databricks_cli_installer", installer)
+
+        ensure_databricks_cli_version()
+        assert databricks_cli_path() == self.on_path
+
+    def test_changed_setting_applies_after_cache_clear(self, tmp_path, monkeypatch):
+        cli = self._configure(tmp_path, monkeypatch, "Databricks CLI v1.5.0")
+        assert databricks_cli_path() == os.path.abspath(cli)
+
+        monkeypatch.setenv(UG_DATABRICKS_CLI_ENV_VAR, self.on_path)
+        assert databricks_cli_path() == os.path.abspath(cli)
+        clear_databricks_cli_cache()
+        assert databricks_cli_path() == self.on_path
 
 
 class TestEnsureDatabricksCliVersion:

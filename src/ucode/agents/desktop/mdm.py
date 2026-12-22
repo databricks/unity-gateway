@@ -118,7 +118,10 @@ def validate_cli_discovery() -> None:
     if sys.platform != "win32":
         for directory in os.get_exec_path():
             _shared_path(directory, "MDM command PATH")
-    for candidate in databricks._iter_databricks_executables():
+    candidates = databricks._iter_databricks_executables()
+    if configured := databricks._configured_databricks_cli():
+        candidates.append(configured)
+    for candidate in candidates:
         _shared_path(candidate, "Databricks CLI", executable=True)
     _shared_path(shutil.which("claude") or "", "Claude CLI", executable=True)
     databricks.clear_databricks_cli_cache()
