@@ -555,3 +555,25 @@ def test_copy_lets_a_newer_source_entry_replace_an_older_target(tmp_path):
     pricing.write_price_cache(source, {"m": new_price}, now=now)
     pricing.copy_fresh_price_entries(source, target)
     assert pricing.read_price_cache(target)["m"].input == Decimal(2)
+
+
+def test_unpriced_entries_survive_cache_copies(tmp_path):
+    source = tmp_path / "source.json"
+    target = tmp_path / "target.json"
+    stale = tmp_path / "stale.json"
+    now = time.time()
+    model = "team.models.worker"
+    pricing.write_price_cache(source, {model: OPUS, "other": OPUS}, now=now - 120)
+    pricing.copy_fresh_price_entries(source, stale)
+    pricing.copy_fresh_price_entries(source, target)
+
+    pricing.write_price_cache(source, {}, refreshed_models=[model], now=now - 60)
+    pricing.copy_fresh_price_entries(source, target)
+    assert _unpriced(target, model)
+    assert pricing.read_price_cache(target) == {"other": OPUS}
+
+    pricing.copy_fresh_price_entries(stale, target)
+    assert _unpriced(target, model)
+    pricing.write_price_cache(target, {model: SONNET_4}, now=now - 30)
+    pricing.copy_fresh_price_entries(source, target)
+    assert pricing.read_price_cache(target) == {model: SONNET_4, "other": OPUS}
