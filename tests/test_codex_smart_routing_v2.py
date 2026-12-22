@@ -3297,6 +3297,7 @@ def test_codex_session_routing_under_default_and_auto_versions(
         ["--add-dir", "relative dir", "--add-dir=/work"],
         ["--no-daemon", "resume", "--last"],
         ["resume", "--last", "--sandbox", "read-only"],
+        ["resume", "--last", "--full-auto"],
         ["-aon-request", "fork", "--last"],
         ["--worktree"],
     ],
@@ -3329,6 +3330,10 @@ def test_local_codex_tui_keeps_native_args_and_subagent_hooks(tmp_path, monkeypa
     [command] = commands
     assert command[-len(args) :] == args
     assert "--remote" not in command
+    if args[0] in {"--add-dir", "--worktree"}:
+        assert command[-len(args) - 2 : -len(args)] == ["--model", "gpt-start"]
+    else:
+        assert "--model" not in command
     assert any("codex-router-hook route-subagent" in arg for arg in command)
     assert any("responses_api_metadata.smart_router_recipe_name=" in arg for arg in command)
 

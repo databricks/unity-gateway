@@ -23,8 +23,17 @@ from ucode.ui import print_warning
 
 CODEX_PROFILE_NAME = "ucode"
 _CONFIG_OPTIONS = {"-c", "--config"}
+CODEX_NONINTERACTIVE_VALUE_OPTIONS = {
+    "--local-provider",
+    "--remote",
+    "--env",
+    "--remote-auth-token-env",
+}
+CODEX_MULTI_VALUE_OPTIONS = {"--image", "-i"}
 CODEX_VALUE_OPTIONS = {
     *_CONFIG_OPTIONS,
+    *CODEX_NONINTERACTIVE_VALUE_OPTIONS,
+    *CODEX_MULTI_VALUE_OPTIONS,
     "--model",
     "-m",
     "--profile",
@@ -35,15 +44,9 @@ CODEX_VALUE_OPTIONS = {
     "-a",
     "--cd",
     "-C",
-    "--image",
-    "-i",
     "--add-dir",
     "--enable",
     "--disable",
-    "--local-provider",
-    "--remote",
-    "--env",
-    "--remote-auth-token-env",
 }
 CODEX_SESSION_COMMANDS = {"resume", "fork"}
 DEFAULT_CODEX_CONFIG_PATH = Path.home() / ".codex" / f"{CODEX_PROFILE_NAME}.config.toml"
@@ -285,26 +288,30 @@ def codex_config_args(config: dict) -> list[str]:
 def is_codex_interactive_launch(tool_args: list[str]) -> bool:
     """Recognize option-only TUI launches and native session commands."""
     session = False
-    args = iter(tool_args)
-    for arg in args:
+    index = 0
+    while index < len(tool_args):
+        arg = tool_args[index]
+        index += 1
         if arg == "--":
-            return session or next(args, None) is None
-        if arg.partition("=")[0] in {
+            return session or index == len(tool_args)
+        flag, separator, _ = arg.partition("=")
+        if flag in {
             "-h",
             "--help",
             "-V",
             "--version",
-            "--remote",
-            "--remote-auth-token-env",
+            *CODEX_NONINTERACTIVE_VALUE_OPTIONS,
             "--cloud",
-            "--env",
-            "--local-provider",
         }:
             return False
-        if arg in CODEX_VALUE_OPTIONS:
-            value = next(args, None)
-            if value is None or value.startswith("-"):
-                return False
+        if flag in CODEX_VALUE_OPTIONS:
+            if not separator:
+                if index == len(tool_args) or tool_args[index].startswith("-"):
+                    return False
+                index += 1
+            if flag in CODEX_MULTI_VALUE_OPTIONS:
+                while index < len(tool_args) and not tool_args[index].startswith("-"):
+                    index += 1
         elif not session and (not arg.startswith("-") or arg == "-"):
             if arg not in CODEX_SESSION_COMMANDS:
                 return False

@@ -5070,9 +5070,7 @@ def _smart_routing_launch_shape(tool: str, tool_args: list[str], explicit_prompt
     if tool == AGENT_CODEX:
         if is_codex_app_server_launch(tool_args):
             return True
-        return is_codex_interactive_launch(tool_args) and smart_routing_v2.can_route_codex_tui(
-            tool_args
-        )
+        return is_codex_interactive_launch(tool_args)
     return tool == "claude" and tool_args[0].startswith("-")
 
 
@@ -5481,6 +5479,21 @@ def _launch_tool(
             managed_smart_routing_applies
             or smart_routing_v2.smart_routing_enabled(None, default=False, agent=tool)
         )
+        if (
+            tool == AGENT_CODEX
+            and smart_routing_enabled
+            and _smart_routing_launch_shape(tool, ctx.args, explicit_prompt)
+            and not smart_routing_v2.can_route_codex_tui(
+                ctx.args, managed=managed_smart_routing_applies
+            )
+        ):
+            print_warning(
+                "Smart routing on Codex needs the remote TUI for this preset, but these options "
+                "require a local TUI. Running without smart routing."
+            )
+            smart_routing_enabled = False
+            managed_smart_routing_applies = False
+            previous = {**smart_routing_v2.disable_smart_routing(), **previous}
         if routing_skipped and _smart_routing_launch_shape(tool, ctx.args, explicit_prompt):
             display = TOOL_SPECS[tool]["display"]
             print_warning(

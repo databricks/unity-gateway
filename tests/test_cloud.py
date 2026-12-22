@@ -4127,6 +4127,8 @@ def test_codex_option_values_and_prompts_do_not_become_headless_commands(fake, a
         (["-cmodel=x", "resume", "--last"], "resume"),
         (["--config=model=x", "fork"], "fork"),
         (["--search", "--oss", "exec"], "exec"),
+        (["-i", "a.png", "b.png", "--search", "resume"], "resume"),
+        (["--image", "a.png", "b.png"], None),
         (["--model", "exec"], None),
         (["--profile", "review", "Explain this code"], "Explain this code"),
         (["--model", "m", "--", "review"], None),

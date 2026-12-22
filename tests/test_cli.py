@@ -1732,7 +1732,16 @@ class TestSubcommandRouting:
             ("codex", ["--enable-smart-routing", "app"], {}, False, False, False),
             ("codex", ["resume", "--last"], {}, True, False, True),
             ("codex", ["--disable-smart-routing", "resume", "--last"], {}, True, False, False),
-            ("codex", ["--", "--add-dir=/work"], {}, True, False, False),
+            ("codex", ["--", "--add-dir=/work"], {}, True, True, False),
+            ("codex", ["--enable-smart-routing", "--", "--add-dir=/work"], {}, False, True, False),
+            (
+                "codex",
+                ["--", "--add-dir=/work"],
+                {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"},
+                False,
+                False,
+                True,
+            ),
             ("claude", ["--enable-smart-routing"], {}, False, False, True),
             ("claude", [], {}, True, False, True),
         ],
@@ -1749,6 +1758,8 @@ class TestSubcommandRouting:
             "codex-managed-resume",
             "codex-managed-resume-opt-out",
             "codex-managed-add-dir-needs-savings",
+            "codex-enabled-add-dir-needs-savings",
+            "codex-legacy-add-dir",
             "claude-enable-flag",
             "claude-managed-default",
         ],
@@ -1778,7 +1789,10 @@ class TestSubcommandRouting:
 
         assert result.exit_code == 0, result.output
         unsupported = (
-            "Smart routing is enabled for Codex in this workspace, but it is currently only "
+            "Smart routing on Codex needs the remote TUI for this preset, but these options "
+            "require a local TUI. Running without smart routing."
+            if any(arg.startswith("--add-dir") for arg in launch_args)
+            else "Smart routing is enabled for Codex in this workspace, but it is currently only "
             "supported for Claude Code. Running without smart routing."
             if managed_routing and not launch_args
             else "Smart routing on Codex is currently not supported. Running without smart routing."
@@ -1904,10 +1918,11 @@ class TestSubcommandRouting:
             smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
         ],
     )
-    def test_codex_add_dir_skips_routing_that_needs_remote_tui(self, monkeypatch, version):
+    @pytest.mark.parametrize("prompt", [[], ["fix this"]])
+    def test_codex_add_dir_skips_routing_that_needs_remote_tui(self, monkeypatch, version, prompt):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
         with _launch_policy_patches(None) as calls:
-            result = runner.invoke(app, ["codex", "--", "--add-dir=/work"])
+            result = runner.invoke(app, ["codex", "--", "--add-dir=/work", *prompt])
 
         assert result.exit_code == 0, result.output
         assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False

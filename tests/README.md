@@ -2057,7 +2057,10 @@ the startup model and Auto picker. Codex rejects `--add-dir`, `--no-daemon`
 and `--worktree` with `--remote`. These launches and session commands with
 explicit sandbox or approval flags use native hooks for subagent-only
 routing. They stay unrouted when first-prompt routing, Auto
-or savings need the interposer.
+or savings need the interposer; `test_cli.py` covers that fallback and its
+warning, while legacy subagent flags retain local routing. Fresh local launches
+keep their startup model, and resumed `--full-auto` uses the local TUI so its
+permission choices apply. Image arguments accept multiple paths.
 Help/version flags and both remote-attachment spellings bypass routing, including
 when forwarded after UG's `--`; option-only suffixes are not mistaken for prompts.
 The launch-policy matrix uses one native model spelling per tool; shared parser,

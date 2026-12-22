@@ -32,7 +32,11 @@ from typer.core import TyperCommand, TyperGroup
 
 from ucode import cloud_compat, cloud_probe, cloud_saved, cloud_version, ui
 from ucode.cloud_terminal import agent_title, redact, tmux_argv
-from ucode.codex_config import CODEX_SESSION_COMMANDS, CODEX_VALUE_OPTIONS
+from ucode.codex_config import (
+    CODEX_MULTI_VALUE_OPTIONS,
+    CODEX_SESSION_COMMANDS,
+    CODEX_VALUE_OPTIONS,
+)
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
 from ucode.constants import CLOUD_HEADLESS_AUTO_ENV_VAR, UG_FORCE_AGENT_CONFIG_ENV_VAR
 from ucode.custom_oauth import state_cli_profile
@@ -1515,6 +1519,9 @@ def _codex_command_index(args: list[str]) -> int | None:
         flag, separator, _ = arg.partition("=")
         if flag in value_options:
             index += 1 if separator else 2
+            if flag in CODEX_MULTI_VALUE_OPTIONS:
+                while index < len(args) and not args[index].startswith("-"):
+                    index += 1
         elif arg in switches:
             index += 1
         elif not arg.startswith("--") and len(arg) > 2 and arg[:2] in value_options:

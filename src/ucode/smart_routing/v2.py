@@ -2515,16 +2515,17 @@ def _codex_requires_local_tui(tool_args: list[str]) -> bool:
             "-a",
             "--approve-for-me",
             "--dangerously-bypass-approvals-and-sandbox",
+            "--full-auto",
         }
     )
 
 
-def can_route_codex_tui(tool_args: list[str]) -> bool:
+def can_route_codex_tui(tool_args: list[str], *, managed: bool = False) -> bool:
     """A local TUI can run the routing hooks, but has no interposer."""
     if not _codex_requires_local_tui(tool_args):
         return True
     # Managed routing applies its default version after launch eligibility is decided.
-    env = None if version_chosen() else with_default_version()
+    env = with_default_version() if managed and not version_chosen() else None
     return not (
         first_prompt_routing_enabled(env, agent=AGENT_CODEX)
         or savings_enabled(env, agent=AGENT_CODEX)
@@ -2757,7 +2758,8 @@ def launch_codex(
             exec_or_spawn([binary, *config_args, *tool_args])
         if _codex_requires_local_tui(tool_args):
             metrics.agent_handoff()
-            sys.exit(_run_codex_tui([binary, *config_args, *tool_args]))
+            model_args = ["--model", start_model] if use_start_model else []
+            sys.exit(_run_codex_tui([binary, *config_args, *model_args, *tool_args]))
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()
         app_server_url = _loopback_websocket_url(app_port)

@@ -1898,8 +1898,11 @@ of the test runner's installed binaries.
 processes for both agents; this covers hook startup without live inference.
 Its reviewer-outage component cases keep the spawn during unavailable price refreshes
 and decline the fallback after root pricing is known; these are not live outage tests.
-The classifier reuses UG's model/config syntax; other native options with separate
-values retain their prior unrouted behavior rather than guessing their arity.
+Component classifiers share native value-option definitions, including multiple
+image paths. Component launch coverage includes resume/fork, local directory and
+permission flags, preserved startup models and legacy routing flags, and warnings
+when first-prompt routing, Auto or savings cannot use the local TUI. These scenarios
+have no live inference coverage.
 Component tests also keep forwarded help/version and split/equals remote attachments
 unrouted. Model spelling coverage stays in parser/classifier/launcher tests rather
 than multiplying the policy matrix or forwarding Claude an unsupported `-m`.
