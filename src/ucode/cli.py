@@ -4810,14 +4810,16 @@ def _disable_smart_routing_for_subcommand(tool: str, ctx: Any) -> Iterator[None]
     must therefore suppress the flag for the whole ucode launch flow. An
     explicit prompt after `--` remains eligible for routing.
     """
-    if _smart_routing_launch_shape(tool, ctx.args, _has_explicit_prompt(ctx)):
+    if _smart_routing_launch_shape(
+        tool, ctx.args, _has_explicit_prompt(ctx), before_bootstrap=True
+    ):
         yield
         return
     if tool == AGENT_CODEX:
         from ucode.codex_prompt import codex_initial_prompt, codex_local_tui_options
 
         local_options = codex_local_tui_options(ctx.args)
-        if local_options and codex_initial_prompt(ctx.args) is not None:
+        if local_options and codex_initial_prompt(ctx.args, before_bootstrap=True) is not None:
             print_warning(
                 "Codex requires a local TUI for "
                 + ", ".join(sorted(local_options))
@@ -5076,20 +5078,18 @@ def _should_launch_smart_routing(
     return _smart_routing_launch_shape(tool, tool_args, explicit_prompt)
 
 
-def _smart_routing_launch_shape(tool: str, tool_args: list[str], explicit_prompt: bool) -> bool:
+def _smart_routing_launch_shape(
+    tool: str, tool_args: list[str], explicit_prompt: bool, *, before_bootstrap: bool = False
+) -> bool:
     """Whether the forwarded arguments represent an interactive launch or Codex's app-server."""
     if not tool_args:
         return True
     if tool == AGENT_CODEX:
         from ucode.codex_prompt import codex_initial_prompt, codex_local_tui_options
 
-        if codex_initial_prompt(tool_args) is not None and codex_local_tui_options(tool_args):
-            return False
-        return (
-            codex_initial_prompt(tool_args) is not None
-            or is_codex_interactive_launch(tool_args)
-            or is_codex_app_server_launch(tool_args)
-        )
+        if codex_initial_prompt(tool_args, before_bootstrap=before_bootstrap) is not None:
+            return not codex_local_tui_options(tool_args)
+        return is_codex_interactive_launch(tool_args) or is_codex_app_server_launch(tool_args)
     if explicit_prompt:
         return True
     return tool == "claude" and tool_args[0].startswith("-")
@@ -5364,6 +5364,9 @@ def _launch_tool(
             tool,
             skip_cli_version_check=skip_preflight,
         )
+        # A single word may name a command introduced by the just-installed Codex.
+        if tool == AGENT_CODEX and not _smart_routing_launch_shape(tool, ctx.args, explicit_prompt):
+            previous = {**smart_routing_v2.disable_smart_routing(), **previous}
         first_codex_launch = needs_auto_configure and tool == AGENT_CODEX
         config_catalog = (
             codex_agent.configured_external_catalog(ctx.args)

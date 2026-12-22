@@ -15649,6 +15649,42 @@ class TestExternalCodexConfigCatalog:
 
 
 class TestCodexInteractiveInitialPrompts:
+    @pytest.mark.parametrize("word, routed", [("refactor", True), ("future-command", False)])
+    def test_first_launch_discovers_commands_after_install(
+        self, tmp_path, monkeypatch, word, routed
+    ):
+        import shutil
+
+        from tests.conftest import isolate_cli_env, write_fake_executable
+        from ucode import codex_prompt
+
+        isolate_cli_env(monkeypatch, tmp_path)
+        monkeypatch.setattr(codex_prompt.subprocess_cross_os, "shutil", shutil)
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ORCH_V0)
+        monkeypatch.setattr(cli_mod.codex_agent, "agent_version", lambda *_a: "0.179.0")
+
+        def install(*args, **kwargs):
+            write_fake_executable(
+                tmp_path,
+                "codex",
+                'assert sys.argv[1:] == ["--help"]\n'
+                'print("Commands:\\n  future-command  Example\\n\\nArguments:")',
+            )
+
+        before = _routing_env()
+        codex_prompt._native_commands.cache_clear()
+        try:
+            with _launch_policy_patches(None) as calls:
+                cli_mod.ensure_bootstrap_dependencies.side_effect = install
+                result = runner.invoke(app, ["codex", "--", word])
+            assert result.exit_code == 0, result.output
+            launch = calls["launch"].call_args
+            assert launch.args[2] == [word]
+            assert launch.kwargs["options"].launch_smart_routing is routed
+            assert _routing_env() == before
+        finally:
+            codex_prompt._native_commands.cache_clear()
+
     @pytest.mark.parametrize(
         "args,forwarded",
         [

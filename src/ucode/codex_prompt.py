@@ -90,7 +90,7 @@ def _native_commands() -> frozenset[str] | None:
     return frozenset(names) if names else None
 
 
-def codex_initial_prompt(tool_args: list[str]) -> str | None:
+def codex_initial_prompt(tool_args: list[str], *, before_bootstrap: bool = False) -> str | None:
     """Return a fresh TUI prompt; decline commands and ambiguous/unsupported options."""
     prompt = None
     index = 0
@@ -120,7 +120,7 @@ def codex_initial_prompt(tool_args: list[str]) -> str | None:
         elif prompt is None:
             if arg in _COMMANDS:
                 return None
-            if not any(char.isspace() for char in arg):
+            if not before_bootstrap and not any(char.isspace() for char in arg):
                 commands = _native_commands()
                 if commands is None or arg in commands:
                     return None

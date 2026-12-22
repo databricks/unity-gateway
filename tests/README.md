@@ -2040,6 +2040,8 @@ Isaac-style config prefixes, literal command/option prompts, native command excl
 opt-outs, attached model pins, config/profile precedence and retained interposer launch.
 The single-word prompt test reads help from a temporary executable and checks that
 new commands and aliases stay out of the prompt path.
+The first-launch CLI test installs that executable during bootstrap and checks both
+a prompt and a command added by the installed version.
 Image tests distinguish split lists of files from an attached file followed by a prompt.
 `test_codex_metadata.py` checks current initial/follow-up instructions, per-turn state and
 native off with feedback required. `--no-daemon` uses a fresh engine while literal values
