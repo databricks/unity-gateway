@@ -651,7 +651,10 @@ def test_policy_file_has_ug_ref_patterns(tmp_path: Path) -> None:
     for url, expected in (
         ("https://gateway.example.com/copilot", False),
         ("http://127.0.0.1:24680/copilot-seat-relay", True),
-        ("http://127.0.0.1:24680/legacy-secret", True),
+        ("http://127.0.0.1:24680/copilot-app-relay", True),
+        ("http://127.0.0.1:24680/" + "A" * 43, False),
+        ("http://127.0.0.1:24680/v1", False),
+        ("http://127.0.0.1:24680/legacy-secret", False),
     ):
         policy = tmp_path / "copilot.json"
         policy.write_text(json.dumps({"copilotInferenceUrl": url}))
@@ -661,16 +664,17 @@ def test_policy_file_has_ug_ref_patterns(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("symlink_policy", [False, True])
+@pytest.mark.parametrize("url", ["https://gateway.example.com/copilot", "http://127.0.0.1:4321/v1"])
 @linux_only
 def test_foreign_copilot_policy_does_not_block_uninstall(
-    sandbox: dict[str, object], tmp_path: Path, symlink_policy: bool
+    sandbox: dict[str, object], tmp_path: Path, symlink_policy: bool, url: str
 ) -> None:
     root = sandbox["root"]
     _set_users(sandbox, [])
     _install_id(sandbox["mocks"], {})
     policy = root / "etc/github-copilot/managed-settings.json"
     policy.parent.mkdir(parents=True)
-    contents = json.dumps({"copilotInferenceUrl": "https://gateway.example.com/copilot"})
+    contents = json.dumps({"copilotInferenceUrl": url})
     if symlink_policy:
         target = tmp_path / "admin-policy.json"
         target.write_text(contents)
@@ -681,6 +685,104 @@ def test_foreign_copilot_policy_does_not_block_uninstall(
     res = _run_main(sandbox, args="--all-users", body=_trusted_binaries(ug_target))
     assert res.returncode == 0, res.stderr
     assert policy.read_text() == contents
+    assert not ug_bin.exists()
+
+
+@pytest.mark.parametrize(
+    "state_file,key",
+    [("background-service.json", "legacy_secret"), ("login-service.json", "secret")],
+)
+@pytest.mark.parametrize("legacy_owned", [False, True])
+@pytest.mark.parametrize("unit_exists", [False, True])
+@pytest.mark.parametrize("url_path", ["v1", "A" * 43])
+@linux_only
+def test_legacy_copilot_url_compares_saved_user_secret(
+    sandbox: dict[str, object],
+    state_file: str,
+    key: str,
+    legacy_owned: bool,
+    unit_exists: bool,
+    url_path: str,
+) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    state = home / ".ucode"
+    state.mkdir(parents=True)
+    (state / state_file).write_text(
+        json.dumps(
+            {
+                "listeners": {
+                    "copilot-app-relay": {"args": {key: url_path if legacy_owned else "other"}}
+                }
+            }
+        )
+    )
+    unit = home / ".config/systemd/user/ug-background.service"
+    if unit_exists:
+        unit.parent.mkdir(parents=True)
+        unit.write_text("# Managed by unity-gateway; do not edit.\n")
+    policy = root / "etc/github-copilot/managed-settings.json"
+    policy.parent.mkdir(parents=True)
+    policy.write_text(json.dumps({"copilotInferenceUrl": f"http://127.0.0.1:4321/{url_path}"}))
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(sandbox, args="--user alice", body=_trusted_binaries(ug_target, ug_bin))
+    assert res.returncode == int(legacy_owned), res.stderr
+    assert unit.exists() is (legacy_owned and unit_exists)
+    assert state.exists() is legacy_owned
+    assert ug_bin.exists() is legacy_owned
+    assert (home / ".ug-revert-ran").exists() is not legacy_owned
+    assert policy.exists()
+
+
+@linux_only
+def test_unmarked_opencode_policy_retains_runtime(sandbox: dict[str, object]) -> None:
+    root = sandbox["root"]
+    _set_users(sandbox, [])
+    _install_id(sandbox["mocks"], {})
+    policy = root / "etc/opencode/opencode.json"
+    policy.parent.mkdir(parents=True)
+    contents = json.dumps(
+        {"admin": True, "mcp": {"example": {"type": "local", "command": ["ug", "mcp-proxy"]}}},
+        indent=2,
+    )
+    policy.write_text(contents)
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(
+        sandbox,
+        args="--skip-revert --purge-agent-settings --all-users",
+        body=_trusted_binaries(ug_target),
+    )
+    assert res.returncode == 1
+    assert policy.read_text() == contents
+    assert ug_bin.exists() and (root / "usr/local/unity-gateway/tools").exists()
+
+
+@pytest.mark.parametrize("owned", [False, True])
+@linux_only
+def test_fallback_purge_removes_only_owned_codex_catalog(
+    sandbox: dict[str, object], owned: bool
+) -> None:
+    root = sandbox["root"]
+    _set_users(sandbox, [])
+    _install_id(sandbox["mocks"], {})
+    catalog = root / "etc/codex/ug-model-catalog.json"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text('{"admin": true}')
+    marker = root / "etc/unitygateway/agents-state.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(json.dumps({"agents": {"codex": {"paths": [str(catalog)] if owned else []}}}))
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(
+        sandbox,
+        args="--skip-revert --purge-agent-settings --all-users",
+        body=_trusted_binaries(ug_target),
+    )
+    assert res.returncode == 0, res.stderr
+    assert catalog.exists() is not owned
+    if not owned:
+        assert catalog.read_text() == '{"admin": true}'
     assert not ug_bin.exists()
 
 
@@ -1260,7 +1362,9 @@ def test_sandboxed_explicit_unknown_user_fails(sandbox: dict[str, object]) -> No
     assert "Cannot resolve a safe home for nonexistent" in res.stderr
 
 
-@pytest.mark.parametrize("refusal", ["symlink", "linked-parent", "non-directory"])
+@pytest.mark.parametrize(
+    "refusal", ["symlink", "symlink-trailing", "linked-parent", "non-directory"]
+)
 @pytest.mark.parametrize("selection", ["--all-users", "--user alice"])
 @linux_only
 def test_refused_home_retains_shared_runtime(
@@ -1270,7 +1374,7 @@ def test_refused_home_retains_shared_runtime(
     real_home = root / "home/real/alice"
     (real_home / ".ucode").mkdir(parents=True)
     (real_home / ".ucode/state.json").write_text("{}")
-    if refusal == "symlink":
+    if refusal in {"symlink", "symlink-trailing"}:
         home = root / "home/alice"
         home.symlink_to(real_home)
     elif refusal == "linked-parent":
@@ -1280,7 +1384,8 @@ def test_refused_home_retains_shared_runtime(
     else:
         home = root / "home/not-a-directory"
         home.write_text("not a directory")
-    _set_users(sandbox, [("alice", 1500, str(home))])
+    home_entry = str(home) + ("/" if refusal == "symlink-trailing" else "")
+    _set_users(sandbox, [("alice", 1500, home_entry)])
     _install_id(sandbox["mocks"], {"alice": 1500})  # type: ignore[arg-type]
     ug_target, ug_bin = _sandbox_ug(root)
 
@@ -1294,6 +1399,43 @@ def test_refused_home_retains_shared_runtime(
     assert (real_home / ".ucode/state.json").exists()
     assert ug_bin.is_symlink() and ug_bin.exists()
     assert (root / "usr/local/unity-gateway/tools").exists()
+
+
+@pytest.mark.parametrize("trust", ["trusted", "link-owner", "link-directory", "target-directory"])
+@linux_only
+def test_selected_user_under_linked_home_parent(sandbox: dict[str, object], trust: str) -> None:
+    root = sandbox["root"]
+    target = root / "var/home"
+    home = target / "alice"
+    (home / ".ucode").mkdir(parents=True)
+    (home / ".copilot").mkdir()
+    (home / ".copilot/ug-providers-example.json").write_text("{}")
+    link = root / "home"
+    link.symlink_to(target)
+    _set_users(sandbox, [("alice", 1500, str(link / "alice"))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    link_owner = "1500" if trust == "link-owner" else "0"
+    link_dir_mode = "777" if trust == "link-directory" else "755"
+    target_mode = "777" if trust == "target-directory" else "755"
+    _executable(
+        sandbox["mocks"] / "stat",
+        f"""if [ "$2" = '%u' ]; then printf '{link_owner}\\n'
+ elif [ "$3" = {shlex.quote(str(root))} ]; then printf '0 {link_dir_mode}\\n'
+ elif [ "$3" = {shlex.quote(str(target))} ]; then printf '0 {target_mode}\\n'
+ else printf '0 755\\n'; fi
+""",
+    )
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(
+        sandbox,
+        args="--user alice",
+        body=_trusted_binaries(ug_target) + "\n" + _stub_user_command(),
+    )
+    accepted = trust == "trusted"
+    assert res.returncode == (0 if accepted else 1), res.stderr
+    assert (home / ".ucode").exists() is not accepted
+    assert (home / ".copilot/ug-providers-example.json").exists() is not accepted
+    assert ug_bin.exists() is not accepted
 
 
 @linux_only
@@ -1467,6 +1609,44 @@ exit 0
     assert (wants / foreign).is_symlink()
 
 
+@pytest.mark.parametrize("purge", [False, True])
+@linux_only
+def test_failed_machine_revert_does_not_stop_retained_user_relay(
+    sandbox: dict[str, object], purge: bool
+) -> None:
+    root = sandbox["root"]
+    alice = root / "home/alice"
+    bob = root / "home/bob"
+    (alice / ".ucode").mkdir(parents=True)
+    (bob / ".ucode").mkdir(parents=True)
+    unit = alice / ".config/systemd/user/ug-background.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("# Managed by unity-gateway; do not edit.\n")
+    policy = root / "etc/github-copilot/managed-settings.json"
+    policy.parent.mkdir(parents=True)
+    policy.write_text(
+        json.dumps({"copilotInferenceUrl": "http://127.0.0.1:24680/copilot-seat-relay"})
+    )
+    _set_users(sandbox, [("alice", 1500, str(alice)), ("bob", 1501, str(bob))])
+    _install_id(sandbox["mocks"], {"alice": 1500, "bob": 1501})
+    ug_target, ug_bin = _sandbox_ug(root)
+    _executable(
+        ug_target,
+        f'if [ "$HOME" = {shlex.quote(str(root / "root"))} ]; then exit 1; fi\n'
+        'touch "$HOME/.ug-revert-ran"\n',
+    )
+    res = _run_main(
+        sandbox,
+        args=("--purge-agent-settings " if purge else "") + "--all-users",
+        body=_trusted_binaries(ug_target, ug_bin),
+    )
+    assert res.returncode == 1
+    assert not (alice / ".ug-revert-ran").exists()
+    assert (bob / ".ug-revert-ran").exists() and not (bob / ".ucode").exists()
+    assert unit.exists() and (alice / ".ucode").exists()
+    assert policy.exists() and ug_bin.exists() and (root / "usr/local/unity-gateway/tools").exists()
+
+
 @pytest.mark.parametrize("unit_name", ["ug-background.service", "ug-login.service"])
 @pytest.mark.parametrize("dangling", [False, True])
 @linux_only
@@ -1596,7 +1776,8 @@ def test_skip_revert_dry_run_previews_relay_retention(
         body=_trusted_binaries(ug_target),
     )
     assert res.returncode == int(purge), res.stderr
-    assert f"sh {int(purge)} {int(purge)} 1 1500" in res.stdout
+    assert "[dry run] Run user cleanup for alice" in res.stdout
+    assert "relay_blocked=" not in res.stdout
     assert (home / ".ucode").exists() and ug_bin.exists() and policy.exists()
 
 
@@ -1868,32 +2049,20 @@ def test_absent_enumerated_home_is_skipped(sandbox: dict[str, object], explicit:
     assert not sandbox["runuser_log"].exists()
 
 
-@pytest.mark.parametrize("network", [False, True])
 @linux_only
-def test_unselected_user_with_local_state_retains_runtime(
-    sandbox: dict[str, object], network: bool
-) -> None:
+def test_unselected_user_with_local_state_retains_runtime(sandbox: dict[str, object]) -> None:
     root = sandbox["root"]
     alice = root / "home/alice"
     alice.mkdir(parents=True)
     remote = root / "home/networkuser"
     (remote / ".ucode").mkdir(parents=True)
-    entries = [("alice", 1500, str(alice))]
-    if not network:
-        entries.append(("networkuser", 1501, str(remote)))
-    _set_users(sandbox, entries)
-    accounts = root / "network-passwd"
-    accounts.write_text(
-        sandbox["users_file"].read_text()
-        + (f"networkuser:x:1501:1501::{remote}:/bin/bash\n" if network else "")
-    )
+    _set_users(sandbox, [("alice", 1500, str(alice)), ("networkuser", 1501, str(remote))])
     _install_id(sandbox["mocks"], {"alice": 1500, "networkuser": 1501})
     ug_target, ug_bin = _sandbox_ug(root)
     res = _run_main(
         sandbox,
         args="--user alice",
         body=_trusted_binaries(ug_target) + "\n" + _stub_user_command(),
-        env={"UG_USERS_FILE": str(accounts)},
     )
     assert res.returncode == 1
     assert "Unselected user profile" in res.stderr

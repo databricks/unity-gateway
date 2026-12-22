@@ -986,7 +986,8 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     # Every agent registered in TOOL_SPECS whose config_path lives outside ~/.ucode must appear
     # in all uninstall scripts so adding a new agent harness cannot silently drift.
     assert "$HOME/.ucode" in macos_src
-    assert "$HOME/.ucode" in linux_src
+    sidecars = re.search(r"user_sidecar_paths=\((.*?)\)", linux_src, re.DOTALL)
+    assert sidecars is not None and ".ucode" in shlex.split(sidecars.group(1))
     assert "'.ucode'" in win_src
     for tool, spec in TOOL_SPECS.items():
         rel = _rel_home(spec["config_path"])
@@ -1055,6 +1056,7 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     assert _posix_path(managed_files._POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH) in linux_src
     assert _posix_path(managed_files._POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH) in linux_src
     assert _posix_path(managed_files.KILO_SYSTEM_CONFIG_PATHS[managed_files.OS.LINUX]) in linux_src
+    assert "/etc/opencode/opencode.json" in linux_src
     three_p = desktop_claude.claude_desktop_root_directory(platform="linux")
     assert three_p is not None and three_p.relative_to(Path.home()).as_posix() in linux_src
     # ug's background service and the per-feature services earlier versions installed.

@@ -19,7 +19,13 @@ shared_policy_paths=(
   /etc/codex/requirements.toml
   /etc/codex/config.toml
   /etc/kilo/kilo.json
+  /etc/opencode/opencode.json
   /etc/github-copilot/managed-settings.json
+)
+user_sidecar_paths=(
+  .ucode .claude/ucode-settings.json .claude.json.ug.lock .codex/ucode.config.toml
+  .copilot/ucode.env .copilot/ucode-mcp-config.json '.copilot/ug-providers-*.json'
+  .gemini/ucode.env
 )
 
 usage() {
@@ -110,11 +116,32 @@ valid_username() {
   case "$1" in ''|root|-*|*[!a-zA-Z0-9_.@-]*) return 1 ;; esac
 }
 
+trusted_linked_parent() {
+  local parent=${1%/*} dir target resolved
+  while [ -n "$parent" ] && [ "$parent" != / ]; do
+    if [ -L "$parent" ]; then
+      dir=${parent%/*}; [ -n "$dir" ] || dir=/
+      [ "$(stat -c '%u' -- "$parent" 2>/dev/null)" = 0 ] || return 1
+      trusted_directory "$dir" || return 1
+      target=$(readlink -- "$parent") || return 1
+      case "$target" in /*) ;; *) target=$dir/$target ;; esac
+      # Refuse an indirect target through another symlink, which could be redirected after validation.
+      [ ! -L "$target" ] && ! linked_parent "$target" && trusted_directory "$target" || return 1
+      resolved=$(readlink -f -- "$parent") || return 1
+      trusted_directory "$resolved" || return 1
+    fi
+    parent=${parent%/*}
+  done
+}
+
 safe_user_home() {
   local uid=$1 home=$2 uid_min=$3
   case "$uid" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$uid" -ge "$uid_min" ] && [ -n "$home" ] && [ "$home" != / ] && \
-    [ ! -L "$home" ] && ! linked_parent "$home" && { [ ! -e "$home" ] || [ -d "$home" ]; }
+  case "$home" in /*) ;; *) return 1 ;; esac
+  case "$home" in */) return 1 ;; esac
+  case "$home/" in */../*|*/./*) return 1 ;; esac
+  [ "$uid" -ge "$uid_min" ] && [ "$home" != / ] && \
+    [ ! -L "$home" ] && trusted_linked_parent "$home" && { [ ! -e "$home" ] || [ -d "$home" ]; }
 }
 
 resolve_user_home() {
@@ -125,6 +152,7 @@ resolve_user_home() {
   if [ -z "$home" ] && [ -f /etc/passwd ]; then
     home=$(awk -F: -v u="$user" '$1 == u { print $6; exit }' /etc/passwd 2>/dev/null || true)
   fi
+  while [ "$home" != / ] && [[ "$home" == */ ]]; do home=${home%/}; done
   printf '%s' "$home"
 }
 
@@ -156,8 +184,14 @@ trusted_runuser_binary() { trusted_binary "$1"; }
 
 user_command() {
   local user=$1 home=$2; shift 2
-  run "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user" \
-    "PATH=$home/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@"
+  local command=("$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user"
+    "PATH=$home/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@")
+  if [ "${1:-}" = /bin/sh ] && [ "${2:-}" = -c ] && [[ "${3:-}" == *$'\n'* ]]; then
+    printf '%sRun user cleanup for %s\n' "$( [ "$dry_run" -eq 1 ] && printf '[dry run] ' )" "$user"
+    [ "$dry_run" -eq 1 ] || "${command[@]}"
+  else
+    run "${command[@]}"
+  fi
 }
 
 user_has_ug_command() {
@@ -167,15 +201,85 @@ user_has_ug_command() {
     /bin/sh -c 'command -v ug >/dev/null 2>&1'
 }
 
+# Inspect user-controlled unit paths without granting them root privileges.
+user_has_retained_relay() {
+  local user=$1 home=$2 status=0
+  "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user" \
+    "PATH=$home/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/sh -c '
+      for name in ug-background.service ug-login.service; do
+        unit="$HOME/.config/systemd/user/$name"
+        parent=${unit%/*}
+        while [ -n "$parent" ] && [ "$parent" != "$HOME" ] && [ "$parent" != / ]; do
+          [ -L "$parent" ] && exit 0
+          parent=${parent%/*}
+        done
+        [ -L "$unit" ] && exit 0
+        if [ -f "$unit" ]; then
+          [ -r "$unit" ] || exit 0
+          PATH=/usr/bin:/bin grep -qF "# Managed by unity-gateway; do not edit." "$unit" && exit 0
+          [ "$?" -eq 1 ] || exit 0
+        fi
+      done
+      exit 42
+    ' || status=$?
+  # A failed privilege switch or unit inspection must not stop a potentially live relay.
+  [ "$status" -ne 42 ]
+}
+
+# Legacy secrets have no fixed syntax. Compare saved user state only under that user's identity.
+user_has_legacy_copilot_policy() {
+  local user=$1 home=$2 python status=0
+  python=$(resolve_trusted_python) || return 0
+  "$RUNUSER_BIN" -u "$user" -- /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user" \
+    "$python" -I -c '
+import json, os, re, stat, sys
+from pathlib import Path
+
+def read_json(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, encoding="utf-8") as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 1048576:
+            raise ValueError("unsafe state file")
+        data = f.read(1048577)
+        if len(data) > 1048576:
+            raise ValueError("oversized state file")
+        return json.loads(data)
+
+try:
+    policy = read_json(Path(sys.argv[1]))
+    url = policy.get("copilotInferenceUrl")
+    match = re.fullmatch(r"http://127\.0\.0\.1:[0-9]+/(.+)", url) if isinstance(url, str) else None
+    if not match:
+        sys.exit(42)
+    for name in ("background-service.json", "login-service.json"):
+        path = Path(os.environ["HOME"]) / ".ucode" / name
+        try:
+            doc = read_json(path)
+        except FileNotFoundError:
+            continue
+        listeners = doc.get("listeners", {})
+        if not isinstance(listeners, dict):
+            sys.exit(2)
+        for listener in ("copilot-seat-relay", "copilot-app-relay"):
+            entry = listeners.get(listener, {})
+            args = entry.get("args", {}) if isinstance(entry, dict) else {}
+            if isinstance(args, dict) and match.group(1) in (args.get("legacy_secret"), args.get("secret")):
+                sys.exit(0)
+    sys.exit(42)
+except (OSError, ValueError, AttributeError):
+    sys.exit(2)
+    ' /etc/github-copilot/managed-settings.json || status=$?
+  [ "$status" -ne 42 ]
+}
+
 user_has_ug_state() {
-  local home=$1 check_path
-  for check_path in "$home/.ucode" "$home/.claude/ucode-settings.json" "$home/.claude.json.ug.lock" \
-    "$home/.codex/ucode.config.toml" "$home/.copilot/ucode.env" \
-    "$home/.copilot/ucode-mcp-config.json" "$home/.copilot/ug-providers-"*.json \
-    "$home/.gemini/ucode.env" "$home/.config/systemd/user/ug-background.service" \
-    "$home/.config/systemd/user/ug-login.service" \
-    "$home/.config/systemd/user/ug-codex-otel.service"; do
-    if [ -e "$check_path" ] || [ -L "$check_path" ]; then return 0; fi
+  local home=$1 check_path pattern
+  for pattern in "${user_sidecar_paths[@]}" .config/systemd/user/ug-background.service \
+    .config/systemd/user/ug-login.service .config/systemd/user/ug-codex-otel.service; do
+    for check_path in "$home"/$pattern; do
+      if [ -e "$check_path" ] || [ -L "$check_path" ]; then return 0; fi
+    done
   done
   return 1
 }
@@ -204,7 +308,8 @@ policy_file_has_ug_ref() {
   [ -e "$p" ] || [ -L "$p" ] || return 1
   # An unreadable or non-regular policy may still reference the runtime.
   if [ ! -f "$p" ] || [ ! -r "$p" ]; then return 0; fi
-  if grep -qE 'ucode-plugins|ug-model-catalog|"copilotInferenceUrl"[[:space:]]*:[[:space:]]*"http://127\.0\.0\.1:[0-9]+/|/usr/local/unity-gateway/|/usr/local/bin/ug([^a-zA-Z0-9_-]|$)|(^|[^a-zA-Z0-9_-])ug[[:space:]]+(auth-token|mcp-proxy|claude|codex|copilot|gemini|opencode|kilo|pi)|^# Generated by Unity Gateway' "$p" 2>/dev/null; then
+  # Legacy secret paths are matched against saved state under the user's identity below.
+  if grep -qE 'ucode-plugins|ug-model-catalog|"copilotInferenceUrl"[[:space:]]*:[[:space:]]*"http://127\.0\.0\.1:[0-9]+/(copilot-seat-relay|copilot-app-relay)/?"|"([^"[:space:]]*/)?ug"[[:space:]]*,|/usr/local/unity-gateway/|/usr/local/bin/ug([^a-zA-Z0-9_-]|$)|(^|[^a-zA-Z0-9_-])ug[[:space:]]+(auth-token|mcp-proxy|claude|codex|copilot|gemini|opencode|kilo|pi)|^# Generated by Unity Gateway' "$p" 2>/dev/null; then
     return 0
   else
     status=$?
@@ -367,8 +472,7 @@ main() {
   fi
   if [ "$user_count" -eq 0 ]; then warn 'No target users found; use --user or --all-users to clean user profiles.'; fi
 
-  # Resolve homes from the account database rather than the caller's HOME, and refuse
-  # symlinked homes or linked parent paths so user-owned links cannot redirect cleanup.
+  # Resolve homes from the account database; refuse symlinked homes and untrusted linked parents.
   local explicit_users=0
   [ "$all_users" -eq 0 ] && [ "$user_count" -gt 0 ] && explicit_users=1
   local homes=() uids=() valid_users=() user_revert_ok=() valid_count=0
@@ -448,16 +552,6 @@ main() {
       printf '[dry run] No trusted machine ug found; fallback preserves unrelated shared managed settings and retains recovery state.\n'
       machine_fallback=1
     fi
-    for ((i=0; i<valid_count; i++)); do
-      if user_has_ug_command "${valid_users[$i]}" "${homes[$i]}"; then
-        user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && UG_SKIP_OS_SETTINGS=1 ug revert </dev/null'
-        user_revert_ok[$i]=1
-      elif ! user_has_ug_state "${homes[$i]}"; then
-        user_revert_ok[$i]=1
-      else
-        printf '[dry run] ug not found for %s; ~/.ucode and ug runtime would be retained unless --purge-agent-settings is set.\n' "${valid_users[$i]}"
-      fi
-    done
   else
     # Revert machine-wide MDM/published settings first so per-user `ug revert` does not hit root-only files.
     if [ -n "$root_ug" ]; then
@@ -498,22 +592,6 @@ main() {
         fail 'No trusted machine ug found; using ownership-aware fallback.'
       fi
     fi
-    for ((i=0; i<valid_count; i++)); do
-      # Machine revert already ran as root; pass UG_SKIP_OS_SETTINGS=1 so per-user revert never attempts elevation.
-      if ! user_has_ug_state "${homes[$i]}"; then
-        user_revert_ok[$i]=1
-      elif user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && UG_SKIP_OS_SETTINGS=1 ug revert </dev/null'; then
-        user_revert_ok[$i]=1
-      elif ! user_has_ug_state "${homes[$i]}"; then
-        user_revert_ok[$i]=1
-      else
-        if [ "$purge" -eq 1 ]; then
-          warn "ug revert failed or ug is missing for ${valid_users[$i]}; continuing with --purge-agent-settings."
-        else
-          fail "ug revert failed or ug is missing for ${valid_users[$i]}; keeping ~/.ucode recovery state."
-        fi
-      fi
-    done
   fi
 
   local retained_machine_state=0 retained_active_policy_ref=0
@@ -542,10 +620,14 @@ main() {
         warn "Leaving shared policy file $shared (no Unity Gateway markers found)."
       fi
     done
-    if [ "$kept_codex_policy" -eq 0 ]; then
-      remove /etc/codex/ug-model-catalog.json
-    else
-      warn 'Keeping /etc/codex/ug-model-catalog.json because a preserved Codex policy may still reference it.'
+    if [ -e /etc/codex/ug-model-catalog.json ] || [ -L /etc/codex/ug-model-catalog.json ]; then
+      if [ "$kept_codex_policy" -ne 0 ]; then
+        warn 'Keeping /etc/codex/ug-model-catalog.json because a preserved Codex policy may still reference it.'
+      elif policy_file_fully_owned_by_ug /etc/codex/ug-model-catalog.json "$agents_state_snapshot"; then
+        remove /etc/codex/ug-model-catalog.json
+      else
+        warn 'Keeping /etc/codex/ug-model-catalog.json because UG ownership is not established.'
+      fi
     fi
   elif [ "$machine_fallback" -eq 1 ] || [ "$skip" -eq 1 ]; then
     for shared in "${shared_policy_paths[@]}"; do
@@ -556,11 +638,65 @@ main() {
     done
   fi
 
-  local remove_user_ucode cleanup_status copilot_relay_retained=0
-  if { [ "$dry_run" -eq 0 ] || [ "$skip" -eq 1 ] || [ "$machine_revert_ok" -eq 0 ]; } && policy_file_has_ug_ref /etc/github-copilot/managed-settings.json; then
-    copilot_relay_retained=1
+  local remove_user_ucode cleanup_status copilot_relay_retained=0 legacy_relay_users=()
+  if { [ "$dry_run" -eq 0 ] || [ "$skip" -eq 1 ] || [ "$machine_revert_ok" -eq 0 ]; }; then
+    if policy_file_has_ug_ref /etc/github-copilot/managed-settings.json; then
+      copilot_relay_retained=1
+    elif grep -qE '"copilotInferenceUrl"[[:space:]]*:[[:space:]]*"http://127\.0\.0\.1:[0-9]+/' /etc/github-copilot/managed-settings.json 2>/dev/null; then
+      for ((i=0; i<valid_count; i++)); do
+        if user_has_legacy_copilot_policy "${valid_users[$i]}" "${homes[$i]}"; then
+          legacy_relay_users[$i]=1
+          copilot_relay_retained=1
+          machine_revert_ok=0
+          machine_fallback=1
+          retained_machine_state=1
+        fi
+      done
+      if [ "$purge" -eq 1 ] && [ "$copilot_relay_retained" -eq 1 ]; then
+        retained_active_policy_ref=1
+        fail 'A preserved Copilot policy may still reference a user relay; retaining ug runtime.'
+      fi
+    fi
   fi
+  local relay_user_retained=()
   for ((i=0; i<valid_count; i++)); do
+    relay_user_retained+=(0)
+    if [ "$copilot_relay_retained" -eq 1 ] && { [ "${legacy_relay_users[$i]:-0}" -eq 1 ] || user_has_retained_relay "${valid_users[$i]}" "${homes[$i]}"; }; then
+      relay_user_retained[$i]=1
+      retained_user_state=1
+      warn "Device Copilot relay policy may depend on ${valid_users[$i]}'s background service; skipping user revert and cleanup."
+      continue
+    fi
+    [ "$skip" -eq 0 ] || continue
+    if [ "$dry_run" -eq 1 ]; then
+      if user_has_ug_command "${valid_users[$i]}" "${homes[$i]}"; then
+        user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && UG_SKIP_OS_SETTINGS=1 ug revert </dev/null'
+        user_revert_ok[$i]=1
+      elif ! user_has_ug_state "${homes[$i]}"; then
+        user_revert_ok[$i]=1
+      else
+        printf '[dry run] ug not found for %s; ~/.ucode and ug runtime would be retained unless --purge-agent-settings is set.\n' "${valid_users[$i]}"
+      fi
+    else
+      # Machine revert already ran as root; pass UG_SKIP_OS_SETTINGS=1 so per-user revert never attempts elevation.
+      if ! user_has_ug_state "${homes[$i]}"; then
+        user_revert_ok[$i]=1
+      elif user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && UG_SKIP_OS_SETTINGS=1 ug revert </dev/null'; then
+        user_revert_ok[$i]=1
+      elif ! user_has_ug_state "${homes[$i]}"; then
+        user_revert_ok[$i]=1
+      else
+        if [ "$purge" -eq 1 ]; then
+          warn "ug revert failed or ug is missing for ${valid_users[$i]}; continuing with --purge-agent-settings."
+        else
+          fail "ug revert failed or ug is missing for ${valid_users[$i]}; keeping ~/.ucode recovery state."
+        fi
+      fi
+    fi
+  done
+
+  for ((i=0; i<valid_count; i++)); do
+    [ "${relay_user_retained[$i]}" -eq 0 ] || continue
     user=${valid_users[$i]} home=${homes[$i]} uid=${uids[$i]}
     remove_user_ucode=0
     if [ -e "$home/.ucode/managed-backups/manifest.json" ] || [ -L "$home/.ucode/managed-backups/manifest.json" ]; then
@@ -583,9 +719,10 @@ main() {
       purge_all=$2
       relay_retained=$3
       user_uid=$4
+      shift 4
       linked_parent() {
         local parent=${1%/*}
-        while [ -n "$parent" ] && [ "$parent" != / ]; do
+        while [ -n "$parent" ] && [ "$parent" != "$HOME" ] && [ "$parent" != / ]; do
           [ -L "$parent" ] && return 0
           parent=${parent%/*}
         done
@@ -604,7 +741,7 @@ main() {
             printf "Refusing linked parent for systemd unit %s\n" "$unit_name" >&2
             exit 1
           fi
-          if [ -L "$unit_path" ] || { [ -f "$unit_path" ] && grep -qF "# Managed by unity-gateway; do not edit." "$unit_path"; }; then
+          if [ -L "$unit_path" ] || { [ -f "$unit_path" ] && PATH=/usr/bin:/bin grep -qF "# Managed by unity-gateway; do not edit." "$unit_path"; }; then
             relay_blocked=1
             exit 3
           fi
@@ -619,7 +756,7 @@ main() {
             exit 1
           fi
           [ -f "$unit_path" ] && [ ! -L "$unit_path" ] && \
-            grep -qF "# Managed by unity-gateway; do not edit." "$unit_path" || continue
+            PATH=/usr/bin:/bin grep -qF "# Managed by unity-gateway; do not edit." "$unit_path" || continue
           if command -v systemctl >/dev/null 2>&1; then
             if ! out=$(XDG_RUNTIME_DIR="/run/user/$user_uid" systemctl --user disable --now "$unit_name" 2>&1); then
               if [ -S "/run/user/$user_uid/bus" ] || ! printf "%s\n" "$out" | grep -Eq "Failed to connect to bus|System has not been booted with systemd|No such file or directory|Unit .* not loaded|not-found"; then
@@ -644,10 +781,10 @@ main() {
         XDG_RUNTIME_DIR="/run/user/$user_uid" systemctl --user daemon-reload 2>/dev/null || :
       fi
       if [ "$remove_ucode" = 1 ]; then
-        for path in "$HOME/.ucode" "$HOME/.claude/ucode-settings.json" "$HOME/.claude.json.ug.lock" \
-          "$HOME/.codex/ucode.config.toml" "$HOME/.copilot/ucode.env" "$HOME/.copilot/ucode-mcp-config.json" \
-          "$HOME/.copilot/ug-providers-"*.json "$HOME/.gemini/ucode.env"; do
-          remove_user_path "$path"
+        for pattern in "$@"; do
+          for path in "$HOME"/$pattern; do
+            remove_user_path "$path"
+          done
         done
       fi
       if [ "$purge_all" = 1 ]; then
@@ -661,7 +798,7 @@ main() {
           remove_user_path "$path"
         done
       fi
-    ' sh "$remove_user_ucode" "$purge" "$copilot_relay_retained" "$uid"; then
+    ' sh "$remove_user_ucode" "$purge" "$copilot_relay_retained" "$uid" "${user_sidecar_paths[@]}"; then
       :
     else
       cleanup_status=$?

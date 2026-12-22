@@ -523,16 +523,17 @@ working directory. It does not establish a Linux MDM integration pass.
 scripts in a sandbox with redirected system paths, stubbed privilege switching (`sudo` on macOS,
 `runuser` on Linux), and mocked account databases; they never run as root. Automated coverage:
 CLI parsing and exit codes (including runner positional prefixes), user selection (`--user`,
-`--all-users`, `SUDO_USER` defaults, and refused symlinked, linked-parent, or unresolved homes),
+`--all-users`, `SUDO_USER` defaults, and refused symlinked, untrusted linked-parent, or unresolved homes),
 machine revert behind trusted-directory/binary checks with ownership-aware fallback that preserves
 shared policy and recovery state, fully-UG-owned purge boundaries, managed-backup retention even
 after successful revert, isolated Python JSON helpers, and device Copilot policy isolation from
 user-owned files. Linux coverage also checks `getent` account enumeration and `UID_MIN`,
 `runuser` resolution, owned and foreign systemd unit cleanup, rc failures retaining runtime, failed
 user sweeps skipping uv removal, state detection for unselected users under linked home parents,
-Copilot relay retention after failed or incomplete machine revert, including linked units, one-pass
-cleanup after owned Copilot policy removal, skipping stateless-user reverts, and Node preservation for
-unrelated or unsafe global npm paths. It checks foreign Node symlinks, preservation of the standalone Databricks
+Copilot relay retention before user revert after failed or incomplete machine revert, including linked
+units, foreign loopback policy, one-pass cleanup after owned Copilot policy removal, OpenCode policy and
+Codex catalog ownership, selected users under trusted linked home parents, skipping stateless-user
+reverts, and Node preservation for unrelated or unsafe global npm paths. It checks foreign Node symlinks, preservation of the standalone Databricks
 CLI, and witness-only follow-up removal. The shared contract in `test_mdm_uninstall.py` checks macOS,
 Windows, and Linux path alignment with `ucode`'s managed files, TOOL_SPECS, MCP clients, skill roots,
 and background services on all platforms. Linux shell and sandbox tests skip off Linux (GNU tools).
