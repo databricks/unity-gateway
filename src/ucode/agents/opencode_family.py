@@ -25,7 +25,12 @@ from ucode.config_io import (
 )
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.custom_oauth import state_cli_profile
-from ucode.databricks import bare_model_name, build_auth_token_argv
+from ucode.databricks import (
+    ANTHROPIC_FAMILIES,
+    bare_model_name,
+    build_auth_token_argv,
+    model_version_sort_key,
+)
 from ucode.state import mark_tool_managed
 from ucode.workspace import workspace_headers
 
@@ -282,15 +287,43 @@ def openai_models(codex_models: list[str]) -> list[str]:
     return [model for model in codex_models if "gpt-oss" not in bare_model_name(model)]
 
 
+_CLAUDE_VERSION = re.compile(
+    rf"claude-(?:{'|'.join(ANTHROPIC_FAMILIES)})-(\d+)(?:-(\d{{1,2}}))?(?!\d)"
+)
+
+
+def _older_claude_models(newest: list[str], claude_ids: list[str]) -> list[str]:
+    """The listed Claude models beyond each family's newest that can still call tools.
+
+    Models before 4.5 refuse tool calls through the gateway, so they are left out."""
+
+    def supported(model: str) -> bool:
+        match = _CLAUDE_VERSION.search(model)
+        return match is not None and (int(match[1]), int(match[2] or 0)) >= (4, 5)
+
+    return sorted(
+        (m for m in claude_ids if m not in newest and supported(m)), key=model_version_sort_key
+    )
+
+
 def discovered_models(
-    claude: dict[str, str], codex: list[str], gemini: list[str], oss: list[str]
+    claude: dict[str, str],
+    codex: list[str],
+    gemini: list[str],
+    oss: list[str],
+    *,
+    claude_ids: list[str] | None = None,
 ) -> dict[str, list[str]]:
     """Return `opencode_models` built from the discovered family lists, without empty buckets.
 
     The buckets follow `default_model`'s order, since `ug status` shows the first model listed
-    as the default."""
+    as the default. `claude` holds one model per family; `claude_ids`, the full listing, adds the
+    older ones after them. Without any family there is no `anthropic` bucket."""
+    anthropic = list(claude.values())
+    if anthropic:
+        anthropic += _older_claude_models(anthropic, claude_ids or [])
     buckets = {
-        "anthropic": list(claude.values()),
+        "anthropic": anthropic,
         "gemini": gemini,
         "oss": oss,
         "openai": openai_models(codex),

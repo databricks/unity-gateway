@@ -10479,6 +10479,28 @@ class TestConfigureSharedStateUsePat:
         assert state["opencode_models"]["openai"] == ["system.ai.gpt-5-6-sol"]
         assert state["codex_models"] == codex_models
 
+    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
+    def test_opencode_or_kilo_configure_lists_older_claude_models(self, monkeypatch, tool):
+        cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
+        from ucode import databricks as db_mod
+
+        newest = "system.ai.claude-sonnet-4-6"
+        older = "system.ai.claude-sonnet-4-5"
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services",
+            lambda w, t: ({"sonnet": newest}, [], [], [], None),
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "cached_model_service_entries",
+            lambda w, t: [db_mod.ModelServiceEntry(older), db_mod.ModelServiceEntry(newest)],
+        )
+
+        state = cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=[tool])
+
+        assert state["opencode_models"]["anthropic"] == [newest, older]
+
     def _stub_with_fable(self, monkeypatch):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         monkeypatch.setattr(

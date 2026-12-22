@@ -1039,7 +1039,11 @@ def configure_shared_state(
                 )
                 copilot_reason = ms_reason or claude_reason or codex_reason
         opencode_models = opencode_family.discovered_models(
-            claude_models, codex_models, gemini_models, oss_models
+            claude_models,
+            codex_models,
+            gemini_models,
+            oss_models,
+            claude_ids=[e.id for e in cached_model_service_entries(workspace, token) or []],
         )
 
     if skip_model_discovery:
@@ -2253,7 +2257,11 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
     live["gemini_models"] = gemini_models
     live["oss_models"] = oss_models
     live["opencode_models"] = opencode_family.discovered_models(
-        claude_models, codex_models, gemini_models, oss_models
+        claude_models,
+        codex_models,
+        gemini_models,
+        oss_models,
+        claude_ids=[e.id for e in cached_model_service_entries(workspace, token) or []],
     )
     if "copilot" in tools:
         copilot_models = copilot_agent.catalog_from_listings(
