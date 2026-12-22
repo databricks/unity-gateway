@@ -5058,11 +5058,13 @@ def _should_launch_smart_routing(
     explicit_prompt: bool,
     model: str | None,
 ) -> bool:
-    pinned = (
-        model is not None
-        or has_explicit_model_arg(tool_args)
-        or (tool == AGENT_CODEX and smart_routing_v2.codex_model_pinned_by_args(tool_args))
-    )
+    if tool == AGENT_CODEX:
+        # Clients choose their own thread models, regardless of app-server defaults.
+        if is_codex_app_server_launch(tool_args):
+            return True
+        pinned = model is not None or smart_routing_v2.codex_model_pinned_by_args(tool_args)
+    else:
+        pinned = model is not None or has_explicit_model_arg(tool_args)
     # Subagent-only routing keeps a pinned root model; first-prompt routing would replace it.
     if pinned and smart_routing_v2.first_prompt_routing_enabled(agent=tool):
         return False

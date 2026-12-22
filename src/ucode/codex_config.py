@@ -22,7 +22,7 @@ from ucode.managed_files import (
 from ucode.ui import print_warning
 
 CODEX_PROFILE_NAME = "ucode"
-_CONFIG_OPTIONS = {"-c", "--config"}
+_SERVER_DEFAULT_OPTIONS = {"-c", "--config", "-m", "--model", "-p", "--profile"}
 CODEX_NONINTERACTIVE_VALUE_OPTIONS = {
     "--local-provider",
     "--remote",
@@ -31,13 +31,9 @@ CODEX_NONINTERACTIVE_VALUE_OPTIONS = {
 }
 CODEX_MULTI_VALUE_OPTIONS = {"--image", "-i"}
 CODEX_VALUE_OPTIONS = {
-    *_CONFIG_OPTIONS,
+    *_SERVER_DEFAULT_OPTIONS,
     *CODEX_NONINTERACTIVE_VALUE_OPTIONS,
     *CODEX_MULTI_VALUE_OPTIONS,
-    "--model",
-    "-m",
-    "--profile",
-    "-p",
     "--sandbox",
     "-s",
     "--ask-for-approval",
@@ -320,7 +316,7 @@ def is_codex_interactive_launch(tool_args: list[str]) -> bool:
 
 
 def is_codex_app_server_launch(tool_args: list[str]) -> bool:
-    """Whether the arguments run Codex's app-server, after any leading ``-c`` settings.
+    """Whether the arguments run Codex's app-server after leading config, model or profile defaults.
 
     A caller that runs the app-server for its own clients can set
     ``UG_CODEX_CALLER_OWNS_APP_SERVER=1``, so the options before ``app-server`` don't matter.
@@ -330,9 +326,11 @@ def is_codex_app_server_launch(tool_args: list[str]) -> bool:
         return True
     index = 0
     while index < len(tool_args):
-        if tool_args[index] in _CONFIG_OPTIONS and index + 1 < len(tool_args):
-            index += 2
-        elif tool_args[index].startswith("--config="):
+        arg = tool_args[index]
+        flag, separator, _ = arg.partition("=")
+        if flag in _SERVER_DEFAULT_OPTIONS:
+            index += 1 if separator else 2
+        elif len(arg) > 2 and arg[:2] in _SERVER_DEFAULT_OPTIONS:
             index += 1
         else:
             break

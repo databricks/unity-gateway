@@ -1253,6 +1253,30 @@ class TestSubcommandRouting:
 
         assert options.launch_smart_routing is expected
 
+    @pytest.mark.parametrize(
+        "defaults",
+        [["-c", "model=x"], ["-p", "team"], ["--profile=team"], ["-mx"], ["--model", "x"]],
+    )
+    def test_codex_server_defaults_do_not_pin_client_threads(self, monkeypatch, defaults):
+        monkeypatch.delenv(CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR, raising=False)
+        monkeypatch.setenv(
+            "SMART_ROUTER_CONFIG_VERSION", smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0
+        )
+
+        def routed(args):
+            return cli_mod._launch_options(
+                "codex",
+                args,
+                smart_routing_enabled=True,
+                explicit_prompt=False,
+                user_pinned_model=cli_mod.explicit_model_arg_value(args),
+                provider=None,
+            ).launch_smart_routing
+
+        assert routed([*defaults, "app-server"])
+        assert not routed(defaults)
+        assert not routed([*defaults, "app-server", "generate-ts"])
+
     @pytest.mark.parametrize(("tool", "expected"), [("claude", True), ("codex", True)])
     def test_provider_routing_is_supported_for_claude_and_codex(self, tool, expected):
         options = cli_mod._launch_options(

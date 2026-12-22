@@ -2052,6 +2052,8 @@ pending/failed refreshes, and decline the same fallback once root pricing is kno
 `test_codex_config.py` distinguishes native option values and session arguments
 from positional prompts and utility subcommands. The cloud launcher and the
 routing classifier share the list of options that take values.
+`test_cli.py` checks that model and profile defaults on an app-server keep
+first-prompt routing for its clients while the same options pin a TUI launch.
 `test_codex_smart_routing_v2.py` checks that resumed, forked and model-pinned
 sessions skip the startup model and Auto picker. Directory and permission options
 retain the complete interposer. `test_codex_launch.py` covers supported thread
