@@ -1,10 +1,10 @@
 """Native initial prompt classification, without rewriting argv."""
 
-import os
+import shutil
 
 import pytest
 
-from tests.conftest import write_fake_executable
+from tests.conftest import isolate_cli_env, write_fake_executable
 from ucode import codex_prompt
 from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 from ucode.codex_prompt import codex_initial_prompt, codex_server_options
@@ -67,7 +67,9 @@ def test_single_word_prompt_checks_installed_commands(tmp_path, monkeypatch):
         'assert sys.argv[1:] == ["--help"]\n'
         'print("Commands:\\n  future-command  Example [aliases: fc]\\n\\nArguments:")',
     )
-    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    isolate_cli_env(monkeypatch, tmp_path)
+    # The default unit fixture disables Windows .cmd lookup.
+    monkeypatch.setattr(codex_prompt.subprocess_cross_os, "shutil", shutil)
     codex_prompt._native_commands.cache_clear()
     try:
         assert codex_initial_prompt(["hi"]) == "hi"
