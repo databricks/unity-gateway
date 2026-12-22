@@ -1682,6 +1682,7 @@ def test_bounded_price_refresh_reserves_time_for_hosted_rates(
         controls.parent if interactive else v2.APP_DIR / "price-cache", WORKSPACE
     )
     writes = SessionFileWrites()
+    before = now[0]
     try:
         with v2._codex_savings_launch(
             {"workspace": WORKSPACE},
@@ -1695,6 +1696,7 @@ def test_bounded_price_refresh_reserves_time_for_hosted_rates(
             for thread in threads:
                 thread.join(2)
                 assert not thread.is_alive()
+            assert now[0] - before <= v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
             prices = read_price_cache(cache)
             if priced:
                 assert prices is not None
