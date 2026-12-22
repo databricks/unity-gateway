@@ -634,7 +634,7 @@ def _run_task(desktop, task, report, deadline, record):
 
 def priced_usage_report(output):
     text = html.unescape(output)
-    if re.search(r"not\s+available|no\s+completed\s+requests|usage_unavailable", text, re.I):
+    if re.search(r"not\s+available|no\s+completed\s+requests|may be undercounted", text, re.I):
         return False
     money = r"<?\$[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?"
     required = (

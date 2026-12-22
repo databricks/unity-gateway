@@ -214,6 +214,7 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                     report
                 )
                 assert "Completed turns" not in text, report
+                assert "Some requests may be missing" not in text, report
                 assert f"Actual estimated cost:   ${actual:.6f}" in text, report
                 assert (
                     f"Baseline estimated cost: ${Decimal('0.000060') * len(requests):.6f}" in text
@@ -253,6 +254,32 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
         )
         assert loaded.returncode == 0, loaded.stdout + loaded.stderr
         assert json.loads(loaded.stdout)["snapshot"]["entries"] == snapshot["entries"]
+        for incomplete, pending in ((True, 0), (False, 1)):
+            partial = {**snapshot, "incomplete_usage": incomplete, "pending_steps": pending}
+            priced = subprocess.run(
+                loaded.args,
+                input=json.dumps(
+                    {
+                        "hook_event_name": "NativeUsage",
+                        "action": "report",
+                        "session_id": snapshot["session_id"],
+                        "snapshot": partial,
+                    }
+                ),
+                env={**os.environ, "HOME": str(root)},
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            assert priced.returncode == 0, priced.stderr
+            text = html.unescape(json.loads(priced.stdout)["text"])
+            assert (
+                text.index("Est.")
+                < text.index("Some requests may be missing")
+                < text.index("Actual estimated cost:")
+            )
+            assert json.loads(snapshots[0].read_text())["incomplete_usage"] is incomplete
+            assert json.loads(snapshots[0].read_text())["pending_steps"] == pending
         assert len(requests) == len(replies)
         assert len(routing_requests) == 2
         assert all(

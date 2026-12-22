@@ -409,7 +409,15 @@ def usage_path(config: dict, session: str) -> Path:
 
 def _checked_usage(snapshot: object, session: str) -> tuple[dict, list, int]:
     entries, pending = savings._snapshot_fields(snapshot)
-    if pending is None or not isinstance(snapshot, dict) or snapshot.get("session_id") != session:
+    if (
+        pending is None
+        or not isinstance(snapshot, dict)
+        or snapshot.get("session_id") != session
+        or any(
+            not isinstance(entry, dict) or not savings._valid_token_usage(entry.get("usage"))
+            for entry in entries
+        )
+    ):
         raise ValueError("invalid Cowork usage snapshot")
     return snapshot, entries, pending
 
@@ -445,7 +453,7 @@ NO_COMPLETED_REQUESTS = (
 )
 
 
-def render_usage_report(report: dict[str, object]) -> str:
+def render_usage_report(report: dict[str, object], *, incomplete: bool = False) -> str:
     """Render the shared usage summary as Cowork Markdown."""
     from ucode.smart_routing.codex_savings import USAGE_UNAVAILABLE, _object, _report_cost
 
@@ -486,6 +494,8 @@ def render_usage_report(report: dict[str, object]) -> str:
         "**Requests**",
         table(("WHEN", "MODEL", "BASELINE", "WOULD COST", "ACTUAL", "SAVED"), requests),
     ]
+    if incomplete:
+        sections.insert(2, "Some requests may be missing; totals may be undercounted.")
     if not usage["request_history_complete"]:
         sections.append("Older or unavailable requests are omitted; totals include retained usage.")
     sections.extend(
@@ -499,7 +509,6 @@ def render_usage_report(report: dict[str, object]) -> str:
 
 def _usage_output(config: dict, session: str, action: str, snapshot: object = None) -> dict:
     from ucode.smart_routing import pricing
-    from ucode.smart_routing.codex_savings import USAGE_UNAVAILABLE
 
     path = usage_path(config, session)
     if action == "load":
@@ -524,8 +533,6 @@ def _usage_output(config: dict, session: str, action: str, snapshot: object = No
         savings._write_usage(path, snapshot)
     except (OSError, RuntimeError):
         pass
-    if pending or snapshot.get("incomplete_usage") is True:
-        return {"text": USAGE_UNAVAILABLE}
     if not entries:
         return {"text": NO_COMPLETED_REQUESTS}
 
@@ -542,7 +549,12 @@ def _usage_output(config: dict, session: str, action: str, snapshot: object = No
                     models.append(entry[key])
         return entry
 
-    priced = {**snapshot, "entries": [canonical(entry) for entry in entries]}
+    priced = {
+        **snapshot,
+        "entries": [canonical(entry) for entry in entries],
+        "incomplete_usage": False,
+        "pending_steps": 0,
+    }
     if isinstance(snapshot.get("requests"), list):
         priced["requests"] = [
             {**row, "entry": canonical(row.get("entry"))} if isinstance(row, dict) else row
@@ -550,8 +562,16 @@ def _usage_output(config: dict, session: str, action: str, snapshot: object = No
         ]
     workspace = workspace_key(config["workspace"], config.get("workspace_id"))
     cache = pricing.price_cache_path(config_io.APP_DIR / "price-cache", workspace)
-    _refresh_usage_prices(config, models, cache)
-    return {"text": render_usage_report(savings.usage_summary(priced, price_cache=cache))}
+    try:
+        _refresh_usage_prices(config, models, cache)
+    except Exception:  # noqa: BLE001 -- The pricer rejects incomplete cached rates.
+        logging.getLogger(__name__).debug("Cowork usage price refresh failed")
+    return {
+        "text": render_usage_report(
+            savings.usage_summary(priced, price_cache=cache),
+            incomplete=bool(pending or snapshot.get("incomplete_usage") is True),
+        )
+    }
 
 
 def _selection_failure(reason: str | None) -> dict:

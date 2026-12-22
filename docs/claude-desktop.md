@@ -467,8 +467,8 @@ modified more than 30 days ago.
 Routed children use the parent model at launch as their baseline; unrouted work uses its
 own rate. Usage persists under `~/.ucode/cowork-savings/` across task restarts. An unreadable
 snapshot is retried; a corrupt snapshot starts usage fresh, so earlier usage is omitted.
-Incomplete usage hides the estimate. Prices refresh on demand using the shared workspace cache.
-The command makes no model request.
+Incomplete usage is priced with a warning that totals may be undercounted. Prices refresh on
+demand using the shared workspace cache. The command makes no model request.
 
 Anthropic also documents [interactive connectors (MCP Apps)](https://support.claude.com/en/articles/13454812-use-interactive-connectors-in-claude)
 for Cowork, including side-panel and fullscreen views. This plugin's local commands

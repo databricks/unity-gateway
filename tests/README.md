@@ -175,8 +175,8 @@ resumed children. A real native process with controlled upstream responses check
 Messages request bodies across on/off/on and correlates usage with priced reports and restored
 snapshots. Native-host tests cover snapshot concurrency; the Cowork usage workspace guard and
 cold-fetch deadline have no unit coverage. The macOS routing-on journey exercises same-task
-off/on commands with checkpointed delegated inference and requires a real priced report, but
-does not check a Desktop restart.
+off/on commands with checkpointed delegated inference and requires a complete priced report,
+but does not check a Desktop restart.
 
 Prepared macOS and Windows file/skill/MCP/routing prompts carry a fresh task nonce.
 The shared Cowork evidence reader matches the full native user prompt, with transcript mtime
