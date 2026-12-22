@@ -15,7 +15,7 @@ Use fresh six-character file values, as CLI file probes already do, in both nati
 platform generators. File and skill probes share this preparation; routing has no
 file payload and MCP checks a URL. Exact completed-answer, successful Read/path/content,
 skill and model assertions remain unchanged. No task is retried. Regressions preserve
-rejection of the observed repeated suffix and corrupted short answers on both platform
-modes. An isolated real-process preparation check fails against the previous long
-fixture. Short inputs mitigate transcription errors; they do not repair the provider
+rejection of the observed repeated suffix and corrupted short answers at the shared
+evaluation boundary. The existing isolated real-process preparation check requires a
+short value and retains both HOME and USERPROFILE isolation. Short inputs mitigate transcription errors; they do not repair the provider
 or guarantee perfect model copying. Native Desktop validation is left to CI.

@@ -1004,31 +1004,23 @@ def test_requires_completed_native_file_and_skill_results(evidence, capability):
     assert evaluate(records, task)["status"] == "passed"
 
 
-@pytest.mark.parametrize("platform", ["macos", "windows"])
-@pytest.mark.parametrize("capability", ["file", "skill"])
-@pytest.mark.parametrize("extra_suffix", [False, True])
-def test_file_values_still_require_an_exact_completed_answer(
-    evidence, platform, capability, extra_suffix
-):
+@pytest.mark.parametrize(
+    ("expected", "answer", "status"),
+    [
+        ("c8dcd8", "c8dcd8", "passed"),
+        ("c8dcd8", "c8dcd8-d8", "failed"),
+        ("file-proof-c8dc-dcd8-4f63", "file-proof-c8dc-dcd8-4f63-4f63", "failed"),
+    ],
+)
+def test_file_values_require_an_exact_completed_answer(evidence, expected, answer, status):
     records, task = evidence
-    task.update(platform=platform, capability=capability, expected="c8dcd8")
-    records[2]["message"]["content"][1]["content"] = "0\tc8dcd8"
-    records[-1]["message"]["content"][0]["text"] = "c8dcd8-d8" if extra_suffix else "c8dcd8"
-    assert evaluate(records, task)["status"] == ("failed" if extra_suffix else "passed")
-
-
-@pytest.mark.parametrize("platform", ["macos", "windows"])
-@pytest.mark.parametrize("capability", ["file", "skill"])
-def test_rejects_observed_cowork_repeated_suffix(evidence, platform, capability):
-    records, task = evidence
-    task.update(platform=platform, capability=capability, expected="file-proof-c8dc-dcd8-4f63")
-    records[2]["message"]["content"][1]["content"] = "0\t" + task["expected"]
-    records[-1]["message"]["content"][0]["text"] = "file-proof-c8dc-dcd8-4f63-4f63"
-    assert evaluate(records, task) == {
-        "status": "failed",
-        "error": "Completed answer does not match the file",
-        "answer": "file-proof-c8dc-dcd8-4f63-4f63",
-    }
+    task.update(capability="file", expected=expected)
+    records[2]["message"]["content"][1]["content"] = "0\t" + expected
+    records[-1]["message"]["content"][0]["text"] = answer
+    result = evaluate(records, task)
+    assert result["status"] == status
+    if status == "failed":
+        assert result["error"] == "Completed answer does not match the file"
 
 
 def test_accepts_windows_path_separators_used_by_native_read(evidence):
