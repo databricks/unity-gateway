@@ -73,7 +73,7 @@ parse_args() {
   users=(); user_count=0
   # Configuration-management runners may pass positional arguments before script options,
   # matching the Jamf convention the macOS script tolerates.
-  if [ "$#" -ge 3 ] && [[ "$1" != -* ]] && [[ "$2" != -* ]] && [[ "$3" != -* ]]; then
+  if [ "$#" -ge 3 ] && { [ -z "$1" ] || [ "$1" = / ] || [ "$1" = _ ]; } && [[ "$2" != -* ]] && [[ "$3" != -* ]]; then
     shift 3
   fi
   while [ "$#" -gt 0 ]; do
@@ -417,7 +417,7 @@ handle_invalid_enumerated_user() {
   home=$(resolve_user_home "$user")
   case "$home" in /*) ;; *) retained_user_state=1; fail "Cannot safely inspect invalid enumerated user $user; retaining ug runtime."; return ;; esac
   case "$home/" in */../*|*/./*) retained_user_state=1; fail "Cannot safely inspect invalid enumerated user $user; retaining ug runtime."; return ;; esac
-  if [ -n "$home" ] && [ ! -e "$home" ] && [ ! -L "$home" ] && trusted_linked_parent "$home"; then
+  if [ -n "$home" ] && home_absent_for_root "$home" && trusted_linked_parent "$home"; then
     warn "Skipping invalid enumerated user entry: $user (home absent)."
   elif [ -n "$home" ] && [ "$home" != / ] && [ ! -L "$home" ] && [ -d "$home" ] && \
     [ -r "$home" ] && [ -x "$home" ] && trusted_linked_parent "$home" && ! user_has_ug_state "$home"; then
@@ -708,12 +708,19 @@ main() {
       fail "Cannot resolve a safe home for $user; retaining ug runtime."
       continue
     fi
-    if [ "$explicit_users" -eq 0 ] && home_absent_for_root "$home"; then continue; fi
+    if home_absent_for_root "$home"; then
+      if [ "$explicit_users" -eq 1 ]; then
+        retained_user_state=1
+        fail "Cannot resolve a safe home for $user; retaining ug runtime."
+      fi
+      continue
+    fi
     valid_users+=("$user"); homes+=("$home"); uids+=("$uid"); user_revert_ok+=(0); valid_count=$((valid_count + 1))
   done
-  local selected_homes=("${homes[@]+"${homes[@]}"}") RUNUSER_BIN= SETSID_BIN=
+  local selected_homes=("${homes[@]+"${homes[@]}"}") RUNUSER_BIN= SETSID_BIN= user_switching_failed=0
   if [ "$valid_count" -gt 0 ] && ! ensure_user_switching; then
     retained_user_state=1
+    user_switching_failed=1
     valid_count=0
   fi
 
@@ -1147,8 +1154,10 @@ main() {
     done
     [ "$is_selected" -eq 0 ] || continue
     if home_absent_for_root "$other_home"; then continue; fi
+    [ "$user_switching_failed" -eq 0 ] || continue
     if ! ensure_user_switching; then
       retained_user_state=1
+      user_switching_failed=1
       continue
     fi
     if user_has_ug_state_for_user "$other_user" "$other_home"; then

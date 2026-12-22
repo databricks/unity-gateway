@@ -949,7 +949,7 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     win_src = (repo_root / "scripts/uninstall/windows-uninstall.ps1").read_text()
     linux_src = (repo_root / "scripts/uninstall/linux-uninstall.sh").read_text()
 
-    from ucode import background_service, config_io, managed_files, mcp, skills
+    from ucode import background_service, config_io, copilot_seat_relay, managed_files, mcp, skills
     from ucode.agents import TOOL_SPECS
     from ucode.agents import codex as codex_agent
     from ucode.agents import cursor as cursor_agent
@@ -982,6 +982,16 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     for src in (macos_src, win_src, linux_src):
         assert "copilotInferenceUrl" in src and background_service.config_path().name in src
         assert '"copilot-seat-relay"' in src or "'copilot-seat-relay'" in src
+    assert background_service.MARKER in linux_src
+    assert background_service._renamed_config_path().name in linux_src
+    for listener in (copilot_seat_relay.LISTENER, *copilot_seat_relay._LEGACY_LISTENERS):
+        assert f'"{listener}"' in linux_src or f"'{listener}'" in linux_src
+    assert "legacy_secret" in copilot_seat_relay.RelayConfig.__dataclass_fields__
+    assert '"legacy_secret"' in linux_src and '"secret"' in linux_src
+    legacy = copilot_seat_relay._config(
+        {"workspace": "example", "profile": None, "provider_service": "example", "secret": "value"}
+    )
+    assert legacy is not None and legacy.legacy_secret == "value"
 
     # Every agent registered in TOOL_SPECS whose config_path lives outside ~/.ucode must appear
     # in all uninstall scripts so adding a new agent harness cannot silently drift.

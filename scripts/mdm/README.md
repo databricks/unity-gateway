@@ -162,8 +162,8 @@ fully UG-owned policy; user-owned background-service state is not used to strip 
 `--remove-mdm-tools` the script also uninstalls npm-installed Claude Code and Codex plus the shared
 Node.js under `/usr/local/unity-gateway/node`, only when both `/usr/local/lib/node_modules` and
 `/usr/local/unity-gateway/node/lib/node_modules` and their scoped directories are safe to inspect
-and no unrelated packages remain. The standalone
-Databricks CLI is never removed.
+and no unrelated packages remain. Both uninstall modes preserve the standalone Databricks CLI and
+`uv` / `uvx` installed by the provisioning script.
 
 ## Uninstall
 

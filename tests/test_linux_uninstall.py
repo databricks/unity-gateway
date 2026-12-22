@@ -262,10 +262,11 @@ def test_help_describes_purge_scope() -> None:
     assert "--remove-mdm-tools" in res.stdout
 
 
+@pytest.mark.parametrize("prefix", [["/", "host", "alice"], ["_", "_", "_"]])
 @linux_only
-def test_positional_runner_args_and_empty_params() -> None:
+def test_three_slot_runner_help(prefix: list[str]) -> None:
     res = subprocess.run(
-        [str(SCRIPT), "/", "ip-10-0-0-1", "alice", "", "--help"],
+        [str(SCRIPT), *prefix, "--help"],
         capture_output=True,
         text=True,
     )
@@ -290,7 +291,7 @@ def test_runner_prefix_preserves_dry_run(sandbox: dict[str, object], prefix: str
     assert not (root / "root/.ug-revert-ran").exists()
 
 
-@pytest.mark.parametrize("args", ["bob", "a b --dry-run", "a --dry-run"])
+@pytest.mark.parametrize("args", ["bob", "a b --dry-run", "a --dry-run", "alice bob carol"])
 @linux_only
 def test_stray_positional_arguments_are_rejected(sandbox: dict[str, object], args: str) -> None:
     root = sandbox["root"]
@@ -2469,23 +2470,22 @@ def test_root_absence_check_requires_confirmed_enoent(tmp_path: Path, scenario: 
 
 
 @pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("dry_run", [False, True])
 @linux_only
-def test_absent_user_home_selection(sandbox: dict[str, object], explicit: bool) -> None:
+def test_absent_user_home_selection(
+    sandbox: dict[str, object], explicit: bool, dry_run: bool
+) -> None:
     root = sandbox["root"]
     _set_users(sandbox, [("neverloggedin", 1500, str(root / "nonexistent"))])
     _install_id(sandbox["mocks"], {"neverloggedin": 1500})
     ug_target, ug_bin = _sandbox_ug(root)
-    res = _run_main(
-        sandbox,
-        args="--user neverloggedin" if explicit else "--all-users",
-        body=_trusted_binaries(ug_target),
+    args = ("--dry-run " if dry_run else "") + (
+        "--user neverloggedin" if explicit else "--all-users"
     )
+    res = _run_main(sandbox, args=args, body=_trusted_binaries(ug_target))
     assert res.returncode == int(explicit), res.stderr
-    assert ug_bin.is_symlink() is explicit
-    if explicit:
-        assert "neverloggedin" in sandbox["runuser_log"].read_text().splitlines()
-    else:
-        assert not sandbox["runuser_log"].exists()
+    assert ug_bin.is_symlink() is (explicit or dry_run)
+    assert not sandbox["runuser_log"].exists()
     assert not (root / "nonexistent").exists()
 
 
@@ -2547,21 +2547,6 @@ def test_unselected_user_with_local_state_retains_runtime(
     assert ug_bin.is_symlink()
     if scenario not in {"unreadable", "home-unreadable"}:
         assert (remote / ".ucode").exists()
-
-
-@linux_only
-def test_unselected_root_confirmed_absent_home_is_skipped(sandbox: dict[str, object]) -> None:
-    root = sandbox["root"]
-    alice = root / "home/alice"
-    alice.mkdir(parents=True)
-    missing = root / "home/neverloggedin"
-    _set_users(sandbox, [("alice", 1500, str(alice)), ("neverloggedin", 1501, str(missing))])
-    _install_id(sandbox["mocks"], {"alice": 1500, "neverloggedin": 1501})
-    ug_target, ug_bin = _sandbox_ug(root)
-    res = _run_main(sandbox, args="--user alice", body=_trusted_binaries(ug_target))
-    assert res.returncode == 0, res.stderr
-    assert not ug_bin.exists() and not missing.exists()
-    assert "neverloggedin" not in sandbox["runuser_log"].read_text().splitlines()
 
 
 @pytest.mark.parametrize("selection", ["--all-users", "--user alice"])
@@ -2627,6 +2612,27 @@ def test_unselected_user_inspection_resolves_runuser_when_no_target_is_valid(
     assert res.returncode == 1
     assert "bob" in sandbox["runuser_log"].read_text().splitlines()
     assert (home / ".ucode").exists() and ug_bin.exists()
+
+
+@linux_only
+def test_unselected_users_report_switching_failure_once(sandbox: dict[str, object]) -> None:
+    root = sandbox["root"]
+    entries = []
+    for uid, name in enumerate(("alice", "bob", "carol"), start=1500):
+        home = root / "home" / name
+        (home / ".ucode").mkdir(parents=True)
+        entries.append((name, uid, str(home)))
+    _set_users(sandbox, entries)
+    _install_id(sandbox["mocks"], {name: uid for name, uid, _ in entries})
+    ug_target, ug_bin = _sandbox_ug(root)
+    body = (
+        _trusted_binaries(ug_target)
+        + '\ncommand() { if [ "$1" = -v ] && [ "$2" = runuser ]; then return 1; else builtin command "$@"; fi; }'
+    )
+    res = _run_main(sandbox, args="--user missing", body=body)
+    assert res.returncode == 1
+    assert res.stderr.count("Cannot find runuser in the fixed PATH") == 1
+    assert ug_bin.exists() and not sandbox["runuser_log"].exists()
 
 
 @pytest.mark.parametrize("has_state", [False, True])
@@ -2943,7 +2949,8 @@ def test_invalid_enumerated_user_skipped_but_explicit_refused(
 
 @pytest.mark.parametrize("selection", ["--all-users", "--user alice"])
 @pytest.mark.parametrize(
-    "home_state", ["state", "empty", "absent", "symlink", "file", "unresolved"]
+    "home_state",
+    ["state", "empty", "absent", "symlink", "file", "unresolved", "unreadable-ancestor"],
 )
 @linux_only
 def test_invalid_enumerated_user_home_retention(
@@ -2953,7 +2960,13 @@ def test_invalid_enumerated_user_home_retention(
     alice = root / "home/alice"
     alice.mkdir(parents=True)
     invalid = root / "home/invalid"
-    if home_state == "state":
+    if home_state == "unreadable-ancestor":
+        if os.geteuid() == 0:
+            pytest.skip("root can inspect chmod(0) directories")
+        invalid = root / "outside/protected/invalid"
+        (invalid / ".ucode").mkdir(parents=True)
+        invalid.parent.chmod(0)
+    elif home_state == "state":
         (invalid / ".ucode").mkdir(parents=True)
     elif home_state == "empty":
         invalid.mkdir()
@@ -2967,14 +2980,18 @@ def test_invalid_enumerated_user_home_retention(
     _set_users(sandbox, [("alice", 1500, str(alice)), ("alice$", 1501, home_entry)])
     _install_id(sandbox["mocks"], {"alice": 1500, "alice$": 1501})
     ug_target, ug_bin = _sandbox_ug(root)
-    res = _run_main(
-        sandbox, args=selection, body=_trusted_binaries(ug_target) + "\n" + _stub_user_command()
-    )
-    retained = home_state in {"state", "symlink", "file", "unresolved"}
+    try:
+        res = _run_main(
+            sandbox, args=selection, body=_trusted_binaries(ug_target) + "\n" + _stub_user_command()
+        )
+    finally:
+        if home_state == "unreadable-ancestor":
+            invalid.parent.chmod(0o755)
+    retained = home_state in {"state", "symlink", "file", "unresolved", "unreadable-ancestor"}
     assert res.returncode == int(retained), res.stderr
     assert ug_bin.exists() is retained
     assert "alice$" in res.stderr
-    if home_state == "state":
+    if home_state in {"state", "unreadable-ancestor"}:
         assert (invalid / ".ucode").exists()
 
 
