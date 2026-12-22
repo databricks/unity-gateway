@@ -3514,6 +3514,7 @@ def test_latest_harness_drives_the_newest_vscode_and_copilot():
         "WINDOWS_RESULT",
         "PROVISIONING_RESULT",
         "VSCODE_EXTENSION_RESULT",
+        "CURSOR_CLI_RESULT",
     ],
 )
 @pytest.mark.parametrize("bad", ["failure", "skipped", "cancelled"])
@@ -3523,7 +3524,7 @@ def test_required_tests_enforces_lint_result(tmp_path, failing, bad):
     )
     assert (
         "    needs: [security-gate, checks, unit-linux, unit-windows, unit-test-times, "
-        "windows-provisioning, vscode-extension]\n" in required
+        "windows-provisioning, vscode-extension, cursor-cli-e2e]\n" in required
     )
     script = required.split("        run: |", 1)[1].split("\n      - ", 1)[0]
     names = [
@@ -3533,6 +3534,7 @@ def test_required_tests_enforces_lint_result(tmp_path, failing, bad):
         "WINDOWS_RESULT",
         "PROVISIONING_RESULT",
         "VSCODE_EXTENSION_RESULT",
+        "CURSOR_CLI_RESULT",
     ]
     env = {
         **os.environ,
@@ -4407,6 +4409,7 @@ def test_required_tests_requires_unit_shard_coverage(tmp_path, coverage):
         "WINDOWS_RESULT",
         "PROVISIONING_RESULT",
         "VSCODE_EXTENSION_RESULT",
+        "CURSOR_CLI_RESULT",
     ]
     env = {
         **os.environ,

@@ -121,7 +121,9 @@ def _write_fake_cursor_agent(bin_dir: Path, version: str, out_json: Path) -> Pat
     return script
 
 
-def _write_fake_cursor_ide(app_dir: Path, version: str, out_json: Path) -> Path:
+def _write_fake_cursor_ide(
+    app_dir: Path, version: str, out_json: Path, *, release_file: Path | None = None
+) -> Path:
     """Create an executable fake Cursor IDE binary with sibling resources/app/package.json."""
     app_dir.mkdir(parents=True, exist_ok=True)
     pkg = app_dir / "resources" / "app" / "package.json"
@@ -130,9 +132,13 @@ def _write_fake_cursor_ide(app_dir: Path, version: str, out_json: Path) -> Path:
 
     py = os.path.abspath(sys.executable)
     runner = app_dir / "fake_cursor_ide.py"
+    release_str = os.fspath(release_file) if release_file is not None else ""
     runner.write_text(
-        "import json, os, subprocess, sys\n"
+        "import json, os, subprocess, sys, time\n"
         f"OUT = {os.fspath(out_json)!r}\n"
+        f"RELEASE = {release_str!r}\n"
+        "print('electron-noisy-stdout', flush=True)\n"
+        "print('electron-noisy-stderr', file=sys.stderr, flush=True)\n"
         "helper = os.environ.get('CURSOR_LLM_GATEWAY_API_KEY_HELPER')\n"
         "ttl = os.environ.get('CURSOR_LLM_GATEWAY_API_KEY_HELPER_TTL_MS')\n"
         "token_out = None\n"
@@ -141,8 +147,14 @@ def _write_fake_cursor_ide(app_dir: Path, version: str, out_json: Path) -> Path:
         "    r = subprocess.run(['/bin/sh', '-c', helper] if os.name != 'nt' else [helper], capture_output=True, text=True, timeout=20)\n"
         "    helper_rc = r.returncode\n"
         "    token_out = r.stdout\n"
-        "with open(OUT, 'w', encoding='utf-8') as f:\n"
-        "    json.dump({'argv': sys.argv[1:], 'helper': helper, 'ttl': ttl, 'helper_rc': helper_rc, 'token': token_out}, f)\n",
+        "if RELEASE:\n"
+        "    deadline = time.monotonic() + 20.0\n"
+        "    while not os.path.exists(RELEASE) and time.monotonic() < deadline:\n"
+        "        time.sleep(0.05)\n"
+        "tmp = OUT + '.tmp'\n"
+        "with open(tmp, 'w', encoding='utf-8') as f:\n"
+        "    json.dump({'argv': sys.argv[1:], 'helper': helper, 'ttl': ttl, 'helper_rc': helper_rc, 'token': token_out}, f)\n"
+        "os.replace(tmp, OUT)\n",
         encoding="utf-8",
     )
     binary = app_dir / ("CursorFake.cmd" if sys.platform == "win32" else "CursorFake")
@@ -152,6 +164,15 @@ def _write_fake_cursor_ide(app_dir: Path, version: str, out_json: Path) -> Path:
         binary.write_text(f'#!/bin/sh\nexec "{py}" "{runner}" "$@"\n', encoding="utf-8")
         os.chmod(binary, stat.S_IRWXU)
     return binary
+
+
+def _wait_for_json(path: Path, timeout: float = 20.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
+        time.sleep(0.05)
+    raise AssertionError(f"Timed out waiting for detached Cursor IDE output at {path}")
 
 
 class TestCursorCliOfflineE2E:
@@ -243,16 +264,28 @@ class TestCursorIdeOfflineE2E:
         assert not old_out.exists()
 
         new_out = tmp_path / "new-ide-out.json"
-        new_ide = _write_fake_cursor_ide(tmp_path / "new-ide", "3.35.11", new_out)
-        launched = _run_ug(
-            "cursor-ide",
-            "--experimental",
-            "/tmp/workspace",
-            home=home,
-            extra_env={cursor_ide.CURSOR_IDE_BIN_ENV: os.fspath(new_ide)},
+        release_file = tmp_path / "release-ide"
+        new_ide = _write_fake_cursor_ide(
+            tmp_path / "new-ide", "3.35.11", new_out, release_file=release_file
         )
-        assert launched.returncode == 0, launched.stdout + launched.stderr
-        recorded = json.loads(new_out.read_text(encoding="utf-8"))
+        try:
+            launched = _run_ug(
+                "cursor-ide",
+                "--experimental",
+                "/tmp/workspace",
+                home=home,
+                extra_env={cursor_ide.CURSOR_IDE_BIN_ENV: os.fspath(new_ide)},
+            )
+            assert launched.returncode == 0, launched.stdout + launched.stderr
+            # Detached launch: ug exits while the fake IDE is still gated on release_file
+            # and suppresses its stdout/stderr.
+            assert not new_out.exists()
+            assert "electron-noisy-stdout" not in (launched.stdout + launched.stderr)
+            assert "electron-noisy-stderr" not in (launched.stdout + launched.stderr)
+        finally:
+            release_file.touch()
+
+        recorded = _wait_for_json(new_out)
         assert recorded["argv"] == ["/tmp/workspace"]
         assert recorded["helper"] == os.fspath(cursor.gateway_helper_path(home / ".ucode"))
         assert recorded["ttl"] == str(cursor.CURSOR_GATEWAY_HELPER_TTL_MS)
@@ -414,14 +447,19 @@ class TestCursorCliLoopbackE2E:
     """Real `cursor-agent` binary E2E test against a local synthetic loopback server (no account/network)."""
 
     def test_real_cursor_cli_sends_ug_helper_token_to_loopback_server(self, tmp_path):
+        required = os.environ.get("UG_REQUIRE_CURSOR_CLI_E2E") == "1"
         cursor_bin = shutil.which(cursor.CURSOR_BINARY)
         if not cursor_bin:
-            pytest.skip(f"`{cursor.CURSOR_BINARY}` not installed on PATH")
+            msg = f"`{cursor.CURSOR_BINARY}` not installed on PATH"
+            if required:
+                pytest.fail(msg)
+            pytest.skip(msg)
         version = cursor.cursor_cli_version(cursor_bin)
         if version is None or version < cursor.MINIMUM_GATEWAY_CLI_VERSION:
-            pytest.skip(
-                f"Requires `{cursor.CURSOR_BINARY}` >= {cursor.MINIMUM_GATEWAY_CLI_VERSION_STR}"
-            )
+            msg = f"Requires `{cursor.CURSOR_BINARY}` >= {cursor.MINIMUM_GATEWAY_CLI_VERSION_STR}"
+            if required:
+                pytest.fail(msg)
+            pytest.skip(msg)
 
         home = tmp_path / "home"
         _write_state(home)
