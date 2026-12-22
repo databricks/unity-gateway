@@ -1,5 +1,5 @@
 - date: 2026-12-22
-- test: `tests/native_claude/cowork_display_tests/display.test.ts::a child completing after restart cannot overwrite newer usage`
+- test: `tests/native_claude/cowork_display_tests/display.test.ts::a displaced child cannot start a stale save`
 - kind: caught regression
 - PR: #2476
 

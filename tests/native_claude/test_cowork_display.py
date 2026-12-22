@@ -233,20 +233,26 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                 sys.executable,
                 "-m",
                 "ucode.cli",
-                "smart-router-usage",
+                "cowork-router-hook",
                 "--config",
                 str(plugin / "cowork-routing.json"),
-                "--session",
-                snapshot["session_id"],
-                "--load",
+                "--host",
+                base,
             ],
+            input=json.dumps(
+                {
+                    "hook_event_name": "NativeUsage",
+                    "action": "load",
+                    "session_id": snapshot["session_id"],
+                }
+            ),
             env={**os.environ, "HOME": str(root)},
             capture_output=True,
             text=True,
             timeout=10,
         )
         assert loaded.returncode == 0, loaded.stdout + loaded.stderr
-        assert json.loads(loaded.stdout)["entries"] == snapshot["entries"]
+        assert json.loads(loaded.stdout)["snapshot"]["entries"] == snapshot["entries"]
         assert len(requests) == len(replies)
         assert len(routing_requests) == 2
         assert all(

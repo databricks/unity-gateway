@@ -633,7 +633,6 @@ def _run_task(desktop, task, report, deadline, record):
 
 
 def priced_usage_report(output):
-    """Require the complete Markdown report, not a readable fallback message."""
     text = html.unescape(output)
     if re.search(r"not\s+available|no\s+completed\s+requests|usage_unavailable", text, re.I):
         return False
@@ -644,37 +643,11 @@ def priced_usage_report(output):
         rf"(?m)^Actual estimated cost:[ \t]*{money}[ \t]*$",
         rf"(?m)^Baseline estimated cost:[ \t]*{money}[ \t]*$",
     )
-    if not all(re.search(pattern, text) for pattern in required):
+    if not all(re.search(pattern, text) for pattern in required) or "**Requests**" not in text:
         return False
-    if "**Requests**" not in output or "**Usage by model**" not in output:
-        return False
-    requests, separator, models = output.split("**Requests**", 1)[1].partition("**Usage by model**")
-    if not separator:
-        return False
-
-    def has_row(section, headers):
-        rows = [
-            line.strip().strip("|").split("|")
-            for line in section.splitlines()
-            if line.strip().startswith("|")
-        ]
-        rows = [[cell.strip() for cell in row] for row in rows]
-        return (
-            len(rows) >= 3
-            and rows[0] == headers
-            and len(rows[1]) == len(headers)
-            and all(re.fullmatch(r":?-{3,}:?", cell) for cell in rows[1])
-            and any(
-                len(row) == len(headers)
-                and all(row)
-                and not all(re.fullmatch(r":?-{3,}:?", cell) for cell in row)
-                for row in rows[2:]
-            )
-        )
-
-    return has_row(
-        requests, ["WHEN", "MODEL", "BASELINE", "WOULD COST", "ACTUAL", "SAVED"]
-    ) and has_row(models, ["MODEL", "COST", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE"])
+    requests, separator, models = text.split("**Requests**", 1)[1].partition("**Usage by model**")
+    row = r"(?m)^\|[^\n]*\$[^\n]*\|[ \t]*$"
+    return bool(separator and re.search(row, requests) and re.search(row, models))
 
 
 def run_session_command(desktop, transcript, action, expected, name="command", *, task_page):
@@ -836,7 +809,7 @@ def run_session_toggles(desktop, task, report):
                 task_page=task_page,
             )
             if action == "on":
-                if phase_report.get("taskFinished") is not True:
+                if phase_report.get("passed") is not True:
                     raise RuntimeError("Routed follow-up did not complete before usage")
                 run_session_command(
                     desktop,

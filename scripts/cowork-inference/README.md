@@ -199,10 +199,7 @@ and closes Desktop as required by the setup command. Reopening loads the command
 catalog with the plugin present; all functional tasks then share that process and VM.
 The off check
 enables then disables routing before its task; the on check additionally checks
-off/on toggles within the same task, then requires `/smart-router usage` to show a
-priced report with request and model rows after the routed follow-up completes. Empty
-or unavailable estimates fail the check. The redacted report is saved as
-`session-on/usage-report.txt`. Their evidence is separate.
+off/on toggles and a priced `/smart-router usage` report after the routed follow-up. Their evidence is separate.
 
 Every macOS Desktop launch must record current-launch `[VM:start] Startup complete`
 before an actual test prompt is submitted. Onboarding, model selection and a small

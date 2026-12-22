@@ -26,21 +26,19 @@ type UsageState = {
   sessionId: string | null;
   entries: Map<string, UsageEntry>;
   requests: {entry: UsageEntry; at?: number}[];
-  routedAgents: Set<string>;
-  routedBaselines: Map<string, string>;
+  routed: Map<string, string | null>;
   mainModel: string | null;
   incomplete: boolean;
   historyComplete: boolean;
   pending: number;
-  started: boolean;
-  writes: Promise<void>;
-  loadFailed: boolean;
+  load: Promise<void> | null;
+  tail: Promise<void>;
 };
 function freshUsage(): UsageState {
   return {
-    sessionId: null, entries: new Map(), requests: [], routedAgents: new Set(), routedBaselines: new Map(),
+    sessionId: null, entries: new Map(), requests: [], routed: new Map(),
     mainModel: null, incomplete: false, historyComplete: true, pending: 0,
-    started: false, writes: Promise.resolve(), loadFailed: false,
+    load: null, tail: Promise.resolve(),
   };
 }
 
@@ -68,8 +66,8 @@ async function recordUsage(state: UsageState, $: any, event: Record<string, any>
   const served = (typeof event.model === 'string' && event.model)
     || (typeof raw.model === 'string' && raw.model) || null;
   // Only a routed child claims a saving against the main model; other work prices at its own rate.
-  const routed = agentId !== null && state.routedAgents.has(agentId);
-  const baseline = agentId === null || !routed ? served : state.routedBaselines.get(agentId);
+  const routed = agentId !== null && state.routed.has(agentId);
+  const baseline = agentId === null || !routed ? served : state.routed.get(agentId);
   if (!served || !baseline) return false;
   let at: number | undefined;
   try {
@@ -85,8 +83,8 @@ function usageSnapshot(sessionId: string, state: UsageState): Record<string, unk
     version: 2,
     session_id: sessionId,
     main_model: state.mainModel,
-    routed_agents: [...state.routedAgents],
-    routed_baselines: Object.fromEntries(state.routedBaselines),
+    routed_agents: [...state.routed.keys()],
+    routed_baselines: Object.fromEntries([...state.routed].filter(([, model]) => model !== null)),
     entries: [...state.entries.values()],
     requests: state.requests,
     request_history_complete: state.historyComplete,
@@ -121,11 +119,11 @@ function restoreUsage(saved: any, state: UsageState): void {
   if (requests.length > REQUEST_HISTORY_LIMIT) requests.splice(0, requests.length - REQUEST_HISTORY_LIMIT);
   state.requests = requests;
   for (const agent of Array.isArray(saved.routed_agents) ? saved.routed_agents : []) {
-    if (typeof agent === 'string' && agent) state.routedAgents.add(agent);
+    if (typeof agent === 'string' && agent && !state.routed.has(agent)) state.routed.set(agent, null);
   }
   if (saved.routed_baselines && typeof saved.routed_baselines === 'object') {
     for (const [agent, model] of Object.entries(saved.routed_baselines)) {
-      if (typeof model === 'string' && model && !state.routedBaselines.has(agent)) state.routedBaselines.set(agent, model);
+      if (state.routed.get(agent) === null && typeof model === 'string' && model) state.routed.set(agent, model);
     }
   }
   state.mainModel ??= typeof saved.main_model === 'string' && saved.main_model ? saved.main_model : null;
@@ -133,14 +131,10 @@ function restoreUsage(saved: any, state: UsageState): void {
   state.historyComplete = saved.request_history_complete !== false
     && (saved.requests ?? []).length <= REQUEST_HISTORY_LIMIT;
 }
-// The route and usage commands both read the Cowork routing config the plugin was written with.
-async function configuredCommand($: any, key: 'routeCommand' | 'usageCommand'): Promise<string[]> {
-  const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
-  return [...config[key], '--config', `${$.plugin.root}/cowork-routing.json`];
-}
 async function hook($: any, payload: Record<string, any>, timeoutMs = 60000) {
-  return $.process.run(await configuredCommand($, 'routeCommand'), {
-    stdin: JSON.stringify({...payload, session_id: await $.session.id()}), timeoutMs,
+  const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
+  return $.process.run([...config.routeCommand, '--config', `${$.plugin.root}/cowork-routing.json`], {
+    stdin: JSON.stringify({...payload, session_id: payload.session_id ?? await $.session.id()}), timeoutMs,
   });
 }
 async function logs($: any, decision?: string) {
@@ -152,52 +146,51 @@ async function logs($: any, decision?: string) {
   return {text};
 }
 
-async function runUsageCommand($: any, flags: string[], sessionId: string, stdin?: string) {
-  return $.process.run([...await configuredCommand($, 'usageCommand'), '--session', sessionId, ...flags],
-    {stdin, timeoutMs: 45000});
+function enqueue<T>(state: UsageState, work: () => Promise<T>): Promise<T> {
+  const result = state.tail.then(work);
+  state.tail = result.then(() => undefined, () => undefined);
+  return result;
 }
 
-function ensureUsage($: any, state: UsageState): void {
-  if (!state.started) {
-    state.started = true;
-    state.writes = state.writes.then(() => startUsage($, state));
+async function usageAction($: any, action: string, sessionId: string, snapshot?: object) {
+  const result = await hook($, {hook_event_name: 'NativeUsage', action, session_id: sessionId, snapshot}, 45000);
+  if (result.exitCode !== 0 || result.isStdoutTruncated) throw new Error('Usage unavailable');
+  const output = JSON.parse(result.stdout);
+  if (!output || typeof output !== 'object' || Array.isArray(output)) throw new Error('Usage unavailable');
+  return output;
+}
+
+function ensureUsage($: any, state: UsageState, previous?: UsageState, pendingAtRestart = false): Promise<void> {
+  if (!state.load) {
+    const session = $.session.id();
+    void session.catch(() => {});
+    state.load = enqueue(state, async () => {
+      const sessionId = await session;
+      const output = await usageAction($, 'load', sessionId);
+      if (!Object.hasOwn(output, 'snapshot')) throw new Error('Usage load failed');
+      if (output.snapshot !== null) restoreUsage(output.snapshot, state);
+      state.sessionId = sessionId;
+      if (previous && (!previous.sessionId || previous.sessionId === sessionId)
+        && (pendingAtRestart || previous.incomplete)) state.incomplete = true;
+    });
   }
+  return state.load;
 }
 
-async function startUsage($: any, state: UsageState, previous?: UsageState, pendingAtRestart = false): Promise<void> {
-  try {
-    state.sessionId = await $.session.id();
-    if (previous && pendingAtRestart && (!previous.sessionId || previous.sessionId === state.sessionId)) state.incomplete = true;
-    const result = await runUsageCommand($, ['--load'], state.sessionId);
-    if (result.exitCode !== 0 || result.isStdoutTruncated) throw new Error('Usage load failed');
-    if (result.stdout.trim()) restoreUsage(JSON.parse(result.stdout), state);
-  } catch { state.loadFailed = true; }
-}
-
-async function usageReport($: any, state: UsageState) {
-  ensureUsage($, state);
-  const report = state.writes.then(async () => {
-    if (state.loadFailed) throw new Error('Usage unavailable');
-    state.sessionId ??= await $.session.id();
-    const result = await runUsageCommand($, [], state.sessionId, JSON.stringify(usageSnapshot(state.sessionId, state)));
-    const text = result.stdout.trimEnd();
-    if (result.isStdoutTruncated || result.exitCode !== 0 || !text) throw new Error('Usage unavailable');
-    return {text};
-  });
-  state.writes = report.then(() => {}, () => {});
-  return report;
-}
-
-function flushUsage($: any, state: UsageState): void {
-  ensureUsage($, state);
-  state.writes = state.writes.then(async () => {
-    if (state.loadFailed || !state.sessionId) return;
-    // A restart restores the last durable snapshot, so an unsaved turn would be undercounted silently.
+function flushUsage($: any, state: UsageState, report = false): Promise<string | undefined> {
+  void ensureUsage($, state);
+  return enqueue(state, async () => {
     try {
-      const result = await runUsageCommand($, ['--save'], state.sessionId, JSON.stringify(usageSnapshot(state.sessionId, state)));
-      if (result.exitCode !== 0) state.incomplete = true;
-    } catch { state.incomplete = true; }
-  }).catch(() => {});
+      if (!state.sessionId) throw new Error('Usage load failed');
+      const output = await usageAction($, report ? 'report' : 'save', state.sessionId, usageSnapshot(state.sessionId, state));
+      if (report && typeof output.text === 'string' && output.text.trim()) return output.text.trimEnd();
+      if (!report && output.ok === true) return;
+      throw new Error('Usage unavailable');
+    } catch (error) {
+      if (!report) state.incomplete = true;
+      throw error;
+    }
+  });
 }
 async function controls($: any, state: RoutingState, applied: Set<string>, action = 'status') {
   const result = await hook($, {hook_event_name: 'NativeControl', action});
@@ -321,19 +314,23 @@ export function register(on: On): void {
     } catch {}
     try { await controls($, state, applied); } catch {}
     const previous = usage;
-    const pendingAtRestart = previous.pending > 0;
     const current = usage = freshUsage();
-    current.started = true;
-    current.writes = previous.writes.then(() => startUsage($, current, previous, pendingAtRestart));
+    current.tail = previous.tail;
+    void ensureUsage($, current, previous, previous.pending > 0);
     return next(event);
   });
 
   on('command.run', {command: ['smart-router', 'ug:smart-router']}, async ($, event) => {
     const action = event.args.trim();
     if (action === 'usage') {
-      try { return await usageReport($, usage); }
+      const current = usage;
+      try {
+        const text = await flushUsage($, current, true);
+        if (!text) throw new Error('Usage unavailable');
+        return {text};
+      }
       catch { return {text: 'Could not read this task’s usage estimate. '
-        + (usage.loadFailed ? 'Start a new task to try again.' : 'Retry the command.')}; }
+        + (!current.sessionId ? 'Start a new task to try again.' : 'Retry the command.')}; }
     }
     const query = action.match(/^logs(?:\s+--id\s+([0-9a-f]{4,32}))?$/);
     if (query) {
@@ -348,7 +345,7 @@ export function register(on: On): void {
   on('turn.step', async function* ($, event, next) {
     // session.start may replace `usage` mid-step; settle against the state we started in.
     const current = usage;
-    ensureUsage($, current);
+    void ensureUsage($, current);
     if (!event.agentId && typeof event.model === 'string' && event.model) current.mainModel = event.model;
     current.pending += 1;
     let finished = false;
@@ -360,18 +357,19 @@ export function register(on: On): void {
       if (!finished) {
         current.pending -= 1;
         current.incomplete = true;
-        if (event.agentId && current === usage) flushUsage($, current);
+        if (event.agentId && current === usage) void flushUsage($, current).catch(() => {});
       }
     }
+    if (current !== usage) { current.pending -= 1; return result; }
     // Recording waits for the restore without holding the step result back.
-    current.writes = current.writes.then(async () => {
+    void enqueue(current, async () => {
       let recorded = false;
       try { recorded = await recordUsage(current, $, event, result); } catch {}
       current.pending -= 1;
       if (!recorded) current.incomplete = true;
     });
     // Background children can finish after the parent's last flush.
-    if (event.agentId && current === usage) flushUsage($, current);
+    if (event.agentId) void flushUsage($, current).catch(() => {});
     return result;
   });
 
@@ -417,8 +415,7 @@ export function register(on: On): void {
       launches.set(event.tool_use_id, result);
       // Their later responses price against the main model even after routing turns off.
       if (current === usage && typeof result?.agentId === 'string' && result.agentId && !result.deny) {
-        current.routedAgents.add(result.agentId);
-        if (baseline) current.routedBaselines.set(result.agentId, baseline);
+        current.routed.set(result.agentId, baseline);
       }
     }
     return result;
@@ -429,7 +426,7 @@ export function register(on: On): void {
       for (const id of decisions.keys()) if (!applied.has(id)) decisions.delete(id);
     }
     // Durable after each parent turn, so a restarted task restores its accounting.
-    if (!event.agentId) flushUsage($, usage);
+    if (!event.agentId) void flushUsage($, usage).catch(() => {});
     return next(event);
   });
 }

@@ -24,7 +24,7 @@ from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
-from ucode.databricks import ensure_pat_bearer, get_databricks_token
+from ucode.databricks import ensure_pat_bearer, fetch_endpoint_rates, get_databricks_token
 from ucode.managed_config import load_managed_state
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing import (
@@ -44,7 +44,13 @@ from ucode.smart_routing.config import (
 )
 from ucode.smart_routing.deadline import commit
 from ucode.state_file import read_state_file
-from ucode.workspace import state_workspace_key, workspace_id_args, workspace_key
+from ucode.workspace import (
+    pin,
+    state_workspace_key,
+    workspace_headers,
+    workspace_id_args,
+    workspace_key,
+)
 
 ENABLED_STATE_KEY = "cowork_smart_routing_enabled"
 ORCHESTRATOR_NOTE = (
@@ -176,13 +182,6 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
                 "smart-router-logs",
                 "--harness",
                 COWORK_HARNESS,
-            ],
-            "usageCommand": [
-                sys.executable,
-                "-m",
-                "ucode.cli",
-                "smart-router-usage",
-                *workspace_id_args(config["workspace"]),
             ],
         },
     )
@@ -401,64 +400,44 @@ def clear_session_cache(workspace: str | None = None, workspace_id: str | None =
         shutil.rmtree(directory)
 
 
-def _usage_workspace_key(config: dict) -> str:
-    return workspace_key(config["workspace"], config.get("workspace_id"))
-
-
 def usage_path(config: dict, session: str) -> Path:
-    """The durable usage snapshot for one Cowork session, as the Claude mod saves theirs."""
-    return (
-        savings.usage_directory(
-            config_io.APP_DIR, _usage_workspace_key(config), agent=COWORK_HARNESS
-        )
-        / f"{hashlib.sha256(session.encode()).hexdigest()}.json"
+    workspace = workspace_key(config["workspace"], config.get("workspace_id"))
+    return savings.usage_directory(config_io.APP_DIR, workspace, agent=COWORK_HARNESS) / (
+        hashlib.sha256(session.encode()).hexdigest() + ".json"
     )
 
 
-def read_usage(config: dict, session: str) -> dict | None:
-    """The session's saved snapshot, or None when no durable usage exists."""
-    try:
-        document = json.loads(usage_path(config, session).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    _, pending = savings._snapshot_fields(document)
-    if pending is None or document.get("session_id") != session:
+def _checked_usage(snapshot: object, session: str) -> tuple[dict, list, int]:
+    entries, pending = savings._snapshot_fields(snapshot)
+    if pending is None or not isinstance(snapshot, dict) or snapshot.get("session_id") != session:
         raise ValueError("invalid Cowork usage snapshot")
-    return document
+    return snapshot, entries, pending
 
 
-def save_usage(config: dict, session: str, snapshot: dict) -> None:
-    """Persist one validated usage snapshot for resume and later reports."""
-    _, pending = savings._snapshot_fields(snapshot)
-    # read_usage rejects a mismatched id, so saving one would fail every later --load.
-    if pending is None or snapshot.get("session_id") != session:
-        raise ValueError("invalid Cowork usage snapshot")
-    savings._write_usage(usage_path(config, session), snapshot)
-
-
-def _usage_price_cache(config: dict) -> Path:
-    from ucode.smart_routing import pricing
-
-    return pricing.price_cache_path(config_io.APP_DIR / "price-cache", _usage_workspace_key(config))
-
-
-def _refresh_usage_prices(config: dict, models: list[str | None]) -> None:
-    """Warm the workspace price cache the routed launches share, on demand only."""
+def _refresh_usage_prices(config: dict, models: list[str], cache: Path) -> None:
     from ucode.smart_routing import pricing, v2
 
-    services = v2._savings_model_services(models, {})
-    cache = _usage_price_cache(config)
-    needed = {pricing.model_key(service) for service in services}
-    if not needed or needed <= pricing.read_price_cache_keys(cache):
+    services = {service for model in models if (service := v2.savings_model_service(model))}
+    cached = pricing.read_price_cache_keys(cache)
+    missing = sorted(service for service in services if pricing.model_key(service) not in cached)
+    if not missing:
         return
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    v2._bounded_savings_price_refresh(
-        _usage_workspace_key(config),
-        lambda: _token(config),
-        services,
-        cache,
-        timeout=USAGE_REFRESH_TIMEOUT_SECONDS,
-    )
+    workspace = workspace_key(config["workspace"], config.get("workspace_id"))
+    deadline = time.monotonic() + USAGE_REFRESH_TIMEOUT_SECONDS
+
+    def fetch():
+        token = _token(config)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        rates, reason = fetch_endpoint_rates(workspace, token, missing, timeout=remaining)
+        return rates if reason is None else None
+
+    rates = routing.run_within(deadline, fetch)
+    if rates is not None:
+        pricing.write_price_cache(
+            cache, pricing.prices_from_endpoint_rates(rates), refreshed_models=missing
+        )
 
 
 NO_COMPLETED_REQUESTS = (
@@ -476,9 +455,10 @@ def render_usage_report(report: dict[str, object]) -> str:
     text, table = session_log._markdown_text, session_log._markdown_table
     label = "saved" if segment["saved"] else "extra cost"
     estimate = f"Est. {label}: {segment['amount']} ({segment['percent']})"
+    now = time.time()
     requests = [
         (
-            session_log._age(row["at"], time.time()),
+            session_log._age(row["at"], now),
             row["model"],
             row["baseline_model"],
             _report_cost(row["baseline"]),
@@ -517,47 +497,56 @@ def render_usage_report(report: dict[str, object]) -> str:
     return "\n\n".join(sections)
 
 
-def usage_report(config: dict, session: str, snapshot: dict) -> str:
-    """Price one Cowork usage snapshot into the shared native usage report text."""
-    from ucode.smart_routing import codex_savings
+def _usage_output(config: dict, session: str, action: str, snapshot: object = None) -> dict:
+    from ucode.smart_routing import pricing
+    from ucode.smart_routing.codex_savings import USAGE_UNAVAILABLE
 
-    try:
-        entries, pending = savings._snapshot_fields(snapshot)
-        if pending is None:
-            raise ValueError("pending usage steps are unknown")
+    path = usage_path(config, session)
+    if action == "load":
         try:
-            save_usage(config, session, snapshot)
-        except (OSError, RuntimeError):
-            # Durability only; the report prices the snapshot it was handed.
-            pass
-        if not entries and pending == 0 and snapshot.get("incomplete_usage") is not True:
-            return NO_COMPLETED_REQUESTS
-        from copy import deepcopy
+            snapshot = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {"snapshot": None}
+        _checked_usage(snapshot, session)
+        return {"snapshot": snapshot}
+    if action not in {"save", "report"}:
+        return {}
+    snapshot, entries, pending = _checked_usage(snapshot, session)
+    if action == "save":
+        savings._write_usage(path, snapshot)
+        return {"ok": True}
+    try:
+        savings._write_usage(path, snapshot)
+    except (OSError, RuntimeError):
+        pass
+    if pending or snapshot.get("incomplete_usage") is True:
+        return {"text": USAGE_UNAVAILABLE}
+    if not entries:
+        return {"text": NO_COMPLETED_REQUESTS}
 
-        priced = deepcopy(snapshot)
-        priced_entries = [
-            *priced["entries"],
-            *(row.get("entry") for row in priced.get("requests", []) if isinstance(row, dict)),
+    models: list[str] = []
+
+    def canonical(entry):
+        if not isinstance(entry, dict):
+            return entry
+        entry = entry.copy()
+        for key in ("served", "baseline"):
+            if isinstance(entry.get(key), str):
+                entry[key] = routing.unwrap_anthropic_gateway_model(entry[key], hosted_only=False)
+                if entry[key]:
+                    models.append(entry[key])
+        return entry
+
+    priced = {**snapshot, "entries": [canonical(entry) for entry in entries]}
+    if isinstance(snapshot.get("requests"), list):
+        priced["requests"] = [
+            {**row, "entry": canonical(row.get("entry"))} if isinstance(row, dict) else row
+            for row in snapshot["requests"]
         ]
-        models: list[str | None] = []
-        for entry in priced_entries:
-            if isinstance(entry, dict):
-                for key in ("served", "baseline"):
-                    if isinstance(entry.get(key), str):
-                        entry[key] = routing.unwrap_anthropic_gateway_model(
-                            entry[key], hosted_only=False
-                        )
-                        if entry[key]:
-                            models.append(entry[key])
-        _refresh_usage_prices(config, models)
-        return render_usage_report(
-            savings.usage_summary(priced, price_cache=_usage_price_cache(config))
-        )
-    except Exception as exc:  # noqa: BLE001 - the native command must stay readable
-        logging.getLogger(__name__).warning(
-            "Cowork Smart Routing usage report unavailable (%s).", type(exc).__name__
-        )
-        return codex_savings.USAGE_UNAVAILABLE
+    workspace = workspace_key(config["workspace"], config.get("workspace_id"))
+    cache = pricing.price_cache_path(config_io.APP_DIR / "price-cache", workspace)
+    _refresh_usage_prices(config, models, cache)
+    return {"text": render_usage_report(savings.usage_summary(priced, price_cache=cache))}
 
 
 def _selection_failure(reason: str | None) -> dict:
@@ -776,13 +765,39 @@ def _eligible_spawn(payload: dict) -> bool:
 
 
 def run_hook(payload: object, path: Path, workspace: str) -> dict:
+    data = payload if isinstance(payload, dict) else {}
+    usage = data.get("hook_event_name") == "NativeUsage"
+    fallback = {}
+    if usage and data.get("action") == "report":
+        from ucode.smart_routing.codex_savings import USAGE_UNAVAILABLE
+
+        fallback = {"text": USAGE_UNAVAILABLE}
     try:
         config = json.loads(path.read_text(encoding="utf-8"))
-        if config.get("version") != 1 or config.get("workspace") != workspace:
-            return {}
-        profile = active_gateway_profile(workspace, config.get("workspace_id"))
+        if (
+            not isinstance(config, dict)
+            or config.get("version") != 1
+            or config.get("workspace") != workspace
+        ):
+            return fallback
+        selected = config.get("workspace_id")
+        if usage:
+            pinned = workspace_headers(workspace).get("X-Databricks-Workspace-Id")
+            if pinned and selected and pinned != selected:
+                return fallback
+            selected = pinned or selected
+            if selected:
+                pin(workspace, selected)
+        profile = active_gateway_profile(workspace, selected)
         if profile is None:
-            return {}
+            return fallback
+        if usage:
+            session, action = data.get("session_id"), data.get("action")
+            if not isinstance(session, str) or not session or not isinstance(action, str):
+                return fallback
+            return _usage_output(
+                {**config, "workspace_id": selected}, session, action, data.get("snapshot")
+            )
         if (
             isinstance(payload, dict)
             and payload.get("hook_event_name") == "NativeControl"
@@ -798,4 +813,4 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
             type(exc).__name__,
         )
         metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
-        return {}
+        return fallback

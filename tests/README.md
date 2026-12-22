@@ -173,9 +173,9 @@ recipe tests cover the same malformed/unreadable inputs and disabled attribution
 Native extension tests exercise local commands, immutable main-turn/child attribution and
 resumed children. A real native process with controlled upstream responses checks actual
 Messages request bodies across on/off/on and correlates usage with priced reports and restored
-snapshots. Component tests cover workspace pinning, pricing deadlines and snapshot safety; these
-are not live Desktop restart checks. The macOS routing-on journey also checks local off/on commands
-and delegated inference; live usage and restart results must be checked per run.
+snapshots. Native-host tests cover snapshot concurrency; the Cowork usage workspace guard and
+cold-fetch deadline have no unit coverage. The macOS routing-on journey requires a real priced
+report after delegated inference but does not check a Desktop restart.
 
 Prepared macOS and Windows file/skill/MCP/routing prompts carry a fresh task nonce.
 The shared Cowork evidence reader matches the full native user prompt, with transcript mtime

@@ -1,5 +1,5 @@
 - date: 2026-12-22
-- test: `tests/native_claude/cowork_display_tests/display.test.ts::restart waits for an in-flight save before restoring usage`
+- test: `tests/native_claude/cowork_display_tests/display.test.ts::usage loads and drains saves across restart without blocking steps`
 - kind: caught regression
 - PR: #2476
 

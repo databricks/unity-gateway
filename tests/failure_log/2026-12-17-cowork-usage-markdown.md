@@ -1,5 +1,5 @@
 - date: 2026-12-17
-- test: `tests/test_cowork_routing.py::test_cowork_usage_markdown_renders_shared_summary`
+- test: `tests/native_claude/test_cowork_display.py::test_native_cowork_toggles_attribute_messages_requests`
 - kind: caught regression
 - PR: #2476
 
