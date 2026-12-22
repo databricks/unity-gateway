@@ -373,7 +373,7 @@ class TestUsageSavings:
         assert output["usage"]["models"][0]["tokens"]["cache_write_5m"] == 20_000
         assert output["usage"]["models"][0]["tokens"]["cache_write_1h"] == 0
 
-    def test_native_cache_writes_with_a_published_one_hour_rate_stay_unpriced(
+    def test_native_cache_writes_with_a_published_one_hour_rate_price_at_five_minutes(
         self, tmp_path, price_cache
     ):
         served = "anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra"
@@ -390,7 +390,8 @@ class TestUsageSavings:
         request = entry("a1", OPUS_ID, served, {"cache_creation_input_tokens": 20_000})
         request["native_responses"] = True
 
-        assert priced(write_usage(tmp_path, [request]), price_cache) is None
+        # Native writes bill at the 5-minute rate: $0.025 here vs $0.125 at Opus's 5-minute rate.
+        assert priced(write_usage(tmp_path, [request]), price_cache) == saved("$0.10", "80%")
 
     def test_translated_gpt_cache_writes_keep_splits_and_require_used_rates(
         self, tmp_path, price_cache
@@ -1200,3 +1201,72 @@ def test_usage_retention_failure_does_not_fail_a_successful_save(tmp_path, monke
     savings._write_usage(current, snapshot)
     assert json.loads(current.read_text()) == snapshot
     assert stale.read_text() == "retained"
+
+
+def test_claude_unsplit_writes_on_a_five_minute_only_source_are_priced(tmp_path):
+    # The CI codex_decoy snapshot: 11,334 unsplit writes on a source with only a 5-minute rate.
+    # Such a source cannot take 1-hour writes, so they bill at its 5-minute rate.
+    source = "team.models.gpt_alias"
+    price_cache = tmp_path / "prices.json"
+    pricing.write_price_cache(
+        price_cache,
+        {
+            source: ModelPrice(
+                input=Decimal("0.1"), output=Decimal("0.5"), cache_write_5m=Decimal("0.125")
+            )
+        },
+    )
+    usage = write_usage(
+        tmp_path,
+        [
+            entry(
+                "main",
+                source,
+                source,
+                {"input_tokens": 9, "output_tokens": 194, "cache_creation_input_tokens": 11_334},
+            )
+        ],
+        start_model=source,
+    )
+    result = json.loads(
+        savings.usage_output(usage, price_cache=price_cache, baseline_session_start=False)
+    )
+    # 9 * 0.1 + 11,334 * 0.125 + 194 * 0.5 = 1,514.65 dollars per million tokens.
+    assert Decimal(result["usage"]["actual"]) == Decimal("0.00151465")
+    assert result["usage"]["models"][0]["tokens"]["cache_write_5m"] == 11_334
+    assert result["usage"]["models"][0]["tokens"]["cache_write_1h"] == 0
+
+
+def test_claude_unsplit_writes_on_a_source_with_both_rates_bill_at_one_hour(tmp_path):
+    source = "team.models.claude_alias"
+    price_cache = tmp_path / "prices.json"
+    pricing.write_price_cache(
+        price_cache,
+        {
+            source: ModelPrice(
+                input=Decimal("1"),
+                output=Decimal("1"),
+                cache_write_5m=Decimal("1.25"),
+                cache_write_1h=Decimal("2"),
+            )
+        },
+    )
+    usage = write_usage(
+        tmp_path,
+        [
+            entry(
+                "main",
+                source,
+                source,
+                {"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 1_000},
+            )
+        ],
+        start_model=source,
+    )
+    result = json.loads(
+        savings.usage_output(usage, price_cache=price_cache, baseline_session_start=False)
+    )
+    # 1,000 unsplit writes at the source's 1-hour rate: $0.002, not $0.00125 at 5 minutes.
+    assert Decimal(result["usage"]["actual"]) == Decimal("0.002")
+    assert result["usage"]["models"][0]["tokens"]["cache_write_1h"] == 1_000
+    assert result["usage"]["models"][0]["tokens"]["cache_write_5m"] == 0

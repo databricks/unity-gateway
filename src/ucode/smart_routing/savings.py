@@ -175,14 +175,12 @@ class _EntryPrice:
     tokens: TokenUsage
 
 
-def _tokens_for_price(usage: dict, price: ModelPrice) -> TokenUsage:
-    # The response's own TTL breakdown, never the model name, picks the unsplit-write tier:
-    # 1h when the breakdown reports 1h tokens or the model publishes a 1h rate, else the API's
-    # 5m default. A model evidencing 1h writes without a published 1h rate stays unpriced.
-    split = usage.get("cache_creation")
-    evidenced_1h = isinstance(split, dict) and split.get("ephemeral_1h_input_tokens", 0) > 0
+def _tokens_for_price(usage: dict, price: ModelPrice, *, native_responses: bool) -> TokenUsage:
+    # Unsplit writes bill at the source's own 1-hour rate when it publishes one, else at its
+    # 5-minute rate. Native Responses reports no TTL, so its unsplit writes always bill at 5m.
     return TokenUsage.from_message_usage(
-        usage, uncovered_writes_1h=evidenced_1h or price.cache_write_1h is not None
+        usage,
+        uncovered_writes_1h=not native_responses and price.cache_write_1h is not None,
     )
 
 
@@ -199,11 +197,6 @@ def _price_usage_entry(
     native_responses = entry.get("native_responses", False)
     if type(native_responses) is not bool:
         return None
-    if native_responses and usage.get("cache_creation_input_tokens"):
-        priced_model = cached.get(model_key(served))
-        if priced_model is not None and priced_model[0].cache_write_1h is not None:
-            # Native Responses omits the TTL; an available 1-hour rate makes writes ambiguous.
-            return None
     has_tokens = any(TokenUsage.from_message_usage(usage))
     routed = entry.get("routed")
     if agent != "main" and not isinstance(routed, bool):
@@ -234,14 +227,9 @@ def _price_usage_entry(
     served_price, baseline_price = cached.get(served_key), cached.get(baseline_key)
     if served_price is None or baseline_price is None:
         return None
-    tokens = _tokens_for_price(usage, served_price[0])
+    tokens = _tokens_for_price(usage, served_price[0], native_responses=native_responses)
     actual = token_cost(served_price[0], tokens)
-    # Native Responses omits the TTL, so the baseline's unsplit writes keep the 5m default.
-    baseline_tokens = (
-        TokenUsage.from_message_usage(usage)
-        if native_responses
-        else _tokens_for_price(usage, baseline_price[0])
-    )
+    baseline_tokens = _tokens_for_price(usage, baseline_price[0], native_responses=native_responses)
     would_cost = token_cost(baseline_price[0], baseline_tokens)
     if actual is None or would_cost is None:
         return None
