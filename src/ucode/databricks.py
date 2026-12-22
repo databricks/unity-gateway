@@ -55,6 +55,7 @@ from ucode.constants import (
     API_OPENAI_RESPONSES,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+    UG_DATABRICKS_CLI_ENV_VAR,
 )
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os
@@ -1189,11 +1190,39 @@ def _read_databricks_cli_version(path: str) -> tuple[int, int, int] | None:
 _DISCOVERED_DATABRICKS_CLIS_ORDERED: list[tuple[str, tuple[int, int, int] | None]] | None = None
 
 
+def _configured_databricks_cli() -> str | None:
+    """``UG_DATABRICKS_CLI`` when it is an absolute path to an executable ``databricks``, else None.
+
+    The name must be ``databricks`` (any PATHEXT suffix on Windows) because helpers that only
+    receive its directory, such as the MDM runtime, find the CLI by that name.
+    """
+    configured = os.environ.get(UG_DATABRICKS_CLI_ENV_VAR)
+    if not configured:
+        return None
+    name = os.path.basename(configured)
+    if os.name == "nt":
+        name = os.path.splitext(name)[0].casefold()
+    if (
+        name == "databricks"
+        and os.path.isabs(configured)
+        and os.path.isfile(configured)
+        and (os.name == "nt" or os.access(configured, os.X_OK))
+    ):
+        return configured
+    _debug(
+        "databricks_cli",
+        f"{UG_DATABRICKS_CLI_ENV_VAR} is not an absolute path to an executable `databricks`",
+    )
+    return None
+
+
 def _discover_databricks_clis(
-    *, use_cache: bool = True
+    *, use_cache: bool = True, scan_path: bool = False
 ) -> list[tuple[str, tuple[int, int, int] | None]]:
     """Find distinct `databricks` binaries in the search locations, ordered best-first.
 
+    A ``UG_DATABRICKS_CLI`` executable that reports a version is the only result, and
+    nothing else is probed, unless ``scan_path`` also adds every CLI on PATH after it.
     Dedupes by ``os.path.realpath`` (first PATH-order occurrence wins), so the
     same binary reachable via more than one PATH entry is only probed once.
     Version is None when the candidate's ``--version`` errors or its output can't
@@ -1208,6 +1237,16 @@ def _discover_databricks_clis(
 
     seen_real: set[str] = set()
     discovered: list[tuple[str, tuple[int, int, int] | None]] = []
+    if configured := _configured_databricks_cli():
+        seen_real.add(os.path.realpath(configured))
+        version = _read_databricks_cli_version(configured)
+        if version is not None and not scan_path:
+            _DISCOVERED_DATABRICKS_CLIS_ORDERED = [(configured, version)]
+            return _DISCOVERED_DATABRICKS_CLIS_ORDERED
+        if version is None:
+            _debug("databricks_cli", f"{UG_DATABRICKS_CLI_ENV_VAR} reported no version")
+        discovered.append((configured, version))
+
     for path in _iter_databricks_executables():
         real = os.path.realpath(path)
         if real in seen_real:
@@ -1356,12 +1395,17 @@ def ensure_databricks_cli_version(
 ) -> None:
     discovery_was_cached = _DISCOVERED_DATABRICKS_CLIS_ORDERED is not None
     clis = _discover_databricks_clis()
-    if discovery_was_cached and not any(
+    configured = _configured_databricks_cli()
+    configured_only = configured is not None and [path for path, _ in clis] == [configured]
+    if (discovery_was_cached or configured_only) and not any(
         version is not None and version >= minimum for _, version in clis
     ):
         # Recheck an insufficient result before upgrading: a prior probe may have failed,
-        # or another process may have installed a CLI that meets this higher floor.
-        clis = _discover_databricks_clis(use_cache=False)
+        # another process may have installed a CLI that meets this higher floor, or PATH may
+        # have a newer CLI than UG_DATABRICKS_CLI.
+        if configured_only:
+            _debug("databricks_cli", f"{UG_DATABRICKS_CLI_ENV_VAR} is below {minimum}")
+        clis = _discover_databricks_clis(use_cache=False, scan_path=True)
     if not clis:
         raise RuntimeError("Failed to read Databricks CLI version.")
 
