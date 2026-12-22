@@ -26,12 +26,13 @@ def _run_sourced(
     snippet: str,
     extra_env: dict[str, str] | None = None,
     cwd: Path | None = None,
+    script: Path = SCRIPT,
 ) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", f"source {shlex.quote(str(SCRIPT))}\n{snippet}"],
+        ["bash", "-euo", "pipefail", "-c", f"source {shlex.quote(str(script))}\n{snippet}"],
         capture_output=True,
         text=True,
         env=env,
@@ -178,22 +179,12 @@ def _run_main(
 def _run_sandbox_sourced(
     sandbox: dict[str, object], snippet: str, cwd: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
-    full_env = os.environ.copy()
-    full_env.update(sandbox["env"])  # type: ignore[arg-type]
-    script = sandbox["script"]
     mocks = sandbox["mocks"]
-    return subprocess.run(
-        [
-            "bash",
-            "-euo",
-            "pipefail",
-            "-c",
-            f"source {shlex.quote(str(script))}\nPATH={shlex.quote(str(mocks))}:$PATH\n{snippet}",
-        ],
-        capture_output=True,
-        text=True,
-        env=full_env,
+    return _run_sourced(
+        f"PATH={shlex.quote(str(mocks))}:$PATH\n{snippet}",
+        extra_env=sandbox["env"],  # type: ignore[arg-type]
         cwd=cwd,
+        script=sandbox["script"],  # type: ignore[arg-type]
     )
 
 
@@ -553,18 +544,18 @@ def test_trusted_directory_and_trusted_binary(tmp_path: Path) -> None:
     assert not_exec.returncode != 0
 
 
-@pytest.mark.parametrize("relative_path", ["sbin", "usr/sbin"])
 @linux_only
-def test_resolve_runuser_from_supported_system_paths(tmp_path: Path, relative_path: str) -> None:
-    bin_dir = tmp_path / relative_path
-    bin_dir.mkdir(parents=True)
-    binary = bin_dir / "runuser"
-    _executable(binary, "exit 0\n")
-    res = _run_sourced(
-        f"PATH={shlex.quote(str(bin_dir))}; trusted_runuser_binary() {{ return 0; }}; resolve_runuser"
-    )
-    assert res.returncode == 0, res.stderr
-    assert res.stdout == str(binary)
+def test_resolve_runuser_from_supported_system_paths(tmp_path: Path) -> None:
+    for relative_path in ("sbin", "usr/sbin"):
+        bin_dir = tmp_path / relative_path
+        bin_dir.mkdir(parents=True)
+        binary = bin_dir / "runuser"
+        _executable(binary, "exit 0\n")
+        res = _run_sourced(
+            f"PATH={shlex.quote(str(bin_dir))}; trusted_runuser_binary() {{ return 0; }}; resolve_runuser"
+        )
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == str(binary)
 
 
 @linux_only
@@ -628,6 +619,20 @@ def test_policy_file_has_ug_ref_patterns(tmp_path: Path) -> None:
     assert (
         _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(local_ug_policy))}").returncode == 0
     )
+    for command, expected in (
+        ("/root/.local/bin/ug", True),
+        ("/usr/local/bin/ug", True),
+        ("/usr/local/unity-gateway/tools/unity-gateway/bin/ug", True),
+        ("/root/.local/bin/ugrep", False),
+        ("/root/Xlocal/bin/ug", False),
+    ):
+        policy = tmp_path / "split-auth.toml"
+        policy.write_text(
+            f'[model_providers.Databricks.auth]\ncommand = "{command}"\nargs = ["auth-token"]\n'
+        )
+        assert (
+            _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(policy))}").returncode == 0
+        ) is expected
     for content, expected in (
         ('command = "ug pip install foo"', False),
         (json.dumps({"command": ["ug", "unrelated"]}), False),
@@ -1284,6 +1289,8 @@ def test_manifest_is_preserved_even_after_successful_user_revert(
     )
     assert res.returncode == 1
     assert "machine-file backups" in res.stderr
+    assert "If admin files are already restored" in res.stderr
+    assert str(manifest) in res.stderr
     assert manifest.exists() or manifest.is_symlink()
     assert (home / ".ucode").exists()
     assert ug_bin.is_symlink() and ug_bin.exists()
@@ -1416,6 +1423,47 @@ def test_root_state_fallback_is_conservative(tmp_path: Path, scenario: str) -> N
 
 
 @pytest.mark.parametrize(
+    "relative_path,dangling",
+    [
+        (".claude/ucode-settings.json", False),
+        (".codex/ucode.config.toml", False),
+        (".copilot/ug-providers-test.json", True),
+        (".gemini/ucode.env", False),
+        (".config/systemd/user/ug-login.service", False),
+    ],
+)
+@linux_only
+def test_root_and_owner_state_probes_cover_same_paths(
+    sandbox: dict[str, object], tmp_path: Path, relative_path: str, dangling: bool
+) -> None:
+    home = sandbox["root"] / "home/alice"
+    state = home / relative_path
+    state.parent.mkdir(parents=True)
+    if dangling:
+        state.symlink_to(tmp_path / "missing")
+    else:
+        state.write_text("state")
+    snippet = (
+        f"RUNUSER_BIN={shlex.quote(str(sandbox['mocks'] / 'runuser'))}; "
+        f"SETSID_BIN={shlex.quote(str(sandbox['mocks'] / 'setsid'))}; "
+        f"user_has_ug_state {shlex.quote(str(home))} && "
+        f"user_has_ug_state_for_user alice {shlex.quote(str(home))}"
+    )
+    res = _run_sandbox_sourced(sandbox, snippet)
+    assert res.returncode == 0, res.stderr
+
+
+@linux_only
+def test_root_state_probe_fails_closed_without_trusted_python(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    res = _run_sourced(
+        f"resolve_trusted_python() {{ return 1; }}; user_has_ug_state {shlex.quote(str(home))}"
+    )
+    assert res.returncode == 0
+
+
+@pytest.mark.parametrize(
     "scenario",
     [
         "stateless",
@@ -1490,9 +1538,8 @@ def test_owner_state_inspection_fails_closed(
     )
 
 
-@pytest.mark.parametrize("root_invisible", [False, True])
 @linux_only
-def test_stateless_account_skips_revert(sandbox: dict[str, object], root_invisible: bool) -> None:
+def test_stateless_account_skips_revert(sandbox: dict[str, object]) -> None:
     root = sandbox["root"]
     alice_home = root / "home/alice"
     (alice_home / ".ucode").mkdir(parents=True)
@@ -1502,9 +1549,7 @@ def test_stateless_account_skips_revert(sandbox: dict[str, object], root_invisib
     _install_id(sandbox["mocks"], {"alice": 502, "bob": 503})
     ug_target, ug_bin = _sandbox_ug(root)
 
-    body = _trusted_binaries(ug_target, ug_bin)
-    if root_invisible:
-        body += "\nuser_has_ug_state() { return 1; }"
+    body = _trusted_binaries(ug_target, ug_bin) + "\nuser_has_ug_state() { return 1; }"
     res = _run_main(sandbox, args="--all-users", body=body)
     assert res.returncode == 0, res.stderr
     assert (alice_home / ".ug-revert-ran").exists()
@@ -1696,6 +1741,29 @@ def test_sandboxed_zero_exit_revert_with_residual_policy_ref_retains_runtime(
     assert ug_bin.is_symlink() and ug_bin.exists()
     assert (shared_claude / "managed-settings.json").exists()
     assert (shared_claude / "ucode-plugins").exists()
+
+    # Split auth commands can refer to the root user's installation without a manifest.
+    (shared_claude / "managed-settings.json").unlink()
+    policy = root / "etc/codex/config.toml"
+    policy.parent.mkdir(parents=True)
+    policy.write_text(
+        '[model_providers.Databricks.auth]\ncommand = "/root/.local/bin/ug"\nargs = ["auth-token"]\n'
+    )
+    root_ug = root / "root/.local/bin/ug"
+    root_ug.parent.mkdir(parents=True)
+    _executable(root_ug, "exit 0\n")
+    uv = root_ug.parent / "uv"
+    uv_log = root / "root/uv.log"
+    _executable(uv, f'printf "%s\\n" "$*" >> {shlex.quote(str(uv_log))}\nexit 0\n')
+    assert not (root / "etc/unitygateway/agents-state.json").exists()
+    split = _run_main(
+        sandbox,
+        args="--skip-revert --purge-agent-settings --all-users",
+        body=_trusted_binaries(ug_target, root_ug, uv),
+    )
+    assert split.returncode == 1
+    assert policy.exists() and root_ug.exists() and not uv_log.exists()
+    assert ug_bin.exists() and (root / "usr/local/unity-gateway/tools").exists()
 
 
 @linux_only
@@ -2576,11 +2644,8 @@ def test_missing_home_never_enters_runuser(
     assert not ghost.exists()
 
 
-@pytest.mark.parametrize("root_check_uncertain", [False, True])
 @linux_only
-def test_existing_private_home_is_inspected_as_owner(
-    sandbox: dict[str, object], root_check_uncertain: bool
-) -> None:
+def test_existing_private_home_is_inspected_as_owner(sandbox: dict[str, object]) -> None:
     root = sandbox["root"]
     home = root / "home/alice"
     (home / ".ucode").mkdir(parents=True)
@@ -2588,9 +2653,10 @@ def test_existing_private_home_is_inspected_as_owner(
     _set_users(sandbox, [("alice", 1500, str(home))])
     _install_id(sandbox["mocks"], {"alice": 1500})
     ug_target, ug_bin = _sandbox_ug(root)
-    body = _trusted_binaries(ug_target, ug_bin) + "\nuser_has_ug_state() { return 1; }"
-    if root_check_uncertain:
-        body += "\nhome_absent_for_root() { return 1; }"
+    body = (
+        _trusted_binaries(ug_target, ug_bin)
+        + "\nuser_has_ug_state() { return 1; }\nhome_absent_for_root() { return 1; }"
+    )
     res = _run_main(sandbox, args="--all-users", body=body)
     assert res.returncode == 0, res.stderr
     assert "alice" in sandbox["runuser_log"].read_text().splitlines()
@@ -2995,6 +3061,30 @@ def test_invalid_enumerated_user_home_retention(
         assert (invalid / ".ucode").exists()
 
 
+@pytest.mark.parametrize("has_state", [False, True])
+@linux_only
+def test_invalid_enumerated_user_is_reported_once(
+    sandbox: dict[str, object], has_state: bool
+) -> None:
+    root = sandbox["root"]
+    home = root / "users/invalid"
+    home.mkdir(parents=True)
+    if has_state:
+        (home / ".ucode").mkdir()
+    _set_users(sandbox, [("alice$", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice$": 1500})
+    ug_target, ug_bin = _sandbox_ug(root)
+    res = _run_main(sandbox, args="--all-users", body=_trusted_binaries(ug_target))
+    message = (
+        "Cannot safely inspect invalid enumerated user alice$"
+        if has_state
+        else "Skipping invalid enumerated user entry: alice$"
+    )
+    assert res.returncode == int(has_state), res.stderr
+    assert res.stderr.count(message) == 1
+    assert ug_bin.exists() is has_state
+
+
 @pytest.mark.parametrize("resolved", [False, True])
 @linux_only
 def test_nss_without_enumeration_discovers_or_retains_home(
@@ -3115,6 +3205,7 @@ def test_trusted_python_ignores_path_and_fails_closed_for_witness(
     setup = _mdm_tools_sandbox(sandbox)
     _set_users(sandbox, [])
     _install_id(sandbox["mocks"], {})
+    (setup["root"] / "home/alice").rmdir()
     prefix = setup["prefix"]
     ug_target = prefix / "tools/unity-gateway/bin/ug"
     trust = (

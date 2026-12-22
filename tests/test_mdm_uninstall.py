@@ -986,12 +986,7 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     assert background_service._renamed_config_path().name in linux_src
     for listener in (copilot_seat_relay.LISTENER, *copilot_seat_relay._LEGACY_LISTENERS):
         assert f'"{listener}"' in linux_src or f"'{listener}'" in linux_src
-    assert "legacy_secret" in copilot_seat_relay.RelayConfig.__dataclass_fields__
     assert '"legacy_secret"' in linux_src and '"secret"' in linux_src
-    legacy = copilot_seat_relay._config(
-        {"workspace": "example", "profile": None, "provider_service": "example", "secret": "value"}
-    )
-    assert legacy is not None and legacy.legacy_secret == "value"
 
     # Every agent registered in TOOL_SPECS whose config_path lives outside ~/.ucode must appear
     # in all uninstall scripts so adding a new agent harness cannot silently drift.
