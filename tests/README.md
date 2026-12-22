@@ -2063,8 +2063,10 @@ only from its remote TUI. `test_codex_metadata.py` checks native off with feedba
 required, latest-user-instruction capture, per-turn metadata and validation-warning
 lifecycle across the adapted entry points. Native `--worktree` preparation has no
 faithful remote equivalent: `test_cli.py` requires an explicit warning and an
-unrouted native launch with its arguments preserved. Image arguments accept
-multiple paths.
+unrouted native launch with its arguments preserved. Split image options consume
+multiple paths. Attached image values leave the next command or prompt intact.
+New chats in the same workspace retain added directories. Subsequent resumes and
+forks keep their own workspace roots and permission choices.
 Help/version flags and both remote-attachment spellings bypass routing, including
 when forwarded after UG's `--`; option-only suffixes are not mistaken for prompts.
 The launch-policy matrix uses one native model spelling per tool; shared parser,

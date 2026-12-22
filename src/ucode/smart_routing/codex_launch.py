@@ -19,7 +19,7 @@ class CodexLaunch:
     additional_dirs: list[str] = field(default_factory=list)
     permission_params: dict[str, Any] = field(default_factory=dict)
     permission_config: dict[str, Any] = field(default_factory=dict)
-    applied: bool = field(default=False, init=False)
+    initial_cwd: str | None = field(default=None, init=False)
 
     def set_permission_config(self, key: str, value: Any) -> None:
         for parent in self.permission_config:
@@ -154,22 +154,29 @@ class CodexLaunch:
         self, message: dict, request: Callable[[str, dict], Awaitable[dict]]
     ) -> None:
         method, params = message.get("method"), message.get("params")
-        if (
-            self.applied
-            or method not in {"thread/start", "thread/resume", "thread/fork"}
-            or not isinstance(params, dict)
+        if method not in {"thread/start", "thread/resume", "thread/fork"} or not isinstance(
+            params, dict
         ):
             return
-        if method != "thread/start":
+        cwd = params.get("cwd") or os.getcwd()
+        if self.initial_cwd is not None:
+            # Later resumes and forks own their roots and permission choices.
+            if (
+                method != "thread/start"
+                or not self.additional_dirs
+                or cwd != self.initial_cwd
+                or params.get("runtimeWorkspaceRoots") is not None
+            ):
+                return
+        elif method != "thread/start":
             if self.permission_config:
                 params["config"] = {**(params.get("config") or {}), **self.permission_config}
             params.update(self.permission_params)
             if "sandbox" in self.permission_params:
                 params.pop("permissions", None)
         if not self.additional_dirs:
-            self.applied = True
+            self.initial_cwd = cwd
             return
-        cwd = params.get("cwd") or os.getcwd()
         effective = (await request("config/read", {"cwd": cwd, "includeLayers": False})).get(
             "config", {}
         )
@@ -181,4 +188,4 @@ class CodexLaunch:
         params["runtimeWorkspaceRoots"] = list(
             dict.fromkeys(os.path.abspath(os.path.join(cwd, root)) for root in roots)
         )
-        self.applied = True
+        self.initial_cwd = cwd

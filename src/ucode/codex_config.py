@@ -305,7 +305,7 @@ def is_codex_interactive_launch(tool_args: list[str]) -> bool:
                 if index == len(tool_args) or tool_args[index].startswith("-"):
                     return False
                 index += 1
-            if flag in CODEX_MULTI_VALUE_OPTIONS:
+            if flag in CODEX_MULTI_VALUE_OPTIONS and not separator:
                 while index < len(tool_args) and not tool_args[index].startswith("-"):
                     index += 1
         elif not session and (not arg.startswith("-") or arg == "-"):

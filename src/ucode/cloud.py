@@ -1521,7 +1521,7 @@ def _codex_command_index(args: list[str]) -> int | None:
         flag, separator, _ = arg.partition("=")
         if flag in value_options:
             index += 1 if separator else 2
-            if flag in CODEX_MULTI_VALUE_OPTIONS:
+            if flag in CODEX_MULTI_VALUE_OPTIONS and not separator:
                 while index < len(args) and not args[index].startswith("-"):
                     index += 1
         elif arg in switches:

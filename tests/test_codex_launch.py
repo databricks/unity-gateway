@@ -108,6 +108,29 @@ def test_later_native_navigation_keeps_its_own_permission_selection():
     assert later["params"] == {"sandbox": "workspace-write"}
 
 
+def test_new_chat_keeps_added_directory_only_in_the_launch_workspace(tmp_path):
+    launch = CodexLaunch.parse(["--add-dir=extra", "--sandbox", "read-only", "resume", "saved"])
+
+    async def config_read(*args):
+        return {"config": {}}
+
+    def send(method, **overrides):
+        params = {"cwd": str(tmp_path), **overrides}
+        asyncio.run(launch.before_tui({"method": method, "params": params}, config_read))
+        return params
+
+    assert send("thread/resume")["sandbox"] == "read-only"
+    assert send("thread/start", sandbox="workspace-write") == {
+        "cwd": str(tmp_path),
+        "sandbox": "workspace-write",
+        "runtimeWorkspaceRoots": [str(tmp_path), str(tmp_path / "extra")],
+    }
+    assert "runtimeWorkspaceRoots" not in send("thread/start", cwd=str(tmp_path / "other"))
+    assert send("thread/start", runtimeWorkspaceRoots=[])["runtimeWorkspaceRoots"] == []
+    for method in ("thread/resume", "thread/fork"):
+        assert send(method) == {"cwd": str(tmp_path)}
+
+
 def test_permission_table_assignments_preserve_native_replacement_order():
     launch = CodexLaunch.parse(
         [
