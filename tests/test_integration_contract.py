@@ -1423,7 +1423,9 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
 
 def test_latest_harness_cuj_installs_all_source_contract_prerequisites():
     workflow = _workflow("harness-latest.yml")
-    step = workflow.split("      - name: Install ug and latest agent CLIs for opted-in CUJs\n", 1)[1]
+    step = workflow.split("      - name: Install ug and latest agent CLIs for opted-in CUJs\n", 1)[
+        1
+    ]
     script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
     bash = shutil.which("bash")
     assert bash is not None
