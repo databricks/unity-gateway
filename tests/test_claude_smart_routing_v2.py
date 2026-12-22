@@ -6090,11 +6090,9 @@ def test_savings_refresh_prices_a_catalog_qualified_claude_root(tmp_path, monkey
     )
 
 
-def test_savings_refresh_does_not_price_direct_hosted_alias_from_another_source(
-    tmp_path, monkeypatch
-):
-    root = "system.ai.databricks-claude-opus-5-5"
-    canonical = "system.ai.claude-opus-5-5"
+def test_savings_refresh_does_not_price_from_another_hosted_source(tmp_path, monkeypatch):
+    root = "system.ai.claude-opus-5-5"
+    other = "system.ai.claude-sonnet-5"
     path = tmp_path / "prices.json"
     queried = []
 
@@ -6102,7 +6100,7 @@ def test_savings_refresh_does_not_price_direct_hosted_alias_from_another_source(
         queried.extend(names)
         return [
             {
-                "model_service": canonical,
+                "model_service": other,
                 "costs": [
                     {
                         "unit": "USD",

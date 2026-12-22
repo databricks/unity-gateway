@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ucode import databricks
+from ucode import databricks, metrics
 from ucode.constants import (
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
@@ -505,6 +505,26 @@ def test_query_endpoint_404_does_not_invent_a_custom_price(
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_rate_outage_reports_refresh_fallback(events, monkeypatch, metrics_recorder):
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_a, **_kw: ([], "HTTP 503"))
+    result = v2._refresh_savings_prices(
+        WORKSPACE, "existing-token", ["system.ai.example"], events.prices
+    )
+    assert result is v2.RefreshResult.API_FAILED
+    errors = [
+        (workspace, attrs)
+        for workspace, metric, _value, attrs in metrics_recorder.pending
+        if metric == metrics.UG_CLI_ERROR
+        and attrs.get("operation") == metrics.SAVINGS_PRICE_REFRESH_OPERATION
+    ]
+    assert len(errors) == 1
+    workspace, attrs = errors[0]
+    assert workspace == WORKSPACE
+    assert attrs["continued_with_fallback"] is True
+    assert attrs["error_code"] == "http_503"
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
 def test_legacy_alias_price_is_unavailable_during_rate_outage(events, monkeypatch):
     custom = "team.models.worker"
     payload = json.loads(events.prices.read_text())
@@ -524,26 +544,28 @@ def test_legacy_alias_price_is_unavailable_during_rate_outage(events, monkeypatc
     assert custom not in pricing.read_price_cache_keys(events.prices)
 
 
-@pytest.mark.parametrize("custom", ["team.models.worker", "team.providers.example.worker"])
+@pytest.mark.parametrize(
+    "source", ["system.ai.hosted", "team.models.worker", "team.providers.example.worker"]
+)
 @pytest.mark.parametrize("answer", ["omitted", "empty"])
-def test_legacy_fallback_keeps_own_price_until_query_answers(tmp_path, monkeypatch, custom, answer):
+def test_legacy_fallback_keeps_own_price_until_query_answers(tmp_path, monkeypatch, source, answer):
     path = tmp_path / "prices.json"
     price = ModelPrice(input=Decimal(1), output=Decimal(2))
-    write_price_cache(path, {custom: price})
+    write_price_cache(path, {source: price})
     original = pricing.read_price_cache_with_expiry(path)
     monkeypatch.setattr(databricks, "_http_post_json", lambda *_a, **_kw: (None, "HTTP 404"))
     monkeypatch.setattr(
         databricks, "_http_get_json", lambda *_a, **_kw: ({"model_service_rates": []}, None)
     )
-    v2._refresh_savings_prices(WORKSPACE, "token", [custom, "system.ai.hosted"], path)
+    v2._refresh_savings_prices(WORKSPACE, "token", [source], path)
     assert pricing.read_price_cache_with_expiry(path) == original
-    entries = [] if answer == "omitted" else [{"model_source": custom, "costs": []}]
+    entries = [] if answer == "omitted" else [{"model_source": source, "costs": []}]
     monkeypatch.setattr(
         databricks, "_http_post_json", lambda *_a, **_kw: ({"endpoint_rates": entries}, None)
     )
-    v2._refresh_savings_prices(WORKSPACE, "token", [custom], path)
-    assert pricing.model_key(custom) not in (read_price_cache(path) or {})
-    assert pricing.model_key(custom) in pricing.read_price_cache_keys(path)
+    v2._refresh_savings_prices(WORKSPACE, "token", [source], path)
+    assert pricing.model_key(source) not in (read_price_cache(path) or {})
+    assert pricing.model_key(source) in pricing.read_price_cache_keys(path)
 
 
 @pytest.mark.parametrize("service", ["glm-5.3.1-flash", "kimi-k3.1.2"])
@@ -1511,7 +1533,7 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     started = threading.Event()
     stop = threading.Event()
     finished = threading.Event()
-    get_paths = []
+    post_paths = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -1520,7 +1542,7 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
                 self.send_response(204)
                 self.end_headers()
                 return
-            get_paths.append(self.path)
+            post_paths.append(self.path)
             self.send_response(200)
             self.end_headers()
             started.set()
@@ -1549,7 +1571,7 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     workspace = f"http://127.0.0.1:{server.server_port}"
     try:
         # Keep one-time HTTP client initialization outside the short refresh budget.
-        _, reason = databricks._http_post_json(f"{workspace}/warmup", "token", {})
+        databricks._http_post_json(f"{workspace}/warmup", "token", {})
         before = time.monotonic()
         with v2._codex_savings_launch(
             {"workspace": workspace},
@@ -1565,7 +1587,7 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
             # rates responses that keep sending bytes.
             assert elapsed < 1
             assert started.wait(1)
-            assert get_paths == [databricks._ENDPOINT_RATES_QUERY_API_PATH]
+            assert post_paths == [databricks._ENDPOINT_RATES_QUERY_API_PATH]
         assert refresh is not None
         # End the trickling response before teardown so the abandoned refresh finishes and
         # cannot publish after close or leak into later tests.
