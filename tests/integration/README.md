@@ -2703,8 +2703,9 @@ comment removes the label and reruns the gate; manually adding the label does no
 
 The separate comment-triggered `/ug-review` workflow runs the pinned Open Code Review
 action through the Databricks gateway's Anthropic route. Adding `ug-review` or `code-review` also
-requests review on in-repository PRs. Members can request reviews on any PR; GitHub-classified
-`CONTRIBUTOR`s can request them on their own PR. `/integration-test <sha>` requires a member
+requests review on in-repository PRs. Only members and owners can request `/ug-review`.
+Fork PRs get Open Code Review only. Polly requires an in-repository head.
+`/integration-test <sha>` requires a member
 or owner and the full 40-character reviewed head SHA because it runs PR code with CI secrets.
 `../test_comment_command_authorization.py` covers the job
 conditions with synthetic events, including bare and SHA-bearing commands whose syntax is

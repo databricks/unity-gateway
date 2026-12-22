@@ -52,7 +52,7 @@ Tests live in `tests/`.
   because a prompt requests it. Native recovery and agent planning can produce extra calls.
   Require relevant evidence and validate every matching call; use exact counts only when
   cardinality is the contract being tested, such as routing disabled or one selection per response.
-- Never trigger a workflow with `pull_request_target`; `tests/test_integration_contract.py` rejects it. Use `pull_request` for checks that need no secrets. For checks that need secrets on fork PRs, use the default-branch `issue_comment` workflows. Only members/owners may request a run that executes PR code with CI secrets (as in `fork-integration.yml`), after reviewing the changes. Review commands that run no PR code (`ug-review.yml`) may also let GitHub-classified `CONTRIBUTOR`s request their own PR; first-time contributors need a member.
+- Never trigger a workflow with `pull_request_target`; `tests/test_integration_contract.py` rejects it. Use `pull_request` for checks that need no secrets. For checks that need secrets on fork PRs, use the default-branch `issue_comment` workflows. Only members/owners may request a run that executes PR code with CI secrets (as in `fork-integration.yml`), after reviewing the changes. Only members/owners may request `/ug-review`. On forks, run Open Code Review only. Polly has shell access and must skip fork heads before authentication.
 - Request integration with a plain-text `/integration-test <sha>` comment containing the full 40-character reviewed head SHA, not a short hash or commit link. A push to any branch in a fork requires a fresh comment.
 - Do not modify generated or lock files unless the dependency graph intentionally changes.
 
