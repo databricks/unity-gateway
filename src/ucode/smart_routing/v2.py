@@ -713,8 +713,8 @@ def _refresh_savings_prices(
         fetched = reason is None and not unavailable
         if fetched and on_answered is not None:
             on_answered()
-        # The hosted alias rate carries the billing model that native cache-write
-        # accounting needs, so a resolvable service keeps it over an own query rate.
+        # The hosted alias rate carries the verified billing model, so a resolvable
+        # service keeps it over an own query rate and can be retained across outages.
         for name, model in aliases.items():
             if (price := by_model.get(pricing.model_key(model))) is not None:
                 prices[name] = replace(price, billing_model=model)

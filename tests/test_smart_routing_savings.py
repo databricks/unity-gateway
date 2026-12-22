@@ -306,28 +306,19 @@ class TestUsageSavings:
         ) == saved("$0.18", "60%")
 
     @pytest.mark.parametrize(
-        ("served", "split", "billing_model"),
+        "split",
         [
-            ("anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra", None, None),
-            ("anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra[1m]", {}, None),
-            (
-                "anthropic-aigw-12e8d1ee-system.ai.gpt-5-6-sol",
-                {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0},
-                None,
-            ),
-            # The hosted billing model, not the custom service's name, picks the write tier.
-            ("ai_devtools_prod.default.chat-turbo", None, "system.ai.databricks-gpt-6-1-terra"),
+            None,
+            {},
+            {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0},
         ],
     )
     def test_uncovered_cache_writes_use_each_models_available_rates(
-        self, tmp_path, price_cache, served, split, billing_model
+        self, tmp_path, price_cache, split
     ):
-        rates = ModelPrice(
-            input=Decimal("1"),
-            output=Decimal("5"),
-            cache_write_5m=Decimal("1.25"),
-            billing_model=billing_model,
-        )
+        # The write tier comes from the published rates, not the served name.
+        served = "anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra"
+        rates = ModelPrice(input=Decimal("1"), output=Decimal("5"), cache_write_5m=Decimal("1.25"))
         pricing.write_price_cache(price_cache, {served: rates})
         counts = {
             "input_tokens": 1_000,
@@ -365,10 +356,7 @@ class TestUsageSavings:
             price_cache,
             {
                 served: ModelPrice(
-                    input=Decimal("3"),
-                    cache_read=Decimal("0.15"),
-                    cache_write_5m=Decimal("3"),
-                    billing_model="system.ai.databricks-gemini-4-neon",
+                    input=Decimal("3"), cache_read=Decimal("0.15"), cache_write_5m=Decimal("3")
                 )
             },
         )
@@ -412,7 +400,7 @@ class TestUsageSavings:
             "cache_creation_input_tokens": 20_000,
             "cache_creation": {
                 "ephemeral_1h_input_tokens": 5_000,
-                "ephemeral_5m_input_tokens": 10_000,
+                "ephemeral_5m_input_tokens": 15_000,
             },
         }
         path = write_usage(tmp_path, [entry("a1", OPUS_ID, served, counts)])
@@ -424,10 +412,10 @@ class TestUsageSavings:
             input=Decimal("1"), cache_write_5m=Decimal("1.25"), cache_write_1h=Decimal("2")
         )
         pricing.write_price_cache(price_cache, {served: rates})
-        # Hosted GPT bills even the uncovered 5k writes at base; Opus bills them at 1h.
+        # The split covers every write, so each tier bills at its own model's rate.
         assert savings.usage_savings(path, price_cache=price_cache, baseline_session_start=False)[
             :2
-        ] == (Decimal("0.13375"), Decimal("0.1625"))
+        ] == (Decimal("0.115"), Decimal("0.14375"))
         pricing.write_price_cache(
             price_cache, {served: ModelPrice(input=Decimal("1"), cache_write_1h=Decimal("2"))}
         )
@@ -752,7 +740,7 @@ class TestPricerCommand:
         monkeypatch.setenv("ENABLE_SMART_ROUTING_SAVINGS", "1")
         monkeypatch.delenv("UCODE_SESSION_ENV_FILE", raising=False)
 
-        assert savings.main([*argv[4:], "--usage", str(usage)]) == 0
+        assert savings.main([*argv[argv.index("--price-cache") :], "--usage", str(usage)]) == 0
 
         # The per-model tiers and costs are covered by the cache-write tests above; this end-to-end
         # run checks endpoint-rate pricing plus the request-history rows.

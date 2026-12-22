@@ -175,18 +175,14 @@ class _EntryPrice:
     tokens: TokenUsage
 
 
-def _bills_base_cache_writes(price: ModelPrice, model: str) -> bool:
-    """Hosted GPT and Gemini bill uncovered cache writes at the base rate; 1h caching is
-    Claude-only, and unknown families stay unpriced rather than guessed at the 5m rate."""
-    hosted = (price.billing_model or model).lower()
-    return "gpt" in hosted or "gemini" in hosted
-
-
-def _tokens_for_price(usage: dict, price: ModelPrice, model: str) -> TokenUsage:
-    # A published 1h rate is billing config, not proof of 1h caching: the hosted model's family
-    # picks the tier, so a Claude model lacking the 1h rate stays unpriced instead of undercounting.
+def _tokens_for_price(usage: dict, price: ModelPrice) -> TokenUsage:
+    # The response's own TTL breakdown, never the model name, picks the unsplit-write tier:
+    # 1h when the breakdown reports 1h tokens or the model publishes a 1h rate, else the API's
+    # 5m default. A model evidencing 1h writes without a published 1h rate stays unpriced.
+    split = usage.get("cache_creation")
+    evidenced_1h = isinstance(split, dict) and split.get("ephemeral_1h_input_tokens", 0) > 0
     return TokenUsage.from_message_usage(
-        usage, uncovered_writes_1h=not _bills_base_cache_writes(price, model)
+        usage, uncovered_writes_1h=evidenced_1h or price.cache_write_1h is not None
     )
 
 
@@ -238,13 +234,13 @@ def _price_usage_entry(
     served_price, baseline_price = cached.get(served_key), cached.get(baseline_key)
     if served_price is None or baseline_price is None:
         return None
-    tokens = _tokens_for_price(usage, served_price[0], served_key)
+    tokens = _tokens_for_price(usage, served_price[0])
     actual = token_cost(served_price[0], tokens)
     # Native Responses omits the TTL, so the baseline's unsplit writes keep the 5m default.
     baseline_tokens = (
         TokenUsage.from_message_usage(usage)
         if native_responses
-        else _tokens_for_price(usage, baseline_price[0], baseline_key)
+        else _tokens_for_price(usage, baseline_price[0])
     )
     would_cost = token_cost(baseline_price[0], baseline_tokens)
     if actual is None or would_cost is None:
