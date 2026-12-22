@@ -1176,7 +1176,7 @@ def test_session_start_retries_a_transient_validation_timeout(
 
 
 def _spawn_validation_diagnostics(
-    verdict_path, started, returned, settled, cached_at_return, events
+    verdict_path, started, returned, workers_checked, cached_at_return, events
 ):
     verdict = config_io.read_json_safe(verdict_path)
     reasons = {
@@ -1202,7 +1202,7 @@ def _spawn_validation_diagnostics(
             "test": "cowork_spawn_validation_timeout",
             "unavailable": ["job_url", "request_id"],
             "hook_return_ms": round((returned - started) * 1000),
-            "worker_settled_ms": round((settled - started) * 1000),
+            "workers_checked_ms": round((workers_checked - started) * 1000),
             "cache_at_hook_return": cached_at_return,
             "verdict_category": category,
             "validation_events_ms": [
@@ -1236,6 +1236,9 @@ def test_spawn_validation_diagnostics_are_bounded_and_private(tmp_path):
     assert parsed["unavailable"] == ["job_url", "request_id"]
     assert parsed["validation_events_ms"] == [["request_received", 100]]
     assert "secret" not in detail
+    events = [("request_received", 10.1)] * 11
+    event_detail = json.loads(_spawn_validation_diagnostics(verdict, 10, 10.2, 10.3, False, events))
+    assert len(event_detail["validation_events_ms"]) == 10
     failed = _safe_spawn_validation_diagnostics(
         verdict, 10, 10.2, 10.3, False, [("request_received", None)]
     )
@@ -1288,6 +1291,7 @@ def test_spawn_validation_timeout_is_not_retried(
         if worker.name == "ug-route-deadline":
             worker.join(timeout=5)
             assert not worker.is_alive()
+    workers_checked = time.monotonic()
     assert not [
         labels
         for _, labels in metric_observations(metrics_recorder, routing.metrics.HTTP_RETRY_COUNT)
@@ -1299,7 +1303,7 @@ def test_spawn_validation_timeout_is_not_retried(
         verdict_path,
         started,
         returned,
-        time.monotonic(),
+        workers_checked,
         cached_at_return,
         stalls["validation_events"],
     )
