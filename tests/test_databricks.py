@@ -6322,6 +6322,13 @@ class TestConfiguredDatabricksCli:
 
         assert databricks_cli_path() == self.on_path
 
+    def test_unversioned_configured_cli_stays_installed(self, tmp_path, monkeypatch):
+        cli = self._configure(tmp_path, monkeypatch, "not a version")
+        monkeypatch.setenv("PATH", str(tmp_path / "configured"))
+
+        assert databricks_cli_installed() is True
+        assert databricks_cli_path() == cli
+
     def test_configured_cli_below_minimum_falls_back_to_path(self, tmp_path, monkeypatch):
         self._configure(tmp_path, monkeypatch, "Databricks CLI v0.299.2")
         installer = Mock(side_effect=AssertionError("PATH already has a new enough CLI"))

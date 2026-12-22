@@ -1239,13 +1239,13 @@ def _discover_databricks_clis(
     discovered: list[tuple[str, tuple[int, int, int] | None]] = []
     if configured := _configured_databricks_cli():
         seen_real.add(os.path.realpath(configured))
-        if (version := _read_databricks_cli_version(configured)) is None:
-            _debug("databricks_cli", f"{UG_DATABRICKS_CLI_ENV_VAR} reported no version")
-        elif not scan_path:
+        version = _read_databricks_cli_version(configured)
+        if version is not None and not scan_path:
             _DISCOVERED_DATABRICKS_CLIS_ORDERED = [(configured, version)]
             return _DISCOVERED_DATABRICKS_CLIS_ORDERED
-        else:
-            discovered.append((configured, version))
+        if version is None:
+            _debug("databricks_cli", f"{UG_DATABRICKS_CLI_ENV_VAR} reported no version")
+        discovered.append((configured, version))
 
     for path in _iter_databricks_executables():
         real = os.path.realpath(path)
