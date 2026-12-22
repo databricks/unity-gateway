@@ -2258,11 +2258,27 @@ class TestAuthTokenUsesSavedChoices:
         monkeypatch.setattr(
             cli_mod.custom_oauth,
             "get_custom_client_token",
-            lambda workspace, **k: calls.append(("custom", k["client_id"], k["profile"])) or "t",
+            lambda workspace, **k: (
+                calls.append(("custom", k["client_id"], k["profile"], k["use_saved_cli_profile"]))
+                or "t"
+            ),
         )
         result = CliRunner().invoke(cli_mod.app, ["auth-token", "--host", host])
         assert result.exit_code == 0, result.output
         return calls
+
+    @staticmethod
+    def _custom_oauth_state(**custom) -> dict:
+        return {
+            "workspace": WS,
+            "profile": "plain",
+            "custom_oauth": {
+                "client_id": "cid",
+                "redirect_url": "http://localhost:8020",
+                "scopes": ["all-apis", "offline_access"],
+                **custom,
+            },
+        }
 
     def test_matching_host_uses_saved_profile(self, monkeypatch):
         calls = self._invoke(monkeypatch, {"workspace": WS, "profile": "mine"}, WS + "/")
@@ -2280,18 +2296,37 @@ class TestAuthTokenUsesSavedChoices:
         assert calls == [("token", None)]
 
     def test_matching_host_uses_saved_custom_oauth(self, monkeypatch):
-        state = {
-            "workspace": WS,
-            "profile": "plain",
-            "custom_oauth": {
-                "client_id": "cid",
-                "redirect_url": "http://localhost:8020",
-                "scopes": ["all-apis"],
-                "profile": "oauth-profile",
-            },
-        }
+        state = self._custom_oauth_state(profile="oauth-profile")
         calls = self._invoke(monkeypatch, state, WS)
-        assert calls == [("custom", "cid", "oauth-profile")]
+        assert calls == [("custom", "cid", "oauth-profile", True)]
+
+    def test_saved_custom_oauth_without_a_profile_keeps_the_sdk_login(self, monkeypatch):
+        calls = self._invoke(monkeypatch, self._custom_oauth_state(), WS)
+        assert calls == [("custom", "cid", "plain", False)]
+
+    def test_saved_custom_oauth_profile_reads_the_cli_login_without_the_env_var(self, monkeypatch):
+        # Codex and Claude run this helper with their own environment, not the one ug was
+        # configured in, so ENABLE_CUSTOM_OAUTH_FROM_CLI is usually unset here.
+        from databricks.sdk import oauth as sdk_oauth
+
+        monkeypatch.delenv(cli_mod.custom_oauth.CUSTOM_OAUTH_CLI_ENV_VAR, raising=False)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: self._custom_oauth_state(profile="p"))
+        monkeypatch.setattr(cli_mod, "published_agent_config_used", lambda: True)
+        calls: list = []
+        monkeypatch.setattr(
+            cli_mod.custom_oauth,
+            "get_databricks_token",
+            lambda workspace, profile, **_k: calls.append(profile) or "cli-token",
+        )
+
+        def sdk_sign_in(*_args, **_kwargs):
+            raise AssertionError("the helper must not start the SDK browser sign-in")
+
+        monkeypatch.setattr(sdk_oauth, "get_workspace_endpoints", sdk_sign_in)
+        result = CliRunner().invoke(cli_mod.app, ["auth-token", "--host", WS, "--browser-login"])
+        assert result.exit_code == 0, result.output
+        assert result.stdout == "cli-token\n"
+        assert calls == ["p"]
 
 
 @pytest.mark.parametrize("enabled", [False, True])
