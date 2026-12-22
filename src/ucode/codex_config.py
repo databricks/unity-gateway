@@ -10,6 +10,7 @@ from pathlib import Path
 import tomlkit
 from tomlkit.items import Item
 
+from ucode.codex_args import codex_command_index, codex_option_end
 from ucode.config_io import read_json_safe, read_toml_safe
 from ucode.constants import UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR
 from ucode.env import env_bool
@@ -22,7 +23,29 @@ from ucode.managed_files import (
 from ucode.ui import print_warning
 
 CODEX_PROFILE_NAME = "ucode"
-_CONFIG_OPTIONS = {"-c", "--config"}
+_SERVER_DEFAULT_OPTIONS = {"-c", "--config", "-m", "--model", "-p", "--profile"}
+CODEX_NONINTERACTIVE_VALUE_OPTIONS = {
+    "--local-provider",
+    "--remote",
+    "--env",
+    "--remote-auth-token-env",
+}
+CODEX_MULTI_VALUE_OPTIONS = {"--image", "-i"}
+CODEX_VALUE_OPTIONS = {
+    *_SERVER_DEFAULT_OPTIONS,
+    *CODEX_NONINTERACTIVE_VALUE_OPTIONS,
+    *CODEX_MULTI_VALUE_OPTIONS,
+    "--sandbox",
+    "-s",
+    "--ask-for-approval",
+    "-a",
+    "--cd",
+    "-C",
+    "--add-dir",
+    "--enable",
+    "--disable",
+}
+CODEX_SESSION_COMMANDS = {"resume", "fork"}
 DEFAULT_CODEX_CONFIG_PATH = Path.home() / ".codex" / f"{CODEX_PROFILE_NAME}.config.toml"
 # Codex keeps its hook-trust bookkeeping (each hook source's approved
 # ``trusted_hash``) under ``hooks.state`` in the user's ``config.toml`` and
@@ -260,30 +283,41 @@ def codex_config_args(config: dict) -> list[str]:
 
 
 def is_codex_interactive_launch(tool_args: list[str]) -> bool:
-    """Whether arguments leave no positionals after UG's model/config options."""
-    from ucode.agents.args import has_explicit_model_arg
-
+    """Recognize option-only TUI launches and native session commands."""
+    session = False
     index = 0
     while index < len(tool_args):
         arg = tool_args[index]
+        index += 1
         if arg == "--":
-            return index == len(tool_args) - 1
-        if arg.partition("=")[0] in {"-h", "--help", "-V", "--version", "--remote"}:
+            return session or index == len(tool_args)
+        flag, separator, _ = arg.partition("=")
+        if flag in {
+            "-h",
+            "--help",
+            "-V",
+            "--version",
+            *CODEX_NONINTERACTIVE_VALUE_OPTIONS,
+            "--cloud",
+        }:
             return False
-        if not arg.startswith("-") or arg == "-":
-            return False
-        takes_model_value = has_explicit_model_arg([arg]) and "=" not in arg
-        if arg in _CONFIG_OPTIONS or takes_model_value:
-            if index + 1 == len(tool_args):
+        if flag in CODEX_VALUE_OPTIONS:
+            if not separator:
+                if index == len(tool_args) or tool_args[index].startswith("-"):
+                    return False
+                index += 1
+            if flag in CODEX_MULTI_VALUE_OPTIONS and not separator:
+                while index < len(tool_args) and not tool_args[index].startswith("-"):
+                    index += 1
+        elif not session and (not arg.startswith("-") or arg == "-"):
+            if arg not in CODEX_SESSION_COMMANDS:
                 return False
-            index += 2
-        else:
-            index += 1
+            session = True
     return True
 
 
 def is_codex_app_server_launch(tool_args: list[str]) -> bool:
-    """Whether the arguments run Codex's app-server, after any leading ``-c`` settings.
+    """Whether the arguments run Codex's app-server after leading config, model or profile defaults.
 
     A caller that runs the app-server for its own clients can set
     ``UG_CODEX_CALLER_OWNS_APP_SERVER=1``, so the options before ``app-server`` don't matter.
@@ -293,12 +327,55 @@ def is_codex_app_server_launch(tool_args: list[str]) -> bool:
         return True
     index = 0
     while index < len(tool_args):
-        if tool_args[index] in _CONFIG_OPTIONS and index + 1 < len(tool_args):
-            index += 2
-        elif tool_args[index].startswith("--config="):
+        arg = tool_args[index]
+        flag, separator, _ = arg.partition("=")
+        if flag in _SERVER_DEFAULT_OPTIONS:
+            index += 1 if separator else 2
+        elif len(arg) > 2 and arg[:2] in _SERVER_DEFAULT_OPTIONS:
             index += 1
         else:
             break
     command = tool_args[index:]
     # `app-server` followed by a word is one of its subcommands, such as `generate-ts`.
     return command[:1] == ["app-server"] and (len(command) == 1 or command[1].startswith("-"))
+
+
+def is_codex_exec_launch(tool_args: list[str]) -> bool:
+    """Recognize local exec tasks without interpreting their prompt or consuming stdin."""
+    index = codex_command_index(tool_args)
+    if index is None or tool_args[index] not in {"exec", "e"}:
+        return False
+    # These modes own their model/server, or only print native command information.
+    unsupported = {
+        "--remote",
+        "--cloud",
+        "--oss",
+        "--local-provider",
+        "--no-subagents",
+        "--help",
+        "-h",
+        "--version",
+        "-V",
+    }
+    position = 0
+    while position < len(tool_args):
+        arg = tool_args[position]
+        if arg == "--":
+            break
+        if arg.partition("=")[0] in unsupported:
+            return False
+        end = codex_option_end(tool_args, position, exec_options=True)
+        position = end if end is not None else position + 1
+    position = index + 1
+    while position < len(tool_args):
+        arg = tool_args[position]
+        if arg == "--":
+            return True
+        end = codex_option_end(tool_args, position, exec_options=True)
+        if end is not None:
+            position = end
+        elif not arg.startswith("-"):
+            return arg not in {"help", "review"}
+        else:
+            position += 1
+    return True

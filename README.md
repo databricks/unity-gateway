@@ -923,13 +923,26 @@ For a routed launch, UG's `-c` overrides take precedence over saved values for
 `features.multi_agent_v2.subagent_usage_hint_text` (set to UG's collaboration guidance).
 Custom values for these fields do not apply during that session. The saved config
 files are unchanged, as are native delegation-mode controls. Requests use the
-configured Databricks provider directly. Routed Codex terminal launches use the app-server
-interposer, including subagent-only presets. First-prompt model selection still follows
+configured Databricks provider directly. Routed terminal launches, including fresh positional
+prompts, retain the app-server interposer for native session controls, current user-instruction
+capture, per-turn attribution and startup validation. Caller config overrides reach the engine;
+native permissions and profile selection remain with the TUI. First-prompt model selection follows
 the selected preset. A routed `ug codex app-server` instead runs that command with UG's
 routing settings. Of models, UG passes only the workspace's managed default, or the model
 a Model Provider Service or Unity Catalog location launch pins, and a model the caller
 passes with `-c` takes precedence. The caller connects its own clients, so
 subagents are routed but no interposer or first-prompt routing runs.
+
+Initial prompts work both directly (`ug codex "summarize the diff"`) and with forwarded
+flags (`ug codex -- --approve-for-me "summarize the diff"`), including Isaac's leading
+flags and `-c` settings. UG's first `--` separates its options from native arguments;
+use a second one for a literal command or option prompt, such as `ug codex -- -- help`.
+Native utility commands, remote/cloud launches and unknown options are not newly routed.
+Single-word prompts are checked against the installed Codex command list so future native
+commands stay outside prompt routing. `--no-daemon` remains routable: UG starts a fresh,
+dedicated authenticated app-server, and removes only that selector from the remote TUI's
+arguments. Literal prompts and option values are preserved. Prompts with `--add-dir` retain their additional directories.
+Native `--worktree` launches warn and run without routing.
 
 A program that runs `ug codex app-server` for its own clients can set
 `UG_CODEX_CALLER_OWNS_APP_SERVER=1` on that command. UG then treats any launch whose
@@ -1014,6 +1027,35 @@ an indicator to the Codex desktop app or other app-server clients.
 
 For validation and upgrade behavior, see
 [Codex Smart Router footer](docs/codex-smart-router-statusline.md).
+
+### Headless Codex smart routing
+
+Local `ug codex exec` (also `e`, `exec resume`, and `exec fork`) supports
+subagent smart routing, including the Engineering orchestration, router-policy and
+routed-effort presets. For example:
+
+```bash
+SMART_ROUTER_CONFIG_VERSION=subagent_orch_v0_router_policies_v1_routed_effort_v0 \
+  ug codex -- exec --json "Delegate a small task, then report its result."
+```
+
+UG launches native exec with its routing hooks and recipe metadata. Arguments,
+stdin, pipes, JSONL stdout, stderr, exit status and signals retain native exec behavior.
+Native hook trust and administrator restrictions still apply: UG never bypasses
+hook approval. Approve the reviewed hooks in an interactive session first, or use
+administrator-provisioned hooks. Unsupported or unidentifiable Codex versions warn
+on stderr and run native exec without routing or an upgrade prompt.
+
+First-prompt model-switching and Auto-picker presets also warn on stderr and run
+exec unrouted, including when inherited from managed configuration or legacy
+routing flags. Select a supported subagent-only preset to route headless tasks.
+The main model stays native, including on resume. Exec has no TUI footer, per-turn
+`smart_router_state` interposer updates, or native savings display/accounting.
+Supported exec presets use the standing orchestration workflow without per-prompt
+route selection. Remote,
+Cloud, OSS/local-provider, `--no-subagents`, help and review commands keep their
+existing unrouted path.
+`--disable-smart-routing` keeps ordinary exec behavior.
 
 ### Smart Router Orchestrator
 
@@ -1173,12 +1215,14 @@ or `ug claude`.
 A pinned or headless launch drops the per-prompt route and its prompt-price wait for
 revisions without a first-prompt hold (for example the opt-in above and `subagent_orch_v3`).
 A hold revision (any `first_prompt_and_subagent_orch_*` preset) keeps routing every prompt on
-pinned and headless launches as before, and `first_prompt_and_subagent_orch_v1`, whose revision
+pinned interactive launches and headless Claude launches, and `first_prompt_and_subagent_orch_v1`, whose revision
 also carries the per-prompt route, waits for prices. The hook still supplies the standing workflow.
 
 - Pinned: an explicit root model (`--model`, `-m`), a Codex `-c model=...` or `-c profile=...`
   override, or a Codex `-p`/`--profile`.
 - Headless: Claude `-p`/`--print`, or Codex `exec`, `e` or `review`.
+- Codex exec: hold and Auto presets warn and run unrouted; supported subagent-only
+  presets retain subagent routing without per-prompt routing. Review stays unrouted.
 - Codex app-server: its `-c model=...`, `--model` and `-p/--profile` name only its default
   root or the machine's own config, so its client threads keep the per-prompt route.
 - `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` applies only to a launch with no revision selector, and

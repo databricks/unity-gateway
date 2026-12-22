@@ -1915,8 +1915,16 @@ of the test runner's installed binaries.
 processes for both agents; this covers hook startup without live inference.
 Its reviewer-outage component cases keep the spawn during unavailable price refreshes
 and decline the fallback after root pricing is known; these are not live outage tests.
-The classifier reuses UG's model/config syntax; other native options with separate
-values retain their prior unrouted behavior rather than guessing their arity.
+Component classifiers share native value-option definitions, including multiple
+image paths. Component launch coverage includes resume/fork, directory and permission
+flags, preserved config/attached-short model pins, and legacy routing flags. The live
+native-v2 split-model journey also uses `--no-daemon` and `--add-dir`, validates
+effective writable roots, and checks root `smart_router_state` on recorded inference
+requests. The empty-tree toggle journey exercises the same launch with feedback
+required, retaining native off/on and next-turn attribution. Native `--worktree`
+continues through the original native launch, with routing disabled and an explicit
+warning. UG live tests do not exercise native worktree preparation or non-Linux
+trust/lifecycle behavior.
 Component tests also keep forwarded help/version and split/equals remote attachments
 unrouted. Model spelling coverage stays in parser/classifier/launcher tests rather
 than multiplying the policy matrix or forwarding Claude an unsupported `-m`.
@@ -2179,6 +2187,14 @@ See the named coverage and gaps matrix in
 [../README.md](../README.md).
 The Claude debug-file launch marker is component-tested; this suite has no live marker journey.
 
+`test_ug_codex_initial_prompt.py` adds real-workspace journeys for Isaac config/flags,
+`--no-daemon`, initial/follow-up policy input, feedback-required off and attached/config/profile
+model pins. The existing HTTP recorder asserts actual `x-codex-turn-metadata`, current
+`latest_user_instruction`, live selections and startup validation responses. These tests
+also cover bare attached/config model launches, require zero selections while routing is
+off, and inspect policy input under the request's native `route_selector.config` schema.
+Run these through the approved CI workspace journey.
+
 The native v2 assignment journey requires Codex 0.171.0 or newer. It uses a bundled
 v2 catalog and a user-owned observer hook, without test-supplied native feature flags.
 It selects the orchestration-enabled `subagent_orch_v0` preset. The requested multiline
@@ -2193,6 +2209,10 @@ successful file-tool output and child completion in the routed-model turn, plus 
 turn on its selected model; it does not depend on either model copying the file value verbatim.
 Full native plaintext and preserved settings remain required. Select it with
 `--codex-version 0.171.0 -- -k test_ug_codex_native_v2_plain_assignment_routing`.
+Its `exec-stdin` variant exits after native TUI hook approval, then completes the
+same delegated file task through piped headless JSONL execution and checks
+served inference metadata without bypassing hook trust.
+Routed exec resume/fork, headless opt-out and signals remain automated live gaps.
 The `codex_smart_routing` marker also selects the native launch/off/on journeys,
 managed routing banner, catalog-fallback routing-on case, and the routing-on
 `ug codex app-server` help and client cases. The baseline lane keeps one routing-on

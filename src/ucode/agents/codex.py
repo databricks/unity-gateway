@@ -32,6 +32,7 @@ from ucode.codex_config import (
     custom_catalog_models,
     first_config_value,
     is_codex_app_server_launch,
+    is_codex_exec_launch,
     report_default_model,
     skip_codex_catalog_build,
     strip_hook_trust_state,
@@ -3022,6 +3023,7 @@ def launch_relay_and_routing(
     routed: bool,
     managed_routing: bool,
     workspace_routing_enabled: bool,
+    allow_upgrade: bool = True,
 ) -> LaunchAuth:
     """Choose the launch credentials and report why smart routing must be disabled."""
     auth = LaunchAuth(relayed=relayed, login_checked=False, routing_unavailable=None)
@@ -3039,9 +3041,12 @@ def launch_relay_and_routing(
     if managed_routing or approved_routed_launch:
         try:
             if managed_routing:
-                agents.ensure_minimum_version(
-                    AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
-                )
+                if allow_upgrade:
+                    agents.ensure_minimum_version(
+                        AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
+                    )
+                elif version_error := minimum_version_error(smart_routing_enabled=True):
+                    raise RuntimeError(version_error)
             if routed:
                 from ucode.smart_routing import codex_admin
 
@@ -3116,12 +3121,40 @@ def _app_server_needs_newer_codex(tool_args: list[str]) -> bool:
     return _parse_version(version) is not None and not smart_routing_version_supported(version)
 
 
+def exec_smart_routing_unavailable(tool_args: list[str]) -> str | None:
+    """Explain a headless routing fallback without prompting or reading stdin."""
+    if not is_codex_exec_launch(tool_args):
+        return None
+    from ucode.smart_routing.config import CODEX_AUTO_VERSIONS, selected_version
+
+    if selected_version() in CODEX_AUTO_VERSIONS:
+        return "Codex exec does not support the native Auto picker."
+    if smart_routing_v2.first_prompt_routing_enabled(agent=AGENT_CODEX):
+        return "Codex exec does not support first-prompt model switching."
+    try:
+        return minimum_version_error(smart_routing_enabled=True)
+    except RuntimeError as exc:
+        return str(exc)
+
+
 def launch(
     state: dict,
     tool_args: list[str],
     *,
     options: LaunchOptions,
 ) -> None:
+    if options.launch_smart_routing and (reason := exec_smart_routing_unavailable(tool_args)):
+        print_warning_err(f"{reason} Running native Codex exec without smart routing.")
+        previous = smart_routing_v2.disable_smart_routing()
+        try:
+            launch(
+                state,
+                tool_args,
+                options=replace(options, launch_smart_routing=False, codex_managed_hooks=False),
+            )
+        finally:
+            smart_routing_v2.restore_smart_routing_env(previous)
+        return
     relayed = bool(state.get("codex_relayed"))
     if options.launch_smart_routing and relayed:
         raise RuntimeError(
@@ -3134,7 +3167,7 @@ def launch(
             f"found {agent_version(SPEC['binary'])}. Running the app-server without smart routing."
         )
         options = replace(options, launch_smart_routing=False)
-    if options.launch_smart_routing:
+    if options.launch_smart_routing and not is_codex_exec_launch(tool_args):
         agents.ensure_minimum_version(
             "codex", lambda: minimum_version_error(smart_routing_enabled=True)
         )
@@ -3318,7 +3351,7 @@ def _launch_smart_routing(
     configured_catalog: CodexConfigCatalog | None = None,
     managed_hooks: bool = False,
 ) -> None:
-    """Launch the Codex TUI through the smart-routing interposer."""
+    """Launch a Codex session with smart routing."""
     binary = SPEC["binary"]
     settings_model = settings_default_model(state)
     # Prefer the custom catalog if it exists.
