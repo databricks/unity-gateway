@@ -606,21 +606,52 @@ jobs:
         run: |
           uv lock
           uv sync
+      - name: Restore cached Cursor CLI archive
+        id: cursor-cli-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cursor-cli-cache
+          key: cursor-cli-linux-x64-${{ env.CURSOR_CLI_VERSION }}-${{ env.CURSOR_CLI_SHA256 }}
+          restore-keys: |
+            cursor-cli-linux-x64-
       - name: Install pinned Cursor CLI
+        id: install-cursor-cli
+        env:
+          CACHE_HIT: ${{ steps.cursor-cli-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
+          cache_dir="$RUNNER_TEMP/cursor-cli-cache"
+          archive="$cache_dir/agent-cli-package.tar.gz"
+          tmp_archive="$RUNNER_TEMP/agent-cli-package.tar.gz.tmp"
           install_dir="$RUNNER_TEMP/cursor-agent/$CURSOR_CLI_VERSION"
-          archive="$RUNNER_TEMP/agent-cli-package.tar.gz"
-          mkdir -p "$install_dir" "$HOME/.local/bin"
-          curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 0 \
-            "https://downloads.cursor.com/lab/${CURSOR_CLI_VERSION}/linux/x64/agent-cli-package.tar.gz" \
-            -o "$archive"
-          printf '%s  %s\n' "$CURSOR_CLI_SHA256" "$archive" | sha256sum -c -
+          mkdir -p "$cache_dir" "$install_dir" "$HOME/.local/bin"
+          if [ "$CACHE_HIT" = "true" ] && [ -f "$archive" ]; then
+            printf '%s  %s\n' "$CURSOR_CLI_SHA256" "$archive" | sha256sum -c -
+          else
+            if curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 0 \
+              "https://downloads.cursor.com/lab/${CURSOR_CLI_VERSION}/linux/x64/agent-cli-package.tar.gz" \
+              -o "$tmp_archive" \
+              && printf '%s  %s\n' "$CURSOR_CLI_SHA256" "$tmp_archive" | sha256sum -c -; then
+              mv "$tmp_archive" "$archive"
+              echo "save=true" >> "$GITHUB_OUTPUT"
+            elif [ -f "$archive" ]; then
+              rm -f "$tmp_archive"
+              echo "::warning::Failed to download Cursor CLI ${CURSOR_CLI_VERSION}; falling back to previously cached archive."
+            else
+              echo "::error::Failed to download Cursor CLI ${CURSOR_CLI_VERSION} and no cached archive is available."
+              exit 1
+            fi
+          fi
           tar --strip-components=1 -xzf "$archive" -C "$install_dir"
           ln -sf "$install_dir/cursor-agent" "$HOME/.local/bin/cursor-agent"
-          ln -sf "$install_dir/cursor-agent" "$HOME/.local/bin/agent"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/cursor-agent" --version
+      - name: Save Cursor CLI archive to cache
+        if: ${{ steps.install-cursor-cli.outputs.save == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cursor-cli-cache
+          key: cursor-cli-linux-x64-${{ env.CURSOR_CLI_VERSION }}-${{ env.CURSOR_CLI_SHA256 }}
       - *budget-setup-done
       - name: Run real Cursor CLI loopback E2E test
         env:
