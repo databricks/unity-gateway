@@ -155,7 +155,13 @@ def write_text_file(path: Path, content: str, *, encoding: str = "utf-8") -> Non
         raise RuntimeError(f"Failed to write config file: {path}") from exc
 
 
-def write_json_file(path: Path, payload: dict) -> None:
+def write_json_file(path: Path, payload: dict, *, private: bool = False) -> None:
+    """Write ``payload`` as indented JSON; ``private`` keeps the file readable only by its owner.
+
+    Use ``private`` for a file that holds a credential. The file is narrowed before the
+    content is written, so an existing world-readable file never holds the secret, and a
+    symlinked path still writes through to its target.
+    """
     content = json.dumps(payload, indent=2) + "\n"
     if _dry_run:
         from ucode.ui import console
@@ -164,7 +170,13 @@ def write_json_file(path: Path, payload: dict) -> None:
         return
     ensure_parent_dir(path)
     try:
-        path.write_text(content, encoding="utf-8")
+        if private:
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                os.chmod(path, 0o600)
+                handle.write(content)
+        else:
+            path.write_text(content, encoding="utf-8")
     except OSError as exc:
         raise RuntimeError(f"Failed to write config file: {path}") from exc
 
