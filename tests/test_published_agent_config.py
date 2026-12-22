@@ -2971,6 +2971,190 @@ class TestOrdinaryCodexNativeConfig:
             "codex_native_config_manifest": _manifest(_raw_config(codex_config={"codex": native})),
         }
 
+    @pytest.mark.parametrize(
+        ("scope", "admin", "enabled", "expect_hooks"),
+        [
+            ("global", True, True, True),
+            ("global", False, True, False),
+            ("user", True, True, False),
+            ("global", True, False, False),
+        ],
+        ids=["bare-admin", "bare-unprivileged", "user", "routing-off"],
+    )
+    def test_configure_routing_hooks_require_admin_and_workspace_opt_in(
+        self, monkeypatch, tmp_path, scope, admin, enabled, expect_hooks
+    ):
+        from ucode.managed_resolve import resolve_state
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: admin)
+        monkeypatch.setattr(managed_files_mod, "_config_scope", scope)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        calls = []
+        monkeypatch.setattr(
+            codex_admin,
+            "_runtime",
+            lambda: calls.append(True) or ("/opt/ug/bin/python", "/usr/bin/databricks"),
+        )
+        manifest = _manifest(_raw_config(codex_config={"smart_routing": {"enabled": enabled}}))
+        codex.write_tool_config(resolve_state(manifest, {"workspace": WS}, "codex"))
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        doc = tomllib.loads(path.read_text()) if path.exists() else {}
+        assert ("hooks" in doc) is expect_hooks
+        assert bool(calls) is expect_hooks
+
+    def test_admin_configure_removes_hooks_when_routing_is_disabled(self, monkeypatch):
+        from ucode.managed_resolve import resolve_state
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(
+            codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+        )
+        enabled = _manifest(_raw_config(codex_config={"smart_routing": {"enabled": True}}))
+        disabled = _manifest(_raw_config(codex_config={"smart_routing": {"enabled": False}}))
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        foreign = {"hooks": [{"type": "command", "command": "/admin/check"}]}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(tomlkit.dumps({"hooks": {"PreToolUse": [foreign]}}))
+        machine.reconcile_codex_native_config(resolve_state(enabled, {"workspace": WS}, "codex"))
+        assert foreign in tomllib.loads(path.read_text())["hooks"]["PreToolUse"]
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: False)
+        machine.reconcile_codex_native_config(resolve_state(disabled, {"workspace": WS}, "codex"))
+        assert "hooks" in tomllib.loads(path.read_text())
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        machine.reconcile_codex_native_config(resolve_state(disabled, {"workspace": WS}, "codex"))
+        assert tomllib.loads(path.read_text())["hooks"] == {"PreToolUse": [foreign]}
+
+    def test_unsafe_runtime_does_not_break_ordinary_configure(self, monkeypatch):
+        from ucode.managed_resolve import resolve_state
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+
+        def reject_runtime():
+            raise RuntimeError("unsafe runtime")
+
+        monkeypatch.setattr(codex_admin, "_runtime", reject_runtime)
+        manifest = _manifest(_raw_config(codex_config={"smart_routing": {"enabled": True}}))
+        machine.reconcile_codex_native_config(resolve_state(manifest, {"workspace": WS}, "codex"))
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        assert not path.exists() or "hooks" not in tomllib.loads(path.read_text())
+
+    def test_invalid_workspace_hooks_leave_last_policy_intact(self, monkeypatch):
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(
+            codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+        )
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        policy = "allow_managed_hooks_only = true\n"
+        path.write_text(policy)
+        state = self.state(requirements={"hooks": {"UserPromptSubmit": "invalid"}})
+        state["codex_native_config_manifest"]["enabled_agents"]["codex"][
+            "smart_routing_enabled"
+        ] = True
+        with pytest.raises(
+            machine.ManagedRunError, match=r"hooks\.UserPromptSubmit must be an array"
+        ):
+            machine.reconcile_codex_native_config(state)
+        assert path.read_text() == policy
+
+    def test_unprivileged_configure_does_not_promote_workspace_hooks(self, monkeypatch):
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: False)
+        state = self.state(
+            requirements={
+                "hooks": {
+                    "SessionStart": [{"hooks": [{"type": "command", "command": "/tmp/untrusted"}]}]
+                }
+            }
+        )
+        machine.reconcile_codex_native_config(state)
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        assert not path.exists() or "hooks" not in tomllib.loads(path.read_text())
+
+    def test_unprivileged_configure_preserves_admin_hook_restrictions(self, monkeypatch):
+        from ucode.managed_resolve import resolve_state
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(
+            codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+        )
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "smart_routing": {"enabled": True},
+                    "codex": {
+                        "requirements": {
+                            "allow_managed_hooks_only": True,
+                            "features": {"hooks": False},
+                            "hooks": {
+                                "PreToolUse": [
+                                    {"hooks": [{"type": "command", "command": "/admin/check"}]}
+                                ]
+                            },
+                        },
+                    },
+                }
+            )
+        )
+        state = resolve_state(manifest, {"workspace": WS}, "codex")
+        machine.reconcile_codex_native_config(state)
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        original = tomllib.loads(path.read_text())
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: False)
+        machine.reconcile_codex_native_config(state)
+
+        updated = tomllib.loads(path.read_text())
+        assert updated["allow_managed_hooks_only"] is True
+        assert updated["features"]["hooks"] is False
+        assert updated["hooks"] == original["hooks"]
+
+    @pytest.mark.parametrize(
+        ("scope", "admin", "expected"),
+        [([], True, True), ([], False, False), (["--user"], True, False)],
+    )
+    def test_public_configure_routes_workspace_opt_in_to_writer(
+        self, monkeypatch, tmp_path, scope, admin, expected
+    ):
+        from ucode.smart_routing import codex_admin
+
+        manifest = _manifest(_raw_config(codex_config={"smart_routing": {"enabled": True}}))
+        state = {"workspace": WS}
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: admin)
+        monkeypatch.setattr(
+            codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+        )
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
+        monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (manifest, False))
+
+        def configure(tool, resolved, **kwargs):
+            codex.write_tool_config(resolved)
+            return resolved
+
+        monkeypatch.setattr(cli_mod, "configure_single_tool", configure)
+        monkeypatch.setattr(cli_mod, "_configure_managed_mcp_servers", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "_configure_managed_skills", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "install_databricks_ai_tools_for_agents", lambda *a, **k: None)
+        result = CliRunner().invoke(
+            cli_mod.app, ["configure", *scope, "--agent", "codex", "--workspace", WS]
+        )
+        assert result.exit_code == 0, result.output
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        doc = tomllib.loads(path.read_text()) if path.exists() else {}
+        assert ("hooks" in doc) is expected
+
     def test_ordinary_writer_delivers_native_defaults_and_requirements(self, monkeypatch, tmp_path):
         monkeypatch.setattr(codex, "_explicit_configure", True)
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
@@ -4281,3 +4465,87 @@ class TestWindowsPublishedAgentConfig:
         assert not any(
             path.exists() for path in (claude_file, codex_req, codex_cfg, policy, marker)
         )
+
+
+def test_published_codex_hooks_rebuild_from_current_admin_config(monkeypatch):
+    from ucode.smart_routing import codex_admin
+
+    monkeypatch.setattr(
+        codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+    )
+    foreign = {"hooks": [{"type": "command", "command": "/admin/check"}]}
+    manifest = {
+        "enabled_agents": {
+            "codex": {
+                "smart_routing_enabled": True,
+                "codex": {
+                    "requirements": {
+                        "allow_managed_hooks_only": True,
+                        "features": {"hooks": False},
+                        "hooks": {"PreToolUse": [foreign]},
+                    }
+                },
+            }
+        }
+    }
+    first, _ = machine.build_codex(manifest, WS, published_hooks=True)
+    assert first.doc["allow_managed_hooks_only"] is True
+    assert first.doc["features"]["hooks"] is False
+    assert first.doc["hooks"]["PreToolUse"][0] == foreign
+    assert (
+        first.doc["hooks"]["PreToolUse"][1:]
+        == codex_admin.hook_groups("/opt/ug/bin/python", "/usr/bin/databricks")["PreToolUse"]
+    )
+    manifest["enabled_agents"]["codex"]["codex"]["requirements"]["hooks"] = {}
+    refreshed, _ = machine.build_codex(manifest, WS, published_hooks=True)
+    assert foreign not in refreshed.doc["hooks"]["PreToolUse"]
+    assert machine.build_codex(manifest, WS)[0].doc.get("hooks") == {}
+
+
+@pytest.mark.parametrize("enabled", [True, False, None])
+def test_published_plan_emits_managed_codex_hooks(monkeypatch, enabled):
+    from ucode.smart_routing import codex_admin
+
+    monkeypatch.setattr(
+        codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+    )
+    manifest = {"enabled_agents": {"codex": {"smart_routing_enabled": enabled}}}
+    [plan] = machine.plan_agents(manifest, WS, ["codex"], {}, None)
+    requirements = tomllib.loads(plan.files[managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH])
+    if enabled:
+        assert requirements["hooks"] == codex_admin.hook_groups(
+            "/opt/ug/bin/python", "/usr/bin/databricks"
+        )
+    else:
+        assert "hooks" not in requirements
+
+
+def test_published_plan_rejects_unsafe_hook_runtime(monkeypatch):
+    from ucode.smart_routing import codex_admin
+
+    def reject_runtime():
+        raise RuntimeError("unsafe runtime")
+
+    monkeypatch.setattr(codex_admin, "_runtime", reject_runtime)
+    manifest = {"enabled_agents": {"codex": {"smart_routing_enabled": True}}}
+    with pytest.raises(machine.ManagedRunError, match="Cannot provision.*unsafe runtime"):
+        machine.plan_agents(manifest, WS, ["codex"], {}, None)
+
+
+@pytest.mark.parametrize("codex_setting", [{}, {"smart_routing": {"enabled": False}}])
+def test_published_plan_never_checks_runtime_without_codex_opt_in(monkeypatch, codex_setting):
+    from ucode.smart_routing import codex_admin
+
+    def unexpected_runtime():
+        pytest.fail("unrelated configure inspected the protected runtime")
+
+    monkeypatch.setattr(codex_admin, "_runtime", unexpected_runtime)
+    manifest = _manifest(
+        _raw_config(
+            codex_config=codex_setting,
+            claude_config={"smart_routing": {"enabled": True}},
+        )
+    )
+    [plan] = machine.plan_agents(manifest, WS, ["codex"], {}, None)
+    requirements = tomllib.loads(plan.files[managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH])
+    assert "hooks" not in requirements

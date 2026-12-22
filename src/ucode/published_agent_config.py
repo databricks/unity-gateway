@@ -68,6 +68,7 @@ from ucode.managed_resolve import (
     managed_default_model,
     managed_otel_tracing_enabled,
     managed_provider_service,
+    managed_smart_routing_enabled,
     managed_static_models,
     managed_unity_catalog_location,
     opencode_family_provider_allow_lists,
@@ -166,7 +167,7 @@ def agent_features(manifest: dict, tool: str) -> set[str]:
     features: set[str] = set()
     if managed_otel_tracing_enabled(manifest, tool):
         features.add("tracing")
-    if entry.get("smart_routing_enabled") is True:
+    if managed_smart_routing_enabled(manifest, tool):
         features.add("smart_routing")
     model_config = entry.get("model_config") or {}
     if any(
@@ -370,6 +371,8 @@ def build_codex(
     include_provider: bool = True,
     include_mcp_servers: bool = True,
     catalog_path: Path | None = None,
+    published_hooks: bool = False,
+    best_effort_hooks: bool = False,
 ) -> tuple[ownership.Composed, ownership.Composed]:
     table = ownership.load_table("codex")
     entry = _agent_entry(manifest, "codex")
@@ -397,6 +400,42 @@ def build_codex(
         features=features,
         ug_table_names={("mcp_servers",): req_mcp_names},
     )
+    if published_hooks:
+        from ucode.smart_routing import codex_admin
+
+        native = _native(entry, "codex", "requirements") or {}
+        if "allow_managed_hooks_only" in native:
+            requirements.doc["allow_managed_hooks_only"] = native["allow_managed_hooks_only"]
+        native_features = native.get("features")
+        if isinstance(native_features, dict) and "hooks" in native_features:
+            requirements.doc.setdefault("features", {})["hooks"] = native_features["hooks"]
+        applied = {
+            path
+            for path, present in (
+                ("allow_managed_hooks_only", "allow_managed_hooks_only" in native),
+                (
+                    "features.hooks",
+                    isinstance(native_features, dict) and "hooks" in native_features,
+                ),
+            )
+            if present
+        }
+        requirements.items = [item for item in requirements.items if item.path not in applied]
+        requirements.items.extend(
+            ownership.ReportItem(ownership.APPLIED, path) for path in sorted(applied)
+        )
+        if managed_smart_routing_enabled(manifest, "codex"):
+            try:
+                codex_admin.add_hooks(requirements.doc)
+            except ValueError as exc:
+                raise ManagedRunError(EXIT_USAGE, f"Invalid Codex hook policy: {exc}") from exc
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                if best_effort_hooks:
+                    print_warning(f"Managed Codex routing hooks not installed: {exc}")
+                else:
+                    raise ManagedRunError(
+                        EXIT_USAGE, f"Cannot provision managed Codex routing: {exc}"
+                    ) from exc
     default_model = managed_default_model(manifest, "codex")
     config_ug_values: dict = {}
     if default_model:
@@ -462,7 +501,18 @@ def _compose_codex_native(
         custom_oauth=state.get("custom_oauth"),
         include_provider=include_provider,
         include_mcp_servers=False,
+        published_hooks=(
+            "requirements" in sections
+            and not managed_files.managed_settings_skipped()
+            and system_cross_os.is_admin()
+            and managed_smart_routing_enabled(manifest, "codex")
+        ),
+        best_effort_hooks=True,
     )
+    if not system_cross_os.is_admin() and requirements.doc.pop("hooks", None) is not None:
+        print_warning(
+            "Skipped managed Codex hooks: run configure as administrator to install them."
+        )
     composed = {"requirements": requirements, "config": settings}
     for name in sections:
         for item in composed[name].items:
@@ -645,15 +695,35 @@ def reconcile_codex_native_config(
                 print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
             _prune_empty_dicts(native)
             plan = managed_files.plan_settings_passthrough(native, reserved_paths=[])
-            if not plan.leaves and not snapshots.settings_passthrough:
+            previous = snapshots.settings_passthrough or []
+            retained = []
+            if (
+                path == managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+                and not system_cross_os.is_admin()
+            ):
+                admin_hook_policy_paths = {
+                    ("allow_managed_hooks_only",),
+                    ("features", "hooks"),
+                }
+                retained = [
+                    leaf
+                    for leaf in previous
+                    if isinstance(leaf, list)
+                    and leaf
+                    and isinstance(leaf[0], list)
+                    and (leaf[0][:1] == ["hooks"] or tuple(leaf[0]) in admin_hook_policy_paths)
+                ]
+                previous = [leaf for leaf in previous if leaf not in retained]
+            if not plan.leaves and not previous:
                 continue
             text = read_managed_file(path)
             base = codex_agent._parse_managed_config(text) if text is not None else {}
             desired = managed_files.apply_settings_passthrough(
                 base,
                 plan,
-                previous_leaves=snapshots.settings_passthrough or [],
+                previous_leaves=previous,
                 snapshots=snapshots,
+                is_shared_list=lambda key: key[:1] == ["hooks"],
                 restore_baseline=False,
             )
             if not desired and text is None:
@@ -700,7 +770,7 @@ def reconcile_codex_native_config(
             )
             if outcome in ("created", "written"):
                 wrote = True
-            managed_files.record_settings_passthrough(tool, plan.record())
+            managed_files.record_settings_passthrough(tool, plan.record() + retained)
     if wrote and announce and not managed_files._managed_write_batch:
         print_success("Settings configured for Codex")
     return wrote
@@ -1238,7 +1308,7 @@ def plan_agents(
                     # reference to a missing file.
                     plan.files[machine_catalog] = json.dumps(catalog, indent=2) + "\n"
             requirements, settings = build_codex(
-                manifest, workspace, codex_mcp, catalog_path=catalog_path
+                manifest, workspace, codex_mcp, catalog_path=catalog_path, published_hooks=True
             )
             for composed, path in ((requirements, req_path), (settings, cfg_path)):
                 for dotted in _strip_nulls(composed.doc):
