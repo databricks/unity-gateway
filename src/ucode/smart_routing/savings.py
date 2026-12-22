@@ -12,7 +12,6 @@ it runs this module in a fresh process to price each snapshot.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import sys
@@ -108,29 +107,6 @@ def _valid_token_usage(usage: object) -> bool:
     )
 
 
-def uses_base_cache_writes(model: str, *, native_responses: bool = False) -> bool:
-    """Recognize hosted GPT Responses models, including verified Claude aliases."""
-    if native_responses:
-        original = f"system.ai.{model_key(model)}"
-    else:
-        prefix = "anthropic-aigw-"
-        if not model.startswith(prefix):
-            return False
-        checksum, _, original = model.removesuffix("[1m]")[len(prefix) :].partition("-")
-        if checksum != hashlib.sha256(original.encode("utf-8")).hexdigest()[:8]:
-            return False
-    return original in {
-        "system.ai.gpt-5-6-luna",
-        "system.ai.gpt-5-6-sol",
-        "system.ai.gpt-5-6-terra",
-        "system.ai.gpt-6-astra",
-        "system.ai.gpt-6-luna",
-        "system.ai.gpt-6-sol",
-        "system.ai.gpt-6-1-sol",
-        "system.ai.gpt-6-1-terra",
-    }
-
-
 def pricer_argv(*, python: str, price_cache: Path, baseline_session_start: bool) -> list[str]:
     """The command the Claude mod runs (plus ``--usage PATH``) to price its token sums."""
     # -P keeps the launch directory off sys.path, so a project file can't shadow a stdlib module.
@@ -199,6 +175,17 @@ class _EntryPrice:
     tokens: TokenUsage
 
 
+def _tokens_for_price(usage: dict, price: ModelPrice) -> TokenUsage:
+    # The response's own TTL breakdown, never the model name, picks the unsplit-write tier:
+    # 1h when the breakdown reports 1h tokens or the model publishes a 1h rate, else the API's
+    # 5m default. A model evidencing 1h writes without a published 1h rate stays unpriced.
+    split = usage.get("cache_creation")
+    evidenced_1h = isinstance(split, dict) and split.get("ephemeral_1h_input_tokens", 0) > 0
+    return TokenUsage.from_message_usage(
+        usage, uncovered_writes_1h=evidenced_1h or price.cache_write_1h is not None
+    )
+
+
 def _price_usage_entry(
     document: dict, entry: object, cached: dict[str, tuple[ModelPrice, float]]
 ) -> _EntryPrice | None:
@@ -214,21 +201,15 @@ def _price_usage_entry(
         return None
     if native_responses and usage.get("cache_creation_input_tokens"):
         priced_model = cached.get(model_key(served))
-        if priced_model is None or not uses_base_cache_writes(
-            priced_model[0].billing_model or served, native_responses=True
-        ):
-            # Responses lacks a cache-write TTL. Only a confirmed hosted GPT
-            # backing model establishes base writes, including for a custom service.
+        if priced_model is not None and priced_model[0].cache_write_1h is not None:
+            # Native Responses omits the TTL; an available 1-hour rate makes writes ambiguous.
             return None
-    # Hosted GPT translations bill base cache writes. Preserve explicit TTL splits.
-    tokens = TokenUsage.from_message_usage(
-        usage, uncovered_writes_1h=not (native_responses or uses_base_cache_writes(served))
-    )
+    has_tokens = any(TokenUsage.from_message_usage(usage))
     routed = entry.get("routed")
     if agent != "main" and not isinstance(routed, bool):
         return None
     baseline = served if agent != "main" and routed is False else entry.get("baseline")
-    if not any(tokens):
+    if not has_tokens:
         return _EntryPrice(
             actual=Decimal(0),
             baseline_cost=Decimal(0),
@@ -238,7 +219,7 @@ def _price_usage_entry(
             expires_at=float("inf"),
             rerouted=False,
             served_model=model_key(served),
-            tokens=tokens,
+            tokens=TokenUsage(),
         )
     if (
         (agent == "main" or routed)
@@ -253,8 +234,15 @@ def _price_usage_entry(
     served_price, baseline_price = cached.get(served_key), cached.get(baseline_key)
     if served_price is None or baseline_price is None:
         return None
+    tokens = _tokens_for_price(usage, served_price[0])
     actual = token_cost(served_price[0], tokens)
-    would_cost = token_cost(baseline_price[0], tokens)
+    # Native Responses omits the TTL, so the baseline's unsplit writes keep the 5m default.
+    baseline_tokens = (
+        TokenUsage.from_message_usage(usage)
+        if native_responses
+        else _tokens_for_price(usage, baseline_price[0])
+    )
+    would_cost = token_cost(baseline_price[0], baseline_tokens)
     if actual is None or would_cost is None:
         return None
     return _EntryPrice(
