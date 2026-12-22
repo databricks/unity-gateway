@@ -76,8 +76,9 @@ override=()
 [ -n "$GROUP_NAMES" ] && override=(--group "$GROUP_NAMES")
 PREFIX=/usr/local/unity-gateway
 # ug release: latest PyPI release by default. Production fleets should pin a
-# version with UG_VERSION (e.g. 0.2.3): releases ship daily and this installs
-# as root. UG_REF installs a git ref (tag or commit) instead.
+# version with UG_VERSION (0.2.11 or later, which has --skip-installs):
+# releases ship daily and this installs as root. UG_REF installs a git ref
+# (tag or commit) instead.
 UG_REPO=https://github.com/databricks/unity-gateway
 UG_VERSION="${UG_VERSION:-}"
 UG_REF="${UG_REF:-}"
