@@ -122,7 +122,7 @@ def _write_fake_cursor_agent(bin_dir: Path, version: str, out_json: Path) -> Pat
 
 
 def _write_fake_cursor_ide(
-    app_dir: Path, version: str, out_json: Path, *, sleep_s: float = 0.0
+    app_dir: Path, version: str, out_json: Path, *, release_file: Path | None = None
 ) -> Path:
     """Create an executable fake Cursor IDE binary with sibling resources/app/package.json."""
     app_dir.mkdir(parents=True, exist_ok=True)
@@ -132,10 +132,11 @@ def _write_fake_cursor_ide(
 
     py = os.path.abspath(sys.executable)
     runner = app_dir / "fake_cursor_ide.py"
+    release_str = os.fspath(release_file) if release_file is not None else ""
     runner.write_text(
         "import json, os, subprocess, sys, time\n"
         f"OUT = {os.fspath(out_json)!r}\n"
-        f"SLEEP_S = {sleep_s!r}\n"
+        f"RELEASE = {release_str!r}\n"
         "print('electron-noisy-stdout', flush=True)\n"
         "print('electron-noisy-stderr', file=sys.stderr, flush=True)\n"
         "helper = os.environ.get('CURSOR_LLM_GATEWAY_API_KEY_HELPER')\n"
@@ -146,8 +147,10 @@ def _write_fake_cursor_ide(
         "    r = subprocess.run(['/bin/sh', '-c', helper] if os.name != 'nt' else [helper], capture_output=True, text=True, timeout=20)\n"
         "    helper_rc = r.returncode\n"
         "    token_out = r.stdout\n"
-        "if SLEEP_S:\n"
-        "    time.sleep(SLEEP_S)\n"
+        "if RELEASE:\n"
+        "    deadline = time.monotonic() + 20.0\n"
+        "    while not os.path.exists(RELEASE) and time.monotonic() < deadline:\n"
+        "        time.sleep(0.05)\n"
         "tmp = OUT + '.tmp'\n"
         "with open(tmp, 'w', encoding='utf-8') as f:\n"
         "    json.dump({'argv': sys.argv[1:], 'helper': helper, 'ttl': ttl, 'helper_rc': helper_rc, 'token': token_out}, f)\n"
@@ -261,19 +264,26 @@ class TestCursorIdeOfflineE2E:
         assert not old_out.exists()
 
         new_out = tmp_path / "new-ide-out.json"
-        new_ide = _write_fake_cursor_ide(tmp_path / "new-ide", "3.35.11", new_out, sleep_s=1.5)
-        launched = _run_ug(
-            "cursor-ide",
-            "--experimental",
-            "/tmp/workspace",
-            home=home,
-            extra_env={cursor_ide.CURSOR_IDE_BIN_ENV: os.fspath(new_ide)},
+        release_file = tmp_path / "release-ide"
+        new_ide = _write_fake_cursor_ide(
+            tmp_path / "new-ide", "3.35.11", new_out, release_file=release_file
         )
-        assert launched.returncode == 0, launched.stdout + launched.stderr
-        # Detached launch: ug exits immediately before the IDE finishes and silences IDE logs.
-        assert not new_out.exists()
-        assert "electron-noisy-stdout" not in (launched.stdout + launched.stderr)
-        assert "electron-noisy-stderr" not in (launched.stdout + launched.stderr)
+        try:
+            launched = _run_ug(
+                "cursor-ide",
+                "--experimental",
+                "/tmp/workspace",
+                home=home,
+                extra_env={cursor_ide.CURSOR_IDE_BIN_ENV: os.fspath(new_ide)},
+            )
+            assert launched.returncode == 0, launched.stdout + launched.stderr
+            # Detached launch: ug exits while the fake IDE is still gated on release_file
+            # and suppresses its stdout/stderr.
+            assert not new_out.exists()
+            assert "electron-noisy-stdout" not in (launched.stdout + launched.stderr)
+            assert "electron-noisy-stderr" not in (launched.stdout + launched.stderr)
+        finally:
+            release_file.touch()
 
         recorded = _wait_for_json(new_out)
         assert recorded["argv"] == ["/tmp/workspace"]
