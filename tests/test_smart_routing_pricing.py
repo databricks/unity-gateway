@@ -184,10 +184,18 @@ class TestPriceCache:
         assert cached is not None
         assert cached == prices
 
-    def test_dotted_mps_and_hosted_lookalike_keep_distinct_prices(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("mps", "hosted"),
+        [
+            ("team.providers.example.model.v1", "system.ai.team-providers-example-model-v1"),
+            (
+                "main.default.my_mps.us.anthropic.claude-opus-5-5",
+                "system.ai.us-anthropic-claude-opus-5-5",
+            ),
+        ],
+    )
+    def test_dotted_mps_and_hosted_lookalike_keep_distinct_prices(self, tmp_path, mps, hosted):
         path = tmp_path / "model-prices.json"
-        mps = "team.providers.example.model.v1"
-        hosted = "system.ai.team-providers-example-model-v1"
         assert pricing.model_key(mps) == mps
         assert pricing.model_key(mps) != pricing.model_key(hosted)
         pricing.write_price_cache(

@@ -70,12 +70,9 @@ def model_key(model: str) -> str:
     """
     name = strip_context_suffix((model or "").strip().lower())
     name = _ANTHROPIC_AIGW_PREFIX_RE.sub("", name).rsplit("/", 1)[-1]
-    # Mirror custom_model_parts without importing the workspace client into the pricer.
-    parts = name.split(".", 3)
+    # Model provider names can contain dots; avoid importing the workspace client here.
     if (
-        len(parts) in (3, 4)
-        and parts[0] != "system"
-        and all(parts)
+        re.fullmatch(r"(?!system\.)[^.]+\.[^.]+\..+", name)
         and "@" not in name
         and not _PROVIDER_PREFIX_RE.match(name)
         and not _DEPLOYMENT_VERSION_RE.fullmatch(name)
