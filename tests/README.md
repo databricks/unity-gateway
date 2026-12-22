@@ -1,17 +1,5 @@
 # Test suites and user journeys
 
-`test_codex_prompt.py`, `test_cli.py::TestCodexInteractiveInitialPrompts` and
-`test_codex_smart_routing_v2.py` cover native initial prompts, forwarded leading flags,
-Isaac-style config prefixes, literal command/option prompts, native command exclusions,
-opt-outs, attached model pins, config/profile precedence and retained interposer launch.
-`test_codex_metadata.py` checks current initial/follow-up instructions, per-turn state and
-native off with feedback required. `--no-daemon` uses a fresh engine while literal values
-remain unchanged; incompatible native-only prompt options warn before unrouted fallback.
-Bare attached-model and config-model cases preserve interactive launch eligibility and the
-orchestrator's exported root model. Demo guards reject actual native exec commands even
-after UG's forwarding separator, while preserving a second native literal separator.
-See the integration index for HTTP assertions and separate Arclet verification limits.
-
 Published Codex smart-routing component tests in `test_codex_managed_routing.py` and
 `test_published_agent_config.py` cover managed policy composition and refresh, fixed protected
 runtime checks, opt-in and ordinary configure scopes, launch scoping, session toggles and hook
@@ -2046,6 +2034,20 @@ Windows output keeps the full styled URL without OSC 8 links. Checks also cover 
 label and link indicator, trailing blank line, URL color, and intact long URLs. These
 checks do not establish native Windows console behavior or live dashboard navigation.
 
+`test_codex_prompt.py`, `test_cli.py::TestCodexInteractiveInitialPrompts` and
+`test_codex_smart_routing_v2.py` cover native initial prompts, forwarded leading flags,
+Isaac-style config prefixes, literal command/option prompts, native command exclusions,
+opt-outs, attached model pins, config/profile precedence and retained interposer launch.
+The single-word prompt test reads help from a temporary executable and checks that
+new commands and aliases stay out of the prompt path.
+`test_codex_metadata.py` checks current initial/follow-up instructions, per-turn state and
+native off with feedback required. `--no-daemon` uses a fresh engine while literal values
+remain unchanged; incompatible native-only prompt options warn before unrouted fallback.
+Bare attached-model and config-model cases preserve interactive launch eligibility and the
+orchestrator's exported root model. Demo guards reject actual native exec commands even
+after UG's forwarding separator, while preserving a second native literal separator.
+See the integration index for HTTP assertions.
+
 `test_codex_smart_routing_v2.py` checks that the remote Codex TUI receives the
 gateway provider on Windows, injects a default model only when no native model argument
 is supplied, and preserves split, equals and short model options on both platforms. Routing
@@ -2933,7 +2935,7 @@ verify that neither a sudo capability probe nor a prompting worker is started.
 | Saved Claude picker selection | Unit/component checks in `test_agent_claude.py` cover mapped family aliases, `[1m]`/`[200k]` variants, and unavailable-model fallback without changing saved settings. No dedicated live journey. |
 | Claude debug-file launch marker | `test_debug_file_*`, `test_debug_fifo_does_not_signal_reader`, and `test_unsafe_debug_files_do_not_stop_launch` in `test_agent_claude.py` cover marker writes, argument forwarding, unsafe files, and skipping the marker without `O_NOFOLLOW`. `test_codex_launch_does_not_write_claude_marker` covers Codex isolation. No live integration journey checks the marker. |
 | Fresh provider/parent validation and mixed Bedrock filtering | Not covered after removing the duplicate model-discovery suites |
-| TUI initial prompt supplied on the launch command line | Not yet covered; headless prompt arguments are covered |
+| TUI initial prompt supplied on the launch command line | `test_ug_codex_initial_prompt.py` covers Codex initial prompts and follow-ups. |
 | Follow-up turns and conversation resume | Not covered; reopen proves startup, not conversation resume |
 | Claude/Codex interactive smart routing | First-prompt routing through `first_prompt_and_subagent_no_orch_v0` is covered by the `managed_fixture` banner journeys and CUJ4's preset journeys. CUJ4's managed journeys verify that `smart_routing.enabled` alone leaves Claude's first prompt unrouted and turns on Smart Router Orchestrator for Claude, and that Codex's managed default stays unrouted and unorchestrated; the Claude managed-default skill-toggle cases and a Codex launch-only opt-out case cover those paths; `--enable-smart-routing` has component coverage only. The live subagent-only journeys spawn native children and invoke the installed Smart Router skill to verify routing at launch, off, and off -> on in separate Claude/Codex sessions. The scheduled harness-latest workflow repeats CUJ4, routing hooks, skill toggles, and banners with both latest agents. Plugin-refresh survival and native daemon/background dispatch remain deferred. |
 | Codex orchestration owner contract | Offline checks cover delivery of inline-answer guidance to an unrouted Codex root and of the narrow easy-task escape (greeting, known one-liner, explicit no-subagent request) to routed Claude/Codex delegate prompts, preservation of routed Claude/Codex owner picks, the hook-delivered hash-bound owner contract and the `subagent_orch_v2` alias of the V1 flag set, and the routed Codex hook output carrying the acceptance check that confirms artifacts, edit diffs and cited evidence before relay. No live check establishes that Claude or Codex roots answer inline. No live child-brief delivery, quality, equivalence, or savings result is established. |

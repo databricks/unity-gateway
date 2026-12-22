@@ -1,13 +1,16 @@
 """Native initial prompt classification, without rewriting argv."""
 
+import os
+
 import pytest
 
+from tests.conftest import write_fake_executable
 from ucode import codex_prompt
 from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 from ucode.codex_prompt import codex_initial_prompt, codex_server_options
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def native_commands(monkeypatch):
     monkeypatch.setattr(
         codex_prompt, "_native_commands", lambda: frozenset({"exec", "help", "future-command"})
@@ -50,10 +53,29 @@ def native_commands(monkeypatch):
         (["--image", "a.png", "b.png"], None),
     ],
 )
+@pytest.mark.usefixtures("native_commands")
 def test_native_prompt(args, prompt):
     before = args.copy()
     assert codex_initial_prompt(args) == prompt
     assert args == before
+
+
+def test_single_word_prompt_checks_installed_commands(tmp_path, monkeypatch):
+    write_fake_executable(
+        tmp_path,
+        "codex",
+        'assert sys.argv[1:] == ["--help"]\n'
+        'print("Commands:\\n  future-command  Example [aliases: fc]\\n\\nArguments:")',
+    )
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    codex_prompt._native_commands.cache_clear()
+    try:
+        assert codex_initial_prompt(["hi"]) == "hi"
+        assert codex_initial_prompt(["future-command"]) is None
+        assert codex_initial_prompt(["fc"]) is None
+        assert codex_initial_prompt(["--", "fc"]) == "fc"
+    finally:
+        codex_prompt._native_commands.cache_clear()
 
 
 @pytest.mark.parametrize(

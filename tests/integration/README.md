@@ -1,18 +1,5 @@
 # Integration tests
 
-`test_ug_codex_initial_prompt.py` adds real-workspace journeys for Isaac config/flags,
-`--no-daemon`, initial/follow-up policy input, feedback-required off and attached/config/profile
-model pins. The existing HTTP recorder asserts actual `x-codex-turn-metadata`, current
-`latest_user_instruction`, live selections and startup validation responses. These tests
-also cover bare attached/config model launches, require zero selections while routing is
-off, and inspect policy input under the request's native `route_selector.config` schema.
-Run these through the approved CI workspace journey.
-The current Arclet's published machine policy pins its configured workspace and deliberately
-prevents the recorder's loopback alias from becoming the selected workspace. Separate
-Codex 0.179.0 Arclet checks use that real configured workspace and inspect completed native
-tasks, selected models, controls and interposer logs; those observations are not HTTP evidence.
-Native macOS/Windows behavior remains unverified.
-
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance
 must verify answers and follow-ups, cancellation before capture and during inference,
@@ -2174,6 +2161,14 @@ The complete integration suite collects 131 executions (128 with Claude and Code
 See the named coverage and gaps matrix in
 [../README.md](../README.md).
 The Claude debug-file launch marker is component-tested; this suite has no live marker journey.
+
+`test_ug_codex_initial_prompt.py` adds real-workspace journeys for Isaac config/flags,
+`--no-daemon`, initial/follow-up policy input, feedback-required off and attached/config/profile
+model pins. The existing HTTP recorder asserts actual `x-codex-turn-metadata`, current
+`latest_user_instruction`, live selections and startup validation responses. These tests
+also cover bare attached/config model launches, require zero selections while routing is
+off, and inspect policy input under the request's native `route_selector.config` schema.
+Run these through the approved CI workspace journey.
 
 The native v2 assignment journey requires Codex 0.171.0 or newer. It uses a bundled
 v2 catalog and a user-owned observer hook, without test-supplied native feature flags.

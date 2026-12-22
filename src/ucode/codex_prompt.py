@@ -77,7 +77,7 @@ _SWITCHES = {
 def _native_commands() -> frozenset[str] | None:
     try:
         result = subprocess_cross_os.run(
-            ["codex", "--help"], capture_output=True, timeout=10, check=False
+            ["codex", "--help"], capture_output=True, text=True, timeout=10, check=False
         )
     except (OSError, subprocess.SubprocessError):
         return None
