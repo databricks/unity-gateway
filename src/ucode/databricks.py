@@ -1173,12 +1173,17 @@ def _iter_databricks_executables() -> list[str]:
 _CLI_CACHE_SCHEMA = 1
 _DBEXEC_LAUNCHER_RE = re.compile(
     r"""\A#!/(?:usr/)?bin/(?:env[ \t]+)?(?:ba)?sh[ \t]*\r?\n"""
-    r"""(?:[ \t]*(?:#[^\n]*|export[ \t]+DBEXEC_[A-Z0-9_]+=(?:'[^'\n]*'|"[^"\n]*"|\S+))?[ \t]*\r?\n)*"""
+    r"""(?:[ \t]*(?:#[^\n]*|export[ \t]+DBEXEC_LAUNCH_INSTALLED_TOOL=(?:'[A-Za-z0-9._-]+'|"[A-Za-z0-9._-]+"|[A-Za-z0-9._-]+))?[ \t]*\r?\n)*"""
     r"""[ \t]*exec[ \t]+(['"]?)([^\s'"]+)\1[ \t]+repo[ \t]+run[ \t]+(['"]?)([A-Za-z0-9._-]+)\3[ \t]+"\$@"[ \t]*\r?\n?\Z"""
 )
 
 _CLI_CACHE_LOCK = threading.Lock()
-_DBEXEC_TARGET_CACHE: dict[str, tuple[str, float]] = {}
+# Maps wrapper path -> (wrapper_stat, resolved_target, target_stat, expires_at).
+_DBEXEC_TARGET_CACHE: dict[str, tuple[list[int] | None, str, list[int] | None, float]] = {}
+
+
+def _cli_cache_now() -> float:
+    return time.time()
 
 
 def _cli_cache_path() -> Path:
@@ -1200,8 +1205,14 @@ def _file_stat_key(path: str, *, include_mtime: bool = True) -> list[int] | None
 
 def _load_cli_cache() -> dict[str, Any]:
     empty: dict[str, Any] = {"schema": _CLI_CACHE_SCHEMA, "dbexec": {}}
+    cache_path = _cli_cache_path()
     try:
-        raw = json.loads(_cli_cache_path().read_text(encoding="utf-8"))
+        st = os.lstat(cache_path)
+        if not stat.S_ISREG(st.st_mode):
+            return empty
+        if os.name != "nt" and (st.st_uid != os.geteuid() or (st.st_mode & 0o022)):
+            return empty
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return empty
     if not isinstance(raw, dict) or raw.get("schema") != _CLI_CACHE_SCHEMA:
@@ -1294,19 +1305,21 @@ def _invalidate_dbexec_target(path: str) -> None:
 
 def _valid_dbexec_entry(
     entry: object, wrapper_stat: list[int], now: float
-) -> tuple[str, float, tuple[int, int, int] | None] | None:
+) -> tuple[str, list[int], float, tuple[int, int, int] | None] | None:
     if not isinstance(entry, dict):
         return None
     target = entry.get("target")
     expires_at = entry.get("expires_at")
+    target_stat = entry.get("target_stat")
     if not (
         isinstance(target, str)
         and os.path.isabs(target)
         and isinstance(expires_at, (int, float))
         and now < expires_at
         and entry.get("wrapper_stat") == wrapper_stat
+        and isinstance(target_stat, list)
         and os.access(target, os.X_OK)
-        and _file_stat_key(target, include_mtime=False) == entry.get("target_stat")
+        and _file_stat_key(target, include_mtime=False) == target_stat
     ):
         return None
     ver = entry.get("version")
@@ -1315,7 +1328,7 @@ def _valid_dbexec_entry(
         if isinstance(ver, list) and len(ver) == 3 and all(isinstance(p, int) for p in ver)
         else None
     )
-    return target, float(expires_at), parsed_ver
+    return target, target_stat, float(expires_at), parsed_ver
 
 
 def resolve_databricks_cli(path: str) -> str:
@@ -1324,19 +1337,25 @@ def resolve_databricks_cli(path: str) -> str:
     Keeps ``databricks_cli_path()`` returning the stable PATH entry for callers
     that persist or validate shared paths (MDM, desktop plugins), while execution
     sites bypass the ``dbexec`` launcher using a TTL-bounded disk cache under
-    ``APP_DIR``. Always falls back to ``path`` on any miss, non-wrapper binary,
-    or resolution failure.
+    ``APP_DIR``. Skips bypassing when running as root so ``sudo`` never executes
+    a path read from a user-writable cache, and falls back to ``path`` on any
+    miss, non-wrapper binary, or resolution failure.
     """
-    if os.name == "nt" or not os.path.isabs(path):
+    if os.name == "nt" or os.geteuid() == 0 or not os.path.isabs(path):
         return path
-    now = time.time()
+    now = _cli_cache_now()
+    real = os.path.realpath(path)
+    wrapper_stat = _file_stat_key(real)
     with _CLI_CACHE_LOCK:
         cached_mem = _DBEXEC_TARGET_CACHE.get(path)
     if cached_mem is not None:
-        cached_target, cached_expires = cached_mem
-        if now < cached_expires:
-            if cached_target == path or (
-                os.path.isfile(cached_target) and os.access(cached_target, os.X_OK)
+        mem_wrapper_stat, cached_target, mem_target_stat, cached_expires = cached_mem
+        if now < cached_expires and wrapper_stat == mem_wrapper_stat:
+            if cached_target == path:
+                return cached_target
+            if (
+                os.access(cached_target, os.X_OK)
+                and _file_stat_key(cached_target, include_mtime=False) == mem_target_stat
             ):
                 return cached_target
             _invalidate_dbexec_target(path)
@@ -1344,32 +1363,31 @@ def resolve_databricks_cli(path: str) -> str:
     launcher = _parse_dbexec_launcher(path)
     if launcher is None:
         with _CLI_CACHE_LOCK:
-            _DBEXEC_TARGET_CACHE[path] = (path, float("inf"))
+            _DBEXEC_TARGET_CACHE[path] = (wrapper_stat, path, None, float("inf"))
         return path
 
-    real = os.path.realpath(path)
-    wrapper_stat = _file_stat_key(real)
     if wrapper_stat is not None:
         with _CLI_CACHE_LOCK:
             entry = _load_cli_cache()["dbexec"].get(real)
         valid = _valid_dbexec_entry(entry, wrapper_stat, now)
         if valid is not None:
-            target, expires_at, _ = valid
+            target, target_stat, expires_at, _ = valid
             with _CLI_CACHE_LOCK:
-                _DBEXEC_TARGET_CACHE[path] = (target, expires_at)
+                _DBEXEC_TARGET_CACHE[path] = (wrapper_stat, target, target_stat, expires_at)
             return target
 
     dbexec_bin, tool_name = launcher
     target = _resolve_dbexec_via_cli(dbexec_bin, tool_name)
     if target is None:
+        # Short backoff so transient resolve timeouts retry in long-lived daemons.
         with _CLI_CACHE_LOCK:
-            _DBEXEC_TARGET_CACHE[path] = (path, float("inf"))
+            _DBEXEC_TARGET_CACHE[path] = (wrapper_stat, path, None, now + 60)
         return path
 
     expires_at = now + 3600
     target_stat = _file_stat_key(target, include_mtime=False)
     with _CLI_CACHE_LOCK:
-        _DBEXEC_TARGET_CACHE[path] = (target, expires_at)
+        _DBEXEC_TARGET_CACHE[path] = (wrapper_stat, target, target_stat, expires_at)
         if wrapper_stat is not None and target_stat is not None:
             data = _load_cli_cache()
             prev = data["dbexec"].get(real)
@@ -1401,9 +1419,9 @@ def _cached_dbexec_version(wrapper_path: str, target_path: str) -> tuple[int, in
         return None
     with _CLI_CACHE_LOCK:
         entry = _load_cli_cache()["dbexec"].get(real)
-    valid = _valid_dbexec_entry(entry, wrapper_stat, time.time())
+    valid = _valid_dbexec_entry(entry, wrapper_stat, _cli_cache_now())
     if valid is not None and valid[0] == target_path:
-        return valid[2]
+        return valid[3]
     return None
 
 
