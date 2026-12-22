@@ -324,6 +324,9 @@ Component tests in `test_smart_routing_config.py`, `test_codex_smart_routing_v2.
 and `test_codex_savings.py` cover `subagent_auto_savings_v0`: both agents receive
 Auto routing and savings, Codex gets its launch-only picker, and terminal launches
 prepare savings prices. Live TUI inference with this preset has not been run locally.
+The pricing and Codex component tests also keep dotted provider-source keys distinct from
+hosted lookalikes and verify a version-3 price cache is refetched. They do not establish
+live endpoint-rate coverage.
 
 CUJ4 covers Codex's native Auto row appearing first, main-model and reasoning-effort
 choices, and completed gateway inference on the selected model and effort. This live

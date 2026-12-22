@@ -61,6 +61,8 @@ class TestModelKey:
             ("anthropic.claude-haiku-4-5-20251001-v1:0", "system.ai.claude-haiku-4-5"),
             ("glm-5.3-flash", "system.ai.glm-5-3-flash"),
             ("gpt-5.1.2-codex", "system.ai.gpt-5-1-2-codex"),
+            ("gpt-5.1.2-codex@default", "system.ai.gpt-5-1-2-codex"),
+            ("glm-5.3.1-flash@default", "system.ai.glm-5-3-1-flash"),
             ("claude-sonnet-4.5.3", "system.ai.claude-sonnet-4-5-3"),
             ("databricks-gpt-5.1.2-codex", "system.ai.gpt-5-1-2-codex"),
             ("databricks-claude-sonnet-4.5.3", "system.ai.claude-sonnet-4-5-3"),
@@ -162,6 +164,24 @@ class TestPriceCache:
         pricing.write_price_cache(path, prices)
         assert pricing.read_price_cache(path) == prices
 
+    def test_dotted_mps_and_hosted_lookalike_keep_distinct_prices(self, tmp_path):
+        path = tmp_path / "model-prices.json"
+        mps = "team.providers.example.model.v1"
+        hosted = "system.ai.team-providers-example-model-v1"
+        assert pricing.model_key(mps) == mps
+        assert pricing.model_key(mps) != pricing.model_key(hosted)
+        pricing.write_price_cache(
+            path, {mps: ModelPrice(input=Decimal(1)), hosted: ModelPrice(input=Decimal(9))}
+        )
+        cached = pricing.read_price_cache(path)
+        assert cached is not None
+        assert pricing.token_cost(
+            cached[pricing.model_key(mps)], TokenUsage(input=1_000_000)
+        ) == Decimal(1)
+        assert pricing.token_cost(
+            cached[pricing.model_key(hosted)], TokenUsage(input=1_000_000)
+        ) == Decimal(9)
+
     def test_round_trips_distinct_model_versions(self, tmp_path):
         path = tmp_path / "model-prices.json"
         prices = {
@@ -202,12 +222,12 @@ class TestPriceCache:
         [
             "not json",
             json.dumps({"version": 999, "models": {"claude-opus-4-8": {"input": "5"}}}),
-            json.dumps({"version": 3, "models": {}}),
-            json.dumps({"version": 3, "models": []}),
-            json.dumps({"version": 3, "models": {"claude-opus-4-8": {"fetched_at": 100.0}}}),
+            json.dumps({"version": 4, "models": {}}),
+            json.dumps({"version": 4, "models": []}),
+            json.dumps({"version": 4, "models": {"claude-opus-4-8": {"fetched_at": 100.0}}}),
             json.dumps(
                 {
-                    "version": 3,
+                    "version": 4,
                     "models": {"claude-opus-4-8": {"input": "invalid", "fetched_at": 100.0}},
                 }
             ),
