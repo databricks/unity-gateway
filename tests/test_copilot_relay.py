@@ -952,6 +952,36 @@ class TestCopilotHostResolver:
         assert resolver(f"Bearer {GITHUB_TOKEN}") == "copilot-api.acme.ghe.com"
         assert len(calls) == 1
 
+    def test_falls_back_to_the_newest_entry_of_the_current_cache_layout(self, tmp_path):
+        # Copilot CLI 1.0.127+ wraps entries in `copilotUserCache` and nests the GitHub
+        # response, endpoints included, under `response`.
+        def entry(retrieved_at: str, api: str) -> dict:
+            return {
+                "schemaVersion": 1,
+                "retrievedAt": retrieved_at,
+                "response": {"login": "octocat", "endpoints": {"api": api}},
+            }
+
+        cache = tmp_path / "copilot-user-cache.json"
+        cache.write_text(
+            json.dumps(
+                {
+                    "copilotUserCache": {
+                        "v1:a": entry("2026-11-01T10:00:00Z", "https://api.githubcopilot.com"),
+                        "v1:b": entry("2026-11-17T10:00:00Z", "https://copilot-api.acme.ghe.com"),
+                        "v1:c": entry("2026-11-18T10:00:00Z", "https://evil.example"),
+                    }
+                }
+            )
+        )
+        calls: list = []
+        resolver = copilot_relay.CopilotHostResolver(
+            client=self._client(calls, status=401), cache_file=cache
+        )
+
+        assert resolver(f"Bearer {GITHUB_TOKEN}") == "copilot-api.acme.ghe.com"
+        assert len(calls) == 1
+
     def test_a_cache_file_fallback_is_not_remembered_for_the_credential(
         self, tmp_path, monkeypatch
     ):
