@@ -110,7 +110,11 @@ from ucode.smart_routing.claude_hooks import (
     sync_first_prompt_hook,
     sync_smart_routing_hooks,
 )
-from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks, routing_models
+from ucode.smart_routing.codex_hooks import (
+    codex_catalog_is_bundled,
+    merge_pre_tool_use_hooks,
+    routing_models,
+)
 from ucode.smart_routing.config import (
     CODEX_AUTO_VERSIONS,
     apply_config,
@@ -709,8 +713,8 @@ def _refresh_savings_prices(
         fetched = reason is None and not unavailable
         if fetched and on_answered is not None:
             on_answered()
-        # The hosted alias rate carries the billing model that native cache-write
-        # accounting needs, so a resolvable service keeps it over an own query rate.
+        # The hosted alias rate carries the verified billing model, so a resolvable
+        # service keeps it over an own query rate and can be retained across outages.
         for name, model in aliases.items():
             if (price := by_model.get(pricing.model_key(model))) is not None:
                 prices[name] = replace(price, billing_model=model)
@@ -1407,7 +1411,9 @@ def _route_print_mode_prompt(
         return None
     if decision is None:
         return None
-    display = catalog.model_id_to_display_name.get(decision.model, decision.model)
+    display = decision.canonical_model or catalog.model_id_to_display_name.get(
+        decision.model, decision.model
+    )
     print_note(format_routing_notice(display, decision.rationale))
     return model_name(_unwrapped_claude_model_id(decision.model))
 
@@ -1797,6 +1803,11 @@ def _route_claude_subagent(
         # even if the brief guard dropped the explanation.
         **session_log.receipt_fields(explanation, decision_id),
         **({"effort": route.decision.reasoning_effort} if route.decision.reasoning_effort else {}),
+        **(
+            {"canonical_model": route.decision.canonical_model}
+            if route.decision.canonical_model
+            else {}
+        ),
     }
     # The mod then reports the bare launch as differing from the selection.
     offered = [model for model, _ in route.decision.route_options]
@@ -2125,7 +2136,8 @@ def launch_claude(
         )
         return claude_pty.FirstPromptRoute(
             model=model_name(_unwrapped_claude_model_id(decision.model)),
-            display_model=catalog.model_id_to_display_name.get(decision.model, decision.model),
+            display_model=decision.canonical_model
+            or catalog.model_id_to_display_name.get(decision.model, decision.model),
             rationale=decision.rationale,
         )
 
@@ -2467,6 +2479,22 @@ def _codex_config_model(tool_args: list[str]) -> str | None:
     return model
 
 
+@contextmanager
+def managed_codex_launch_env(value: str | None):
+    from ucode.smart_routing import codex_admin
+
+    previous = os.environ.pop(codex_admin.LAUNCH_ENV, None)
+    if value is not None:
+        os.environ[codex_admin.LAUNCH_ENV] = value
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(codex_admin.LAUNCH_ENV, None)
+        else:
+            os.environ[codex_admin.LAUNCH_ENV] = previous
+
+
 def launch_codex(
     state: dict,
     tool_args: list[str],
@@ -2478,6 +2506,7 @@ def launch_codex(
     available_models: list[str] | None = None,
     configured_model: str | None = None,
     configured_catalog_path: Path | None = None,
+    managed_hooks: bool = False,
 ) -> NoReturn:
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 
@@ -2517,8 +2546,12 @@ def launch_codex(
         overlay = dict(launch_config)
         if not app_server_launch:
             overlay["model"] = start_model
-    overlay["hooks"] = _v2_hooks(
-        state, available_models, prompt_route_launch=prompt_route.route_options
+    from ucode.smart_routing import codex_admin
+
+    overlay["hooks"] = (
+        {}
+        if managed_hooks
+        else _v2_hooks(state, available_models, prompt_route_launch=prompt_route.route_options)
     )
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
     # The settings default, resolved by the caller; never the start model or a caller pick.
@@ -2626,6 +2659,15 @@ def launch_codex(
         )
     # Codex constructs tool subprocess environments through its shell policy.
     # Pass both the session marker and its launching interpreter through that policy.
+    managed_launch = (
+        codex_admin.launch_data(
+            state, available_models, prompt_route_launch=prompt_route.route_options
+        )
+        if managed_hooks
+        else None
+    )
+    if managed_launch is not None:
+        overlay[f"shell_environment_policy.set.{codex_admin.LAUNCH_ENV}"] = managed_launch
     overlay[f"shell_environment_policy.set.{SESSION_ENV_VAR}"] = str(session_env_path)
     overlay[f"shell_environment_policy.set.{SESSION_PYTHON_ENV_VAR}"] = os.environ[
         SESSION_PYTHON_ENV_VAR
@@ -2633,6 +2675,7 @@ def launch_codex(
     statusline_config = codex_statusline.launch_config(session_env_path)
     config_io.deep_merge_dict(overlay, statusline_config)
     with (
+        managed_codex_launch_env(managed_launch),
         _codex_session_files(session_env_path, session_file_writes),
         _codex_savings_launch(
             state,
@@ -2729,6 +2772,7 @@ def launch_codex(
                     else {}
                 ),
                 ws_token=interposer_token,
+                bundled_catalog=codex_catalog_is_bundled(state),
             )
             tui_url = _loopback_websocket_url(tui_port)
             provider_args = []

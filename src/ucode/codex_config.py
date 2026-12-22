@@ -17,7 +17,6 @@ from ucode.managed_files import (
     OS,
     codex_system_config_path,
     current_os,
-    machine_wide_only,
     windows_codex_managed_settings_path,
 )
 from ucode.ui import print_warning
@@ -120,15 +119,14 @@ def skip_codex_catalog_build(
     static_models: object, provider: str | None, parent_schema: str | None
 ) -> bool:
     """Interim opt-out: skip the static-list build, drop ug's own profile reference, and
-    leave every other catalog file and reference exactly as it is. Never applies to
-    `ug configure --global` or a run with a provider or model location."""
+    leave every other catalog file and reference exactly as it is. Never applies to a run with
+    a provider or model location."""
     return bool(
         env_bool(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR)
         and isinstance(static_models, list)
         and static_models
         and not provider
         and not parent_schema
-        and not machine_wide_only()
     )
 
 

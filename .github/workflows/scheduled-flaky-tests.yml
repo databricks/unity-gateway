@@ -27,7 +27,7 @@ env:
   PYTHONUTF8: 1
   UG_VERSION: checkout
   ENTRY_POINT: ug
-  CLAUDE_VERSION: '2.1.290'
+  CLAUDE_VERSION: '2.1.323'
   CODEX_VERSION: '0.156.0'
   OPENCODE_VERSION: '1.18.31'
   COPILOT_VERSION: '1.0.91'
@@ -48,7 +48,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-          filter: blob:none
       - name: Fetch the quarantine list
         shell: bash
         env:
@@ -115,7 +114,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-          filter: blob:none
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         id: python-cache
         with:
@@ -170,7 +168,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-          filter: blob:none
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         id: python-cache
         with:
@@ -242,7 +239,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-          filter: blob:none
       - uses: ./.github/actions/setup-test-tools
         with:
           node: 'true'
@@ -357,7 +353,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - claude-version: '2.1.290'
+          - claude-version: '2.1.323'
             os: ubuntu-22.04
             managed-policy: true
             run-diagnostics: true
@@ -374,7 +370,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-          filter: blob:none
       - uses: ./.github/actions/setup-test-tools
         with:
           node: 'true'
@@ -413,12 +408,6 @@ jobs:
         run: |
           export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
           mapfile -t ids < "$RUNNER_TEMP/flaky-plan/claude-mod-$([ "${{ matrix.managed-policy }}" = true ] && echo managed || echo unmanaged)-ids.txt"
-          # Managed-only ids (test_cowork_display.py) leave the unmanaged leg empty; the
-          # managed list is a superset, so it is never empty when this job runs.
-          if [ ${#ids[@]} -eq 0 ] && [ "${{ matrix.managed-policy }}" != true ]; then
-            echo "::notice::No quarantined native test runs on the unmanaged leg"
-            exit 0
-          fi
           test ${#ids[@]} -gt 0
           export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           export UG_QUARANTINE_ONLY=1
@@ -481,6 +470,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -520,6 +510,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -550,11 +541,16 @@ jobs:
           echo "UG_INTEGRATION_OLD_CODEX_BIN_DIR=$old_bin" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
           name: flaky-plan
           path: ${{ runner.temp }}/flaky-plan
       - name: Run the quarantined managed cases against the managed e2e workspace
         shell: bash
         env:
+          UG_QUARANTINE_ONLY: '1'
           # The managed workspace authenticates as a service principal; the runner mints a
           # short-lived token from these standard Databricks client-credential variables.
           UCODE_TEST_WORKSPACE: ${{ secrets.E2E_ADMIN_WORKSPACE }}
@@ -612,6 +608,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -629,11 +626,16 @@ jobs:
           version: ${{ env.OPENCODE_VERSION }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
           name: flaky-plan
           path: ${{ runner.temp }}/flaky-plan
       - name: Run the quarantined self-managed OpenCode journey against the managed workspace
         shell: bash
         env:
+          UG_QUARANTINE_ONLY: '1'
           UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
         run: |
           # Bare `ug configure` applies the admin's Claude/Codex agents, and the journey launches
@@ -695,6 +697,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -749,11 +752,16 @@ jobs:
           }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
           name: flaky-plan
           path: ${{ runner.temp }}/flaky-plan
       - name: Complete the quarantined Codex turns in the desktop app
         shell: bash
         env:
+          UG_QUARANTINE_ONLY: '1'
           UCODE_TEST_WORKSPACE: ${{ secrets.E2E_ADMIN_WORKSPACE }}
           DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
           DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
@@ -800,6 +808,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -822,11 +831,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
           name: flaky-plan
           path: ${{ runner.temp }}/flaky-plan
       - name: Complete the quarantined real headless gateway task
         shell: pwsh
         env:
+          UG_QUARANTINE_ONLY: '1'
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
         run: |
@@ -877,6 +891,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -887,9 +902,15 @@ jobs:
           uv-version: 0.13.5
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
           name: flaky-plan
           path: ${{ runner.temp }}/flaky-plan
       - name: Test the quarantined cases on a fresh installed package
+        env:
+          UG_QUARANTINE_ONLY: '1'
         run: |
           uv run --no-project --python 3.12 python scripts/run_integration.py \
             --python 3.12 --ug-version "$UG_VERSION" --entry-point "$ENTRY_POINT" \
@@ -927,6 +948,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -937,10 +959,16 @@ jobs:
           uv-version: 0.13.5
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
           name: flaky-plan
           path: ${{ runner.temp }}/flaky-plan
       - name: Test the quarantined cases on a fresh installed package
         shell: pwsh
+        env:
+          UG_QUARANTINE_ONLY: '1'
         run: |
           $output = Join-Path $env:RUNNER_TEMP "ug-integration"
           $runnerArgs = @(
@@ -1010,6 +1038,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools

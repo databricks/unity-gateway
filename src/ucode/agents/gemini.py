@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import signal
 import threading
 from pathlib import Path
@@ -131,9 +133,28 @@ def build_mcp_server_entry(argv: list[str]) -> dict:
     return {"command": argv[0], "args": list(argv[1:])}
 
 
+def _require_valid_user_settings() -> None:
+    """Refuse a write over a settings file that isn't a readable JSON object, which the JSON
+    helpers would otherwise read as ``{}`` and overwrite without a backup."""
+    try:
+        if not GEMINI_SETTINGS_PATH.exists():
+            return
+        valid = isinstance(json.loads(GEMINI_SETTINGS_PATH.read_text(encoding="utf-8")), dict)
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        valid = False
+    if not valid:
+        raise RuntimeError(
+            f"Gemini settings at {GEMINI_SETTINGS_PATH} is invalid. Fix it or install the CLI."
+        )
+
+
 def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
     """Apply ``add``/``remove`` to Gemini's `mcpServers` (in ug's Gemini home settings) in a single
-    read-modify-write. Returns the names actually removed."""
+    read-modify-write. Returns the names actually removed.
+
+    With no Gemini CLI to defer to, an invalid settings file is reported, not overwritten."""
+    if shutil.which("gemini") is None:
+        _require_valid_user_settings()
     return apply_json_mcp_diff(GEMINI_SETTINGS_PATH, "mcpServers", add, remove)
 
 

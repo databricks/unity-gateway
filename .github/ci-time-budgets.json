@@ -8,10 +8,10 @@
       }
     },
     "claude-mod": {
-      "Claude mod · 2.1.290": {
-        "setup": 25,
-        "run": 285,
-        "total": 295
+      "Claude mod · 2.1.323": {
+        "setup": 40,
+        "run": 400,
+        "total": 430
       },
       "Claude mod · 2.1.325": {
         "setup": 40,
@@ -1186,6 +1186,21 @@
         "total_only": 0
       },
       "ci/claude-mod/Claude mod · 2.1.325": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C51",
+        "run_ids": [46520421740, 46517524817, 46579834310],
+        "excluded_run_ids": [45249127627, 45096940332, 45078223298, 44868370699, 44861693057],
+        "excluded_reason": "Those samples ran the serialized setup step replaced by the parallel Install Claude and prepare native tests step; only runs of the shipped step measure the same phases",
+        "p50": { "setup": 18, "run": 161, "total": 179 },
+        "p95": { "setup": 18, "run": 181, "total": 199 },
+        "p99": { "setup": 18, "run": 181, "total": 199 },
+        "observed_max": { "setup": 18, "run": 181, "total": 199 },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "ci/claude-mod/Claude mod · 2.1.323": {
+        "calibration_note": "Provisional proxy from the 2.1.325 lane; 2.1.323 also runs diagnostics. Recalibrate after measuring the new lane.",
         "samples": 3,
         "distinct_runs": 3,
         "source_set": "C51",

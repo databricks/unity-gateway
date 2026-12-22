@@ -734,7 +734,7 @@ def install_native_agent(
 def exact_npm_version(value: str) -> str:
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", value):
         raise argparse.ArgumentTypeError(
-            "Use an exact version, for example 2.1.268; not latest/^/~."
+            "Use an exact version, for example 2.1.323; not latest/^/~."
         )
     return value
 
@@ -784,19 +784,29 @@ def quarantined_skips(junit: Path) -> int:
     )
 
 
-def require_only_quarantine_skips(junit: Path, skipped_total: int) -> int:
-    """Return the quarantined skip count; any other skip means a requested test did not run."""
+def require_only_quarantine_skips(
+    junit: Path, skipped_total: int, *, recovery: bool = False
+) -> int:
+    """Return the quarantine skip count; recovery requires every selected test to run."""
     quarantined = quarantined_skips(junit)
-    if skipped_total != quarantined:
+    if skipped_total != quarantined or (recovery and skipped_total):
         raise RuntimeError("Requested integration tests were skipped; see junit.xml.")
     return quarantined
 
 
-def require_tests_executed(totals: dict, quarantined: int, exitcode: int) -> None:
-    """Fail unless at least one selected test ran: JUnit counts skips in `tests`, so a lane
-    whose every case is quarantined (or none was selected) would otherwise pass running nothing."""
-    if totals["tests"] == quarantined and not exitcode:
+def check_test_execution(totals: dict, quarantined: int, exitcode: int) -> bool:
+    """Distinguish an empty selection from a lane entirely covered by quarantine.
+
+    Returns whether every selected test was quarantined: such a lane passes having run nothing,
+    so it is surfaced as a CI warning and in the report rather than only in the log."""
+    if exitcode:
+        return False
+    if not totals["tests"]:
         raise RuntimeError("No integration tests executed; see the selected pytest filters.")
+    if totals["tests"] != quarantined:
+        return False
+    print(f"::warning::All {quarantined} selected integration tests are quarantined; none ran.")
+    return True
 
 
 def arguments(
@@ -1339,7 +1349,11 @@ def main() -> int:
     manifest = output / "versions.json"
     exitcode = 1
     post_test_started = None
+    recovery = bool(args.tests_file or os.environ.get("UG_QUARANTINE_ONLY"))
     try:
+        quarantine_file = quarantine_list_path()
+        if recovery and (not quarantine_file or not Path(quarantine_file).is_file()):
+            raise RuntimeError("Recovery requires the quarantine list file.")
         print(f"Installing selected versions. Results: {output}", flush=True)
         uv = binaries["uv"]
         runtime, testenv = output / "ug-runtime", output / "test-runtime"
@@ -1541,12 +1555,10 @@ def main() -> int:
                 else:
                     (tool_bin / name).symlink_to(source)
         runtime_env = dict(base_env)
-        quarantine_file = quarantine_list_path()
         if quarantine_file:
             runtime_env["UG_QUARANTINE_FILE"] = quarantine_file
-            if os.environ.get("UG_QUARANTINE_ONLY"):
-                # The flaky-run lanes invert the plugin: quarantined cases run for real.
-                runtime_env["UG_QUARANTINE_ONLY"] = os.environ["UG_QUARANTINE_ONLY"]
+        if recovery:
+            runtime_env["UG_QUARANTINE_ONLY"] = "1"
         runtime_paths = [runtime_bin, agent_bin, native_bin, tool_bin]
         if "vscode" in agents:
             # ug finds VS Code through its `code` command on PATH, as for a user.
@@ -1761,9 +1773,11 @@ def main() -> int:
                 for key in totals:
                     totals[key] += int(suite_result.get(key, "0"))
             report["results"] = totals
-            quarantined = require_only_quarantine_skips(junit, totals["skipped"])
+            quarantined = require_only_quarantine_skips(junit, totals["skipped"], recovery=recovery)
             report["results"]["quarantined"] = quarantined
-            require_tests_executed(totals, quarantined, exitcode)
+            report["results"]["all_quarantined"] = check_test_execution(
+                totals, quarantined, exitcode
+            )
             if args.headless_only and not args.tests_file and totals["tests"] != len(agents):
                 raise RuntimeError(
                     f"Expected {len(agents)} headless integration tests, "

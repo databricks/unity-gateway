@@ -50,7 +50,7 @@ def test_macos_install_uses_cached_dependencies_but_always_installs_checkout(tmp
     # Stand-ins record dependency installer calls; the shell script is the subject.
     tools = tmp_path / "tools"
     runtime = tmp_path / "macos-desktop-runtime/bin"
-    cli = tmp_path / "cowork-claude-2.1.290/node_modules/.bin"
+    cli = tmp_path / "cowork-claude-2.1.323/node_modules/.bin"
     for directory in (tools, runtime, cli):
         directory.mkdir(parents=True)
     log = tmp_path / "commands"
@@ -2797,7 +2797,7 @@ def test_session_command_checks_rendered_markdown_without_accepting_wrong_output
     transcript.write_text("")
     action = "logs --id abcd1234"
     selected = "different-model" if defect == "wrong-model" else escaped
-    output = f"### Routing decision abcd1234\n\n| Selected | {selected} |"
+    output = f"### Routing decision abcd1234\n\n| Selected Model | {selected} |"
     command = {"commandRun": {"command": "ug:smart-router", "args": action}}
     if native_format == "system":
         command.update(
@@ -3144,7 +3144,7 @@ def test_toggle_logs_validate_readable_model_labels(
             output[0] = "1 routed subagents this session abcd1234"
         else:
             assert action == "logs --id abcd1234"
-            output[0] = f"### Routing decision abcd1234\n\n| Selected | {rendered_model} |"
+            output[0] = f"### Routing decision abcd1234\n\n| Selected Model | {rendered_model} |"
         command = {"commandRun": {"command": "ug:smart-router", "args": action}}
         if native_format == "system":
             command.update(

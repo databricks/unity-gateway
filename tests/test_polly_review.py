@@ -6,6 +6,7 @@ import ast
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -163,6 +164,64 @@ def test_workflow_skips_reviewed_heads_and_posts_with_markers_and_token_scan():
 def _step(name: str) -> str:
     steps = _workflow().split("\n      - name: ")
     return next(step for step in steps if step.startswith(name))
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="GitHub Script requires Node")
+@pytest.mark.parametrize(
+    ("state", "repo", "expected"),
+    [
+        ("open", {"id": 1}, {"number": "7", "head": "abc"}),
+        ("open", {"id": 2}, {}),
+        ("open", None, {}),
+        ("closed", {"id": 1}, {}),
+    ],
+)
+def test_polly_resolves_only_open_in_repo_heads(state, repo, expected):
+    resolver = _step("Resolve the pull request").split("script: |", 1)[1]
+    pr = {"state": state, "number": 7, "head": {"repo": repo, "sha": "abc"}}
+    script = (
+        """
+        const data = JSON.parse(process.argv[1]);
+        const github = {rest: {pulls: {get: async () => ({data})}}};
+        const context = {payload: {repository: {id: 1}}};
+        const outputs = {};
+        const core = {notice() {}, setOutput(key, value) { outputs[key] = value; }};
+        async function resolve() {
+    """
+        + resolver
+        + """
+        }
+        resolve().then(() => console.log(JSON.stringify(outputs)));
+    """
+    )
+    result = subprocess.run(
+        ["node", "-e", script, json.dumps(pr)], check=True, text=True, capture_output=True
+    )
+    assert json.loads(result.stdout) == expected
+
+
+def test_polly_requires_a_resolved_head_before_authentication_and_review():
+    assert "if: steps.pr.outputs.head != ''" in _step("Skip if this commit")
+    for name in (
+        "Authenticate to the Databricks package",
+        "Authenticate to the existing Databricks",
+        "Collect PR context",
+        "Run Polly review",
+    ):
+        assert "if: steps.gate.outputs.review == 'true'" in _step(name)
+
+
+def test_polly_scopes_gateway_profile_and_agent_environment_to_review():
+    workflow = _workflow()
+    review = _step("Run Polly review")
+    for key in ("LLM_API_KEY", "DATABRICKS_BEARER"):
+        assert workflow.count(f"{key}: ") == 1
+        assert f"{key}=" not in workflow
+        assert key + ": ${{ steps.gateway-auth.outputs.token }}" in review
+    assert ".databrickscfg" not in workflow.split("      - name: Run Polly review", 1)[0]
+    assert """trap 'rm -f "$HOME/.databrickscfg"' EXIT""" in review
+    assert ">/tmp/polly_output.txt 2>/tmp/polly-stderr.log" in review
+    assert "cat /tmp/polly-stderr.log" not in review
 
 
 def test_package_credentials_are_gone_before_agents_run_and_never_exported():

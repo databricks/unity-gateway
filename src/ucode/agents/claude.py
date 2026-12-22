@@ -197,8 +197,8 @@ WEB_SEARCH_MODEL_PREFERENCES = (
     "system.ai.gpt-6-luna",
     "system.ai.gpt-5-mini",
 )
-MINIMUM_CLAUDE_VERSION = (2, 1, 290)
-MINIMUM_CLAUDE_VERSION_TEXT = "2.1.290"
+MINIMUM_CLAUDE_VERSION = (2, 1, 323)
+MINIMUM_CLAUDE_VERSION_TEXT = "2.1.323"
 MANAGED_MCP_SETTINGS_KEY = "managedMcpServers"
 
 SPEC: ToolSpec = {
@@ -1253,6 +1253,9 @@ def add_claude_mcp_server(
     # `add-json` can express — so a dict routes there. Finally, `always_load` (the
     # skills registry) needs `alwaysLoad: true`, which plain `mcp add` can't set, so
     # build a stdio entry dict and route it to add-json too.
+    # ucode.mcp imports this module at load time, so the shared CLI runner is imported lazily.
+    from ucode.mcp import _run_agent_mcp_cli
+
     if isinstance(server, dict):
         cmd = ["claude", "mcp", "add-json", name, json.dumps(server), "-s", scope]
     elif always_load:
@@ -1266,11 +1269,9 @@ def add_claude_mcp_server(
     else:
         cmd = ["claude", "mcp", "add", name, "-s", scope, "--", *server]
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             cmd,
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to add MCP server '{name}' via claude CLI",
             timeout=30,
         )
     except subprocess.TimeoutExpired as exc:
@@ -1302,6 +1303,8 @@ def add_claude_http_mcp_server(
     connection credential, ``/mcp`` shows "needs authentication" and Authenticate
     runs the login (``/oidc`` -> ``/mcp-service-login``). The callback port is
     arbitrary because ``/oidc`` ignores it for loopback redirects."""
+    from ucode.mcp import _run_agent_mcp_cli
+
     cmd = [
         "claude",
         "mcp",
@@ -1317,11 +1320,9 @@ def add_claude_http_mcp_server(
         url,
     ]
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             cmd,
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to add HTTP MCP server '{name}' via claude CLI",
             timeout=30,
         )
     except subprocess.TimeoutExpired as exc:
@@ -1340,14 +1341,12 @@ def remove_claude_mcp_server(name: str, scope: str) -> bool:
     # Imported lazily: `_is_missing_mcp_server_output` is a shared CLI-output matcher
     # in ucode.mcp (used by the codex/gemini removers too), and ucode.mcp imports
     # this module at load time — a function-level import avoids that cycle.
-    from ucode.mcp import _is_missing_mcp_server_output
+    from ucode.mcp import _is_missing_mcp_server_output, _run_agent_mcp_cli
 
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             ["claude", "mcp", "remove", name, "-s", scope],
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to remove MCP server '{name}' via claude CLI",
             timeout=30,
         )
         return True
@@ -1986,6 +1985,9 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
     if not candidates:
         state.pop(CLAUDE_RELAY_DETECTION_KEY, None)
         return False
+    # A launch cannot rewrite machine-wide settings, so pinned gateway auth skips per-model lookups.
+    if not configuring and _relay_blocking_managed_settings(state):
+        return False
     relay_backed = None if configuring else _saved_relay_backed_services(state, candidates)
     if relay_backed is None:
         relay_backed = _detect_relay_backed_services(state, candidates)
@@ -1998,15 +2000,20 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
                 "Claude subscription. Other models use Databricks authentication."
             )
         return False
-    conflicts = _relay_blocking_managed_settings(state)
-    if conflicts:
-        if configuring:
+    if configuring:
+        conflicts = _relay_blocking_managed_settings(state)
+        if conflicts:
+            remediation = (
+                "Ask your administrator to update the workspace agent configuration."
+                if published_agent_config_used()
+                else "If ug created them, run `ug revert`, then `ug configure`."
+            )
             print_note(
                 f"{', '.join(relay_backed)} need your Claude subscription, but Claude Code's "
                 f"managed settings define {', '.join(conflicts)}, so ug keeps Databricks "
-                "authentication. If ug created them, run `ug revert`, then `ug configure`."
+                f"authentication. {remediation}"
             )
-        return False
+            return False
     return True
 
 
@@ -2050,7 +2057,7 @@ def _detect_relay_backed_services(state: dict, candidates: list[str]) -> list[st
 
 def _relay_blocking_managed_settings(state: dict) -> list[str]:
     """Managed settings that would override relayed auth; empty when ug doesn't manage the file."""
-    if managed_settings_skipped():
+    if managed_settings_skipped() and not published_agent_config_used():
         return []
     path = _managed_settings_path()
     if path is None:

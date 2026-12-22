@@ -17,7 +17,7 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
 from ucode.config_io import atomic_write_json
-from ucode.constants import AGENT_CODEX, CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
+from ucode.constants import AGENT_CODEX, CODEX_HOSTED_MODELS, match_codex_hosted_model
 from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
 from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.codex_auto import CodexAutoPicker
@@ -98,9 +98,11 @@ class _Session:
         route_decision: RouteDecisionFn | None = None,
         switch_message_fn: SwitchMessageFn | None = None,
         record_user_instruction: Callable[[str | None], None] | None = None,
+        bundled_catalog: bool = True,
         session_controls: Path | None = None,
     ) -> None:
         self.target = target_model
+        self.bundled_catalog = bundled_catalog
         self.available_models = list(available_models or [])
         self.log = log
         self.switch_message = switch_message
@@ -257,15 +259,21 @@ class _Session:
                 if decision is None:
                     self.log(f"[ROUTE] selection failed; keeping current model: {reason}")
                     return TuiFrameResult(raw, needs_settings_update=False)
-                decision = replace(decision, model=codex_routing.codex_model_id(decision.model))
+                decision = replace(
+                    decision,
+                    model=codex_routing.codex_model_id(
+                        decision.model, bundled_catalog=self.bundled_catalog
+                    ),
+                )
                 self.target = decision.model
                 self._plan_routed_effort(decision.reasoning_effort, params)
                 self._record_root_model(self.thread_id, self.target)
                 if self.switch_message_fn is not None:
                     # The notice names the effort only when it is actually applied.
-                    self.notice_args = (decision.model, decision.rationale)
+                    shown_model = decision.canonical_model or decision.model
+                    self.notice_args = (shown_model, decision.rationale)
                     self.switch_message = self.switch_message_fn(
-                        decision.model, decision.rationale, self.routed_effort
+                        shown_model, decision.rationale, self.routed_effort
                     )
                 self.notice_pending = self.switch_message is not None
                 self.log(f"[ROUTE] selected {decision.model!r}; rationale={decision.rationale!r}")
@@ -592,7 +600,8 @@ class _Session:
         listed = self.model_efforts.get(model)
         if listed is not None:
             return listed
-        return match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS)
+        hosted = match_codex_hosted_model(model, CODEX_HOSTED_MODELS)
+        return hosted.efforts if hosted else None
 
     def turn_frame_after_apply(self, frame: str) -> str:
         """The turn frame to forward once its apply has settled. A rejected apply left
@@ -771,6 +780,7 @@ async def _handle_tui(
     validate_model_list: ValidateModelList | None = None,
     startup_verdict: Future[dict] | None = None,
     ws_token: str | None = None,
+    bundled_catalog: bool = True,
 ) -> None:
     path = getattr(getattr(tui, "request", None), "path", "/") or "/"
     uri = upstream_uri.rstrip("/") + path
@@ -797,6 +807,7 @@ async def _handle_tui(
         route_decision,
         switch_message_fn,
         record_user_instruction=record_user_instruction,
+        bundled_catalog=bundled_catalog,
         session_controls=session_controls,
     )
     async with connect(uri, max_size=None, additional_headers=upstream_headers) as upstream:
@@ -1085,6 +1096,7 @@ async def _serve(
     validate_model_list: ValidateModelList | None = None,
     startup_verdict: Future[dict] | None = None,
     ws_token: str | None = None,
+    bundled_catalog: bool = True,
 ):
     # Browsers send Origin, so refusing it keeps web pages off the port; no token means no access.
     expected = f"Bearer {ws_token}".encode() if ws_token else None
@@ -1115,6 +1127,7 @@ async def _serve(
                 validate_model_list,
                 startup_verdict,
                 ws_token=ws_token,
+                bundled_catalog=bundled_catalog,
             )
         except Exception as exc:  # noqa: BLE001
             log(f"[ERR] session: {exc!r}")
@@ -1143,6 +1156,7 @@ def start_interposer_thread(
     validate_model_list: ValidateModelList | None = None,
     startup_verdict: Future[dict] | None = None,
     ws_token: str | None = None,
+    bundled_catalog: bool = True,
 ) -> tuple[int, Callable[[], None]]:
     def log(message: str) -> None:
         if log_path is None:
@@ -1179,6 +1193,7 @@ def start_interposer_thread(
                     validate_model_list,
                     startup_verdict,
                     ws_token=ws_token,
+                    bundled_catalog=bundled_catalog,
                 )
             )
             holder["port"] = holder["server"].sockets[0].getsockname()[1]

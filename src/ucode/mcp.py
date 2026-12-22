@@ -164,6 +164,7 @@ MCP_CLIENTS = {
 CONFIG_WRITABLE_MCP_CLIENTS: dict[str, Callable[[], Path]] = {
     "claude": lambda: claude.claude_code_config_path(),
     "codex": lambda: codex.user_mcp_config_path(),
+    "gemini": lambda: gemini.GEMINI_SETTINGS_PATH,
     "genie": lambda: genie.config_path(),
 }
 SKILLS_MCP_KIND = "skills"
@@ -192,15 +193,35 @@ def _is_missing_mcp_server_output(output: str) -> bool:
     )
 
 
+def _run_agent_mcp_cli(
+    command: list[str],
+    *,
+    action: str,
+    timeout: float,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Launch one agent CLI MCP command, reporting a missing binary the way the caller's own
+    failures are reported, instead of a raw FileNotFoundError that aborts the whole run."""
+    try:
+        return subprocess_cross_os.run(
+            command, check=check, capture_output=True, text=True, timeout=timeout, env=env
+        )
+    except FileNotFoundError as exc:
+        # Only a binary PATH can't resolve is "not installed". One that resolves but cannot
+        # launch (e.g. a shim whose shebang names a missing interpreter) is a real failure.
+        if shutil.which(command[0]) is not None:
+            raise RuntimeError(f"{action}: `{command[0]}` could not be launched.") from exc
+        raise RuntimeError(f"{action}: `{command[0]}` was not found.") from exc
+
+
 def add_codex_mcp_server(name: str, argv: list[str]) -> None:
     # `--` fences the proxy argv off from codex's own flag parser, registering
     # it as a stdio server (codex spawns the command and speaks MCP over it).
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             ["codex", "mcp", "add", name, "--", *argv],
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to add MCP server '{name}' via codex CLI",
             timeout=30,
         )
     except subprocess.TimeoutExpired as exc:
@@ -217,12 +238,11 @@ def add_codex_mcp_server(name: str, argv: list[str]) -> None:
 
 def remove_codex_mcp_server(name: str) -> bool:
     try:
-        result = subprocess_cross_os.run(
+        result = _run_agent_mcp_cli(
             ["codex", "mcp", "remove", name],
-            check=False,
-            capture_output=True,
-            text=True,
+            action=f"Failed to remove MCP server '{name}' via codex CLI",
             timeout=30,
+            check=False,
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
@@ -264,7 +284,7 @@ def add_gemini_mcp_server(name: str, argv: list[str]) -> None:
     # Register the proxy as a stdio server: `gemini mcp add <name> <cmd> <args…>
     # --type stdio`. The scope/type flags trail the captured command + args.
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             [
                 "gemini",
                 "mcp",
@@ -276,9 +296,7 @@ def add_gemini_mcp_server(name: str, argv: list[str]) -> None:
                 "--scope",
                 MCP_USER_SCOPE,
             ],
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to add MCP server '{name}' via gemini CLI",
             timeout=30,
             env=_gemini_cli_env(),
         )
@@ -296,13 +314,12 @@ def add_gemini_mcp_server(name: str, argv: list[str]) -> None:
 
 def remove_gemini_mcp_server(name: str) -> bool:
     try:
-        result = subprocess_cross_os.run(
+        result = _run_agent_mcp_cli(
             ["gemini", "mcp", "remove", name, "--scope", MCP_USER_SCOPE],
-            check=False,
-            capture_output=True,
-            text=True,
+            action=f"Failed to remove MCP server '{name}' via gemini CLI",
             timeout=30,
             env=_gemini_cli_env(),
+            check=False,
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
@@ -1528,6 +1545,7 @@ def reconcile_managed_mcp_servers(
             action_note="Registering for",
             require_auth=not user_only,
             quiet=user_only,
+            warn_missing_clients=True,
         )
         with nullcontext() if user_only else spinner("Loading workspace MCP servers..."):
             working = _resolve_managed_mcp_servers(selector, workspace, profile, clients)
@@ -2359,6 +2377,7 @@ def _run_client_work(work: dict[str, list[Callable[[], object]]]) -> None:
     completed = _Counter()
 
     def run_client_ops(ops: list[Callable[[], object]]) -> None:
+        # Serial within one client: every op mutates that client's single shared config.
         for op in ops:
             op()
             completed.increment()
@@ -2639,6 +2658,7 @@ def setup_mcp_clients(
     agents: set[str] | None = None,
     quiet: bool = False,
     purge_foreign: bool = True,
+    warn_missing_clients: bool | None = None,
 ) -> tuple[str, str | None, list[str]]:
     """Validate the workspace, resolve configured MCP clients, and prepare auth.
 
@@ -2673,7 +2693,7 @@ def setup_mcp_clients(
     if not installed_clients and not explicit_direct:
         raise RuntimeError(
             "No supported MCP clients are available. Install a client CLI or select "
-            "Claude Code or Codex with `ug mcp add --agents`."
+            "Claude Code, Codex, Gemini, or Genie Code with `ug mcp add --agents`."
         )
     clients = configured_mcp_clients(state, installed_clients)
     clients.extend(
@@ -2693,9 +2713,20 @@ def setup_mcp_clients(
             "for Codex, Claude, Gemini, OpenCode, or GitHub Copilot CLI first."
         )
     configured_tools = set(state.get("available_tools") or [])
-    missing_clients = [
-        client for client in MCP_CLIENTS if client in configured_tools and client not in clients
-    ]
+    installed_set = set(installed_clients) | explicit_direct
+    # When `--agents` scopes the run, unrequested tools were intentionally excluded. Callers that
+    # pass an inferred scope without `--agents` (e.g. `mcp add --workspace X` or managed MCP sync)
+    # opt back in, while installed-but-out-of-scope tools are never reported as uninstalled.
+    should_warn_missing = agents is None if warn_missing_clients is None else warn_missing_clients
+    missing_clients = (
+        [
+            client
+            for client in MCP_CLIENTS
+            if client in configured_tools and client not in clients and client not in installed_set
+        ]
+        if should_warn_missing
+        else []
+    )
 
     profile = state.get("profile")
     if require_auth:
@@ -2771,6 +2802,8 @@ def add_mcp_command(
     location: str | None = None,
     services: set[str] | None = None,
     agents: set[str] | None = None,
+    *,
+    warn_missing_clients: bool | None = None,
 ) -> int:
     """`ucode mcp add`: register Databricks MCP servers WITHOUT removing any that
     are already configured.
@@ -2788,7 +2821,13 @@ def add_mcp_command(
         # so it's a no-op (and doesn't need --location the way a real subset does).
         print_note("No MCP services given to add (empty --names); nothing to do.")
         return 0
-    return configure_mcp_command(location=location, services=services, append=True, agents=agents)
+    return configure_mcp_command(
+        location=location,
+        services=services,
+        append=True,
+        agents=agents,
+        warn_missing_clients=warn_missing_clients,
+    )
 
 
 def _configure_v2_mcp_selectors(
@@ -2796,6 +2835,7 @@ def _configure_v2_mcp_selectors(
     *,
     append: bool,
     agents: set[str] | None,
+    warn_missing_clients: bool | None = None,
 ) -> int:
     """Non-interactive add for V2 Unity Gateway MCP servers named by typed `--names`
     selectors (`vector-search:`/`uc-functions:`/`external:`/`genie-space:`/`app:`).
@@ -2813,6 +2853,7 @@ def _configure_v2_mcp_selectors(
         "Add MCP Servers" if append else "MCP Servers",
         agents=agents,
         purge_foreign=not append,
+        warn_missing_clients=warn_missing_clients,
     )
 
     # `app:` selectors need the app's off-workspace URL, which only discovery knows. A 403 here
@@ -2883,6 +2924,7 @@ def configure_mcp_command(
     exclude_sources: set[str] | None = None,
     append: bool = False,
     agents: set[str] | None = None,
+    warn_missing_clients: bool | None = None,
 ) -> int:
     """Interactive MCP picker. ``exclude_sources`` hides search sources the caller can't use —
     `ucode setup` passes ``{"apps"}`` because a managed config can't carry an app's off-workspace
@@ -2906,7 +2948,12 @@ def configure_mcp_command(
                     "can't be combined with --location or plain MCP-service names in one call; add "
                     "them in a separate command."
                 )
-            return _configure_v2_mcp_selectors(v2_selectors, append=append, agents=agents)
+            return _configure_v2_mcp_selectors(
+                v2_selectors,
+                append=append,
+                agents=agents,
+                warn_missing_clients=warn_missing_clients,
+            )
     if services is not None and location is None:
         # `--names` works standalone with full names (`system.ai.github`): the
         # `<catalog>.<schema>` to configure is derived from them. Bare short names
@@ -2930,6 +2977,7 @@ def configure_mcp_command(
         "Add MCP Servers" if append else "MCP Servers",
         agents=agents,
         purge_foreign=not append,
+        warn_missing_clients=warn_missing_clients,
     )
 
     managed_names = managed_mcp_server_names(state, set(clients))
@@ -3431,10 +3479,16 @@ def query_live_mcp_status(client: str) -> dict[str, str]:
     statuses = parse_mcp_list_output(client, output) if output is not None else {}
     if config_only:
         # A config-only client has no CLI to probe. Report config presence, not connection
-        # health. Codex exposes a local enabled bit; Claude's connection remains unknown.
+        # health. Codex exposes a local enabled bit; the others remain unknown.
         if client == "claude":
             servers = read_json_safe(claude.claude_code_config_path()).get("mcpServers")
             managed = claude.read_managed_mcp_urls()
+        elif client == "gemini":
+            servers = read_json_safe(gemini.GEMINI_SETTINGS_PATH).get("mcpServers")
+            managed = []
+        elif client == "genie":
+            servers = read_toml_safe(genie.config_path()).get("mcp_servers")
+            managed = []
         else:
             servers = read_toml_safe(codex.user_mcp_config_path()).get("mcp_servers")
             managed = codex.read_managed_mcp_urls()

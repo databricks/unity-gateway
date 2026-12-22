@@ -2,6 +2,7 @@
 
 import json
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +14,24 @@ from tests.integration.utils.terminal import TerminalProcess
 from . import constants
 
 MANAGED_STATE_FILES = ("state.json", "managed-backups/manifest.json")
+
+
+@contextmanager
+def temporary_session_environment(session, updates):
+    previous = {name: session.env.get(name) for name in updates}
+    try:
+        for name, value in updates.items():
+            if value is None:
+                session.env.pop(name, None)
+            else:
+                session.env[name] = value
+        yield
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                session.env.pop(name, None)
+            else:
+                session.env[name] = value
 
 
 @dataclass(frozen=True)

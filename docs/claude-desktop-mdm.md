@@ -56,6 +56,11 @@ Run from your MDM script or a terminal:
 Machine writes use the existing elevation behavior: root writes directly, a terminal lets
 sudo prompt, and unattended runs use `sudo -n`. No upfront root check is required.
 
+Add `--skip-installs` when the MDM policy installs the coding agents itself, before or after
+this command: configure writes the machine-wide Claude Code and Codex settings without
+installing, updating, or downgrading any agent, and warns about anything it couldn't set up
+because an agent CLI is missing. Desktop provisioning still requires its preinstalled runtimes.
+
 This writes Desktop's managed plist and a root-owned organization plugin. The plist
 contains inference settings, connectors, tool search, and optional tracing. The plugin
 contains workspace skills/assets, connector guidance, and warming hooks, with no MCP

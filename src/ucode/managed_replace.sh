@@ -38,6 +38,7 @@ target_is_allowed() {
         "linux:/etc/codex/requirements.toml"|\
         "linux:/etc/codex/config.toml"|\
         "linux:/etc/kilo/kilo.json"|\
+        "linux:/etc/opencode/opencode.json"|\
         "linux:/etc/github-copilot/managed-settings.json"|\
         "linux:/etc/claude-code/ucode-plugins/.claude-plugin/marketplace.json"|\
         "linux:/etc/claude-code/ucode-plugins/ug-headers/.claude-plugin/plugin.json"|\
@@ -63,6 +64,7 @@ target_is_allowed() {
         "macos:/etc/codex/requirements.toml"|\
         "macos:/etc/codex/config.toml"|\
         "macos:/Library/Application Support/kilo/kilo.json"|\
+        "macos:/Library/Application Support/opencode/opencode.json"|\
         "macos:/Library/Application Support/GitHubCopilot/managed-settings.json"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/.claude-plugin/marketplace.json"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-headers/.claude-plugin/plugin.json"|\

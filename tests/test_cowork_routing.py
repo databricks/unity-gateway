@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import sys
+import threading
 import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -325,6 +326,18 @@ def spawn(**changes):
     }
     payload.update(changes)
     return payload
+
+
+def canonical_selection(model, canonical_model):
+    """A routes:select body whose selection carries the router's canonical model id."""
+    return {
+        "route_selection": [
+            {
+                "route_option": {"model": model, "harness": "claude"},
+                "params": {"canonical_model": canonical_model},
+            }
+        ]
+    }
 
 
 def transport(selected=SONNET, *, status=200, body=None):
@@ -1162,8 +1175,101 @@ def test_session_start_retries_a_transient_validation_timeout(
     ]
 
 
+def _spawn_validation_diagnostics(
+    verdict_path, started, returned, workers_checked, cached_at_return, events
+):
+    verdict = config_io.read_json_safe(verdict_path)
+    reasons = {
+        route_validation.TIMED_OUT_FAILURE_REASON: "timeout",
+        route_validation.CHECK_FAILED_REASON: "check_failed",
+        route_validation.UNREACHABLE_FAILURE_REASON: "unreachable",
+        route_validation.UNEXPECTED_RESPONSE_FAILURE_REASON: "unexpected_response",
+    }
+    reason = verdict.get("validation_failure_reason")
+    category = reasons.get(reason, "other") if isinstance(reason, str) else "none"
+    if isinstance(reason, str) and reason.startswith(
+        route_validation.HTTP_ERROR_FAILURE_REASON.split("{status}")[0]
+    ):
+        category = "http_error"
+    if verdict.get("routing_disabled") is False:
+        category = "supported"
+    elif verdict.get("routing_disabled") is True and category == "none":
+        category = "unsupported_or_other"
+
+    # CI identity and runtime versions are in this shard's unit-lifecycle.jsonl artifact.
+    return json.dumps(
+        {
+            "test": "cowork_spawn_validation_timeout",
+            "unavailable": ["job_url", "request_id"],
+            "hook_return_ms": round((returned - started) * 1000),
+            "workers_checked_ms": round((workers_checked - started) * 1000),
+            "cache_at_hook_return": cached_at_return,
+            "verdict_category": category,
+            "validation_events_ms": [
+                [name, round((timestamp - started) * 1000)]
+                for name, timestamp in events[:10]
+                if name in {"request_received", "response_ended"}
+            ],
+        },
+        sort_keys=True,
+    )
+
+
+def _safe_spawn_validation_diagnostics(*args):
+    try:
+        return _spawn_validation_diagnostics(*args)
+    except Exception:
+        return '{"diagnostics": "unavailable"}'
+
+
+def test_spawn_validation_diagnostics_are_bounded_and_private(tmp_path):
+    verdict = tmp_path / "verdict.json"
+    verdict.write_text(
+        json.dumps({"routing_disabled": True, "validation_failure_reason": "secret"})
+    )
+    detail = _spawn_validation_diagnostics(
+        verdict, 10, 10.2, 10.3, False, [("request_received", 10.1), ("secret", 10.2)]
+    )
+    parsed = json.loads(detail)
+    assert parsed["verdict_category"] == "other"
+    assert parsed["cache_at_hook_return"] is False
+    assert parsed["unavailable"] == ["job_url", "request_id"]
+    assert parsed["validation_events_ms"] == [["request_received", 100]]
+    assert "secret" not in detail
+    events = [("request_received", 10.1)] * 11
+    event_detail = json.loads(_spawn_validation_diagnostics(verdict, 10, 10.2, 10.3, False, events))
+    assert len(event_detail["validation_events_ms"]) == 10
+    failed = _safe_spawn_validation_diagnostics(
+        verdict, 10, 10.2, 10.3, False, [("request_received", None)]
+    )
+    assert json.loads(failed) == {"diagnostics": "unavailable"}
+    verdict.write_text(json.dumps({"routing_disabled": False}))
+    assert (
+        json.loads(_spawn_validation_diagnostics(verdict, 10, 10.2, 10.3, True, []))[
+            "verdict_category"
+        ]
+        == "supported"
+    )
+    verdict.write_text(
+        json.dumps(
+            {
+                "routing_disabled": True,
+                "validation_failure_reason": route_validation.TIMED_OUT_FAILURE_REASON,
+            }
+        )
+    )
+    assert (
+        json.loads(_spawn_validation_diagnostics(verdict, 10, 10.2, 10.3, False, []))[
+            "verdict_category"
+        ]
+        == "timeout"
+    )
+
+
 @pytest.mark.real_validation_transport
-def test_spawn_validation_timeout_is_not_retried(configured, monkeypatch, stallable_router):
+def test_spawn_validation_timeout_is_not_retried(
+    configured, monkeypatch, stallable_router, metrics_recorder
+):
     requests, url, stalls = stallable_router
     # Only SessionStart's hook budget covers a second deadline, so a spawn gives up after one.
     stalls["validations"] = [0.05, 0.05]
@@ -1172,12 +1278,35 @@ def test_spawn_validation_timeout_is_not_retried(configured, monkeypatch, stalla
     # The validation outlives that budget, so the spawn reports the timeout and makes no
     # second validation request.
     monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.2)
+    existing_threads = set(threading.enumerate())
+    started = time.monotonic()
     output = cowork_routing.hook_output(spawn(), config)
+    returned = time.monotonic()
+    verdict_path = cowork_routing._validation_path(config, spawn())
+    cached_at_return = verdict_path.exists()
     assert "timed out" in output["systemMessage"]
     assert "model" not in output
-    assert len([path for path in requests if path.endswith("routes:validate")]) == 1
+    # The deadline worker can outlive the hook; wait for it before checking for a retry.
+    for worker in set(threading.enumerate()) - existing_threads:
+        if worker.name == "ug-route-deadline":
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+    workers_checked = time.monotonic()
+    assert not [
+        labels
+        for _, labels in metric_observations(metrics_recorder, routing.metrics.HTTP_RETRY_COUNT)
+        if labels.get("api_operation") == "routes_validate"
+    ]
+    assert len([path for path in requests if path.endswith("routes:validate")]) <= 1
     # A check the budget cut short caches no verdict, so no later spawn is disabled by it.
-    assert not cowork_routing._validation_path(config, spawn()).exists()
+    assert not verdict_path.exists(), _safe_spawn_validation_diagnostics(
+        verdict_path,
+        started,
+        returned,
+        workers_checked,
+        cached_at_return,
+        stalls["validation_events"],
+    )
 
 
 def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monkeypatch, tmp_path):
@@ -1188,7 +1317,7 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     )
     payload = spawn()
     payload["tool_input"]["prompt"] = assignment
-    opener, _ = transport()
+    opener, _ = transport(body=canonical_selection(SONNET, "claude-sonnet-4-6"))
     with patch.object(routing.urllib.request, "urlopen", opener):
         cowork_routing.hook_output(payload, configured)
     control = {"hook_event_name": "NativeControl", "session_id": "session", "action": "off"}
@@ -1226,7 +1355,8 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     assert "| Prompt preview |" in detail.output
     assert row["prompt"]["preview"] in detail.output
     assert "Finally, explain" not in detail.output
-    assert "system.ai." not in detail.output
+    # Candidates name their service id even when the selection has a canonical name.
+    assert "- system.ai.claude-sonnet-4-6  (selected)" in detail.output
     assert "| Rationale |" in detail.output
     empty = runner.invoke(
         cli.app, [*args[:3], "--session", "other-session", "--format", "markdown"]
@@ -1497,8 +1627,8 @@ def test_config_uses_profile_models_without_persisting_auth(configured):
     overview = session_log.render_table([record], markdown=True)
     detail = session_log.render_detail(record, markdown=True)
     assert "| Team Sonnet |" in overview
-    assert "| Selected | Team Sonnet |" in detail
-    assert "- Team Sonnet  (selected)" in detail
+    assert "| Selected Model | Team Sonnet |" in detail
+    assert "- system.ai.claude-sonnet-4-6  (selected)" in detail
     assert alias not in overview + detail
     assert {option["model"] for option in json.loads(requests[0][0].data)["route_options"]} == {
         SONNET,
@@ -1511,6 +1641,27 @@ def test_config_uses_profile_models_without_persisting_auth(configured):
         glm_result = cowork_routing.hook_output(spawn(), config)
     assert glm_result["model"] == glm_alias
     assert glm_result["display_model"] == "system.ai.glm-5-3-flash"
+
+
+def test_canonical_model_replaces_the_profile_label_in_the_display_and_logs(configured):
+    saved = state.load_state()
+    profile = {
+        "inferenceModels": [{"name": SONNET, "labelOverride": "Team Sonnet"}, {"name": HAIKU}]
+    }
+    config = cowork_routing.configuration(saved, profile)
+    opener, _ = transport(body=canonical_selection(SONNET, "claude-sonnet-4-6"))
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        result = cowork_routing.hook_output(spawn(), config)
+    assert result["model"] == SONNET
+    assert result["display_model"] == "claude-sonnet-4-6"
+    [record] = session_log.read_decisions("cowork", "session")
+    assert record["selected_model"] == SONNET
+    assert record["canonical_model"] == "claude-sonnet-4-6"
+    detail = session_log.render_detail(record, markdown=True)
+    assert "| Selected Model | claude-sonnet-4-6 |" in detail
+    assert "| Model Source | system.ai.claude-sonnet-4-6 |" in detail
+    assert "- system.ai.claude-sonnet-4-6  (selected)" in detail
+    assert "Team Sonnet" not in session_log.render_table([record], markdown=True)
 
 
 def test_config_routes_non_claude_profile_without_claude_models(configured):

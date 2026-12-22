@@ -93,11 +93,12 @@ runs every 30 minutes on `main` plus manual dispatch:
     the shared `cowork.yml` (see above); only the legs with a quarantined check run.
 - Pytest lanes run exactly the quarantined node ids with `UG_QUARANTINE_ONLY=1`, which
   inverts `tests/quarantine.py`: everything not quarantined is deselected and the
-  quarantined cases run without skip markers, so their PASS/FAIL is real evidence. The
-  variable is claimed by exactly the lane's own pytest session (its xdist workers receive
-  the decision through `workerinput`); a nested pytest a test starts never inherits it and
-  keeps the skip policy, so a quarantined test can assert on a nested run's exit code. The
-  JUnit artifacts keep stable `flaky-*` names (`flaky-unit-<OS>`, `flaky-e2e-<agent>-<OS>`,
+  quarantined cases run without skip markers, so their PASS/FAIL is real evidence. Each
+  lane requires the quarantine artifact; a recovery pytest session fails on skips,
+  deselected quarantined cases, or no test execution. The variable is claimed by exactly
+  the lane's own pytest session (its xdist workers receive the decision through `workerinput`);
+  a nested pytest a test starts never inherits it and keeps the skip policy, so a quarantined
+  test can assert on a nested run's exit code. JUnit artifacts keep stable `flaky-*` names (`flaky-unit-<OS>`, `flaky-e2e-<agent>-<OS>`,
   `flaky-claude-mod-<version>`, `flaky-integration-<lane>-<OS>`, `flaky-managed-<lane>`,
   `flaky-managed-opencode`, `flaky-codex-desktop-<OS>`, `flaky-headless-windows`,
   `flaky-installation[-windows]`, `flaky-cuj-<file>`); the Pi launch lane additionally uploads
