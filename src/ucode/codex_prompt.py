@@ -110,13 +110,11 @@ def codex_initial_prompt(tool_args: list[str]) -> str | None:
                     if index == len(tool_args) or tool_args[index].startswith("-"):
                         return None
                     index += 1
-                if flag in {"-i", "--image"}:
+                if flag in {"-i", "--image"} and not separator:
                     while index < len(tool_args) and not tool_args[index].startswith("-"):
                         index += 1
-            elif not arg.startswith("--") and len(arg) > 2 and arg[:2] in _VALUE_OPTIONS:
-                if arg[:2] == "-i":
-                    while index < len(tool_args) and not tool_args[index].startswith("-"):
-                        index += 1
+            elif len(arg) > 2 and arg[:2] in _VALUE_OPTIONS:
+                continue
             elif arg not in _SWITCHES:
                 return None
         elif prompt is None:
