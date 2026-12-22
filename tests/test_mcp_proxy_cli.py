@@ -110,6 +110,70 @@ def test_proxy_missing_workspace_reports_error(monkeypatch):
     assert result.stdout == ""
 
 
+def _invoke_proxy_with_profiles(monkeypatch, state, profiles, args):
+    from ucode import databricks, mcp_proxy_runtime
+
+    calls = []
+    monkeypatch.setattr(mcp_proxy_runtime, "load_proxy_state", lambda **_: state)
+    monkeypatch.setattr(databricks, "list_profile_entries", lambda **_: profiles)
+    monkeypatch.setattr(
+        mcp_proxy_runtime, "serve", lambda *args, **kwargs: calls.append((args, kwargs))
+    )
+    app = typer.Typer()
+    app.command()(mcp_proxy_cmd)
+    return CliRunner().invoke(app, ["--url", "https://endpoint", *args]), calls
+
+
+def test_proxy_profile_supplies_workspace_when_host_is_omitted(monkeypatch):
+    result, calls = _invoke_proxy_with_profiles(
+        monkeypatch,
+        {},
+        [{"name": "prod", "host": "https://prod.example/"}],
+        ["--profile", "prod"],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [(("https://endpoint", "https://prod.example", "prod"), {"use_pat": False})]
+
+
+def test_proxy_profile_host_overrides_saved_workspace(monkeypatch):
+    result, calls = _invoke_proxy_with_profiles(
+        monkeypatch,
+        {"workspace": "https://saved.example", "profile": "saved", "workspace_id": "9"},
+        [{"name": "prod", "host": "https://prod.example"}],
+        ["--profile", "prod"],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [(("https://endpoint", "https://prod.example", "prod"), {"use_pat": False})]
+
+
+def test_proxy_profile_supplies_its_workspace_id(monkeypatch):
+    result, calls = _invoke_proxy_with_profiles(
+        monkeypatch,
+        {},
+        [{"name": "prod", "host": "https://prod.example", "workspace_id": "123"}],
+        ["--profile", "prod"],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [
+        (
+            ("https://endpoint", "https://prod.example", "prod"),
+            {"use_pat": False, "workspace_id": "123"},
+        )
+    ]
+
+
+def test_proxy_unknown_profile_reports_error(monkeypatch):
+    result, calls = _invoke_proxy_with_profiles(
+        monkeypatch,
+        {"workspace": "https://saved.example"},
+        [{"name": "prod", "host": "https://prod.example"}],
+        ["--profile", "missing"],
+    )
+    assert result.exit_code == 1
+    assert "missing" in result.stderr
+    assert calls == []
+
+
 def test_proxy_drops_the_app_runtimes_trace_exporter_env(monkeypatch):
     import os
 
