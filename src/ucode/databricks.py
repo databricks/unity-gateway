@@ -1191,19 +1191,27 @@ _DISCOVERED_DATABRICKS_CLIS_ORDERED: list[tuple[str, tuple[int, int, int] | None
 
 
 def _configured_databricks_cli() -> str | None:
-    """``UG_DATABRICKS_CLI`` as an absolute path when it names an executable file, else None."""
+    """``UG_DATABRICKS_CLI`` when it is an absolute path to an executable ``databricks``, else None.
+
+    The name must be ``databricks`` (any PATHEXT suffix on Windows) because helpers that only
+    receive its directory, such as the MDM runtime, find the CLI by that name.
+    """
     configured = os.environ.get(UG_DATABRICKS_CLI_ENV_VAR)
     if not configured:
         return None
+    name = os.path.basename(configured)
+    if os.name == "nt":
+        name = os.path.splitext(name)[0].casefold()
     if (
-        os.path.isabs(configured)
+        name == "databricks"
+        and os.path.isabs(configured)
         and os.path.isfile(configured)
         and (os.name == "nt" or os.access(configured, os.X_OK))
     ):
         return configured
     _debug(
         "databricks_cli",
-        f"{UG_DATABRICKS_CLI_ENV_VAR} is not an absolute executable path; scanning PATH",
+        f"{UG_DATABRICKS_CLI_ENV_VAR} is not an absolute path to an executable `databricks`",
     )
     return None
 
@@ -1230,13 +1238,13 @@ def _discover_databricks_clis(
     seen_real: set[str] = set()
     discovered: list[tuple[str, tuple[int, int, int] | None]] = []
     if configured := _configured_databricks_cli():
+        seen_real.add(os.path.realpath(configured))
         if (version := _read_databricks_cli_version(configured)) is None:
             _debug("databricks_cli", f"{UG_DATABRICKS_CLI_ENV_VAR} reported no version")
         elif not scan_path:
             _DISCOVERED_DATABRICKS_CLIS_ORDERED = [(configured, version)]
             return _DISCOVERED_DATABRICKS_CLIS_ORDERED
         else:
-            seen_real.add(os.path.realpath(configured))
             discovered.append((configured, version))
 
     for path in _iter_databricks_executables():

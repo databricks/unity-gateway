@@ -6296,12 +6296,19 @@ class TestConfiguredDatabricksCli:
         assert databricks_cli_path() == cli
         assert probes == [cli]
 
-    @pytest.mark.parametrize("problem", ["missing", "relative", "not_executable", "no_version"])
+    @pytest.mark.parametrize(
+        "problem", ["missing", "relative", "other_name", "not_executable", "no_version"]
+    )
     def test_unusable_configured_cli_falls_back_to_path(self, tmp_path, monkeypatch, problem):
         if problem == "not_executable" and os.name == "nt":
             pytest.skip("Windows has no execute bit")
         if problem == "no_version":
             self._configure(tmp_path, monkeypatch, "not a version")
+        elif problem == "other_name":
+            cli = write_fake_executable(
+                tmp_path / "configured", "dbcli", "print('Databricks CLI v1.5.0')\n"
+            )
+            monkeypatch.setenv(UG_DATABRICKS_CLI_ENV_VAR, cli)
         elif problem == "relative":
             cli = self._configure(tmp_path, monkeypatch, "Databricks CLI v1.5.0")
             monkeypatch.chdir(tmp_path / "configured")

@@ -1454,8 +1454,8 @@ cover Homebrew and user-local installs with a Dock-style PATH.
 They preserve existing PATH selection and keep fallback searches macOS-only.
 `test_desktop_auth.py` also checks token fetch through the resolved user-local CLI.
 `TestConfiguredDatabricksCli` checks that `UG_DATABRICKS_CLI` runs only the named CLI and falls
-back to the PATH scan when it is missing, not executable, reports no version, or is older than the
-required minimum. `test_desktop_mdm.py` rejects an untrusted `UG_DATABRICKS_CLI` before running it.
+back to the PATH scan when it is missing, relative, not named `databricks`, not executable, reports no
+version, or is older than the required minimum (upgrading when PATH has no CLI). `test_desktop_mdm.py` rejects an untrusted `UG_DATABRICKS_CLI` before running it.
 These component checks control filesystem/version or auth subprocess boundaries;
 they do not establish native Dock launch or live sign-in coverage.
 Proxy bridge coverage checks that OAuth U2M discovery retains an authentication action
