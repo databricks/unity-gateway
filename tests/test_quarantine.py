@@ -647,18 +647,16 @@ def test_integration_runner_tolerates_only_quarantine_skips(tmp_path):
         require_only_quarantine_skips(_junit(tmp_path, ["quarantined by hand"]), 1)
 
 
-def test_integration_runner_distinguishes_quarantined_from_unselected_tests(tmp_path, capsys):
+def test_integration_runner_distinguishes_quarantined_from_unselected_tests(tmp_path):
     from scripts.run_integration import check_test_execution, require_only_quarantine_skips
 
     junit = _junit(tmp_path, ["quarantined (flaky): 3/10"] * 3)
     quarantined = require_only_quarantine_skips(junit, 3)
-    check_test_execution({"tests": 3}, quarantined, exitcode=0)
-    assert "all 3 selected integration tests are quarantined" in capsys.readouterr().out.lower()
+    assert check_test_execution({"tests": 3}, quarantined, exitcode=0) is True
     with pytest.raises(RuntimeError, match="No integration tests executed"):
         check_test_execution({"tests": 0}, 0, exitcode=0)
-    check_test_execution({"tests": 3}, 2, exitcode=0)  # one test really ran
-    assert not capsys.readouterr().out
-    check_test_execution({"tests": 3}, 3, exitcode=1)  # pytest already failed
+    assert check_test_execution({"tests": 3}, 2, exitcode=0) is False  # one test really ran
+    assert check_test_execution({"tests": 3}, 3, exitcode=1) is False  # pytest already failed
 
 
 def test_integration_runner_skip_prefix_is_pinned_to_the_plugin():
