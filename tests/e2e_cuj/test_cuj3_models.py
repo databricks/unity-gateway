@@ -33,7 +33,6 @@ from .catalog_discovery_expectations import (
     CODEX_DECOY,
     CODEX_DEFAULT,
     CODEX_MODELS,
-    GEMINI_MODEL,
     MODEL_SCHEMA,
     OTHER_MODEL_SCHEMA,
 )
@@ -220,7 +219,7 @@ class TestCatalogDiscovery(BaseCujTest):
     def test_catalog_discovery_codex_picker_preserves_default(self, cuj):
         """Scenario: configure, query Codex model/list, inspect its TUI picker, then submit a task.
 
-        Expected: model/list and the picker expose only GPT Luna/Kimi, not Gemini or decoys.
+        Expected: model/list and the picker expose GPT Luna, Kimi and Gemini, not decoys.
         Dismissing the picker preserves GPT Luna for the completed task's selected model.
         """
         session, workspace, recorder = cuj
@@ -254,7 +253,7 @@ class TestCatalogDiscovery(BaseCujTest):
                 )
             )
             assert_picker_inventory(picker_screen, CODEX, display_names)
-            for excluded in (GEMINI_MODEL, CLAUDE_DECOY, CODEX_DECOY):
+            for excluded in (CLAUDE_DECOY, CODEX_DECOY):
                 assert excluded not in picker_screen, picker_screen
                 assert excluded.rsplit(".", 1)[-1] not in picker_screen, picker_screen
             tui.submit(task.prompt)
