@@ -32,8 +32,9 @@ variables.
    reads the installed policy, writes only the developer's own settings, and authenticates as the
    developer. Rerunning the policy removes the `claude` and `codex` aliases that older script
    versions added to `/etc/zshrc` and `/etc/bashrc`. Before rerunning, tell developers to update
-   scripts and shortcuts to use `ug claude` and `ug codex`; bare commands in new shells invoke the
-   native binaries instead and do not start the full Unity Gateway launch.
+   scripts and shortcuts to use `ug claude` and `ug codex` for the full Unity Gateway launch. Bare
+   commands in new shells resolve through their own aliases and PATH; `command -v claude` shows which
+   command runs.
 
 ## Before you start
 
@@ -171,9 +172,9 @@ The first launch opens a browser so the developer can sign in to Databricks.
 ## 5. Tell developers how to launch
 
 Run `ug claude` or `ug codex`. That is the full Unity Gateway launch: model discovery, tracing,
-smart routing, and per-user MCP servers and skills. Bare `claude` and `codex` still reach Unity
-Gateway through the machine-wide settings the policy installed, but skip those launch features
-(with a subscription relay policy, bare `claude` needs an open `ug claude` session).
+smart routing, and per-user MCP servers and skills. Bare native agent binaries that honor the
+machine-wide settings reach Unity Gateway but skip those launch features (with a subscription relay
+policy, bare `claude` needs an open `ug claude` session).
 
 On a Mac provisioned against a published workspace configuration (step 1 of the
 [README](README.md#1-publish-the-workspace-configuration)), plain `ug` launches skip the

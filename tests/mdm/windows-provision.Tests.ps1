@@ -106,8 +106,57 @@ try {
   $withoutNpm = Update-PathEntry $pathWithLegacy $legacyNpm -Remove
   Assert-Equal (Update-PathEntry $withoutNpm $legacyNode -Remove) "$path;C:\Other\npm"
   Assert-Equal (Update-PathEntry $withoutNpm $legacyNpm -Remove) $withoutNpm
-  Assert-Equal ($provisionText.Contains('foreach ($dir in $NpmDir, $NodeDir) { Set-MachinePath $dir -Remove }')) $true
-  Write-Output 'PASS: PATH retains unexpanded entries and avoids duplicates'
+  $legacyPathLoops = @($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.ForEachStatementAst] -and
+    ($_.Condition.Extent.Text -replace '\s', '') -eq '$NpmDir,$NodeDir'
+  })
+  Assert-Equal $legacyPathLoops.Count 2
+  $processCalls = @($legacyPathLoops[0].Body.FindAll({ param($n)
+    $n -is [System.Management.Automation.Language.CommandAst] -and
+    $n.GetCommandName() -eq 'Update-PathEntry' -and
+    @($n.CommandElements | Where-Object {
+      $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq 'Remove'
+    }).Count -eq 1
+  }, $true))
+  $machineCalls = @($legacyPathLoops[1].Body.FindAll({ param($n)
+    $n -is [System.Management.Automation.Language.CommandAst] -and
+    $n.GetCommandName() -eq 'Set-MachinePath' -and
+    @($n.CommandElements | Where-Object {
+      $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq 'Remove'
+    }).Count -eq 1
+  }, $true))
+  Assert-Equal $processCalls.Count 1
+  Assert-Equal $machineCalls.Count 1
+  $processAssignments = @($legacyPathLoops[0].Body.FindAll({ param($n)
+    $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+    $n.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+    $n.Left.VariablePath.UserPath -eq 'env:Path'
+  }, $true))
+  Assert-Equal $processAssignments.Count 1
+  $configureCalls = @($ast.FindAll({ param($n)
+    $n -is [System.Management.Automation.Language.CommandAst] -and
+    $n.Extent.Text -match 'ug\.exe' -and
+    @($n.CommandElements | Where-Object { $_.Extent.Text -eq 'configure' }).Count -eq 1
+  }, $true))
+  Assert-Equal $configureCalls.Count 1
+  $configureTry = @($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.TryStatementAst] -and
+    $_.Body.Extent.StartOffset -le $configureCalls[0].Extent.StartOffset -and
+    $_.Body.Extent.EndOffset -ge $configureCalls[0].Extent.EndOffset
+  })
+  Assert-Equal $configureTry.Count 1
+  $configureFailures = @($configureTry[0].Body.FindAll({ param($n)
+    $n -is [System.Management.Automation.Language.IfStatementAst] -and
+    $n.Extent.Text -match '\$LASTEXITCODE\s+-ne\s+0' -and
+    @($n.FindAll({ param($throw)
+      $throw -is [System.Management.Automation.Language.ThrowStatementAst] -and
+      $throw.Extent.Text -match 'ug configure failed'
+    }, $true)).Count -eq 1
+  }, $true))
+  Assert-Equal $configureFailures.Count 1
+  Assert-Equal ($legacyPathLoops[0].Extent.EndOffset -lt $configureTry[0].Extent.StartOffset) $true
+  Assert-Equal ($configureTry[0].Extent.EndOffset -lt $legacyPathLoops[1].Extent.StartOffset) $true
+  Write-Output 'PASS: PATH cleanup surrounds configure and preserves machine PATH on failure'
 
   # Legacy alias blocks are removed from existing profiles; unrelated and unmarked content stays
   $legacy = "function unrelated { 'keep me' }`r`n# BEGIN unity-gateway`r`nfunction claude { 'old' }`r`n# END unity-gateway`r`n"

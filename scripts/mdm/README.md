@@ -51,18 +51,20 @@ fails otherwise; it has no native installer for them. Install a native build you
 avoid needing Node.js.
 
 **Upgrading an existing deployment:** Tell developers before re-provisioning that the old marked
-shell aliases or PowerShell profile functions are removed. After a new login shell starts, bare
-`claude` and `codex` invoke the native binaries, if found, rather than `ug`. Use `ug claude` and
-`ug codex` to keep the full Unity Gateway launch; update shell scripts and shortcuts too.
+shell aliases or PowerShell profile functions are removed. In a new shell, bare `claude` and `codex`
+resolve through the developer's own aliases and PATH; `command -v claude` (PowerShell:
+`Get-Command claude`) shows which command runs. Use `ug claude` and `ug codex` for the full Unity
+Gateway launch; update scripts and shortcuts too.
 
 On Windows, re-provisioning removes the old `UnityGateway\npm` and `UnityGateway\node` entries
 from the machine PATH. The old folders and npm agent packages are left on disk and are not updated;
-install agents separately on the system PATH before re-provisioning. Existing shells may retain the
-old PATH until restarted. The bundled `-Uninstall` removes the Unity Gateway prefix and its contents.
+install agents separately on the system PATH before re-provisioning, and install Node.js on the system
+PATH if npm-based agents or `npx` MCP servers need it. Existing shells may retain the old PATH until
+restarted. The bundled `-Uninstall` removes the Unity Gateway prefix and its contents.
 
 Developers launch with `ug claude` or `ug codex`. That is the full Unity Gateway launch: model
-discovery, tracing, smart routing, and per-user MCP servers and skills. Bare `claude` and `codex`
-still route through the gateway using the machine-wide settings, but skip those launch features
+discovery, tracing, smart routing, and per-user MCP servers and skills. Bare native agent binaries
+that honor the machine-wide settings route through the gateway but skip those launch features
 (with a subscription relay policy, bare `claude` needs an open `ug claude` session). On
 a machine provisioned against a published workspace configuration (step 1), `ug` skips the OS-managed
 writes automatically, so developers set nothing and need no sudo. On a machine provisioned while the

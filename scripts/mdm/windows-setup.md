@@ -41,9 +41,10 @@ provide that source or set the variable automatically.
 The script does not change the execution policy or add PowerShell profile functions. Developers
 launch with `ug claude` and `ug codex`. On re-provisioning, the script removes older marked profile
 functions and the legacy UnityGateway npm and Node.js PATH entries. Tell developers to update scripts
-and shortcuts and restart their shells: bare agent commands then invoke separately installed native
-binaries, if found, rather than `ug`. The old npm/Node.js folders remain on disk and are not updated;
-install agents separately on the system PATH before re-provisioning.
+and shortcuts and restart their shells: bare agent commands resolve through their own aliases and PATH;
+`Get-Command claude` shows which command runs. The old npm/Node.js folders remain on disk and are not
+updated; install agents separately on the system PATH before re-provisioning, and install Node.js on
+the system PATH if npm-based agents or `npx` MCP servers need it.
 
 ## 1. Prepare the package
 
@@ -202,13 +203,12 @@ Open normal, non-elevated **Windows PowerShell**:
 Get-Command ug, claude, codex | Select-Object Name, Source, CommandType
 ```
 
-Expect `ug` under `C:\Program Files\UnityGateway\bin`, and `claude` and `codex` as **Application**
-from wherever you installed them, not **Function**. Run `ug claude`, sign in to Databricks as the
-developer if prompted, and complete a prompt. Exit and test `ug codex` separately. That is the
-full Unity Gateway launch: model discovery, tracing, smart routing, and per-user MCP servers and
-skills. Bare `claude` and `codex` still route through the gateway using the machine-wide settings,
-but skip those launch features
-(with a subscription relay policy, bare `claude` needs an open `ug claude` session).
+Expect `ug` under `C:\Program Files\UnityGateway\bin`; `claude` and `codex` resolve from the
+developer's aliases and PATH. Run `ug claude`, sign in to Databricks as the developer if prompted,
+and complete a prompt. Exit and test `ug codex` separately. That is the full Unity Gateway launch:
+model discovery, tracing, smart routing, and per-user MCP servers and skills. Bare native agent
+binaries that honor the machine-wide settings route through the gateway but skip those launch
+features (with a subscription relay policy, bare `claude` needs an open `ug claude` session).
 
 On a device provisioned against a published workspace configuration (step 1 of the
 [README](README.md#1-publish-the-workspace-configuration)), plain `ug` launches skip the
