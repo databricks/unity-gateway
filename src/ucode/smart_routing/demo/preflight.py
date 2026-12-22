@@ -949,10 +949,11 @@ class WorkspaceGateway:
         rates, reason = fetch_endpoint_rates(workspace, token, services)
         if reason:
             raise RuntimeError(reason)
+        service_keys = {model_key(name) for name in services}
         return {
             name: price
             for name, price in prices_from_endpoint_rates(rates).items()
-            if name in services
+            if model_key(name) in service_keys
         }
 
     def probe(self, harness: str, model: str) -> str | None:

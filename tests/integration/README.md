@@ -263,8 +263,8 @@ No live unsupported or classifier journey is claimed.
 
 Savings price-refresh component tests in `../test_codex_savings.py`,
 `../test_smart_routing_pricing.py`, and `../test_smart_router_demo_gateway.py` cover
-source-owned rates, missing answers, and cache behavior during outages. They do not establish
-live endpoint-rate availability.
+source-owned rates, equivalent response spellings, missing answers, and outage cache behavior.
+They do not establish live endpoint-rate availability.
 
 The Codex footer has offline protocol, process-isolation, and launcher coverage in
 `../test_codex_statusline.py` and `../test_codex_smart_routing_v2.py`. Those component

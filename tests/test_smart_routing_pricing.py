@@ -216,6 +216,7 @@ class TestPriceCache:
         )
         cached = pricing.read_price_cache(path)
         assert cached is not None
+        assert cached[pricing.model_key(mps)] != cached[pricing.model_key(hosted)]
         assert pricing.token_cost(
             cached[pricing.model_key(mps)], TokenUsage(input=1_000_000)
         ) == Decimal(1)

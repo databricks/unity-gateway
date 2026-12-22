@@ -318,7 +318,7 @@ def test_identical_endpoint_rates_price_native_cache_writes_for_every_source(
         "model_service": "team.models.custom",
         "mps": "team.providers.openai.gpt-6-luna",
     }[source]
-    rates = [{"model_source": model, "costs": [_usd_costs(2, 10, "0.1", 2.5)]}]
+    rates = [{"model_source": f"{model.upper()}[1m]", "costs": [_usd_costs(2, 10, "0.1", 2.5)]}]
 
     metadata_requests = []
 
@@ -1649,7 +1649,7 @@ def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypat
     ("interactive", "rate_delay", "priced", "custom_count"),
     [
         (False, 1.0, True, 0),
-        (False, 9.0, False, 0),
+        (False, v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS + 1, False, 0),
         (True, 1.0, True, 0),
         (False, 1.0, True, 6),
         (True, 1.0, True, 6),

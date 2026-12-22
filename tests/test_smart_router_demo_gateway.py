@@ -428,7 +428,7 @@ def test_uc_namespace_prices_use_own_rates_and_hosted_check_remains_separate(
     rates = json.loads((FIXTURE / "workspace-endpoint-rates.json").read_text())
     rates.append(
         {
-            "model_service": "main.models.model-a",
+            "model_service": "MAIN.MODELS.MODEL-A[1m]",
             "costs": [
                 {"unit": "USD", "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": "7"}]}
             ],
@@ -454,7 +454,8 @@ def test_uc_namespace_prices_use_own_rates_and_hosted_check_remains_separate(
 
     def endpoint_rates(workspace, token, models):
         requested.extend(models)
-        return [rate for rate in rates if rate["model_service"] in models], None
+        keys = {model_key(model) for model in models}
+        return [rate for rate in rates if model_key(rate["model_service"]) in keys], None
 
     monkeypatch.setattr(databricks, "fetch_endpoint_rates", endpoint_rates)
     prices = configured_gateway.prices(
@@ -466,8 +467,8 @@ def test_uc_namespace_prices_use_own_rates_and_hosted_check_remains_separate(
             "system.ai.model-unpriced",
         ]
     )
-    assert str(prices["main.models.model-a"].input) == "7"
-    assert prices["main.models.model-a"].input != prices["system.ai.model-a"].input
+    assert str(prices["MAIN.MODELS.MODEL-A[1m]"].input) == "7"
+    assert prices["MAIN.MODELS.MODEL-A[1m]"].input != prices["system.ai.model-a"].input
     assert "main.models.mixed" not in prices and "main.models.external" not in prices
     assert "system.ai.model-unpriced" not in prices
     assert set(requested) == {

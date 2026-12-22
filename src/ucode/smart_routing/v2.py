@@ -617,11 +617,12 @@ def _refresh_savings_prices(
         if fetched and on_answered is not None:
             on_answered()
         sources = set(model_services)
+        source_keys = {pricing.model_key(name) for name in sources}
         prices = (
             {
                 name: price
                 for name, price in pricing.prices_from_endpoint_rates(rates).items()
-                if name in sources
+                if pricing.model_key(name) in source_keys
             }
             if fetched
             else {}

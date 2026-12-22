@@ -3354,11 +3354,11 @@ invalid JSON immediately. Fresh-session checks use one polled snapshot for both 
 Collector tests join their background worker before fixture teardown releases the shared locks.
 
 `test_codex_savings.py` checks that hosted, custom-service and MPS sources use only their
-own endpoint rates without metadata lookups. An empty or omitted query answer hides an
-estimate; a 404 fallback to the legacy hosted-only API preserves cached prices for sources
-it cannot answer, and a rates outage preserves fresh prices. Old cached hosted-alias prices
-are ignored. Controlled fake HTTP responses cover these cases; they do not establish live
-endpoint behavior.
+own endpoint rates without metadata lookups, including equivalent response spellings. An empty or
+omitted query answer hides an estimate; a 404 fallback to the legacy hosted-only API preserves
+cached prices for sources it cannot answer, and a rates outage preserves fresh prices. Old cached
+hosted-alias prices are ignored. Controlled fake HTTP responses cover these cases; they do not
+establish live endpoint behavior.
 Native GPT and Claude IDs with numeric dotted versions match their hosted prices while
 custom namespaces, including numeric schemas and names, retain distinct prices and costs.
 Native cost checks keep custom namespaces such as `glm-5.3.1-flash` separate from the
