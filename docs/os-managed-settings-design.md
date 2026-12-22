@@ -27,6 +27,7 @@ denied, the agent does not launch.
 | Claude Code | `~/.claude/ucode-settings.json` | Linux: `/etc/claude-code/managed-settings.json`; macOS: `/Library/Application Support/ClaudeCode/managed-settings.json`; Windows: `C:\Program Files\ClaudeCode\managed-settings.json` |
 | Codex | `~/.codex/ucode.config.toml` | Linux and macOS: `/etc/codex/managed_config.toml`; Windows: `C:\ProgramData\OpenAI\Codex\requirements.toml` |
 | Kilo Code | `~/.ucode/kilo-xdg/kilo/kilo.json` | Admin keys, plus each `provider.databricks-*` `whitelist` when the managed config lists models. Linux: `/etc/kilo/kilo.json`; macOS: `/Library/Application Support/kilo/kilo.json`; Windows: `C:\ProgramData\kilo\kilo.json` |
+| OpenCode | `~/.ucode/opencode-xdg/opencode/opencode.json` | Admin keys, plus each `provider.databricks-*` `whitelist` when the managed config lists models. Linux: `/etc/opencode/opencode.json`; macOS: `/Library/Application Support/opencode/opencode.json`; Windows: `C:\ProgramData\opencode\opencode.json` |
 
 The local file is always written. The OS-managed file is additionally reconciled during interactive
 configuration, except for Claude subscription relay.
@@ -54,8 +55,9 @@ fails to configure fails the run only after the other agents and the MCP and ski
 OS-managed files like `UG_SKIP_OS_SETTINGS`: no administrator permission, and managed MCP servers
 register in user scope. Because OS-managed settings take precedence over user settings,
 `ug configure --user` fails before configuring any agent while a selected agent's OS-managed file
-exists (including Windows `requirements.toml`, and Kilo Code's `kilo.json` only when it sets
-`model` or a `databricks-*` provider beyond ug's `whitelist`), whoever wrote it; under a published managed config
+exists (including Windows `requirements.toml`, and Kilo Code's `kilo.json` or OpenCode's
+`opencode.json` only when it sets `model` or a `databricks-*` provider beyond ug's `whitelist`),
+whoever wrote it; under a published managed config
 any enabled agent's file refuses too, in any run that registers its MCP servers and skills.
 `ug configure` without `--user`,
 `ug revert`, or removing the file resolves it. Launches don't check: a managed file added later simply takes precedence.

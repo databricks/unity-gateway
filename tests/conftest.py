@@ -619,6 +619,14 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
             managed_files_mod.OS.MACOS: tmp_path / "Library" / "kilo" / "kilo.json",
         },
     )
+    monkeypatch.setattr(
+        managed_files_mod,
+        "OPENCODE_SYSTEM_CONFIG_PATHS",
+        {
+            managed_files_mod.OS.LINUX: tmp_path / "etc" / "opencode" / "opencode.json",
+            managed_files_mod.OS.MACOS: tmp_path / "Library" / "opencode" / "opencode.json",
+        },
+    )
 
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)
     monkeypatch.setattr(codex_mod, "codex_system_config_path", lambda: None)
@@ -982,7 +990,13 @@ def stallable_router(metrics_recorder):
     a selection. Teardown hurries every in-flight response and waits for it, so a stalled
     probe cannot record into a later test.
     """
-    stalls = {"validations": [], "release": Event(), "hurry": Event(), "validate_status": []}
+    stalls = {
+        "validations": [],
+        "release": Event(),
+        "hurry": Event(),
+        "validate_status": [],
+        "validation_events": [],
+    }
     requests = []
     completions = []
     validate_completions = []
@@ -998,6 +1012,7 @@ def stallable_router(metrics_recorder):
             completions.append(done)
             if validate:
                 validate_completions.append(done)
+                stalls["validation_events"].append(("request_received", time.monotonic()))
             try:
                 stalled = validate and bool(stalls["validations"])
                 pace = stalls["validations"].pop(0) if stalled else 0
@@ -1032,6 +1047,8 @@ def stallable_router(metrics_recorder):
                 else:
                     self.wfile.write(body)
             finally:
+                if validate:
+                    stalls["validation_events"].append(("response_ended", time.monotonic()))
                 done.set()
 
         def log_message(self, *args):

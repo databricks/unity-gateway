@@ -1540,6 +1540,47 @@ class TestConfigureToolUserScope:
         else:
             agents_mod.refuse_user_scope_over_managed_files(["kilo"])
 
+    @pytest.mark.parametrize(
+        "machine_config,blocks",
+        [
+            ({"share": "disabled"}, False),
+            ({"model": "databricks-anthropic/x"}, True),
+            ({"provider": {"databricks-openai": {"options": {}}}}, True),
+            ({"provider": {"databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]}}}, False),
+            ({"providers": {"databricks-openai": {"settings": {}}}}, True),
+            ({"provider": {"other": {"options": {}}}}, False),
+        ],
+    )
+    def test_opencode_machine_config_blocks_user_scope_only_over_gateway_keys(
+        self, machine_config, blocks
+    ):
+        path = managed_files.opencode_system_config_path()
+        assert path is not None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(machine_config), encoding="utf-8")
+        managed_files.set_config_scope("user")
+
+        if blocks:
+            with pytest.raises(RuntimeError, match=r"--user.*OpenCode managed settings exist"):
+                agents_mod.refuse_user_scope_over_managed_files(["opencode"])
+        else:
+            agents_mod.refuse_user_scope_over_managed_files(["opencode"])
+
+    def test_user_scope_note_names_kilo_and_opencode_native_config(self, capsys):
+        managed_files.set_config_scope("user")
+        managed = {
+            "enabled_agents": {
+                "kilo": {"kilo": {"managed_config": {"share": "disabled"}}},
+                "opencode": {"opencode": {"managed_config": {"share": "disabled"}}},
+            }
+        }
+        agents_mod.note_user_scope_over_managed_config(
+            "https://ws.example.com", managed, tools=["kilo", "opencode"]
+        )
+        out = " ".join(capsys.readouterr().out.split())
+        expected = ", ".join(agents_mod.TOOL_SPECS[t]["display"] for t in ("kilo", "opencode"))
+        assert f"for {expected} (machine-wide only)" in out
+
     def test_user_scope_note_names_kilo_native_config(self, capsys):
         managed_files.set_config_scope("user")
         managed = {

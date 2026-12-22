@@ -1,7 +1,7 @@
 # Claude mod entry point
 
 UG's Claude launcher loads `hooks/register.ts` through the existing launch-scoped
-`ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
+`ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.323 or
 newer is required.
 
 Orchestrated headless launches (`claude -p`/`isaac -p` with the orchestrator enabled) wait
@@ -507,7 +507,7 @@ It also checks Agent/Task descriptions in those requests: orchestrator instructi
 active phases, native guidance otherwise, without the conflicting native advice to avoid
 spawning when unsure.
 
-The `Claude mod · 2.1.290` CI job validates the packaged module and checks event
+The `Claude mod · 2.1.323` CI job validates the packaged module and checks event
 forwarding and launch-local options. Native request-construction checks cover description
 changes across native and CLI on/off/on toggles, a resume input containing a saved
 prompt snapshot, retained lifecycle guidance, an unchanged Agent schema, and
@@ -517,7 +517,7 @@ establish successful inference or delegation quality. To run those component che
 
 ```bash
 UCODE_TEST_CLAUDE_BINARY=/absolute/path/to/claude \
-UCODE_TEST_CLAUDE_VERSION=2.1.290 \
+UCODE_TEST_CLAUDE_VERSION=2.1.323 \
 uv run pytest tests/native_claude/test_mod.py -q
 ```
 

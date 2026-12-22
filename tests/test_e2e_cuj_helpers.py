@@ -37,6 +37,7 @@ from tests.e2e_cuj.helpers.session import (
     UserSession,
     dirty_runner_message,
     record_machine_wide_leak,
+    temporary_session_environment,
 )
 from tests.e2e_cuj.helpers.skills import codex_exec_final_answer
 from tests.e2e_cuj.helpers.terminal import Terminal
@@ -59,6 +60,18 @@ def test_bearer_returns_the_token_from_the_authorization_header():
 def test_bearer_rejects_a_missing_or_non_bearer_authorization(headers):
     with pytest.raises(RuntimeError, match="did not return a bearer token"):
         bearer(_client(headers))
+
+
+def test_temporary_session_environment_restores_values_after_failure():
+    session = SimpleNamespace(env={"existing": "before", "empty": "", "removed": "keep"})
+    original = session.env.copy()
+    with pytest.raises(RuntimeError, match="test failure"):
+        with temporary_session_environment(
+            session, {"existing": "during", "empty": None, "removed": None, "new": "value"}
+        ):
+            assert session.env == {"existing": "during", "new": "value"}
+            raise RuntimeError("test failure")
+    assert session.env == original
 
 
 def test_refresh_bearer_keeps_a_journey_selected_workspace_bearer(tmp_path):
@@ -1421,6 +1434,31 @@ def test_cuj9_resolves_provider_case_without_changing_other_models(provider):
         expected = dict(models)
         expected[source] = expected.pop(cuj9.CLAUDE_PROVIDER_CASE)
         assert cuj9._resolved_models(models, contract) == expected
+
+
+def test_cuj9_usage_results_ignore_previous_and_child_sessions(monkeypatch):
+    def result(report):
+        return {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "DynamicToolCall",
+                    "tool": "ug_smart_router",
+                    "arguments": {"action": "usage"},
+                    "status": "completed",
+                    "success": True,
+                    "content_items": [
+                        {"type": "inputText", "text": json.dumps({"report": report})}
+                    ],
+                },
+            },
+        }
+
+    child = {"type": "session_meta", "payload": {"source": {"subagent": {}}}}
+    sessions = {"parent": [result("old"), result("new")], "child": [child, result("child")]}
+    monkeypatch.setattr(cuj9, "agent_sessions", lambda session, agent: sessions)
+    assert cuj9._codex_usage_results(None, {"parent": 1}) == [{"report": "new"}]
 
 
 def test_cuj2_mcp_listing_retries_a_banner_only_claude_listing(tmp_path, monkeypatch):

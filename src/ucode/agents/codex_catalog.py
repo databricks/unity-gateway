@@ -13,7 +13,7 @@ from time import monotonic
 
 from ucode.codex_config import ModelVisibility
 from ucode.constants import (
-    CODEX_HOSTED_MODEL_EFFORTS,
+    CODEX_HOSTED_MODELS,
     GPT_FALLBACK_EFFORTS,
     PRE_REASONING_GPT_PREFIXES,
     match_codex_hosted_model,
@@ -40,21 +40,6 @@ def _reasoning_levels(efforts) -> list[dict]:
     ]
 
 
-# Known hosted-model capabilities, following universe#2591694. These are not
-# universal non-GPT defaults: an arbitrary UC service need not support images,
-# a million-token context, or the same reasoning efforts. The reasoning efforts
-# come from CODEX_HOSTED_MODEL_EFFORTS, which routing also resolves against.
-_HOSTED_MODALITIES = {
-    "glm-5-2": ["text"],
-    "glm-5-3": ["text"],
-    "glm-5-3-flash": ["text", "image"],
-    "kimi-k3": ["text", "image"],
-    "deepseek-v4-1-flash": ["text", "image"],
-}
-_HOSTED_CAPABILITIES = {
-    key: (modalities, list(CODEX_HOSTED_MODEL_EFFORTS[key]))
-    for key, modalities in _HOSTED_MODALITIES.items()
-}
 _HOSTED_DEFAULTS = {
     "input_modalities": ["text"],
     "context_window": _DEFAULT_CONTEXT_WINDOW,
@@ -120,15 +105,14 @@ def _fallback_metadata(
                 {"effort": "none", "description": "Default model behavior"}
             ],
         )
-    capabilities = match_codex_hosted_model(model_id, _HOSTED_CAPABILITIES)
-    if capabilities:
-        modalities, efforts = capabilities
+    hosted = match_codex_hosted_model(model_id, CODEX_HOSTED_MODELS)
+    if hosted:
         model.update(
-            input_modalities=list(modalities),
-            context_window=1048576,
-            max_context_window=1048576,
-            default_reasoning_level=efforts[-1],
-            supported_reasoning_levels=_reasoning_levels(efforts),
+            input_modalities=list(hosted.modalities),
+            context_window=hosted.context_window,
+            max_context_window=hosted.context_window,
+            default_reasoning_level=hosted.default_effort,
+            supported_reasoning_levels=_reasoning_levels(hosted.efforts),
         )
     if (model.get("auto_compact_token_limit") or 0) > model["context_window"]:
         model["auto_compact_token_limit"] = model["context_window"]

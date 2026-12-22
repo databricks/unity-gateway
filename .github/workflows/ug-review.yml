@@ -1,9 +1,7 @@
 name: UG Review
 
-# Add `ug-review` or `code-review` to an in-repo PR, or mark it ready for review. Org members
-# can comment `/ug-review` on any PR; prior contributors can request it on their own PR.
-# Fork PR events get no secrets.
-# Open Code Review reads PR blobs through Git; it never executes PR code.
+# Members and owners can request OCR on any PR. Forks require a comment
+# because pull_request events from forks cannot access the gateway secret.
 on:
   pull_request:
     types: [labeled, ready_for_review]
@@ -26,9 +24,7 @@ jobs:
         (github.event_name == 'issue_comment' &&
           github.event.issue.pull_request &&
           github.event.comment.body == '/ug-review' &&
-          (contains(fromJSON('["MEMBER", "OWNER"]'), github.event.comment.author_association) ||
-            (github.event.comment.author_association == 'CONTRIBUTOR' &&
-              github.event.comment.user.id == github.event.issue.user.id)))
+          contains(fromJSON('["MEMBER", "OWNER"]'), github.event.comment.author_association))
       }}
     # Job-level so ordinary PR comments, which skip this job, never cancel a review.
     concurrency:
@@ -77,33 +73,6 @@ jobs:
             cat AGENTS.md .github/ug-review-instructions.md
             echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
-
-      - name: Authenticate to the existing npm proxy with GitHub OIDC
-        id: jfrog
-        uses: jfrog/setup-jfrog-cli@279b1f629f43dd5bc658d8361ac4802a7ef8d2d5
-        env:
-          JF_URL: https://databricks.jfrog.io
-        with:
-          oidc-provider-name: github-actions
-
-      - name: Configure npm for the existing npm proxy
-        env:
-          NPM_TOKEN: ${{ steps.jfrog.outputs.oidc-token }}
-          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/ug-review-package-config/.npmrc
-        run: |
-          test -n "$NPM_TOKEN"
-          umask 077
-          mkdir -p "$(dirname "$NPM_CONFIG_USERCONFIG")"
-          printf 'registry=%s\n//%s:_authToken=%s\n' \
-            "$NPM_CONFIG_REGISTRY" "${NPM_CONFIG_REGISTRY#https://}" "$NPM_TOKEN" > "$NPM_CONFIG_USERCONFIG"
-          printf 'NPM_CONFIG_USERCONFIG=%s\n' "$NPM_CONFIG_USERCONFIG" >> "$GITHUB_ENV"
-
-      - name: Authenticate to the existing Databricks gateway
-        id: gateway-auth
-        env:
-          DATABRICKS_CLIENT_ID: 6476a5e7-7f32-4073-abc5-ee30bb7d0060
-          DATABRICKS_CLIENT_SECRET: ${{ secrets.UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET }}
-        run: python3 .ug-review-trusted/.github/scripts/ug-review/auth.py
 
       - name: Resolve the pull request
         id: pr
@@ -160,12 +129,51 @@ jobs:
               }),
             );
 
+      - name: Authenticate to the existing npm proxy with GitHub OIDC
+        if: steps.pr.outputs.head != ''
+        id: jfrog
+        uses: jfrog/setup-jfrog-cli@279b1f629f43dd5bc658d8361ac4802a7ef8d2d5
+        env:
+          JF_URL: https://databricks.jfrog.io
+        with:
+          oidc-provider-name: github-actions
+
+      - name: Configure npm for the existing npm proxy
+        if: steps.pr.outputs.head != ''
+        id: packages
+        env:
+          NPM_TOKEN: ${{ steps.jfrog.outputs.oidc-token }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/ug-review-package-config/.npmrc
+        run: |
+          test -n "$NPM_TOKEN"
+          umask 077
+          config_dir=$(dirname "$NPM_CONFIG_USERCONFIG")
+          mkdir -p "$config_dir"
+          # OCR reads MCP server definitions from ~/.opencodereview/config.json.
+          review_home=$(mktemp -d "$config_dir/home.XXXXXXXX")
+          echo "home=$review_home" >> "$GITHUB_OUTPUT"
+          printf 'registry=%s\n//%s:_authToken=%s\n' \
+            "$NPM_CONFIG_REGISTRY" "${NPM_CONFIG_REGISTRY#https://}" "$NPM_TOKEN" > "$NPM_CONFIG_USERCONFIG"
+
+      - name: Authenticate to the existing Databricks gateway
+        if: steps.pr.outputs.head != ''
+        id: gateway-auth
+        env:
+          DATABRICKS_CLIENT_ID: 6476a5e7-7f32-4073-abc5-ee30bb7d0060
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET }}
+        run: python3 .ug-review-trusted/.github/scripts/ug-review/auth.py
+
       # Comment runs check out the default branch; label and ready-for-review runs check out the
       # in-repo merge ref.
       # The action reads the diff through Git and never installs or executes PR code.
       - name: Review and publish findings
         if: steps.pr.outputs.head != ''
         id: ocr
+        env:
+          HOME: ${{ steps.packages.outputs.home }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/ug-review-package-config/.npmrc
+          ACTIONS_ID_TOKEN_REQUEST_URL: ""
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
         uses: alibaba/open-code-review@cf64e7080f600d507888a26785ad6a8b7a13ab6a
         with:
           pr_number: ${{ steps.pr.outputs.number }}
@@ -191,8 +199,11 @@ jobs:
           upload_artifacts: "false"
           stream_progress: "true"
 
-      # Polly posts the overall review; keep OCR's summary only when it holds findings
-      # that GitHub would not accept inline.
+      - name: Remove temporary package credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ug-review-package-config" ~/.jfrog
+
+      # Keep the summary when GitHub could not accept all findings inline.
       - name: Remove the summary comment
         if: >-
           ${{ !cancelled() && steps.ocr.outputs.summary_comment_url != '' &&
@@ -309,7 +320,3 @@ jobs:
                 await github.rest.issues.removeLabel({ ...args, name: label });
               }
             }
-
-      - name: Remove temporary package credentials
-        if: always()
-        run: rm -f "$RUNNER_TEMP/ug-review-package-config/.npmrc"

@@ -2453,6 +2453,50 @@ class TestCodexLaunch:
             ).relayed
 
     @pytest.mark.parametrize(
+        ("selected_model", "lookup_result", "expected_lookups", "expect_error"),
+        [
+            (None, databricks.RelayLookup.NOT_RELAYED, [], False),
+            ("cat.s.explicit", databricks.RelayLookup.NOT_RELAYED, ["cat.s.explicit"], False),
+            ("cat.s.explicit", databricks.RelayLookup.RELAYED, ["cat.s.explicit"], True),
+        ],
+        ids=["static-list-skipped", "explicit-not-relayed-checks-one", "explicit-relayed-raises"],
+    )
+    def test_launch_skips_static_list_relay_lookups_when_managed_auth_is_pinned(
+        self, tmp_path, monkeypatch, selected_model, lookup_result, expected_lookups, expect_error
+    ):
+        self._patch(tmp_path, monkeypatch)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+        monkeypatch.setattr(codex, "managed_settings_skipped", lambda: True)
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: tmp_path / "managed_config.toml"
+        )
+        (tmp_path / "requirements.toml").write_text('model_provider = "Databricks"')
+        looked_up: list[str] = []
+
+        def fake_lookup(_ws, _token, model, **_kwargs):
+            looked_up.append(model)
+            return lookup_result
+
+        monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", fake_lookup)
+        state = {
+            "workspace": WS,
+            "codex_default_model": "cat.s.default",
+            "codex_static_models": ["cat.s.default", "cat.s.other", "cat.s.explicit"],
+        }
+        if expect_error:
+            with pytest.raises(
+                RuntimeError, match=r"Model service cat\.s\.explicit.*model_provider"
+            ):
+                codex.use_model_service_relay(
+                    state, selected_model=selected_model, configuring=False, selected_only=False
+                )
+        else:
+            assert not codex.use_model_service_relay(
+                state, selected_model=selected_model, configuring=False, selected_only=False
+            ).relayed
+        assert looked_up == expected_lookups
+
+    @pytest.mark.parametrize(
         ("provider", "checked", "saved"),
         [
             (None, True, False),
@@ -2783,22 +2827,41 @@ class TestCodexManagedConfig:
             codex.CODEX_MODEL_CATALOG_PATH
         )
 
-    def test_skip_env_var_leaves_the_global_build_unchanged(self, tmp_path, monkeypatch):
+    def test_skip_env_var_skips_the_global_build(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
         system_path = self._system_config_path(managed_path)
-        builds = []
+        managed_files.set_machine_wide_only(True)
         monkeypatch.setattr(
-            codex, "prepare_codex_catalog", lambda *a, **k: builds.append(a) or self.CATALOG
+            codex,
+            "prepare_codex_catalog",
+            lambda *a, **k: pytest.fail("the catalog must not be rebuilt"),
         )
         monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
-        managed_files.set_machine_wide_only(True)
 
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
-        assert len(builds) == 1
-        assert read_toml_safe(system_path)["model_catalog_json"] == str(catalog_path)
-        assert json.loads(catalog_path.read_text()) == self.CATALOG
+        # A first run names no catalog, so Codex never reads a reference to a missing file.
+        assert "model_catalog_json" not in read_toml_safe(system_path)
+        assert not catalog_path.exists()
+
+        monkeypatch.delenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR)
+        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **k: self.CATALOG)
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        system_before = system_path.read_bytes()
+        catalog_before = catalog_path.read_bytes()
+        monkeypatch.setattr(
+            codex,
+            "prepare_codex_catalog",
+            lambda *a, **k: pytest.fail("the catalog must not be rebuilt"),
+        )
+        monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        # A later run keeps the catalog an earlier run built and its reference.
+        assert system_path.read_bytes() == system_before
+        assert catalog_path.read_bytes() == catalog_before
         assert not config_path.exists()
 
     def test_skip_env_var_leaves_the_system_catalog_as_is(self, tmp_path, monkeypatch):

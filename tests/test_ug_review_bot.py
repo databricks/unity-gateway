@@ -250,13 +250,26 @@ def test_workflow_uses_existing_authenticated_npm_proxy():
     assert (
         "NPM_CONFIG_REGISTRY: https://databricks.jfrog.io/artifactory/api/npm/db-npm/" in workflow
     )
-    assert "NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/ug-review-package-config/.npmrc" in workflow
+    assert (
+        workflow.count("NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/ug-review-package-config/.npmrc")
+        == 2
+    )
     assert "NPM_TOKEN: ${{ steps.jfrog.outputs.oidc-token }}" in workflow
     assert "umask 077" in workflow
     assert "//%s:_authToken=%s" in workflow
+    setup = workflow.split("      - name: Configure npm", 1)[1].split("      - name: ", 1)[0]
+    assert "GITHUB_ENV" not in setup
+    assert 'mktemp -d "$config_dir/home.XXXXXXXX"' in setup
+    review, cleanup = workflow.split("      - name: Review and publish findings", 1)[1].split(
+        "      - name: ", 1
+    )
+    assert "NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/ug-review-package-config/.npmrc" in review
+    assert "HOME: ${{ steps.packages.outputs.home }}" in review
+    assert 'ACTIONS_ID_TOKEN_REQUEST_URL: ""' in review
+    assert 'ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""' in review
     assert (
-        'if: always()\n        run: rm -f "$RUNNER_TEMP/ug-review-package-config/.npmrc"'
-        in workflow
+        'if: always()\n        run: rm -rf "$RUNNER_TEMP/ug-review-package-config" ~/.jfrog'
+        in cleanup.split("      - name: ", 1)[0]
     )
     job_environment = workflow.split("    env:\n", 1)[1].split("    steps:\n", 1)[0]
     assert "${{ runner." not in job_environment

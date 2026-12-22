@@ -948,6 +948,50 @@ def test_prompt_route_bounds_the_router_call_for_both_agents(monkeypatch, agent)
     _assert_standing(output, payload, agent=agent)
 
 
+def test_managed_codex_prompt_deadline_includes_hook_setup(monkeypatch):
+    from unittest.mock import Mock
+
+    from ucode import databricks, tls
+    from ucode.smart_routing import codex_admin, prompt_route
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CODEX)
+    launch = _routing_launch(AGENT_CODEX)
+    monkeypatch.setenv(
+        codex_admin.LAUNCH_ENV,
+        codex_admin.launch_data(
+            {"workspace": launch["host"]}, launch["models"], prompt_route_launch=True
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["codex_admin", "orchestrate-prompt", "/opt/ug/databricks"])
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO(json.dumps({**_prompt_payload(), "turn_id": "t1"}))
+    )
+    monkeypatch.setattr(codex_admin, "_owns_hook", lambda _pid: True)
+    monkeypatch.setattr(codex_admin, "_protected_cli", lambda _path: None)
+    monkeypatch.setattr(databricks, "_DISCOVERED_DATABRICKS_CLIS_ORDERED", None)
+    monkeypatch.setattr(tls, "apply", lambda: None)
+    hook_start = 100.0
+    now = hook_start
+
+    def slow_cli_probe(_path):
+        nonlocal now
+        now += 10.0
+        return None
+
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(databricks, "_read_databricks_cli_version", slow_cli_probe)
+    token = Mock(return_value=None)
+    monkeypatch.setattr(prompt_route, "router_hook_token", token)
+
+    codex_admin.main()
+
+    token.assert_called_once_with(
+        launch["host"], None, False, prompt_route._routing_deadline(hook_start)
+    )
+
+
 def test_prompt_without_turn_identity_clears_the_last_turn(monkeypatch):
     """A prompt with no turn identity always clears the previous turn's markers.
 
