@@ -113,8 +113,7 @@ from ucode.managed_files import (
     record_preserve_sessions_skip,
     record_settings_passthrough,
     revert_managed_file,
-    same_ug_user_agent,
-    unversioned_ug_user_agent,
+    ug_agent_token,
     warn_managed_write_skipped,
     withdraw_ug_managed_paths,
 )
@@ -176,7 +175,7 @@ _PROVIDER_HTTP_HEADERS_KEY_PATHS = [
     ["model_providers", CODEX_MODEL_PROVIDER_NAME, key]
     for key in ("http_headers", "auth", "requires_openai_auth")
 ]
-# Windows requirements.toml replaces the whole provider entry, so launch-scoped headers set with
+# requirements.toml replaces the whole provider entry, so launch-scoped headers set with
 # `-c` would be dropped; Codex reads them from these variables instead.
 _LAUNCH_ROUTING_HEADER_ENV_VARS = {
     MODEL_PROVIDER_SERVICE_HEADER: "UG_CODEX_MODEL_PROVIDER_SERVICE",
@@ -184,6 +183,7 @@ _LAUNCH_ROUTING_HEADER_ENV_VARS = {
     SMART_ROUTER_RECIPE_HEADER: "UG_CODEX_SMART_ROUTER_RECIPE",
     AI_GATEWAY_REQUEST_TAGS_HEADER: "UG_CODEX_REQUEST_TAGS",
 }
+_LAUNCH_USER_AGENT_ENV_VAR = "UG_CODEX_USER_AGENT"
 # Codex 0.156.0 first enforces requirements.toml's provider lock, which a managed run writes;
 # older releases ignore it and would leave developers free to bypass the gateway.
 MINIMUM_CODEX_VERSION = (0, 156, 0)
@@ -301,6 +301,10 @@ def _apply_managed_headers(http_headers: dict[str, str], managed: dict[str, str]
         http_headers[name] = value
 
 
+def _codex_user_agent() -> str:
+    return ucode_user_agent(ug_version(), f"codex/{agent_version('codex')}")
+
+
 def _provider_block(
     workspace: str,
     databricks_profile: str | None,
@@ -321,7 +325,7 @@ def _provider_block(
     # A relayed launch points base_url at its loopback proxy's bound port.
     base_url = f"http://{LOOPBACK_HOST}/v1" if relayed else build_tool_base_url("codex", workspace)
     http_headers = {
-        "User-Agent": ucode_user_agent(ug_version(), f"codex/{agent_version('codex')}"),
+        "User-Agent": _codex_user_agent(),
     }
     if provider:
         http_headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
@@ -952,33 +956,52 @@ def _user_agent_key(headers: dict | None) -> str | None:
     return next((key for key in headers or {} if str(key).casefold() == "user-agent"), None)
 
 
-def set_requirements_user_agent(provider: dict, locked: dict) -> None:
-    """Give ``provider``, the Databricks entry for requirements.toml, ug's User-Agent without
-    versions. Keep the one in ``locked``, the file on disk, when it differs only in versions and the
-    rest of the entry is unchanged, so a file an earlier ug wrote with versions stays as it is.
-
-    Codex blocks every open chat once that entry changes, and every ug or Codex upgrade changes
-    those versions."""
+def set_requirements_headers(
+    provider: dict, locked: dict, managed_http_headers: dict[str, str] | None = None
+) -> None:
+    """Move ug's User-Agent to the environment, preserving an equivalent older lock."""
+    admin_user_agent = _user_agent_key(managed_http_headers) is not None
     headers = provider.get("http_headers")
-    if not isinstance(headers, dict):
-        return
-    key = _user_agent_key(headers)
-    if key is None or not isinstance(headers[key], str):
-        return
-    headers[key] = unversioned_ug_user_agent(headers[key])
+    user_agents = (
+        {name: value for name, value in headers.items() if name.casefold() == "user-agent"}
+        if isinstance(headers, dict)
+        else {}
+    )
+    ug_user_agent = not admin_user_agent and all(
+        isinstance(value, str) and ug_agent_token(value, "codex") is not None
+        for value in user_agents.values()
+    )
+    if isinstance(headers, dict):
+        if ug_user_agent:
+            for name in user_agents:
+                del headers[name]
+        if not headers:
+            provider.pop("http_headers")
+    provider["env_http_headers"] = dict(_LAUNCH_ROUTING_HEADER_ENV_VARS)
+    if ug_user_agent:
+        provider["env_http_headers"]["User-Agent"] = _LAUNCH_USER_AGENT_ENV_VAR
+
     providers = locked.get("model_providers")
-    old_provider = providers.get(CODEX_MODEL_PROVIDER_NAME) if isinstance(providers, dict) else None
-    old_headers = old_provider.get("http_headers") if isinstance(old_provider, dict) else None
-    if not isinstance(old_headers, dict):
+    old = providers.get(CODEX_MODEL_PROVIDER_NAME) if isinstance(providers, dict) else None
+    if not isinstance(old, dict):
         return
-    old_key = _user_agent_key(old_headers)
-    old = old_headers[old_key] if old_key is not None else None
-    if not (isinstance(old, str) and same_ug_user_agent(old, headers[key])):
+    old_headers = old.get("http_headers")
+    old_env = old.get("env_http_headers")
+    if not isinstance(old_headers, dict) or not isinstance(old_env, dict):
         return
-    if is_semantically_equal(
-        {**provider, "http_headers": {**headers, key: str(old)}}, old_provider
-    ):
-        headers[key] = str(old)
+    key = _user_agent_key(old_headers)
+    if key is None or not isinstance(old_headers[key], str):
+        return
+    if _user_agent_key(old_env) or ug_agent_token(old_headers[key], "codex") is None:
+        return
+    normalized = copy.deepcopy(old)
+    del normalized["http_headers"][key]
+    if not normalized["http_headers"]:
+        del normalized["http_headers"]
+    normalized["env_http_headers"]["User-Agent"] = _LAUNCH_USER_AGENT_ENV_VAR
+    if is_semantically_equal(provider, normalized):
+        provider.clear()
+        provider.update(copy.deepcopy(old))
 
 
 def managed_config_is_current(state: dict) -> bool:
@@ -1536,7 +1559,7 @@ def _reconcile_managed_config(
     path = codex_managed_config_path()
     is_requirements_file = path is not None and path.name == CODEX_REQUIREMENTS_FILE
     if is_requirements_file:
-        compose = _as_requirements(compose)
+        compose = _as_requirements(compose, state.get("codex_http_headers"))
     if managed_settings_skipped():
         # Opted out: trust whatever OS-managed file exists and leave it untouched.
         return False
@@ -1877,7 +1900,9 @@ def _reconcile_system_catalog(catalog: dict | None) -> bool:
     return outcome in ("created", "written")
 
 
-def _as_requirements(compose: Callable[[dict], dict]) -> Callable[[dict], dict]:
+def _as_requirements(
+    compose: Callable[[dict], dict], managed_http_headers: dict[str, str] | None = None
+) -> Callable[[dict], dict]:
     """Shape ug's managed config for ``requirements.toml``, which ignores ``model``."""
 
     def compose_requirements(base: dict) -> dict:
@@ -1885,8 +1910,7 @@ def _as_requirements(compose: Callable[[dict], dict]) -> Callable[[dict], dict]:
         doc = compose(base)
         doc.pop("model", None)
         provider = doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]
-        provider["env_http_headers"] = dict(_LAUNCH_ROUTING_HEADER_ENV_VARS)
-        set_requirements_user_agent(provider, locked)
+        set_requirements_headers(provider, locked, managed_http_headers)
         return doc
 
     return compose_requirements
@@ -2268,12 +2292,26 @@ def _set_parent_schema_header(config: dict, parent_schema: str | None) -> None:
     _set_routing_header(config, MODEL_SERVICE_PARENT_SCHEMA_HEADER, parent_schema)
 
 
-def _export_launch_routing_headers(config: dict) -> None:
-    """Mirror the routing headers this launch passes with ``-c`` into the variables that Windows
-    ``requirements.toml`` reads through ``env_http_headers``."""
+def _export_launch_routing_headers(
+    config: dict, managed_http_headers: dict[str, str] | None = None
+) -> None:
+    """Export launch headers for the provider locked by ``requirements.toml``."""
     headers = _managed_provider_headers(config) or {}
+    key = _user_agent_key(headers)
+    value = headers.get(key) if key is not None else None
+    if (
+        isinstance(value, str)
+        and ug_agent_token(value, "codex") is not None
+        and _user_agent_key(managed_http_headers) is None
+    ):
+        value = _codex_user_agent()
+        headers[key] = value
+    if isinstance(value, str) and value:
+        os.environ[_LAUNCH_USER_AGENT_ENV_VAR] = value
+    else:
+        os.environ.pop(_LAUNCH_USER_AGENT_ENV_VAR, None)
     for header, name in _LAUNCH_ROUTING_HEADER_ENV_VARS.items():
-        value = headers.get(header)
+        value = next((v for k, v in headers.items() if k.casefold() == header.casefold()), None)
         if isinstance(value, str) and value:
             os.environ[name] = value
         else:
@@ -2282,8 +2320,8 @@ def _export_launch_routing_headers(config: dict) -> None:
 
 def _render_launch_overlay(*args, **kwargs) -> dict:
     overlay = render_overlay(*args, **kwargs)
-    _export_launch_routing_headers(overlay)
     _add_launch_headers(overlay)
+    _export_launch_routing_headers(overlay, kwargs.get("managed_http_headers"))
     return overlay
 
 
@@ -2391,10 +2429,11 @@ def _set_routing_header(config: dict, header: str, value: str | None) -> None:
     if not isinstance(headers, dict):
         provider_block["http_headers"] = {}
         headers = provider_block["http_headers"]
+    for key in list(headers):
+        if key.casefold() == header.casefold():
+            del headers[key]
     if value:
         headers[header] = value
-    else:
-        headers.pop(header, None)
 
 
 _CATALOG_SCOPE_DIGEST_LENGTH = 16
@@ -3163,8 +3202,8 @@ def launch(
         )
     _set_provider_header(profile_doc, provider)
     _set_parent_schema_header(profile_doc, parent_schema if not provider else None)
-    _export_launch_routing_headers(profile_doc)
     _add_launch_headers(profile_doc)
+    _export_launch_routing_headers(profile_doc, state.get("codex_http_headers"))
     updating = tool_args[:1] == ["update"]
     launches_session_on_mps = bool(workspace and token and provider) and not (updating or relayed)
     if launches_session_on_mps:

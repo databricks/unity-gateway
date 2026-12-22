@@ -317,6 +317,7 @@ def codex_requirements_ug_values(
 ) -> dict:
     values: dict = {}
     if include_provider:
+        managed_http_headers = _http_headers(manifest, "codex")
         overlay = codex_agent.render_overlay(
             workspace,
             databricks_profile=databricks_profile,
@@ -324,19 +325,18 @@ def codex_requirements_ug_values(
             provider=provider,
             parent_schema=parent_schema,
             custom_oauth=custom_oauth,
-            managed_http_headers=_http_headers(manifest, "codex"),
+            managed_http_headers=managed_http_headers,
         )
         provider_block = overlay["model_providers"][codex_agent.CODEX_MODEL_PROVIDER_NAME]
-        routing = codex_agent._LAUNCH_ROUTING_HEADER_ENV_VARS
-        # Per-launch headers ride in environment variables `ug codex` sets: the locked provider entry
-        # replaces anything a launch passes with `-c`.
+        routing_headers = {name.casefold() for name in codex_agent._LAUNCH_ROUTING_HEADER_ENV_VARS}
         provider_block["http_headers"] = {
             name: value
             for name, value in provider_block["http_headers"].items()
-            if name.casefold() not in {header.casefold() for header in routing}
+            if name.casefold() not in routing_headers
         }
-        provider_block["env_http_headers"] = dict(routing)
-        codex_agent.set_requirements_user_agent(provider_block, _codex_requirements_on_disk())
+        codex_agent.set_requirements_headers(
+            provider_block, _codex_requirements_on_disk(), managed_http_headers
+        )
         values = {
             "model_provider": overlay["model_provider"],
             "model_providers": {codex_agent.CODEX_MODEL_PROVIDER_NAME: provider_block},
