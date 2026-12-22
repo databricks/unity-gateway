@@ -7,7 +7,7 @@ post exactly `/ug-review` on any PR, to run
 Label and ready-for-review triggers do not run on fork PRs, whose `pull_request`
 events cannot access the gateway secret; use the member comment instead. Findings
 become inline review comments. OCR always posts a summary comment, so the workflow deletes it when every
-finding was posted inline; Polly posts the overall review. The summary stays only
+finding was posted inline. On in-repository PRs, Polly posts the overall review. The OCR summary stays only
 when it holds findings GitHub would not accept inline.
 
 ## Recommendation and label
@@ -57,8 +57,9 @@ unmodified action at a pinned commit and the pinned `1.12.0` CLI. The action
 installs the CLI with `npm install -g`; npm uses the existing `db-npm` proxy at
 Databricks' JFrog, authenticated through the same GitHub OIDC setup used by the
 repository's terminal-bench workflow. No registry secret is stored in GitHub. The
-owner-only `.npmrc` lives under `runner.temp` and is removed even when review fails.
-TLS verification stays enabled.
+owner-only `.npmrc` remains available during the composite action because the
+action installs the CLI itself. Cleanup removes the temporary home, npm config
+and JFrog state as soon as the action finishes, including on failure.
 
 `.github/open-code-review/rules.json` adds workflow and Python test files, which
 OCR excludes by default, to the reviewed set. The trusted repository `AGENTS.md`
@@ -73,7 +74,13 @@ before the action re-checks out the workspace. Comment events run the
 default-branch workflow, and the action checks out the default branch. Label and
 ready-for-review events use the PR's workflow definition, and the action checks out
 the PR merge ref; they are restricted to in-repository branches. OCR reads the
-diff through Git and never installs dependencies or executes PR code.
+diff through Git. The [built-in tools in OCR 1.12.0](https://github.com/alibaba/open-code-review/blob/494bf1c8d7a19196ab166960a06fef38d69a1d16/internal/tool/definitions.go#L18-L37)
+let the model read and search code, record findings and finish tasks. They provide
+no shell, file-write or network tool. A fresh home directory prevents OCR from
+inheriting [MCP servers](https://github.com/alibaba/open-code-review/blob/494bf1c8d7a19196ab166960a06fef38d69a1d16/cmd/opencodereview/review_cmd.go#L529-L534)
+from a runner's user config. Recheck these capabilities when updating OCR.
+The action itself still needs GitHub write access to publish findings and a
+gateway token to call the model.
 
 ## Verification
 
@@ -93,17 +100,22 @@ request another review.
 
 ## Polly review
 
-The same triggers (`ug-review` or `code-review` label on an in-repo PR, an in-repo
-draft marked ready for review, or a member `/ug-review` comment) also start
-**Polly AI Review** (`.github/workflows/polly-review.yml`), ported from Omnigent's `polly-review.yml`. It runs Omnigent's `examples/polly` reviewer from
+On in-repository PRs, the same triggers also start **Polly AI Review** (`.github/workflows/polly-review.yml`), ported from Omnigent's `polly-review.yml`. It runs Omnigent's `examples/polly` reviewer from
 a pinned Omnigent commit against a frozen PR diff and posts one summary comment, skipping a
 head commit that already has a Polly review. The runner, service principal, and gateway
 token are the same as above; Omnigent's providers point at the gateway's
 `/ai-gateway/anthropic` and `/ai-gateway/codex/v1` routes. Omnigent's Python
 dependencies and the `@anthropic-ai/claude-code` and `@openai/codex` CLIs (pinned to the
 `integration.yml` versions) install through the Databricks JFrog proxies, authenticated with
-GitHub OIDC. Polly reads the trusted default-branch `AGENTS.md` and UG rubric as policy and
-treats the PR as untrusted data. Set the repository variables `UG_POLLY_HARNESS` and
+GitHub OIDC. Polly reads the trusted default-branch `AGENTS.md` and UG rubric as policy.
+
+Polly has shell access and a gateway token during review. The workflow checks
+the head repository ID before package or gateway authentication, even for
+member comments. Forks and missing head repositories get no Polly review.
+The gateway profile exists only during generation. Output scanning and
+diagnostic redaction still receive the token explicitly.
+
+Set the repository variables `UG_POLLY_HARNESS` and
 `UG_POLLY_MODEL` to override the defaults (`codex`, `system.ai.gpt-6-1-sol`, the model main's old reviewer used through `UG_CI_REVIEW_MODEL`).
 
 `.github/scripts/polly-review/summary.py` is adapted from Omnigent (Apache-2.0).

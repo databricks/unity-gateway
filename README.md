@@ -12,7 +12,8 @@ package is still named `ucode` for compatibility.
 
 - Python 3.12+
 - [`uv`](https://docs.astral.sh/uv/getting-started/installation/)
-- `npm`, when an agent CLI needs automatic installation
+- `npm`, when an agent CLI needs automatic installation (not required for
+  `ug configure --skip-installs`, which never installs agents)
 
 ## Install
 
@@ -116,12 +117,13 @@ OpenCode and Kilo offer the Claude, Gemini, open-weight (Kimi, GLM, DeepSeek) an
 models that `ug configure` discovers, except gpt-oss. When the workspace's managed config lists
 models (`sources` or `model_services`, including `catalog.schema.*` wildcards), they offer exactly
 that list, and `default_model` is the starting model. The legacy `models` key is the fallback for
-OpenCode and Kilo when neither static key is set, and for Kilo it also writes the machine-wide
-allow-list. Gemini CLI and Pi still read only the legacy `models` key, so they ignore a static list.
-A list that names only models Kilo can't serve (for example gpt-oss) leaves Kilo with no Databricks
-models when ug installs that allow-list, and the launch says so. Under `--user` or
-`UG_SKIP_OS_SETTINGS` ug installs no allow-list, so Kilo keeps the developer's own models. OpenCode
-falls back to the developer's own models either way.
+OpenCode and Kilo when neither static key is set, and also writes their machine-wide allow-list.
+Gemini CLI and Pi still read only the legacy `models` key, so they ignore a static list. A list
+that names only models OpenCode or Kilo can't serve (for example gpt-oss) leaves Kilo and OpenCode
+v1 with no Databricks models while the agent's machine-wide file holds that empty allow-list, and
+the launch says so (OpenCode v2 ignores `provider.*.whitelist`). Under `--user` or
+`UG_SKIP_OS_SETTINGS` ug writes no allow-list (so if no deny-all allow-list is already in the
+machine-wide file, the developer's own models remain available).
 
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.
@@ -239,8 +241,10 @@ without signing in; authentication failures also warn and retain generic metadat
 
 `UG_SKIP_CODEX_CATALOG_BUILD=1` stops ug from rebuilding a managed static list's catalog.
 The build's model-service lookups and `codex debug models` subprocesses are skipped; relay
-checks still run. The variable is ignored for `ug configure --global`, a Model Provider
-Service, or a saved model location.
+checks still run. The variable is ignored for a Model Provider Service or a saved model
+location. Under `ug configure --global`, the machine-wide catalog an earlier run built and
+the system `config.toml` reference to it stay as they are; with no earlier catalog, the
+system `config.toml` names none.
 
 When the skip applies, ug stops naming its own catalog in its profile layer, so Codex uses
 the `model_catalog_json` from `~/.codex/config.toml` or the machine-wide config. After a
@@ -269,6 +273,7 @@ ug configure --profile DEFAULT --agents claude,codex
 ug configure --user
 ug configure --agent claude --model-location main.models
 ug configure --agents claude,codex --provider main.default.anthropic
+ug configure --agents claude,codex --global --mdm --skip-installs
 ```
 
 With both flags, `--workspace` is the target UG saves and uses; `--profile` selects authentication.
@@ -302,14 +307,18 @@ lock for relayed and tracing setups). On Windows, Codex writes native requiremen
 `~/.codex/config.toml` without overwriting keys the user already configured. Kilo Code merges
 `agent_native_config.kilo.managed_config` into its machine-wide managed config
 (`/etc/kilo/kilo.json`, `/Library/Application Support/kilo/kilo.json` on macOS, or
-`C:\ProgramData\kilo\kilo.json` on Windows), which Kilo applies over user and project config. ug
-keeps its own providers and model out of that file. When the managed config lists models, ug also
-writes each `provider.databricks-*` entry's `whitelist` there (the listed models for that provider,
-or an empty list when none is listed; when the list names only models Kilo can't serve, every
-provider gets an empty list), so developers can't use other Databricks models through ug's Databricks
-providers in Kilo. A developer-defined provider with another id that points at the gateway isn't
-filtered. ug removes these keys once the workspace stops enabling Kilo or drops the list.
-`ug configure --global` writes that file too. Reconfigure refreshes
+`C:\ProgramData\kilo\kilo.json` on Windows), and OpenCode merges
+`agent_native_config.opencode.managed_config` into its machine-wide managed config
+(`/etc/opencode/opencode.json`, `/Library/Application Support/opencode/opencode.json` on macOS, or
+`C:\ProgramData\opencode\opencode.json` on Windows), which each agent applies over user and project
+config. ug keeps its own providers and model out of those files. When the managed config lists
+models, ug also writes each `provider.databricks-*` entry's `whitelist` there (the listed models
+for that provider, or an empty list when none is listed; when the list names only models the agent
+can't serve, every provider gets an empty list), so developers can't use other Databricks models
+through ug's Databricks providers (note: OpenCode v2 ignores `provider.*.whitelist`, while OpenCode
+v1 and Kilo enforce it; a developer-defined provider with another id isn't filtered). ug removes
+these keys once the workspace stops enabling the agent or drops the list. `ug configure --global`
+writes those files too. Reconfigure refreshes
 these settings, preserves unrelated settings, and drops values the admin removed; `ug revert`
 removes them. Machines already provisioned with `--global` continue to use their installed policy;
 an administrator updates those machines with `--global`.
@@ -317,8 +326,8 @@ an administrator updates those machines with `--global`.
 `~/.claude/ucode-settings.json`, `~/.codex/ucode.config.toml` and `~/.codex/config.toml`, user MCP
 servers, skills, Databricks AI Tools, and Desktop/Cowork user settings. Claude Code has
 machine-wide CLI settings, and Codex has them from 0.134.0 on; macOS and Windows also support
-Desktop MDM provisioning. Kilo Code gets the admin keys and the model allow-list in its machine-wide
-`kilo.json`.
+Desktop MDM provisioning. Kilo Code and OpenCode get the admin keys and the model allow-list in
+their machine-wide `kilo.json` and `opencode.json`.
 Other CLI agents are skipped with a note, so a run that names only them does nothing. It fails for `--mcp`, `--enable-databricks-ai-tools`, a subscription
 relay, and `UG_SKIP_OS_SETTINGS`. It also fails when `ug` or its Python is in a user's home folder
 (checked through symlinks), since every user's agents run them: install ug in a shared location
@@ -330,8 +339,8 @@ user's first launch writes their per-user settings as usual.
 `--user` skips OS-managed files, like `UG_SKIP_OS_SETTINGS`, and needs no sudo or administrator
 rights; use it when you launch through `ug`. Unless an installed published-config marker is already
 present on the machine, `--user` fails while a managed file for the agent exists (since managed
-settings take precedence; for Kilo Code, only a `kilo.json` that sets `model` or a `databricks-*`
-provider beyond ug's `whitelist` counts). When the workspace publishes a managed config, a `--user` run that
+settings take precedence; for Kilo Code and OpenCode, only a managed file that sets `model` or a
+`databricks-*` provider beyond ug's `whitelist` counts). When the workspace publishes a managed config, a `--user` run that
 registers its MCP servers and skills also fails while a managed file exists for any agent that
 config enables, even if `--agents` names only others.
 On such a workspace `--user` applies that config best effort to your user settings — the
@@ -341,6 +350,14 @@ files are present. `UG_SKIP_OS_SETTINGS=1` neither writes nor checks the OS-mana
 whatever is there and the agents apply their native precedence.
 The choice is saved for launches after a successful configure; `ug configure` without `--user`
 and `ug revert` return to the default, which writes both.
+`--skip-installs` never installs, updates, or downgrades a coding agent: configure writes every
+settings file it can (including the machine-wide ones) and warns, per agent, about anything it
+couldn't set up because the agent's CLI isn't installed — for example Codex's static model list,
+which needs the installed CLI, or Claude's plugins. Use it when provisioning installs the agents
+itself, so the settings are in place before they arrive; the first `ug configure` run after an
+agent is installed finishes those steps. An installed agent is never modified, and configure
+warns when its version is outside the supported range; without the flag `ug configure` installs a
+missing agent as before.
 
 `ug configure --preserve-sessions` skips writing files (and in-place binary upgrades/downgrades)
 that break or disrupt running agent sessions, warning only when pending changes were not written
@@ -733,6 +750,16 @@ decision records above, the reason is not capped, and it can quote task content.
 `/smart-router logs` pane reads this log. In Codex, `$smart-router logs` prints a table of
 the last 20 decisions, and `$smart-router logs --id <ID>` shows one.
 
+Wherever Smart Routing names the model it picked (the routing card and launch receipt, the
+first-prompt notice, the logs, and Cowork's routing label), it shows the router's canonical
+model id from the `canonical_model` field of the `routes:select` selection `params`. That
+id also names a custom model service or Model Provider Service by the model behind it. A
+server that omits the field gets the model as it was offered to the router, with any
+Anthropic gateway alias decoded and nothing else removed. Only the selected model has a
+canonical id: a log detail shows it as `Selected Model`, and adds `Model Source` with the
+service id it resolves from when that differs. Candidates in a log detail, and the models in
+a route validation, show their service ids as offered.
+
 ### Auto in Claude Code
 
 Auto requires an explicit Auto version for both configure and launch, including workspaces with managed smart routing enabled:
@@ -960,7 +987,7 @@ file, then the user's `~/.codex/config.toml`). It is fixed at launch as a static
 entry (a native `/model` switch never rewrites it), and it is absent when no settings
 model exists — a caller's `-m`/`--model`, a `-c model=` override, a `-p` profile and ug's
 own pins never feed it.
-Every routed launch also adds `smart_router_recipe_name`.
+Every routed Codex launch also adds `smart_router_recipe_name`.
 Main turns add `smart_router_state` (`on` or `off`), except under a routed
 `ug codex app-server`, which has no interposer.
 The hook stamps child task names with `__sr_on` or `__sr_off`, which Codex places in
@@ -1148,15 +1175,16 @@ or `ug claude`.
 A pinned or headless launch drops the per-prompt route and its prompt-price wait for
 revisions without a first-prompt hold (for example the opt-in above and `subagent_orch_v3`).
 A hold revision (any `first_prompt_and_subagent_orch_*` preset) keeps routing every prompt on
-pinned and headless launches as before, and `_v1`, whose revision also carries the per-prompt
-route, waits for prices. The hook still supplies the standing workflow.
+pinned and headless launches as before, and `first_prompt_and_subagent_orch_v1`, whose revision
+also carries the per-prompt route, waits for prices. The hook still supplies the standing workflow.
 
 - Pinned: an explicit root model (`--model`, `-m`), a Codex `-c model=...` or `-c profile=...`
   override, or a Codex `-p`/`--profile`.
 - Headless: Claude `-p`/`--print`, or Codex `exec`, `e` or `review`.
 - Codex app-server: its `-c model=...`, `--model` and `-p/--profile` name only its default
   root or the machine's own config, so its client threads keep the per-prompt route.
-- `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` applies only to a launch with no revision selector.
+- `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` applies only to a launch with no revision selector, and
+  never to a pinned or headless one.
 
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.
@@ -1170,6 +1198,27 @@ timeout; a missing, failing or slow resolver leaves the field out. The retired
 `ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT` flag enables it only on a launch with no known selector
 and routing on; an exported off value, or an off value stored in the session controls, always opts the process out. Remove the resolver or select a revision without attachment
 context for a durable opt-out. Earlier revisions and the managed default send no attachment context.
+On POSIX hosts the resolver loads only when the file, every ancestor up to `/`, every symlink
+on the path and in its chains (file and directory hops, each hop's target and holder) pass these
+checks, as ssh's StrictModes walks, on mode bits only (POSIX ACLs are not read). A symlink
+itself is checked for its owner only. Windows skips these checks and loads the resolver as before.
+
+- Owned by the current user or root.
+- Not world-writable, except root-owned sticky directories such as `/tmp`.
+- Not group-writable, unless the group follows the user-private-group convention, which needs
+  no account enumeration: its gid is your uid, it is named after you, and only you are listed
+  in it. Fedora and RHEL's default 0775 `~/.local/share/attachment-context` passes; a group
+  with another listed member, or one whose gid is not your uid (`users`, macOS's `staff`),
+  refuses. An account an admin gave your uid as its primary gid is not detected.
+
+A refusal drops only attachment context and prints one notice, once, until fixed, naming the
+path and a command (`chmod go-w`, with `sudo` for a root-owned one, or `chown`). It appears at launch, or at `ug configure` for
+Cowork, where a resolver changed later needs a reconfigure to show it again. Desktop hooks get
+no shell environment, so Cowork checks the default `~/.local/share/attachment-context`, not
+`ATTACHMENT_CONTEXT_DIR`.
+A resolver that is missing, a dangling link or a loop is skipped without a notice; a path or
+symlink chain the walk cannot read or verify refuses with a notice naming the component it was
+examining.
 Cowork saves its revision and opt-out whenever it is configured, including MCP and skill
 refreshes and `cowork-smart-routing on`; a later configure with the flag unset keeps a saved
 opt-out, and exporting a true value clears it; `ug revert` removes the saved opt-out, and `ug cowork-smart-routing status` reports it. Older Cowork configurations without a
@@ -1234,6 +1283,12 @@ SMART_ROUTER_CONFIG_VERSION=subagent_orch_v2 ug codex
 Spawns that name a model are no longer routed: a subagent spawn that names a model in its
 tool input (for example `model: "opus"`) keeps that model. Blank values and `inherit` still
 route.
+
+Claude Code, Codex and Cowork limit each spawn's routing wait to ten seconds, except as noted below. That wait covers authentication, model validation and attachment lookup in all three; in Claude Code it also covers root publication.
+- A pick that arrives late, or no answer by the deadline, leaves the spawn with its original settings.
+- A refusal (the price gate denying a spawn) that lands late is enforced in Claude Code and Codex, which block the spawn. Codex enforces it only when the pick arrived in time and the gate's check lands within one more second; otherwise the spawn keeps its original settings. Cowork has no price gate; the spawn keeps its original settings.
+- The Claude Code mod releases the spawn at the cutoff, even while its hook is still starting.
+- A Claude Code call whose mod cannot read a start time cannot check arrival. It gets a flat five-second routing window after its root wait, and it keeps a late pick.
 
 The `subagent_orch_v0_router_policies_v1` (including its routed-effort revision),
 `subagent_orch_v0_blind_subagent_model_router_policies_v1`, and
@@ -1401,7 +1456,7 @@ this sample workload and can vary across runs.
 | Codex | `~/.codex/ucode.config.toml`, shared catalog reference in `~/.codex/config.toml`, `~/.ucode/codex-model-catalog.json`, `/etc/codex/managed_config.toml`, `/etc/codex/config.toml`, and `/etc/codex/ug-model-catalog.json` (Linux and macOS), `C:\ProgramData\OpenAI\Codex\requirements.toml`, `C:\ProgramData\OpenAI\Codex\config.toml`, and `C:\ProgramData\OpenAI\Codex\ug-model-catalog.json` (Windows, written only from an elevated terminal; `requirements.toml` enforced by Codex 0.156.0 and later) |
 | Claude Code | `~/.claude/ucode-settings.json`, `~/.claude.json`, `/etc/claude-code/managed-settings.json` (Linux), `/Library/Application Support/ClaudeCode/managed-settings.json` (macOS), `C:\Program Files\ClaudeCode\managed-settings.json` (Windows, written only from an elevated terminal) |
 | Gemini CLI | `~/.gemini/ucode.env`, `~/.ucode/.gemini-home/.gemini/settings.json` |
-| OpenCode | `~/.ucode/opencode-xdg/opencode/opencode.json`, `~/.ucode/opencode-xdg/opencode/plugin/ucode-auth.js` |
+| OpenCode | `~/.ucode/opencode-xdg/opencode/opencode.json`, `~/.ucode/opencode-xdg/opencode/plugin/ucode-auth.js`, admin keys merged into `/etc/opencode/opencode.json` (Linux), `/Library/Application Support/opencode/opencode.json` (macOS), or `C:\ProgramData\opencode\opencode.json` (Windows, written only from an elevated terminal) |
 | Kilo | `~/.ucode/kilo-xdg/kilo/kilo.json`, `~/.ucode/kilo-xdg/kilo/plugin/ucode-auth.js`, admin keys merged into `/etc/kilo/kilo.json` (Linux), `/Library/Application Support/kilo/kilo.json` (macOS), or `C:\ProgramData\kilo\kilo.json` (Windows, written only from an elevated terminal) |
 | GitHub Copilot CLI | `~/.copilot/ucode.env`, `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`) |
 | Pi | `~/.ucode/pi-home/.pi/agent/models.json`, `~/.ucode/pi-home/.pi/agent/settings.json` |
@@ -1533,4 +1588,4 @@ Use `@main` for automatic updates or pin a reviewed commit for reproducible runs
 
 ### Cloud Agents (preview)
 
-Run `ug cloud` (Claude by default), `ug cloud claude` or `ug cloud codex` to run the agent in a new Databricks Sandbox while you use your local terminal. Requires Databricks CLI 1.29.0 or newer and OpenSSH; Linux and macOS only. Run `ug cloud resume` to choose an active Claude Code or Codex session from any computer signed in to your Databricks workspace with your account; type part of the title Claude Code or Codex gives the session to filter the list. With no live session it reopens the latest local conversation, and `ug cloud resume claude` or `ug cloud resume codex` skips the picker. See [commands, lifecycle and limits](docs/cloud.md).
+Run `ug cloud` (Claude by default), `ug cloud claude` or `ug cloud codex` to run the agent in a new Databricks Sandbox while you use your local terminal. Requires Databricks CLI 1.29.0 or newer and OpenSSH; Linux and macOS only. Run `ug cloud resume` to choose a running or saved Claude Code or Codex session from any computer signed in to your Databricks workspace with your account; type part of its title to filter the list. When there is no running or saved session, bare `ug cloud resume` falls back to the latest local conversation. A saved session in a persistent Sandbox can restart it and reopen the conversation. Bookmarks are written when the session ID is known and at exit; new or changed titles appear after exit, and a crash or inactivity stop can lose the final update. Agent-generated titles can contain conversation text. Ask the agent to continue interrupted work. `ug cloud resume claude` or `ug cloud resume codex` skips the picker. See [commands, lifecycle and limits](docs/cloud.md).

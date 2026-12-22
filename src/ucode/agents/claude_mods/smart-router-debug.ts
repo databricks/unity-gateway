@@ -1,6 +1,7 @@
 import type { EngineInterface, On, PluginOptions } from 'claude-code';
 import { autoTarget, type AutoPicker } from './auto-model.ts';
 import { freezeFeedbackEnvironment, restoreFeedbackEnvironment } from './isaac-feedback.ts';
+import { clean, unsupportedOption } from './isaac-cli-errors.ts';
 
 const PANE = 'smart-router-debug';
 const MAX_RESULT_BYTES = 32768;
@@ -22,7 +23,6 @@ type Investigation = Saved & {
   note: string; answer: string; displayQuestion?: string; captureMs?: number; answerMs?: number; outputTokens?: number;
 };
 
-const clean = (text: string): string => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '');
 const key = (sessionId: string): string => `smart-router-debug:${sessionId}`;
 
 function boundedAnswer(answer: string): string {
@@ -33,11 +33,6 @@ function boundedAnswer(answer: string): string {
   let end = MAX_RESULT_BYTES - new TextEncoder().encode(notice).length;
   while ((bytes[end] & 0xc0) === 0x80) end--;
   return new TextDecoder().decode(bytes.subarray(0, end)) + notice;
-}
-
-function unsupportedOption(stderr: string, option: string): boolean {
-  return clean(stderr).split('\n').some(line => line.includes(option)
-    && /no such option|unknown (?:option|argument)|unrecognized arguments?/i.test(line));
 }
 
 async function checkpoint($: EngineInterface, s: Investigation): Promise<void> {

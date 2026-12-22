@@ -197,8 +197,8 @@ WEB_SEARCH_MODEL_PREFERENCES = (
     "system.ai.gpt-6-luna",
     "system.ai.gpt-5-mini",
 )
-MINIMUM_CLAUDE_VERSION = (2, 1, 290)
-MINIMUM_CLAUDE_VERSION_TEXT = "2.1.290"
+MINIMUM_CLAUDE_VERSION = (2, 1, 323)
+MINIMUM_CLAUDE_VERSION_TEXT = "2.1.323"
 MANAGED_MCP_SETTINGS_KEY = "managedMcpServers"
 
 SPEC: ToolSpec = {
@@ -370,7 +370,14 @@ CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY
 CLAUDE_BLANKED_CREDENTIAL_PATHS = [["env", key] for key in CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS]
 # Provider switches Claude Code also honors from the shell or user settings; a stale one left over
 # from using the provider directly routes around the gateway. ug blanks them like the credentials.
-CLAUDE_BLANKED_PROVIDER_ENV_KEYS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
+CLAUDE_BLANKED_PROVIDER_ENV_KEYS = (
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "CLAUDE_CODE_USE_MANTLE",
+)
 CLAUDE_BLANKED_ENV_KEYS = CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS + CLAUDE_BLANKED_PROVIDER_ENV_KEYS
 CLAUDE_BLANKED_ENV_PATHS = [["env", key] for key in CLAUDE_BLANKED_ENV_KEYS]
 CLAUDE_MANAGED_PICKER_KEYS = ("modelPicker",)
@@ -422,9 +429,6 @@ CLAUDE_RELAY_CREDENTIAL_HEADER_NAMES = frozenset(
         "set-cookie",
     }
 )
-# Relayed drops the user scope to deliberately omit stale credentials. Only applied to relayed
-# launches — normal launches keep loading user settings (hooks/permissions) as before.
-_RELAYED_SETTING_SOURCES = "project,local"
 
 
 def _apply_managed_header_lines(
@@ -765,6 +769,11 @@ def _managed_relayed_conflicts(
             conflicts.append("env.ANTHROPIC_CUSTOM_HEADERS")
         for key in CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS:
             if env.get(key):
+                conflicts.append(f"env.{key}")
+        for key in CLAUDE_BLANKED_PROVIDER_ENV_KEYS:
+            value = env.get(key)
+            enabled = env_bool(key, {key: value}) if isinstance(value, str) else bool(value)
+            if enabled:
                 conflicts.append(f"env.{key}")
     if fixed_relay and conflicts:
         return _fixed_relay_conflicts(path, settings, conflicts, expected_headers)
@@ -1244,6 +1253,9 @@ def add_claude_mcp_server(
     # `add-json` can express — so a dict routes there. Finally, `always_load` (the
     # skills registry) needs `alwaysLoad: true`, which plain `mcp add` can't set, so
     # build a stdio entry dict and route it to add-json too.
+    # ucode.mcp imports this module at load time, so the shared CLI runner is imported lazily.
+    from ucode.mcp import _run_agent_mcp_cli
+
     if isinstance(server, dict):
         cmd = ["claude", "mcp", "add-json", name, json.dumps(server), "-s", scope]
     elif always_load:
@@ -1257,11 +1269,9 @@ def add_claude_mcp_server(
     else:
         cmd = ["claude", "mcp", "add", name, "-s", scope, "--", *server]
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             cmd,
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to add MCP server '{name}' via claude CLI",
             timeout=30,
         )
     except subprocess.TimeoutExpired as exc:
@@ -1293,6 +1303,8 @@ def add_claude_http_mcp_server(
     connection credential, ``/mcp`` shows "needs authentication" and Authenticate
     runs the login (``/oidc`` -> ``/mcp-service-login``). The callback port is
     arbitrary because ``/oidc`` ignores it for loopback redirects."""
+    from ucode.mcp import _run_agent_mcp_cli
+
     cmd = [
         "claude",
         "mcp",
@@ -1308,11 +1320,9 @@ def add_claude_http_mcp_server(
         url,
     ]
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             cmd,
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to add HTTP MCP server '{name}' via claude CLI",
             timeout=30,
         )
     except subprocess.TimeoutExpired as exc:
@@ -1331,14 +1341,12 @@ def remove_claude_mcp_server(name: str, scope: str) -> bool:
     # Imported lazily: `_is_missing_mcp_server_output` is a shared CLI-output matcher
     # in ucode.mcp (used by the codex/gemini removers too), and ucode.mcp imports
     # this module at load time — a function-level import avoids that cycle.
-    from ucode.mcp import _is_missing_mcp_server_output
+    from ucode.mcp import _is_missing_mcp_server_output, _run_agent_mcp_cli
 
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             ["claude", "mcp", "remove", name, "-s", scope],
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to remove MCP server '{name}' via claude CLI",
             timeout=30,
         )
         return True
@@ -1366,6 +1374,12 @@ def user_stdio_mcp_entry(argv: list[str], *, always_load: bool = False) -> dict:
     else:
         entry["env"] = {}
     return entry
+
+
+def claude_user_settings_path() -> Path:
+    """Return the user settings path for Claude's active config directory."""
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(config_dir) / "settings.json" if config_dir else CLAUDE_USER_SETTINGS_PATH
 
 
 def claude_code_config_path() -> Path:
@@ -1850,12 +1864,7 @@ def _prepare_external_web_search_args(state: dict, tool_args: list[str]) -> list
         raise _external_search_conflict("managed MCP scope cannot be inspected on this platform")
     if managed_path.with_name("managed-mcp.json").exists():
         raise _external_search_conflict("managed-mcp.json has exclusive control over MCP servers")
-    user_settings = (
-        Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
-        if os.environ.get("CLAUDE_CONFIG_DIR")
-        else CLAUDE_USER_SETTINGS_PATH
-    )
-    settings_paths = [managed_path, user_settings, CLAUDE_SETTINGS_PATH]
+    settings_paths = [managed_path, claude_user_settings_path(), CLAUDE_SETTINGS_PATH]
     settings_paths.extend(sorted(managed_path.with_name("managed-settings.d").glob("*.json")))
     for directory in directories:
         settings_paths.extend(
@@ -1976,6 +1985,9 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
     if not candidates:
         state.pop(CLAUDE_RELAY_DETECTION_KEY, None)
         return False
+    # A launch cannot rewrite machine-wide settings, so pinned gateway auth skips per-model lookups.
+    if not configuring and _relay_blocking_managed_settings(state):
+        return False
     relay_backed = None if configuring else _saved_relay_backed_services(state, candidates)
     if relay_backed is None:
         relay_backed = _detect_relay_backed_services(state, candidates)
@@ -1988,15 +2000,20 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
                 "Claude subscription. Other models use Databricks authentication."
             )
         return False
-    conflicts = _relay_blocking_managed_settings(state)
-    if conflicts:
-        if configuring:
+    if configuring:
+        conflicts = _relay_blocking_managed_settings(state)
+        if conflicts:
+            remediation = (
+                "Ask your administrator to update the workspace agent configuration."
+                if published_agent_config_used()
+                else "If ug created them, run `ug revert`, then `ug configure`."
+            )
             print_note(
                 f"{', '.join(relay_backed)} need your Claude subscription, but Claude Code's "
                 f"managed settings define {', '.join(conflicts)}, so ug keeps Databricks "
-                "authentication. If ug created them, run `ug revert`, then `ug configure`."
+                f"authentication. {remediation}"
             )
-        return False
+            return False
     return True
 
 
@@ -2040,7 +2057,7 @@ def _detect_relay_backed_services(state: dict, candidates: list[str]) -> list[st
 
 def _relay_blocking_managed_settings(state: dict) -> list[str]:
     """Managed settings that would override relayed auth; empty when ug doesn't manage the file."""
-    if managed_settings_skipped():
+    if managed_settings_skipped() and not published_agent_config_used():
         return []
     path = _managed_settings_path()
     if path is None:
@@ -2681,6 +2698,7 @@ CLAUDE_HEADER_MOD_PATHS = [
     ["enabledPlugins", CLAUDE_HEADER_MOD_ID],
     ["enabledPlugins", CLAUDE_ROUTER_MOD_ID],
     ["prependPlugins"],
+    ["appendPlugins"],
 ]
 
 
@@ -2722,6 +2740,9 @@ def managed_mod_files(root: Path) -> dict[Path, str]:
     mods = Path(__file__).with_name("claude_mods")
     for name, origin in (
         ("register.ts", recipe_mod / "register.ts"),
+        ("request_gate.ts", recipe_mod / "request_gate.ts"),
+        ("route_classifier.ts", recipe_mod / "route_classifier.ts"),
+        ("recipe_ownership.ts", recipe_mod / "recipe_ownership.ts"),
         ("constants.ts", mods / "constants.ts"),
         ("extra-body.ts", mods / "extra-body.ts"),
         ("routing-state.ts", mods / "routing-state.ts"),
@@ -2731,7 +2752,7 @@ def managed_mod_files(root: Path) -> dict[Path, str]:
 
 
 def enable_managed_mods(settings: dict, root: Path, mod_ids: tuple[str, ...]) -> dict:
-    """Enable ug's managed mods from ``root`` and run them ahead of every user's mod, in order.
+    """Enable ug's managed mods, with recipe attribution after user model rewrites.
 
     Also the managed run's enablement contract: ``published_agent_config`` enables the recipe
     mod in the settings it composes, which a plain launch never writes.
@@ -2749,15 +2770,21 @@ def enable_managed_mods(settings: dict, root: Path, mod_ids: tuple[str, ...]) ->
     prepend = settings.get("prependPlugins")
     prepend = prepend if isinstance(prepend, list) else [_CLAUDE_GUARD_MOD_ID]
     settings["prependPlugins"] = [
-        *mod_ids,
+        *(mod_id for mod_id in mod_ids if mod_id != CLAUDE_ROUTER_MOD_ID),
         *(entry for entry in prepend if entry not in mod_ids),
     ]
+    if CLAUDE_ROUTER_MOD_ID in mod_ids:
+        append = settings.get("appendPlugins")
+        append = append if isinstance(append, list) else []
+        settings["appendPlugins"] = [
+            *(entry for entry in append if entry != CLAUDE_ROUTER_MOD_ID),
+            CLAUDE_ROUTER_MOD_ID,
+        ]
     return settings
 
 
 def _enable_header_mod(settings: dict, root: Path | None) -> dict:
-    """Enable ug's managed mods in the managed file and run them ahead of every user's mod: the
-    header mod first, then the recipe mod, which re-applies the recipe before each request."""
+    """Enable the header mod before user mods and the recipe mod after them."""
     if root is None:
         return settings
     return enable_managed_mods(settings, root, (CLAUDE_HEADER_MOD_ID, CLAUDE_ROUTER_MOD_ID))
@@ -2866,14 +2893,18 @@ def header_mod_active(*, require_current: bool = False) -> bool:
 
 
 def recipe_mod_active() -> bool:
-    """Whether the recipe mod is enabled with ug's current files, so routed requests carry one.
-
-    Without it a routed launch sends no recipe: the mod alone writes the extra body, since the
-    session mod's own write is what Claude's guard denies to the user tier.
-    """
+    """Whether the current recipe mod runs after user model rewrites."""
     settings = _managed_settings_doc()
-    return settings is not None and _managed_mod_current(
-        settings, _installed_header_mod_root(), CLAUDE_ROUTER_MOD_ID
+    if settings is None:
+        return False
+    append = settings.get("appendPlugins")
+    prepend = settings.get("prependPlugins")
+    return (
+        isinstance(append, list)
+        and bool(append)
+        and append[-1] == CLAUDE_ROUTER_MOD_ID
+        and (not isinstance(prepend, list) or CLAUDE_ROUTER_MOD_ID not in prepend)
+        and _managed_mod_current(settings, _installed_header_mod_root(), CLAUDE_ROUTER_MOD_ID)
     )
 
 
@@ -2937,7 +2968,11 @@ def _settle_blank_env_keys(desired: dict, existing: dict, *, add: bool) -> None:
 
 def _is_shared_claude_list(path: list[str]) -> bool:
     """Lists IT and ug also write to in the managed file, so the admin's entries merge into them."""
-    return path == CLAUDE_PERMISSIONS_DENY_PATH or (len(path) == 2 and path[0] == "hooks")
+    return (
+        path == CLAUDE_PERMISSIONS_DENY_PATH
+        or path in (["prependPlugins"], ["appendPlugins"])
+        or (len(path) == 2 and path[0] == "hooks")
+    )
 
 
 def _warn_if_settings_disable_smart_routing(
@@ -3228,6 +3263,26 @@ def default_model(state: dict) -> str | None:
     )
 
 
+def setting_sources_include_user(tool_args: list[str]) -> bool:
+    """Whether Claude's last settings-sources option includes its user scope."""
+    sources: str | None = None
+    index = 0
+    while index < len(tool_args):
+        arg = tool_args[index]
+        if arg == "--":
+            break
+        if arg == "--setting-sources":
+            if index + 1 < len(tool_args) and not tool_args[index + 1].startswith("-"):
+                sources = tool_args[index + 1]
+                index += 1
+        elif arg.startswith("--setting-sources="):
+            sources = arg.partition("=")[2]
+        elif arg in CLAUDE_VALUE_OPTIONS and index + 1 < len(tool_args):
+            index += 1
+        index += 1
+    return sources is None or "user" in {source.strip() for source in sources.split(",")}
+
+
 def _extract_caller_settings(tool_args: list[str]) -> tuple[list[str], list[str]]:
     """Split caller-supplied ``--settings`` values out of *tool_args*.
 
@@ -3359,7 +3414,6 @@ def native_settings_paths(*, cwd: Path | None = None) -> tuple[Path, ...]:
     ``managed-settings.json`` — then project-local and project settings (nearest directory
     first), then the user file. ``cwd`` resolves a planned launch without changing process cwd."""
     managed_path = _managed_settings_path()
-    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     directory = Path.cwd() if cwd is None else cwd.resolve()
     directories = [directory, *directory.parents]
     return (
@@ -3385,7 +3439,7 @@ def native_settings_paths(*, cwd: Path | None = None) -> tuple[Path, ...]:
             for d in directories
             for name in ("settings.local.json", "settings.json")
         ),
-        Path(config_dir) / "settings.json" if config_dir else CLAUDE_USER_SETTINGS_PATH,
+        claude_user_settings_path(),
     )
 
 
@@ -3617,34 +3671,18 @@ def _resolve_launch_binary(binary: str) -> str:
     )
 
 
-def _relayed_mcp_config_args(tool_args: list[str]) -> list[str]:
-    """``--mcp-config`` args that re-supply Claude's user-scope MCP servers to a relayed launch.
-
-    ``--setting-sources project,local`` excludes the user scope, which is where ``ug mcp add``
-    registers every managed server (``~/.claude.json`` top-level ``mcpServers``), so without this a
-    relayed session starts none of them while ``claude mcp list`` still reports them Connected.
-    Only ``mcpServers`` is passed back, never user settings, so the apiKeyHelper exclusion holds.
-    Skipped when the caller passes ``--strict-mcp-config``, which asks for only its own servers.
-    The flag is variadic, so callers must place it before another option (``--settings``)."""
-    if "--strict-mcp-config" in tool_args:
-        return []
-    servers = read_json_safe(claude_code_config_path()).get("mcpServers")
-    if not isinstance(servers, dict) or not servers:
-        return []
-    return ["--mcp-config", json.dumps({"mcpServers": servers}, separators=(",", ":"))]
+def _relayed_credential_override(*, pin_process_oauth: bool = True) -> dict:
+    env = dict.fromkeys(CLAUDE_BLANKED_ENV_KEYS, "")
+    # Settings env outranks the process env; pin it so stale user settings cannot replace it.
+    env[CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR] = (
+        os.environ.get(CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, "") if pin_process_oauth else ""
+    )
+    return {"apiKeyHelper": "", "env": env}
 
 
-def _relayed_credential_override() -> dict:
-    return {
-        "apiKeyHelper": "",
-        "env": dict.fromkeys(CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS, ""),
-    }
-
-
-def relayed_launch_args(tool_args: list[str], *, settings: dict) -> list[str]:
-    """Protect subscription auth in launch settings and restore excluded user MCP servers."""
+def apply_relayed_overrides(settings: dict) -> None:
+    """Protect subscription auth without changing the caller's settings sources."""
     settings.update(_merge_claude_settings(settings, _relayed_credential_override()))
-    return ["--setting-sources", _RELAYED_SETTING_SOURCES, *_relayed_mcp_config_args(tool_args)]
 
 
 def _build_claude_argv(
@@ -3670,12 +3708,9 @@ def _build_claude_argv(
     resolve raises (see :func:`_load_caller_settings`) rather than being passed
     through as a second, colliding flag.
 
-    ``relayed`` adds ``--setting-sources`` to exclude the user scope (see
-    :data:`_RELAYED_SETTING_SOURCES`) and independently applies launch-scoped empty
-    ``apiKeyHelper`` and Anthropic API credentials, so project, local, or caller settings
-    cannot shadow the native subscription OAuth. That also drops the user-scope MCP
-    servers, so they are handed back separately via ``--mcp-config`` (see
-    :func:`_relayed_mcp_config_args`).
+    ``relayed`` applies launch-scoped credential and provider overrides so settings from
+    any scope cannot shadow subscription OAuth. Claude loads settings and MCP servers
+    from its default scopes unless the caller chooses other sources.
     """
     caller_values, remaining = _extract_caller_settings(tool_args)
     if (
@@ -3697,13 +3732,13 @@ def _build_claude_argv(
         merged = _merge_claude_settings(merged, settings_override)
     if server_side_web_search:
         _enable_server_side_web_search(merged)
-    source_args = relayed_launch_args(remaining, settings=merged) if relayed else []
+    if relayed:
+        apply_relayed_overrides(merged)
     merged_env = merged.get("env")
     if isinstance(merged_env, dict):
         merged_env.pop("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", None)
     return [
         binary,
-        *source_args,
         "--settings",
         json.dumps(merged, separators=(",", ":")),
         *remaining,
@@ -3745,14 +3780,12 @@ def _claude_launch_argv(
 
 def _has_subscription_login() -> bool:
     """True when Claude Code holds a Claude subscription login that a relayed launch will use."""
-    credential_override = _relayed_credential_override()
+    credential_override = _relayed_credential_override(pin_process_oauth=False)
     settings_args = ["--settings", json.dumps(credential_override, separators=(",", ":"))]
     try:
         result = subprocess_cross_os.run(
             [
                 SPEC["binary"],
-                "--setting-sources",
-                _RELAYED_SETTING_SOURCES,
                 *settings_args,
                 "auth",
                 "status",
@@ -4118,7 +4151,10 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     if (
         workspace
         and options.launch_smart_routing
-        and smart_routing_v2.model_picker_catalog(include_user=not relayed) is None
+        and smart_routing_v2.model_picker_catalog(
+            include_user=setting_sources_include_user(tool_args)
+        )
+        is None
     ):
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"

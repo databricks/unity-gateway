@@ -56,7 +56,7 @@ on:
         default: ug
       claude_version:
         description: Exact Claude Code version
-        default: 2.1.290
+        default: 2.1.323
         required: true
       codex_version:
         description: Exact Codex version
@@ -97,10 +97,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 env:
+  # Let checkout's existing fetch retries recover a stalled connection before the job expires.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
   EXPECTED_WORKSPACE: https://eng-ml-inference-team-us-east-1.cloud.databricks.com
   UG_VERSION: ${{ inputs.ug_version || 'checkout' }}
   ENTRY_POINT: ${{ inputs.entry_point || 'ug' }}
-  CLAUDE_VERSION: ${{ inputs.claude_version || '2.1.290' }}
+  CLAUDE_VERSION: ${{ inputs.claude_version || '2.1.323' }}
   CODEX_VERSION: ${{ inputs.codex_version || '0.156.0' }}
   ANTIGRAVITY_BUILD: ${{ inputs.antigravity_build || '1.5.4-5037094733742080' }}
   # dedicated-cuj installs the pinned Copilot CLI.
@@ -160,6 +163,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -338,7 +342,6 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
-          filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - *budget-setup-done
       - name: Verify the existing e2e workspace and credential are configured
@@ -1158,7 +1161,7 @@ jobs:
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: E2E CUJs · ${{ matrix.name }}
-      CODEX_VERSION: ${{ (matrix.test == 'test_cuj4_smart_routing.py' || matrix.test == 'test_cuj7_model_discovery.py') && '0.171.0' || inputs.codex_version || '0.156.0' }}
+      CODEX_VERSION: ${{ (matrix.test == 'test_cuj4_smart_routing.py' || matrix.test == 'test_cuj7_model_discovery.py' || matrix.test == 'test_cuj9_model_sources.py') && '0.171.0' || inputs.codex_version || '0.156.0' }}
       UV_INDEX_URL: https://pypi.org/simple
       # Every CUJ runner installs from PyPI at once; ride out slow responses instead of failing a shard.
       UV_HTTP_TIMEOUT: "120"
@@ -1326,7 +1329,6 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
-          filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - *budget-setup-done
       - name: Require every integration job to pass

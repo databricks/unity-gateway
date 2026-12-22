@@ -986,9 +986,11 @@ def apply_entry(repo: str, entry: dict, now: datetime, trusted: set[str]) -> lis
             repo,
             number,
             f"PR babysitter picked this up, @{entry['author']}: it will fix merge conflicts (by "
-            "merging `main`), address `/ug-review` comments, retry flaky CI, and re-request "
-            "`/ug-review` and `/integration-test` after pushes. Your own commits always win. "
-            f"Remove the `{LABEL_OPT_IN}` label to stop.",
+            "merging `main`), address `/ug-review` comments, retry flaky CI, re-request "
+            "`/ug-review` and `/integration-test` after pushes, and request squash auto-merge "
+            "when merge-ready. Your own commits always win. "
+            f"Remove the `{LABEL_OPT_IN}` label to stop further babysitter actions; cancel any "
+            "auto-merge or merge-queue entry separately if the PR must not merge.",
         )
         done.append("ack")
     action = entry["action"]
@@ -1024,6 +1026,45 @@ def apply_entry(repo: str, entry: dict, now: datetime, trusted: set[str]) -> lis
             f"this PR until the `{LABEL_NEEDS_HUMAN}` label is removed; removing it also resets "
             "my attempt counters.",
         )
+    elif action == "merge-ready":
+        # --auto can merge immediately, so never call it before the babysitter's own gates pass.
+        info = json.loads(
+            gh(
+                "pr",
+                "view",
+                str(number),
+                "--repo",
+                repo,
+                "--json",
+                "autoMergeRequest,state,isDraft,baseRefName,isCrossRepository,labels,headRefOid",
+            )
+        )
+        labels = {label["name"] for label in info["labels"]}
+        if (
+            info["state"] != "OPEN"
+            or info["isDraft"]
+            or info["baseRefName"] != "main"
+            or info["isCrossRepository"]
+            or LABEL_OPT_IN not in labels
+            or LABEL_READY not in labels
+            or LABEL_NEEDS_HUMAN in labels
+            or info["headRefOid"] != sha
+        ):
+            return [*done, "auto-merge skipped: PR changed since scan"]
+        if info["autoMergeRequest"] is not None:
+            return [*done, "auto-merge already enabled"]
+        gh(
+            "pr",
+            "merge",
+            str(number),
+            "--repo",
+            repo,
+            "--auto",
+            "--squash",
+            "--match-head-commit",
+            sha,
+        )
+        return [*done, "auto-merge requested"]
     else:
         return done
     done.append(action)
@@ -1419,7 +1460,8 @@ def main(argv: list[str] | None = None) -> int:
                     break
             try:
                 applied[entry["number"]] = apply_entry(repo, entry, now, trusted)
-            except RuntimeError as error:  # one failing gh call must not abort the other PRs
+            except (RuntimeError, ValueError, KeyError, TypeError) as error:
+                # One failing GitHub action or malformed response must not abort the other PRs.
                 applied[entry["number"]] = {"error": str(error)}
     result = {
         "dry_run": not args.apply,

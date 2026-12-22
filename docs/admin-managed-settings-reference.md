@@ -177,6 +177,29 @@ still drops from your settings, so that a value set per launch or per developer 
 A value that replaces a whole object counts as a value for every listed key inside it. For example,
 `"env": null` is dropped, because it would remove the gateway keys.
 
+For a published global Codex configuration, `allow_managed_hooks_only` and
+`features.hooks` are retained as published. When the workspace enables smart routing for Codex,
+UG adds its fixed routing hooks to the published
+`hooks` entries; a disabled hooks policy remains authoritative. Other configure modes follow the
+table below.
+
+When the workspace enables Codex smart routing, a routed session can select its own preset or
+pass `--enable-smart-routing` and use the published hooks. For example, Isaac's
+`SMART_ROUTER_CONFIG_VERSION` still determines which prompts get routed. If the hooks are
+missing, UG uses launch-time hooks. If an installed hook fails validation, UG warns and starts
+Codex with routing off.
+
+When `DATABRICKS_BEARER_COMMAND` supplies the session token, `ug codex` uses launch-time
+routing hooks so the command can refresh the token. These require policy to allow launch-time
+hooks, and Codex may prompt for approval.
+
+Bare `ug configure` can also register these hooks when run as administrator with a protected shared
+UG runtime. An unprivileged run leaves hook approval to Codex.
+An unprivileged configure also skips workspace-supplied native hook commands; an administrator
+must run configure to install those as machine policy.
+For a published global configuration containing Codex routing or native hooks, run
+`ug configure --global` as administrator, even when passwordless sudo is available.
+
 Keys that the tables don't list are written as given. Later `ug` releases can reserve more keys.
 Check the tables for the `ug` version that your fleet runs.
 
@@ -195,6 +218,10 @@ Check the tables for the `ug` version that your fleet runs.
 | `env.ANTHROPIC_API_KEY` | Reserved |  | Yes |  | Unity Gateway writes it blank, so a credential in the shell can't replace the gateway sign-in. |
 | `env.CLAUDE_CODE_USE_BEDROCK` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
 | `env.CLAUDE_CODE_USE_VERTEX` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_FOUNDRY` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_ANTHROPIC_AWS` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_MANTLE` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
 | `awsAuthRefresh` | Reserved |  | No |  | It has no effect while `env.CLAUDE_CODE_USE_BEDROCK` is blank. |
 | `awsCredentialExport` | Reserved |  | No |  | It has no effect while `env.CLAUDE_CODE_USE_BEDROCK` is blank. |
 | `gcpAuthRefresh` | Reserved |  | No |  | It has no effect while `env.CLAUDE_CODE_USE_VERTEX` is blank. |
@@ -226,7 +253,8 @@ Check the tables for the `ug` version that your fleet runs.
 | `permissions.deny` | Shared list |  | Yes |  | Unity Gateway adds `WebSearch`, because the gateway rejects Claude's hosted web search. |
 | `extraKnownMarketplaces.ucode-managed` | Reserved |  | Yes |  | Unity Gateway's managed marketplace: the directory its recipe mod loads from. |
 | `enabledPlugins.ug-smart-router-recipe@ucode-managed` | Reserved |  | Yes |  | Unity Gateway's recipe mod, which writes the smart-router recipe from the policy tier. |
-| `prependPlugins` | Shared list |  | Yes |  | Unity Gateway prepends its recipe mod, which runs ahead of every mod a user installs; the built-in guard stays in the list. |
+| `prependPlugins` | Shared list |  | Yes |  | Unity Gateway keeps the built-in guard; configure prepends its header mod. |
+| `appendPlugins` | Shared list |  | Yes |  | Unity Gateway appends its recipe mod so it sees model changes made by user mods. |
 
 ### Codex: `codex.requirements`
 
@@ -238,8 +266,8 @@ Check the tables for the `ug` version that your fleet runs.
 | `models.new_thread` | Reserved |  | No |  | The default model comes from `default_models.default_model`. |
 | `config_server` | Reserved |  | No |  | It would let another server outrank Unity Gateway's requirements. |
 | `otel.trace_exporter` | Reserved while a feature is on | `tracing` | No |  | It would replace the exporter `ug codex` points at its tracing proxy. |
-| `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |
-| `features.hooks` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |
+| `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | Published global policy retains this value; elevated ordinary configure retains it when managed routing is enabled. |
+| `features.hooks` | Reserved while a feature is on | `smart_routing` | No |  | Published global policy retains this value; elevated ordinary configure retains it when managed routing is enabled. |
 | `mcp_servers` | Shared table |  | Yes |  | When you set an allowlist, Unity Gateway adds its MCP servers to it. |
 
 ### Codex: `codex.config`
@@ -261,5 +289,19 @@ Check the tables for the `ug` version that your fleet runs.
 | `provider.databricks-google` | Reserved |  | Yes |  | The AI Gateway provider for Gemini models. Unity Gateway writes only its `whitelist`, from the managed model list. |
 | `provider.databricks-oss` | Reserved |  | Yes |  | The AI Gateway provider for open-weight models. Unity Gateway writes only its `whitelist`, from the managed model list. |
 | `provider.databricks-openai` | Reserved |  | Yes |  | The AI Gateway provider for GPT models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+
+### OpenCode: `opencode.managed_config`
+
+| Key | Class | Feature | Written by Unity Gateway | Value | Note |
+| --- | --- | --- | --- | --- | --- |
+| `model` | Reserved |  | Yes |  | Use `default_models` in the agent configuration. |
+| `provider.databricks-anthropic` | Reserved |  | Yes |  | The AI Gateway provider for Claude models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-google` | Reserved |  | Yes |  | The AI Gateway provider for Gemini models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-oss` | Reserved |  | Yes |  | The AI Gateway provider for open-weight models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-openai` | Reserved |  | Yes |  | The AI Gateway provider for GPT models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `providers.databricks-anthropic` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for Claude models. |
+| `providers.databricks-google` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for Gemini models. |
+| `providers.databricks-oss` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for open-weight models. |
+| `providers.databricks-openai` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for GPT models. |
 
 <!-- END GENERATED OWNERSHIP TABLES -->

@@ -26,6 +26,7 @@ from ucode.managed_resolve import (
     managed_supplies_models,
     managed_unity_catalog_location,
     managed_unservable_models,
+    opencode_provider_allow_lists,
     recommended_agent,
     resolve_state,
 )
@@ -619,7 +620,24 @@ class TestManagedStateOverrides:
                 "gemini": ["system.ai.gemini-3-flash"],
                 "oss": ["system.ai.kimi-k2-7-code"],
                 "openai": ["system.ai.gpt-5-6-sol"],
+            },
+            "opencode_native_config_manifest": managed,
+        }
+
+    def test_opencode_gets_opencode_buckets_and_its_native_config_manifest(self):
+        managed = {
+            "enabled_agents": {
+                "opencode": {
+                    "model_config": {
+                        "models": ["system.ai.claude-opus-4-8", "system.ai.gpt-oss-120b"]
+                    },
+                    "opencode": {"managed_config": {"share": "disabled"}},
+                }
             }
+        }
+        assert managed_state_overrides(managed, "opencode") == {
+            "opencode_models": {"anthropic": ["system.ai.claude-opus-4-8"]},
+            "opencode_native_config_manifest": managed,
         }
 
     def test_kilo_gets_opencode_buckets_and_its_native_config_manifest(self):
@@ -677,15 +695,18 @@ class TestManagedStateOverrides:
             }
         }
         assert managed_state_overrides(managed, "opencode") == {
-            "opencode_models": {"anthropic": ["system.ai.claude-opus-4-8"]}
+            "opencode_models": {"anthropic": ["system.ai.claude-opus-4-8"]},
+            "opencode_native_config_manifest": managed,
         }
 
     def test_no_override_when_nothing_is_servable(self):
         # An all-unservable list must not replace the developer's buckets with an empty dict —
-        # that would leave OpenCode with no models at all.
+        # the machine-wide allow-list is what hides those models, carried via the manifest.
         managed = {"enabled_agents": {"opencode": {"model_config": {"models": ["mystery-model"]}}}}
         state = _state(opencode_models={"anthropic": ["local-opus"]})
-        assert managed_state_overrides(managed, "opencode") == {}
+        assert managed_state_overrides(managed, "opencode") == {
+            "opencode_native_config_manifest": managed,
+        }
         assert resolve_state(managed, state, "opencode")["opencode_models"] == {
             "anthropic": ["local-opus"]
         }
@@ -1093,7 +1114,28 @@ class TestKiloProviderAllowLists:
             "databricks-openai": [],
         }
 
-    def test_opencode_gets_no_allow_list(self):
-        # Only Kilo's machine-wide file carries the allow-list; OpenCode has no machine-wide file.
+    def test_opencode_entry_does_not_leak_into_kilo_allow_list(self):
         managed = {"enabled_agents": {"opencode": {"model_config": {"sources": KILO_STATIC_LIST}}}}
         assert kilo_provider_allow_lists(managed) is None
+
+    def test_opencode_gets_its_own_provider_allow_lists(self):
+        managed = {"enabled_agents": {"opencode": {"model_config": {"sources": KILO_STATIC_LIST}}}}
+        assert opencode_provider_allow_lists(managed) == {
+            "databricks-anthropic": ["system.ai.claude-sonnet-5-5", "system.ai.claude-haiku-5-5"],
+            "databricks-google": ["system.ai.gemini-3-1-pro"],
+            "databricks-oss": ["system.ai.kimi-k3-1-pro"],
+            "databricks-openai": ["system.ai.gpt-5-5"],
+        }
+        assert opencode_provider_allow_lists(_static_kilo(KILO_STATIC_LIST)) is None
+        assert opencode_provider_allow_lists(
+            {
+                "enabled_agents": {
+                    "opencode": {"model_config": {"sources": ["system.ai.gpt-oss-120b"]}}
+                }
+            }
+        ) == {
+            "databricks-anthropic": [],
+            "databricks-google": [],
+            "databricks-oss": [],
+            "databricks-openai": [],
+        }

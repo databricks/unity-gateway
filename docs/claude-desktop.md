@@ -446,7 +446,8 @@ Intel macOS 15.7.9 with Desktop 7.37095.0 / agent 2.1.331 in [run 46897491577](h
 Attribution uses the managed recipe plugin installed by `ug configure --agents claude`.
 Reconfigure without `--user` after updating UG to refresh that plugin, then regenerate
 the Cowork plugin.
-The first inference request carries `smart_router_recipe_name`. Each main turn keeps its
+The first inference request carries `smart_router_recipe_name` on UC model routes; requests on
+legacy `databricks-*` routes omit it, because gateway V2 rejects the field. Each main turn keeps its
 starting state; a new turn uses the latest setting. Children keep their launch state.
 Off is recorded as `DISABLED`; on records the configured recipe. Gateway usage stores
 the resolved name in `session_metadata.smart_router_name`, so `stable` can appear as
@@ -467,9 +468,8 @@ for Cowork, including side-panel and fullscreen views. This plugin's local comma
 do not open an MCP App. A connector-backed log viewer would need a separate integration
 and verification that it can read the current task's local history.
 
-Routing failures preserve normal delegation. Classifier requests use the shared
-30-second router deadline; the native hook allows 60 seconds for authentication,
-validation, and selection. Selection failures silently preserve the original
+Routing failures preserve normal delegation. Classifier requests and the spawn share the
+10-second routing budget, which covers authentication, validation, and selection. Selection failures silently preserve the original
 delegation. Hook stderr records safe timeout, HTTP status and connectivity diagnostics,
 and the exception type of unexpected hook failures,
 without tokens or backend response bodies. Startup validates the configured

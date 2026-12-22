@@ -650,6 +650,16 @@ def test_windows_kilo_managed_config_is_an_allowed_target(monkeypatch, tmp_path)
     managed_files._validate_windows_target(path)
 
 
+def test_windows_opencode_managed_config_is_an_allowed_target(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        managed_files.system_cross_os, "windows_program_data_dir", lambda: tmp_path / "pd"
+    )
+    path = managed_files.windows_opencode_managed_config_path()
+    assert path == tmp_path / "pd" / "opencode" / "opencode.json"
+    assert path in managed_files._windows_managed_targets()
+    managed_files._validate_windows_target(path)
+
+
 class TestWorkspacePolicyWriter:
     @pytest.fixture
     def policy_path(self, tmp_path, monkeypatch):

@@ -1,6 +1,6 @@
 ---
 name: pr-babysitter
-description: Run one cycle of the PR babysitter on databricks/unity-gateway. Drives PRs carrying the `babysit` label to a merge-ready state by fixing conflicts and ug-review comments, retrying CI, and requesting /ug-review and /integration-test. Use when a scheduled task says "Read and follow factory/pr-babysitter/SKILL.md".
+description: Run one cycle of the PR babysitter on databricks/unity-gateway. Drives PRs carrying the `babysit` label to merge-ready and requests auto-merge after fixing conflicts and ug-review comments, retrying CI, and requesting /ug-review and /integration-test. Use when a scheduled task says "Read and follow factory/pr-babysitter/SKILL.md".
 ---
 
 # PR babysitter cycle
@@ -11,12 +11,15 @@ Nothing is remembered between cycles; all state is on GitHub. Per PR, one commen
 that `scan.py` reads and writes. Never edit it by hand.
 
 Opt-in only: a PR is in scope when it is open, not a draft, based on `main`, from a same-repo
-branch by a MEMBER or OWNER, and carries the `babysit` label. Removing the label stops the babysitter on that PR. The global stop is pausing
-or deleting the Omnigent scheduled task. No fixer sessions are spawned: you do the fixes
-yourself, one after another, inside this cycle.
+branch by a MEMBER or OWNER, and carries the `babysit` label. Removing the label stops further
+babysitter actions on that PR; pausing or deleting the Omnigent scheduled task stops all cycles.
+Neither cancels a pending auto-merge request or merge-queue entry; cancel it separately in GitHub
+if the PR must not merge. No fixer sessions are spawned: you do the fixes yourself, one after
+another, inside this cycle.
 
-Ready means reported in the daily summary only. Do not ping code owners, do not enqueue the PR
-for merge, do not approve. The separate Approval Factory approves PRs with `ready-to-approve`.
+When a PR is merge-ready, `scan.py --apply` requests squash auto-merge unless already enabled.
+GitHub may merge immediately or enqueue it. Do not ping code owners or approve; the separate
+Approval Factory approves PRs with `ready-to-approve`.
 
 ## 1. Setup
 
@@ -60,18 +63,20 @@ python3 factory/pr-babysitter/scan.py scan                              # dry-ru
 python3 factory/pr-babysitter/scan.py scan --apply --daily-summary --lock-token <TOKEN>
 ```
 
-During the dry-run rollout phase never pass `--apply`; report the plan. `--apply` executes only
-cheap actions, and records each one in the PR's state comment first: the one-time
-acknowledgement comment, `/ug-review` and `/integration-test` comments, `gh run rerun --failed`,
-and escalation (`babysit:needs-human` label plus one comment mentioning the author). It also
-posts the daily summary once per UTC day. The only push it makes is `update-branch`: a
-server-side merge of `main` into the head, guarded by `expected_head_sha` so GitHub refuses it
-if the author pushed since the scan. It never rebases and never pushes a fix.
+During the dry-run rollout phase never pass `--apply`; report the plan. `--apply` executes cheap
+actions: the one-time acknowledgement, `/ug-review` and `/integration-test` comments, `gh run
+rerun --failed`, escalation (`babysit:needs-human` label plus one comment mentioning the author),
+and squash auto-merge for merge-ready PRs. The first four are recorded in the PR's state comment;
+auto-merge is checked on GitHub before requesting it and guarded by the planned head SHA. A failed
+request is reported under `applied` without stopping the cycle. It also posts the daily summary
+once per UTC day. The only branch push it makes is `update-branch`: a server-side merge of `main`
+into the head, guarded by `expected_head_sha` so GitHub refuses it if the author pushed since the
+scan. It never rebases and never pushes a fix.
 
 | action | meaning | who executes |
 | --- | --- | --- |
-| `skip`, `wait`, `wait-human-threads`, `merge-ready` | nothing to do | nobody |
-| `comment-ug-review`, `comment-integration-test`, `rerun-failed`, `update-branch`, `escalate` | cheap action | `scan.py --apply` |
+| `skip`, `wait`, `wait-human-threads` | nothing to do | nobody |
+| `comment-ug-review`, `comment-integration-test`, `rerun-failed`, `update-branch`, `escalate`, `merge-ready` | cheap action; `merge-ready` requests auto-merge | `scan.py --apply` |
 | `fix` (`task` = `conflict`, `review-fix`, `ci-fix`, `review-ci-fix`) | needs code changes | you, section 3 |
 
 Decision order, first match wins, one action per PR per run: skip rules, merge conflict,

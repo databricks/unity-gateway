@@ -1,11 +1,7 @@
 name: Polly AI Review
 
-# Ported from Omnigent's polly-review.yml. Runs Omnigent's `examples/polly` multi-agent
-# reviewer on a frozen PR diff through the Databricks AI Gateway and posts one summary
-# comment. Triggers match ug-review.yml: add `ug-review` or `code-review` to an in-repo PR,
-# mark an in-repo PR ready for review, or comment `/ug-review` as an org member, or as a
-# prior contributor on your own PR.
-# The diff is fetched as text and never executed.
+# Polly has shell access. Only review in-repository heads, including when
+# a member or owner requests review via the default-branch comment workflow.
 on:
   pull_request:
     types: [labeled, ready_for_review]
@@ -28,9 +24,7 @@ jobs:
         (github.event_name == 'issue_comment' &&
           github.event.issue.pull_request &&
           github.event.comment.body == '/ug-review' &&
-          (contains(fromJSON('["MEMBER", "OWNER"]'), github.event.comment.author_association) ||
-            (github.event.comment.author_association == 'CONTRIBUTOR' &&
-              github.event.comment.user.id == github.event.issue.user.id)))
+          contains(fromJSON('["MEMBER", "OWNER"]'), github.event.comment.author_association))
       }}
     # Job-level so ordinary PR comments, which skip this job, never cancel a review.
     concurrency:
@@ -53,7 +47,7 @@ jobs:
       OMNIGENT_SHA: cc936c2ac1d765bf644d97fba5675f6ab4428e80
       OMNIGENT_SKIP_WEB_UI: "true"
       # Same pins as integration.yml.
-      CLAUDE_VERSION: 2.1.290
+      CLAUDE_VERSION: 2.1.323
       CODEX_VERSION: 0.171.0
       PYPI_INDEX: https://databricks.jfrog.io/artifactory/api/pypi/db-pypi/simple
     steps:
@@ -71,11 +65,15 @@ jobs:
               core.notice('Skipping a closed PR.');
               return;
             }
+            if (pr.head.repo?.id !== context.payload.repository.id) {
+              core.notice('Polly requires a branch in this repository.');
+              return;
+            }
             core.setOutput('number', String(pr.number));
             core.setOutput('head', pr.head.sha);
 
       - name: Acknowledge the /ug-review command
-        if: github.event_name == 'issue_comment'
+        if: github.event_name == 'issue_comment' && steps.pr.outputs.head != ''
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -86,6 +84,7 @@ jobs:
       # A commit needs one review. Only bot comments count, so a human quoting a marker
       # cannot suppress a review.
       - name: Skip if this commit already has a review
+        if: steps.pr.outputs.head != ''
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,11 +93,6 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head }}
         run: |
           set -euo pipefail
-          if [ -z "$HEAD_SHA" ]; then
-            echo "review=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
           gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" --paginate \
             --jq '.[] | select(.user.type == "Bot")
                   | [.html_url, (.body | gsub("\n"; " "))] | @tsv' > "$RUNNER_TEMP/pr_comments.tsv"
@@ -211,10 +205,8 @@ jobs:
         if: steps.gate.outputs.review == 'true'
         run: rm -rf "$RUNNER_TEMP/ug-review-package-config" ~/.jfrog
 
-      - name: Write the gateway profile and Omnigent provider config
+      - name: Write the Omnigent provider config
         if: steps.gate.outputs.review == 'true'
-        env:
-          LLM_API_KEY: ${{ steps.gateway-auth.outputs.token }}
         run: |
           python3 <<'PY'
           import json
@@ -223,9 +215,6 @@ jobs:
 
           host = os.environ["DATABRICKS_HOST"].rstrip("/")
           home = pathlib.Path.home()
-          profile = home / ".databrickscfg"
-          profile.write_text(f"[default]\nhost  = {host}\ntoken = {os.environ['LLM_API_KEY']}\n")
-          profile.chmod(0o600)
           model = "system.ai.claude-opus-5-5"
           cfg = {
               "providers": {
@@ -253,8 +242,6 @@ jobs:
           config.write_text(json.dumps(cfg, indent=2))
           config.chmod(0o600)
           PY
-          echo "LLM_API_KEY=${LLM_API_KEY}" >> "$GITHUB_ENV"
-          echo "DATABRICKS_BEARER=${LLM_API_KEY}" >> "$GITHUB_ENV"
 
       - name: Collect PR context
         if: steps.gate.outputs.review == 'true'
@@ -541,13 +528,21 @@ jobs:
         timeout-minutes: 25
         working-directory: .polly-omnigent
         env:
-          # Agents must not mint GitHub OIDC tokens (id-token: write exposes the request URL).
+          LLM_API_KEY: ${{ steps.gateway-auth.outputs.token }}
+          DATABRICKS_BEARER: ${{ steps.gateway-auth.outputs.token }}
           ACTIONS_ID_TOKEN_REQUEST_URL: ""
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
           OMNIGENT_POLLY_HARNESS: ${{ vars.UG_POLLY_HARNESS || 'codex' }}
           OMNIGENT_POLLY_MODEL: ${{ vars.UG_POLLY_MODEL || 'system.ai.gpt-6-1-sol' }}
         run: |
           set -euo pipefail
+
+          # Match the pinned Omnigent workflow's default profile only while Polly runs.
+          trap 'rm -f "$HOME/.databrickscfg"' EXIT
+          (
+            umask 077
+            printf '[default]\nhost = %s\ntoken = %s\n' "$DATABRICKS_HOST" "$LLM_API_KEY" > "$HOME/.databrickscfg"
+          )
 
           prompt=$(cat /tmp/review_prompt.txt)
           review_started=$(date +%s)
@@ -557,9 +552,8 @@ jobs:
             --harness "$OMNIGENT_POLLY_HARNESS" --model "$OMNIGENT_POLLY_MODEL" \
             -p "$prompt" \
             --no-session \
-            2>/tmp/polly-stderr.log \
-            | tee /tmp/polly_output.txt \
-            || { echo "::warning::Polly review exited non-zero"; cat /tmp/polly-stderr.log; }
+            >/tmp/polly_output.txt 2>/tmp/polly-stderr.log \
+            || echo "::warning::Polly review exited non-zero. See redacted diagnostics."
           echo "::notice::Polly review generation took $(( $(date +%s) - review_started )) seconds."
 
           # Raw stdout is kept for diagnostics; the publishable review is written separately.
@@ -678,7 +672,7 @@ jobs:
           gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file /tmp/comment.md
 
       - name: Prepare Polly diagnostics
-        if: always() && (failure() || (steps.polly.outcome != '' && steps.polly.outcome != 'skipped'))
+        if: always() && steps.gate.outputs.review == 'true' && (failure() || (steps.polly.outcome != '' && steps.polly.outcome != 'skipped'))
         env:
           GATEWAY_TOKEN: ${{ steps.gateway-auth.outputs.token }}
           JFROG_TOKEN: ${{ steps.jfrog.outputs.oidc-token }}
@@ -711,7 +705,7 @@ jobs:
           PY
 
       - name: Upload Polly diagnostics
-        if: always() && (failure() || (steps.polly.outcome != '' && steps.polly.outcome != 'skipped'))
+        if: always() && steps.gate.outputs.review == 'true' && (failure() || (steps.polly.outcome != '' && steps.polly.outcome != 'skipped'))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: polly-review-logs-${{ github.run_id }}
