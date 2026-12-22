@@ -1,7 +1,7 @@
 - date: 2026-12-22
 - test: `tests/integration/test_ug_codex_desktop_macos.py` (all three desktop journeys)
 - kind: pending investigation
-- PR: pending
+- PR: #2655
 
 Harness-latest run 51182383619, attempt 1, head
 `be7180b397522f678d29d5b30cb950412358fac9`, failed all three journeys waiting
