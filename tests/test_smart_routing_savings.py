@@ -423,6 +423,31 @@ class TestUsageSavings:
             priced(path, price_cache) is None
         )  # Neither input nor 1h rates replace missing base rates.
 
+    def test_partial_split_bills_the_uncovered_remainder_at_1h(self, tmp_path, price_cache):
+        # The breakdown itself reports 1h writes, so the uncovered remainder bills at 1h too:
+        # $0.0325 on GPT vs $0.1625 at Opus rates.
+        served = "anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra"
+        counts = {
+            "cache_creation_input_tokens": 20_000,
+            "cache_creation": {
+                "ephemeral_1h_input_tokens": 5_000,
+                "ephemeral_5m_input_tokens": 10_000,
+            },
+        }
+        path = write_usage(tmp_path, [entry("a1", OPUS_ID, served, counts)])
+        pricing.write_price_cache(
+            price_cache,
+            {
+                served: ModelPrice(
+                    input=Decimal("1"), cache_write_5m=Decimal("1.25"), cache_write_1h=Decimal("2")
+                )
+            },
+        )
+
+        assert savings.usage_savings(path, price_cache=price_cache, baseline_session_start=False)[
+            :2
+        ] == (Decimal("0.13"), Decimal("0.1625"))
+
     @pytest.mark.parametrize(
         ("baseline", "served"),
         [
