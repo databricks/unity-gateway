@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -225,3 +226,157 @@ def test_click_until_gone_repeats_a_dropped_click(tmp_path, monkeypatch, state):
         app.click_until_gone("AXButton", "Go to ChatGPT", 120)
         assert len(clicks) == 2
     assert clicks[0] == ("click", "1813", "AXButton", "Go to ChatGPT", "60")
+
+
+@pytest.fixture
+def diagnostic_app(tmp_path, monkeypatch):
+    session = RecordingSession(tmp_path / "test_missing_window")
+    session.env = {"SECRET_TOKEN": "private-session-token"}
+    session.redact = lambda text: text
+    app = mac_app(session, client=tmp_path / "macos-ax")
+    app.version = "26.1218.42203"
+    app.executable = tmp_path / "ChatGPT"
+    app.log = tmp_path / "chatgpt.log"
+    app.proc.returncode = None
+    app.proc.poll = lambda: app.proc.returncode
+    monkeypatch.setattr(macos_app.subprocess, "Popen", lambda *args, **kwargs: app.proc)
+    monkeypatch.setattr(macos_app, "stop_process", lambda proc: setattr(proc, "returncode", 0))
+    return app
+
+
+def native_tree(*, windows=0, trusted=True):
+    metadata = {
+        "ax_trusted": trusted,
+        "running_application": True,
+        "active": False,
+        "hidden": False,
+        "finished_launching": True,
+        "windowserver_windows": windows,
+        "windowserver_onscreen_windows": windows,
+        "unexpected_prompt": "private-native-prompt",
+    }
+    return subprocess.CompletedProcess(
+        [],
+        0,
+        "AXApplication\tprivate-window-title\t\t\n",
+        "AX diagnostics: " + json.dumps(metadata),
+    )
+
+
+def test_missing_window_failure_saves_correlated_private_lifecycle(diagnostic_app, monkeypatch):
+    app = diagnostic_app
+    monkeypatch.setenv("GITHUB_RUN_ID", "51182383619")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "databricks/unity-gateway")
+    monkeypatch.setenv("GITHUB_SHA", "be7180b397522f678d29d5b30cb950412358fac9")
+    monkeypatch.setenv("UNRELATED_SECRET", "private-environment-token")
+    monkeypatch.setattr(macos_app.subprocess, "run", lambda *args, **kwargs: native_tree(windows=1))
+
+    with pytest.raises(AssertionError, match="never showed AXRadioButton 'Engineering'"):
+        with app:
+            app.wait_for("AXRadioButton", "Engineering", timeout=-1)
+
+    text = (app.session.artifacts / "chatgpt-lifecycle.json").read_text()
+    report = json.loads(text)
+    assert report["ci"]["GITHUB_RUN_ID"] == "51182383619"
+    assert report["ci"]["GITHUB_RUN_ATTEMPT"] == "1"
+    assert report["ci"]["run_url"] == (
+        "https://github.com/databricks/unity-gateway/actions/runs/51182383619/attempts/1"
+    )
+    assert report["ci"]["GITHUB_SHA"] == "be7180b397522f678d29d5b30cb950412358fac9"
+    assert report["test_id"] == app.session.artifacts.name
+    assert report["pid"] == app.proc.pid
+    assert report["app_version"] == app.version
+    assert [event["event"] for event in report["events"]] == ["launch", "tree", "exit"]
+    launch, tree, exit_event = report["events"]
+    assert tree["ax_windows"] == 0
+    assert tree["windowserver_windows"] == 1
+    assert tree["windowserver_onscreen_windows"] == 1
+    assert tree["ax_trusted"] is True
+    assert tree["helper_returncode"] == 0
+    assert tree["process_returncode"] is None
+    assert tree["duration_seconds"] >= 0
+    assert launch["unix_seconds"] <= tree["unix_seconds"] <= exit_event["unix_seconds"]
+    assert report["first_window_observed_seconds"]["windowserver_windows"] >= 0
+    assert "ax_windows" not in report["first_window_observed_seconds"]
+    assert exit_event["error_type"] == "AssertionError"
+    assert exit_event["process_returncode"] is None  # Before harness cleanup, not its forced exit.
+    assert "private-" not in text
+    assert "unexpected_prompt" not in text
+
+
+@pytest.mark.parametrize("failure", ["helper", "timeout", "process"])
+def test_tree_diagnostics_preserve_original_failure(diagnostic_app, monkeypatch, failure):
+    app = diagnostic_app
+    denied = native_tree(trusted=False)
+    error = (
+        subprocess.CalledProcessError(1, ["macos-ax"], stderr=denied.stderr)
+        if failure == "helper"
+        else subprocess.TimeoutExpired(["macos-ax"], 60, stderr=denied.stderr.encode())
+    )
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(macos_app.subprocess, "run", fail)
+    with app:
+        if failure == "process":
+            app.proc.returncode = 42
+        with pytest.raises(AssertionError if failure == "process" else type(error)) as caught:
+            app.read_tree()
+        if failure != "process":
+            assert caught.value is error
+        report = json.loads((app.session.artifacts / "chatgpt-lifecycle.json").read_text())
+        tree = report["events"][-1]
+        assert tree["event"] == "tree"
+        assert tree["ax_windows"] is None
+        assert tree["error_type"] == type(caught.value).__name__
+        if failure in ("helper", "timeout"):
+            assert tree["ax_trusted"] is False
+        if failure == "helper":
+            assert tree["helper_returncode"] == 1
+        if failure == "process":
+            assert tree["process_returncode"] == 42
+
+
+def test_lifecycle_is_bounded_and_keeps_first_observed_window(diagnostic_app, monkeypatch):
+    app = diagnostic_app
+    result = native_tree(windows=1)
+    result.stdout += "AXWindow\tprivate-window-name\t\t\n"
+    monkeypatch.setattr(macos_app.subprocess, "run", lambda *args, **kwargs: result)
+    with app:
+        app.read_tree()
+        first_seen = dict(app.first_windows)
+        assert first_seen.keys() == {"ax_windows", "windowserver_windows"}
+        monkeypatch.setattr(macos_app.subprocess, "run", lambda *args, **kwargs: native_tree())
+        for _ in range(140):
+            app.read_tree()
+    report = json.loads((app.session.artifacts / "chatgpt-lifecycle.json").read_text())
+    assert len(report["events"]) == 128
+    assert report["events"][-2]["windowserver_windows"] == 0
+    assert report["first_window_observed_seconds"] == first_seen
+
+
+@pytest.mark.parametrize("failure", ["storage", "metadata"])
+def test_telemetry_failure_never_masks_ui_failure(diagnostic_app, monkeypatch, failure):
+    app = diagnostic_app
+    result = native_tree()
+    if failure == "metadata":
+        result.stderr = "AX diagnostics: not-json-private-secret"
+    else:
+        record = app.session.record
+
+        def fail_diagnostics(name, value):
+            if name == "chatgpt-lifecycle.json":
+                raise OSError("controlled diagnostic storage failure")
+            record(name, value)
+
+        monkeypatch.setattr(app.session, "record", fail_diagnostics)
+    monkeypatch.setattr(macos_app.subprocess, "run", lambda *args, **kwargs: result)
+    with pytest.raises(AssertionError, match="never showed AXRadioButton 'Engineering'"):
+        with app:
+            app.wait_for("AXRadioButton", "Engineering", timeout=-1)
+    if failure == "metadata":
+        report = json.loads((app.session.artifacts / "chatgpt-lifecycle.json").read_text())
+        assert report["events"][-2]["metadata_invalid"] is True
+        assert "private-secret" not in json.dumps(report)

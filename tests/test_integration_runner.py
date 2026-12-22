@@ -129,9 +129,15 @@ def windows_live_environment():
     return {"DATABRICKS_BEARER": "bearer"}
 
 
-def test_isolated_runner_forwards_only_explicit_uia_diagnostic_settings():
+def test_isolated_runner_forwards_only_explicit_diagnostic_settings():
     environment = {
         "PATH": "/bin",
+        "GITHUB_RUN_ID": "51182383619",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_REPOSITORY": "databricks/unity-gateway",
+        "GITHUB_JOB": "harness-latest",
+        "GITHUB_SHA": "be7180b397522f678d29d5b30cb950412358fac9",
+        "GITHUB_TOKEN": "private-token",
         "UG_UIA_BASELINE_SAMPLE": "1",
         "UG_UIA_PROBE_ASSEMBLY": "C:/probe.dll",
         "UG_MODEL_LEDGER": "smart",
@@ -143,6 +149,11 @@ def test_isolated_runner_forwards_only_explicit_uia_diagnostic_settings():
     }
     assert runner.isolated_base_environment(environment) == {
         "PATH": "/bin",
+        "GITHUB_RUN_ID": "51182383619",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_REPOSITORY": "databricks/unity-gateway",
+        "GITHUB_JOB": "harness-latest",
+        "GITHUB_SHA": "be7180b397522f678d29d5b30cb950412358fac9",
         "UG_UIA_BASELINE_SAMPLE": "1",
         "UG_UIA_PROBE_ASSEMBLY": "C:/probe.dll",
         "UG_MODEL_LEDGER": "smart",

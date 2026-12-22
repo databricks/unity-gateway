@@ -76,6 +76,28 @@ func sizeValue(_ element: AXUIElement, _ name: String) -> (size: CGSize, error: 
 
 let arguments = CommandLine.arguments
 guard arguments.count >= 3, let pid = pid_t(arguments[2]) else { fatalError("usage: tree|click PID [ROLE LABEL [WAIT]]") }
+if arguments[1] == "tree" {
+    // WindowServer counts distinguish a missing window from an incomplete AX tree, without titles.
+    let running = NSRunningApplication(processIdentifier: pid)
+    let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+    let owned = windows?.filter {
+        ($0[kCGWindowOwnerPID as String] as? Int) == Int(pid)
+            && ($0[kCGWindowLayer as String] as? Int) == 0
+    }
+    let metadata: [String: Any] = [
+        "ax_trusted": AXIsProcessTrusted(),
+        "running_application": running != nil,
+        "active": running?.isActive as Any? ?? NSNull(),
+        "hidden": running?.isHidden as Any? ?? NSNull(),
+        "finished_launching": running?.isFinishedLaunching as Any? ?? NSNull(),
+        "windowserver_windows": owned.map { $0.count } as Any? ?? NSNull(),
+        "windowserver_onscreen_windows": owned.map { $0.filter { ($0[kCGWindowIsOnscreen as String] as? Bool) == true }.count } as Any? ?? NSNull(),
+    ]
+    if let data = try? JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys]),
+        let text = String(data: data, encoding: .utf8) {
+        report("AX diagnostics: " + text)
+    }
+}
 guard AXIsProcessTrusted() else { fatalError("This process is not trusted for Accessibility") }
 let application = AXUIElementCreateApplication(pid)
 switch arguments[1] {

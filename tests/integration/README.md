@@ -805,6 +805,17 @@ its button again every 10 seconds while it stays (the app can drop a reported cl
 recording the stuck tree on failure at 120 seconds. It
 then clicks an absent label in the same app and requires a nonzero helper exit with the native
 four-column accessibility tree captured before the fatal error in command evidence.
+The shared macOS harness also saves `chatgpt-lifecycle.json` beside each test's command
+artifacts (in `harness-latest-desktop` or `integration-codex-desktop-macos`). Its last 128
+launch/tree/exit observations include timestamps, read durations, pre-cleanup process status,
+AX trust/errors/window counts, and normal-layer WindowServer counts, including offscreen windows.
+The first observed AX/WindowServer window times survive history truncation. CI run/attempt URL,
+head SHA, test, PID and runtime versions correlate the evidence; unavailable metadata is null.
+No new window titles, UI text, prompts or credentials are retained. Component checks in
+`../test_macos_ax_harness.py` exercise a controlled missing-control failure, privacy/bounds and
+collection-error isolation; native macOS metadata collection still needs CI validation.
+These diagnostics do not change assertions, retries or timeout values, and do not establish
+Apple Events permission state or the recipient of the app's `AESendMessage -1712` errors.
 `test_ug_codex_desktop_windows.py` is the same journey on Windows, driven through Windows UI
 Automation: each screen gets 60 seconds and the answer four minutes, and the only retry is one
 visible Try again per sandbox-readiness error screen, within that screen's deadline. Setup
