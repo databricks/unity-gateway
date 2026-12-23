@@ -14,6 +14,7 @@ import sys
 import time
 import tomllib
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
 
 from ucode import config_io, databricks, managed_config, managed_files, tls, workspace
@@ -157,12 +158,17 @@ def _read_hooks(path: Path) -> bytes | None:
     return path.read_bytes() if path.exists() else None
 
 
-def _sync_user_hook(
-    group: dict | None,
-    *,
-    remove_despite_untrusted_shift: bool = False,
-    replaced_by_managed_hooks: bool = False,
-) -> bool:
+class HookRemoval(Enum):
+    """Why UG removes its hook; decides what happens when Codex cannot re-key later hooks."""
+
+    OFF = "off"
+    # Revert usually precedes uninstall: a leftover hook pointing at a removed command is worse
+    # than later hooks needing re-approval.
+    REVERT = "revert"
+    MANAGED_SWITCH = "managed-switch"
+
+
+def _sync_user_hook(group: dict | None, *, removal: HookRemoval = HookRemoval.OFF) -> bool:
     path = _home() / "hooks.json"
     if group is None and not path.exists():
         return False
@@ -251,7 +257,7 @@ def _sync_user_hook(
                     raise RuntimeError(
                         "Could not clear Codex Desktop hook approval state."
                     ) from exc
-                if group is None and remove_despite_untrusted_shift:
+                if group is None and removal is HookRemoval.REVERT:
                     write_hooks()
                     print_warning_err(
                         "Removed the Unity Gateway hook from hooks.json, but Codex could not "
@@ -260,7 +266,7 @@ def _sync_user_hook(
                         "Desktop Settings > Hooks."
                     )
                     return True
-                if group is None and replaced_by_managed_hooks:
+                if group is None and removal is HookRemoval.MANAGED_SWITCH:
                     raise RuntimeError(
                         "Unity Gateway left its personal routing hook in hooks.json next to the "
                         "managed routing hooks because Codex could not update trust for later "
@@ -282,21 +288,11 @@ def _sync_user_hook(
             release_file_lock(lock)
 
 
-def remove_user_hook(
-    *, remove_despite_untrusted_shift: bool = False, replaced_by_managed_hooks: bool = False
-) -> bool:
-    """Remove UG's hook group from the user's hooks.json.
-
-    `remove_despite_untrusted_shift` is for revert, which usually precedes uninstall: a leftover
-    hook pointing at a removed command is worse than later hooks needing re-approval.
-    """
+def remove_user_hook(*, removal: HookRemoval = HookRemoval.OFF) -> bool:
+    """Remove UG's hook group from the user's hooks.json."""
     if config_io.is_dry_run() or managed_files.machine_wide_only():
         return False
-    return _sync_user_hook(
-        None,
-        remove_despite_untrusted_shift=remove_despite_untrusted_shift,
-        replaced_by_managed_hooks=replaced_by_managed_hooks,
-    )
+    return _sync_user_hook(None, removal=removal)
 
 
 def _desktop_state() -> dict:
@@ -533,7 +529,7 @@ def configure(*, opt_in: bool = False) -> None:
     if managed:
         if not codex_admin.available():
             raise RuntimeError("Cannot verify managed Codex routing hooks.")
-        remove_user_hook(replaced_by_managed_hooks=True)
+        remove_user_hook(removal=HookRemoval.MANAGED_SWITCH)
     else:
         from ucode.agents.desktop import codex_hook_approval
 

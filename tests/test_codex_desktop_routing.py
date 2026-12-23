@@ -1827,3 +1827,15 @@ def test_unrecognized_native_hook_key_fails_closed(home, monkeypatch):
 
     assert (home / "hooks.json").read_bytes() == hooks_before
     assert (home / "config.toml").read_bytes() == config_before
+
+
+def test_obsolete_hook_key_requires_ug_group_index():
+    prefix = "/home/u/.codex/hooks.json:pre_tool_use:"
+    user_copy = {"key": f"{prefix}0:0", "matcher": "^spawn_agent$", "command": "ug-hook"}
+    # Codex lists only the user's same-command copy, not UG's group at index 1.
+    with pytest.raises(RuntimeError, match="exactly one obsolete UG handler"):
+        approval._obsolete_hook_keys([user_copy], [(1, "^spawn_agent$", "ug-hook")])
+
+    ug_hook = {**user_copy, "key": f"{prefix}1:0"}
+    matched = approval._obsolete_hook_keys([user_copy, ug_hook], [(1, "^spawn_agent$", "ug-hook")])
+    assert matched == {(1, "^spawn_agent$", "ug-hook"): f"{prefix}1:0"}

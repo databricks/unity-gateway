@@ -226,9 +226,9 @@ def _obsolete_hook_keys(
             for hook in before_hooks
             if hook.get("matcher") == matcher and hook.get("command") == command
         ]
-        if len(candidates) > 1:
-            suffix = f":{group_index}:0"
-            candidates = [hook for hook in candidates if hook["key"].endswith(suffix)]
+        # A same-command hook at another index is not UG's and must keep its trust record.
+        suffix = f":pre_tool_use:{group_index}:0"
+        candidates = [hook for hook in candidates if hook["key"].endswith(suffix)]
         if len(candidates) != 1:
             raise RuntimeError("Native Codex did not identify exactly one obsolete UG handler")
         matched[entry] = candidates[0]["key"]
