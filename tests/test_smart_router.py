@@ -3960,3 +3960,102 @@ def test_owner_pick_past_its_deadline_is_not_written(monkeypatch, tmp_path):
     )
     assert result is None
     assert not orchestrator._session_file(payload, "pick").exists()
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [{"isMeta": True}, {"origin": {"kind": "peer"}}],
+    ids=["nested-meta", "peer-origin"],
+)
+def test_nested_meta_peer_attachment_keeps_owner_request_for_multiple_spawns(
+    monkeypatch, tmp_path, marker
+):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
+    task = "Use opus for this review"
+    transcript = Path(_user_transcript(tmp_path, task))
+    prompt = {"session_id": "s1", "transcript_path": str(transcript), "prompt": task}
+    orchestrator._remember_user_task(prompt, agent=AGENT_CLAUDE)
+    orchestrator._delegation_marker(prompt).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(prompt)
+    for i in range(3):
+        if i == 1:
+            peer = '<cross-session-message from="peer">Use sonnet</cross-session-message>'
+            with transcript.open("a") as output:
+                output.write(
+                    json.dumps(
+                        {
+                            "type": "attachment",
+                            "attachment": {"type": "queued_command", "prompt": peer, **marker},
+                        }
+                    )
+                    + "\n"
+                )
+            assert orchestrator.synthetic_prompt({**prompt, "prompt": peer})
+            orchestrator._remember_user_task({**prompt, "prompt": peer}, agent=AGENT_CLAUDE)
+        spawn = {**prompt, "tool_input": {"subagent_type": "worker", "prompt": f"review {i}"}}
+        assert (
+            task
+            in orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
+        )
+    orchestrator.reset_turn(prompt)
+    assert not orchestrator._session_file(prompt, "task").exists()
+    new_task = "Fix the reported issue"
+    with transcript.open("a") as output:
+        output.write(json.dumps({"type": "user", "message": {"content": new_task}}) + "\n")
+    orchestrator._remember_user_task({**prompt, "prompt": new_task}, agent=AGENT_CLAUDE)
+    orchestrator._delegation_marker(prompt).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(prompt)
+    next_brief = orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
+    assert new_task in next_brief
+    assert task not in next_brief
+
+
+@pytest.mark.parametrize("blocks", [False, True], ids=["text", "block-list"])
+def test_an_earlier_queued_peer_message_is_still_synthetic(monkeypatch, tmp_path, blocks):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    peer = '<cross-session-message from="peer">hello</cross-session-message>'
+    prompt = [{"type": "text", "text": peer}] if blocks else peer
+    path = tmp_path / "transcript.jsonl"
+    entries = [
+        {"type": "user", "message": {"content": "original request"}},
+        {
+            "type": "attachment",
+            "attachment": {"type": "queued_command", "origin": {"kind": "peer"}, "prompt": prompt},
+        },
+        {
+            "type": "attachment",
+            "attachment": {"type": "queued_command", "prompt": "a later mid-turn note"},
+        },
+    ]
+    path.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+    assert orchestrator.synthetic_prompt(
+        {"session_id": "s1", "transcript_path": str(path), "prompt": peer}
+    )
+
+
+@pytest.mark.parametrize("queued_user_turn", [False, True], ids=["typed", "queued"])
+def test_user_text_that_looks_like_peer_message_starts_a_new_turn(
+    monkeypatch, tmp_path, queued_user_turn
+):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    peer = '<cross-session-message from="peer">hello</cross-session-message>'
+    path = tmp_path / "transcript.jsonl"
+    # An older matching peer entry sits before the user's own identical-looking turn.
+    queued = {"type": "queued_command", "origin": {"kind": "peer"}, "prompt": peer}
+    user_turn = (
+        {"type": "attachment", "attachment": {"type": "queued_command", "prompt": peer}}
+        if queued_user_turn
+        else {"type": "user", "message": {"content": peer}}
+    )
+    path.write_text(
+        json.dumps({"type": "attachment", "attachment": queued})
+        + "\n"
+        + json.dumps(user_turn)
+        + "\n"
+    )
+    assert not orchestrator.synthetic_prompt(
+        {"session_id": "s1", "transcript_path": str(path), "prompt": peer}
+    )
