@@ -772,7 +772,7 @@ also supports Claude. `subagent_auto_savings_v0` adds the savings estimate for b
 Claude and Codex; `subagent_auto_savings_v0_claude_only` enables it for Claude only.
 The version derives
 `ENABLE_SMART_ROUTER_AUTO_MODE` internally; setting that flag directly does not enable Auto.
-Managed smart routing and `--enable-smart-routing` select `subagent_orch_v0_router_policies_v2` when no known version is set; routed effort, the prompt route, the router policy layer and attachment context are on, savings are off, the subagent model stays visible, and Auto is off.
+Managed smart routing and `--enable-smart-routing` select `subagent_orch_v0_router_policies_v2` when no known version is set; savings, routed effort, the prompt route, the router policy layer and attachment context are on, the subagent model stays visible, and Auto is off.
 
 With the Auto version and managed Claude smart routing, configure keeps
 `replaceBuiltInOptions=true` on the UG-owned static catalog and serves Auto from
@@ -870,7 +870,7 @@ The generated shell hooks expect Git Bash; PowerShell-only setups are not covere
 `--enable-smart-routing` and a workspace config with `smart_routing.enabled` turn routing on
 through `SMART_ROUTER_CONFIG_VERSION`: they keep a known version and otherwise select
 `subagent_orch_v0_router_policies_v2`. That routes subagents, enables Smart Router Orchestrator,
-routed effort, the prompt route and attachment context for Claude and Codex, and shows subagent model details in the main TUI. Savings estimates and Auto are off. Saved Model Provider Services
+savings estimates, routed effort, the prompt route and attachment context for Claude and Codex, and shows subagent model details in the main TUI. Auto is off. Saved Model Provider Services
 work with both agents, including without a workspace-managed configuration. UG discovers the
 provider's own model catalog and sends its provider header to routing and inference requests.
 Routing requests offer at most 128 models; oversized catalogs prioritize current Claude family
@@ -1081,7 +1081,7 @@ versions disable routing for Codex:
 | `subagent_orch_v0_blind_subagent_model` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off | Off |
 | `subagent_orch_v1_blind_subagent_model` | `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off | On | On | On |
 | `subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
-| `subagent_orch_v0_router_policies_v2` | `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
+| `subagent_orch_v0_router_policies_v2` | `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | On | On | On | On |
 | `subagent_orch_v0_router_policies_v1_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Shown | Off | On | Off | Off |
 | `subagent_orch_v0_blind_subagent_model_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off | Off |
 | `first_prompt_and_subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | On | On | Off | Shown | Off | Off | Off | Off |
@@ -1229,7 +1229,7 @@ also carries the per-prompt route, waits for prices. The hook still supplies the
   never to a pinned or headless one.
 
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
-policy layer on subagent selects, with savings on; it is an explicit opt-in.
+policy layer on subagent selects.
 
 Attachment context follows the selected revision's Attachment context column above. A capable
 revision sends metadata from an installed resolver at `~/.local/share/attachment-context/resolver.py`
