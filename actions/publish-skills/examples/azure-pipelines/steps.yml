@@ -1,0 +1,60 @@
+# Copy beside azure-pipelines.yml in your skills repository.
+parameters:
+  - name: publisherCommit
+    type: string
+  - name: mappingFile
+    type: string
+    default: skills.yaml
+  - name: dryRun
+    type: boolean
+    default: true
+
+steps:
+  - checkout: self
+    persistCredentials: false
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: '3.12'
+  - bash: |
+      set -euo pipefail
+      if [[ ! "$PUBLISHER_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+        echo 'publisherCommit must be a reviewed 40-character commit SHA' >&2
+        exit 1
+      fi
+      git init "$PUBLISHER_ROOT"
+      git -C "$PUBLISHER_ROOT" remote add origin https://github.com/databricks/unity-gateway.git
+      git -C "$PUBLISHER_ROOT" fetch --depth=1 origin "$PUBLISHER_COMMIT"
+      git -C "$PUBLISHER_ROOT" checkout --detach FETCH_HEAD
+      python -m venv "$PUBLISHER_ROOT/venv"
+      "$PUBLISHER_ROOT/venv/bin/python" -m pip install --disable-pip-version-check \
+        -r "$PUBLISHER_ROOT/actions/publish-skills/requirements.txt"
+    displayName: Install pinned skills publisher
+    env:
+      PUBLISHER_COMMIT: ${{ parameters.publisherCommit }}
+      PUBLISHER_ROOT: $(Agent.TempDirectory)/skills-publisher-$(System.JobId)
+  - bash: |
+      set -euo pipefail
+      mkdir -p "$REPORT_DIRECTORY"
+      args=(--source-directory "$SOURCE_DIRECTORY" --mapping-file "$MAPPING_FILE"
+        --report "$REPORT_DIRECTORY/report.json")
+      if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
+      "$PUBLISHER_ROOT/venv/bin/python" \
+        "$PUBLISHER_ROOT/actions/publish-skills/publish.py" "${args[@]}"
+    displayName: Validate or publish skills
+    env:
+      SOURCE_DIRECTORY: $(Build.SourcesDirectory)
+      PUBLISHER_ROOT: $(Agent.TempDirectory)/skills-publisher-$(System.JobId)
+      REPORT_DIRECTORY: $(Agent.TempDirectory)/skills-report-$(System.JobId)
+      MAPPING_FILE: ${{ parameters.mappingFile }}
+      DRY_RUN: ${{ convertToJson(parameters.dryRun) }}
+      ${{ if eq(parameters.dryRun, false) }}:
+        DATABRICKS_AUTH_TYPE: oauth-m2m
+        DATABRICKS_HOST: $(DATABRICKS_HOST)
+        DATABRICKS_CLIENT_ID: $(DATABRICKS_CLIENT_ID)
+        DATABRICKS_CLIENT_SECRET: $(DATABRICKS_CLIENT_SECRET)
+  - task: PublishPipelineArtifact@1
+    condition: succeededOrFailed()
+    inputs:
+      targetPath: $(Agent.TempDirectory)/skills-report-$(System.JobId)
+      artifact: skills-report-$(System.JobId)
+    displayName: Save publisher report

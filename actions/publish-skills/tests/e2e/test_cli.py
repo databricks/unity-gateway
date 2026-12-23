@@ -321,3 +321,67 @@ def test_lowercase_proxies_do_not_escape_local_fixture(
     monkeypatch.setenv("no_proxy", "example.invalid")
     result, report = run_cli(checkout, tmp_path, host)
     assert result.returncode == 0, (result.stderr, report)
+
+
+def test_azure_template_publish_step_over_http(api, checkout, tmp_path):
+    """Exercise the actual Bash payload; Azure scheduling/auth is a hosted check."""
+    import yaml
+
+    template = yaml.safe_load(
+        (PUBLISHER.parent / "examples/azure-pipelines/steps.yml").read_text()
+    )
+    script = next(
+        step["bash"]
+        for step in template["steps"]
+        if step.get("displayName") == "Validate or publish skills"
+    )
+    publisher_root = tmp_path / "publisher"
+    (publisher_root / "venv/bin").mkdir(parents=True)
+    (publisher_root / "venv/bin/python").symlink_to(sys.executable)
+    (publisher_root / "actions").mkdir()
+    (publisher_root / "actions/publish-skills").symlink_to(PUBLISHER.parent)
+    host, state = api
+    # An allowlist keeps real credentials, profiles, and proxies out of subprocesses.
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "PUBLISHER_ROOT": str(publisher_root),
+        "SOURCE_DIRECTORY": str(checkout),
+        "MAPPING_FILE": "skills.yaml",
+        "REPORT_DIRECTORY": str(tmp_path / "reports with spaces"),
+        "DRY_RUN": "true",
+    }
+
+    def run():
+        result = subprocess.run(
+            ["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30
+        )
+        report = json.loads((Path(env["REPORT_DIRECTORY"]) / "report.json").read_text())
+        return result, report
+
+    result, report = run()
+    assert result.returncode == 0, result.stderr
+    assert report["dry_run"] and report["results"][0]["status"] == "validated"
+    assert not state["requests"]
+    env.update(
+        DRY_RUN="false",
+        DATABRICKS_HOST=host,
+        DATABRICKS_TOKEN="local-test-only",
+        DATABRICKS_AUTH_TYPE="pat",
+        DATABRICKS_CONFIG_FILE=str(tmp_path / "absent-config"),
+        NO_PROXY="127.0.0.1,localhost",
+    )
+    result, report = run()
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert report["results"][0]["status"] == "created"
+    writes = list(state["writes"])
+    result, report = run()
+    assert result.returncode == 0
+    assert report["results"][0]["status"] == "unchanged"
+    assert state["writes"] == writes
+    state["schema_failure"] = True
+    result, report = run()
+    assert result.returncode == 1
+    assert "must already exist" in report["error"]
+    assert "private-data" not in result.stdout + result.stderr + json.dumps(report)
+    assert state["writes"] == writes

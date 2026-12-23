@@ -223,3 +223,11 @@ in public issues or test reports. Report vulnerabilities through
 This action uses the repository's [Apache License 2.0](../../LICENSE).
 See [NOTICE.md](../../NOTICE.md) for attribution. Keep both files if redistributing
 an action copy.
+
+## Azure Repos and Azure Pipelines
+
+Keep skills in Azure Repos and run the shared publisher directly from Azure
+Pipelines. Follow the [Azure Pipelines setup guide](docs/azure-pipelines.md) for
+copyable YAML, Databricks OAuth authentication, protected publishing resources,
+PR validation, and publication verification. No GitHub workflow or GitHub token
+is required to download the public publisher.

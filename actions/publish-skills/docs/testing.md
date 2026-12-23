@@ -44,3 +44,13 @@ python publish.py --source-directory /path/to/repo --skills-directory skills \
 Remove `--dry-run` to publish, then rerun unchanged and expect zero uploads/removals.
 Local profile authentication does not validate a customer's GitHub OIDC federation
 or OAuth setup. See [validation](../POC.md) and [authentication](authentication.md).
+
+## Azure Pipelines template
+
+The SDK-over-HTTP suite executes the actual publication Bash step from
+`examples/azure-pipelines/steps.yml`. It covers credential-free dry runs, creation,
+unchanged reruns, paths containing spaces, failing exit codes, and redacted reports.
+It substitutes a local test token for authentication. It does not compile Azure
+YAML expressions or validate resource checks, OAuth, deployment locks, or artifacts
+on an Azure agent. Follow [Azure setup and verification](azure-pipelines.md) in a
+real Azure DevOps project for those checks.

@@ -1,0 +1,45 @@
+# Copy this file and steps.yml beside each other in your Azure Repos repository.
+trigger:
+  branches:
+    include: [main]
+  paths:
+    include: [skills/*, skills.yaml, pipelines/*]
+
+# Azure Repos PR validation is configured with a branch build-validation policy.
+pr: none
+
+parameters:
+  - name: publisherCommit
+    type: string
+    default: 77911f2a708cb5eb43ffe82f5fe7779eeba49b05
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+  - stage: Validate
+    jobs:
+      - job: ValidateSkills
+        timeoutInMinutes: 15
+        steps:
+          - template: steps.yml
+            parameters:
+              publisherCommit: ${{ parameters.publisherCommit }}
+  - stage: Publish
+    dependsOn: Validate
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
+    lockBehavior: sequential
+    variables:
+      - group: uc-skills-production
+    jobs:
+      - deployment: PublishSkills
+        timeoutInMinutes: 15
+        environment: uc-skills-production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: steps.yml
+                  parameters:
+                    publisherCommit: ${{ parameters.publisherCommit }}
+                    dryRun: false
