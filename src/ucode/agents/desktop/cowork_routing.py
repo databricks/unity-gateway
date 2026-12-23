@@ -57,6 +57,13 @@ ORCHESTRATOR_NOTE = (
     "In Claude Desktop, enabled Cowork Smart Routing is this session's orchestration opt-in "
     "(the CLI's ENABLE_SMART_ROUTER_ORCHESTRATOR=1), and its role agents are `ug:<role>`.\n"
 )
+ROUTING_CONTEXT = (
+    "Unity Gateway Smart Routing is enabled for fresh general-purpose "
+    "subagents. The parent model stays unchanged. Delegate normally; the "
+    "routing hook selects a child model only for spawns that name no model, "
+    "and keeps a model a spawn names. Specialized and resumed agents "
+    "keep their original behavior."
+)
 CONFIG_FILENAME = "cowork-routing.json"
 HOOK_COMMAND = "cowork-router-hook"
 PLUGIN_NAME = "ug"
@@ -240,6 +247,14 @@ def _orchestrator_output(payload: dict, config: dict, controls_config: dict) -> 
         if active is None:
             return {}
         context = active
+        restored = f"{context}\n\n{ROUTING_CONTEXT}"
+        # Compaction drops the startup note. An over-cap context would shrink to Claude's
+        # 2,000-character preview, so the workflow, which supersedes the note, wins.
+        if (
+            payload["hook_event_name"] == "SessionStart"
+            and len(restored) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+        ):
+            context = restored
     return {
         "hookSpecificOutput": {
             "hookEventName": payload["hook_event_name"],
@@ -660,13 +675,7 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         return {
             "hookSpecificOutput": {
                 "hookEventName": event,
-                "additionalContext": (
-                    "Unity Gateway Smart Routing is enabled for fresh general-purpose "
-                    "subagents. The parent model stays unchanged. Delegate normally; the "
-                    "routing hook selects a child model only for spawns that name no model, "
-                    "and keeps a model a spawn names. Specialized and resumed agents "
-                    "keep their original behavior."
-                ),
+                "additionalContext": ROUTING_CONTEXT,
             }
         }
     started = time.monotonic()

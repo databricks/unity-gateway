@@ -1,8 +1,13 @@
 """Launch a macOS app in the session environment and drive it as an Accessibility client."""
 
+import json
+import os
+import platform
 import plistlib
 import subprocess
 import time
+from collections import deque
+from contextlib import suppress
 from pathlib import Path
 
 from .harness import process_group_options, stop_process
@@ -51,6 +56,9 @@ class MacApp:
             timeout=600,
         )
         self.session.record(f"{self.name}-app.json", {"version": self.version})
+        self.started = time.monotonic()
+        self.observations: deque[dict] = deque(maxlen=128)
+        self.first_windows: dict[str, float] = {}
         with self.log.open("w") as log:
             # The session environment gives the app the same HOME and CODEX_HOME as ug.
             self.proc = subprocess.Popen(
@@ -61,35 +69,134 @@ class MacApp:
                 stderr=subprocess.STDOUT,
                 **process_group_options(),
             )
+        self._observe("launch")
         return self
 
     def __exit__(self, *exc):
+        self._observe("exit", error_type=exc[0].__name__ if exc[0] else None)
         try:
             stop_process(self.proc)
         finally:
             log = self.session.redact(self.log.read_text(errors="replace"))
             self.session.record(f"{self.name}-log.json", {"log": log[-20000:]})
 
+    def _observe(self, event: str, **fields) -> None:
+        # Diagnostics must not replace a UI/process failure, even when storage is unavailable.
+        with suppress(Exception):
+            elapsed = time.monotonic() - self.started
+            for key in ("ax_windows", "windowserver_windows"):
+                if fields.get(key, 0):
+                    self.first_windows.setdefault(key, elapsed)
+            self.observations.append(
+                {
+                    "event": event,
+                    "unix_seconds": time.time(),
+                    "elapsed_seconds": elapsed,
+                    "process_returncode": self.proc.poll(),
+                    **fields,
+                }
+            )
+            ci = {
+                key: os.environ.get(key, "")[:160] or None
+                for key in (
+                    "GITHUB_RUN_ID",
+                    "GITHUB_RUN_ATTEMPT",
+                    "GITHUB_REPOSITORY",
+                    "GITHUB_JOB",
+                    "GITHUB_SHA",
+                )
+            }
+            ci["run_url"] = (
+                f"https://github.com/{ci['GITHUB_REPOSITORY']}/actions/runs/"
+                f"{ci['GITHUB_RUN_ID']}/attempts/{ci['GITHUB_RUN_ATTEMPT']}"
+                if all(
+                    ci[key] for key in ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
+                )
+                else None
+            )
+            self.session.record(
+                f"{self.name}-lifecycle.json",
+                {
+                    "schema_version": 1,
+                    "pid": self.proc.pid,
+                    "test_id": self.session.artifacts.name[:160],
+                    "app_version": self.version[:80],
+                    "macos_version": platform.mac_ver()[0] or None,
+                    "python_version": platform.python_version(),
+                    "ci": ci,
+                    "first_window_observed_seconds": self.first_windows,
+                    "events": list(self.observations),
+                },
+            )
+
+    def _observe_tree(self, started, result, tree, error_type) -> None:
+        with suppress(Exception):
+            metadata = dict.fromkeys(
+                (
+                    "ax_trusted",
+                    "running_application",
+                    "active",
+                    "hidden",
+                    "finished_launching",
+                    "windowserver_windows",
+                    "windowserver_onscreen_windows",
+                )
+            )
+            try:
+                if result is not None:
+                    stderr = result.stderr or ""
+                    if isinstance(stderr, bytes):
+                        stderr = stderr.decode("utf-8", errors="replace")
+                    for line in stderr.splitlines():
+                        if line.startswith("AX diagnostics: ") and len(line) < 2048:
+                            raw = json.loads(line.removeprefix("AX diagnostics: "))
+                            for key in metadata:
+                                value = raw.get(key)
+                                if value is None or type(value) in (bool, int):
+                                    metadata[key] = value
+            except (ValueError, AttributeError):
+                metadata["metadata_invalid"] = True
+            self._observe(
+                "tree",
+                duration_seconds=time.monotonic() - started,
+                helper_returncode=getattr(result, "returncode", None),
+                error_type=error_type,
+                ax_windows=sum(row[0] == "AXWindow" for row in tree) if tree is not None else None,
+                ax_error_count=len(self.ax_errors) if tree is not None else None,
+                **metadata,
+            )
+
     def read_tree(self) -> list[list[str]]:
         """Each element's role, title, description and value.
 
         The native client reports failed AX calls on stderr; they are kept on ``ax_errors`` so
         the waiters can tell a partial tree of a busy app from the whole screen."""
-        assert self.proc.poll() is None, f"{self.name} exited with {self.proc.returncode}"
-        result = subprocess.run(
-            [str(self.client), "tree", str(self.proc.pid)],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=True,
-        )
-        self.ax_errors = [
-            line.removeprefix("AX error: ")
-            for line in result.stderr.splitlines()
-            if line.startswith("AX error: ")
-        ]
-        return [line.split("\t") for line in result.stdout.splitlines()]
+        started = time.monotonic()
+        result = tree = error_type = None
+        try:
+            assert self.proc.poll() is None, f"{self.name} exited with {self.proc.returncode}"
+            result = subprocess.run(
+                [str(self.client), "tree", str(self.proc.pid)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+            self.ax_errors = [
+                line.removeprefix("AX error: ")
+                for line in result.stderr.splitlines()
+                if line.startswith("AX error: ")
+            ]
+            tree = [line.split("\t") for line in result.stdout.splitlines()]
+            return tree
+        except Exception as error:
+            error_type = type(error).__name__
+            if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+                result = error
+            raise
+        finally:
+            self._observe_tree(started, result, tree, error_type)
 
     def wait_for(self, role: str, label: str | None, timeout: float) -> list[list[str]]:
         """Wait for a ``role`` element labelled ``label`` (any label if None)."""

@@ -260,7 +260,8 @@ One CLI journey covers on/repeated-on/status/off without downloaded skills, conn
 routing authentication or validation, for single and multiple candidates whose eligibility
 is left to Desktop. Session checks cover
 unsupported models and validation timeouts disabling both routing and subsequent prompt/
-compaction orchestration, while another valid session stays active. A validation the spawn budget cut short persists nothing. Shared validator tests
+compaction orchestration, while another valid session stays active. Compaction context restores the
+startup routing note within Claude's hook-context limit; prompts do not repeat it. A validation the spawn budget cut short persists nothing. Shared validator tests
 retain HTTP errors, malformed responses and the CLI-compatible HTTP 404 behavior.
 A real loopback HTTP classifier slower than a shortened spawn budget falls back without a model; a fake-clock test pins the ten-second budget. The 60 s hook timeout is unchanged.
 Failure diagnostics omit backend contents; Desktop preserves delegation silently when no model
