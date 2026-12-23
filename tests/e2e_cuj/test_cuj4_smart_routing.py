@@ -1491,8 +1491,9 @@ class TestCujSmartRouting(BaseCujTest):
     ):
         """The managed default's per-prompt route makes a routes:select for this turn only.
 
-        A delegating verdict keeps the orchestrator context; a native verdict replaces it for
-        this turn with the prompt route's run-it-yourself instruction.
+        The turn carries the orchestrator workflow in the form its verdict selects: the
+        compact workflow for a delegating verdict, the run-it-yourself instruction for a
+        native one, or the standing context when the route yields no verdict.
         """
         case = completed_smart_routing_runs.no_model_override[CLAUDE]
         routes = [request for request in case.requests if request.path == ROUTING_PATH]
@@ -1503,9 +1504,13 @@ class TestCujSmartRouting(BaseCujTest):
             assert response.status_code == 200
             assert response.payload["route_selection"]
         body = case.inference_request.body
-        assert (
-            ORCHESTRATOR_CONTEXT.encode() in body
-            or orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE.encode() in body
+        assert any(
+            marker.encode() in body
+            for marker in (
+                ORCHESTRATOR_CONTEXT,
+                orchestrator.COMPACT_WORKFLOW.splitlines()[0],
+                orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE,
+            )
         )
 
     def test_managed_smart_routing_orchestrates_codex_without_routing_the_first_prompt(
