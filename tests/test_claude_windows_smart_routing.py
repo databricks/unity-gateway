@@ -12,7 +12,7 @@ from tests.conftest import assert_poll_hold_hook
 from ucode import custom_oauth
 from ucode.agents import claude
 from ucode.databricks import AnthropicModelCatalog
-from ucode.smart_routing import session_env, v2
+from ucode.smart_routing import claude_launch_directory, session_env, v2
 
 
 def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_path, monkeypatch):
@@ -50,6 +50,8 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     if host_os_name != "nt":
         monkeypatch.setattr(v2, "Path", PosixPath)
         monkeypatch.setattr(session_env, "Path", PosixPath)
+        monkeypatch.setattr(claude_launch_directory, "Path", PosixPath)
+        monkeypatch.setattr(v2.orchestrator, "Path", PosixPath)
     monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
     monkeypatch.delenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, raising=False)
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
@@ -69,7 +71,12 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     real_import = builtins.__import__
 
     def forbid_unix_routing_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if name in {"fcntl", "ucode.smart_routing.claude_pty"}:
+        # The cross-OS lock wrapper picks msvcrt on a real Windows host; this Linux host only
+        # simulates Windows through os.name, which the wrapper does not read.
+        lock_wrapper = (globals or {}).get(
+            "__name__"
+        ) == "ucode.os_compatibility.file_lock_cross_os"
+        if name == "ucode.smart_routing.claude_pty" or (name == "fcntl" and not lock_wrapper):
             raise AssertionError(f"Windows subagent routing imported Unix-only module {name}")
         if name == "ucode.smart_routing" and "claude_pty" in fromlist:
             raise AssertionError("Windows subagent routing imported the Unix-only Claude PTY")

@@ -107,6 +107,10 @@ from ucode.smart_routing.claude_hooks import (
     sync_first_prompt_hook,
     sync_smart_routing_hooks,
 )
+from ucode.smart_routing.claude_launch_directory import (
+    LAUNCH_DIRECTORY_PREFIX,
+    persistent_launch_directory,
+)
 from ucode.smart_routing.codex_hooks import (
     codex_catalog_is_bundled,
     merge_pre_tool_use_hooks,
@@ -669,7 +673,8 @@ def _launch_prompt_route(
     from ucode.cloud import codex_command
 
     if agent == AGENT_CLAUDE:
-        headless = claude_print_mode(tool_args)
+        # The agent view has no first-prompt hold to route.
+        headless = claude_print_mode(tool_args) or claude_agent_view(tool_args)
         profile_pinned = False
         model_arg = has_explicit_model_arg(tool_args)
     else:
@@ -1714,6 +1719,19 @@ def claude_print_mode(tool_args: list[str]) -> bool:
     return any(arg in {"-p", "--print"} for arg in tool_args)
 
 
+def claude_agent_view(tool_args: list[str]) -> bool:
+    """Whether Claude opens its interactive agent view (``claude agents``).
+
+    Its dispatched sessions are separate Claude processes, so they carry the launch's
+    ``--settings`` and ``--plugin-dir`` only when ``agents`` receives them.
+    """
+    return (
+        bool(tool_args)
+        and tool_args[0] == "agents"
+        and not {"--json", "-h", "--help"}.intersection(tool_args)
+    )
+
+
 def _claude_print_prompt(tool_args: list[str]) -> tuple[str | None, bytes | None]:
     """Find a print-mode prompt: after ``--``, right after ``-p``, or on piped stdin.
 
@@ -1821,14 +1839,19 @@ def launch_claude(
         )
     model_ids = catalog.model_ids
 
-    route_first_prompt = first_prompt_routing_enabled(agent=AGENT_CLAUDE)
+    agent_view = claude_agent_view(tool_args)
+    # The agent view is not a conversation for the PTY wrapper to hold a first prompt in.
+    route_first_prompt = first_prompt_routing_enabled(agent=AGENT_CLAUDE) and not agent_view
     settings, remaining = compose_settings(tool_args)
     if relayed:
         apply_relayed_overrides(settings)
     # Auto's native model selection collects Isaac feedback before disabling routing.
     # Explicit first-prompt presets retain their own launch behavior.
     auto_picker = (
-        auto_mode_enabled() and not route_first_prompt and not claude_print_mode(remaining)
+        auto_mode_enabled()
+        and not route_first_prompt
+        and not claude_print_mode(remaining)
+        and not agent_view
     )
     from ucode.agents.claude import _managed_settings_path
     from ucode.agents.claude_auto import (
@@ -2033,8 +2056,15 @@ def launch_claude(
         # A settings env value would clear the mod's live estimate on each native /model save.
         os.environ.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
         APP_DIR.mkdir(parents=True, exist_ok=True)
+        # Any interactive session can be moved into the agent view and respawned from this
+        # launch's files after ug exits. A relayed launch's settings hold OAuth, so they never outlive it.
+        launch_directory = (
+            TemporaryDirectory(prefix=LAUNCH_DIRECTORY_PREFIX, dir=APP_DIR)
+            if relayed or claude_print_mode(remaining)
+            else persistent_launch_directory(APP_DIR)
+        )
         with (
-            TemporaryDirectory(prefix="claude-v2-", dir=APP_DIR) as directory,
+            launch_directory as directory,
             closing(SessionFileWrites()) as file_writes,
         ):
             launch_dir = Path(directory)
@@ -2197,16 +2227,30 @@ def launch_claude(
             except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
                 raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
             model_args = launch_model_args(remaining, start_model)
-            argv = [
-                binary,
-                "--settings",
-                str(settings_path),
-                *_claude_mod_launch_args(mod_options),
-                *model_args,
-                "--plugin-dir",
-                str(plugin_dir),
-                *remaining,
-            ]
+            if agent_view:
+                # Only options given to `agents` itself reach the sessions it dispatches.
+                argv = [
+                    binary,
+                    *_claude_mod_launch_args(mod_options),
+                    "agents",
+                    "--settings",
+                    str(settings_path),
+                    *model_args,
+                    "--plugin-dir",
+                    str(plugin_dir),
+                    *remaining[1:],
+                ]
+            else:
+                argv = [
+                    binary,
+                    "--settings",
+                    str(settings_path),
+                    *_claude_mod_launch_args(mod_options),
+                    *model_args,
+                    "--plugin-dir",
+                    str(plugin_dir),
+                    *remaining,
+                ]
             if claude_print_mode(remaining) and orchestrator.enabled(agent=AGENT_CLAUDE):
                 # Orchestrated headless runs wait for background helpers by default;
                 # a caller-set value, including "0", keeps precedence.

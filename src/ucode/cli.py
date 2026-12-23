@@ -5149,7 +5149,9 @@ def _smart_routing_launch_shape(
         )
     if explicit_prompt:
         return True
-    return tool == "claude" and tool_args[0].startswith("-")
+    return tool == "claude" and (
+        tool_args[0].startswith("-") or smart_routing_v2.claude_agent_view(tool_args)
+    )
 
 
 def _smart_routing_supported(tool: str, provider: str | None) -> bool:
@@ -5621,6 +5623,7 @@ def _launch_tool(
             tool == AGENT_CLAUDE
             and smart_routing_config.auto_mode_enabled()
             and not smart_routing_v2.claude_print_mode(ctx.args)
+            and not smart_routing_v2.claude_agent_view(ctx.args)
             and _routes_launch(
                 tool,
                 ctx.args,
