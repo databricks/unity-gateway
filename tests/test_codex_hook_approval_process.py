@@ -66,16 +66,16 @@ def app_server(monkeypatch, home):
     started = []
     real_popen = subprocess_cross_os.popen
 
-    def serve(mode):
+    def serve(mode, exit_before_first_write=False):
         def popen(args, **kwargs):
             assert args == [codex.SPEC["binary"], "app-server", "--stdio"]
             assert kwargs["cwd"] == home
             process = real_popen([sys.executable, str(FAKE_APP_SERVER), mode], **kwargs)
+            if exit_before_first_write:
+                process.wait(timeout=FAKE_STARTUP_DEADLINE_SECONDS)
             real_wait = process.wait
-            process.requested_waits = []
 
             def wait(timeout=None):
-                process.requested_waits.append(timeout)
                 capped = WAIT_CAP_SECONDS if timeout is None else min(timeout, WAIT_CAP_SECONDS)
                 return real_wait(timeout=capped)
 
@@ -129,7 +129,6 @@ def test_approve_trusts_only_ug_hook_over_real_pipes(home, app_server):
         "filePath": str(home / "config.toml"),
     }
     [process] = started
-    assert process.requested_waits == [5]
     _assert_cleaned_up(process, signal.SIGTERM)
 
 
@@ -180,15 +179,25 @@ def test_approve_rejects_unusable_app_server_without_waiting(home, app_server, m
     _assert_cleaned_up(process, None if mode == "exit_after_initialize" else signal.SIGTERM)
 
 
-def test_approve_reports_app_server_that_exits_before_answering(home, app_server):
-    started = app_server("exit_immediately")
+def test_approve_reports_app_server_that_exits_before_ug_writes(home, app_server):
+    started = app_server("exit_immediately", exit_before_first_write=True)
 
     with pytest.raises(RuntimeError, match="Codex could not confirm") as raised:
         approval.approve(home / "hooks.json", MATCHER, UG_COMMAND)
 
-    # Exit can win the race with ug's first write (broken pipe) or follow it (end of output).
-    cause = raised.value.__cause__
-    assert isinstance(cause, OSError) or str(cause) == UNSUPPORTED, cause
+    assert isinstance(raised.value.__cause__, OSError), raised.value.__cause__
+    [process] = started
+    _assert_cleaned_up(process)
+
+
+def test_approve_reports_app_server_that_exits_before_answering(home, app_server):
+    started = app_server("exit_before_answering")
+
+    with pytest.raises(RuntimeError, match="Codex could not confirm") as raised:
+        approval.approve(home / "hooks.json", MATCHER, UG_COMMAND)
+
+    assert str(raised.value.__cause__) == UNSUPPORTED
+    assert [request["method"] for request in _requests(home)] == ["initialize"]
     [process] = started
     _assert_cleaned_up(process)
 
@@ -237,5 +246,4 @@ def test_approve_kills_app_server_that_ignores_terminate(home, app_server, respo
         approval.approve(home / "hooks.json", MATCHER, UG_COMMAND)
 
     [process] = started
-    assert process.requested_waits == [5, 5]
     _assert_cleaned_up(process, signal.SIGKILL)

@@ -6,7 +6,7 @@ import json
 import queue
 import subprocess
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 from ucode.agents import codex
 from ucode.os_compatibility import subprocess_cross_os
@@ -88,7 +88,10 @@ def _native_client(home):
                 process.kill()
                 process.wait(timeout=5)
         finally:
-            input_stream.close()
+            # After a broken pipe the unflushed request is still buffered, so close() raises
+            # again; stdout must still be closed.
+            with suppress(OSError):
+                input_stream.close()
             for reader in readers:
                 reader.join(timeout=1)
             if not any(reader.is_alive() for reader in readers):

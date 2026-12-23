@@ -78,6 +78,8 @@ def main():
         request = json.loads(line)
         if "id" not in request:
             continue
+        if MODE == "exit_before_answering":
+            return
         if MODE == "exit_after_initialize" and request["method"] != "initialize":
             # Exit only once ug's next request has arrived, so ug sees end of output rather than
             # racing a closed pipe on its write.
