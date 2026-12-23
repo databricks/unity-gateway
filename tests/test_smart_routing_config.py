@@ -927,7 +927,7 @@ def test_only_savings_presets_enable_accounting_over_inherited_flags(version):
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_default_version_reports_blind_orchestration_inside_the_launch_scope(monkeypatch, agent):
+def test_default_version_reports_orchestration_inside_the_launch_scope(monkeypatch, agent):
     monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     monkeypatch.delenv(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR, raising=False)
     with config.version_scope():
