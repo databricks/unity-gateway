@@ -1,7 +1,7 @@
 - date: 2026-12-23
 - test: `Windows provisioning helpers` CI job
 - kind: pending investigation
-- PR: #0
+- PR: #2678
 
 Run 51462940944 exceeded the 25-second test-work budget at 26.5089 seconds,
 although its provisioning assertions passed. The prior head ran the same job in
