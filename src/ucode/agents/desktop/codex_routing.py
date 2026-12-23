@@ -236,7 +236,9 @@ def _sync_user_hook(group: dict | None, *, remove_despite_untrusted_shift: bool 
                     write_attempted = True
                     write_hooks()
             except (OSError, RuntimeError, ValueError) as exc:
-                if write_attempted:
+                if write_attempted or isinstance(
+                    exc, codex_hook_approval.HookTrustStateUnknownError
+                ):
                     raise
                 if not shifted_groups:
                     # No user group shifts position, so removing UG's group preserves user trust.

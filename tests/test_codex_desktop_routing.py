@@ -1034,8 +1034,13 @@ def test_manual_on_rejects_invalid_native_catalog(home, personal, monkeypatch):
     assert not personal
 
 
-def _positional_codex_client(home, *, fail_writes=False, fail_verify_list=False):
-    """Simulate Codex's positional hooks.json keys and config.toml hooks.state store."""
+def _positional_codex_client(
+    home, *, fail_writes=False, fail_verify_list=False, lost_write_reply=None
+):
+    """Simulate Codex's positional hooks.json keys and config.toml hooks.state store.
+
+    `lost_write_reply` drops the first write's reply "before_apply" or "after_apply".
+    """
     hooks_path = home / "hooks.json"
     config_path = home / "config.toml"
     event_keys = {
@@ -1127,6 +1132,10 @@ def _positional_codex_client(home, *, fail_writes=False, fail_verify_list=False)
         if method == "config/value/write":
             if fail_writes:
                 raise RuntimeError("Simulated config write failure")
+            lose_reply = lost_write_reply is not None and not writes
+            if lose_reply and lost_write_reply == "before_apply":
+                writes.append(None)
+                raise RuntimeError("Simulated lost write reply")
             assert params["keyPath"] == "hooks.state"
             assert params["filePath"] == str(config_path)
             config, version = read_config()
@@ -1143,6 +1152,8 @@ def _positional_codex_client(home, *, fail_writes=False, fail_verify_list=False)
                 raise AssertionError(params["mergeStrategy"])
             writes.append(params)
             config_io.write_toml_file(config_path, config)
+            if lose_reply:
+                raise RuntimeError("Simulated lost write reply")
             _, new_version = read_config()
             return {"status": "ok", "version": new_version}
         raise AssertionError(f"Unexpected RPC {method}")
@@ -1152,7 +1163,14 @@ def _positional_codex_client(home, *, fail_writes=False, fail_verify_list=False)
 
 
 def _setup_positional_home(
-    home, monkeypatch, pre_groups, *, post_groups=None, fail_writes=False, fail_verify_list=False
+    home,
+    monkeypatch,
+    pre_groups,
+    *,
+    post_groups=None,
+    fail_writes=False,
+    fail_verify_list=False,
+    lost_write_reply=None,
 ):
     config_io.write_toml_file(home / "config.toml", codex.render_overlay(WS))
     hooks_section = {"PreToolUse": pre_groups}
@@ -1168,7 +1186,10 @@ def _setup_positional_home(
         }
     )
     request, list_hooks, read_config = _positional_codex_client(
-        home, fail_writes=fail_writes, fail_verify_list=fail_verify_list
+        home,
+        fail_writes=fail_writes,
+        fail_verify_list=fail_verify_list,
+        lost_write_reply=lost_write_reply,
     )
     monkeypatch.setattr(approval, "_native_client", lambda _: nullcontext(request))
     return request, list_hooks, read_config
@@ -1463,6 +1484,44 @@ def test_revert_removes_ug_hook_and_warns_when_codex_cannot_rekey_later_hooks(ho
     assert "Removed the Unity Gateway hook" in warning
     assert "untrusted" in warning
     assert "Desktop Settings > Hooks" in warning
+
+
+@pytest.mark.parametrize("lost_write_reply", ["after_apply", "before_apply"])
+def test_off_recovers_a_trust_write_whose_reply_was_lost(home, monkeypatch, lost_write_reply):
+    ug_group = desktop._user_group(None)
+    after_group = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo after"}]}
+    _, list_hooks, read_config = _setup_positional_home(
+        home, monkeypatch, [ug_group, after_group], lost_write_reply=lost_write_reply
+    )
+    initial = {hook["command"]: hook for hook in list_hooks()}
+    ug_cmd = ug_group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
+    _set_hook_state(
+        home,
+        {
+            initial[ug_cmd]["key"]: {"trusted_hash": initial[ug_cmd]["currentHash"]},
+            initial["echo after"]["key"]: {"trusted_hash": initial["echo after"]["currentHash"]},
+        },
+    )
+    hooks_before = (home / "hooks.json").read_bytes()
+    config_before = (home / "config.toml").read_bytes()
+
+    result = CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "off"])
+
+    after = {hook["command"]: hook for hook in list_hooks()}
+    assert after["echo after"]["trustStatus"] == "trusted"
+    if lost_write_reply == "after_apply":
+        assert result.exit_code == 0, result.output
+        assert json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"] == [after_group]
+        assert read_config()[0]["hooks"]["state"] == {
+            f"{home / 'hooks.json'}:pre_tool_use:0:0": {
+                "trusted_hash": initial["echo after"]["currentHash"]
+            }
+        }
+    else:
+        assert result.exit_code == 1
+        assert "left its hook in hooks.json" in " ".join(result.output.split())
+        assert (home / "hooks.json").read_bytes() == hooks_before
+        assert (home / "config.toml").read_bytes() == config_before
 
 
 def test_off_removes_ug_hook_when_reconcile_fails_without_shifting(home, monkeypatch):

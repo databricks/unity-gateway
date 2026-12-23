@@ -339,6 +339,38 @@ def _verify_reconciled_hooks(
             raise RuntimeError("Codex did not confirm hook approval cleanup")
 
 
+_NATIVE_CLIENT_ERRORS = (
+    OSError,
+    RuntimeError,
+    ValueError,
+    KeyError,
+    TypeError,
+    subprocess.TimeoutExpired,
+)
+
+
+class HookTrustStateUnknownError(RuntimeError):
+    """Codex may have applied a hooks.state write that hooks.json does not match."""
+
+
+def _version_if_write_applied(request, config_path, old_state, new_state, write_exc) -> str:
+    # Codex can apply the write and then lose its reply (timeout, closed pipe).
+    unknown = HookTrustStateUnknownError(
+        "Codex may have updated hook trust state without confirming it, and hooks.json is "
+        "unchanged. Recheck Desktop Settings > Hooks because hook trust or disabled flags may "
+        "now apply to a different hook."
+    )
+    try:
+        state, version = _read_user_hook_state(request, config_path)
+    except _NATIVE_CLIENT_ERRORS as read_exc:
+        raise unknown from read_exc
+    if state == new_state:
+        return version
+    if state == old_state:
+        raise write_exc
+    raise unknown from write_exc
+
+
 @contextmanager
 def reconcile_pre_tool_use(
     path,
@@ -367,16 +399,22 @@ def reconcile_pre_tool_use(
             wrote_state = False
             written_version = None
             if new_state != old_state:
-                result = request(
-                    "config/value/write",
-                    {
-                        "keyPath": "hooks.state",
-                        "value": new_state,
-                        "mergeStrategy": "replace",
-                        "filePath": str(config_path),
-                        "expectedVersion": version,
-                    },
-                )
+                try:
+                    result = request(
+                        "config/value/write",
+                        {
+                            "keyPath": "hooks.state",
+                            "value": new_state,
+                            "mergeStrategy": "replace",
+                            "filePath": str(config_path),
+                            "expectedVersion": version,
+                        },
+                    )
+                except _NATIVE_CLIENT_ERRORS as write_exc:
+                    applied_version = _version_if_write_applied(
+                        request, config_path, old_state, new_state, write_exc
+                    )
+                    result = {"status": "ok", "version": applied_version}
                 if result.get("status") != "ok":
                     raise RuntimeError("Codex did not confirm hook approval cleanup")
                 wrote_state = True
@@ -405,7 +443,7 @@ def reconcile_pre_tool_use(
         TypeError,
         subprocess.TimeoutExpired,
     ) as exc:
-        if body_failed:
+        if body_failed or isinstance(exc, HookTrustStateUnknownError):
             raise
         if verifying:
             # Both files are already written and consistent, so failing would only hide that.
