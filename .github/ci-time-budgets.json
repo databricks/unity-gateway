@@ -2181,6 +2181,38 @@
         "limited_sample": false,
         "total_only": 0
       },
+      "integration/copilot-native-config/Managed config · Copilot · Linux": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C2605",
+        "run_ids": [
+          51317786675,
+          51320519970,
+          51323317623
+        ],
+        "p50": {
+          "setup": 15.0,
+          "run": 23.0,
+          "total": 38.0
+        },
+        "p95": {
+          "setup": 23.0,
+          "run": 25.0,
+          "total": 48.0
+        },
+        "p99": {
+          "setup": 23.0,
+          "run": 25.0,
+          "total": 48.0
+        },
+        "observed_max": {
+          "setup": 23.0,
+          "run": 25.0,
+          "total": 48.0
+        },
+        "limited_sample": true,
+        "total_only": 0
+      },
       "integration/copilot-seat/Full journeys · Copilot seat relay · Linux": {
         "samples": 3,
         "distinct_runs": 3,
