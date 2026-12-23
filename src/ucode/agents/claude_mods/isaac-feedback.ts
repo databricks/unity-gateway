@@ -405,8 +405,8 @@ async function openAutoRoutingOff(
     state.turnOff = true;
     const result = await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory, manualModel);
     if (result === 'placed') return;
-    // A newer report owns the screen; end this request without a failure message.
-    if (result === 'superseded') return '';
+    // A newer report or the person's own Escape ended this request; neither is a failure.
+    if (result === 'superseded' || result === 'cancelled') return '';
   } catch (error) {
     // No reason was collected, so leave routing unchanged.
     failure = error;
@@ -530,7 +530,7 @@ export function registerIsaacFeedback(
     }
     return next(e);
   });
-  on('session.end', async ($, e, next) => {
+  on('session.end', ($, e, next) => {
     const id = state.formPlaced ? (state.paneId ?? FEEDBACK_PANE) : undefined;
     state.sessionEpoch++;
     state.lastPromptId = undefined;

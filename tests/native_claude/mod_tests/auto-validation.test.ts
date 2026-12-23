@@ -846,9 +846,33 @@ test('Cancel during feedback preparation abandons the Auto-off request and its u
   expect(session.targets).toEqual([]);
   expect(session.uploadStarted()).toBe(false);
   expect(session.logs.join('\n')).not.toContain('Could not turn Smart Router off');
+  expect(session.toasts).toEqual([]);
   expect(session.offAttempts()).toBe(0);
   expect(session.selected()).toBe(AUTO_ALIAS);
   expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+});
+
+test('Escape while the Auto form is opening ends the report without a failure toast', async () => {
+  const started = deferred();
+  const placement = deferred();
+  const session = autoFeedbackSession({placePane:async id => {
+    if (id === 'auto-main') { started.resolve(); await placement.promise; }
+    return true;
+  }});
+  await session.start();
+  await session.prompt('task-a');
+  const opening = session.leaveAuto();
+  try {
+    await waitForStart(started.promise, 'Auto feedback pane open');
+    await session.closePane('auto-main');
+  } finally {
+    placement.resolve();
+    await opening;
+  }
+  expect(session.toasts).toEqual([]);
+  expect(session.panes.has('auto-main')).toBe(false);
+  expect(session.targets).toEqual([]);
+  expect(session.offAttempts()).toBe(0);
 });
 
 test('leaving Auto starts a new report after a failed manual feedback form', async () => {
@@ -1227,7 +1251,8 @@ for (const [replacement, outcome] of [
     else expect(result.text ?? '').toContain('/isaac-feedback');
     expect(session.panes.has('smart-router-feedback')).toBe(replacement === 'open');
     expect(session.targets).toEqual(replacement === 'submitted' ? ['task-b'] : []);
-    expect(session.toasts.length).toBe(replacement === 'submitted' ? 1 : 0);
+    if (replacement === 'submitted') expect(session.toasts.join('\n')).toContain('Feedback submitted successfully');
+    else expect(session.toasts).toEqual([]);
     expect(session.selected()).toBe(AUTO_ALIAS);
     if (replacement === 'open') {
       await session.submit('smart-router-feedback');
