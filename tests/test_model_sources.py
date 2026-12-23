@@ -155,6 +155,3 @@ class TestOpenCodeFamilySchemaWildcards:
         assert seen == ["main.default"]
         assert models == ["main.default.claude-sonnet-5-5", "main.default.gpt-5-5"]
         assert live == {"main.default.*": models}
-
-    def test_kilo_and_opencode_are_expandable_tools(self):
-        assert {"kilo", "opencode"} <= set(model_sources.SCHEMA_MODEL_CATALOGS)

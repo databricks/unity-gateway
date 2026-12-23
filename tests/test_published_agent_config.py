@@ -41,12 +41,19 @@ def _wire(config: dict) -> dict:
     return config
 
 
-def _raw_config(*, claude_config: dict | None = None, codex_config: dict | None = None) -> dict:
+def _raw_config(
+    *,
+    claude_config: dict | None = None,
+    codex_config: dict | None = None,
+    kilo_config: dict | None = None,
+) -> dict:
     agents = []
     if claude_config is not None:
         agents.append({"agent": "CODING_AGENT_CLAUDE_CODE", "config": _wire(claude_config)})
     if codex_config is not None:
         agents.append({"agent": "CODING_AGENT_CODEX", "config": _wire(codex_config)})
+    if kilo_config is not None:
+        agents.append({"agent": "CODING_AGENT_KILO", "config": _wire(kilo_config)})
     return {"default_agent": "CODING_AGENT_CLAUDE_CODE", "enabled_agents": agents}
 
 
@@ -917,6 +924,13 @@ class TestRun:
         for tool in ("claude", "codex"):
             monkeypatch.setitem(model_sources_mod.SCHEMA_MODEL_CATALOGS, tool, catalog(tool))
             monkeypatch.setitem(model_sources_mod.PROVIDER_MODEL_CATALOGS, tool, catalog(tool))
+        # Kilo's schema and provider wildcards both come from the stub, never the network.
+        monkeypatch.setitem(model_sources_mod.SCHEMA_MODEL_CATALOGS, "kilo", catalog("kilo"))
+        monkeypatch.setattr(
+            model_sources_mod,
+            "list_provider_service_models",
+            lambda workspace, token, name, _provider_type: catalog("kilo")(workspace, token, name),
+        )
         return tokens
 
     def test_wildcard_sources_are_written_as_concrete_models(self, monkeypatch, writes):
@@ -943,6 +957,16 @@ class TestRun:
         ]
         assert "*" not in json.dumps(doc["modelPicker"])
         assert saved[0][0][1] == raw
+
+        # Kilo's published run writes the expanded wildcards into its provider allow-list. The
+        # "claude-x" id has no recognizable family, so the bucketing leaves it out (as it does for
+        # every unclassifiable model), and only the two system.ai models reach the whitelist.
+        kilo_raw = _raw_config(kilo_config={"models": {"sources": sources}})
+        _run(kilo_raw, agents=["kilo"])
+        kilo_path = managed_files_mod.KILO_SYSTEM_CONFIG_PATHS[managed_files_mod.OS.LINUX]
+        allow_list = json.loads(written[kilo_path])["provider"]["databricks-anthropic"]
+        assert allow_list == {"whitelist": models[:2]}
+        assert "*" not in written[kilo_path]
 
     def test_family_pins_name_listed_models(self, monkeypatch, writes):
         written, _saved = writes
@@ -2531,9 +2555,84 @@ class TestOrdinaryKiloNativeConfig:
         assert "Could not write managed Kilo Code settings: sudo refused" in capsys.readouterr().out
 
     def test_user_scope_writes_no_machine_file(self, monkeypatch):
+        import ucode.agents as agents_mod
+
         monkeypatch.setattr(managed_files_mod, "_config_scope", "user")
         assert not machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
         assert not self.path().exists()
+        # A list-bearing policy writes no allow-list under --user either.
+        assert not machine.reconcile_kilo_native_config(self.listed_state(self.LISTED))
+        assert not self.path().exists()
+
+        # A filter-only file, such as an earlier run left, doesn't block --user ...
+        allow_list = {"provider": {"databricks-anthropic": {"whitelist": ["system.ai.claude-x"]}}}
+        self.path().parent.mkdir(parents=True, exist_ok=True)
+        self.path().write_text(json.dumps(allow_list))
+        agents_mod.refuse_user_scope_over_managed_files(["kilo"])
+        # ... but a gateway option under a Databricks provider does.
+        gateway_override = {
+            "provider": {
+                "databricks-anthropic": {
+                    "whitelist": ["system.ai.claude-x"],
+                    "options": {"baseURL": "https://elsewhere"},
+                }
+            }
+        }
+        self.path().write_text(json.dumps(gateway_override))
+        with pytest.raises(RuntimeError, match="Kilo Code managed settings exist"):
+            agents_mod.refuse_user_scope_over_managed_files(["kilo"])
+
+    @pytest.mark.parametrize(
+        ("mode", "expected"),
+        [
+            ("deny-all", "offers no Databricks models"),
+            ("stale-nonempty", "still holds an earlier allow-list"),
+            ("not-installed", "your discovered models stay available"),
+        ],
+    )
+    def test_unservable_warning_says_no_models_only_when_the_allow_list_is_installed(
+        self, capsys, mode, expected
+    ):
+        # Without a deny-all allow-list Kilo still serves models, so the deny-all text is wrong.
+        if mode == "deny-all":
+            machine.reconcile_kilo_native_config(self.listed_state(["system.ai.gpt-oss-120b"]))
+            assert machine.opencode_family_allow_list_denies_all("kilo") is True
+        elif mode == "stale-nonempty":
+            machine.reconcile_kilo_native_config(self.listed_state(["system.ai.claude-sonnet-5-5"]))
+            assert machine.opencode_family_allow_list_installed("kilo") is True
+            assert machine.opencode_family_allow_list_denies_all("kilo") is False
+        cli_mod._warn_unservable_managed_models("kilo", ["system.ai.gpt-oss-120b"])
+        output = " ".join(capsys.readouterr().out.split())
+        assert expected in output
+
+    def test_single_agent_opencode_resolves_the_same_managed_list(self, monkeypatch):
+        # `ug configure --agent opencode` must expand the admin's wildcard and bucket it, as the
+        # bare configure does, or the developer's own models would stay in OpenCode's state.
+        import ucode.databricks as db_mod
+        from ucode.agents import model_sources
+
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_a, **_k: "tok")
+        monkeypatch.setattr(
+            model_sources,
+            "list_model_service_entries",
+            lambda *_a, **_k: ([db_mod.ModelServiceEntry("main.default.gpt-5-5")], None),
+        )
+        manifest = _manifest(
+            {
+                "enabled_agents": [
+                    {
+                        "agent": "CODING_AGENT_OPENCODE",
+                        "config": {"models": {"sources": ["main.default.*"]}},
+                    }
+                ]
+            }
+        )
+        developer_state = {
+            "workspace": WS,
+            "opencode_models": {"anthropic": ["system.ai.claude-fable-5-2"]},
+        }
+        seen = self._single_agent_configure(monkeypatch, "opencode", manifest, developer_state)
+        assert seen[0]["opencode_models"] == {"openai": ["main.default.gpt-5-5"]}
 
     @staticmethod
     def listed_state(sources: list[str], managed_config: dict | None = None) -> dict:
@@ -2556,6 +2655,31 @@ class TestOrdinaryKiloNativeConfig:
         "system.ai.gemini-3-1-pro",
         "system.ai.kimi-k3-1-pro",
     ]
+
+    @staticmethod
+    def _single_agent_configure(monkeypatch, tool: str, manifest: dict, developer_state: dict):
+        """Run ``ug configure --agent <tool>`` with the workspace stubbed; return the states its
+        writer received. The machine-wide Kilo reconcile still runs for real."""
+        import ucode.agents as agents_mod
+        from ucode.agents import opencode_family
+
+        seen: list[dict] = []
+
+        def write(_settings, state, *_args, **_kwargs):
+            seen.append(state)
+            return state, "token"
+
+        monkeypatch.setattr(
+            cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [developer_state]
+        )
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (manifest, False))
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **k: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a, **k: None)
+        monkeypatch.setattr(agents_mod, "check_gateway_endpoint", lambda *a, **k: True)
+        monkeypatch.setattr(opencode_family, "write_tool_config", write)
+        cli_mod._setup_single_agent([(WS, None)], tool, apply_managed=True)
+        return seen
 
     def test_the_admin_list_is_written_as_each_providers_whitelist(self):
         machine.reconcile_kilo_native_config(self.listed_state(self.LISTED, {"share": "disabled"}))
@@ -2588,8 +2712,6 @@ class TestOrdinaryKiloNativeConfig:
         # A bare `ug configure` installs the allow-list from the state it resolves for Kilo. The
         # single-agent `ug configure --agent kilo` path must resolve the same managed config, or
         # its native write withdraws the list the bare run installed.
-        import ucode.agents as agents_mod
-        from ucode.agents import opencode_family
         from ucode.managed_resolve import resolve_state
 
         # `ug configure` is the only run that writes the machine file, and it sets this flag first.
@@ -2606,19 +2728,7 @@ class TestOrdinaryKiloNativeConfig:
             "workspace": WS,
             "opencode_models": {"anthropic": ["system.ai.claude-fable-5-2"]},
         }
-        monkeypatch.setattr(
-            cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [developer_state]
-        )
-        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (manifest, False))
-        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **k: None)
-        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
-        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a, **k: None)
-        monkeypatch.setattr(agents_mod, "check_gateway_endpoint", lambda *a, **k: True)
-        # Only the per-user Kilo config is stubbed; the machine-wide reconcile runs for real.
-        monkeypatch.setattr(
-            opencode_family, "write_tool_config", lambda _settings, state, *a, **k: (state, "token")
-        )
-        cli_mod._setup_single_agent([(WS, None)], "kilo", apply_managed=True)
+        self._single_agent_configure(monkeypatch, "kilo", manifest, developer_state)
 
         assert self.path().read_text() == installed
 

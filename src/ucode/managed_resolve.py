@@ -407,6 +407,28 @@ def expand_managed_model_sources(
     return managed, live_expansions
 
 
+def apply_saved_managed_model_expansions(
+    managed: dict, tool: str, expansions: dict[str, list[str]] | None
+) -> dict:
+    """Substitute previously expanded wildcard sources without making network calls."""
+    if tool not in SCHEMA_MODEL_CATALOGS or not expansions:
+        return managed
+    sources = managed_static_models(managed, tool) or []
+    if not any(is_model_source_wildcard(source) for source in sources):
+        return managed
+    expanded: list[str] = []
+    for source in sources:
+        if is_model_source_wildcard(source):
+            expanded.extend(expansions.get(source, []))
+        else:
+            expanded.append(source)
+    if not expanded:
+        return managed
+    managed = copy.deepcopy(managed)
+    set_static_model_list(managed["enabled_agents"][tool]["model_config"], expanded)
+    return managed
+
+
 def managed_default_model(managed: dict, tool: str) -> str | None:
     """Return the model the managed config wants ``tool`` to launch on, if it names one.
 
