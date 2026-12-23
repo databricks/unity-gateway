@@ -2,6 +2,9 @@
 parameters:
   - name: publisherCommit
     type: string
+  - name: requirementsFile
+    type: string
+    default: pipelines/publisher-requirements.lock
   - name: mappingFile
     type: string
     default: skills.yaml
@@ -23,13 +26,16 @@ steps:
       fi
       git init "$PUBLISHER_ROOT"
       git -C "$PUBLISHER_ROOT" remote add origin https://github.com/databricks/unity-gateway.git
-      git -C "$PUBLISHER_ROOT" fetch --depth=1 origin "$PUBLISHER_COMMIT"
-      git -C "$PUBLISHER_ROOT" checkout --detach FETCH_HEAD
+      git -C "$PUBLISHER_ROOT" fetch --filter=blob:none --no-tags origin refs/heads/main
+      git -C "$PUBLISHER_ROOT" merge-base --is-ancestor "$PUBLISHER_COMMIT" FETCH_HEAD
+      git -C "$PUBLISHER_ROOT" checkout --detach "$PUBLISHER_COMMIT"
       python -m venv "$PUBLISHER_ROOT/venv"
-      "$PUBLISHER_ROOT/venv/bin/python" -m pip install --disable-pip-version-check \
-        -r "$PUBLISHER_ROOT/actions/publish-skills/requirements.txt"
+      "$PUBLISHER_ROOT/venv/bin/python" -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: \
+        -r "$SOURCE_DIRECTORY/$REQUIREMENTS_FILE"
     displayName: Install pinned skills publisher
     env:
+      SOURCE_DIRECTORY: $(Build.SourcesDirectory)
+      REQUIREMENTS_FILE: ${{ parameters.requirementsFile }}
       PUBLISHER_COMMIT: ${{ parameters.publisherCommit }}
       PUBLISHER_ROOT: $(Agent.TempDirectory)/skills-publisher-$(System.JobId)
   - bash: |

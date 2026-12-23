@@ -54,3 +54,7 @@ It substitutes a local test token for authentication. It does not compile Azure
 YAML expressions or validate resource checks, OAuth, deployment locks, or artifacts
 on an Azure agent. Follow [Azure setup and verification](azure-pipelines.md) in a
 real Azure DevOps project for those checks.
+
+Azure installer provenance tests run the template’s Git commands against a local
+upstream, accepting main and its ancestors and rejecting malformed or unmerged
+revisions. Publisher CI installs the hashed lock and audits its exact dependency set.

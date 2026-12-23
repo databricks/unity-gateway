@@ -356,7 +356,9 @@ def test_azure_template_publish_step_over_http(api, checkout, tmp_path):
         result = subprocess.run(
             ["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30
         )
-        report = json.loads((Path(env["REPORT_DIRECTORY"]) / "report.json").read_text())
+        report_path = Path(env["REPORT_DIRECTORY"]) / "report.json"
+        assert report_path.exists(), (result.returncode, result.stdout, result.stderr)
+        report = json.loads(report_path.read_text())
         return result, report
 
     result, report = run()

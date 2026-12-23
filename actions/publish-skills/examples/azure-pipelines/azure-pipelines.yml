@@ -1,4 +1,4 @@
-# Copy this file and steps.yml beside each other in your Azure Repos repository.
+# Copy this file, steps.yml, and publisher-requirements.lock into pipelines/.
 trigger:
   branches:
     include: [main]
@@ -8,10 +8,10 @@ trigger:
 # Azure Repos PR validation is configured with a branch build-validation policy.
 pr: none
 
-parameters:
+variables:
   - name: publisherCommit
-    type: string
-    default: 77911f2a708cb5eb43ffe82f5fe7779eeba49b05
+    value: 77911f2a708cb5eb43ffe82f5fe7779eeba49b05
+    readonly: true
 
 pool:
   vmImage: ubuntu-latest
@@ -24,7 +24,7 @@ stages:
         steps:
           - template: steps.yml
             parameters:
-              publisherCommit: ${{ parameters.publisherCommit }}
+              publisherCommit: ${{ variables.publisherCommit }}
   - stage: Publish
     dependsOn: Validate
     condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
@@ -41,5 +41,5 @@ stages:
               steps:
                 - template: steps.yml
                   parameters:
-                    publisherCommit: ${{ parameters.publisherCommit }}
+                    publisherCommit: ${{ variables.publisherCommit }}
                     dryRun: false

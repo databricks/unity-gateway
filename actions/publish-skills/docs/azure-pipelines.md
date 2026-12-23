@@ -65,12 +65,25 @@ Each mapped folder contains a valid `SKILL.md` and supporting files. Replace the
 paths and targets with your own. Use separate targets for internal and external
 skills and grant consumer groups access to the appropriate skills.
 
-Copy both [azure-pipelines.yml](../examples/azure-pipelines/azure-pipelines.yml)
-and [steps.yml](../examples/azure-pipelines/steps.yml) into `pipelines/` in that
-repository. Keep them beside each other. The reusable steps download the publisher
+Copy [azure-pipelines.yml](../examples/azure-pipelines/azure-pipelines.yml),
+[steps.yml](../examples/azure-pipelines/steps.yml), and
+[publisher-requirements.lock](../examples/azure-pipelines/publisher-requirements.lock)
+into `pipelines/` in your skills repository. Keep them beside each other. The reusable steps download the publisher
 at a reviewed full commit SHA, install its pinned runtime dependencies into a
-virtual environment, and invoke its existing CLI. Update `publisherCommit` only
-after reviewing the new publisher revision. It must contain `actions/publish-skills`.
+virtual environment, and invoke its existing CLI. The publisher revision is a read-only YAML variable, not a queue-time parameter.
+Change it through a reviewed PR, together with the dependency lock when needed.
+The installer checks that the pinned commit is an ancestor of upstream `main`
+before checking it out. Commits outside that history fail before installation.
+Do not enable queue-time overrides for the publisher revision.
+
+Dependencies, including transitives, are pinned with SHA-256 hashes in
+`publisher-requirements.lock`. Installation requires matching wheel hashes.
+To refresh the lock, run `uv pip compile actions/publish-skills/requirements.txt
+--python-version 3.12 --generate-hashes --no-header --no-annotate
+-o actions/publish-skills/examples/azure-pipelines/publisher-requirements.lock`
+in a trusted Unity Gateway checkout, using your approved package index. Review
+the dependency diff, rerun the publisher tests and audit, and copy the new lock
+to the skills repository. Do not resolve dependencies dynamically in production.
 
 Update the trigger paths to include every mapped source folder. For the mapping
 above, add `.claude/skills/*` alongside `skills/*`, `skills.yaml`, and `pipelines/*`.
