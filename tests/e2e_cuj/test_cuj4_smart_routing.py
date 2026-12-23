@@ -1480,11 +1480,14 @@ class TestCujSmartRouting(BaseCujTest):
         assert case.observation.turn is not None
         assert case.task.value in case.observation.turn.answer
 
-    def test_managed_smart_routing_orchestrates_claude_without_routing_the_first_prompt(
+    def test_managed_smart_routing_orchestrates_claude_with_a_per_prompt_route(
         self, completed_smart_routing_runs
     ):
+        """The managed default's per-prompt route makes a routes:select for this turn only."""
         case = completed_smart_routing_runs.no_model_override[CLAUDE]
-        assert not [request for request in case.requests if request.path == ROUTING_PATH]
+        routes = [request for request in case.requests if request.path == ROUTING_PATH]
+        assert routes
+        assert all(case.task.prompt in route.payload["task"]["prompt"] for route in routes)
         assert ORCHESTRATOR_CONTEXT.encode() in case.inference_request.body
 
     def test_managed_smart_routing_orchestrates_codex_without_routing_the_first_prompt(

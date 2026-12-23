@@ -280,7 +280,13 @@ class TestModelSources(BaseCujTest):
             tui.exit_normally()
         task.assert_completed(session, CLAUDE)
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, CLAUDE_SONNET_MODEL_SERVICE)
-        _assert_no_routes(recorder, checkpoint)
+        # The managed default's per-prompt route may select for this turn; the custom default
+        # still serves it, as asserted above.
+        assert all(
+            task.prompt in request.payload["task"]["prompt"]
+            for request in recorder.requests_after(checkpoint)
+            if request.path == ROUTING_PATH
+        )
 
     @pytest.mark.codex
     @pytest.mark.tui

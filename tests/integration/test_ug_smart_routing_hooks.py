@@ -457,10 +457,10 @@ CLAUDE_SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
 def _subagent_display_shown(config_version) -> bool:
     """Whether the version shows the child's model row in the main TUI.
 
-    The managed default is subagent_orch_savings_v0_blind_subagent_model, which hides it; the audited decision and the
-    recorded gateway traffic still prove the routing.
+    Every exercised version, including the managed default subagent_orch_v0_router_policies_v2,
+    shows it.
     """
-    return config_version != MANAGED_DEFAULT
+    return True
 
 
 CODEX_SMART_ROUTER_VERSIONS = pytest.mark.parametrize(

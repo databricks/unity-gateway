@@ -1207,8 +1207,8 @@ orchestrated sessions — an unknown selector is a no-op — retain
 `0` override turns the route off wherever the first-prompt hold does not already own the
 prompt; on a first-prompt-routing preset the hold keeps routing, and the override only
 keeps the native verdict's no-spawning instruction. Select a revision without the
-per-prompt route to keep the standing workflow. Managed routing still selects savings
-v1 by default. Launch the shipped opt-in with
+per-prompt route to keep the standing workflow. Managed routing selects
+`subagent_orch_v0_router_policies_v2` by default, which carries the per-prompt route. Launch the shipped opt-in with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
 or `ug claude`.
 
