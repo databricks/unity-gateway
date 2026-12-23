@@ -25,6 +25,10 @@ stages:
           - template: steps.yml
             parameters:
               publisherCommit: ${{ variables.publisherCommit }}
+  # REQUIRED outside YAML before using this pipeline: configure Branch control
+  # checks on BOTH the uc-skills-production variable group and environment,
+  # allowing only protected refs/heads/main. The condition below is not a secret
+  # boundary: PR authors can edit YAML. See docs/azure-pipelines.md, section 2.
   - stage: Publish
     dependsOn: Validate
     condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))

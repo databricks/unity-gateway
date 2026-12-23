@@ -323,8 +323,8 @@ def test_lowercase_proxies_do_not_escape_local_fixture(
     assert result.returncode == 0, (result.stderr, report)
 
 
-def test_azure_template_publish_step_over_http(api, checkout, tmp_path):
-    """Exercise the actual Bash payload; Azure scheduling/auth is a hosted check."""
+def test_azure_template_payload_with_fixture_pat(api, checkout, tmp_path):
+    """Test Bash/SDK payload with a fixture PAT; Azure OAuth M2M is unverified."""
     import yaml
 
     runtime_python = os.environ.get("PUBLISHER_TEST_PYTHON")
