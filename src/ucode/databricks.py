@@ -104,12 +104,14 @@ _TOKEN_CACHE_LOCK_MARKERS = ("cache update", "exit status 45")
 _TOKEN_FETCH_MAX_ATTEMPTS = 4
 # Only explicit credential refusals justify a negative memo; unknown CLI errors
 # can be network, VPN, or service failures that the next call should retry.
-_TOKEN_CREDENTIAL_FAILURE_MARKERS = (
+_TOKEN_EXPIRED_MARKERS = (
     "invalid_grant",
     "invalid refresh token",
     "refresh token is invalid",
     "expired refresh token",
     "refresh token has expired",
+)
+_TOKEN_MISSING_MARKERS = (
     "no cached token",
     "no cached credentials",
     "not configured for this host",
@@ -1973,6 +1975,7 @@ class _MemoizedToken:
     # reported it (an untimed caller ran the fetch); the first timed caller that
     # reuses the token reports it and the field is cleared.
     unreported_fetch_ms: float | None = None
+    reason: Literal["expired", "missing"] | None = None
 
 
 _TOKEN_MEMO: dict[tuple[str, str | None], _MemoizedToken] = {}
@@ -2087,7 +2090,11 @@ def _take_unreported_fetch_duration(
 
 
 def _remember_token_failure(
-    key: tuple[str, str | None], error: str, *, _token_epoch: int | None = None
+    key: tuple[str, str | None],
+    error: str,
+    *,
+    reason: Literal["expired", "missing"] | None = None,
+    _token_epoch: int | None = None,
 ) -> None:
     with _TOKEN_MEMO_LOCK:
         if _token_epoch is not None and _token_epoch != _TOKEN_CACHE_EPOCH:
@@ -2097,6 +2104,7 @@ def _remember_token_failure(
             error,
             time.monotonic() + _TOKEN_MEMO_FAILURE_TTL_S,
             time.time() + _TOKEN_MEMO_FAILURE_TTL_S,
+            reason=reason,
         )
 
 
@@ -2205,7 +2213,7 @@ def _get_databricks_token_for_profile(
                     _annotate_fetched_token(memo_key, memoized)
                 return memoized.token
             if not browser_login:
-                raise DatabricksLoginRequiredError(memoized.error)
+                raise DatabricksLoginRequiredError(memoized.error, reason=memoized.reason)
 
     # The second memo check is required after waiting for another caller's
     # fetch. The lock is per workspace/profile, so unrelated profiles proceed.
@@ -2223,7 +2231,7 @@ def _get_databricks_token_for_profile(
                         _annotate_fetched_token(memo_key, memoized)
                     return memoized.token
                 if not browser_login:
-                    raise DatabricksLoginRequiredError(memoized.error)
+                    raise DatabricksLoginRequiredError(memoized.error, reason=memoized.reason)
         token_epoch = _token_cache_epoch()
         return _fetch_databricks_token_for_profile(
             workspace,
@@ -2285,12 +2293,14 @@ def _fetch_databricks_token_for_profile(
     # Treat unknown failures as transient unless the CLI explicitly identifies
     # invalid or missing credentials.
     transient_failure = True
+    reason: Literal["expired", "missing"] | None = None
     fetch_started = time.perf_counter() if record_unreported_duration else None
 
     def _fetch() -> tuple[str, float | None, str]:
         """Return (access_token, lifetime_s, diagnostics). token is '' on failure."""
-        nonlocal transient_failure
+        nonlocal transient_failure, reason
         transient_failure = True
+        reason = None
         try:
             result = run(
                 cmd,
@@ -2307,9 +2317,11 @@ def _fetch_databricks_token_for_profile(
                     return "", None, "Databricks CLI token response is not a JSON object"
                 return payload.get("access_token", ""), _token_lifetime_s(payload), ""
             diagnostics = f"{result.stderr or ''}\n{result.stdout or ''}"
-            transient_failure = not any(
-                marker in diagnostics.lower() for marker in _TOKEN_CREDENTIAL_FAILURE_MARKERS
-            )
+            if any(marker in diagnostics.lower() for marker in _TOKEN_EXPIRED_MARKERS):
+                reason = "expired"
+            elif any(marker in diagnostics.lower() for marker in _TOKEN_MISSING_MARKERS):
+                reason = "missing"
+            transient_failure = reason is None
             return "", None, diagnostics
         except (subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
             _debug("auth token", f"exception: {type(exc).__name__}: {exc}")
@@ -2374,32 +2386,20 @@ def _fetch_databricks_token_for_profile(
         _debug("auth token", "empty on first fetch; CLI has no `auth login --no-browser`")
 
     if not token:
-        error = f"Databricks CLI returned no access token for {workspace}. "
         if transient_failure:
-            error += (
+            raise RuntimeError(
+                f"Databricks CLI returned no access token for {workspace}. "
                 "Retry the request and check network connectivity or Databricks CLI diagnostics."
             )
-        else:
-            error += "Run `databricks auth login` to re-authenticate."
-            profile_name = profile or find_profile_name_for_host(workspace)
-            if profile_name:
-                error += (
-                    " The saved Databricks CLI profile may be stale or invalid. Try:\n"
-                    f"  databricks auth logout --profile {profile_name}\n"
-                    f"  databricks auth login --host {workspace} --profile {profile_name}"
-                )
-        # A forced refresh is a retry after a rejected token; its failure must not
-        # shadow an earlier token that non-forced callers may still be using.
-        if not force_refresh and not transient_failure and allow_reauth:
-            # A skipped re-auth (the speculative non-interactive fetch) must not memoize the
-            # failure: configure's own fetch then never attempts `auth login --no-browser`.
-            _remember_token_failure(memo_key, error, _token_epoch=token_epoch)
-        if transient_failure:
-            raise RuntimeError(error)
-        # The CLI identified a credential failure (`invalid_grant`, no cached credentials,
-        # ...): `databricks auth login` fixes it, so best-effort callers treat it as an
-        # expected miss instead of a hard failure.
-        raise DatabricksLoginRequiredError(error)
+        profile_name = profile or find_profile_name_for_host(workspace)
+        args = ["databricks", "auth", "login", "--host", workspace, *_profile_args(profile_name)]
+        error = _cli_login_required_message(
+            workspace, subprocess_cross_os.shell_command(args), reason
+        )
+        # A skipped or forced re-auth must not memoize the failure.
+        if not force_refresh and allow_reauth:
+            _remember_token_failure(memo_key, error, reason=reason, _token_epoch=token_epoch)
+        raise DatabricksLoginRequiredError(error, reason=reason)
     _remember_token(
         memo_key,
         token,
@@ -2557,11 +2557,25 @@ class PermissionDeniedError(RuntimeError):
     denial for a consumer."""
 
 
+def _cli_login_required_message(
+    workspace: str, command: str, reason: Literal["expired", "missing"] | None = None
+) -> str:
+    if reason == "expired":
+        prefix = f"Databricks login expired or invalid for {workspace}. Re-authenticate with:"
+    else:
+        prefix = f"No cached Databricks login for {workspace}. Sign in with:"
+    return f"{prefix}\n  {command}"
+
+
 class DatabricksLoginRequiredError(RuntimeError):
     """The Databricks CLI has no usable cached credentials for the workspace, so
     `databricks auth login` fixes it. The token fetch raises this instead of a plain
     RuntimeError when the CLI itself identified the credential failure, so best-effort
     callers can treat it as an expected miss rather than a hard failure."""
+
+    def __init__(self, *args: object, reason: Literal["expired", "missing"] | None = None) -> None:
+        super().__init__(*args)
+        self.reason = reason
 
 
 class AuthTokenError(RuntimeError):

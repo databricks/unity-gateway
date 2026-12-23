@@ -40,6 +40,14 @@ class TestCustomOAuthLock:
 class TestCustomClientToken:
     @pytest.fixture(autouse=True)
     def _setup(self, tmp_path, monkeypatch):
+        import ucode.config_io as config_io_mod
+        import ucode.state as state_mod
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(tmp_path / "databrickscfg"))
+        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path / ".ucode")
+        monkeypatch.setattr(state_mod, "APP_DIR", tmp_path / ".ucode")
+        monkeypatch.setattr(state_mod, "STATE_PATH", tmp_path / ".ucode" / "state.json")
         monkeypatch.setattr(oauth.TokenCache, "BASE_PATH", str(tmp_path / "oauth"))
         monkeypatch.setenv("DATABRICKS_BEARER", "unrelated-bearer")
         monkeypatch.setattr(db_mod, "run", Mock(side_effect=AssertionError("CLI not expected")))
@@ -227,6 +235,107 @@ class TestCustomClientToken:
         assert error_labels["operation"] == metrics.DATABRICKS_LOGIN_OPERATION
         assert "sensitive server response" not in str(list(metrics_recorder.pending))
 
+    @pytest.mark.parametrize("reason", ["expired", "missing"])
+    @pytest.mark.parametrize("selector_source", ["argument", "url", "active", "none"])
+    @pytest.mark.parametrize("allow_login", [True, False])
+    def test_cli_login_hint_preserves_reason_and_selector(
+        self, monkeypatch, reason, selector_source, allow_login
+    ):
+        from ucode import workspace as workspace_mod
+
+        profile = (
+            "ug-oauth-dbc-a5d4177a-49dc.cloud.databricks.com-4f7af981-8977-4042-b90e-a5dea5b62e19"
+        )
+        monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
+        if selector_source == "active":
+            workspace_mod.activate(WS, "123")
+        host = WS + "?w=123" if selector_source == "url" else WS
+        workspace_id = "123" if selector_source == "argument" else None
+        failure = db_mod.DatabricksLoginRequiredError("original", reason=reason)
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", Mock(side_effect=failure))
+        monkeypatch.setattr(
+            db_mod, "fetch_databricks_token_without_reauth", Mock(side_effect=failure)
+        )
+        with pytest.raises(db_mod.DatabricksLoginRequiredError) as error:
+            get_custom_client_token(
+                host,
+                client_id="custom-client",
+                scopes=TEST_SCOPES,
+                profile=profile,
+                workspace_id=workspace_id,
+                allow_login=allow_login,
+            )
+        exc = error.value
+        assert exc.reason == reason
+        assert (
+            "Databricks login expired or invalid"
+            if reason == "expired"
+            else "No cached Databricks login"
+        ) in str(exc)
+        assert profile in str(exc)
+        assert "--client-id custom-client" in str(exc)
+        assert "--scopes catalog.catalogs:read" in str(exc)
+        assert "offline_access" not in str(exc)
+        assert "auth logout" not in str(exc)
+        assert ("?w=123" in str(exc)) == (selector_source != "none")
+        assert len(str(exc)) < 500
+        assert metrics.error_code(exc) == "authentication_failed"
+
+    def test_launch_token_error_uses_saved_workspace_selector(self, monkeypatch):
+        state = {
+            "workspace_id": "123",
+            "custom_oauth": {
+                "profile": "p",
+                "client_id": "cid",
+                "redirect_url": "http://localhost:8020",
+                "scopes": list(TEST_SCOPES),
+            },
+        }
+        monkeypatch.setattr(
+            custom_oauth,
+            "get_databricks_token",
+            Mock(side_effect=db_mod.DatabricksLoginRequiredError("original", reason="expired")),
+        )
+        with pytest.raises(db_mod.DatabricksLoginRequiredError) as error:
+            custom_oauth.launch_token(state, WS)
+        assert error.value.reason == "expired"
+        assert "?w=123" in str(error.value)
+        assert "--profile p --client-id cid" in str(error.value)
+
+    def test_custom_cli_login_omits_empty_api_scopes(self):
+        config = {
+            "client_id": "cid",
+            "redirect_url": "http://localhost:8020",
+            "scopes": ["offline_access"],
+        }
+        args = custom_oauth._custom_cli_login_args(WS + "?w=123", "p", config, "456")
+        assert args[args.index("--host") + 1] == WS + "?w=456"
+        assert "--scopes" not in args
+
+    @pytest.mark.parametrize("cached", [True, False])
+    def test_ensure_cli_token_preserves_login_failure(self, monkeypatch, cached):
+        config = {
+            "client_id": "cid",
+            "redirect_url": "http://localhost:8020",
+            "scopes": list(TEST_SCOPES),
+            "profile": "p",
+        }
+        monkeypatch.setattr(custom_oauth, "ensure_databricks_cli_version", lambda *_: None)
+        monkeypatch.setattr(custom_oauth, "external_bearer_configured", lambda: False)
+        monkeypatch.setattr(custom_oauth, "has_valid_databricks_auth", lambda *_: cached)
+        monkeypatch.setattr(custom_oauth, "databricks_cli_path", lambda: "databricks")
+        monkeypatch.setattr(custom_oauth, "run", lambda *_a, **_kw: None)
+        monkeypatch.setattr(
+            custom_oauth,
+            "get_databricks_token",
+            Mock(side_effect=db_mod.DatabricksLoginRequiredError("original", reason="expired")),
+        )
+        with pytest.raises(db_mod.DatabricksLoginRequiredError) as error:
+            custom_oauth.ensure_custom_oauth_cli_token(WS, config, "123")
+        assert error.value.reason == "expired"
+        assert "?w=123" in str(error.value)
+        assert "--client-id cid" in str(error.value)
+
     @pytest.mark.parametrize("scopes", [["offline_access"], ["catalog.catalogs:read"]])
     def test_api_scopes_are_required(self, scopes):
         with pytest.raises(RuntimeError, match="OAuth scopes|API OAuth scope"):
@@ -236,7 +345,15 @@ class TestCustomClientToken:
 
 class TestCustomClientCommand:
     @pytest.fixture(autouse=True)
-    def _no_production_auth(self, monkeypatch):
+    def _no_production_auth(self, monkeypatch, tmp_path):
+        import ucode.config_io as config_io_mod
+        import ucode.state as state_mod
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(tmp_path / "databrickscfg"))
+        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path / ".ucode")
+        monkeypatch.setattr(state_mod, "APP_DIR", tmp_path / ".ucode")
+        monkeypatch.setattr(state_mod, "STATE_PATH", tmp_path / ".ucode" / "state.json")
         monkeypatch.setattr(
             "ucode.cli.get_databricks_token",
             Mock(side_effect=AssertionError("Custom auth must not use production auth")),
@@ -276,8 +393,31 @@ class TestCustomClientCommand:
             scopes=["offline_access", "catalog.catalogs:read"],
             profile="saved",
             use_saved_cli_profile=False,
+            workspace_id=None,
             force_refresh=True,
         )
+
+    def test_auth_token_stderr_keeps_profile_unbroken(self, monkeypatch):
+        from rich.console import Console
+
+        profile = (
+            "ug-oauth-dbc-a5d4177a-49dc.cloud.databricks.com-4f7af981-8977-4042-b90e-a5dea5b62e19"
+        )
+        config = {
+            "client_id": "cid",
+            "redirect_url": "http://localhost:8020",
+            "scopes": list(TEST_SCOPES),
+        }
+        failure = custom_oauth.custom_cli_login_required(WS, profile, config, reason="expired")
+        monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": WS})
+        monkeypatch.setattr(cli_mod, "get_databricks_token", Mock(side_effect=failure))
+        monkeypatch.setattr("ucode.ui.err_console", Console(stderr=True, width=80))
+        result = runner.invoke(app, ["auth-token", "--profile", profile])
+        assert result.exit_code == 1
+        assert profile in result.stderr
+        assert any(profile in line for line in result.stderr.splitlines())
+        assert len(result.stderr) < 500
+        assert result.stdout == ""
 
     @pytest.mark.parametrize(
         ("options", "message"),

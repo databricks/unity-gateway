@@ -2280,6 +2280,85 @@ class TestAuthTokenUsesSavedChoices:
             },
         }
 
+    def test_saved_custom_login_error_includes_workspace_id(self, monkeypatch, tmp_path):
+        import ucode.config_io as config_io_mod
+        import ucode.state as state_mod
+        from ucode.databricks import DatabricksLoginRequiredError
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(tmp_path / "databrickscfg"))
+        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path / ".ucode")
+        monkeypatch.setattr(state_mod, "APP_DIR", tmp_path / ".ucode")
+        monkeypatch.setattr(state_mod, "STATE_PATH", tmp_path / ".ucode" / "state.json")
+        state = self._custom_oauth_state(profile="my-profile")
+        state["workspace_id"] = "123"
+        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(
+            cli_mod.custom_oauth,
+            "get_databricks_token",
+            lambda *_a, **_kw: (_ for _ in ()).throw(
+                DatabricksLoginRequiredError("original", reason="missing")
+            ),
+        )
+        result = CliRunner().invoke(cli_mod.app, ["auth-token", "--host", WS])
+        assert result.exit_code == 1
+        assert "No cached Databricks login" in result.stderr
+        assert "?w=123" in result.stderr
+        assert "--profile my-profile --client-id cid --scopes all-apis" in result.stderr
+        assert "auth logout" not in result.stderr
+
+    @pytest.mark.parametrize(
+        ("saved_host", "saved_id", "host", "matched", "selector"),
+        [
+            (WS, None, WS, True, None),
+            (WS, "123", WS + "?w=123", True, "123"),
+            (WS, "123", WS + "?w=999", False, None),
+            (WS + "?w=123", None, WS, True, "123"),
+            (WS + "?w=123", None, WS + "?w=999", False, None),
+            (WS + "?w=999", "123", WS, False, None),
+            (WS, "123", "https://other.databricks.com?w=123", False, None),
+        ],
+    )
+    def test_per_user_custom_profile_error_has_self_contained_login(
+        self, monkeypatch, tmp_path, saved_host, saved_id, host, matched, selector
+    ):
+        import ucode.config_io as config_io_mod
+        import ucode.state as state_mod
+        from ucode.databricks import DatabricksLoginRequiredError
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(tmp_path / "databrickscfg"))
+        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path / ".ucode")
+        monkeypatch.setattr(state_mod, "APP_DIR", tmp_path / ".ucode")
+        monkeypatch.setattr(state_mod, "STATE_PATH", tmp_path / ".ucode" / "state.json")
+        state = self._custom_oauth_state(profile="my-profile")
+        state["workspace"] = saved_host
+        state["workspace_id"] = saved_id
+        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "published_agent_config_used", lambda: False)
+        calls = []
+
+        def fail(workspace, profile, **kwargs):
+            calls.append((workspace, profile))
+            raise DatabricksLoginRequiredError("original", reason="expired")
+
+        monkeypatch.setattr(cli_mod, "get_databricks_token", fail)
+        result = CliRunner().invoke(
+            cli_mod.app, ["auth-token", "--host", host, "--profile", "my-profile"]
+        )
+        assert result.exit_code == 1
+        assert calls == [(host, "my-profile")]
+        if matched:
+            assert "Databricks login expired or invalid" in result.stderr
+            assert "--profile my-profile --client-id cid --scopes all-apis" in result.stderr
+            if selector:
+                assert f"?w={selector}" in result.stderr
+        else:
+            assert "original" in result.stderr
+            assert "--client-id" not in result.stderr
+        assert "auth logout" not in result.stderr
+
     def test_matching_host_uses_saved_profile(self, monkeypatch):
         calls = self._invoke(monkeypatch, {"workspace": WS, "profile": "mine"}, WS + "/")
         assert calls == [("token", "mine")]

@@ -6,12 +6,14 @@ import os
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 from urllib.parse import urlparse
 
 from ucode import metrics
 from ucode.constants import LOCALHOST, LOOPBACK_HOST
 from ucode.databricks import (
+    DatabricksLoginRequiredError,
+    _cli_login_required_message,
     build_auth_token_argv,
     clear_databricks_token_cache,
     databricks_cli_path,
@@ -28,6 +30,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
 )
 from ucode.os_compatibility.subprocess_cross_os import shell_command
 from ucode.ui import err_console, normalize_workspace_url, print_warning_err
+from ucode.workspace import split_workspace_url, workspace_id_args, workspace_key
 
 DEFAULT_REDIRECT_URL = f"http://{LOCALHOST}:8020"
 DEFAULT_CLI_SCOPES = ("offline_access", "all-apis")
@@ -147,6 +150,40 @@ def _custom_cli_profile(workspace: str, client_id: str) -> str:
     return f"ug-oauth-{urlparse(workspace).hostname}-{client_id}"
 
 
+def _custom_cli_login_args(
+    workspace: str, profile: str, config: CustomOAuthConfig, workspace_id: str | None = None
+) -> list[str]:
+    parsed = split_workspace_url(workspace)
+    args = [
+        "databricks",
+        "auth",
+        "login",
+        "--host",
+        workspace_key(parsed.host, workspace_id or parsed.workspace_id),
+        "--profile",
+        profile,
+        "--client-id",
+        config["client_id"],
+    ]
+    api_scopes = [scope for scope in config["scopes"] if scope != "offline_access"]
+    if api_scopes:
+        args += ["--scopes", ",".join(api_scopes)]
+    return args
+
+
+def custom_cli_login_required(
+    workspace: str,
+    profile: str,
+    config: CustomOAuthConfig,
+    workspace_id: str | None = None,
+    reason: Literal["expired", "missing"] | None = None,
+) -> DatabricksLoginRequiredError:
+    command = shell_command(_custom_cli_login_args(workspace, profile, config, workspace_id))
+    return DatabricksLoginRequiredError(
+        _cli_login_required_message(workspace, command, reason), reason=reason
+    )
+
+
 def ensure_custom_oauth_cli_token(
     workspace: str,
     config: CustomOAuthConfig,
@@ -168,22 +205,16 @@ def ensure_custom_oauth_cli_token(
             workspace, profile, config["client_id"], workspace_id=workspace_id
         )
     if has_valid_databricks_auth(workspace, profile):
-        return get_databricks_token(workspace, profile)
+        try:
+            return get_databricks_token(workspace, profile)
+        except DatabricksLoginRequiredError as exc:
+            raise custom_cli_login_required(
+                workspace, profile, config, workspace_id, exc.reason
+            ) from exc
     if on_login is not None:
         on_login()
-    login_args = [
-        databricks_cli_path(),
-        "auth",
-        "login",
-        "--host",
-        f"{workspace}?w={workspace_id}" if workspace_id else workspace,
-        "--profile",
-        profile,
-        "--client-id",
-        config["client_id"],
-        "--scopes",
-        ",".join(scope for scope in config["scopes"] if scope != "offline_access"),
-    ]
+    login_args = _custom_cli_login_args(workspace, profile, config, workspace_id)
+    login_args[0] = databricks_cli_path()
     try:
         metrics.mark_login()
         with metrics.measure(
@@ -195,7 +226,12 @@ def ensure_custom_oauth_cli_token(
             run(login_args, timeout=CUSTOM_OAUTH_TIMEOUT_MS // 1000)
     finally:
         clear_databricks_token_cache()
-    return get_databricks_token(workspace, profile)
+    try:
+        return get_databricks_token(workspace, profile)
+    except DatabricksLoginRequiredError as exc:
+        raise custom_cli_login_required(
+            workspace, profile, config, workspace_id, exc.reason
+        ) from exc
 
 
 class _SignInRequired(RuntimeError):
@@ -210,6 +246,7 @@ def get_custom_client_token(
     scopes: Sequence[str],
     profile: str | None = None,
     use_saved_cli_profile: bool = False,
+    workspace_id: str | None = None,
     force_refresh: bool = False,
     allow_login: bool = True,
     on_login: Callable[[], None] | None = None,
@@ -219,11 +256,19 @@ def get_custom_client_token(
     workspace = normalize_workspace_url(workspace)
     if custom_oauth_cli_enabled(config) or (use_saved_cli_profile and profile):
         profile = profile or _custom_cli_profile(workspace, config["client_id"])
-        if not allow_login:
-            from ucode.databricks import fetch_databricks_token_without_reauth
+        parsed = split_workspace_url(workspace)
+        active_id = next(iter(workspace_id_args(parsed.host)[1:]), None)
+        selected_id = workspace_id or parsed.workspace_id or active_id
+        try:
+            if not allow_login:
+                from ucode.databricks import fetch_databricks_token_without_reauth
 
-            return fetch_databricks_token_without_reauth(workspace, profile)
-        return get_databricks_token(workspace, profile, force_refresh=force_refresh)
+                return fetch_databricks_token_without_reauth(workspace, profile)
+            return get_databricks_token(workspace, profile, force_refresh=force_refresh)
+        except DatabricksLoginRequiredError as exc:
+            raise custom_cli_login_required(
+                workspace, profile, config, selected_id, exc.reason
+            ) from exc
     # `databricks.sdk` eagerly imports every service module (~0.7s); only the SDK backend needs it.
     from databricks.sdk import oauth
 
@@ -341,6 +386,7 @@ def launch_token(
             scopes=custom["scopes"],
             profile=state_cli_profile(state) if custom.get("profile") else None,
             use_saved_cli_profile=bool(custom.get("profile")),
+            workspace_id=state.get("workspace_id"),
             force_refresh=force_refresh,
             allow_login=allow_login,
             on_login=on_login,
