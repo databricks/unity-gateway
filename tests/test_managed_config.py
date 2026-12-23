@@ -198,6 +198,22 @@ class TestNormalize:
         agents = normalize_managed_config(raw)["enabled_agents"]
         assert agents["opencode"] == {"opencode": {"managed_config": {"share": "disabled"}}}
 
+    def test_github_copilot_native_config_variant(self):
+        native = {
+            "managed_settings": {"enabledPlugins": {"reviewers@corp": True}},
+            "managed_settings_json": "/Workspace/Shared/copilot.json",
+        }
+        raw = {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_GITHUB_COPILOT",
+                    "config": {"agent_native_config": {"github_copilot": native}},
+                }
+            ]
+        }
+        agents = normalize_managed_config(raw)["enabled_agents"]
+        assert agents["copilot"] == {"github_copilot": native}
+
     def test_struct_integral_floats_normalize_to_ints(self):
         # protobuf's Struct serializes every JSON number as an IEEE-754 double, so an admin's
         # integers arrive as floats. The harness configs distinguish the two (Codex's Rust parser

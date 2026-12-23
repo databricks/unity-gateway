@@ -9,7 +9,7 @@
 # Fields:
 #   path             Dotted settings path, e.g. "env.ANTHROPIC_BASE_URL".
 #   class            reserved | conditionally_reserved | default | shared_list
-#   feature          For conditionally_reserved: tracing | models | smart_routing
+#   feature          For conditionally_reserved: tracing | models | smart_routing | seat_relay
 #   in_managed_file  false: UG never writes the key into the managed file, and the admin's value
 #                    is still dropped (defaults to true).
 #   value            For default: the constant UG writes unless the admin sets the key.

@@ -3245,6 +3245,13 @@ reconciliation behavior retains existing component coverage; terminal appearance
 The opt-in live driver `tests/cloud_live.py` and the pytest suite `tests/cloud_integration/` create
 billable Sandboxes and are not part of this suite.
 
+GitHub Copilot managed-settings journeys carry the `copilot_native_config` marker and run in their
+own Linux lane, `Managed config · Copilot · Linux`, because `ug configure --global` needs sudo.
+Copilot CLI loads plugins from a managed marketplace from 1.0.110 on, so that lane pins Copilot
+CLI 1.0.128 while the other Copilot lanes keep the suite-wide version.
+`test_ug_copilot_native_config.py` creates the fixture's directory marketplace under `/opt` and
+removes it afterwards; the fixture names that fixed path.
+
 GitHub Copilot seat relay journeys carry the `copilot_seat` marker and run in their own non-blocking
 lane. They need `main.ucode.ci_e2e_copilot_seat_relay_mps`, a Model Provider Service that relays
 Copilot seats and must exist on the e2e workspace (override it with `--copilot-seat-provider`), and

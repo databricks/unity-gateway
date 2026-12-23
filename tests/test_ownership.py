@@ -37,6 +37,7 @@ class TestTables:
     def test_sections_are_the_native_config_fields(self):
         assert list(ownership.load_table("claude").sections) == ["managed_settings"]
         assert list(ownership.load_table("codex").sections) == ["requirements", "config"]
+        assert list(ownership.load_table("copilot").sections) == ["managed_settings"]
 
     def test_unknown_class_is_rejected(self):
         with pytest.raises(ValueError, match="unknown class"):
@@ -271,3 +272,23 @@ class TestCompose:
             ownership.compose(
                 self.ENTRIES, native=None, ug_values={"env": {"TRACE": "x"}}, features=set()
             )
+
+
+class TestCopilotParity:
+    """CI: the Copilot table agrees with the keys ug's per-user seat-relay writer owns."""
+
+    def test_seat_relay_keys_are_reserved_while_the_relay_is_on_and_never_written(self):
+        from ucode.agents.desktop import copilot_inference_url
+
+        entries = {
+            entry.dotted: entry
+            for entry in ownership.load_table("copilot").section("managed_settings")
+        }
+        for key in (copilot_inference_url.URL_KEY, copilot_inference_url.AUTH_PROVIDER_KEY):
+            entry = entries[key]
+            assert (entry.cls, entry.feature) == (ownership.CONDITIONALLY_RESERVED, "seat_relay")
+            assert not entry.in_managed_file
+
+    def test_no_model_key_is_owned(self):
+        entries = ownership.load_table("copilot").section("managed_settings")
+        assert not any(entry.path[0] == "model" for entry in entries)

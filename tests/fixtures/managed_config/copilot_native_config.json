@@ -1,0 +1,36 @@
+{
+  "spec_version": 1,
+  "default_agent": "CODING_AGENT_GITHUB_COPILOT",
+  "enabled_agents": [
+    {
+      "agent": "CODING_AGENT_GITHUB_COPILOT",
+      "config": {
+        "models": {
+          "model_services": [
+            "system.ai.claude-haiku-4-5"
+          ]
+        },
+        "default_models": {
+          "default_model": "system.ai.claude-haiku-4-5"
+        },
+        "agent_native_config": {
+          "github_copilot": {
+            "managed_settings": {
+              "extraKnownMarketplaces": {
+                "ug-native": {
+                  "source": {
+                    "source": "directory",
+                    "path": "/opt/ug-integration-copilot-marketplace"
+                  }
+                }
+              },
+              "enabledPlugins": {
+                "ug-reviewers@ug-native": true
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

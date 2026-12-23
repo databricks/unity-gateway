@@ -156,6 +156,10 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
         overrides[f"{tool}_otel_tracing"] = True
     if tool == "copilot" and _agent_entry(managed, tool).get("vscode_integration_enabled") is False:
         overrides["copilot_vscode_integration"] = False
+    if tool == "copilot" and native_config_section(
+        _agent_entry(managed, tool), "github_copilot", "managed_settings"
+    ):
+        overrides["copilot_native_config_manifest"] = managed
     if tool == "claude":
         claude_entry = _agent_entry(managed, tool)
         if settings := claude_native_settings(claude_entry):

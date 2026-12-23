@@ -1742,6 +1742,19 @@ class TestConfigureToolUserScope:
         out = " ".join(capsys.readouterr().out.split())
         assert f"for {agents_mod.TOOL_SPECS['kilo']['display']} (machine-wide only)" in out
 
+    def test_user_scope_note_names_copilot_native_config(self, capsys):
+        managed_files.set_config_scope("user")
+        managed = {
+            "enabled_agents": {
+                "copilot": {"github_copilot": {"managed_settings": {"model": "gpt-6"}}},
+            }
+        }
+        agents_mod.note_user_scope_over_managed_config(
+            "https://ws.example.com", managed, tools=["copilot"]
+        )
+        out = " ".join(capsys.readouterr().out.split())
+        assert f"for {agents_mod.TOOL_SPECS['copilot']['display']} (machine-wide only)" in out
+
     def test_managed_config_warns_in_user_scope(self, capsys):
         managed_files.set_config_scope("user")
         agents_mod.note_user_scope_over_managed_config(

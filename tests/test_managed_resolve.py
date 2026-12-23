@@ -656,6 +656,19 @@ class TestManagedStateOverrides:
             "kilo_native_config_manifest": managed,
         }
 
+    def test_copilot_gets_its_native_config_manifest_only_with_managed_settings(self):
+        managed = {
+            "enabled_agents": {
+                "copilot": {
+                    "github_copilot": {"managed_settings": {"enabledPlugins": {"a@b": True}}}
+                }
+            }
+        }
+        assert managed_state_overrides(managed, "copilot") == {
+            "copilot_native_config_manifest": managed,
+        }
+        assert managed_state_overrides({"enabled_agents": {"copilot": {}}}, "copilot") == {}
+
     def test_opencode_buckets_are_usable_by_its_own_writer(self):
         managed = {
             "enabled_agents": {

@@ -685,8 +685,8 @@ def _carries_admin_native_settings(managed: dict, tool: str) -> bool:
     """Whether ``tool``'s published config carries admin native settings, machine-wide only.
 
     Matches the writers' readers: Claude's managed settings (``agent_native_settings`` or the
-    ``claude_code`` variant), Codex's ``codex`` variant, Kilo's ``kilo`` variant and OpenCode's
-    ``opencode`` variant; no other agent has any.
+    ``claude_code`` variant), Codex's ``codex`` variant, Kilo's ``kilo`` variant, OpenCode's
+    ``opencode`` variant and Copilot's ``github_copilot.managed_settings``; no other agent has any.
     """
     entry = ((managed.get("enabled_agents") or {}).get(tool)) or {}
     if tool == AGENT_CLAUDE:
@@ -700,6 +700,10 @@ def _carries_admin_native_settings(managed: dict, tool: str) -> bool:
     if tool in ("kilo", "opencode"):
         native = entry.get(tool)
         return isinstance(native, dict) and bool(native)
+    if tool == AGENT_COPILOT:
+        from ucode.managed_resolve import native_config_section
+
+        return bool(native_config_section(entry, "github_copilot", "managed_settings"))
     return False
 
 

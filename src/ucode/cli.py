@@ -1785,6 +1785,8 @@ def _configure_workspace_command(
         _withdraw_kilo_native_config()
     if "opencode" not in managed_tools:
         _withdraw_opencode_native_config()
+    if AGENT_COPILOT not in managed_tools:
+        _withdraw_copilot_native_config()
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
         if selected_tools is not None:
@@ -2531,7 +2533,7 @@ def revert() -> int:
         # while they remain.
         claude_managed_result = codex_managed_result = kilo_managed_result = (
             opencode_managed_result
-        ) = workspace_policy_result = (
+        ) = copilot_managed_result = workspace_policy_result = (
             "managed, left as is"
             if published_agent_config_result == "managed, left as is"
             else "see published agent configuration"
@@ -2542,12 +2544,14 @@ def revert() -> int:
         claude_managed_result = claude_agent.revert_managed_settings()
         codex_managed_result = codex_agent.revert_managed_config()
         from ucode.published_agent_config import (
+            revert_copilot_native_config,
             revert_kilo_native_config,
             revert_opencode_native_config,
         )
 
         kilo_managed_result = revert_kilo_native_config()
         opencode_managed_result = revert_opencode_native_config()
+        copilot_managed_result = revert_copilot_native_config()
         workspace_policy_result = revert_machine_policy()
     from ucode.agents import vscode
 
@@ -2593,9 +2597,11 @@ def revert() -> int:
     _print_managed_revert_result(
         "Codex", codex_managed_result, codex_agent.codex_managed_config_path()
     )
-    # No path: Kilo and OpenCode's managed files are often the administrator's own files, not ug's.
+    # No path: Kilo, OpenCode and Copilot's managed files are often the administrator's own files,
+    # not ug's.
     _print_managed_revert_result("Kilo Code", kilo_managed_result, None)
     _print_managed_revert_result("OpenCode", opencode_managed_result, None)
+    _print_managed_revert_result("GitHub Copilot", copilot_managed_result, None)
     print_kv("Unity Gateway workspace policy", workspace_policy_result)
     if published_agent_config_result is not None:
         print_kv("Published agent configuration settings", published_agent_config_result)
@@ -7101,7 +7107,8 @@ def configure(
             "keys and, on macOS, provision Claude "
             "Desktop through MDM, requesting sudo when needed. Leave per-user agent settings alone. "
             "When the workspace publishes an agent configuration, rebuild the machine-wide files "
-            "from it (see docs/admin-managed-settings-reference.md). "
+            "from it, including GitHub Copilot's managed settings "
+            "(see docs/admin-managed-settings-reference.md). "
             "Desktop MDM requires a shared runtime; without --global, Desktop writes only user-level files.",
         ),
     ] = False,
@@ -7689,7 +7696,7 @@ def _configure_global_from_agent_config(
             raise published_agent_config.ManagedRunError(
                 published_agent_config.EXIT_USAGE, "Use either --agent or --agents, not both."
             )
-        agent, agents = _drop_per_user_agents(agent, agents)
+        agent, agents = _drop_per_user_agents(agent, agents, managed_run=True)
         if agent is None and agents == "":
             # Every requested agent has only per-user settings: nothing to write but the mark.
             if not dry_run:
@@ -7734,7 +7741,8 @@ def _configure_global_from_agent_config(
         if not dry_run and from_file is None:
             # Install missing enabled agents as the merge does, before the build checks versions.
             for tool_name in selected:
-                if tool_name in enabled:
+                # Copilot's managed run writes only its policy file; each developer runs Copilot.
+                if tool_name in enabled and tool_name != AGENT_COPILOT:
                     try:
                         install_tool_binary(tool_name, strict=False)
                     except RuntimeError as exc:
@@ -7775,11 +7783,13 @@ def _configure_global_from_agent_config(
 
 # Only these agents have machine-wide settings; every other agent is configured per user.
 MACHINE_WIDE_TOOLS = ("claude", "codex")
-# The agents a `ug configure --global` managed run writes files for: Kilo and OpenCode's only
-# machine-wide files are the admin's native config and model allow-list, so they aren't in
-# MACHINE_WIDE_TOOLS. Matches `published_agent_config.MANAGED_AGENTS`, which can't be imported at
-# module load here.
+# The agents `ug configure --global` writes files for: Kilo and OpenCode's only machine-wide files
+# are the admin's native config and model allow-list, so they aren't in MACHINE_WIDE_TOOLS.
 GLOBAL_RUN_TOOLS = (*MACHINE_WIDE_TOOLS, "kilo", "opencode")
+# A managed run also writes GitHub Copilot's managed settings, which only a published agent
+# configuration supplies. Matches `published_agent_config.MANAGED_AGENTS`, which can't be imported
+# at module load here.
+MANAGED_RUN_TOOLS = (*GLOBAL_RUN_TOOLS, AGENT_COPILOT)
 
 
 def _check_machine_wide_only_request(
@@ -7848,14 +7858,20 @@ _PER_USER_AGENT_NAMES = {
     AGENT_GENIE,
     "vscode",
 }
+_MANAGED_RUN_AGENT_NAMES = {
+    name for name, tool in TOOL_ALIASES.items() if tool in MANAGED_RUN_TOOLS
+}
 
 
-def _drop_per_user_agents(agent: str | None, agents: str | None) -> tuple[str | None, str | None]:
+def _drop_per_user_agents(
+    agent: str | None, agents: str | None, *, managed_run: bool = False
+) -> tuple[str | None, str | None]:
     """Drop the agents that have only per-user settings from a ``ug configure --global`` request.
 
     ``--global`` has nothing to write for them, so they are skipped with a note rather than failing
-    the run. Returns the remaining ``(agent, agents)``; ``(None, "")`` means none remain. Unknown
-    names are kept so the usual validation reports them.
+    the run. ``managed_run`` keeps GitHub Copilot, whose managed settings a published agent
+    configuration supplies. Returns the remaining ``(agent, agents)``; ``(None, "")`` means none
+    remain. Unknown names are kept so the usual validation reports them.
     """
     if agent is not None:
         requested = [agent]
@@ -7864,12 +7880,22 @@ def _drop_per_user_agents(agent: str | None, agents: str | None) -> tuple[str | 
     else:
         return None, None
     names = [name.strip() for name in requested if name.strip()]
-    skipped = [name for name in names if name.lower() in _PER_USER_AGENT_NAMES]
+    skipped = [
+        name
+        for name in names
+        if name.lower() in _PER_USER_AGENT_NAMES
+        and not (managed_run and name.lower() in _MANAGED_RUN_AGENT_NAMES)
+    ]
     if not skipped:
         return agent, agents
+    have = (
+        "Claude Code, Codex, Kilo Code, OpenCode and GitHub Copilot"
+        if managed_run
+        else "Claude Code, Codex, Kilo Code and OpenCode"
+    )
     print_note(
         f"Skipped {', '.join(skipped)}: `ug configure --global` writes only machine-wide "
-        "settings, and only Claude Code, Codex, Kilo Code and OpenCode have them."
+        f"settings, and only {have} have them."
     )
     kept = [name for name in names if name not in skipped]
     if agent is not None:
@@ -7891,6 +7917,21 @@ def _withdraw_kilo_native_config() -> None:
         reconcile_kilo_native_config({}, announce=False)
     except RuntimeError as exc:
         print_warning(f"Could not remove managed Kilo Code settings: {exc}")
+
+
+def _withdraw_copilot_native_config() -> None:
+    """Remove the admin keys an earlier configure merged into GitHub Copilot's machine-wide
+    ``managed-settings.json``, once the workspace stops enabling Copilot. A no-op when ug never
+    wrote any.
+    """
+    if is_dry_run() or published_agent_config_used():
+        return
+    from ucode.published_agent_config import reconcile_copilot_native_config
+
+    try:
+        reconcile_copilot_native_config({}, announce=False)
+    except RuntimeError as exc:
+        print_warning(f"Could not remove managed GitHub Copilot settings: {exc}")
 
 
 def _withdraw_opencode_native_config() -> None:

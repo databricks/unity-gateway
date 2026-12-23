@@ -8603,6 +8603,58 @@ class TestConfigureAgentsSelection:
         withdraw_opencode.assert_called_once()
 
     @pytest.mark.parametrize(
+        ("flags", "skipped"),
+        [([], False), (["--global"], False), (["--user"], True)],
+        ids=["bare", "global", "user"],
+    )
+    def test_copilot_native_config_is_skipped_only_in_user_scope(self, monkeypatch, flags, skipped):
+        withdraw = MagicMock()
+        monkeypatch.setattr(cli_mod, "_withdraw_copilot_native_config", withdraw)
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
+        state = {**MINIMAL_STATE, "available_tools": []}
+        managed = {
+            "enabled_agents": {
+                "copilot": {"github_copilot": {"managed_settings": {"model": "gpt-6"}}}
+            }
+        }
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(cli_mod, "configure_shared_state", lambda *a, **k: state)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (managed, False))
+        monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda *a: True)
+        monkeypatch.setattr(cli_mod, "resolve_state", lambda _m, s, _t: dict(s))
+        monkeypatch.setattr(cli_mod, "records_for_scope", lambda *_a: [])
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "_sync_claude_cowork_plugin", lambda *a, **k: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", MagicMock(return_value=True))
+        monkeypatch.setattr(
+            cli_mod,
+            "_expand_managed_model_sources",
+            MagicMock(side_effect=lambda m, _s, _t: (m, {})),
+        )
+        configure = MagicMock(
+            side_effect=lambda s, tools, **_k: {
+                **s,
+                "available_tools": [*(s.get("available_tools") or []), *tools],
+                "last_configured_tools": list(tools),
+            }
+        )
+        monkeypatch.setattr(cli_mod, "configure_selected_tools", configure)
+        monkeypatch.setattr(cli_mod, "reconcile_managed_mcp_servers", MagicMock(return_value=[]))
+        monkeypatch.setattr(cli_mod, "reconcile_managed_skills", MagicMock(return_value=([], [])))
+
+        result = runner.invoke(
+            app, ["configure", "--workspace", "https://example.databricks.com", *flags]
+        )
+
+        output = " ".join(_strip_ansi(result.output).split())
+        assert result.exit_code == 0, output
+        assert ("Skipped its admin native settings for GitHub Copilot" in output) == skipped
+        if flags != ["--global"]:
+            withdraw.assert_not_called()
+
+    @pytest.mark.parametrize(
         "source_args",
         [["--model-location", "main.models"], ["--provider", "main.default.anthropic"]],
         ids=["model-location", "provider"],

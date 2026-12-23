@@ -7,7 +7,7 @@ script, or a fleet tool. This page lists the files, fields, exit codes, report o
 that Unity Gateway owns. For why it works this way, see
 [About admin-managed agent settings](admin-managed-settings-explained.md).
 
-The supported agents are Claude Code and Codex.
+The supported agents are Claude Code, Codex, Kilo Code, OpenCode and GitHub Copilot.
 
 `ug configure` (without `--global`) also applies agent native settings pass-through
 (`agent_native_config`), requesting sudo on Linux/macOS or administrator rights on Windows when
@@ -26,6 +26,7 @@ leaves a marker that makes subsequent runs without `--global` leave those files 
 | Codex | `/etc/codex/requirements.toml` on Linux and macOS, `C:\ProgramData\OpenAI\Codex\requirements.toml` on Windows | No |
 | Codex | `/etc/codex/config.toml` on Linux and macOS, `C:\ProgramData\OpenAI\Codex\config.toml` on Windows | Yes |
 | Codex | `/etc/codex/ug-model-catalog.json` on Linux and macOS, `C:\ProgramData\OpenAI\Codex\ug-model-catalog.json` on Windows (only for a static model list, named by `config.toml`) | Yes |
+| GitHub Copilot | `/etc/github-copilot/managed-settings.json` on Linux, `/Library/Application Support/GitHubCopilot/managed-settings.json` on macOS, `C:\Program Files\GitHubCopilot\managed-settings.json` on Windows (only when `github_copilot.managed_settings` sets a key) | No |
 | Unity Gateway | `/etc/unitygateway/managed-settings.json` on Linux and macOS, `C:\ProgramData\UnityGateway\managed-settings.json` on Windows: the saved agent configuration | — |
 | Unity Gateway | `/etc/unitygateway/agents-state.json` on Linux and macOS, `C:\ProgramData\UnityGateway\agents-state.json` on Windows: the marker file | — |
 | Unity Gateway | The recipe mod's files, in the `ucode-plugins` folder beside the Claude Code managed file: it writes the smart-router recipe to `CLAUDE_CODE_EXTRA_BODY` and tags ug's `User-Agent` in `ANTHROPIC_CUSTOM_HEADERS` with Claude's entrypoint | — |
@@ -62,6 +63,7 @@ agent configuration instead of fetching it.
 | `agent_native_config.claude_code.managed_settings` | Claude Code | `managed-settings.json` | No |
 | `agent_native_config.codex.config` | Codex | `config.toml` | Yes |
 | `agent_native_config.codex.requirements` | Codex | `requirements.toml` | No |
+| `agent_native_config.github_copilot.managed_settings` | GitHub Copilot | GitHub Copilot's `managed-settings.json` | No, except entries of `enabledPlugins` and `extraKnownMarketplaces`, which Copilot merges with the developer's |
 
 Each agent's `config` takes one `agent_native_config` object, which sets one variant named for
 the agent, such as `claude_code` or `codex`. This page shortens the paths, for example to
@@ -89,6 +91,40 @@ ownership tables below. When a Claude Code entry sets
 Each field is a JSON object. Codex fields have the same structure as the TOML file. Values are
 written as given, including `null` for Claude Code. Codex drops `null` values, because TOML has no
 `null`, and the run report lists each dropped key.
+
+### GitHub Copilot
+
+`github_copilot.managed_settings` is written into GitHub Copilot's machine-wide
+`managed-settings.json`, which Copilot CLI and the GitHub Copilot app read as policy. Unity Gateway
+writes no model or gateway key there: developers reach the gateway through `ug copilot`, and a
+managed `model` would lock every developer's model picker, so set `model` only to lock it.
+
+Copilot's custom agents (subagents) come from plugins. Register your marketplace with
+`extraKnownMarketplaces` and require its plugin with `enabledPlugins`:
+
+```json
+"agent_native_config": {
+  "github_copilot": {
+    "managed_settings": {
+      "extraKnownMarketplaces": {
+        "corp": {"source": {"source": "directory", "path": "/opt/corp/copilot-marketplace"}}
+      },
+      "enabledPlugins": {"reviewers@corp": true}
+    }
+  }
+}
+```
+
+Copilot CLI loads plugins from a managed marketplace from version 1.0.110 on; earlier versions
+register the marketplace but don't load its plugins. A plugin's agent is named
+`<plugin>:<agent>`, for example `copilot --agent reviewers:code-reviewer`.
+
+A managed run rebuilds the file from these keys. Without `--global`, `ug configure` merges them
+into the file as it does the other agents' native settings: it keeps keys it didn't write, such as
+the `copilotInferenceUrl` of Unity Gateway's seat relay, and removes the ones you drop. `--user`
+skips them. The `seat_relay` feature below is on while GitHub Copilot's `models.model_provider_service`
+relays each developer's GitHub Copilot seat. `managed_settings_json` (a workspace file) isn't read
+yet, as for the other agents.
 
 ## Command
 
@@ -306,5 +342,13 @@ Check the tables for the `ug` version that your fleet runs.
 | `providers.databricks-google` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for Gemini models. |
 | `providers.databricks-oss` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for open-weight models. |
 | `providers.databricks-openai` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for GPT models. |
+
+### GitHub Copilot: `github_copilot.managed_settings`
+
+| Key | Class | Feature | Written by Unity Gateway | Value | Note |
+| --- | --- | --- | --- | --- | --- |
+| `copilotInferenceUrl` | Reserved while a feature is on | `seat_relay` | No |  | While GitHub Copilot's provider service relays each developer's GitHub Copilot seat, Copilot's own model turns must reach Unity Gateway's seat relay, and another URL would send them past the gateway. The relay runs for each developer, so the machine-wide file doesn't name it. |
+| `copilotInferenceAuthProvider` | Reserved while a feature is on | `seat_relay` | No |  | It would replace the GitHub token Unity Gateway's seat relay needs. |
+| `allowedMcpServers` | Shared list |  | Yes |  | When you set an allowlist, Unity Gateway adds the MCP servers it registers for GitHub Copilot, as `serverName` entries. |
 
 <!-- END GENERATED OWNERSHIP TABLES -->

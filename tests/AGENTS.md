@@ -111,7 +111,8 @@ exercise.
   command forwarding, and configure/revert CUJs, plus Copilot CLI headless
   model tasks, one TUI model-switch journey, one MCP add, tool-call and revert journey,
   one OTLP trace-export journey and one managed-config journey turning off VS Code
-  (blocking Linux and Windows lane), plus Antigravity CLI configure, TUI, headless, External Models,
+  (blocking Linux and Windows lane), one managed-settings journey loading a custom agent from a
+  managed plugin marketplace (blocking Linux lane), plus Antigravity CLI configure, TUI, headless, External Models,
   MCP-tool, skill-directory, and revert journeys (blocking Linux lane), plus VS Code Copilot Chat
   configure/revert and chat journeys driven through the real VS Code window: file tasks on a
   Databricks Claude model then a GPT model in one window, a Model Provider Service model, and new
