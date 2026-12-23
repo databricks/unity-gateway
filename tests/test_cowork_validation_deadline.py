@@ -19,7 +19,9 @@ from ucode.smart_routing import route_validation
 )
 def test_validation_timeout_only_disables_a_session_owned_check(stallable_router, timeout):
     requests, url, stalls = stallable_router
-    # Trickle beyond the real validation deadline without hitting a socket-read timeout.
+    # The pace is per body byte: the ~22-byte reply trickles for ~13 s, past the real
+    # VALIDATION_TIMEOUT_SECONDS, without any single read idling long enough to time out.
+    # Only a timed-out check returns None below; a completed one would return True.
     stalls["validations"] = [0.6]
     config = {
         "workspace": url,
