@@ -247,16 +247,8 @@ def _sync_user_hook(group: dict | None, *, removal: HookRemoval = HookRemoval.OF
                     write_attempted = True
                     write_hooks()
             except (OSError, RuntimeError, ValueError) as exc:
-                if write_attempted or isinstance(
-                    exc, codex_hook_approval.HookTrustStateUnknownError
-                ):
+                if write_attempted:
                     raise
-                if not shifted_groups:
-                    # No user group shifts position, so removing UG's group preserves user trust.
-                    write_hooks()
-                    raise RuntimeError(
-                        "Could not clear Codex Desktop hook approval state."
-                    ) from exc
                 if group is None and removal is HookRemoval.REVERT:
                     write_hooks()
                     print_warning_err(
@@ -266,6 +258,14 @@ def _sync_user_hook(group: dict | None, *, removal: HookRemoval = HookRemoval.OF
                         "Desktop Settings > Hooks."
                     )
                     return True
+                if isinstance(exc, codex_hook_approval.HookTrustStateUnknownError):
+                    raise
+                if not shifted_groups:
+                    # No user group shifts position, so removing UG's group preserves user trust.
+                    write_hooks()
+                    raise RuntimeError(
+                        "Could not clear Codex Desktop hook approval state."
+                    ) from exc
                 if group is None and removal is HookRemoval.MANAGED_SWITCH:
                     raise RuntimeError(
                         "Unity Gateway left its personal routing hook in hooks.json next to the "

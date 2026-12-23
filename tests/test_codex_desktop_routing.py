@@ -1566,6 +1566,25 @@ def test_unconfirmed_trust_write_asks_to_recheck_desktop_settings(
     assert (home / "hooks.json").read_bytes() == hooks_before
 
 
+@pytest.mark.parametrize(
+    "lost_write_reply", ["after_apply_then_unreadable", "after_apply_then_changed"]
+)
+def test_revert_removes_ug_hook_when_codex_trust_state_is_unknown(
+    home, monkeypatch, lost_write_reply
+):
+    _ug_and_later_trusted_hook_home(home, monkeypatch, lost_write_reply=lost_write_reply)
+    after_group = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"][1]
+    warnings = []
+    monkeypatch.setattr(desktop, "print_warning_err", warnings.append)
+
+    codex.revert_legacy_shared_config()
+
+    assert json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"] == [after_group]
+    [warning] = warnings
+    assert "different hook" in warning
+    assert "Desktop Settings > Hooks" in warning
+
+
 def test_non_object_trust_write_reply_is_a_reported_failure(home, monkeypatch):
     request = _ug_and_later_trusted_hook_home(home, monkeypatch)
 
