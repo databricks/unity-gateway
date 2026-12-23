@@ -1585,20 +1585,27 @@ def test_revert_removes_ug_hook_when_codex_trust_state_is_unknown(
     assert "Desktop Settings > Hooks" in warning
 
 
-def test_non_object_trust_write_reply_is_a_reported_failure(home, monkeypatch):
+def test_applied_trust_write_with_a_non_object_reply_is_recovered(home, monkeypatch):
     request = _ug_and_later_trusted_hook_home(home, monkeypatch)
+    _, list_hooks, read_config = _positional_codex_client(home)
+    after_command = "echo after"
+    after_hash = {hook["command"]: hook for hook in list_hooks()}[after_command]["currentHash"]
 
     def reply_with_a_list(method, params):
         reply = request(method, params)
         return [] if method == "config/value/write" else reply
 
     monkeypatch.setattr(approval, "_native_client", lambda _: nullcontext(reply_with_a_list))
-    hooks_before = (home / "hooks.json").read_bytes()
 
-    with pytest.raises(RuntimeError, match="left its hook in hooks.json"):
-        desktop.remove_user_hook()
+    assert desktop.remove_user_hook()
 
-    assert (home / "hooks.json").read_bytes() == hooks_before
+    groups = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"]
+    assert [group["hooks"][0]["command"] for group in groups] == [after_command]
+    assert read_config()[0]["hooks"]["state"] == {
+        f"{home / 'hooks.json'}:pre_tool_use:0:0": {"trusted_hash": after_hash}
+    }
+    [after] = list_hooks()
+    assert (after["trustStatus"], after["enabled"]) == ("trusted", True)
 
 
 def test_switch_to_managed_routing_reports_the_kept_personal_hook(home, monkeypatch):

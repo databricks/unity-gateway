@@ -406,13 +406,14 @@ def reconcile_pre_tool_use(
                             "expectedVersion": version,
                         },
                     )
+                    if not isinstance(result, dict) or result.get("status") != "ok":
+                        raise RuntimeError("Codex did not confirm hook approval cleanup")
                 except _NATIVE_CLIENT_ERRORS as write_exc:
+                    # An unconfirmed reply does not mean Codex left hooks.state unchanged.
                     applied_version = _version_if_write_applied(
                         request, config_path, old_state, new_state, write_exc
                     )
                     result = {"status": "ok", "version": applied_version}
-                if not isinstance(result, dict) or result.get("status") != "ok":
-                    raise RuntimeError("Codex did not confirm hook approval cleanup")
                 wrote_state = True
                 written_version = result.get("version")
             try:
