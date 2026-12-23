@@ -18,6 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from ucode.agents.desktop.cowork_routing import active_orchestrator_context
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos"
 redact = runpy.run_path(str(SCRIPTS / "diagnostics.py"))["redact"]
 controls = runpy.run_path(str(SCRIPTS / "controls.py"))
@@ -2295,6 +2297,13 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
             json.dumps(row)
             for row in [
                 {"message": {"role": "user", "content": prompt}},
+                {
+                    "attachment": {
+                        "type": "hook_additional_context",
+                        "hookEvent": "UserPromptSubmit",
+                        "content": [active_orchestrator_context()],
+                    }
+                },
                 {
                     "message": {
                         "role": "assistant",

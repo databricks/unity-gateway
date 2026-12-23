@@ -202,6 +202,16 @@ enables then disables routing before its task; the on check additionally checks
 off/on toggles and a complete, priced `/smart-router usage` report without undercount warnings
 after the routed follow-up. Their evidence is separate.
 
+Routing evidence also checks the Smart Router Orchestrator context the UG hook delivered.
+`session-evidence.py` reads the parent transcript's non-sidechain `hook_additional_context`
+records from `UserPromptSubmit` and matches the context text ug generates
+(`cowork_routing.active_orchestrator_context()`), since Cowork's records carry no context id.
+The match is exact, skill directory included, so it holds only while the evaluator runs in
+the same UG runtime as the hook, which both runners install from the checkout. With routing on,
+a prompt must carry the active context. With routing off, none may. A fresh off task has no
+prompt hook. The macOS same-task off follow-up keeps it, so its newest prompt context must be
+`DISABLED_CONTEXT`. This record shape is undocumented Desktop transcript behavior.
+
 Every macOS Desktop launch must record current-launch `[VM:start] Startup complete`
 before an actual test prompt is submitted. Onboarding, model selection and a small
 setup-only warm-up task request startup: opening Cowork without a task produced no

@@ -222,6 +222,14 @@ def _enabled(config: dict, payload: dict) -> bool:
     )
 
 
+def active_orchestrator_context() -> str | None:
+    """The orchestrator context the Cowork hook delivers while routing is on."""
+    active = orchestrator.active_context("claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE)
+    if active is None:
+        return None
+    return f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}"
+
+
 def _orchestrator_output(payload: dict, config: dict, controls_config: dict) -> dict:
     """Honor saved controls and the session verdict without validating again."""
     context = orchestrator.DISABLED_CONTEXT
@@ -235,12 +243,10 @@ def _orchestrator_output(payload: dict, config: dict, controls_config: dict) -> 
         and _enabled(controls_config, payload)
         and verdict.get("routing_disabled") is False
     ):
-        active = orchestrator.active_context(
-            "claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE
-        )
+        active = active_orchestrator_context()
         if active is None:
             return {}
-        context = f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}"
+        context = active
         restored = f"{context}\n\n{ROUTING_CONTEXT}"
         # Compaction drops the startup note. An over-cap context would shrink to Claude's
         # 2,000-character preview, so the workflow, which supersedes the note, wins.

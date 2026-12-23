@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from ucode.agents.desktop.cowork_routing import active_orchestrator_context
+from ucode.smart_routing.orchestrator import DISABLED_CONTEXT
 from ucode.smart_routing.routing import encode_anthropic_gateway_model
 
 session_evidence = runpy.run_path(
@@ -213,6 +215,46 @@ def test_native_command_receipts_require_matching_local_execution(audit, invalid
     assert session_evidence["command_output"](row, "off") == (None if invalid else output)
 
 
+def prompt_hook_context(text, *, sidechain=False, event="UserPromptSubmit"):
+    """A redacted parent hook-context record, shaped like Cowork's (Desktop 2.1.299) session.jsonl."""
+    return {
+        "parentUuid": "prompt",
+        "isSidechain": sidechain,
+        "attachment": {
+            "type": "hook_additional_context",
+            "content": [text],
+            "hookName": event,
+            "toolUseID": "hook-redacted",
+            "hookEvent": event,
+        },
+        "rendered": [
+            {"content": f"<system-reminder>\n{event} hook additional context: [redacted]"}
+        ],
+        "renderedRole": "system",
+        "type": "attachment",
+        "uuid": "hook-context",
+        "timestamp": "2026-12-22T00:00:00.000Z",
+        "userType": "external",
+        "entrypoint": "local-agent",
+        "cwd": "/sessions/redacted",
+        "sessionId": "session-id",
+        "version": "2.1.299",
+        "gitBranch": "",
+    }
+
+
+def without_hook_contexts(records):
+    return [
+        row for row in records if row.get("attachment", {}).get("type") != "hook_additional_context"
+    ]
+
+
+def disable_routing(parent, task):
+    """Routing-off legs have no prompt hook, so they carry no orchestrator context."""
+    task["routingEnabled"] = False
+    parent[:] = without_hook_contexts(parent)
+
+
 @pytest.fixture
 def routed_evidence():
     import hashlib
@@ -252,6 +294,7 @@ def routed_evidence():
                 "agentType": "ug:ucode-route-sonnet",
             },
         },
+        prompt_hook_context(active_orchestrator_context()),
         {
             "message": {
                 "role": "assistant",
@@ -310,6 +353,87 @@ def test_native_routing_requires_correlated_models_and_a_completed_child(routed_
     assert evaluate_routing(*routed_evidence)["status"] == "passed"
 
 
+@pytest.mark.parametrize(
+    "delivered",
+    [
+        [],
+        [prompt_hook_context(DISABLED_CONTEXT)],
+        [prompt_hook_context("ACTIVE", sidechain=True)],
+        [prompt_hook_context("ACTIVE", event="SessionStart")],
+    ],
+    ids=["missing", "disabled", "sidechain", "session_start"],
+)
+def test_routing_on_requires_the_active_orchestrator_context_on_a_parent_prompt(
+    routed_evidence, delivered
+):
+    parent, children, decisions, task = routed_evidence
+    active = active_orchestrator_context()
+    for row in delivered:
+        row["attachment"]["content"] = [
+            text.replace("ACTIVE", active) for text in row["attachment"]["content"]
+        ]
+    parent[:] = [*without_hook_contexts(parent), *delivered]
+    assert evaluate_routing(parent, children, decisions, task) == {
+        "status": "failed",
+        "error": "Parent prompt lacks the active orchestrator context",
+    }
+
+
+@pytest.mark.parametrize("followup", [False, True])
+def test_routing_off_rejects_the_active_orchestrator_context(routed_evidence, followup):
+    parent, children, _, task = routed_evidence
+    active = prompt_hook_context(active_orchestrator_context())
+    disable_routing(parent, task)
+    parent[1]["toolUseResult"]["agentType"] = "general-purpose"
+    task["followup"] = followup
+    parent.append(prompt_hook_context(DISABLED_CONTEXT))
+    assert evaluate_routing(parent, children, [], task)["status"] == "passed"
+    parent.append(active)
+    assert evaluate_routing(parent, children, [], task) == {
+        "status": "failed",
+        "error": "Disabled routing still delivered the active orchestrator context",
+    }
+    active["isSidechain"] = True
+    assert evaluate_routing(parent, children, [], task)["status"] == "passed"
+
+
+def test_fresh_routing_off_needs_no_prompt_hook(routed_evidence):
+    parent, children, _, task = routed_evidence
+    disable_routing(parent, task)
+    parent[1]["toolUseResult"]["agentType"] = "general-purpose"
+    parent.append(prompt_hook_context("Unity Gateway connectors configured", event="SessionStart"))
+    assert evaluate_routing(parent, children, [], task)["status"] == "passed"
+
+
+@pytest.mark.parametrize(
+    "contexts",
+    [
+        [],
+        ["DISABLED", "Other hook context"],
+        ["DISABLED\nresume automatic delegation"],
+        ["DISABLED", "DISABLED"],
+    ],
+    ids=["missing", "superseded", "suffixed", "disabled"],
+)
+def test_same_task_off_requires_the_newest_prompt_context_to_be_disabled(routed_evidence, contexts):
+    parent, children, _, task = routed_evidence
+    disable_routing(parent, task)
+    parent[1]["toolUseResult"]["agentType"] = "general-purpose"
+    task["followup"] = True
+    parent.extend(
+        prompt_hook_context(text.replace("DISABLED", DISABLED_CONTEXT)) for text in contexts
+    )
+    parent.append(prompt_hook_context("Unrelated hook context", sidechain=True))
+    result = evaluate_routing(parent, children, [], task)
+    if contexts and contexts[-1] == "DISABLED":
+        assert result["status"] == "passed"
+    else:
+        assert result == {
+            "status": "failed",
+            "error": "Same-task off did not deliver the disabled orchestrator context",
+        }
+
+
 @pytest.mark.parametrize("requested", ["system.ai.claude-sonnet-4-6", "system.ai.gpt-6-luna", None])
 def test_native_routing_requires_the_requested_model_to_match_the_selected_route(
     routed_evidence, requested
@@ -339,7 +463,7 @@ def test_parent_and_child_share_generic_response_family_checks(
     parent, children, decisions, task = routed_evidence
     records = parent if where == "parent" else children["child"]
     for row in records:
-        if row["message"].get("role") == "assistant":
+        if row.get("message", {}).get("role") == "assistant":
             row["message"]["model"] = reported
     result = evaluate_routing(parent, children, decisions, task)
     assert result["status"] == status
@@ -379,7 +503,8 @@ def test_native_child_without_stop_reason_requires_matching_completed_handback(
     routed_evidence, routing_enabled, defect, expected_error
 ):
     parent, children, decisions, task = routed_evidence
-    task["routingEnabled"] = routing_enabled
+    if not routing_enabled:
+        disable_routing(parent, task)
     receipt = parent[1]["toolUseResult"]
     receipt["agentType"] = "general-purpose"
     child = children["child"][-1]["message"]
@@ -489,6 +614,7 @@ def test_session_selection_rejects_a_recently_rewritten_task_with_a_different_no
     routed_evidence, tmp_path, current_state
 ):
     parent, children, decisions, task = routed_evidence
+    parent = without_hook_contexts(parent)
     base_prompt = "Delegate the file read"
     task.update(
         capability="routing",
@@ -541,6 +667,7 @@ def test_session_selection_rejects_a_recently_rewritten_task_with_a_different_no
 
 def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp_path):
     parent, children, decisions, task = copy.deepcopy(routed_evidence)
+    parent = without_hook_contexts(parent)
     root = tmp_path / "sessions"
     directory = root / "account/org/run/.claude/projects/session"
     directory.mkdir(parents=True)
@@ -692,7 +819,7 @@ def test_failed_delegations_cannot_hide_invalid_decisions_or_prove_routing(route
 
 def test_disabled_routing_rejects_ug_roles_even_on_failed_extra_calls(routed_evidence):
     parent, children, decisions, task = routed_evidence
-    task["routingEnabled"] = False
+    disable_routing(parent, task)
     parent[1]["toolUseResult"]["agentType"] = "general-purpose"
     extra = copy.deepcopy(parent[0]["message"]["content"][0])
     extra.update(id="denied", input={"subagent_type": "ug:explorer"})
@@ -766,7 +893,7 @@ def test_native_routing_disabled_control_rejects_routed_roles(
     routed_evidence, agent_type, location
 ):
     parent, children, decisions, task = routed_evidence
-    task["routingEnabled"] = False
+    disable_routing(parent, task)
     parent[1]["toolUseResult"]["agentType"] = "general-purpose"
     agent_input = parent[0]["message"]["content"][0]["input"]
     agent_input["subagent_type"] = "general-purpose"
