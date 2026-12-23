@@ -19,6 +19,7 @@ import ucode.databricks as databricks_mod
 import ucode.managed_config as managed_config_mod
 import ucode.managed_files as managed_files_mod
 import ucode.published_agent_config as machine
+from tests.auth_test_helpers import isolate_auth_paths
 from ucode import entrypoint, metrics, ownership
 from ucode.agents import claude, codex
 from ucode.constants import UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR
@@ -2279,6 +2280,116 @@ class TestAuthTokenUsesSavedChoices:
                 **custom,
             },
         }
+
+    def test_saved_custom_login_error_includes_workspace_id(self, monkeypatch, tmp_path):
+        from ucode.databricks import DatabricksLoginRequiredError
+
+        isolate_auth_paths(monkeypatch, tmp_path)
+        state = self._custom_oauth_state(profile="my-profile")
+        state["workspace_id"] = "123"
+        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(
+            cli_mod.custom_oauth,
+            "get_databricks_token",
+            lambda *_a, **_kw: (_ for _ in ()).throw(
+                DatabricksLoginRequiredError("original", reason="missing")
+            ),
+        )
+        result = CliRunner().invoke(cli_mod.app, ["auth-token", "--host", WS])
+        assert result.exit_code == 1
+        assert "No cached Databricks login" in result.stderr
+        assert "?w=123" in result.stderr
+        assert "--profile my-profile --client-id cid --scopes all-apis" in result.stderr
+        assert "auth logout" not in result.stderr
+
+    @pytest.mark.parametrize(
+        ("saved_host", "saved_id", "host", "matched", "selector"),
+        [
+            (WS, None, WS, True, None),
+            (WS, "123", WS, True, "123"),
+            (WS, "123", WS + "?w=123", True, "123"),
+            (WS, "123", WS + "?w=999", False, None),
+            (WS + "?w=123", None, WS, True, "123"),
+            (WS + "?w=123", None, WS + "?w=999", False, None),
+            (WS + "?w=999", "123", WS, False, None),
+            (WS, "123", "https://other.databricks.com?w=123", False, None),
+        ],
+    )
+    def test_per_user_custom_profile_error_has_self_contained_login(
+        self, monkeypatch, tmp_path, saved_host, saved_id, host, matched, selector
+    ):
+        from ucode.databricks import DatabricksLoginRequiredError
+
+        isolate_auth_paths(monkeypatch, tmp_path)
+        state = self._custom_oauth_state(profile="my-profile")
+        state["workspace"] = saved_host
+        state["workspace_id"] = saved_id
+        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "published_agent_config_used", lambda: False)
+        calls = []
+
+        def fail(workspace, profile, **kwargs):
+            calls.append((workspace, profile))
+            raise DatabricksLoginRequiredError("original", reason="expired")
+
+        monkeypatch.setattr(cli_mod, "get_databricks_token", fail)
+        result = CliRunner().invoke(
+            cli_mod.app, ["auth-token", "--host", host, "--profile", "my-profile"]
+        )
+        assert result.exit_code == 1
+        assert calls == [(host, "my-profile")]
+        if matched:
+            assert "Databricks login expired or invalid" in result.stderr
+            assert "--profile my-profile --client-id cid --scopes all-apis" in result.stderr
+            if selector:
+                assert f"?w={selector}" in result.stderr
+        else:
+            assert "original" in result.stderr
+            assert "--client-id" not in result.stderr
+        assert "auth logout" not in result.stderr
+
+    def test_saved_custom_profile_error_is_reported_once(
+        self, monkeypatch, tmp_path, metrics_recorder
+    ):
+        from tests.conftest import metric_observations
+
+        isolate_auth_paths(monkeypatch, tmp_path)
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+        state = self._custom_oauth_state(profile="my-profile")
+        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(databricks_mod, "databricks_cli_path", lambda: "databricks")
+        monkeypatch.setattr(databricks_mod, "_auth_login_supports_no_browser", lambda _cli: False)
+        monkeypatch.setattr(
+            databricks_mod,
+            "run",
+            lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 1, "", "invalid_grant"),
+        )
+        errors = []
+        wrap = cli_mod.custom_oauth.saved_custom_login_error
+
+        def capture(*args):
+            error = wrap(*args)
+            assert metrics.already_reported(error)
+            errors.append(error)
+            return error
+
+        monkeypatch.setattr(cli_mod.custom_oauth, "saved_custom_login_error", capture)
+        result = CliRunner().invoke(
+            cli_mod.app, ["auth-token", "--host", WS, "--profile", "my-profile"]
+        )
+        assert result.exit_code == 1
+        assert "Databricks login expired or invalid" in result.stderr
+        assert "--profile my-profile --client-id cid" in result.stderr
+        assert len(errors) == 1
+        assert isinstance(errors[0].__cause__, databricks_mod.DatabricksLoginRequiredError)
+        assert metrics.already_reported(errors[0])
+        [(count, labels)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+        assert count == 1
+        assert labels["error_code"] == "authentication_failed"
+        assert labels["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
 
     def test_matching_host_uses_saved_profile(self, monkeypatch):
         calls = self._invoke(monkeypatch, {"workspace": WS, "profile": "mine"}, WS + "/")

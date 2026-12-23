@@ -3982,6 +3982,7 @@ def auth_token_cmd(
                 profile=profile,
                 # A saved custom-OAuth login lives in its CLI profile, as for a launch's token.
                 use_saved_cli_profile=saved_cli_profile is not None,
+                workspace_id=state.get("workspace_id") if uses_saved_choices else None,
                 force_refresh=force_refresh,
             )
         else:
@@ -3989,8 +3990,10 @@ def auth_token_cmd(
                 workspace, profile, force_refresh=force_refresh, browser_login=browser_login
             )
     except RuntimeError as exc:
+        if isinstance(exc, DatabricksLoginRequiredError) and client_id is None:
+            exc = custom_oauth.saved_custom_login_error(exc, workspace, profile, state)
         metrics.failure(metrics.COMMAND_OPERATION, exc)
-        print_err(str(exc))
+        sys.stderr.write(f"ERROR {exc}\n")
         raise typer.Exit(1) from None
     # Write the bare token (with trailing newline) to stdout — nothing else may
     # land on stdout or the consuming agent will treat it as part of the token.

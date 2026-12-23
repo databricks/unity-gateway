@@ -20,6 +20,7 @@ import pytest
 
 import ucode.custom_oauth as custom_oauth_mod
 import ucode.databricks as db_mod
+from tests.auth_test_helpers import isolate_auth_paths
 from tests.conftest import (
     _clear_proxy_env,
     _force_pooled,
@@ -3629,7 +3630,8 @@ class TestScrubJson:
 
 class TestGetDatabricksToken:
     @pytest.fixture(autouse=True)
-    def _fresh_databricks_cli_cache(self):
+    def _fresh_databricks_cli_cache(self, tmp_path, monkeypatch):
+        isolate_auth_paths(monkeypatch, tmp_path)
         # Real-subprocess tests below give each fake `databricks` script sole
         # ownership of PATH (see `_fake_databricks`); a resolution cached from
         # an earlier test (or a different PATH) must not leak in.
@@ -3919,7 +3921,7 @@ class TestGetDatabricksToken:
         assert "--profile" in argv
         assert argv[argv.index("--profile") + 1] == "stablebox"
 
-    def test_error_suggests_logout_when_matching_profile_exists(self, tmp_path, monkeypatch):
+    def test_error_suggests_login_when_matching_profile_exists(self, tmp_path, monkeypatch):
         profiles_json = json.dumps(
             {"profiles": [{"host": WS, "name": "example-profile", "auth_type": "databricks-cli"}]}
         )
@@ -3941,8 +3943,8 @@ class TestGetDatabricksToken:
             get_databricks_token(WS)
 
         message = str(exc_info.value)
-        assert "stale or invalid" in message
-        assert "databricks auth logout --profile example-profile" in message
+        assert "Databricks login expired or invalid" in message
+        assert "databricks auth logout" not in message
         assert f"databricks auth login --host {WS} --profile example-profile" in message
 
     def test_stale_profile_is_tried_once_and_hint_survives_memoized_failure(
@@ -3965,8 +3967,8 @@ class TestGetDatabricksToken:
         assert calls.count("auth login --help") == 1
         assert not any("--no-browser" in call for call in calls)
         for message in messages:
-            assert "stale or invalid" in message
-            assert "databricks auth logout --profile stale-profile" in message
+            assert "Databricks login expired or invalid" in message
+            assert "databricks auth logout" not in message
             assert f"databricks auth login --host {WS} --profile stale-profile" in message
 
     @pytest.mark.parametrize("stream", ["stdout", "stderr"])
@@ -3996,7 +3998,7 @@ class TestGetDatabricksToken:
         monkeypatch.setattr(db_mod, "run", fake_run)
 
         for _ in range(3):
-            with pytest.raises(RuntimeError, match="stale or invalid"):
+            with pytest.raises(RuntimeError, match="Databricks login"):
                 get_databricks_token(WS, "p")
 
         assert sum(command[1:3] == ["auth", "token"] for command in calls) == 1
@@ -4051,7 +4053,7 @@ class TestGetDatabricksToken:
 
         with pytest.raises(RuntimeError, match="no access token") as exc_info:
             get_databricks_token(WS, "p")
-        assert "stale or invalid" not in str(exc_info.value)
+        assert "Databricks login expired or invalid" not in str(exc_info.value)
         assert "auth logout" not in str(exc_info.value)
         assert "auth login" not in str(exc_info.value)
         assert get_databricks_token(WS, "p") == "recovered"
@@ -4072,7 +4074,7 @@ class TestGetDatabricksToken:
         )
         monkeypatch.setattr("os.environ", env)
 
-        with pytest.raises(RuntimeError, match="no access token"):
+        with pytest.raises(RuntimeError, match="Databricks login expired or invalid"):
             get_databricks_token(WS, "failed-help")
 
         calls = log.read_text().splitlines()
@@ -4091,7 +4093,7 @@ class TestGetDatabricksToken:
         )
         monkeypatch.setattr("os.environ", env)
 
-        with pytest.raises(RuntimeError, match="no access token"):
+        with pytest.raises(RuntimeError, match="Databricks login expired or invalid"):
             get_databricks_token(WS, "failed-reauth")
 
         calls = log.read_text().splitlines()
@@ -4231,6 +4233,49 @@ class TestGetDatabricksToken:
 
         with pytest.raises(db_mod.DatabricksLoginRequiredError, match="auth login"):
             fetch_databricks_token_untimed(WS, "spec")
+
+    @pytest.mark.parametrize(
+        ("diagnostic", "reason", "prefix"),
+        [
+            ("invalid_grant", "expired", "Databricks login expired or invalid"),
+            ("Refresh token is invalid", "expired", "Databricks login expired or invalid"),
+            ("no cached credentials", "missing", "No cached Databricks login"),
+            ("cached token has no refresh token", "missing", "No cached Databricks login"),
+            ("not configured for this host", "missing", "No cached Databricks login"),
+            (
+                "no cached credentials; invalid_grant",
+                "expired",
+                "Databricks login expired or invalid",
+            ),
+        ],
+    )
+    def test_login_failure_reason_survives_memo(self, monkeypatch, diagnostic, reason, prefix):
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            if command[-1] == "--help":
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 1, "", diagnostic)
+
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        monkeypatch.setattr(db_mod, "run", fake_run)
+        messages = []
+        for _ in range(2):
+            with pytest.raises(db_mod.DatabricksLoginRequiredError) as error:
+                get_databricks_token(WS, "p")
+            exc = error.value
+            messages.append(str(exc))
+            assert exc.reason == reason
+            assert str(exc).startswith(f"{prefix} for {WS}.")
+            assert str(exc).count("databricks auth login") == 1
+            assert f"databricks auth login --host {WS} --profile p" in str(exc)
+            assert "databricks auth logout" not in str(exc)
+            assert metrics.error_code(exc) == "authentication_failed"
+        assert messages[0] == messages[1]
+        assert sum(c[1:3] == ["auth", "token"] for c in calls) == 1
 
     def test_concurrent_same_key_misses_are_single_flight(self, monkeypatch):
         fetch_started = threading.Event()
@@ -4518,7 +4563,7 @@ class TestGetDatabricksToken:
         )
         monkeypatch.setattr("os.environ", env)
 
-        with pytest.raises(RuntimeError, match="no access token"):
+        with pytest.raises(RuntimeError, match="No cached Databricks login"):
             fetch_databricks_token_untimed(WS)
 
         # The skipped re-auth made no `auth login` call at all — not even the --help probe.
