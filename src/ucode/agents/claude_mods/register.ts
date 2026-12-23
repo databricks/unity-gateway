@@ -32,7 +32,7 @@ import {
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { createIsaacFeedbackState, discardFeedbackTargetUnlessManualReportActive, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult } from './isaac-feedback.ts';
+import { createIsaacFeedbackState, discardFeedbackTargetUnlessManualReportActive, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult, SESSION_CHANGED_MESSAGE } from './isaac-feedback.ts';
 import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
 import { registerSmartRouterDebug } from './smart-router-debug.ts';
 import {
@@ -1625,7 +1625,11 @@ export function register(on: On, options: PluginOptions): void {
             feedback.paneId = 'auto-main';
             if (!feedback.openAutoRoutingOff) throw new Error('Feedback controls are unavailable.');
             const error = await feedback.openAutoRoutingOff(request.manualModel);
-            if (manualOffRequest !== request) return;
+            if (manualOffRequest !== request) {
+              // Session cleanup drops the request first; still say why nothing was sent.
+              if (error === SESSION_CHANGED_MESSAGE) $.ui.toast(error);
+              return;
+            }
             // An empty result ends a request superseded by another report without a toast.
             if (error !== undefined) {
               feedback.paneId = undefined;

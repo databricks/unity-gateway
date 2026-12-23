@@ -2304,8 +2304,12 @@ cover these feedback behaviors:
 - Form lifecycle: Cancel, Escape and session changes end the report and upload
   nothing, including a submission still preparing; delayed history, environment
   or placement work cannot revive it or overwrite a newer report, and a report
-  superseded by another one ends without a failure message. See the
-  `cancel`, `session`, `late form`, `superseded` and `replacement` cases in both files.
+  superseded by another one ends without a failure message. Cases: `manual cancel/escape
+  during preparation prevents upload...`, `Cancel during feedback preparation abandons
+  the Auto-off request and its upload`, `a session change during Auto feedback
+  preparation says the report ended`, `a target lookup finishing after session end...`,
+  `a late form closes after its replacement finishes by ...` and `manual replacement
+  (...) ends superseded Auto preparation without a failure toast`.
 - Auto controls: retrying the same model choice or empty `/isaac-feedback` retains
   its task, including chained failures. Reselecting Auto abandons unplaced forms and
   turn-off reports while preserving placed manual reports through `/auto`,
@@ -2326,7 +2330,7 @@ placement and Isaac-process boundaries. Host closure, rejected promises and Auto
 post-command continuations use `support/registered-handlers.ts`; internal closes
 carry a simulated plugin origin. These checks make no model calls and do not
 establish native host dispatch, terminal clipping or live delivery; native
-acceptance follows step 2 of the [manual feedback checks](integration/README.md).
+acceptance follows steps 2-7 of the [manual feedback checks](integration/README.md).
 `native_claude/test_mod.py` runs the pinned Claude binary with the real Python
 control writer for a direct launch and an Omni launch with a prompt exemption.
 It preserves each test's relative path and copies `mod_tests/support/` to the temporary runner's `tests/support`.

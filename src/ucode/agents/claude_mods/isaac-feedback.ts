@@ -186,6 +186,12 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
 }
 
 class FeedbackTargetError extends Error {}
+class FeedbackSessionChangedError extends Error {}
+
+// Session cleanup can also fail an in-flight read, so a moved epoch counts as a session change.
+function sessionChanged(state: FeedbackState, sessionEpoch: number, error?: unknown): boolean {
+  return error instanceof FeedbackSessionChangedError || state.sessionEpoch !== sessionEpoch;
+}
 
 // Fixed text only: Isaac's stderr is matched, never echoed.
 export const FEEDBACK_OUTDATED_ISAAC_CAUSE = 'this isaac version does not support --inspect-target; run `isaac update`';
@@ -195,7 +201,8 @@ function feedbackCause(error: unknown): string {
 }
 
 export function discardFeedbackTargetUnlessManualReportActive(state: FeedbackState): void {
-  if (!state.turnOff && (state.formPlaced || state.submitted)) return;
+  const manualReportActive = !state.turnOff && (state.formPlaced || state.submitted);
+  if (manualReportActive) return;
   state.pendingTarget = undefined;
   // Release the abandoned request before its delayed preparation completes.
   state.formRequest = undefined;
@@ -215,7 +222,7 @@ async function prepareFeedbackTarget(
       [isaacExecutable, 'feedback', '--inspect-target', '--harness', 'claude', '--session-id', await $.session.id()],
       { timeoutMs: 10000 },
     );
-    if (state.sessionEpoch !== sessionEpoch) throw new Error('The feedback session changed.');
+    if (state.sessionEpoch !== sessionEpoch) throw new FeedbackSessionChangedError('The feedback session changed.');
     if (state.formRequest !== formRequest) return;
     if (result.exitCode !== 0) {
       const cause = unsupportedOption(result.stderr, '--inspect-target') ? FEEDBACK_OUTDATED_ISAAC_CAUSE : '';
@@ -272,7 +279,7 @@ async function submitFeedback(
       if (!target) return supersededMessage;
       promptId = target.promptId;
       env = await feedbackEnvironment($);
-      if (state.sessionEpoch !== sessionEpoch) throw new Error('The feedback session changed.');
+      if (state.sessionEpoch !== sessionEpoch) throw new FeedbackSessionChangedError('The feedback session changed.');
       if (state.formRequest !== formRequest) return supersededMessage;
       args = ['--category', 'smart-routing', '--harness', 'claude',
         '--session-id', env.CLAUDE_CODE_SESSION_ID, '--feedback-id', feedbackId, '--with-evidence',
@@ -282,7 +289,7 @@ async function submitFeedback(
   } catch (error) {
     if (state.formRequest !== formRequest) return supersededMessage;
     state.submitted = false;
-    if (state.sessionEpoch !== sessionEpoch) return SESSION_CHANGED_MESSAGE;
+    if (sessionChanged(state, sessionEpoch, error)) return SESSION_CHANGED_MESSAGE;
     return `Could not prepare feedback${feedbackCause(error)}. Nothing was uploaded; retry /isaac-feedback.`;
   }
   await closeFeedbackForm($, state).catch(() => {});
@@ -347,7 +354,7 @@ async function openFeedbackForm(
     if (state.category !== 'other') await prepareFeedbackTarget($, state, isaacExecutable, manualModel);
     if (closingPreviousPane) await closingPreviousPane;
     if (state.formRequest !== request) return interruptedResult();
-    if (state.sessionEpoch !== sessionEpoch) return 'failed';
+    if (state.sessionEpoch !== sessionEpoch) throw new FeedbackSessionChangedError('The feedback session changed.');
     $.ui.invalidate('ui.render');
     state.formPlaced = false;
     request.paneId = id;
@@ -364,7 +371,7 @@ async function openFeedbackForm(
     }
     if (state.sessionEpoch !== sessionEpoch) {
       await $.ui.close({ id });
-      return 'failed';
+      throw new FeedbackSessionChangedError('The feedback session changed.');
     }
     state.formPlaced = pane.isPlaced;
     if (pane.isPlaced) return 'placed';
@@ -383,6 +390,7 @@ async function openAutoRoutingOff(
   manualModel: string,
 ): Promise<string | undefined> {
   if (state.submitted) return 'Feedback is being prepared.';
+  const sessionEpoch = state.sessionEpoch;
   let failure: unknown;
   try {
     if (!state.readRoutingEnabled || !state.disableRouting) {
@@ -403,6 +411,7 @@ async function openAutoRoutingOff(
     // No reason was collected, so leave routing unchanged.
     failure = error;
   }
+  if (sessionChanged(state, sessionEpoch, failure)) return SESSION_CHANGED_MESSAGE;
   return `Could not open the feedback form${feedbackCause(failure)}. Retry selecting a model in /model.`;
 }
 
@@ -601,7 +610,7 @@ export function registerIsaacFeedback(
       // An unavailable form must not submit feedback or leave a delayed question.
       failure = error;
     }
-    return { text: state.sessionEpoch !== sessionEpoch ? SESSION_CHANGED_MESSAGE
+    return { text: sessionChanged(state, sessionEpoch, failure) ? SESSION_CHANGED_MESSAGE
       : `Could not open the feedback form${feedbackCause(failure)}. Retry /isaac-feedback in the Claude terminal.` };
   });
 

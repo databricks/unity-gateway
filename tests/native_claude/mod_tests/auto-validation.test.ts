@@ -5,7 +5,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from '../hooks/constants.ts';
 import { register } from '../hooks/register.ts';
-import { FEEDBACK_OUTDATED_ISAAC_CAUSE } from '../hooks/isaac-feedback.ts';
+import { FEEDBACK_OUTDATED_ISAAC_CAUSE, SESSION_CHANGED_MESSAGE } from '../hooks/isaac-feedback.ts';
 import { deferred, formComponents, formElement, registeredHandlers, waitForStart } from './support/registered-handlers.ts';
 
 // Auto routes until the route validation rejects or fails, keeps the verdict for later Auto
@@ -958,6 +958,25 @@ for (const failure of ['unplaced', 'thrown'] as const) {
     expect(session.selected()).toBe(MAIN);
   });
 }
+
+test('a session change during Auto feedback preparation says the report ended', async () => {
+  const started = deferred();
+  const history = deferred<string>();
+  const session = autoFeedbackSession({historyTarget:() => { started.resolve(); return history.promise; }});
+  await session.start();
+  const opening = session.leaveAuto();
+  try {
+    await waitForStart(started.promise, 'Auto feedback history lookup');
+    await session.end();
+  } finally {
+    history.resolve('original-task');
+    await opening;
+  }
+  expect(session.toasts).toEqual([SESSION_CHANGED_MESSAGE]);
+  expect(session.panes.has('auto-main')).toBe(false);
+  expect(session.targets).toEqual([]);
+  expect(session.offAttempts()).toBe(0);
+});
 
 for (const replacement of ['open', 'cancel', 'escape'] as const) {
   test(`manual replacement (${replacement}) ends superseded Auto preparation without a failure toast`, async () => {

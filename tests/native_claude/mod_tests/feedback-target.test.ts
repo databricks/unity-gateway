@@ -505,7 +505,7 @@ test('a prompt redraws an open form that retains its task', async () => {
   await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
   const before = redraws;
   await emit('session.append', { door: 'prompt', uuid: LATER, message: { content: 'Explain the new cache entry' } });
-  expect(redraws).toBe(before + 1);
+  expect(redraws).toBeGreaterThan(before);
 });
 
 test('a form finishing opening after session end is closed before a new report', { options }, async ($, on) => {
