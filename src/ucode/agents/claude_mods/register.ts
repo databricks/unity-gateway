@@ -28,6 +28,10 @@ import {
   SMART_ROUTER_OFF_REPLY,
   SMART_ROUTER_ON_REPLY,
   OMNI_LAUNCH_MODE,
+  SAVED_OFF_KEY_PREFIX,
+  SAVED_OFF_READ_WARNING,
+  SAVED_OFF_RESTORE_WARNING,
+  SAVED_OFF_SAVE_WARNING,
   UNSUPPORTED_MODEL_LIST_WARNING,
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
@@ -544,6 +548,29 @@ async function writeNativeOffControls($: EngineInterface): Promise<RoutingContro
   return { kind: 'unconfirmed' };
 }
 
+const savedOffKey = async ($: EngineInterface): Promise<string> => `${SAVED_OFF_KEY_PREFIX}${await $.session.id()}`;
+
+async function rememberRoutingChoice($: EngineInterface, enabled: boolean): Promise<void> {
+  try {
+    const key = await savedOffKey($);
+    if (enabled) await $.store.delete(key);
+    else await $.store.set(key, true);
+  } catch {
+    $.ui.log(SAVED_OFF_SAVE_WARNING);
+  }
+}
+
+// Whether session.start restores this conversation's saved OFF. A start of the conversation this
+// register() instance last started is a /compact, which must not re-apply it; a plugin reload
+// creates a new instance, so it re-applies a saved OFF once.
+async function savedOffDecision(
+  $: EngineInterface, lastStartedSession: string | undefined,
+): Promise<{ key: string; decision: 'restore' | 'keep' }> {
+  const key = await savedOffKey($);
+  const saved = key !== lastStartedSession && await $.store.get(key) === true;
+  return { key, decision: saved ? 'restore' : 'keep' };
+}
+
 async function setRouting(
   $: EngineInterface,
   options: PluginOptions,
@@ -813,6 +840,9 @@ export function streamRouteIo($: any) {
 }
 
 export function register(on: On, options: PluginOptions): void {
+  // The conversation whose saved OFF this instance last read: session.start also fires on /compact
+  // and plugin reload with the same id, while /resume A, B, A starts A again.
+  let lastStartedSession: string | undefined;
   const backgroundWait = new WaitState();
   registerBackgroundWait(on, backgroundWait);
   const auto: AutoPicker | undefined = options.ENABLE_SMART_ROUTER_AUTO_MODE === '1' && options.autoPicker ? JSON.parse(options.autoPicker as string) : undefined;
@@ -912,8 +942,38 @@ export function register(on: On, options: PluginOptions): void {
         await syncAutoRouting($, options, auto, routingSync);
       }
       if (launchedEnabled) {
-        const current = await readEnvironment($);
-        await setRouting($, options, isRoutingEnabled(current), false);
+        // Auto restores routing from its selected model. Only native on/off commands
+        // in ordinary routing mode keep a separate conversation preference.
+        let decision: 'restore' | 'keep' = 'keep';
+        let key: string | undefined;
+        if (!auto) {
+          try {
+            ({ key, decision } = await savedOffDecision($, lastStartedSession));
+            // A saved OFF waits for its restore below; anything else has nothing left to apply.
+            if (decision === 'keep') lastStartedSession = key;
+          } catch {
+            // Forget the previous conversation so a later start of it is not mistaken for a /compact.
+            lastStartedSession = undefined;
+            $.ui.log(SAVED_OFF_READ_WARNING);
+          }
+        }
+        let restored = false;
+        if (decision === 'restore') {
+          try {
+            // Resuming an accepted OFF choice is not another user disable or feedback submission.
+            await setRouting($, options, false, 'automatic');
+            restored = true;
+            // A failed restore clears this below, so the next start of any conversation reads its choice.
+            lastStartedSession = key;
+          } catch {
+            lastStartedSession = undefined;
+            $.ui.log(SAVED_OFF_RESTORE_WARNING);
+          }
+        }
+        if (!restored) {
+          const current = await readEnvironment($);
+          await setRouting($, options, isRoutingEnabled(current), false);
+        }
       }
     } finally {
       // After the launch write, so a disabling result cannot be overwritten by it.
@@ -1703,17 +1763,23 @@ export function register(on: On, options: PluginOptions): void {
         return result;
       };
     }
-    return next(e);
+    const result = await next(e);
+    // The OFF reply means OFF succeeded or was already in place; failures and cancels reply otherwise.
+    if (command.action === 'off' && result.text === SMART_ROUTER_OFF_REPLY) await rememberRoutingChoice($, false);
+    return result;
   });
   registerIsaacFeedback(on, feedback, options.isaacExecutable as string, options.isaacFeedbackDirectory as string);
   // Explicit off is handled above; this handler enables routing after validation.
   on('command.run', {command: 'smart-router'}, async ($, e) => {
     const validateCommand = options.validateCommand as string[] | undefined;
-    let enabled = parseSmartRouterCommand(e.args)?.action === 'on';
+    const action = parseSmartRouterCommand(e.args)?.action;
+    let enabled = action === 'on';
     try {
       const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
       if (verdict?.disabled) enabled = false;
       await setRouting($, options, enabled, 'manual');
+      // A rejected ON validation is temporary; never save it as the user's OFF choice.
+      if (action === 'on') await rememberRoutingChoice($, true);
       if (enabled && options.orchestratorInstructions) scheduleRootPublication($, auto, rootPublication);
       showStatusBand();
       if (verdict?.disabled) {

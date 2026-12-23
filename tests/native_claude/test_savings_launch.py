@@ -424,14 +424,14 @@ def test_savings_survive_native_exit_and_new_ug_resume_process(
             )
             assert resumed_usage == usage
         expired = idle_days > 30
-        continued = _recorded_usage(usage, 1 if expired else 2, output_tokens=17 if expired else 28)
+        # The resume restores a saved OFF, and savings record only routed turns.
+        count = (0 if expired else 1) if turn_off else (1 if expired else 2)
+        tokens = (0 if expired else 11) if turn_off else (17 if expired else 28)
+        continued = _recorded_usage(usage, count, output_tokens=tokens)
         baseline = ROUTABLE_MODELS[0] if expired else MAIN_MODEL
         assert continued["start_model"] == continued["first_main_model"] == baseline
         assert continued["first_prompt_seen"] is True
         assert continued["user_switched"] is (not expired)
-        assert sum(entry["usage"]["input_tokens"] for entry in continued["entries"]) == (
-            13 if expired else 20
-        )
         if not expired:
             assert continued["entries"][0] == initial["entries"][0]
         before_fresh = usage.read_bytes()

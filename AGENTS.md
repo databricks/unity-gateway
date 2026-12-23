@@ -233,6 +233,11 @@ Pass Claude's resolved launch baseline through native `pluginConfigs` options in
 launch settings. Keep the TypeScript static; toggles must not write configuration files. An explicit toggle
 may delegate the session-control write to UG's CLI, which validates and replaces that file
 atomically; the mod itself still writes no file.
+Outside Auto, native `/smart-router off` remembers the accepted OFF choice in Claude's
+plugin store by native conversation ID. Relaunching that conversation restores its controls
+without collecting feedback again; `/smart-router on` removes the saved OFF choice.
+New conversations retain their launch default. Startup and validation results must not
+be saved as explicit choices, and Auto continues to derive routing from its selected model.
 
 Codex Auto is enabled by `subagent_auto_v0` or `subagent_auto_savings_v0`. Its native `/model` Auto row
 opens a main-model selector through the session interposer. Keep the row and model changes

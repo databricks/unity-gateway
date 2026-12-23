@@ -3092,6 +3092,12 @@ The plugin test host runs without a process capability, so the mod's session-con
 is covered by the live skill-toggle journeys rather than `claude plugin test`; native
 component tests stub the subagent routing process protocol. No component
 check asserts that the launch paths withdraw the skills.
+`../native_claude/test_routing_resume.py` separately runs native commands and the real
+controls CLI across process restarts. The same conversation retains an accepted OFF
+choice without collecting feedback again; ON removes that choice, and a fresh conversation
+keeps the launch default. Auto ignores that ordinary-mode choice. It makes no model
+requests. Live routed-child behavior and the terminal resume workflow remain separate
+validation gaps.
 The TypeScript launch test also checks event/result forwarding. Separate cases cover
 denied-write rollback, invalid request bodies, disabled launches, and body-merge validation;
 no simulated subprocess success is used to claim toggle coverage.
