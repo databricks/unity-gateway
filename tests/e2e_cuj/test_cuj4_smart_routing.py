@@ -365,6 +365,7 @@ class SessionCase:
     requests: tuple[RecordedRequest, ...]
     inference_request: RecordedRequest
     inference_response: RecordedResponse
+    route_responses: tuple[RecordedResponse, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -463,6 +464,11 @@ def run_smart_routing_journeys(cuj) -> SmartRoutingSessionResults:
             requests=requests,
             inference_request=inference_request,
             inference_response=recorder.response_for(inference_request),
+            route_responses=tuple(
+                recorder.response_for(request)
+                for request in requests
+                if request.path == ROUTING_PATH
+            ),
         )
 
         task = _file_task(session, agent)
@@ -1492,6 +1498,10 @@ class TestCujSmartRouting(BaseCujTest):
         routes = [request for request in case.requests if request.path == ROUTING_PATH]
         assert routes
         assert all(case.task.prompt in route.payload["task"]["prompt"] for route in routes)
+        assert len(case.route_responses) == len(routes)
+        for response in case.route_responses:
+            assert response.status_code == 200
+            assert response.payload["route_selection"]
         body = case.inference_request.body
         assert (
             ORCHESTRATOR_CONTEXT.encode() in body

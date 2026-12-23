@@ -454,15 +454,6 @@ CLAUDE_SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
 )
 
 
-def _subagent_display_shown(config_version) -> bool:
-    """Whether the version shows the child's model row in the main TUI.
-
-    Every exercised version, including the managed default subagent_orch_v0_router_policies_v2,
-    shows it.
-    """
-    return True
-
-
 CODEX_SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
     "SMART_ROUTER_CONFIG_VERSION",
     ["subagent_orch_v0"],
@@ -777,7 +768,7 @@ def test_smart_router_routes_claude_subagent_at_launch(
                 "1+1",
                 "2",
                 routed=True,
-                subagent_display=_subagent_display_shown(SMART_ROUTER_CONFIG_VERSION),
+                subagent_display=True,
             )
             _assert_claude_calculation_requests(
                 recorder,
@@ -892,7 +883,7 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
                 "1+1",
                 "2",
                 routed=True,
-                subagent_display=_subagent_display_shown(SMART_ROUTER_CONFIG_VERSION),
+                subagent_display=True,
             )
             launch_recipe = _assert_claude_calculation_requests(
                 recorder,
@@ -936,7 +927,7 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
                 "2+2",
                 "4",
                 routed=True,
-                subagent_display=_subagent_display_shown(SMART_ROUTER_CONFIG_VERSION),
+                subagent_display=True,
             )
             _assert_claude_calculation_requests(
                 recorder,
@@ -1117,7 +1108,7 @@ def test_smart_router_managed_default_matches_codex_version_at_launch(
             "1+1",
             "2",
             routed=routing_supported,
-            subagent_display=_subagent_display_shown(MANAGED_DEFAULT),
+            subagent_display=True,
         )
         tui.exit_normally()
         transcript = "".join(tui.output)
@@ -1173,7 +1164,7 @@ def test_smart_router_managed_default_routes_supported_codex_at_launch(
             "1+1",
             "2",
             routed=True,
-            subagent_display=_subagent_display_shown(MANAGED_DEFAULT),
+            subagent_display=True,
         )
         tui.exit_normally()
         transcript = "".join(tui.output)
