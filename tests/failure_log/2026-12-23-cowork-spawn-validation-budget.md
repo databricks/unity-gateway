@@ -1,7 +1,7 @@
 - date: 2026-12-23
 - test: `tests/test_cowork_routing.py::test_spawn_validation_timeout_is_not_retried`
 - kind: caught regression
-- PR: this pull request
+- PR: #2676
 
 CI run 51450335137, Windows shard 32/64, returned the spawn timeout at 219 ms
 with no cached verdict; its deadline worker cached a timeout and disabled routing
