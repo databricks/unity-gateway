@@ -508,37 +508,6 @@ test('a prompt redraws an open form that retains its task', async () => {
   expect(redraws).toBeGreaterThan(before);
 });
 
-test('Escape while an Auto form opens returns no failure to the Auto caller', async () => {
-  // register.ts drops this result once Escape releases its request, so check the returned contract directly.
-  const handlers = registeredHandlers();
-  const state = createIsaacFeedbackState();
-  registerIsaacFeedback(handlers.on, state, options.isaacExecutable, options.isaacFeedbackDirectory);
-  const started = deferred();
-  const placement = deferred();
-  const engine: any = {
-    env: { get: async () => undefined },
-    session: { id: async () => 'feedback-session' },
-    process: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
-    ui: { open: async () => { started.resolve(); await placement.promise; return { isPlaced: true }; },
-      close: async () => ({}), invalidate: () => {}, log: () => {}, toast: () => {}, resolve: formComponents },
-  };
-  const emit = (event: string, input: any) => handlers.emit(engine, event, input);
-  await emit('session.append', { door: 'prompt', uuid: ORIGINAL, message: { content: 'A task' } });
-  await emit('session.append', { door: 'command', uuid: 'model-notice', message: { content: '' } });
-  Object.assign(state, { readRoutingEnabled: async () => true, disableRouting: async () => ({ kind: 'command-success' }),
-    cancelRoutingOff: () => {}, paneId: 'auto-main' });
-  const opening = state.openAutoRoutingOff!('system.ai.claude-opus-5');
-  let result: string | undefined;
-  try {
-    await waitForStart(started.promise, 'Auto feedback pane open');
-    await emit('ui.close', { id: 'auto-main', origin: { kind: 'person' } });
-  } finally {
-    placement.resolve();
-    result = await opening;
-  }
-  expect(result).toBe('');
-});
-
 test('a form finishing opening after session end is closed before a new report', { options }, async ($, on) => {
   const session = deferredFeedbackSession(on);
   on('session.end', () => ({ sessionId: 'feedback-session' }));

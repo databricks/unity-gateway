@@ -870,6 +870,7 @@ test('Escape while the Auto form is opening ends the report without a failure to
     await opening;
   }
   expect(session.toasts).toEqual([]);
+  expect(session.logs.join('\n')).not.toContain('Could not');
   expect(session.panes.has('auto-main')).toBe(false);
   expect(session.targets).toEqual([]);
   expect(session.offAttempts()).toBe(0);

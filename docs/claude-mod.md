@@ -420,6 +420,8 @@ feedback follows four rules:
 - A report keeps the task it started with through failed form opens, empty
   retries and later work. Choosing a non-Auto model in `/model` starts a turn-off
   report; choosing the same model again retries it, and reselecting Auto ends it.
+  Reselecting Auto also ends a manual report whose form has not opened yet, with
+  retry guidance.
 - When later work starts, the form shows an earlier-task notice and, when known,
   a prompt preview. Empty sessions report that no earlier task was found.
 - To report the latest task, cancel and reopen, enter new feedback text, or
