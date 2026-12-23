@@ -937,6 +937,7 @@ def test_native_duplicate_off_is_consumed_once(native_router, inline_feedback):
     assert popen.call_count == 2
 
 
+@pytest.mark.parametrize("method", ["turn/start", "turn/steer"])
 @pytest.mark.parametrize(
     "text,selected_skill,allowed",
     [
@@ -952,7 +953,7 @@ def test_native_duplicate_off_is_consumed_once(native_router, inline_feedback):
     ],
 )
 def test_native_off_requires_explicit_skill_command_in_current_turn(
-    native_router, inline_feedback, text, selected_skill, allowed
+    native_router, inline_feedback, method, text, selected_skill, allowed
 ):
     import asyncio
 
@@ -963,14 +964,13 @@ def test_native_off_requires_explicit_skill_command_in_current_turn(
         inputs.append(
             {"type": "skill", "name": "smart-router", "path": "/skills/smart-router/SKILL.md"}
         )
-    native_router.before_tui(
-        {
-            "id": "command-check",
-            "method": "turn/start",
-            "params": {"threadId": SESSION_ID, "input": inputs},
-        }
-    )
-    native_router.observe({"id": "command-check", "result": {"turn": {"id": "current-turn"}}})
+    params = {"threadId": SESSION_ID, "input": inputs}
+    result = {"turn": {"id": "current-turn"}}
+    if method == "turn/steer":
+        params["expectedTurnId"] = "current-turn"
+        result = {"turnId": "current-turn"}
+    native_router.before_tui({"id": "command-check", "method": method, "params": params})
+    native_router.observe({"id": "command-check", "result": result})
     response = asyncio.run(
         native_router.call(
             {"threadId": SESSION_ID, "turnId": "current-turn", "arguments": {"action": "off"}}
@@ -1011,9 +1011,17 @@ def test_native_off_command_authorization_cannot_be_reused(native_router, inline
     assert upload.call_count == 2 * int(ending == "used")
 
 
-@pytest.mark.parametrize("reply_error", [False, True])
-def test_native_off_waits_for_correlated_turn_start_reply(
-    native_router, inline_feedback, reply_error
+@pytest.mark.parametrize(
+    "method,reply,allowed",
+    [
+        ("turn/start", {"result": {"turn": {"id": "delayed-turn"}}}, True),
+        ("turn/start", {"error": {"message": "turn did not start"}}, False),
+        ("turn/steer", {"result": {"turnId": "delayed-turn"}}, True),
+        ("turn/steer", {"error": {"message": "turn is no longer active"}}, False),
+    ],
+)
+def test_native_off_waits_for_correlated_reply(
+    native_router, inline_feedback, method, reply, allowed
 ):
     import asyncio
 
@@ -1023,9 +1031,10 @@ def test_native_off_waits_for_correlated_turn_start_reply(
         native_router.before_tui(
             {
                 "id": "delayed-command",
-                "method": "turn/start",
+                "method": method,
                 "params": {
                     "threadId": SESSION_ID,
+                    **({"expectedTurnId": "delayed-turn"} if method == "turn/steer" else {}),
                     "input": [
                         {"type": "text", "text": "$smart-router off"},
                         {
@@ -1049,19 +1058,47 @@ def test_native_off_waits_for_correlated_turn_start_reply(
         )
         await asyncio.sleep(0)
         assert not task.done()
-        reply = (
-            {"error": {"message": "turn did not start"}}
-            if reply_error
-            else {"result": {"turn": {"id": "delayed-turn"}}}
-        )
         native_router.observe({"id": "delayed-command", **reply})
         response = await asyncio.wait_for(task, 2)
-        assert response["success"] == (not reply_error)
+        assert response["success"] == allowed
 
     asyncio.run(scenario())
     run.assert_not_called()
-    assert session_env.session_routing_enabled(controls) == reply_error
-    assert upload.call_count == 2 * int(not reply_error)
+    assert session_env.session_routing_enabled(controls) == (not allowed)
+    assert upload.call_count == 2 * int(allowed)
+
+
+@pytest.mark.parametrize("case", ["missing_id", "mismatch", "completed"])
+def test_native_off_rejects_unbound_or_stale_steers(native_router, inline_feedback, case):
+    controls, _, upload, _ = inline_feedback
+    params = {
+        "threadId": SESSION_ID,
+        "input": [
+            {"type": "text", "text": "$smart-router off"},
+            {"type": "skill", "name": "smart-router", "path": "/skills/smart-router/SKILL.md"},
+        ],
+    }
+    if case != "missing_id":
+        params["expectedTurnId"] = TASK_ID
+    native_router.before_tui({"id": "steer", "method": "turn/steer", "params": params})
+    if case == "completed":
+        native_router.observe(
+            {
+                "method": "turn/completed",
+                "params": {"threadId": SESSION_ID, "turn": {"id": TASK_ID}},
+            }
+        )
+    acknowledged = "another-turn" if case == "mismatch" else TASK_ID
+    native_router.observe({"id": "steer", "result": {"turnId": acknowledged}})
+    for turn_id in {TASK_ID, acknowledged}:
+        response = asyncio.run(
+            native_router.call(
+                {"threadId": SESSION_ID, "turnId": turn_id, "arguments": {"action": "off"}}
+            )
+        )
+        assert not response["success"]
+    assert session_env.session_routing_enabled(controls)
+    upload.assert_not_called()
 
 
 UNSUPPORTED_CHECK = {
