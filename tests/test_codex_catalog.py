@@ -100,6 +100,75 @@ def test_provider_labels_keep_dotted_versions_and_full_slugs(bundled):
     )
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "us.openai.gpt-5.6-sol",
+        "eu.openai.gpt-5.6-sol",
+        "global.openai.gpt-5.6-sol",
+        "apac.openai.gpt-5.6-sol",
+        "au.openai.gpt-5.6-sol",
+        "jp.openai.gpt-5.6-sol",
+        "US.OPENAI.gpt-5.6-sol",
+        "us.openai.gpt-5-6-sol",
+        "eu.openai.gpt-5-6-sol",
+        "global.openai.gpt-5-6-sol",
+        "openai.gpt-5.6-sol",
+        "main.team.provider.gpt-5.6-sol",
+        "main.team.provider.gpt-5-6-sol",
+        "main.team.provider.us.openai.gpt-5.6-sol",
+    ],
+)
+def test_provider_qualified_gpt_uses_native_metadata(bundled, name):
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+
+    assert model["slug"] == name
+    assert model["context_window"] == bundled[1]["context_window"]
+    assert model["supported_reasoning_levels"] == bundled[1]["supported_reasoning_levels"]
+    assert model["base_instructions"] == bundled[1]["base_instructions"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["main.team.gpt-5-6-sol", "main.team.gpt-5.6-sol", "main.openai.gpt-5.6-sol"],
+)
+def test_gpt_named_custom_service_does_not_infer_destination(bundled, name):
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+
+    assert model["slug"] == name
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
+    assert model["default_reasoning_level"] == "medium"
+
+
+def test_dotted_provider_route_gets_native_metadata_and_its_own_label(bundled):
+    name = "us.openai.gpt-5.6-sol"
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+
+    assert model["slug"] == name
+    assert model["display_name"] == "GPT 5.6 Sol"
+    assert model["context_window"] == bundled[1]["context_window"]
+    assert model["supported_reasoning_levels"] == bundled[1]["supported_reasoning_levels"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["openai/gpt-5.6-sol", "eu/gpt-5.6-sol", "system.ai.gpt-5.6-sol"],
+)
+def test_slash_qualified_and_system_names_keep_native_labels(bundled, name):
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+
+    assert model["slug"] == name
+    assert model["display_name"] == bundled[1]["display_name"]
+    assert model["context_window"] == bundled[1]["context_window"]
+
+
+def test_dotted_provider_route_labels_collide_into_full_slugs(bundled):
+    names = ["us.openai.gpt-5.6-sol", "main.other.openai.gpt-5.6-sol"]
+    models = catalog.build_codex_catalog(bundled, names)["models"]
+
+    assert [(m["slug"], m["display_name"]) for m in models] == list(zip(names, names, strict=True))
+
+
 def test_only_selected_gpt_models_get_hidden_routing_aliases(bundled):
     names = ["system.ai.gpt-6-astra", "system.ai.gpt-5-2", "gpt-5.2"]
     models = catalog.build_codex_catalog(bundled, names)["models"]
@@ -108,7 +177,18 @@ def test_only_selected_gpt_models_get_hidden_routing_aliases(bundled):
     assert "gpt-5.6-sol" not in {m["slug"] for m in models}
 
 
-@pytest.mark.parametrize("name", ["gpt-99", "system.ai.gpt-99", "databricks-gpt-99", "eu/gpt-99"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "gpt-99",
+        "system.ai.gpt-99",
+        "databricks-gpt-99",
+        "eu/gpt-99",
+        "us.openai.gpt-99",
+        "openai.gpt-99",
+        "main.team.provider.us.openai.gpt-99",
+    ],
+)
 def test_missing_gpt_uses_generic_compatibility_metadata(bundled, name):
     warnings = []
 
@@ -412,7 +492,14 @@ def test_destination_identity_overrides_misleading_gpt_service_name(
 
 @pytest.mark.parametrize(
     "target",
-    ["system.ai.databricks-gpt-6-astra", "databricks-gpt-6-astra", "eu/gpt-6-astra"],
+    [
+        "system.ai.databricks-gpt-6-astra",
+        "databricks-gpt-6-astra",
+        "eu/gpt-6-astra",
+        "us.openai.gpt-6-astra",
+        "openai.gpt-6-astra",
+        "main.team.provider.us.openai.gpt-6-astra",
+    ],
 )
 def test_destination_model_resource_uses_native_metadata(bundled, target):
     name = "main.team.opaque"
@@ -424,7 +511,17 @@ def test_destination_model_resource_uses_native_metadata(bundled, target):
     assert models[0]["context_window"] == bundled[2]["context_window"]
 
 
-@pytest.mark.parametrize("target", ["gpt-6-astra", "eu/gpt-6-astra", "openai/gpt-6-astra"])
+@pytest.mark.parametrize(
+    "target",
+    [
+        "gpt-6-astra",
+        "eu/gpt-6-astra",
+        "openai/gpt-6-astra",
+        "us.openai.gpt-6-astra",
+        "openai.gpt-6-astra",
+        "main.team.provider.us.openai.gpt-6-astra",
+    ],
+)
 def test_multiple_destinations_with_same_model_use_native_metadata(monkeypatch, bundled, target):
     service = {
         "config": {
@@ -998,7 +1095,16 @@ def test_extract_and_validate_with_same_binary_in_isolation(monkeypatch, bundled
     assert not homes[0].exists()
 
 
-def test_unscoped_routing_catalog_retains_native_menu(monkeypatch, bundled):
+@pytest.mark.parametrize(
+    "provider_route",
+    [
+        "main.team.provider.us.openai.gpt-5.6-sol",
+        "us.openai.gpt-5.6-sol",
+        "openai.gpt-5.6-sol",
+        "eu/gpt-5.6-sol",
+    ],
+)
+def test_unscoped_routing_catalog_retains_native_menu(monkeypatch, bundled, provider_route):
     original = copy.deepcopy(bundled)
     monkeypatch.setattr(
         catalog,
@@ -1007,11 +1113,24 @@ def test_unscoped_routing_catalog_retains_native_menu(monkeypatch, bundled):
     )
 
     result = catalog.prepare_codex_catalog(
-        "codex", ["system.ai.gpt-6-astra", "system.ai.glm-5-3-flash"], include_bundled=True
+        "codex",
+        [
+            "system.ai.gpt-6-astra",
+            "system.ai.databricks-gpt-5-6-sol",
+            "databricks-gpt-5-6-sol",
+            "system.ai.glm-5-3-flash",
+            provider_route,
+        ],
+        include_bundled=True,
     )["models"]
 
     assert result[: len(bundled)] == original
-    assert [m["slug"] for m in result[len(bundled) :]] == ["system.ai.glm-5-3-flash"]
+    assert [m["slug"] for m in result[len(bundled) :]] == [
+        "system.ai.glm-5-3-flash",
+        provider_route,
+    ]
+    assert result[-1]["context_window"] == bundled[1]["context_window"]
+    assert result[-1]["supported_reasoning_levels"] == bundled[1]["supported_reasoning_levels"]
     assert result[-1]["visibility"] == "list"
     assert result[-1]["priority"] > max(m["priority"] for m in bundled)
     assert bundled == original

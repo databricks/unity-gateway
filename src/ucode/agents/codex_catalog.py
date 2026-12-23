@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -88,11 +89,7 @@ def enable_desktop_collaboration(catalog: dict) -> bool:
     return changed
 
 
-def _model_key(slug: str) -> str:
-    if "/" in slug:
-        bare = bare_model_name(slug)
-        if bare.startswith("gpt-"):
-            slug = bare
+def _native_alias_key(slug: str) -> str:
     # Reuse Codex's known gateway/legacy GPT aliases. Arbitrary UC service
     # names do not establish which underlying model serves them.
     return (
@@ -101,6 +98,37 @@ def _model_key(slug: str) -> str:
         .removeprefix("databricks-")
         .replace(".", "-")
     )
+
+
+def _dotted_provider_gpt(slug: str) -> str | None:
+    """The bare GPT id a dotted provider-namespace route (e.g. ``us.openai.gpt-6.1-sol``)
+    resolves to, or None for any other name shape. Version dots are not separators."""
+    namespace = re.split(r"\.(?!\d)", slug.lower())[:-1]
+    is_provider_model = (
+        len(namespace) >= 3
+        or namespace == ["openai"]
+        or (
+            len(namespace) == 2
+            and namespace[0] in {"us", "eu", "apac", "au", "jp", "global"}
+            and namespace[1] == "openai"
+        )
+    )
+    if not is_provider_model:
+        return None
+    bare = bare_model_name(slug)
+    return bare if bare.startswith("gpt-") else None
+
+
+def _model_key(slug: str) -> str:
+    if "/" in slug:
+        bare = bare_model_name(slug)
+        if bare.startswith("gpt-"):
+            slug = bare
+    else:
+        dotted = _dotted_provider_gpt(slug)
+        if dotted is not None:
+            slug = dotted
+    return _native_alias_key(slug)
 
 
 def _fallback_metadata(
@@ -251,6 +279,10 @@ def build_codex_catalog(
                 name, _fallback_metadata(name, name, bundled_models, None), destinations
             )
         if name in (model_ids or {}):
+            model["display_name"] = model_picker_label(name)
+        elif native is not None and name not in by_slug and _dotted_provider_gpt(name) is not None:
+            # A dotted provider route resolves native metadata from its bare GPT id alone;
+            # like an unknown route's fallback, it keeps its own picker label.
             model["display_name"] = model_picker_label(name)
         model.update(
             slug=name,
@@ -406,8 +438,8 @@ def prepare_codex_catalog(
             ):
                 raise ValueError("invalid bundled model catalog")
             if include_bundled:
-                native_keys = {_model_key(model["slug"]) for model in bundled}
-                names = [name for name in names if _model_key(name) not in native_keys]
+                native_keys = {_native_alias_key(model["slug"]) for model in bundled}
+                names = [name for name in names if _native_alias_key(name) not in native_keys]
             fallback_warnings: list[str] = []
             catalog = build_codex_catalog(
                 bundled, names, warn=fallback_warnings.append, model_ids=model_ids
