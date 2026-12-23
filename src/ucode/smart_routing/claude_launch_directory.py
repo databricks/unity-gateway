@@ -45,13 +45,13 @@ def prune_stale_launch_directories(parent: Path) -> None:
         for directory in parent.glob(f"{LAUNCH_DIRECTORY_PREFIX}*")
         if not directory.is_symlink() and (directory / _OWNER_LOCK).is_file()
     ]
-    job_states = _job_states() if candidates else []
     for directory in candidates:
         try:
             with open(directory / _OWNER_LOCK, "a", encoding="utf-8") as lock:
                 acquire_exclusive_file_lock(lock, timeout=0)
                 try:
-                    if _named_by_background_job(directory, job_states):
+                    # Read fresh under the lock: a ug that just exited may have backgrounded a job.
+                    if _named_by_background_job(directory, _job_states()):
                         continue
                 finally:
                     release_file_lock(lock)
