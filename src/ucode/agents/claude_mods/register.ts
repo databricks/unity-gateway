@@ -28,6 +28,10 @@ import {
   SMART_ROUTER_OFF_REPLY,
   SMART_ROUTER_ON_REPLY,
   OMNI_LAUNCH_MODE,
+  SAVED_OFF_KEY_PREFIX,
+  SAVED_OFF_READ_WARNING,
+  SAVED_OFF_RESTORE_WARNING,
+  SAVED_OFF_SAVE_WARNING,
   UNSUPPORTED_MODEL_LIST_WARNING,
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
@@ -544,14 +548,26 @@ async function writeNativeOffControls($: EngineInterface): Promise<RoutingContro
   return { kind: 'unconfirmed' };
 }
 
+const savedOffKey = async ($: EngineInterface): Promise<string> => `${SAVED_OFF_KEY_PREFIX}${await $.session.id()}`;
+
 async function rememberRoutingChoice($: EngineInterface, enabled: boolean): Promise<void> {
   try {
-    const key = `smart-router-off:${await $.session.id()}`;
+    const key = await savedOffKey($);
     if (enabled) await $.store.delete(key);
     else await $.store.set(key, true);
   } catch {
-    $.ui.log('Smart Router changed for this session, but could not save the choice for resume.');
+    $.ui.log(SAVED_OFF_SAVE_WARNING);
   }
+}
+
+// Whether session.start restores this conversation's saved OFF. A start of the conversation this
+// register() instance last started is a /compact or reload, which must not re-apply it.
+async function savedOffDecision(
+  $: EngineInterface, lastStartedSession: string | undefined,
+): Promise<{ key: string; decision: 'restore' | 'keep' }> {
+  const key = await savedOffKey($);
+  const saved = key !== lastStartedSession && await $.store.get(key) === true;
+  return { key, decision: saved ? 'restore' : 'keep' };
 }
 
 async function setRouting(
@@ -823,6 +839,9 @@ export function streamRouteIo($: any) {
 }
 
 export function register(on: On, options: PluginOptions): void {
+  // The conversation whose saved OFF this instance last read: session.start also fires on /compact
+  // and plugin reload with the same id, while /resume A, B, A starts A again.
+  let lastStartedSession: string | undefined;
   const backgroundWait = new WaitState();
   registerBackgroundWait(on, backgroundWait);
   const auto: AutoPicker | undefined = options.ENABLE_SMART_ROUTER_AUTO_MODE === '1' && options.autoPicker ? JSON.parse(options.autoPicker as string) : undefined;
@@ -924,18 +943,30 @@ export function register(on: On, options: PluginOptions): void {
       if (launchedEnabled) {
         // Auto restores routing from its selected model. Only native on/off commands
         // in ordinary routing mode keep a separate conversation preference.
-        let savedOff = false;
+        let decision: 'restore' | 'keep' = 'keep';
+        let key: string | undefined;
         if (!auto) {
           try {
-            savedOff = await $.store.get(`smart-router-off:${await $.session.id()}`) === true;
+            ({ key, decision } = await savedOffDecision($, lastStartedSession));
+            // A saved OFF waits for its restore below; anything else has nothing left to apply.
+            if (decision === 'keep') lastStartedSession = key;
           } catch {
-            $.ui.log("Could not read the saved Smart Router choice; keeping this launch's routing setting.");
+            $.ui.log(SAVED_OFF_READ_WARNING);
           }
         }
-        if (savedOff) {
-          // Resuming an accepted OFF choice is not another user disable or feedback submission.
-          await setRouting($, options, false, 'automatic');
-        } else {
+        let restored = false;
+        if (decision === 'restore') {
+          try {
+            // Resuming an accepted OFF choice is not another user disable or feedback submission.
+            await setRouting($, options, false, 'automatic');
+            restored = true;
+            // A failed restore leaves this unset, so the next start of the conversation retries it.
+            lastStartedSession = key;
+          } catch {
+            $.ui.log(SAVED_OFF_RESTORE_WARNING);
+          }
+        }
+        if (!restored) {
           const current = await readEnvironment($);
           await setRouting($, options, isRoutingEnabled(current), false);
         }
@@ -1723,14 +1754,13 @@ export function register(on: On, options: PluginOptions): void {
       };
       feedback.disableRouting = async () => {
         const result = await setNativeRoutingOff($, options);
-        await rememberRoutingChoice($, false);
         showStatusBand();
         $.ui.invalidate('ui.render');
         return result;
       };
     }
     const result = await next(e);
-    // An already-OFF reply can bypass the form without invoking disableRouting.
+    // The OFF reply means OFF succeeded or was already in place; failures and cancels reply otherwise.
     if (command.action === 'off' && result.text === SMART_ROUTER_OFF_REPLY) await rememberRoutingChoice($, false);
     return result;
   });

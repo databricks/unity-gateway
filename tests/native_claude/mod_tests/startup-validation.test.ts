@@ -1,5 +1,6 @@
 import type { On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
+import { conversationId, mockStore } from './mock-store.ts';
 import {
   LOGS_DETAILS_HINT, SMART_ROUTER_OFF_REPLY, SMART_ROUTER_ON_REPLY, UNSUPPORTED_MODEL_LIST_WARNING, UNSUPPORTED_ROUTER_STATE,
   VALIDATION_FAILED_WARNING,
@@ -26,11 +27,9 @@ const abovePrompt = {
 // The engine beneath the mod: a routed environment, the session-controls file Python owns,
 // and a validation result that stays pending until the test publishes it.
 function engine(on: On) {
+  let sessionId = conversationId();
   const clock = mock.clock(on);
-  const store: Record<string, unknown> = {};
-  on('store.get', (_, e) => ({value: store[e.key]}));
-  on('store.set', (_, e) => { store[e.key] = e.value; return {value: undefined}; });
-  on('store.delete', (_, e) => { delete store[e.key]; return {value: undefined}; });
+  mockStore(on);
   const env: Record<string, string | undefined> = {
     ...ROUTED,
     CLAUDE_CODE_EXTRA_BODY: '{}',
@@ -44,7 +43,7 @@ function engine(on: On) {
     return { value: undefined };
   });
   on('session.start', () => ({ cwd: '/resolved-work' }));
-  on('session.id', () => ({ value: 'session-one' }));
+  on('session.id', () => ({ value: sessionId }));
   on('fs.read', ($, e) => {
     if (e.path === '/session/env.validation.json') state.reads += 1;
     const value = files[e.path];
@@ -68,7 +67,7 @@ function engine(on: On) {
     await $.ui.mount({ ...abovePrompt, component: 'PromptHint', props: { tail: '' } });
     return state.tails.at(-1);
   };
-  return { clock, env, files, state, hint };
+  return { clock, env, files, state, hint, sessionId, resume: (id: string) => { sessionId = id; } };
 }
 
 test('orchestrator generation lives in the native process across same-launch resume', {
@@ -77,11 +76,12 @@ test('orchestrator generation lives in the native process across same-launch res
   const env: Record<string, string | undefined> = { ...ROUTED, ENABLE_SMART_ROUTER_ORCHESTRATOR: '1' };
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => { env[e.name] = e.value; return { value: undefined }; });
-  on('session.id', () => ({ value: 'session-one' }));
+  const sessionId = conversationId();
+  on('session.id', () => ({ value: sessionId }));
   on('fs.exists', () => ({ value: false }));
   on('ui.invalidate', () => ({ value: undefined }));
   on('session.start', () => ({ cwd: '/resolved-work' }));
-  on('session.end', () => ({ sessionId: 'session-one' }));
+  on('session.end', () => ({ sessionId }));
   await $.session.start(start);
   const first = env.UCODE_CLAUDE_ORCHESTRATOR_EPOCH;
   expect(typeof first).toBe('string');
@@ -103,12 +103,13 @@ test('an unavailable orchestrator generation does not prevent session lifecycle'
     env[e.name] = e.value;
     return { value: undefined };
   });
-  on('session.id', () => ({ value: 'session-one' }));
+  const sessionId = conversationId();
+  on('session.id', () => ({ value: sessionId }));
   on('fs.exists', () => ({ value: false }));
   on('ui.invalidate', () => ({ value: undefined }));
   on('session.start', () => ({ cwd: '/resolved-work' }));
   let ended = false;
-  on('session.end', () => { ended = true; return { sessionId: 'session-one' }; });
+  on('session.end', () => { ended = true; return { sessionId }; });
   await $.session.start(start);
   expect(writes).toContain('ENABLE_SMART_ROUTING_SUBAGENT_ONLY');
   await $.session.end({ reason: 'resume' });
@@ -273,7 +274,7 @@ for (const disabled of [true, false]) {
   test(`${disabled ? 'an unsupported' : 'a supported'} result ${disabled ? 'records' : 'records no'} Smart Router logs row`, {
     options: { ...VALIDATED, logsCommand: ['/bin/ug', 'smart-router-logs'] },
   }, async ($, on) => {
-    const { clock, files } = engine(on);
+    const { clock, files, sessionId } = engine(on);
     const runs: string[][] = [];
     on('process.run', ($, e) => { runs.push(e.argv); return { value: { exitCode: 0, stderr: '', stdout: '{"v":1}' } }; });
     const ui = await $.ui.mount(abovePrompt);
@@ -282,7 +283,7 @@ for (const disabled of [true, false]) {
     files['/session/env.validation.json'] = JSON.stringify({ routing_disabled: disabled });
     await clock.advance(100);
     expect(runs).toEqual(disabled ? [[
-      '/bin/ug', 'smart-router-logs', '--session', 'session-one',
+      '/bin/ug', 'smart-router-logs', '--session', sessionId,
       '--record-route-validation', '/session/env.validation.json',
     ]] : []);
     await ui.unmount();
@@ -317,7 +318,6 @@ for (const { name, options, stdout, routed, warning, recorded } of toggleCases) 
     });
     const ui = await $.ui.mount(abovePrompt);
     await $.session.start(start);
-    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe(SMART_ROUTER_OFF_REPLY);
     expect((await $.command.run({ command: 'smart-router', args: 'on' })).text).toBe(routed ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY);
     await new Promise((resolve) => setTimeout(resolve, 0));
     const shown = JSON.stringify(await ui.drawn());
@@ -331,10 +331,46 @@ for (const { name, options, stdout, routed, warning, recorded } of toggleCases) 
     expect(shown.includes(LOGS_DETAILS_HINT)).toBe(warning !== undefined);
     expect(records.map(({ argv, stdin }) => [argv.slice(-2), stdin])).toEqual(recorded ? [[['--record-route-validation', '-'], stdout]] : []);
     await ui.unmount();
-
-    // Even a rejected ON removes the earlier explicit OFF preference.
-    Object.assign(env, ROUTED);
-    await $.session.start(start);
-    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   });
 }
+
+// A saved OFF is observed through a later start of the conversation, not through the store.
+async function returnToConversation($: any, env: Record<string, string | undefined>, resume: (id: string) => void, id: string) {
+  // Another conversation's start leaves routing on, as a fresh process for this one would be.
+  resume(conversationId());
+  Object.assign(env, ROUTED);
+  await $.session.start(start);
+  resume(id);
+  await $.session.start(start);
+}
+
+for (const { name, options, stdout, restored } of [
+  { name: 'a native OFF is restored when the conversation starts again', options: ROUTED, stdout: '', restored: true },
+  { name: 'an accepted ON removes the saved OFF', options: ROUTED, stdout: '', restored: false },
+  { name: 'a rejected ON validation removes the saved OFF', options: TOGGLE_VALIDATED, stdout: UNSUPPORTED_VERDICT, restored: false },
+]) {
+  test(name, { options }, async ($, on) => {
+    const { env, sessionId, resume } = engine(on);
+    env.UCODE_SMART_ROUTER_PYTHON = '/bin/python';
+    on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout } }));
+    await $.session.start(start);
+    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe(SMART_ROUTER_OFF_REPLY);
+    if (!restored) await $.command.run({ command: 'smart-router', args: 'on' });
+    await returnToConversation($, env, resume, sessionId);
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(restored ? '0' : ROUTED.ENABLE_SMART_ROUTING_SUBAGENT_ONLY);
+  });
+}
+
+test('a failed OFF does not save the OFF choice', { options: ROUTED }, async ($, on) => {
+  const { env, sessionId, resume } = engine(on);
+  env.UCODE_SMART_ROUTER_PYTHON = '/bin/python';
+  let exitCode = 1;
+  on('process.run', () => ({ value: { exitCode, stderr: 'boom', stdout: '' } }));
+  await $.session.start(start);
+  const reply = await $.command.run({ command: 'smart-router', args: 'off' });
+  expect(reply.text).not.toBe(SMART_ROUTER_OFF_REPLY);
+  // The controls writer works again, so a wrongly saved OFF would be restored and fail below.
+  exitCode = 0;
+  await returnToConversation($, env, resume, sessionId);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(ROUTED.ENABLE_SMART_ROUTING_SUBAGENT_ONLY);
+});

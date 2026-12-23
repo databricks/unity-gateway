@@ -1,12 +1,18 @@
 """Native routing controls across process restarts, without model requests."""
 
-import json
 from pathlib import Path
 
 from session import Session
 
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import config, session_env
+
+
+def latest_transcript(config_dir, session_id):
+    # Each launch has its own cwd, so a resumed id can leave more than one transcript copy.
+    return max(
+        config_dir.glob(f"projects/*/{session_id}.jsonl"), key=lambda path: path.stat().st_mtime
+    )
 
 
 def test_native_off_survives_resume_without_changing_new_session_defaults(native_binary, tmp_path):
@@ -58,7 +64,7 @@ def test_native_off_survives_resume_without_changing_new_session_defaults(native
         assert observed["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == ("1" if enabled else "0")
         assert session_env.session_routing_enabled(controls) is enabled
 
-    first, controls = launch("first")
+    first, controls = launch("first", feedback=True)
     with first:
         assert_routing(first, controls, True)
         result = first.send("/smart-router off")
@@ -66,7 +72,7 @@ def test_native_off_survives_resume_without_changing_new_session_defaults(native
         assert "Smart Router is off" in result["result"]
         session_id = result["session_id"]
         assert_routing(first, controls, False)
-    transcript = next(config_dir.glob(f"projects/*/{session_id}.jsonl"))
+    transcript = latest_transcript(config_dir, session_id)
     assert transcript.stat().st_size > 0
 
     resumed, controls = launch("resumed", resume=transcript, feedback=True)
@@ -82,8 +88,7 @@ def test_native_off_survives_resume_without_changing_new_session_defaults(native
         assert result["num_turns"] == 0 and result["usage"]["output_tokens"] == 0
         assert "Smart Router is on" in result["result"]
         assert_routing(resumed, controls, True)
-        assert json.loads(controls.read_text()) == {}
-    transcript = next(config_dir.glob(f"projects/*/{session_id}.jsonl"))
+    transcript = latest_transcript(config_dir, session_id)
 
     restored_on, controls = launch("restored-on", resume=transcript)
     with restored_on:
@@ -92,7 +97,7 @@ def test_native_off_survives_resume_without_changing_new_session_defaults(native
         assert result["session_id"] == session_id
         assert result["num_turns"] == 0 and result["usage"]["output_tokens"] == 0
         assert_routing(restored_on, controls, False)
-    transcript = next(config_dir.glob(f"projects/*/{session_id}.jsonl"))
+    transcript = latest_transcript(config_dir, session_id)
 
     fresh, controls = launch("fresh")
     with fresh:

@@ -169,6 +169,7 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file,
     test_path.parent.mkdir(parents=True)
     shutil.copyfile(test_file, test_path)
     shutil.copytree(_MOD_TEST_ROOT / "support", path / "tests" / "support")
+    shutil.copyfile(_MOD_TEST_ROOT / "mock-store.ts", path / "tests/mock-store.ts")
     fixture = _NATIVE_TEST_FIXTURES.get(test_file.name)
     if fixture is not None:
         fixture(tmp_path, test_path, monkeypatch)

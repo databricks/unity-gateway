@@ -1,5 +1,6 @@
 import type { On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
+import { mockStore } from './mock-store.ts';
 import { VALIDATION_FAILED_WARNING } from '../hooks/constants.ts';
 
 const options = {
@@ -193,10 +194,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     return state.denyNativeUsage ? { deny: 'native usage unavailable' }
       : { value: { startedAt: state.nativeStartedAt, context: fixture.nativeContext ?? { window: 200000, tokens: 0 } } as any };
   });
-  const store: Record<string, unknown> = {};
-  on('store.get', (_, e) => ({ value: store[e.key] }));
-  on('store.set', (_, e) => { store[e.key] = e.value; return { value: undefined }; });
-  on('store.delete', (_, e) => { delete store[e.key]; return {value: undefined}; });
+  const { store } = mockStore(on);
   if (fixture.launchOptions?.autoPicker) {
     const auto = JSON.parse(String(fixture.launchOptions.autoPicker));
     store[auto.storeKey] = fixture.savedMainModel;

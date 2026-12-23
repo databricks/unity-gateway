@@ -386,7 +386,9 @@ store by native conversation ID. Relaunching that conversation restores OFF into
 controls file and process environment without collecting feedback again. Native ON removes
 the saved OFF choice, including when validation temporarily keeps routing off. New
 conversations use their launch default; Auto uses its restored model selection. CLI/skill-only
-toggles still affect the current process's controls.
+toggles still affect the current process's controls. They, an explicit `--enable-smart-routing`
+launch and a plugin reload leave a saved OFF in place or re-apply it once, because the mod cannot
+observe them. To clear a saved OFF, run `/smart-router on` in the resumed conversation.
 
 The [routing-off feedback rules](../README.md#routing-off-feedback) define collection
 controls, prompt exemptions and Omni handling for both native agents.
