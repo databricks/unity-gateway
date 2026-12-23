@@ -399,3 +399,17 @@ def test_lifecycle_drops_private_text_in_known_metadata_keys(diagnostic_app, mon
     tree = json.loads(text)["events"][1]
     assert tree["hidden"] is None
     assert tree["running_application"] is True
+
+
+def test_reveal_reopens_this_process_and_records_it(diagnostic_app, tmp_path):
+    app = diagnostic_app
+    app.bundle = tmp_path / "ChatGPT.app"
+
+    with app:
+        app.reveal()
+
+    reveal = app.session.runs[-1]
+    assert reveal["argv"] == [str(tmp_path / "macos-ax"), "reveal", "1813", str(app.bundle)]
+    events = json.loads((app.session.artifacts / "chatgpt-lifecycle.json").read_text())["events"]
+    assert [event["event"] for event in events] == ["launch", "reveal", "exit"]
+    assert events[1]["helper_returncode"] == 0

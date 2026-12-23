@@ -42,10 +42,19 @@ SMART_ROUTING_CODEX_MODEL = "system.ai.gpt-6-sol"
 
 
 def select_engineering_onboarding(app: MacApp) -> None:
-    """Select Engineering in either desktop onboarding control variant."""
+    """Select Engineering in either desktop onboarding control variant.
+
+    Since 26.1218 the app can keep every launch window ordered out (runs 51182383619 and
+    51449553865: WindowServer windows, none onscreen or in AX, for the whole wait), so a
+    windowless app is revealed once."""
     deadline = time.monotonic() + 180
+    reveal_at = time.monotonic() + 20
     while True:
         tree = app.read_tree()
+        if reveal_at and time.monotonic() >= reveal_at:
+            if not any(row[0] == "AXWindow" for row in tree):
+                app.reveal()
+            reveal_at = None
         for role in ("AXRadioButton", "AXCheckBox"):
             if any(matches(row, role, "Engineering") for row in tree):
                 app.click(role, "Engineering")
