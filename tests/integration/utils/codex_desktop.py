@@ -15,6 +15,8 @@ SKILL_NAME = "ug-desktop-search"
 SEARCH_APPROVAL = f'Allow the {MCP_SERVER} MCP server to run tool "web_search"?'
 _HOOK_LISTINGS = itertools.count(1)
 DESKTOP_ROUTING_MODULE = "ucode.agents.desktop.codex_routing"
+# ug writes this for its personal routing group; test_integration_contract pins it to the source.
+UG_SPAWN_HOOK_MATCHER = "Agent|.*spawn_agent$"
 # Pre-existing user hooks: one the user already trusted in Desktop Settings, one never reviewed.
 USER_HOOK_GROUPS = [
     {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo trusted"}]},
@@ -295,7 +297,9 @@ def assert_only_ug_hook_newly_trusted(session, user_trust: dict) -> None:
     ug_hooks = [hook for command, hook in hooks.items() if DESKTOP_ROUTING_MODULE in command]
     assert len(ug_hooks) == 1, hooks
     [ug_hook] = ug_hooks
-    assert (ug_hook["matcher"], ug_hook["trustStatus"]) == ("spawn_agent", "trusted"), ug_hook
+    assert (ug_hook["matcher"], ug_hook["trustStatus"]) == (UG_SPAWN_HOOK_MATCHER, "trusted"), (
+        ug_hook
+    )
     assert hooks["echo trusted"]["trustStatus"] == "trusted", hooks
     assert hooks["echo unknown"]["trustStatus"] == "untrusted", hooks
     assert hook_trust_records(session) == {

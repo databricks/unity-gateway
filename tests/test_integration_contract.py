@@ -2976,6 +2976,13 @@ def test_live_suites_do_not_use_pytest_monkeypatch():
     )
 
 
+def test_codex_desktop_journeys_expect_the_matcher_ug_writes():
+    from tests.integration.utils.codex_desktop import UG_SPAWN_HOOK_MATCHER
+    from ucode.smart_routing import codex_hooks
+
+    assert UG_SPAWN_HOOK_MATCHER == codex_hooks.spawn_hook_group([])["matcher"]
+
+
 def test_integration_suite_uses_only_public_process_boundaries():
     violations = []
     for path in (Path(__file__).parent / "integration").rglob("*.py"):

@@ -9,6 +9,7 @@ import json
 import queue
 import signal
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,6 +25,9 @@ UNSUPPORTED = "Native Codex does not support this hook approval request"
 # Bounds the real waits so failure paths finish in about a second; the requested values are
 # asserted separately.
 WAIT_CAP_SECONDS = 1
+# A loaded CI runner can take seconds to start Python, so the capped wait starts only once the
+# fake has logged ug's first request and installed its signal handling.
+FAKE_STARTUP_DEADLINE_SECONDS = 30
 MATCHER = "spawn_agent"
 UG_COMMAND = "ug-hook route"
 
@@ -129,6 +133,29 @@ def test_approve_trusts_only_ug_hook_over_real_pipes(home, app_server):
     _assert_cleaned_up(process, signal.SIGTERM)
 
 
+def test_forget_removes_only_ug_trust_over_real_pipes(home, app_server):
+    foreign = {"foreign": {"trusted_hash": "foreign-digest"}}
+    (home / "trust.json").write_text(json.dumps({**foreign, "ug": {"trusted_hash": "ug-digest"}}))
+    started = app_server("ok")
+
+    approval.forget(home / "hooks.json", MATCHER, UG_COMMAND)
+
+    assert json.loads((home / "trust.json").read_text()) == foreign
+    requests = _requests(home)
+    assert [request["method"] for request in requests] == [
+        "initialize",
+        "initialized",
+        "hooks/list",
+        "config/read",
+        "config/value/write",
+        "hooks/list",
+    ]
+    assert requests[4]["params"]["mergeStrategy"] == "replace"
+    assert requests[4]["params"]["value"] == foreign
+    [process] = started
+    _assert_cleaned_up(process, signal.SIGTERM)
+
+
 @pytest.mark.parametrize(
     ("mode", "cause"),
     [
@@ -166,13 +193,22 @@ def test_approve_reports_app_server_that_exits_before_answering(home, app_server
     _assert_cleaned_up(process)
 
 
+def _wait_for_fake_to_log_a_request(home):
+    log = home / "requests.jsonl"
+    deadline = time.monotonic() + FAKE_STARTUP_DEADLINE_SECONDS
+    while not (log.exists() and log.read_text()):
+        assert time.monotonic() < deadline, "stand-in app-server never read a request"
+        time.sleep(0.05)
+
+
 @pytest.fixture
-def response_waits(monkeypatch):
+def response_waits(monkeypatch, home):
     requested = []
 
     class PromptQueue(queue.Queue):
         def get(self, block=True, timeout=None):
             requested.append(timeout)
+            _wait_for_fake_to_log_a_request(home)
             capped = WAIT_CAP_SECONDS if timeout is None else min(timeout, WAIT_CAP_SECONDS)
             return super().get(block, capped)
 

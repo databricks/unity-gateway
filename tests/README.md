@@ -26,7 +26,7 @@ the user's trusted and unreviewed hooks and trust record survive `off`) and in t
 Windows Desktop routing jobs, which also route a child in Desktop launched after `on`. These were
 written without a local live run. Not covered: a user hook added after ug's group. Codex keys
 trust by hook position, so removing ug's group on `off` re-keys later hooks and drops their trust
-(reproduced locally against Codex 0.171.0); reloading the hook in an already-running Desktop.
+(reproduced locally against Codex 0.171.0; #2661 fixes it); reloading the hook in an already-running Desktop.
 
 Published Codex smart-routing component tests in `test_codex_managed_routing.py` and
 `test_published_agent_config.py` cover managed policy composition and refresh, fixed protected

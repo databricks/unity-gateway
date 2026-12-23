@@ -3,7 +3,8 @@
 Usage: python codex_app_server_fake.py MODE
 
 The working directory is the Codex home ug passes. `inventory.json` there lists the hooks the
-fake reports; trust writes update `trust.json`; every received line is appended to
+fake reports; trust writes update `trust.json`, which `config/read` reports as the user layer's
+`hooks.state`; every received line is appended to
 `requests.jsonl`, so tests assert the real wire exchange.
 """
 
@@ -31,6 +32,19 @@ def hooks():
     return listed
 
 
+def trust_records():
+    return json.loads(TRUST.read_text()) if TRUST.exists() else {}
+
+
+def user_config_layer():
+    trust = trust_records()
+    return {
+        "name": {"type": "user", "file": str(HOME / "config.toml")},
+        "config": {"hooks": {"state": trust}},
+        "version": json.dumps(trust, sort_keys=True),
+    }
+
+
 def result(request):
     method, params = request["method"], request.get("params", {})
     if method == "initialize":
@@ -38,9 +52,16 @@ def result(request):
         return {"codexHome": home, "userAgent": "fake"}
     if method == "hooks/list":
         return {"data": [{"cwd": params["cwds"][0], "hooks": hooks(), "errors": []}]}
+    if method == "config/read":
+        return {"layers": [user_config_layer()]}
     if method == "config/value/write":
-        trust = json.loads(TRUST.read_text()) if TRUST.exists() else {}
-        trust.update(params["value"])
+        trust = trust_records()
+        if params["mergeStrategy"] == "replace":
+            if params["expectedVersion"] != user_config_layer()["version"]:
+                raise AssertionError("stale expectedVersion")
+            trust = params["value"]
+        else:
+            trust.update(params["value"])
         TRUST.write_text(json.dumps(trust))
         return {"status": "ok"}
     raise AssertionError(f"unexpected method {method}")
