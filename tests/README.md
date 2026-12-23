@@ -539,8 +539,9 @@ credential-free custom-service draft previews. Relay and metadata parsing share 
 traffic default.
 Region- and provider-prefixed GPT targets reuse native metadata and deduplicate with unprefixed destinations;
 component checks cover fallbacks, missing GPT metadata, and preserved incompatibility errors.
-Selected-credential lookup uses controlled time; the separate deadline case advances it
-to verify that exhausted lookups do not run. Every explicit `system.ai.*` destination
+Selected-credential lookup uses controlled time. Loopback-HTTP cases require concurrent lookups, keep admin order for results and warnings across partial failures, attribute
+HTTP samples to the caller's workspace without relabeling its measurement, keep stalled
+lookups from blocking the others within the shared deadline, and never start a queued lookup after it. Every explicit `system.ai.*` destination
 gets hidden catalog aliases, including its native GPT ID when translated. The first-listed
 destination copies the service's metadata; additional destinations use their own bundled
 metadata when available, otherwise the service's metadata. Component cases mirror a
