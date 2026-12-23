@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 from ucode import cli
 from ucode.constants import SMART_ROUTING_CONFIG_KEYS, SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
-from ucode.smart_routing.codex_feedback import (
+from ucode.smart_routing.codex_smart_router import (
     TOOL_NAME,
     TOOL_SPEC,
     CodexSmartRouter,
