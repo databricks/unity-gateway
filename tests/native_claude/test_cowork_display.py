@@ -13,10 +13,27 @@ from pathlib import Path
 from session import Session, install_header_mod
 
 from tests.native_claude.messages_api import messages_api
+from ucode import claude_answer_delivery
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork_routing
-from ucode.smart_routing import pricing, savings
+from ucode.smart_routing import orchestrator, pricing, savings
+
+
+def _delivered_contexts(request, contexts):
+    """Names of the ``contexts`` texts a request's user blocks carry, oldest first.
+
+    Matches the text ug generates, not the host's wrapper around hook context.
+    """
+    return [
+        name
+        for message in request["messages"]
+        if message["role"] == "user" and isinstance(message["content"], list)
+        for block in message["content"]
+        if block.get("type") == "text"
+        for name, text in contexts.items()
+        if text in block["text"]
+    ]
 
 
 def test_native_cowork_stream_display(native_binary, tmp_path):
@@ -48,7 +65,8 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
 
     The upstream model is controlled; this is protocol coverage, not Desktop UI
     or live gateway inference. The managed mod runs in an isolated policy directory.
-    An inherited CLI routing flag must not override Cowork controls.
+    An inherited CLI routing flag must not override Cowork controls. Parent requests
+    carry the plugin hooks' orchestrator context, including after a manual compaction.
     """
     selected = "system.ai.claude-haiku-4-5"
     parent = "system.ai.claude-sonnet-4-6"
@@ -59,6 +77,14 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
 
     replies = []
     routing_requests = []
+    active = orchestrator.active_context(
+        "claude", role_plugin=cowork_routing.PLUGIN_NAME, note=cowork_routing.ORCHESTRATOR_NOTE
+    )
+    assert active is not None
+    orchestrator_context = {
+        "task_v3": f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}".strip(),
+        "DISABLED": orchestrator.DISABLED_CONTEXT,
+    }
 
     def choose_route(request):
         routing_requests.append(request)
@@ -130,6 +156,7 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
             user_settings={"permissions": {"allow": ["Agent"]}},
         ) as session:
             expected_recipes = []
+            delivered_contexts = []
             for phase, (action, recipe) in enumerate(
                 [(None, "task_v3"), ("off", "DISABLED"), ("on", "task_v3")]
             ):
@@ -174,6 +201,11 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                     child_model,
                     parent,
                 ]
+                delegating, child, _ = requests[-3:]
+                # Each prompt adds one context; off supersedes earlier active text, not erases it.
+                delivered_contexts.append(recipe)
+                assert _delivered_contexts(delegating, orchestrator_context) == delivered_contexts
+                assert not _delivered_contexts(child, orchestrator_context)
                 expected_recipes.extend([recipe, recipe, recipe])
                 records = [
                     json.loads(line)
@@ -228,6 +260,20 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                     )
                 assert snapshot["pending_steps"] == 0 and not snapshot["incomplete_usage"]
                 assert len(requests) == count
+
+            # Compaction drops earlier hook context; SessionStart(source=compact) restores it.
+            replies.extend(
+                [reply("<summary>1. Primary Request: delegate.</summary>"), reply("compacted")]
+            )
+            session.send("/compact")
+            assert session.send("Say compacted.")["result"] == "compacted"
+            expected_recipes.extend(["task_v3", "task_v3"])
+            # One copy from SessionStart(source=compact), one from the prompt.
+            assert _delivered_contexts(requests[-1], orchestrator_context) == [
+                "task_v3",
+                "task_v3",
+            ]
+            snapshot = json.loads(snapshots[0].read_text())
 
         loaded = subprocess.run(
             [

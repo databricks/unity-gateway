@@ -43,6 +43,12 @@ Storage-error cases keep the pending question without capture or inference, reta
 unread saved state, and recover through an explicit load retry. Command hints and
 usage include debug only when its preview and Isaac executable are available.
 
+`native_claude/test_cowork_display.py` runs the generated Cowork plugin in the native Claude
+host against a controlled Messages upstream. Parent requests carry the hooks' active Smart Router
+Orchestrator context, the disabled context as the newest after `off`, the active context again
+after `on`, and the active context from `SessionStart` after `/compact`; child requests carry
+none. This is not Desktop UI or live gateway coverage.
+
 Smart Router demo and doctor component tests (`test_smart_router_demo*.py`) cover
 workspace selection, recipe validation, paid-probe consent, paired agent execution,
 verification, usage accounting and reports. Gateway responses and agents are
