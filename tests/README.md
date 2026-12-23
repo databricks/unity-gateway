@@ -11,6 +11,23 @@ the old hook command's fail-open behavior also have component and subprocess cov
 Desktop integration jobs also complete a routed subagent task and correlate the native child model
 with the real router decision and unchanged parent model.
 
+`test_codex_hook_approval_process.py` runs native hook approval against a stand-in app-server
+subprocess (`fixtures/codex_app_server_fake.py`) over real pipes: JSON-RPC framing with
+interleaved notifications, malformed, non-object, oversized (over 1 MiB) and error responses, a
+different Codex home, exit before or after `initialize`, the 10-second response wait (asserted,
+then shortened), and termination, kill after an ignored SIGTERM (POSIX only) and closed pipes on
+every path. The stand-in is not Codex: protocol drift is caught only by the live trust journey
+below.
+
+Personal opt-in (`ug chatgpt-desktop-smart-routing on`/`off`) on a workspace without managed
+routing has live coverage in `integration/test_ug_codex_desktop_personal_hook_trust.py` (Linux
+managed-smart lane, pinned Codex app-server queried directly: only ug's hook becomes trusted,
+the user's trusted and unreviewed hooks and trust record survive `off`) and in the macOS and
+Windows Desktop routing jobs, which also route a child in Desktop launched after `on`. These were
+written without a local live run. Not covered: a user hook added after ug's group. Codex keys
+trust by hook position, so removing ug's group on `off` re-keys later hooks and drops their trust
+(reproduced locally against Codex 0.171.0); reloading the hook in an already-running Desktop.
+
 Published Codex smart-routing component tests in `test_codex_managed_routing.py` and
 `test_published_agent_config.py` cover managed policy composition and refresh, fixed protected
 runtime checks, opt-in and ordinary configure scopes, launch scoping, session toggles and hook
