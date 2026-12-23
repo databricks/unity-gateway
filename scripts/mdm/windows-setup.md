@@ -114,7 +114,8 @@ frees the port. Each request keeps its own subscription credentials and request 
 UG verifies the helper before joining; an unrelated port owner causes a safe launch error.
 Close existing sessions before switching workspace, profile or provider.
 
-The provider is set with `models.model_provider_service` in the published configuration. See [Model provider services](../../docs/admin-managed-settings-reference.md#model-provider-services).
+The provider is set with `models.model_provider_service` in the published configuration. See
+[Model provider services](../../docs/admin-managed-settings-reference.md#model-provider-services).
 
 For **Uninstall command**, use:
 

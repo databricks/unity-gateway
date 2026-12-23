@@ -279,13 +279,15 @@ standard Databricks authentication.
 The managed relay, added by a published agent configuration whose Claude model provider service
 relays a subscription (`ug` 0.2.6 and later), is the exception. A managed run (`ug configure --global`)
 writes `env.ANTHROPIC_BASE_URL` to the fixed loopback endpoint `http://127.0.0.1:24863/claude-subscription-relay`,
-omits `apiKeyHelper`, and blanks the Anthropic API-key settings. The fixed port is shared by every
-launch on the machine, and only one OS user can hold it at a time. Launches start or join one
-on-demand relay per user, workspace, and provider, and the last launcher to exit stops it. Requests
-from another OS user are refused with 403, and a second user's launch fails with "Managed Claude
-relay port 24863 is already in use; no agent was launched." Because the managed file names the
-port, the managed run is the only writer of that file, and config changes need `ug configure --global`
-or MDM again.
+omits `apiKeyHelper`, and blanks the Anthropic API-key settings. Once the managed file names that
+endpoint, later `ug configure` runs on the machine use it too. Otherwise a plain `ug configure` keeps
+a per-user loopback port.
+
+The fixed port is shared by every launch on the machine, and only one OS user can hold it at a time.
+A launch starts the relay on demand or joins the running one when it serves the same workspace,
+profile, and provider, and the last launcher to exit stops it. Requests from another OS user are
+refused with 403, and a second user's launch fails with "Managed Claude relay port 24863 is already
+in use; no agent was launched."
 
 ## Status and Messages
 

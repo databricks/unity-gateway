@@ -107,13 +107,15 @@ An agent entry can route through a model provider service instead of a model lis
 - Relayed Anthropic subscription providers: each developer signs in to Claude Code with their own
   subscription and to Databricks for the managing workspace. The subscription login stays in
   `Authorization`, and the relay adds the Databricks credential as `X-Databricks-AI-Gateway-Token`.
-  Claude Code sends requests to `http://127.0.0.1:24863/claude-subscription-relay`. The
-  [OS-managed settings design](os-managed-settings-design.md#claude-subscription-relay) describes the port
-  rules.
-- Developers start these sessions with `ug claude`, which starts the relay on demand and stops it when
-  its last session exits. Requests from another OS user are refused with 403. Only one OS user per
-  machine can hold port 24863, so a second user's launch fails with "Managed Claude relay port 24863 is
-  already in use; no agent was launched."
+- After a managed run, Claude Code sends requests to the fixed relay endpoint
+  `http://127.0.0.1:24863/claude-subscription-relay`. `ug claude` starts that relay on demand and stops
+  it when its last session exits. It refuses requests from another OS user with 403. Only one OS user
+  per machine can hold port 24863, so a second user's launch fails with "Managed Claude relay port
+  24863 is already in use; no agent was launched." The
+  [OS-managed settings design](os-managed-settings-design.md#claude-subscription-relay) describes the
+  relay modes.
+- A plain `ug configure` on a machine whose managed file does not already name the fixed endpoint uses
+  a per-user loopback port instead.
 - `ug claude --provider` and `--model-location` are refused while a managed config governs Claude Code.
   The managed relay is the supported route.
 - A plain `ug configure` leaves machine-wide files alone once a `--global` run has installed them. To change
