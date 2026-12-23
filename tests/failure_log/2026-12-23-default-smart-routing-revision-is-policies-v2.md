@@ -6,6 +6,6 @@
 `DEFAULT_ENABLED_VERSION` moved from `subagent_orch_savings_v1_blind_subagent_model` to
 `subagent_orch_v0_router_policies_v2`, so a launch with routing on and no selector now has savings,
 routed effort, the prompt route and attachment context on, and the subagent model visible.
-These tests pinned the old default's resolved flags, its list of savings revisions, its hidden subagent model row, or its lack of a per-prompt route. The live journeys now expect the shown model row and a per-prompt `routes:select` for the turn's own prompt (the CUJ 4 Claude case is renamed `test_managed_smart_routing_orchestrates_claude_with_a_per_prompt_route`). They now assert the new default's flags; the
+These tests pinned the old default's resolved flags, its list of savings revisions, its hidden subagent model row, or its lack of a per-prompt route. The live journeys now expect the shown model row and a per-prompt `routes:select` for the turn's own prompt (the CUJ 4 Claude case is renamed `test_managed_smart_routing_orchestrates_claude_with_a_per_prompt_route`). That case also accepts the prompt route's native-turn instruction in place of the orchestrator context, because a native verdict replaces the standing workflow for its turn. They now assert the new default's flags; the
 price-refresh and no-router-call tests name the savings v1 revision explicitly so its behavior
 stays covered. Routing on/off selection is unchanged.

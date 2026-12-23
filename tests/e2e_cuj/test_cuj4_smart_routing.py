@@ -17,7 +17,7 @@ from tests.integration.utils.evidence import (
     is_child_session,
     read_jsonl,
 )
-from ucode.smart_routing import codex_first_prompt_util, routing
+from ucode.smart_routing import codex_first_prompt_util, orchestrator, routing
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
     SUBAGENT_AUTO_SAVINGS_V0,
@@ -1483,12 +1483,20 @@ class TestCujSmartRouting(BaseCujTest):
     def test_managed_smart_routing_orchestrates_claude_with_a_per_prompt_route(
         self, completed_smart_routing_runs
     ):
-        """The managed default's per-prompt route makes a routes:select for this turn only."""
+        """The managed default's per-prompt route makes a routes:select for this turn only.
+
+        A delegating verdict keeps the orchestrator context; a native verdict replaces it for
+        this turn with the prompt route's run-it-yourself instruction.
+        """
         case = completed_smart_routing_runs.no_model_override[CLAUDE]
         routes = [request for request in case.requests if request.path == ROUTING_PATH]
         assert routes
         assert all(case.task.prompt in route.payload["task"]["prompt"] for route in routes)
-        assert ORCHESTRATOR_CONTEXT.encode() in case.inference_request.body
+        body = case.inference_request.body
+        assert (
+            ORCHESTRATOR_CONTEXT.encode() in body
+            or orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE.encode() in body
+        )
 
     def test_managed_smart_routing_orchestrates_codex_without_routing_the_first_prompt(
         self, completed_smart_routing_runs
