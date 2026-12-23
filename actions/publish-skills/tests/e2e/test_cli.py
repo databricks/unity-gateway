@@ -329,6 +329,8 @@ def test_azure_template_publish_step_over_http(api, checkout, tmp_path):
 
     runtime_python = os.environ.get("PUBLISHER_TEST_PYTHON")
     if not runtime_python:
+        if os.environ.get("CI"):
+            pytest.fail("CI must configure PUBLISHER_TEST_PYTHON for the Azure test")
         pytest.skip("Set PUBLISHER_TEST_PYTHON to the hash-locked runtime interpreter")
     assert Path(runtime_python).is_file(), runtime_python
 
@@ -342,9 +344,7 @@ def test_azure_template_publish_step_over_http(api, checkout, tmp_path):
     )
     publisher_root = tmp_path / "publisher"
     publisher_root.mkdir()
-    runtime = Path(
-        os.environ.get("PUBLISHER_TEST_PYTHON", sys.executable)
-    ).parent.parent
+    runtime = Path(runtime_python).parent.parent
     (publisher_root / "venv").symlink_to(runtime, target_is_directory=True)
     (publisher_root / "actions").mkdir()
     (publisher_root / "actions/publish-skills").symlink_to(PUBLISHER.parent)
