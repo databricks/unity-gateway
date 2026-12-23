@@ -2,6 +2,7 @@
 
 import json
 import re
+import subprocess
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,7 @@ from tests.integration.utils.evidence import (
     is_child_session,
     read_jsonl,
 )
+from ucode.constants import ENABLE_SUBAGENT_ROUTING_ENV_VAR
 from ucode.smart_routing import codex_first_prompt_util, routing
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
@@ -29,6 +31,7 @@ from ucode.smart_routing.config import (
     resolve_environment,
     subagent_model_visible,
 )
+from ucode.smart_routing.session_env import SESSION_ENV_VAR
 
 from .base import BaseCujTest
 from .helpers.constants import (
@@ -53,6 +56,7 @@ from .helpers.evidence import (
     served_inference_request,
     task_inference_request,
 )
+from .helpers.poll import poll
 from .helpers.session import temporary_session_environment
 from .helpers.terminal import Terminal
 from .helpers.tui_request_recorder import RecordedRequest, RecordedResponse
@@ -310,6 +314,23 @@ def _claude_usage_report_is_visible(screen, *, model_changed, routed_models):
     history = re.split(r"Requests\s+\(completed responses; newest last\)", screen, maxsplit=1)[1]
     history = re.split(r"Usage\s+by\s+model", history, maxsplit=1)[0]
     return all(model.removeprefix("system.ai.") in history.split() for model in routed_models)
+
+
+def _claude_agents_argv(session):
+    """The argv of this session's `claude agents` process, or None before it starts."""
+    table = subprocess.run(
+        ["ps", "-eww", "-o", "args="], capture_output=True, text=True, check=True
+    ).stdout
+    for line in table.splitlines():
+        argv = line.split()
+        # `ug claude agents` itself carries no --settings; only the process it launched does.
+        if str(session.home) in line and "agents" in argv and "--settings" in argv:
+            return argv
+    return None
+
+
+def _routed_launch_directories(session):
+    return set((session.home / ".ucode").glob("claude-v2-*"))
 
 
 @dataclass(frozen=True)
@@ -1255,6 +1276,102 @@ class TestCujSmartRouting(BaseCujTest):
                 assert not any("isn't supported" in line for line in tui.screen.display)
                 tui.exit_normally()
             _assert_single_supported_validation(recorder, checkpoint, agent)
+
+    def test_claude_agents_view_launches_with_the_routing_setup(self, cuj):
+        """Scenario: launch `ug claude agents` with a subagent-routing preset.
+
+        Expected: ug launches `claude agents` and gives `agents` itself --settings and
+        --plugin-dir, the options Claude applies to the agent view and every session it
+        dispatches, rather than as options before the subcommand. They point at a launch
+        directory under the user's ug state holding the routing settings (with subagent
+        routing on and the launch's session controls file inside the directory) and the
+        routing plugin.
+        """
+        with smart_router_preset(cuj, SUBAGENT_ORCH_V0) as (session, _, recorder, _):
+            recorder.prepare_launch()
+            with Terminal(session, "claude-agents-view", [CLAUDE, "agents"]) as tui:
+                tui.wait_for(
+                    lambda _: _claude_agents_argv(session) is not None,
+                    "the `claude agents` process with its launch options",
+                    timeout=150,
+                )
+                argv = _claude_agents_argv(session)
+                subcommand = argv.index("agents")
+                assert subcommand < argv.index("--settings") < len(argv) - 1
+                assert subcommand < argv.index("--plugin-dir") < len(argv) - 1
+                settings_path = Path(argv[argv.index("--settings") + 1])
+                plugin_dir = Path(argv[argv.index("--plugin-dir") + 1])
+                launch_dir = settings_path.parent
+                assert launch_dir.parent == session.home / ".ucode"
+                assert launch_dir.name.startswith("claude-v2-")
+                assert settings_path.name == "settings.json" and plugin_dir == launch_dir / "plugin"
+                env = json.loads(settings_path.read_text(encoding="utf-8"))["env"]
+                assert env[ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
+                assert Path(env[SESSION_ENV_VAR]).parent == launch_dir
+                manifest = plugin_dir / ".claude-plugin" / "plugin.json"
+                assert json.loads(manifest.read_text(encoding="utf-8"))["name"]
+
+    def test_background_claude_session_keeps_its_launch_files_and_routes_after_ug_exits(self, cuj):
+        """Scenario: start a delegating task with `ug claude -- --bg`, which returns at once.
+
+        This is the path a session takes into the agent view: Claude records the launch's
+        --settings and --plugin-dir in the background job and respawns from them after ug has
+        exited. Expected: ug exits with status zero, the launch directory a Claude job names
+        still holds the settings and routing plugin, and the background session then completes
+        the delegated file task with a recorded routing decision correlated with its child and
+        a served, routed child inference.
+        """
+        with smart_router_preset(cuj, SUBAGENT_ORCH_V0) as (session, _, recorder, _):
+            child_task = FileTask(session)
+            child_task.prompt = child_task.delegate_prompt
+            decisions_path = session.home / ".ucode" / "claude-smart-routing-decisions.jsonl"
+            decision_count = len(read_jsonl(decisions_path))
+            existing_directories = _routed_launch_directories(session)
+            checkpoint = recorder.checkpoint()
+            recorder.prepare_launch()
+            session.run(
+                CLAUDE,
+                "--",
+                "--disallowedTools",
+                "ScheduleWakeup,CronCreate",
+                "--bg",
+                child_task.prompt,
+                timeout=150,
+            )
+
+            states = [
+                path.read_text(encoding="utf-8")
+                for path in (Path(session.env["CLAUDE_CONFIG_DIR"]) / "jobs").glob("*/state.json")
+            ]
+            [launch_dir] = [
+                directory
+                for directory in _routed_launch_directories(session) - existing_directories
+                if any(str(directory) in state for state in states)
+            ]
+            manifest = launch_dir / "plugin" / ".claude-plugin" / "plugin.json"
+            assert (launch_dir / "settings.json").is_file() and manifest.is_file()
+
+            assert poll(
+                lambda: (
+                    child_task.completed(session, CLAUDE, child=True)
+                    and child_task.completed(session, CLAUDE)
+                ),
+                timeout=240,
+                interval=5,
+            ), "The background session did not complete the delegated file task"
+            assert (launch_dir / "settings.json").is_file() and manifest.is_file()
+            decisions = read_jsonl(decisions_path)[decision_count:]
+            requests = recorder.requests_after(checkpoint)
+            routed_requests = assert_subagent_routing_evidence(
+                recorder, requests, CLAUDE, decisions, bundled_catalog=True
+            )
+            assert routed_requests
+            assert_subagent_routed(
+                session,
+                CLAUDE,
+                child_task,
+                decision_ids={decision["decision_id"] for decision in decisions},
+            )
 
     @pytest.mark.parametrize(
         ("agent", "requested_model"),
