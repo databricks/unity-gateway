@@ -1484,6 +1484,10 @@ jobs:
         with:
           path: ${{ runner.temp }}/ChatGPT.zip
           key: chatgpt-app-macos-${{ env.CHATGPT_APP_VERSION }}-${{ env.CHATGPT_APP_SHA256 }}
+      - name: Check native window geometry diagnostics
+        run: |
+          /usr/bin/xcrun swiftc -O -o "$RUNNER_TEMP/macos-ax-geometry" tests/integration/utils/macos_ax.swift
+          "$RUNNER_TEMP/macos-ax-geometry" geometry-self-test
       - name: Install the pinned ChatGPT desktop app
         run: |
           zip="$RUNNER_TEMP/ChatGPT.zip"
