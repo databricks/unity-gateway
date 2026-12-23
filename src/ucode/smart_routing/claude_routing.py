@@ -139,26 +139,29 @@ def latest_user_instruction(payload: dict[str, Any]) -> str | None:
     subagent transcripts hold only sidechain entries, so they yield None. Any
     failure omits the field; routing must never break on this.
     """
-    path = payload.get("transcript_path")
-    if not isinstance(path, str) or not path:
-        path = _session_transcript_path(payload.get("session_id"))
-    if not path:
-        return None
-    try:
-        with open(path, "rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            end = handle.tell()
-            handle.seek(max(0, end - TRANSCRIPT_TAIL_BYTES))
-            tail = handle.read().decode("utf-8", errors="replace")
-    except OSError:
-        return None
-    for line in reversed(tail.splitlines()):
+    for line in reversed(_transcript_tail_lines(payload)):
         text = _user_message_text(line)
         if text is _STOP_SCAN:
             return None
         if isinstance(text, str) and text:
             return routing.capped_user_instruction(text)
     return None
+
+
+def _transcript_tail_lines(payload: dict[str, Any]) -> list[str]:
+    """The tail lines of the hook's session transcript, or [] when unreadable."""
+    path = payload.get("transcript_path")
+    if not isinstance(path, str) or not path:
+        path = _session_transcript_path(payload.get("session_id"))
+    if not path:
+        return []
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - TRANSCRIPT_TAIL_BYTES))
+            return handle.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
 
 
 class _StopScan:
@@ -225,10 +228,7 @@ def _user_message_text(line: str) -> str | None | _StopScan:
         # is handled like user content.
         attachment = entry.get("attachment")
         if isinstance(attachment, dict) and attachment.get("type") == "queued_command":
-            origin = attachment.get("origin")
-            if attachment.get("isMeta") or (
-                isinstance(origin, dict) and origin.get("kind") == "peer"
-            ):
+            if _is_peer_queued_command(attachment):
                 return None
             prompt = _content_text(attachment.get("prompt"))
             if prompt is not None:
@@ -245,22 +245,20 @@ def _user_message_text(line: str) -> str | None | _StopScan:
     return _classify_text(text)
 
 
+def _is_peer_queued_command(attachment: dict[str, Any]) -> bool:
+    """A queued command another session sent (nested isMeta or a peer origin)."""
+    origin = attachment.get("origin")
+    return bool(attachment.get("isMeta")) or (
+        isinstance(origin, dict) and origin.get("kind") == "peer"
+    )
+
+
 def is_queued_peer_prompt(payload: dict[str, Any]) -> bool:
-    """Match a prompt against the latest queued peer entry in the native transcript."""
+    """Match a prompt against a queued peer entry since the last real user turn."""
     prompt = payload.get("prompt")
     if not isinstance(prompt, str) or not prompt.startswith("<cross-session-message "):
         return False
-    path = payload.get("transcript_path") or _session_transcript_path(payload.get("session_id"))
-    if not isinstance(path, str) or not path:
-        return False
-    try:
-        with open(path, "rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - TRANSCRIPT_TAIL_BYTES))
-            lines = handle.read().decode("utf-8", errors="replace").splitlines()
-    except OSError:
-        return False
-    for line in reversed(lines):
+    for line in reversed(_transcript_tail_lines(payload)):
         try:
             entry = json.loads(line)
         except ValueError:
@@ -269,16 +267,13 @@ def is_queued_peer_prompt(payload: dict[str, Any]) -> bool:
             continue
         attachment = entry.get("attachment")
         if entry.get("type") == "attachment" and isinstance(attachment, dict):
-            # Several commands can queue before the hook runs; any peer one since the
-            # last real user turn may be this prompt.
-            origin = attachment.get("origin")
+            # Several commands can queue before the hook runs, so unrelated queued
+            # commands are skipped; the newest one carrying this exact text decides.
             if (
                 attachment.get("type") == "queued_command"
-                and isinstance(origin, dict)
-                and origin.get("kind") == "peer"
                 and _content_text(attachment.get("prompt")) == prompt
             ):
-                return True
+                return _is_peer_queued_command(attachment)
             continue
         if entry.get("type") == "user" and _user_message_text(line) is not None:
             return False

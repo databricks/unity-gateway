@@ -3962,7 +3962,14 @@ def test_owner_pick_past_its_deadline_is_not_written(monkeypatch, tmp_path):
     assert not orchestrator._session_file(payload, "pick").exists()
 
 
-def test_nested_meta_peer_attachment_keeps_owner_request_for_multiple_spawns(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "marker",
+    [{"isMeta": True}, {"origin": {"kind": "peer"}}],
+    ids=["nested-meta", "peer-origin"],
+)
+def test_nested_meta_peer_attachment_keeps_owner_request_for_multiple_spawns(
+    monkeypatch, tmp_path, marker
+):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
@@ -3981,12 +3988,7 @@ def test_nested_meta_peer_attachment_keeps_owner_request_for_multiple_spawns(mon
                     json.dumps(
                         {
                             "type": "attachment",
-                            "attachment": {
-                                "type": "queued_command",
-                                "isMeta": True,
-                                "origin": {"kind": "peer"},
-                                "prompt": peer,
-                            },
+                            "attachment": {"type": "queued_command", "prompt": peer, **marker},
                         }
                     )
                     + "\n"
@@ -4034,16 +4036,24 @@ def test_an_earlier_queued_peer_message_is_still_synthetic(monkeypatch, tmp_path
     )
 
 
-def test_user_text_that_looks_like_peer_message_starts_a_new_turn(monkeypatch, tmp_path):
+@pytest.mark.parametrize("queued_user_turn", [False, True], ids=["typed", "queued"])
+def test_user_text_that_looks_like_peer_message_starts_a_new_turn(
+    monkeypatch, tmp_path, queued_user_turn
+):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     peer = '<cross-session-message from="peer">hello</cross-session-message>'
     path = tmp_path / "transcript.jsonl"
     # An older matching peer entry sits before the user's own identical-looking turn.
     queued = {"type": "queued_command", "origin": {"kind": "peer"}, "prompt": peer}
+    user_turn = (
+        {"type": "attachment", "attachment": {"type": "queued_command", "prompt": peer}}
+        if queued_user_turn
+        else {"type": "user", "message": {"content": peer}}
+    )
     path.write_text(
         json.dumps({"type": "attachment", "attachment": queued})
         + "\n"
-        + json.dumps({"type": "user", "message": {"content": peer}})
+        + json.dumps(user_turn)
         + "\n"
     )
     assert not orchestrator.synthetic_prompt(
