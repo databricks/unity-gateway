@@ -3,12 +3,26 @@
 import itertools
 import json
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 from tests.integration.utils import macos_app
 from tests.integration.utils.macos_app import matches
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Requires the native macOS Swift compiler")
+def test_native_window_geometry_counts(tmp_path):
+    client = tmp_path / "macos-ax"
+    subprocess.run(
+        ["/usr/bin/xcrun", "swiftc", "-O", "-o", str(client), str(macos_app.AX_CLIENT_SOURCE)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    subprocess.run([str(client), "geometry-self-test"], check=True, capture_output=True, timeout=10)
 
 
 class RecordingSession:
@@ -271,7 +285,16 @@ def test_missing_window_failure_saves_correlated_private_lifecycle(diagnostic_ap
     monkeypatch.setenv("GITHUB_REPOSITORY", "databricks/unity-gateway")
     monkeypatch.setenv("GITHUB_SHA", "be7180b397522f678d29d5b30cb950412358fac9")
     monkeypatch.setenv("UNRELATED_SECRET", "private-environment-token")
-    monkeypatch.setattr(macos_app.subprocess, "run", lambda *args, **kwargs: native_tree(windows=1))
+    monkeypatch.setattr(
+        macos_app.subprocess,
+        "run",
+        lambda *args, **kwargs: native_tree(
+            windows=1,
+            windowserver_nonempty_windows=1,
+            windowserver_main_display_windows=1,
+            windowserver_window_title="private-window-title",
+        ),
+    )
 
     with pytest.raises(AssertionError, match="never showed AXRadioButton 'Engineering'"):
         with app:
@@ -293,6 +316,8 @@ def test_missing_window_failure_saves_correlated_private_lifecycle(diagnostic_ap
     assert tree["ax_windows"] == 0
     assert tree["windowserver_windows"] == 1
     assert tree["windowserver_onscreen_windows"] == 1
+    assert tree["windowserver_nonempty_windows"] == 1
+    assert tree["windowserver_main_display_windows"] == 1
     assert tree["ax_trusted"] is True
     assert tree["helper_returncode"] == 0
     assert tree["process_returncode"] is None
@@ -388,7 +413,11 @@ def test_lifecycle_drops_private_text_in_known_metadata_keys(diagnostic_app, mon
     monkeypatch.setattr(
         macos_app.subprocess,
         "run",
-        lambda *args, **kwargs: native_tree(hidden="private-known-key-text"),
+        lambda *args, **kwargs: native_tree(
+            hidden="private-known-key-text",
+            windowserver_nonempty_windows="private-frame",
+            windowserver_main_display_windows=None,
+        ),
     )
 
     with app:
@@ -396,6 +425,9 @@ def test_lifecycle_drops_private_text_in_known_metadata_keys(diagnostic_app, mon
 
     text = (app.session.artifacts / "chatgpt-lifecycle.json").read_text()
     assert "private-known-key-text" not in text
+    assert "private-frame" not in text
     tree = json.loads(text)["events"][1]
     assert tree["hidden"] is None
+    assert tree["windowserver_nonempty_windows"] is None
+    assert tree["windowserver_main_display_windows"] is None
     assert tree["running_application"] is True
