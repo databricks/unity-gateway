@@ -336,8 +336,11 @@ def test_azure_template_publish_step_over_http(api, checkout, tmp_path):
         if step.get("displayName") == "Validate or publish skills"
     )
     publisher_root = tmp_path / "publisher"
-    (publisher_root / "venv/bin").mkdir(parents=True)
-    (publisher_root / "venv/bin/python").symlink_to(sys.executable)
+    publisher_root.mkdir()
+    runtime = Path(
+        os.environ.get("PUBLISHER_TEST_PYTHON", sys.executable)
+    ).parent.parent
+    (publisher_root / "venv").symlink_to(runtime, target_is_directory=True)
     (publisher_root / "actions").mkdir()
     (publisher_root / "actions/publish-skills").symlink_to(PUBLISHER.parent)
     host, state = api
@@ -360,6 +363,9 @@ def test_azure_template_publish_step_over_http(api, checkout, tmp_path):
         report_path = Path(env["REPORT_DIRECTORY"]) / "report.json"
         assert report_path.exists(), (result.returncode, result.stdout, result.stderr)
         report = json.loads(report_path.read_text())
+        assert "local-test-only" not in result.stdout + result.stderr + json.dumps(
+            report
+        )
         return result, report
 
     result, report = run()
@@ -386,5 +392,7 @@ def test_azure_template_publish_step_over_http(api, checkout, tmp_path):
     result, report = run()
     assert result.returncode == 1
     assert "must already exist" in report["error"]
-    assert "private-data" not in result.stdout + result.stderr + json.dumps(report)
+    output = result.stdout + result.stderr + json.dumps(report)
+    assert "private-data" not in output
+    assert "local-test-only" not in output
     assert state["writes"] == writes

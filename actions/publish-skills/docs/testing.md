@@ -57,4 +57,6 @@ real Azure DevOps project for those checks.
 
 Azure installer provenance tests run the template’s Git commands against a local
 upstream, accepting main and its ancestors and rejecting malformed or unmerged
-revisions. Publisher CI installs the hashed lock and audits its exact dependency set.
+revisions. Publisher CI installs the hashed lock into a separate runtime virtual environment
+for the Azure Bash-step test and audits its exact dependency set. Test tools are
+installed separately so they cannot replace packages in that runtime.
