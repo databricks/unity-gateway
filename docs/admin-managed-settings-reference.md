@@ -7,7 +7,7 @@ script, or a fleet tool. This page lists the files, fields, exit codes, report o
 that Unity Gateway owns. For why it works this way, see
 [About admin-managed agent settings](admin-managed-settings-explained.md).
 
-The supported agents are Claude Code, Codex, Kilo Code and GitHub Copilot.
+The supported agents are Claude Code, Codex, Kilo Code, OpenCode and GitHub Copilot.
 
 `ug configure` (without `--global`) also applies agent native settings pass-through
 (`agent_native_config`), requesting sudo on Linux/macOS or administrator rights on Windows when
@@ -119,8 +119,10 @@ Copilot CLI loads plugins from a managed marketplace from version 1.0.110 on; ea
 register the marketplace but don't load its plugins. A plugin's agent is named
 `<plugin>:<agent>`, for example `copilot --agent reviewers:code-reviewer`.
 
-Only `ug configure --global` writes these keys. Without `--global`, `ug configure` doesn't apply
-them and says so. The `seat_relay` feature below is on while GitHub Copilot's `models.model_provider_service`
+A managed run rebuilds the file from these keys. Without `--global`, `ug configure` merges them
+into the file as it does the other agents' native settings: it keeps keys it didn't write, such as
+the `copilotInferenceUrl` of Unity Gateway's seat relay, and removes the ones you drop. `--user`
+skips them. The `seat_relay` feature below is on while GitHub Copilot's `models.model_provider_service`
 relays each developer's GitHub Copilot seat. `managed_settings_json` (a workspace file) isn't read
 yet, as for the other agents.
 

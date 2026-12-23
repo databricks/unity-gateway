@@ -1,7 +1,7 @@
 # Ownership table for GitHub Copilot's managed settings.
 #
 # Each [[managed_settings]] entry is a key in the agent configuration's
-# `agent_native_config.github_copilot.managed_settings`. A managed run writes the admin's other keys
+# `agent_native_config.github_copilot.managed_settings`. `ug configure` writes the admin's other keys
 # into GitHub Copilot's machine-wide managed-settings.json, which Copilot CLI and the GitHub Copilot
 # app read as policy. Every key not listed passes through unchanged.
 #

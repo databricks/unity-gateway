@@ -8603,11 +8603,13 @@ class TestConfigureAgentsSelection:
         withdraw_opencode.assert_called_once()
 
     @pytest.mark.parametrize(
-        ("flags", "noted"),
-        [([], True), (["--global"], False), (["--user"], False)],
+        ("flags", "skipped"),
+        [([], False), (["--global"], False), (["--user"], True)],
         ids=["bare", "global", "user"],
     )
-    def test_copilot_native_config_is_left_to_the_managed_run(self, monkeypatch, flags, noted):
+    def test_copilot_native_config_is_skipped_only_in_user_scope(self, monkeypatch, flags, skipped):
+        withdraw = MagicMock()
+        monkeypatch.setattr(cli_mod, "_withdraw_copilot_native_config", withdraw)
         monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **_kw: None)
         monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
         state = {**MINIMAL_STATE, "available_tools": []}
@@ -8648,10 +8650,9 @@ class TestConfigureAgentsSelection:
 
         output = " ".join(_strip_ansi(result.output).split())
         assert result.exit_code == 0, output
-        note = "an administrator applies them with `ug configure --global`"
-        assert (note in output) == noted, output
-        if flags == ["--user"]:
-            assert "Skipped its admin native settings for" in output
+        assert ("Skipped its admin native settings for GitHub Copilot" in output) == skipped
+        if flags != ["--global"]:
+            withdraw.assert_not_called()
 
     @pytest.mark.parametrize(
         "source_args",

@@ -4879,3 +4879,135 @@ class TestCopilotInferenceUrlOnAManagedMachine:
         )
         assert copilot_inference_url.remove() == "removed"
         assert calls == [(copilot_inference_url.TOOL,)]
+
+
+class TestOrdinaryCopilotNativeConfig:
+    RELAY_URL = "http://127.0.0.1:41234/copilot-seat-relay"
+
+    @pytest.fixture(autouse=True)
+    def native_writes(self, monkeypatch):
+        def replace(path, text):
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        monkeypatch.setattr(managed_files_mod, "_privileged_replace", replace)
+        monkeypatch.setattr(
+            managed_files_mod, "_privileged_remove", lambda path: path.unlink(missing_ok=True)
+        )
+        monkeypatch.setattr(managed_files_mod, "managed_writes_allowed", lambda **kwargs: True)
+        monkeypatch.setattr(managed_files_mod, "_sudo_may_prompt", lambda: False)
+
+    @staticmethod
+    def state(managed_settings: dict, **config) -> dict:
+        return {
+            "workspace": WS,
+            "copilot_native_config_manifest": _copilot_manifest(managed_settings, **config),
+        }
+
+    def test_merges_admin_keys_and_keeps_the_seat_relay_url(self):
+        path = _copilot_path()
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"copilotInferenceUrl": self.RELAY_URL}))
+        assert machine.reconcile_copilot_native_config(self.state(COPILOT_PLUGINS)) is True
+        assert json.loads(path.read_text()) == {
+            "copilotInferenceUrl": self.RELAY_URL,
+            **COPILOT_PLUGINS,
+        }
+        machine.reconcile_copilot_native_config({"workspace": WS})
+        assert json.loads(path.read_text()) == {"copilotInferenceUrl": self.RELAY_URL}
+
+    @pytest.mark.parametrize(
+        ("relay", "written"),
+        [(True, False), (False, True), (RuntimeError("lookup failed"), False)],
+        ids=["seat-relay", "other-provider", "lookup-failed"],
+    )
+    def test_seat_relay_keys_pass_only_when_the_provider_relays_no_seat(
+        self, monkeypatch, capsys, relay, written
+    ):
+        from ucode.agents import copilot
+
+        def uses_seat_relay(_state, provider):
+            assert provider == "main.default.copilot"
+            if isinstance(relay, Exception):
+                raise relay
+            return relay
+
+        monkeypatch.setattr(copilot, "uses_seat_relay", uses_seat_relay)
+        admin_url = "https://proxy.example.com/copilot"
+        machine.reconcile_copilot_native_config(
+            self.state(
+                {"copilotInferenceUrl": admin_url, "model": "gpt-6"},
+                models={"model_provider_service": "main.default.copilot"},
+            )
+        )
+        doc = json.loads(_copilot_path().read_text())
+        assert ("copilotInferenceUrl" in doc) is written
+        assert doc["model"] == "gpt-6"
+        if not written:
+            assert (
+                "Skipped managed GitHub Copilot setting copilotInferenceUrl"
+                in capsys.readouterr().out
+            )
+
+    def test_allowlist_admits_ug_servers_and_keeps_it_authored_entries(self, monkeypatch):
+        from ucode import custom_oauth, mcp
+
+        monkeypatch.setattr(custom_oauth, "launch_token", lambda state, workspace: "tok")
+        monkeypatch.setattr(
+            mcp,
+            "resolve_machine_mcp_entries",
+            lambda manifest, workspace, **kw: ({}, {"copilot": {"uc-github"}}),
+        )
+        path = _copilot_path()
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"allowedMcpServers": [{"serverName": "it-tool"}]}))
+        machine.reconcile_copilot_native_config(
+            self.state({"allowedMcpServers": [{"serverName": "corp"}]})
+        )
+        assert json.loads(path.read_text())["allowedMcpServers"] == [
+            {"serverName": "it-tool"},
+            {"serverName": "corp"},
+            {"serverName": "uc-github"},
+        ]
+        machine.reconcile_copilot_native_config({"workspace": WS})
+        assert json.loads(path.read_text()) == {"allowedMcpServers": [{"serverName": "it-tool"}]}
+
+    def test_revert_removes_a_file_ug_created(self):
+        machine.reconcile_copilot_native_config(self.state(COPILOT_PLUGINS))
+        assert _copilot_path().exists()
+        assert machine.revert_copilot_native_config() == "removed"
+        assert not _copilot_path().exists()
+
+    def test_user_scope_and_a_managed_machine_write_nothing(self, monkeypatch):
+        managed_files_mod.set_config_scope("user")
+        assert machine.reconcile_copilot_native_config(self.state(COPILOT_PLUGINS)) is False
+        managed_files_mod.set_config_scope("global")
+        marker = {"workspace": WS, "agents": {"copilot": {"paths": []}}}
+        monkeypatch.setattr(managed_files_mod, "published_agent_config_marker", lambda: marker)
+        assert machine.reconcile_copilot_native_config(self.state(COPILOT_PLUGINS)) is False
+        assert not _copilot_path().exists()
+
+    def test_configure_withdraws_keys_once_copilot_is_no_longer_enabled(self):
+        machine.reconcile_copilot_native_config(self.state(COPILOT_PLUGINS))
+        cli_mod._withdraw_copilot_native_config()
+        assert not _copilot_path().exists()
+
+    @pytest.mark.parametrize("explicit", [True, False], ids=["configure", "launch"])
+    def test_only_an_explicit_configure_writes_the_machine_file(
+        self, monkeypatch, tmp_path, explicit
+    ):
+        from ucode.agents import copilot
+
+        monkeypatch.setattr(copilot, "COPILOT_ENV_PATH", tmp_path / "user" / "ucode.env")
+        monkeypatch.setattr(copilot, "COPILOT_BACKUP_PATH", tmp_path / "user" / "ucode.env.bak")
+        monkeypatch.setattr(copilot, "save_state", lambda state: None)
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "unknown")
+        monkeypatch.setattr(
+            managed_files_mod, "_explicit_managed_command", "ug configure" if explicit else None
+        )
+        copilot.write_tool_config({**self.state(COPILOT_PLUGINS), "managed_configs": {}}, None)
+        assert _copilot_path().exists() is explicit

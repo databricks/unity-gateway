@@ -707,26 +707,6 @@ def _carries_admin_native_settings(managed: dict, tool: str) -> bool:
     return False
 
 
-def note_copilot_native_config_needs_managed_run(managed: dict | None, tools: list[str]) -> None:
-    """Run by a bare ``ug configure``: only a managed run writes GitHub Copilot's admin settings.
-
-    ``--user`` names them in its own note, and on a machine whose files come from a published
-    configuration the managed run already wrote them.
-    """
-    if (
-        managed is None
-        or AGENT_COPILOT not in tools
-        or config_scope() == "user"
-        or published_agent_config_used()
-        or not _carries_admin_native_settings(managed, AGENT_COPILOT)
-    ):
-        return
-    print_note(
-        "This workspace's agent configuration sets GitHub Copilot managed settings, which are "
-        "machine-wide: an administrator applies them with `ug configure --global`."
-    )
-
-
 def note_user_scope_over_managed_config(
     workspace: str | None, managed: dict | None, tools: list[str]
 ) -> None:

@@ -88,6 +88,7 @@ from ucode.databricks import (
     model_version_sort_key,
     resolve_provider_service,
 )
+from ucode.managed_files import explicit_managed_writes
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import (
     acquire_exclusive_file_lock,
@@ -1234,6 +1235,11 @@ def write_tool_config(state: dict, model: str | None) -> dict:
     if version != "unknown":
         state[VERSION_STATE_KEY] = version
     save_state(state)
+    if explicit_managed_writes():
+        # Local import: published_agent_config imports the agents package while it loads.
+        from ucode.published_agent_config import reconcile_copilot_native_config
+
+        reconcile_copilot_native_config(state)
     return state
 
 

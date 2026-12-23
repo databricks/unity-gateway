@@ -993,12 +993,35 @@ def _reconcile_opencode_family_native_config(
     path = _opencode_family_system_config_path(agent)
     if managed_files.managed_settings_skipped() or path is None:
         return False
-    display = _AGENT_DISPLAY[agent]
-    native_tool = _OPENCODE_FAMILY_NATIVE_TOOLS[agent]
     manifest = state.get(f"{agent}_native_config_manifest")
     composed = _compose_opencode_family_native(
         agent, manifest if isinstance(manifest, dict) else {}
     )
+    return _merge_native_config(
+        path,
+        composed,
+        native_tool=_OPENCODE_FAMILY_NATIVE_TOOLS[agent],
+        display=_AGENT_DISPLAY[agent],
+        dumper=_dump_kilo_managed_config,
+        announce=announce,
+    )
+
+
+def _merge_native_config(
+    path: Path,
+    composed: ownership.Composed,
+    *,
+    native_tool: str,
+    display: str,
+    dumper: Callable[[dict], str],
+    announce: bool,
+    is_shared_list: Callable[[list[str]], bool] = lambda _path: False,
+) -> bool:
+    """Merge ``composed``'s admin keys into the machine-wide JSON file at ``path``.
+
+    Only those keys change, so settings another tool put there stay, and the ones the admin has
+    since dropped are withdrawn. Returns True when the file was created or updated.
+    """
     for item in composed.items:
         if item.outcome == ownership.SKIPPED:
             print_warning(f"Skipped managed {display} setting {item.path}: {item.note}")
@@ -1017,6 +1040,7 @@ def _reconcile_opencode_family_native_config(
             plan,
             previous_leaves=snapshots.settings_passthrough or [],
             snapshots=snapshots,
+            is_shared_list=is_shared_list,
             restore_baseline=False,
         )
         if not desired and text is None:
@@ -1031,17 +1055,17 @@ def _reconcile_opencode_family_native_config(
                 native_tool,
                 display=display,
                 parser=_parse_kilo_managed_config,
-                dumper=_dump_kilo_managed_config,
+                dumper=dumper,
             )
             return False
         outcome = managed_files._reconcile_managed_file(
             path,
-            _dump_kilo_managed_config(desired),
+            dumper(desired),
             tool=native_tool,
             display=display,
             owned_paths=plan.paths,
             parser=_parse_kilo_managed_config,
-            dumper=_dump_kilo_managed_config,
+            dumper=dumper,
             expected_current_text=text,
             quiet=True,
         )
@@ -1068,6 +1092,87 @@ def reconcile_opencode_native_config(state: dict, *, announce: bool = True) -> b
     reverts them when the admin drops the config. Returns True when the file was created or updated.
     """
     return _reconcile_opencode_family_native_config("opencode", state, announce=announce)
+
+
+COPILOT_NATIVE_CONFIG_TOOL = "copilot-native-config"
+
+
+def reconcile_copilot_native_config(state: dict, *, announce: bool = True) -> bool:
+    """Merge the admin's ``github_copilot.managed_settings`` into GitHub Copilot's machine-wide
+    ``managed-settings.json``, for a ``ug configure`` that isn't a managed run.
+
+    Only the admin's keys change, so ug's seat relay URL and any other tool's settings stay, and the
+    ones the admin has since dropped are withdrawn. Returns True when the file was created or updated.
+    """
+    path = managed_files.copilot_managed_settings_path()
+    if managed_files.managed_settings_skipped() or path is None:
+        return False
+    manifest = state.get("copilot_native_config_manifest")
+    manifest = manifest if isinstance(manifest, dict) else {}
+    native = _native(_agent_entry(manifest, "copilot"), "github_copilot", "managed_settings") or {}
+    composed = build_copilot(
+        manifest,
+        _copilot_user_mcp_names(state, manifest)
+        if isinstance(native.get(COPILOT_ALLOWED_MCP_SERVERS_KEY), list)
+        else None,
+        seat_relay=_copilot_user_seat_relay(state, manifest),
+    )
+    return _merge_native_config(
+        path,
+        composed,
+        native_tool=COPILOT_NATIVE_CONFIG_TOOL,
+        display=_AGENT_DISPLAY["copilot"],
+        dumper=_dump_copilot_managed_settings,
+        announce=announce,
+        is_shared_list=lambda key_path: key_path == [COPILOT_ALLOWED_MCP_SERVERS_KEY],
+    )
+
+
+def _copilot_user_mcp_names(state: dict, manifest: dict) -> set[str]:
+    """The managed MCP servers ug registers for this developer's GitHub Copilot."""
+    from ucode import mcp
+    from ucode.custom_oauth import launch_token
+
+    workspace = state.get("workspace")
+    if not isinstance(workspace, str) or not workspace:
+        return set()
+    try:
+        _entries, names = mcp.resolve_machine_mcp_entries(
+            manifest, workspace, token=launch_token(state, workspace)
+        )
+    except RuntimeError as exc:
+        print_warning(
+            f"Could not resolve the MCP servers to admit in GitHub Copilot's "
+            f"{COPILOT_ALLOWED_MCP_SERVERS_KEY}: {exc}"
+        )
+        return set()
+    return names.get("copilot") or set()
+
+
+def _copilot_user_seat_relay(state: dict, manifest: dict) -> bool:
+    """Whether Copilot's provider service relays this developer's GitHub Copilot seat, so ug's
+    seat relay, not the admin, owns ``copilotInferenceUrl``. Looked up only when the admin sets a
+    key it decides; a failed lookup counts as a relay, so the two writers never share a key."""
+    provider = managed_provider_service(manifest, "copilot")
+    if provider is None or not _copilot_sets_seat_relay_keys(manifest):
+        return False
+    from ucode.agents.copilot import uses_seat_relay
+
+    try:
+        return uses_seat_relay(state, provider)
+    except RuntimeError as exc:
+        print_warning(f"Could not look up GitHub Copilot's provider service {provider}: {exc}")
+        return True
+
+
+def revert_copilot_native_config() -> str:
+    """Remove the admin keys ug merged into GitHub Copilot's machine-wide ``managed-settings.json``."""
+    return managed_files.revert_managed_file(
+        COPILOT_NATIVE_CONFIG_TOOL,
+        display=_AGENT_DISPLAY["copilot"],
+        parser=_parse_kilo_managed_config,
+        dumper=_dump_copilot_managed_settings,
+    )
 
 
 def _revert_opencode_family_native_config(agent: str) -> str:
