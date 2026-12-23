@@ -196,3 +196,49 @@ class TestSharedRenderOverlay:
         assert all(
             "limit" not in entry for p in providers.values() for entry in p["models"].values()
         )
+
+
+class TestDiscoveredClaudeModels:
+    """OpenCode picks a model by its id, so it gets more than one per Claude family."""
+
+    NEWEST = {"opus": "system.ai.claude-opus-5-5", "sonnet": "system.ai.claude-sonnet-4-6"}
+
+    def _anthropic(self, ids: list[str]) -> list[str]:
+        return opencode_family.discovered_models(self.NEWEST, [], [], [], claude_ids=ids)[
+            "anthropic"
+        ]
+
+    def test_older_models_follow_the_newest_of_each_family(self):
+        ids = [
+            "system.ai.claude-sonnet-4-5",
+            "system.ai.claude-sonnet-4-6",
+            "system.ai.claude-opus-4-8",
+            "system.ai.claude-opus-5-5",
+            "system.ai.gpt-5",
+        ]
+
+        assert self._anthropic(ids) == [
+            "system.ai.claude-opus-5-5",
+            "system.ai.claude-sonnet-4-6",
+            "system.ai.claude-opus-4-8",
+            "system.ai.claude-sonnet-4-5",
+        ]
+
+    @pytest.mark.parametrize(
+        "older",
+        [
+            "system.ai.claude-sonnet-4",
+            "system.ai.claude-opus-4-1",
+            "system.ai.claude-sonnet-4-20250514",
+        ],
+    )
+    def test_models_before_4_5_are_not_added(self, older):
+        assert self._anthropic([older]) == list(self.NEWEST.values())
+
+    def test_no_claude_families_means_no_claude_models(self):
+        assert (
+            opencode_family.discovered_models(
+                {}, [], [], [], claude_ids=["system.ai.claude-sonnet-4-5"]
+            )
+            == {}
+        )
