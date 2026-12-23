@@ -18,6 +18,14 @@ MANUAL_APPROVAL_GUIDANCE = (
     "handler in Desktop Settings > Hooks and retry ug chatgpt-desktop-smart-routing on."
 )
 _PRE_TOOL_USE_KEY_RE = re.compile(r"^([0-9]+):([0-9]+)$")
+_NATIVE_CLIENT_ERRORS = (
+    OSError,
+    RuntimeError,
+    ValueError,
+    KeyError,
+    TypeError,
+    subprocess.TimeoutExpired,
+)
 
 
 @contextmanager
@@ -162,14 +170,7 @@ def approve(path, matcher: str, command: str) -> None:
                 or verified["trustStatus"] != "trusted"
             ):
                 raise RuntimeError("Codex did not confirm hook approval")
-    except (
-        OSError,
-        RuntimeError,
-        ValueError,
-        KeyError,
-        TypeError,
-        subprocess.TimeoutExpired,
-    ) as exc:
+    except _NATIVE_CLIENT_ERRORS as exc:
         raise RuntimeError(MANUAL_APPROVAL_GUIDANCE) from exc
 
 
@@ -195,14 +196,6 @@ def _read_user_hook_state(request, config_path) -> tuple[dict, str]:
     if not isinstance(state, dict) or not isinstance(layer.get("version"), str):
         raise RuntimeError("Codex did not return the UG hook trust record")
     return state, layer["version"]
-
-
-def _user_hook_state(request, config_path, key):
-    state, version = _read_user_hook_state(request, config_path)
-    if key not in state:
-        return None
-    remaining = {name: value for name, value in state.items() if name != key}
-    return remaining, version
 
 
 def _parse_pre_tool_use_key(key: str, prefix: str) -> tuple[int, int] | None:
@@ -241,7 +234,8 @@ def _expected_shifted_hooks(
     for hook in before_hooks:
         parsed = _parse_pre_tool_use_key(hook["key"], prefix)
         if parsed is None:
-            continue
+            # Unrecognized keys would leave shifted records on their old positions unchecked.
+            raise RuntimeError("Native Codex returned an unrecognized hook key")
         old_group_index, hook_index = parsed
         if old_group_index in shifted_groups:
             new_key = f"{prefix}{shifted_groups[old_group_index]}:{hook_index}"
@@ -277,28 +271,32 @@ def _rewrite_pre_tool_use_state(
 
 
 def _rollback_hook_state(
-    request, config_path, old_state: dict, written_version, write_exc: BaseException
+    request,
+    config_path,
+    old_state: dict,
+    new_state: dict,
+    written_version,
+    write_exc: BaseException,
 ) -> None:
-    params = {
-        "keyPath": "hooks.state",
-        "value": old_state,
-        "mergeStrategy": "replace",
-        "filePath": str(config_path),
-    }
-    if isinstance(written_version, str):
-        params["expectedVersion"] = written_version
     try:
-        result = request("config/value/write", params)
+        if not isinstance(written_version, str):
+            # A versionless replace could overwrite concurrent Desktop trust edits.
+            current_state, written_version = _read_user_hook_state(request, config_path)
+            if current_state != new_state:
+                raise RuntimeError("Codex hook trust state changed after UG's write")
+        result = request(
+            "config/value/write",
+            {
+                "keyPath": "hooks.state",
+                "value": old_state,
+                "mergeStrategy": "replace",
+                "filePath": str(config_path),
+                "expectedVersion": written_version,
+            },
+        )
         if not isinstance(result, dict) or result.get("status") != "ok":
             raise RuntimeError("Codex did not confirm hook state rollback")
-    except (
-        OSError,
-        RuntimeError,
-        ValueError,
-        KeyError,
-        TypeError,
-        subprocess.TimeoutExpired,
-    ) as rollback_exc:
+    except _NATIVE_CLIENT_ERRORS as rollback_exc:
         raise RuntimeError(
             "Could not update hooks.json or restore Codex hook trust state "
             f"({rollback_exc}). Recheck Desktop Settings > Hooks because hook trust or "
@@ -337,16 +335,6 @@ def _verify_reconciled_hooks(
             "trustStatus"
         ] == "trusted":
             raise RuntimeError("Codex did not confirm hook approval cleanup")
-
-
-_NATIVE_CLIENT_ERRORS = (
-    OSError,
-    RuntimeError,
-    ValueError,
-    KeyError,
-    TypeError,
-    subprocess.TimeoutExpired,
-)
 
 
 class HookTrustStateUnknownError(RuntimeError):
@@ -425,7 +413,7 @@ def reconcile_pre_tool_use(
                 body_failed = True
                 if wrote_state:
                     _rollback_hook_state(
-                        request, config_path, old_state, written_version, write_exc
+                        request, config_path, old_state, new_state, written_version, write_exc
                     )
                 raise
             verifying = True
@@ -435,14 +423,7 @@ def reconcile_pre_tool_use(
                 obsolete_keys=obsolete_keys,
                 expected_shifted=expected_shifted,
             )
-    except (
-        OSError,
-        RuntimeError,
-        ValueError,
-        KeyError,
-        TypeError,
-        subprocess.TimeoutExpired,
-    ) as exc:
+    except _NATIVE_CLIENT_ERRORS as exc:
         if body_failed or isinstance(exc, HookTrustStateUnknownError):
             raise
         if verifying:
@@ -452,46 +433,6 @@ def reconcile_pre_tool_use(
                 f"hook approval state ({exc}). Check Desktop Settings > Hooks."
             )
             return
-        raise RuntimeError(
-            "Codex could not remove the UG hook's trust record. Check Desktop Settings > Hooks."
-        ) from exc
-
-
-def forget(path, matcher: str, command: str) -> None:
-    """Remove only the native trust record Codex assigned to this UG hook."""
-    try:
-        with _native_client(path.parent) as request:
-            hook = _reviewable_hook(request, path, matcher, command)
-            config_path = path.parent / "config.toml"
-            record = _user_hook_state(request, config_path, hook["key"])
-            if record is None:
-                return
-            state, version = record
-            result = request(
-                "config/value/write",
-                {
-                    "keyPath": "hooks.state",
-                    "value": state,
-                    "mergeStrategy": "replace",
-                    "filePath": str(config_path),
-                    "expectedVersion": version,
-                },
-            )
-            verified = _reviewable_hook(request, path, matcher, command)
-            if (
-                result.get("status") != "ok"
-                or verified["key"] != hook["key"]
-                or verified["trustStatus"] == "trusted"
-            ):
-                raise RuntimeError("Codex did not confirm hook approval cleanup")
-    except (
-        OSError,
-        RuntimeError,
-        ValueError,
-        KeyError,
-        TypeError,
-        subprocess.TimeoutExpired,
-    ) as exc:
         raise RuntimeError(
             "Codex could not remove the UG hook's trust record. Check Desktop Settings > Hooks."
         ) from exc

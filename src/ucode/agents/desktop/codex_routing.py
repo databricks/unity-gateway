@@ -255,8 +255,9 @@ def _sync_user_hook(
                     write_hooks()
                     print_warning_err(
                         "Removed the Unity Gateway hook from hooks.json, but Codex could not "
-                        f"update trust for later hooks ({exc}). Those hooks may show as untrusted; "
-                        "re-approve them in Desktop Settings > Hooks."
+                        f"update trust for later hooks ({exc}). Those hooks may show as untrusted, and "
+                        "their disabled flags may now apply to a different hook; recheck them in "
+                        "Desktop Settings > Hooks."
                     )
                     return True
                 if group is None and replaced_by_managed_hooks:

@@ -99,7 +99,6 @@ def personal(home, monkeypatch):
     state.save_state({"workspace": WS, "profile": "personal", "codex_models": [MODEL]})
     approvals = []
     monkeypatch.setattr(approval, "approve", lambda *args: approvals.append(args))
-    monkeypatch.setattr(approval, "forget", lambda *args: None)
     monkeypatch.setattr(approval, "reconcile_pre_tool_use", lambda *args: nullcontext())
     return approvals
 
@@ -444,68 +443,6 @@ def test_native_approval_verifies_identity_and_hash(home, monkeypatch, mismatch)
     assert writes == (
         [{"installed": {"trusted_hash": "digest"}}] if mismatch in (None, "currentHash") else []
     )
-
-
-@pytest.mark.parametrize("already_absent", [True, False])
-def test_native_approval_forget_removes_only_ug_trust(home, monkeypatch, already_absent):
-    path = home / "hooks.json"
-    hook = {
-        "source": "user",
-        "sourcePath": str(path),
-        "eventName": "preToolUse",
-        "handlerType": "command",
-        "matcher": "spawn_agent",
-        "command": "ug-hook",
-        "enabled": True,
-        "isManaged": False,
-        "key": "ug-installed",
-        "currentHash": "digest",
-        "trustStatus": "trusted",
-    }
-    calls = []
-
-    def request(method, params):
-        calls.append((method, params))
-        if method == "hooks/list":
-            item = {**hook, "trustStatus": "untrusted" if len(calls) > 2 else "trusted"}
-            return {"data": [{"hooks": [item]}]}
-        if method == "config/read":
-            return {
-                "layers": [
-                    {
-                        "name": {"type": "user", "file": str(home / "config.toml")},
-                        "version": "current-version",
-                        "config": {
-                            "hooks": {
-                                "state": {
-                                    **(
-                                        {}
-                                        if already_absent
-                                        else {"ug-installed": {"trusted_hash": "digest"}}
-                                    ),
-                                    "unrelated": {"trusted_hash": "keep"},
-                                }
-                            }
-                        },
-                    }
-                ]
-            }
-        return {"status": "ok"}
-
-    monkeypatch.setattr(approval, "_native_client", lambda _: nullcontext(request))
-    approval.forget(path, "spawn_agent", "ug-hook")
-    assert calls[1][0] == "config/read"
-    if already_absent:
-        assert len(calls) == 2
-        return
-    assert calls[2][0] == "config/value/write"
-    assert calls[2][1] == {
-        "keyPath": "hooks.state",
-        "value": {"unrelated": {"trusted_hash": "keep"}},
-        "mergeStrategy": "replace",
-        "filePath": str(home / "config.toml"),
-        "expectedVersion": "current-version",
-    }
 
 
 def _payload(home, originator="Codex Desktop", tool="collaborationspawn_agent", *, stale=False):
@@ -1736,3 +1673,95 @@ def test_off_rekeys_later_user_hook_even_when_ug_trust_record_absent(home, monke
             "trusted_hash": initial["echo after"]["currentHash"]
         }
     }
+
+
+def _drop_write_reply_version(request):
+    def without_version(method, params):
+        reply = request(method, params)
+        if method == "config/value/write" and isinstance(reply, dict):
+            return {key: value for key, value in reply.items() if key != "version"}
+        return reply
+
+    return without_version
+
+
+def test_rollback_without_write_version_rereads_it_before_restoring(home, monkeypatch):
+    ug_group = desktop._user_group(None)
+    after_group = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo after"}]}
+    request, list_hooks, read_config = _setup_positional_home(
+        home, monkeypatch, [ug_group, after_group]
+    )
+    monkeypatch.setattr(
+        approval, "_native_client", lambda _: nullcontext(_drop_write_reply_version(request))
+    )
+    initial = {hook["command"]: hook for hook in list_hooks()}
+    ug_cmd = ug_group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
+    original_state = {
+        initial[ug_cmd]["key"]: {"trusted_hash": initial[ug_cmd]["currentHash"]},
+        initial["echo after"]["key"]: {"trusted_hash": initial["echo after"]["currentHash"]},
+    }
+    _set_hook_state(home, original_state)
+
+    def fail_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(config_io, "atomic_write_json", fail_write)
+    with pytest.raises(OSError, match="disk full"):
+        desktop.remove_user_hook()
+
+    assert read_config()[0]["hooks"]["state"] == original_state
+
+
+def test_rollback_without_write_version_refuses_after_concurrent_trust_edit(home, monkeypatch):
+    ug_group = desktop._user_group(None)
+    after_group = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo after"}]}
+    request, list_hooks, read_config = _setup_positional_home(
+        home, monkeypatch, [ug_group, after_group]
+    )
+    monkeypatch.setattr(
+        approval, "_native_client", lambda _: nullcontext(_drop_write_reply_version(request))
+    )
+    initial = {hook["command"]: hook for hook in list_hooks()}
+    ug_cmd = ug_group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
+    _set_hook_state(
+        home,
+        {
+            initial[ug_cmd]["key"]: {"trusted_hash": initial[ug_cmd]["currentHash"]},
+            initial["echo after"]["key"]: {"trusted_hash": initial["echo after"]["currentHash"]},
+        },
+    )
+    concurrent = {"/other/hooks.json:pre_tool_use:0:0": {"trusted_hash": "sha256:concurrent"}}
+
+    def fail_write_after_concurrent_trust_edit(*args, **kwargs):
+        state = read_config()[0]["hooks"]["state"]
+        _set_hook_state(home, {**state, **concurrent})
+        raise OSError("disk full")
+
+    monkeypatch.setattr(config_io, "atomic_write_json", fail_write_after_concurrent_trust_edit)
+    with pytest.raises(RuntimeError, match="different hook") as raised:
+        desktop.remove_user_hook()
+
+    assert isinstance(raised.value.__cause__, OSError)
+    assert concurrent.items() <= read_config()[0]["hooks"]["state"].items()
+
+
+def test_unrecognized_native_hook_key_fails_closed(home, monkeypatch):
+    request = _ug_and_later_trusted_hook_home(home, monkeypatch)
+
+    def rename_keys(method, params):
+        reply = request(method, params)
+        if method == "hooks/list":
+            for entry in reply["data"]:
+                for hook in entry["hooks"]:
+                    hook["key"] = hook["key"].upper()
+        return reply
+
+    monkeypatch.setattr(approval, "_native_client", lambda _: nullcontext(rename_keys))
+    hooks_before = (home / "hooks.json").read_bytes()
+    config_before = (home / "config.toml").read_bytes()
+
+    with pytest.raises(RuntimeError, match="left its hook in hooks.json"):
+        desktop.remove_user_hook()
+
+    assert (home / "hooks.json").read_bytes() == hooks_before
+    assert (home / "config.toml").read_bytes() == config_before
