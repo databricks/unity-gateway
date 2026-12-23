@@ -39,7 +39,7 @@ status, and plain headless launches without the orchestrator do not run the
 wrapper at all.
 
 Managed routing and `--enable-smart-routing` default to
-`subagent_orch_savings_v1_blind_subagent_model`, with savings on and Auto off.
+`subagent_orch_v0_router_policies_v3`, with savings on and Auto off.
 Select `subagent_auto_savings_v0` explicitly for Auto with savings. `subagent_auto_v0` enables Auto without savings. The older
 `subagent_auto_v0_claude_only` version remains supported for Claude.
 The launcher derives its internal Auto flag and supplies the picker only for these Auto versions.
@@ -570,14 +570,14 @@ audit; that event can omit its model. Existing records are not backfilled.
 
 Select `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model` for
 Claude savings with blinded subagent routing and orchestration. Select
-`subagent_orch_savings_v1_blind_subagent_model` for the same with the router policy layer
-(the default). Select
+`subagent_orch_savings_v1_blind_subagent_model` for the same with the router policy layer.
+Select
 `subagent_auto_savings_v0_claude_only` for Auto with savings; Codex stays unrouted.
 `subagent_auto_savings_v0` enables Auto and savings for both Claude and Codex.
-Other presets leave savings off.
+Other presets, except the default, leave savings off.
 Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing flags
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
-`--enable-smart-routing` and managed routing default to `subagent_orch_savings_v1_blind_subagent_model`
+`--enable-smart-routing` and managed routing default to `subagent_orch_v0_router_policies_v3` (savings on)
 unless another known version is selected.
 Savings amounts appear on demand. `/smart-router usage` opens a UG pane with actual and baseline
 estimated gateway costs and a request log. Each completed response shows its completion

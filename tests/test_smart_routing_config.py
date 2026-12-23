@@ -188,6 +188,10 @@ _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2] = {
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
 }
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
+    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1",
+}
 _EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1] = {
     **_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
@@ -545,7 +549,7 @@ def test_enabled_version_selects_shared_preset_over_legacy_flags(agent, selector
 
     previous = config.apply_enabled_version(applied, agent=agent)
 
-    expected = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL]
+    expected = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3]
     assert applied == {
         **expected,
         "INHERITED_SETTING": "preserved",
@@ -920,18 +924,19 @@ def test_only_savings_presets_enable_accounting_over_inherited_flags(version):
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
         config.SUBAGENT_AUTO_SAVINGS_V0,
         config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
     }
     assert v2.savings_enabled(source) is enabled
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_default_version_reports_blind_orchestration_inside_the_launch_scope(monkeypatch, agent):
+def test_default_version_reports_orchestration_inside_the_launch_scope(monkeypatch, agent):
     monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     monkeypatch.delenv(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR, raising=False)
     with config.version_scope():
         previous = config.apply_enabled_version(agent=agent)
         try:
-            assert config.selected_version() == config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
+            assert config.selected_version() == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
             assert not config.auto_mode_enabled()
             assert os.environ[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] == "0"
             assert os.environ[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == "1"
@@ -1021,12 +1026,15 @@ def test_first_prompt_preset_routes_and_attaches_the_policy_layer():
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_default_preset_attaches_the_policy_layer(agent):
-    assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
+    assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
     source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.DEFAULT_ENABLED_VERSION}
     resolved = config.resolve_environment(source, agent=agent)
     assert resolved[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
     assert resolved[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == "1"
-    assert resolved[ENABLE_SMART_ROUTING_EFFORT_ENV_VAR] == "0"
+    assert resolved[ENABLE_SMART_ROUTING_EFFORT_ENV_VAR] == "1"
+    assert resolved[ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR] == "1"
+    assert resolved[ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR] == "1"
+    assert config.attachment_context_accepted(config.DEFAULT_ENABLED_VERSION, {})
 
 
 def test_apply_config_drops_and_restores_an_exported_policy_version():
@@ -1283,6 +1291,7 @@ def test_attachment_context_is_accepted_only_by_the_capable_revisions():
         config.SUBAGENT_ORCH_V3,
         config.SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
         config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
         config.SUBAGENT_ONLY_V2,
     }

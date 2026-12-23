@@ -5581,10 +5581,13 @@ def test_price_refresh_join_timeout_follows_the_prompt_route_gate(monkeypatch, t
         monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
         return _launch_wait(config.AGENT_CLAUDE, services)
 
-    # The managed default is subagent-only: no prompt route, no wait. The
-    # stem's new revision and the main-branch opt-in carry the per-prompt route, so
-    # their cold launches wait for rates.
-    assert join_timeout(config.DEFAULT_ENABLED_VERSION) is None
+    # The managed default carries the per-prompt route, so its cold launch waits for rates;
+    # the explicit savings v1 opt-in is subagent-only: no prompt route, no wait. The
+    # stem's new revision and the main-branch opt-in carry the per-prompt route too.
+    assert (
+        join_timeout(config.DEFAULT_ENABLED_VERSION) == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+    )
+    assert join_timeout(config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL) is None
     assert join_timeout(config.SUBAGENT_ORCH_V3) == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
     assert (
         join_timeout(config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1)

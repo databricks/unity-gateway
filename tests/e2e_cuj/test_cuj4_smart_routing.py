@@ -17,7 +17,7 @@ from tests.integration.utils.evidence import (
     is_child_session,
     read_jsonl,
 )
-from ucode.smart_routing import codex_first_prompt_util, routing
+from ucode.smart_routing import codex_first_prompt_util, orchestrator, routing
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
     SUBAGENT_AUTO_SAVINGS_V0,
@@ -44,12 +44,14 @@ from .helpers.evidence import (
     SessionEvidence,
     SessionObservation,
     assert_inference_evidence,
+    assert_prompt_routes,
     assert_subagent_routing_evidence,
     canonical_model,
     claude_file_task,
     completed_codex_usage_reports,
     completed_turn,
     message_text,
+    recorded_routes,
     served_inference_request,
     task_inference_request,
 )
@@ -365,6 +367,7 @@ class SessionCase:
     requests: tuple[RecordedRequest, ...]
     inference_request: RecordedRequest
     inference_response: RecordedResponse
+    routes: tuple[tuple[RecordedRequest, RecordedResponse], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -463,6 +466,7 @@ def run_smart_routing_journeys(cuj) -> SmartRoutingSessionResults:
             requests=requests,
             inference_request=inference_request,
             inference_response=recorder.response_for(inference_request),
+            routes=recorded_routes(recorder, requests),
         )
 
         task = _file_task(session, agent)
@@ -1480,25 +1484,54 @@ class TestCujSmartRouting(BaseCujTest):
         assert case.observation.turn is not None
         assert case.task.value in case.observation.turn.answer
 
-    def test_managed_smart_routing_orchestrates_claude_without_routing_the_first_prompt(
+    def test_managed_smart_routing_orchestrates_claude_with_a_per_prompt_route(
         self, completed_smart_routing_runs
     ):
-        case = completed_smart_routing_runs.no_model_override[CLAUDE]
-        assert not [request for request in case.requests if request.path == ROUTING_PATH]
-        assert ORCHESTRATOR_CONTEXT.encode() in case.inference_request.body
+        """The managed default's per-prompt route makes a routes:select for this turn only.
 
-    def test_managed_smart_routing_orchestrates_codex_without_routing_the_first_prompt(
+        The turn carries the orchestrator workflow in the form its verdict selects: the
+        compact workflow for a delegating verdict, the run-it-yourself instruction for a
+        native one, or the standing context when the route yields no verdict.
+        """
+        case = completed_smart_routing_runs.no_model_override[CLAUDE]
+        assert_prompt_routes(case.routes, case.task.prompt)
+        body = case.inference_request.body
+        assert any(
+            marker.encode() in body
+            for marker in (
+                ORCHESTRATOR_CONTEXT,
+                orchestrator.COMPACT_WORKFLOW.splitlines()[0],
+                orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE,
+            )
+        )
+
+    def test_managed_smart_routing_orchestrates_codex_first_prompt(
         self, completed_smart_routing_runs
     ):
         """Scenario: launch supported Codex with managed smart routing and run a no-delegation task.
 
-        Expected: Codex's first prompt completes on the managed default without a routing
-        request. Its inference carries the selected recipe and Smart Router Orchestrator context.
+        Expected: Codex's first prompt completes on the managed default with the selected recipe.
+        The default's per-prompt route answers every select it makes for the prompt; when the
+        hook has no priced root it makes none and the standing orchestrator context answers.
         """
         case = completed_smart_routing_runs.no_model_override[CODEX]
-        assert not [request for request in case.requests if request.path == ROUTING_PATH]
         assert case.inference_request.headers["databricks-smart-router-recipe"]
-        assert ORCHESTRATOR_CONTEXT.encode() in case.inference_request.body
+        body = case.inference_request.body
+        if any(
+            case.task.prompt in request.payload.get("task", {}).get("prompt", "")
+            for request, _response in case.routes
+        ):
+            assert_prompt_routes(case.routes, case.task.prompt)
+            assert any(
+                marker.encode() in body
+                for marker in (
+                    ORCHESTRATOR_CONTEXT,
+                    orchestrator.COMPACT_WORKFLOW.splitlines()[0],
+                    orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE,
+                )
+            )
+        else:
+            assert ORCHESTRATOR_CONTEXT.encode() in body
 
     @pytest.mark.parametrize("agent", AGENTS)
     def test_admin_default_model_serves_the_first_prompt(self, completed_smart_routing_runs, agent):
