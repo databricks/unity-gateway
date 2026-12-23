@@ -4199,6 +4199,8 @@ class TestInstalledSkillYield:
         output = orchestrator.hook_output(skill_done, agent=AGENT_CLAUDE)
         assert output["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
         assert _context(skill_done) == _skill_context()
+        # The context names the refusal the next spawn would meet, so the root avoids it.
+        assert "ug-smart-router:* agents are refused" in _skill_context()
 
         spawn = {
             **base,

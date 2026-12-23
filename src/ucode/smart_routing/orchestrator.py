@@ -103,7 +103,9 @@ _CONTEXT_ID_PATTERN = re.compile(re.escape(CONTEXT_ID_PREFIX) + r"([0-9a-f]{12})
 # compete with its own delegation rules.
 INSTALLED_SKILL_CONTEXT = (
     "An installed skill is directing this session; follow its delegation rules. "
-    "This supersedes earlier Smart Router Orchestrator instructions."
+    "This supersedes earlier Smart Router Orchestrator instructions. "
+    "Spawn the skill's own agents or general-purpose: ug-smart-router:* agents are refused "
+    "while it directs."
 )
 INSTALLED_SKILL_SPAWN_DENIAL = (
     "an installed skill is directing this session; use its own agents or general-purpose"
