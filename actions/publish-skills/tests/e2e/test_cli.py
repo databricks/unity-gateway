@@ -341,13 +341,14 @@ def test_azure_template_publish_step_over_http(api, checkout, tmp_path):
     (publisher_root / "actions").mkdir()
     (publisher_root / "actions/publish-skills").symlink_to(PUBLISHER.parent)
     host, state = api
+    (checkout / "skills.yaml").rename(checkout / "custom mappings.yaml")
     # An allowlist keeps real credentials, profiles, and proxies out of subprocesses.
     env = {
         "PATH": os.environ["PATH"],
         "HOME": str(tmp_path),
         "PUBLISHER_ROOT": str(publisher_root),
         "SOURCE_DIRECTORY": str(checkout),
-        "MAPPING_FILE": "skills.yaml",
+        "MAPPING_FILE": "custom mappings.yaml",
         "REPORT_DIRECTORY": str(tmp_path / "reports with spaces"),
         "DRY_RUN": "true",
     }
