@@ -519,7 +519,7 @@ def revert_legacy_shared_config() -> bool:
     from ucode.agents.desktop import codex_routing
 
     try:
-        routing_changed = codex_routing.remove_user_hook()
+        routing_changed = codex_routing.remove_user_hook(removal=codex_routing.HookRemoval.REVERT)
     except (OSError, RuntimeError, ValueError) as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
         print_warning_err(f"Could not remove the Codex Desktop routing hook: {exc}")
