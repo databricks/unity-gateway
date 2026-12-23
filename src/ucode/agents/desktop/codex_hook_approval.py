@@ -11,6 +11,7 @@ from contextlib import contextmanager
 
 from ucode.agents import codex
 from ucode.os_compatibility import subprocess_cross_os
+from ucode.ui import print_warning_err
 
 MANUAL_APPROVAL_GUIDANCE = (
     "Codex could not confirm automatic hook approval. Check Unity Gateway's PreToolUse "
@@ -407,10 +408,12 @@ def reconcile_pre_tool_use(
         if body_failed:
             raise
         if verifying:
-            raise RuntimeError(
+            # Both files are already written and consistent, so failing would only hide that.
+            print_warning_err(
                 "Updated Codex hooks and trust state, but Codex could not confirm the final "
-                "hook approval state. Check Desktop Settings > Hooks."
-            ) from exc
+                f"hook approval state ({exc}). Check Desktop Settings > Hooks."
+            )
+            return
         raise RuntimeError(
             "Codex could not remove the UG hook's trust record. Check Desktop Settings > Hooks."
         ) from exc

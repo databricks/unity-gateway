@@ -42,6 +42,7 @@ from ucode.state import (
     load_state,
     save_state,
 )
+from ucode.ui import print_warning_err
 
 ENABLED_STATE_KEY = "codex_desktop_smart_routing_enabled"
 _MODULE = "ucode.agents.desktop.codex_routing"
@@ -156,7 +157,7 @@ def _read_hooks(path: Path) -> bytes | None:
     return path.read_bytes() if path.exists() else None
 
 
-def _sync_user_hook(group: dict | None) -> bool:
+def _sync_user_hook(group: dict | None, *, remove_despite_untrusted_shift: bool = False) -> bool:
     path = _home() / "hooks.json"
     if group is None and not path.exists():
         return False
@@ -243,6 +244,14 @@ def _sync_user_hook(group: dict | None) -> bool:
                     raise RuntimeError(
                         "Could not clear Codex Desktop hook approval state."
                     ) from exc
+                if group is None and remove_despite_untrusted_shift:
+                    write_hooks()
+                    print_warning_err(
+                        "Removed the Unity Gateway hook from hooks.json, but Codex could not "
+                        f"update trust for later hooks ({exc}). Those hooks may show as untrusted; "
+                        "re-approve them in Desktop Settings > Hooks."
+                    )
+                    return True
                 if group is None:
                     raise RuntimeError(
                         "Smart Routing is off, but Unity Gateway left its hook in hooks.json "
@@ -259,10 +268,15 @@ def _sync_user_hook(group: dict | None) -> bool:
             release_file_lock(lock)
 
 
-def remove_user_hook() -> bool:
+def remove_user_hook(*, remove_despite_untrusted_shift: bool = False) -> bool:
+    """Remove UG's hook group from the user's hooks.json.
+
+    `remove_despite_untrusted_shift` is for revert, which usually precedes uninstall: a leftover
+    hook pointing at a removed command is worse than later hooks needing re-approval.
+    """
     if config_io.is_dry_run() or managed_files.machine_wide_only():
         return False
-    return _sync_user_hook(None)
+    return _sync_user_hook(None, remove_despite_untrusted_shift=remove_despite_untrusted_shift)
 
 
 def _desktop_state() -> dict:

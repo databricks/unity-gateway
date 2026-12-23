@@ -1436,6 +1436,35 @@ def test_rekey_write_failure_keeps_hooks_json_and_config_consistent(home, monkey
     assert {h["command"]: h["trustStatus"] for h in list_hooks()}["echo after"] == "trusted"
 
 
+def test_revert_removes_ug_hook_and_warns_when_codex_cannot_rekey_later_hooks(home, monkeypatch):
+    ug_group = desktop._user_group(None)
+    after_group = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo after"}]}
+    _, list_hooks, _ = _setup_positional_home(
+        home, monkeypatch, [ug_group, after_group], fail_writes=True
+    )
+    initial = {hook["command"]: hook for hook in list_hooks()}
+    ug_cmd = ug_group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
+    _set_hook_state(
+        home,
+        {
+            initial[ug_cmd]["key"]: {"trusted_hash": initial[ug_cmd]["currentHash"]},
+            initial["echo after"]["key"]: {"trusted_hash": initial["echo after"]["currentHash"]},
+        },
+    )
+    config_before = (home / "config.toml").read_bytes()
+    warnings = []
+    monkeypatch.setattr(desktop, "print_warning_err", warnings.append)
+
+    codex.revert_legacy_shared_config()
+
+    assert json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"] == [after_group]
+    assert (home / "config.toml").read_bytes() == config_before
+    [warning] = warnings
+    assert "Removed the Unity Gateway hook" in warning
+    assert "untrusted" in warning
+    assert "Desktop Settings > Hooks" in warning
+
+
 def test_off_removes_ug_hook_when_reconcile_fails_without_shifting(home, monkeypatch):
     before_group = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo before"}]}
     ug_group = desktop._user_group(None)
@@ -1459,7 +1488,7 @@ def test_off_removes_ug_hook_when_reconcile_fails_without_shifting(home, monkeyp
     assert {h["command"]: h["trustStatus"] for h in list_hooks()} == {"echo before": "trusted"}
 
 
-def test_verify_failure_after_writes_reports_check_desktop_settings(home, monkeypatch):
+def test_verify_failure_after_writes_warns_to_check_desktop_settings(home, monkeypatch):
     ug_group = desktop._user_group(None)
     after_group = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo after"}]}
     _, list_hooks, read_config = _setup_positional_home(
@@ -1475,12 +1504,14 @@ def test_verify_failure_after_writes_reports_check_desktop_settings(home, monkey
         },
     )
 
-    with pytest.raises(RuntimeError) as raised:
-        desktop.remove_user_hook()
+    warnings = []
+    monkeypatch.setattr(approval, "print_warning_err", warnings.append)
 
-    message = str(raised.value)
-    assert "Desktop Settings > Hooks" in message
-    assert "could not remove" not in message.lower()
+    assert desktop.remove_user_hook()
+
+    [warning] = warnings
+    assert "Desktop Settings > Hooks" in warning
+    assert "could not remove" not in warning.lower()
     assert json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"] == [after_group]
     assert read_config()[0]["hooks"]["state"] == {
         f"{home / 'hooks.json'}:pre_tool_use:0:0": {
