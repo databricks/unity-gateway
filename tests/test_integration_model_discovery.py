@@ -202,6 +202,22 @@ def test_codex_picker_rejects_nonrows_and_different_model_ids(screen):
     assert not codex_model_in_picker(screen, "catalog.models.gpt_luna", "GPT Luna")
 
 
+def test_codex_picker_accepts_default_and_current_native_markers():
+    screen = (
+        "Select Model and Effort\n"
+        "  1. Gemini 3.5 Flash (default)  Databricks-hosted model via AI Gateway.\n"
+        "  2. Kimi K3                    Databricks-hosted model via AI Gateway.\n"
+        "› 3. GPT-6 Luna (current)       Databricks-hosted model via AI Gateway."
+    )
+    models = {
+        "ug_e2e.models.gemini_flash": "Gemini 3.5 Flash",
+        "ug_e2e.models.kimi": "Kimi K3",
+        "ug_e2e.models.gpt_luna": "GPT-6 Luna",
+    }
+    assert all(codex_model_in_picker(screen, model, label) for model, label in models.items())
+    assert_picker_inventory(screen, "codex", models)
+
+
 def test_codex_picker_inventory_accepts_spaced_names_but_rejects_ambiguity():
     screen = "Select Model and Effort\n  1. GPT-6 Luna  Fast model"
     assert_picker_inventory(screen, "codex", {"system.ai.gpt-6-luna": "GPT-6-Luna"})

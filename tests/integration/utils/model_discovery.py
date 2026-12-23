@@ -142,7 +142,8 @@ def codex_model_in_picker(screen: str, model_id: str, display_name: str) -> bool
 
 def _codex_picker_row_matches(label: str, model_id: str, display_name: str | None) -> bool:
     # Codex can render a catalog name's hyphens as spaces in its native model picker.
-    title = re.split(r"[ \t]{2,}", label.strip(), maxsplit=1)[0].removesuffix(" (current)")
+    title = re.split(r"[ \t]{2,}", label.strip(), maxsplit=1)[0]
+    title = re.sub(r"(?: \((?:current|default)\))+$", "", title)
     normalized_title = re.sub(r"[-\s]+", "", title)
     return any(
         normalized_title == re.sub(r"[-\s]+", "", candidate)
