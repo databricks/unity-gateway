@@ -1275,12 +1275,13 @@ In Claude, `/smart-router usage` shows costs, savings and the request log; `/usa
 keeps Claude's original screen. Codex shows the estimate in the existing Smart
 Router footer and offers the same report through `$smart-router usage`. The Codex
 report covers completed turns and excludes its own command. Both use accepted
-token usage and cached endpoint prices. All other
-presets set savings to `"0"`, overriding an
+token usage and cached endpoint prices. The savings presets and the managed default,
+`subagent_orch_v0_router_policies_v3`, set savings to `"1"`; all other
+presets set it to `"0"`, overriding an
 inherited `"1"`. Without a selector, `ENABLE_SMART_ROUTING_SAVINGS=1` works with
 legacy routing flags (`ENABLE_SMART_ROUTING_V2=1` or
 `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`). `--enable-smart-routing` and managed routing
-select a preset, so choose one of the savings presets to include the estimate.
+select the default, so their sessions include the estimate without a savings preset.
 
 Each Claude launch has its own controls and price files, removed on normal exit.
 Usage totals persist per workspace and native session for `ug claude --resume`.

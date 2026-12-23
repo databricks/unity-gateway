@@ -226,9 +226,11 @@ The full-screen alias assertion is temporarily commented out with a TODO: Claude
 and routing-indicator assertions remain enabled.
 It runs the managed-default and explicit-model journeys and explicit
 `SMART_ROUTER_CONFIG_VERSION` presets using the shared version constants. With no selector,
-managed smart routing leaves the first prompt unrouted: the admin's default model completes the
-file task, no `routes:select` request is sent, and the Smart Router Orchestrator context reaches
-that inference request. Each preset runs as independent tests so a slow live subagent call
+managed smart routing selects `subagent_orch_v0_router_policies_v3`: the admin's default model
+completes the file task. For Claude, the per-prompt route sends a `routes:select` request carrying
+the task's prompt, each answered with a selection, and the inference request carries the
+orchestrator workflow text that the route's verdict selects. Codex's first prompt sends no
+`routes:select` request, and the Smart Router Orchestrator context reaches its inference request. Each preset runs as independent tests so a slow live subagent call
 cannot fail unrelated assertions: one first-prompt-then-explicit-subagent journey per agent
 (including the Auto savings preset for both agents, with Claude ending in the native
 background-task wait) and separate Claude status band/hint row/toggle journeys
