@@ -1205,6 +1205,7 @@ def test_copilot_app_ci_is_its_own_non_blocking_desktop_lane(monkeypatch):
         "UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app",
         "UG_INTEGRATION_COPILOT_APP_VERSION: ${{ steps.app.outputs.version }}",
         "UG_INTEGRATION_COPILOT_APP_SHA256: ${{ steps.app.outputs.sha256 }}",
+        "UG_INTEGRATION_COPILOT_APP_REPLACE: '1'",
     ):
         assert line in app, line
         assert f'"{line.split(":")[0]}",' in runner, line

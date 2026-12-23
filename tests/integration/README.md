@@ -3262,14 +3262,18 @@ plugin's extension records that it was not under the app. None of these drive th
 
 `test_ug_copilot_app.py` (marker `copilot_app`) drives the real GitHub Copilot desktop app on macOS
 and Windows in its own non-blocking lanes, **Full journeys · Copilot app · macOS** and **· Windows**.
-`scripts/run_integration.py` collects it only with `--desktop-app`, because it installs the app.
+`scripts/run_integration.py` collects it only with `--desktop-app`, because it installs the app,
+and the fixture refuses to install or replace the app (and so to quit a running one) unless
+`UG_INTEGRATION_COPILOT_APP_REPLACE=1`, which only these lanes set; a local run on a machine whose
+installed app may be replaced sets it too.
 Each run tests the latest app release, so the lanes report its compatibility with ug: the job
 resolves `github/app`'s latest release through the GitHub releases API, takes its asset (the
 macOS arm64 `.zip`, the Windows x64 NSIS `setup.exe`) and the SHA-256 `digest` GitHub publishes
 for it (failing when there is none), writes the version and digest to the job summary, downloads
 the asset, checks the digest and caches it under that digest in `UG_INTEGRATION_COPILOT_APP_CACHE`.
 The fixture checks the digest again, installs it (`ditto` into `/Applications`, `setup.exe /S`
-per user), asserts the installed version is the release's and records both in
+per user) with only the OS variables the installer needs, so it never sees the suite's
+credentials or the app login, asserts the installed version is the release's and records both in
 `copilot-app-install.json`. A local run without `UG_INTEGRATION_COPILOT_APP_VERSION` and
 `UG_INTEGRATION_COPILOT_APP_SHA256` resolves the latest release itself. The app's own updater
 stays on: with the latest release installed it finds nothing newer, and if a release lands during
@@ -3290,7 +3294,8 @@ keyring store reads it and a minimal `accounts` row; onboarding is not seeded:
   resolves keychains from `HOME`). It is added through `security -i` on stdin, with the app's team
   in its partition list so the app reads it without a prompt.
 - Windows: a generic credential `<account_id>.github-copilot-app` (user name `<account_id>`, the
-  token as UTF-16), removed at teardown. The Windows app resolves its home from the user profile
+  token as UTF-16), removed at teardown; a removal that fails for any reason but the credential
+  being gone fails the test after the rest of teardown. The Windows app resolves its home from the user profile
   rather than `USERPROFILE`, so the fixture sets `COPILOT_HOME`, which ug also honors.
 
 To capture a login, sign the app in once with a device code in a fresh home, then read the token

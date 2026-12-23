@@ -29,6 +29,23 @@ MACOS_ASSET = "GitHub-Copilot-darwin-arm64.zip"
 WINDOWS_ASSET = "GitHub-Copilot-windows-x64-setup.exe"
 RELEASE_VERSION_ENV = "UG_INTEGRATION_COPILOT_APP_VERSION"
 RELEASE_SHA256_ENV = "UG_INTEGRATION_COPILOT_APP_SHA256"
+REPLACE_ENV = "UG_INTEGRATION_COPILOT_APP_REPLACE"
+INSTALLER_ENV = {
+    "darwin": ("HOME", "PATH", "TMPDIR", "LANG"),
+    "win32": (
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATH",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+    ),
+}
+ERROR_NOT_FOUND = 1168
 UPDATE_TIMEOUT_S = 300
 MACOS_BUNDLE = Path("/Applications/GitHub Copilot.app")
 KEYRING_SERVICE = "github-copilot-app"
@@ -208,8 +225,18 @@ def _windows_file_version(path: Path) -> str | None:
     return f"{most >> 16}.{most & 0xFFFF}.{least >> 16}"
 
 
+def installer_environment() -> dict[str, str]:
+    """The installer's environment: never the suite's credentials or the app's GitHub login."""
+    return {name: os.environ[name] for name in INSTALLER_ENV[sys.platform] if name in os.environ}
+
+
 def install_latest_app(cache: Path) -> dict:
     """Install the latest app release, downloaded once into ``cache`` under its digest."""
+    if os.environ.get(REPLACE_ENV) != "1":
+        raise AssertionError(
+            "The GitHub Copilot app journey replaces the installed app and quits a running one; "
+            f"set {REPLACE_ENV}=1 to run it on this machine"
+        )
     release = latest_release()
     before = installed_version()
     package, downloaded = _download(cache, release)
@@ -218,6 +245,7 @@ def install_latest_app(cache: Path) -> dict:
             shutil.rmtree(MACOS_BUNDLE, ignore_errors=True)
             subprocess.run(
                 ["/usr/bin/ditto", "-x", "-k", str(package), "/Applications"],
+                env=installer_environment(),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 check=True,
@@ -227,6 +255,7 @@ def install_latest_app(cache: Path) -> dict:
             # The per-user NSIS installer, the build the app's own updater serves on Windows.
             result = subprocess.run(
                 [str(package), "/S"],
+                env=installer_environment(),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -392,7 +421,10 @@ def _windows_credential(target: str, user: str | None = None, blob: bytes | None
             raise ctypes.WinError(ctypes.get_last_error())
         return None
     if user is None:
-        advapi.CredDeleteW(target, 1, 0)
+        if not advapi.CredDeleteW(target, 1, 0):
+            error = ctypes.get_last_error()
+            if error != ERROR_NOT_FOUND:
+                raise OSError(f"Deleting the app's Windows credential failed with error {error}")
         return None
     pointer = ctypes.POINTER(Credential)()
     if not advapi.CredReadW(target, 1, 0, ctypes.byref(pointer)):
@@ -467,9 +499,12 @@ class AppDesktop:
         with contextlib.suppress(Exception):
             self.quit()
         self._close_uia()
+        credential_error = None
         if self.credential:
-            with contextlib.suppress(Exception):
+            try:
                 _windows_credential(self.credential)
+            except OSError as error:
+                credential_error = error
         if self.keychain:
             with contextlib.suppress(Exception):
                 self._security("delete-keychain", str(self.keychain))
@@ -479,6 +514,8 @@ class AppDesktop:
             log.close()
             text = self.redact(self.log_path.read_text(errors="replace"))
             self.session.record("copilot-app-log.json", {"log": text[-20000:]})
+        if credential_error:
+            raise credential_error
 
     # The macOS keychain
 
@@ -752,11 +789,11 @@ class AppDesktop:
             redacted.append([row[0], *labels])
         return redacted
 
-    def find(self, kind: str, name: str) -> list[dict]:
+    def find(self, kind: str, name: str, tree: list[list[str]] | None = None) -> list[dict]:
         roles = self.roles[kind]
         pattern = re.compile(name)
         found = []
-        for row in self.tree():
+        for row in self.tree() if tree is None else tree:
             if row[0] not in roles:
                 continue
             label = next((label for label in row[1:] if label and pattern.search(label)), None)
@@ -1059,13 +1096,17 @@ def open_model_rows(
     searched = bool(search) and desktop.platform == "win32"
 
     def listed():
-        found = desktop.find("model row", rows)
-        if found or not empty:
-            return found
-        # A settled search that matches nothing has answered too.
-        if searched:
-            return desktop.find("entry", r"^Search models$")
-        return desktop.find("menu item", r"^No models available$")
+        # Rows from the read that showed the submenu ready: a later read of a submenu that has
+        # closed since lists none, which would pass for no Databricks row.
+        tree = desktop.tree()
+        ready = desktop.find("model row", rows, tree)
+        if not ready and empty:
+            # A settled search that matches nothing has answered too.
+            if searched:
+                ready = desktop.find("entry", r"^Search models$", tree)
+            else:
+                ready = desktop.find("menu item", r"^No models available$", tree)
+        return [desktop.find("model row", r".", tree)] if ready else None
 
     for attempt in range(4):
         desktop.open_picker()
@@ -1082,8 +1123,8 @@ def open_model_rows(
                 desktop.session.record(
                     f"copilot-app-model-search-{len(desktop.actions)}.json", desktop.tree()
                 )
-        if _wait_until(listed, 5):
-            return desktop.find("model row", r".")
+        if snapshot := _wait_until(listed, 5):
+            return snapshot[0]
         # A shortcut or typing into a menu left open can pick a row.
         desktop.key("Escape", "Escape")
     desktop.fail("The model picker never listed its Model submenu")

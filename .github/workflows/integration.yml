@@ -854,6 +854,7 @@ jobs:
           UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app
           UG_INTEGRATION_COPILOT_APP_VERSION: ${{ steps.app.outputs.version }}
           UG_INTEGRATION_COPILOT_APP_SHA256: ${{ steps.app.outputs.sha256 }}
+          UG_INTEGRATION_COPILOT_APP_REPLACE: '1'
         with:
           ref: ${{ inputs.ref }}
       - *budget-check
