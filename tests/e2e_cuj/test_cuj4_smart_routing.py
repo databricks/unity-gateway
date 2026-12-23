@@ -1505,18 +1505,33 @@ class TestCujSmartRouting(BaseCujTest):
             )
         )
 
-    def test_managed_smart_routing_orchestrates_codex_without_routing_the_first_prompt(
+    def test_managed_smart_routing_orchestrates_codex_first_prompt(
         self, completed_smart_routing_runs
     ):
         """Scenario: launch supported Codex with managed smart routing and run a no-delegation task.
 
-        Expected: Codex's first prompt completes on the managed default without a routing
-        request. Its inference carries the selected recipe and Smart Router Orchestrator context.
+        Expected: Codex's first prompt completes on the managed default with the selected recipe.
+        The default's per-prompt route answers every select it makes for the prompt; when the
+        hook has no priced root it makes none and the standing orchestrator context answers.
         """
         case = completed_smart_routing_runs.no_model_override[CODEX]
-        assert not [request for request in case.requests if request.path == ROUTING_PATH]
         assert case.inference_request.headers["databricks-smart-router-recipe"]
-        assert ORCHESTRATOR_CONTEXT.encode() in case.inference_request.body
+        body = case.inference_request.body
+        if any(
+            case.task.prompt in request.payload.get("task", {}).get("prompt", "")
+            for request, _response in case.routes
+        ):
+            assert_prompt_routes(case.routes, case.task.prompt)
+            assert any(
+                marker.encode() in body
+                for marker in (
+                    ORCHESTRATOR_CONTEXT,
+                    orchestrator.COMPACT_WORKFLOW.splitlines()[0],
+                    orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE,
+                )
+            )
+        else:
+            assert ORCHESTRATOR_CONTEXT.encode() in body
 
     @pytest.mark.parametrize("agent", AGENTS)
     def test_admin_default_model_serves_the_first_prompt(self, completed_smart_routing_runs, agent):
