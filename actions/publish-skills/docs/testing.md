@@ -5,7 +5,9 @@ The action is independent of the Unity Gateway CLI package. From
 
 ```bash
 python -m pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests -q
+python -m venv /tmp/skills-publisher-runtime
+/tmp/skills-publisher-runtime/bin/python -m pip install --require-hashes --only-binary=:all: -r examples/azure-pipelines/publisher-requirements.lock
+PUBLISHER_TEST_PYTHON=/tmp/skills-publisher-runtime/bin/python python -m pytest tests -q
 ruff check .
 ruff format --check .
 ```

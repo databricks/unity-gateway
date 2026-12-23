@@ -71,7 +71,10 @@ Copy [azure-pipelines.yml](../examples/azure-pipelines/azure-pipelines.yml),
 into `pipelines/` in your skills repository. Keep them beside each other. The reusable steps download the publisher
 at a reviewed full commit SHA, install its pinned runtime dependencies into a
 virtual environment, and invoke its existing CLI. The publisher revision is a read-only YAML variable, not a queue-time parameter.
-Change it through a reviewed PR, together with the dependency lock when needed.
+Change it through a reviewed PR together with the dependency lock. The lock
+contains a `# Publisher commit: <SHA>` header, and installation fails if that
+header does not match the selected revision. This prevents silently retaining
+a dependency lock for a different publisher revision.
 The installer checks that the pinned commit is an ancestor of upstream `main`
 before checking it out. Commits outside that history fail before installation.
 Do not enable queue-time overrides for the publisher revision.
@@ -82,7 +85,8 @@ To refresh the lock, run `uv pip compile actions/publish-skills/requirements.txt
 --python-version 3.12 --generate-hashes --no-header --no-annotate
 -o actions/publish-skills/examples/azure-pipelines/publisher-requirements.lock`
 in a trusted Unity Gateway checkout, using your approved package index. Review
-the dependency diff, rerun the publisher tests and audit, and copy the new lock
+the dependency diff, prepend `# Publisher commit: <reviewed-publisher-SHA>`
+to the lock, rerun the publisher tests and audit, and copy the new lock
 to the skills repository. Do not resolve dependencies dynamically in production.
 
 Update the trigger paths to include every mapped source folder. For the mapping
@@ -131,8 +135,9 @@ not atomic. Inspect failed reports before retrying.
 - Blocked PR validation: check the Azure Repos build-validation policy. Publishing
   resource checks should allow only `main`; validation needs neither protected resource.
 - Failed install: check the pinned publisher SHA and runner network/package-index access.
-- Reports are uploaded even when publication fails after creating a report. Install
-  failures before report creation can also leave the artifact task with no path.
+- Reports are uploaded even when publication fails after creating a report. If
+  installation or configuration fails before report creation, artifact upload is
+  skipped so it cannot add a misleading missing-path error.
 
 The shared publisher has local SDK-over-HTTP tests and a manual live-workspace
 roundtrip. These do not establish an Azure-hosted OAuth run. Validate this template

@@ -29,6 +29,10 @@ steps:
       git -C "$PUBLISHER_ROOT" fetch --filter=blob:none --no-tags origin refs/heads/main
       git -C "$PUBLISHER_ROOT" merge-base --is-ancestor "$PUBLISHER_COMMIT" FETCH_HEAD
       git -C "$PUBLISHER_ROOT" checkout --detach "$PUBLISHER_COMMIT"
+      if ! grep -Fxq "# Publisher commit: $PUBLISHER_COMMIT" "$SOURCE_DIRECTORY/$REQUIREMENTS_FILE"; then
+        echo 'Dependency lock does not match publisherCommit; review and update both together' >&2
+        exit 1
+      fi
       python -m venv "$PUBLISHER_ROOT/venv"
       "$PUBLISHER_ROOT/venv/bin/python" -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: \
         -r "$SOURCE_DIRECTORY/$REQUIREMENTS_FILE"
@@ -40,7 +44,16 @@ steps:
       PUBLISHER_ROOT: $(Agent.TempDirectory)/skills-publisher-$(System.JobId)
   - bash: |
       set -euo pipefail
+      if [[ "$DRY_RUN" != true ]]; then
+        for name in DATABRICKS_HOST DATABRICKS_CLIENT_ID DATABRICKS_CLIENT_SECRET; do
+          value="${!name:-}"
+          case "$value" in
+            ""|\$\(*\)) echo "Missing pipeline variable: $name" >&2; exit 1 ;;
+          esac
+        done
+      fi
       mkdir -p "$REPORT_DIRECTORY"
+      trap 'if [[ -f "$REPORT_DIRECTORY/report.json" ]]; then echo "##vso[task.setvariable variable=PublisherReportReady]true"; fi' EXIT
       args=(--source-directory "$SOURCE_DIRECTORY" --mapping-file "$MAPPING_FILE"
         --report "$REPORT_DIRECTORY/report.json")
       if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
@@ -59,7 +72,7 @@ steps:
         DATABRICKS_CLIENT_ID: $(DATABRICKS_CLIENT_ID)
         DATABRICKS_CLIENT_SECRET: $(DATABRICKS_CLIENT_SECRET)
   - task: PublishPipelineArtifact@1
-    condition: succeededOrFailed()
+    condition: and(succeededOrFailed(), eq(variables['PublisherReportReady'], 'true'))
     inputs:
       targetPath: $(Agent.TempDirectory)/skills-report-$(System.JobId)
       artifact: skills-report-$(System.JobId)

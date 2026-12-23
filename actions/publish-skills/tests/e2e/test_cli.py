@@ -327,6 +327,11 @@ def test_azure_template_publish_step_over_http(api, checkout, tmp_path):
     """Exercise the actual Bash payload; Azure scheduling/auth is a hosted check."""
     import yaml
 
+    runtime_python = os.environ.get("PUBLISHER_TEST_PYTHON")
+    if not runtime_python:
+        pytest.skip("Set PUBLISHER_TEST_PYTHON to the hash-locked runtime interpreter")
+    assert Path(runtime_python).is_file(), runtime_python
+
     template = yaml.safe_load(
         (PUBLISHER.parent / "examples/azure-pipelines/steps.yml").read_text()
     )
@@ -357,10 +362,11 @@ def test_azure_template_publish_step_over_http(api, checkout, tmp_path):
     }
 
     def run():
+        report_path = Path(env["REPORT_DIRECTORY"]) / "report.json"
+        report_path.unlink(missing_ok=True)
         result = subprocess.run(
             ["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30
         )
-        report_path = Path(env["REPORT_DIRECTORY"]) / "report.json"
         assert report_path.exists(), (result.returncode, result.stdout, result.stderr)
         report = json.loads(report_path.read_text())
         assert "local-test-only" not in result.stdout + result.stderr + json.dumps(
@@ -375,6 +381,8 @@ def test_azure_template_publish_step_over_http(api, checkout, tmp_path):
     env.update(
         DRY_RUN="false",
         DATABRICKS_HOST=host,
+        DATABRICKS_CLIENT_ID="fixture-client",
+        DATABRICKS_CLIENT_SECRET="local-test-only",
         DATABRICKS_TOKEN="local-test-only",
         DATABRICKS_AUTH_TYPE="pat",
         DATABRICKS_CONFIG_FILE=str(tmp_path / "absent-config"),
