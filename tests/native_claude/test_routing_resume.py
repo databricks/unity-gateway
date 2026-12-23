@@ -10,9 +10,11 @@ from ucode.smart_routing import config, session_env
 
 def latest_transcript(config_dir, session_id):
     # Each launch has its own cwd, so a resumed id can leave more than one transcript copy.
-    return max(
-        config_dir.glob(f"projects/*/{session_id}.jsonl"), key=lambda path: path.stat().st_mtime
+    copies = sorted(
+        config_dir.glob(f"projects/*/{session_id}.jsonl"), key=lambda path: path.stat().st_mtime_ns
     )
+    assert copies, f"no transcript for {session_id}"
+    return copies[-1]
 
 
 def test_native_off_survives_resume_without_changing_new_session_defaults(native_binary, tmp_path):

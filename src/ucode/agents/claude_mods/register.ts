@@ -963,9 +963,10 @@ export function register(on: On, options: PluginOptions): void {
             // Resuming an accepted OFF choice is not another user disable or feedback submission.
             await setRouting($, options, false, 'automatic');
             restored = true;
-            // A failed restore leaves this unset, so the next start of the conversation retries it.
+            // A failed restore clears this below, so the next start of any conversation reads its choice.
             lastStartedSession = key;
           } catch {
+            lastStartedSession = undefined;
             $.ui.log(SAVED_OFF_RESTORE_WARNING);
           }
         }

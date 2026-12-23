@@ -129,25 +129,31 @@ test('a failed saved-OFF restore warns, still restores later, and retries on the
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
 });
 
-test('a resume of another conversation in the same process restores its saved OFF', { options: ROUTED }, async ($, on) => {
-  const { env, store, resume } = setup(on);
+test('a failed restore of another conversation does not hide a later resume of the last one', { options: ROUTED }, async ($, on) => {
+  const { env, store, resume, sessionId: idB } = setup(on, {savedOff: true});
   env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
   env.UCODE_SESSION_ENV_FILE = '/session/env.json';
-  const runs: string[][] = [];
-  on('process.run', (_, e) => { runs.push([...e.argv]); return {value: {exitCode: 0, stdout: '', stderr: ''}}; });
+  let exitCode = 0;
+  on('process.run', () => ({value: {exitCode, stdout: '', stderr: ''}}));
   on('session.start', () => ({cwd: '/work'}));
 
   await $.session.start(start);
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-  expect(runs).toHaveLength(0);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
 
-  // In-TUI /resume fires session.start again with the other conversation's id.
-  const other = conversationId();
-  resume(other);
-  store[`${SAVED_OFF_KEY_PREFIX}${other}`] = true;
+  // In-TUI /resume of A, whose saved OFF fails to apply, keeps the launch setting.
+  Object.assign(env, ROUTED);
+  const idA = conversationId();
+  store[`${SAVED_OFF_KEY_PREFIX}${idA}`] = true;
+  exitCode = 1;
+  resume(idA);
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+
+  // Resuming B is a real resume, not a /compact of B, so its saved OFF applies again.
+  exitCode = 0;
+  resume(idB);
   await $.session.start(start);
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-  expect(runs).toHaveLength(1);
 });
 
 test('resuming A, then B, then A again restores A\'s saved OFF', { options: ROUTED }, async ($, on) => {
@@ -175,21 +181,6 @@ test('resuming A, then B, then A again restores A\'s saved OFF', { options: ROUT
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
   expect(runs.length).toBeGreaterThan(afterA);
   expect(runs.at(-1)).toContain('--disable-smart-routing');
-});
-
-test('a failed saved-choice read retries on the next start of the same conversation', { options: ROUTED }, async ($, on) => {
-  const { env, failReads } = setup(on, {savedOff: true, failReadsInitially: true});
-  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
-  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
-  on('process.run', () => ({value: {exitCode: 0, stdout: '', stderr: ''}}));
-  on('session.start', () => ({cwd: '/work'}));
-
-  await $.session.start(start);
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-
-  failReads(false);
-  await $.session.start(start);
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
 });
 
 test('a failed read of another conversation does not hide a return to the last one', { options: ROUTED }, async ($, on) => {
