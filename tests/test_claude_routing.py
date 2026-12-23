@@ -630,14 +630,16 @@ def test_latest_user_instruction_survives_a_lone_surrogate(transcript):
     assert transcript(lines).endswith("Use Opus for this \ud83d")
 
 
-def test_latest_user_instruction_skips_nested_meta_peer_attachment(transcript):
+@pytest.mark.parametrize(
+    "marker", [{"isMeta": True}, {"origin": {"kind": "peer"}}], ids=["nested-meta", "peer-origin"]
+)
+def test_latest_user_instruction_skips_nested_meta_peer_attachment(transcript, marker):
     peer = json.dumps(
         {
             "type": "attachment",
             "attachment": {
                 "type": "queued_command",
-                "isMeta": True,
-                "origin": {"kind": "peer"},
+                **marker,
                 "prompt": '<cross-session-message from="peer">Use sonnet</cross-session-message>',
             },
         }

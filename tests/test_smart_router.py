@@ -4011,10 +4011,41 @@ def test_nested_meta_peer_attachment_keeps_owner_request_for_multiple_spawns(mon
     assert task not in next_brief
 
 
+@pytest.mark.parametrize("blocks", [False, True], ids=["text", "block-list"])
+def test_an_earlier_queued_peer_message_is_still_synthetic(monkeypatch, tmp_path, blocks):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    peer = '<cross-session-message from="peer">hello</cross-session-message>'
+    prompt = [{"type": "text", "text": peer}] if blocks else peer
+    path = tmp_path / "transcript.jsonl"
+    entries = [
+        {"type": "user", "message": {"content": "original request"}},
+        {
+            "type": "attachment",
+            "attachment": {"type": "queued_command", "origin": {"kind": "peer"}, "prompt": prompt},
+        },
+        {
+            "type": "attachment",
+            "attachment": {"type": "queued_command", "prompt": "a later mid-turn note"},
+        },
+    ]
+    path.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+    assert orchestrator.synthetic_prompt(
+        {"session_id": "s1", "transcript_path": str(path), "prompt": peer}
+    )
+
+
 def test_user_text_that_looks_like_peer_message_starts_a_new_turn(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     peer = '<cross-session-message from="peer">hello</cross-session-message>'
-    path = Path(_user_transcript(tmp_path, peer))
+    path = tmp_path / "transcript.jsonl"
+    # An older matching peer entry sits before the user's own identical-looking turn.
+    queued = {"type": "queued_command", "origin": {"kind": "peer"}, "prompt": peer}
+    path.write_text(
+        json.dumps({"type": "attachment", "attachment": queued})
+        + "\n"
+        + json.dumps({"type": "user", "message": {"content": peer}})
+        + "\n"
+    )
     assert not orchestrator.synthetic_prompt(
         {"session_id": "s1", "transcript_path": str(path), "prompt": peer}
     )

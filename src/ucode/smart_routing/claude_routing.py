@@ -269,14 +269,17 @@ def is_queued_peer_prompt(payload: dict[str, Any]) -> bool:
             continue
         attachment = entry.get("attachment")
         if entry.get("type") == "attachment" and isinstance(attachment, dict):
-            if attachment.get("type") != "queued_command":
-                continue
+            # Several commands can queue before the hook runs; any peer one since the
+            # last real user turn may be this prompt.
             origin = attachment.get("origin")
-            return (
-                attachment.get("prompt") == prompt
+            if (
+                attachment.get("type") == "queued_command"
                 and isinstance(origin, dict)
                 and origin.get("kind") == "peer"
-            )
+                and _content_text(attachment.get("prompt")) == prompt
+            ):
+                return True
+            continue
         if entry.get("type") == "user" and _user_message_text(line) is not None:
             return False
     return False
