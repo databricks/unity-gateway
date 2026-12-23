@@ -1141,6 +1141,23 @@ header at the gateway.
 original model selector, agent type and tool-call ID alongside the routed target.
 Omitted selectors stay null. These local audit checks do not establish a resolved
 inherited model, an executed-model match, or a remote metrics export.
+`test_subagent_audit.py` checks the call-ID join between routing decisions and
+native child identity. Model comparison uses Claude's resolved model or Codex's
+child-model event, never the parent's model. Missing or ambiguous identity stays
+unknown; failed and abandoned spawns do not claim a later child's result.
+Generated-hook and concurrent-process checks preserve private task data and one
+verification notice per decision.
+`test_codex_smart_routing_v2.py` also drives native activity through the websocket
+interposer. It checks one audit row per native activity, call-ID correlation,
+forwarding during audit I/O, shutdown draining, and disabled or unreadable controls.
+These are component checks.
+`test_integration_evidence.py` covers Claude routing evidence after a failed or
+interrupted attempt. Every observed result or failure for a selected call needs
+a matching decision, and at least one successful result must identify a child.
+A decision without a result or failure does not invalidate successful recovery;
+start-only evidence cannot establish success. Unmatched outcomes, unidentified
+successful results and any observed child-model mismatch still fail. Unknown
+child models remain unknown. These offline checks do not establish a live run.
 `test_smart_router_session_log.py` covers per-session records, privacy, retention,
 permissions, failure handling and Claude subagent wiring; these are local component checks,
 not live agent, Windows, or gateway coverage.

@@ -1289,14 +1289,17 @@ def test_enabling_installs_marker_hooks_and_disabling_removes_only_them():
         claude_hooks.sync_smart_routing_hooks(
             doc, {"workspace": "https://example.com"}, enabled=True
         )
-    for event in (hold.HOLD_EVENT, hold.RECORD_EVENT, "session-start", "record-subagent"):
-        assert str(doc).count(event) == 1
     commands = [
-        handler["command"]
-        for groups in doc["hooks"].values()
+        (event, handler["command"])
+        for event, groups in doc["hooks"].items()
         for group in groups
         for handler in group["hooks"]
     ]
+    for action in (hold.HOLD_EVENT, hold.RECORD_EVENT, "session-start", "record-subagent"):
+        assert sum(action in shlex.split(command) for _, command in commands) == 1
+    assert {
+        event for event, command in commands if "record-subagent-result" in shlex.split(command)
+    } == {"PostToolUse", "PostToolUseFailure"}
     assert len(commands) == len(set(commands))
 
     pretooluse = doc["hooks"]["PreToolUse"]
@@ -1310,7 +1313,11 @@ def test_enabling_installs_marker_hooks_and_disabling_removes_only_them():
     hold_handler = hold_group["hooks"][0]
     assert f"claude-router-hook {hold.HOLD_EVENT}" in hold_handler["command"]
     assert hold_handler["timeout"] == hold.HOOK_TIMEOUT_SECONDS
-    record_handlers = [group["hooks"][0] for group in doc["hooks"]["PostToolUse"]]
+    record_handlers = [
+        group["hooks"][0]
+        for group in doc["hooks"]["PostToolUse"]
+        if group.get("matcher") != claude_hooks.SPAWN_TOOL_MATCHER
+    ]
     assert [handler["command"] for handler in record_handlers] == [
         "user-post-tool",
         hold_handler["command"].replace(hold.HOLD_EVENT, hold.RECORD_EVENT),
@@ -1368,6 +1375,7 @@ def test_resync_from_another_interpreter_replaces_the_pinned_command(monkeypatch
         handler["command"]
         for event in ("PreToolUse", "PostToolUse")
         for group in doc["hooks"][event]
+        if group.get("matcher") == hold.POLL_TOOL_MATCHER
         for handler in group["hooks"]
     ]
     assert len(commands) == 2
