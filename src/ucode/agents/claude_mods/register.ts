@@ -561,7 +561,8 @@ async function rememberRoutingChoice($: EngineInterface, enabled: boolean): Prom
 }
 
 // Whether session.start restores this conversation's saved OFF. A start of the conversation this
-// register() instance last started is a /compact or reload, which must not re-apply it.
+// register() instance last started is a /compact, which must not re-apply it; a plugin reload
+// creates a new instance, so it re-applies a saved OFF once.
 async function savedOffDecision(
   $: EngineInterface, lastStartedSession: string | undefined,
 ): Promise<{ key: string; decision: 'restore' | 'keep' }> {
@@ -951,6 +952,8 @@ export function register(on: On, options: PluginOptions): void {
             // A saved OFF waits for its restore below; anything else has nothing left to apply.
             if (decision === 'keep') lastStartedSession = key;
           } catch {
+            // Forget the previous conversation so a later start of it is not mistaken for a /compact.
+            lastStartedSession = undefined;
             $.ui.log(SAVED_OFF_READ_WARNING);
           }
         }

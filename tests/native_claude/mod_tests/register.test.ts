@@ -168,7 +168,7 @@ test('resuming A, then B, then A again restores A\'s saved OFF', { options: ROUT
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
   expect(runs.length).toBe(afterA);
 
-  // A fresh process for A starts routed; starting A again restores its saved OFF.
+  // Routing was turned back on (for example by a skill); an in-process /resume of A restores its saved OFF.
   Object.assign(env, ROUTED);
   resume(idA);
   await $.session.start(start);
@@ -188,6 +188,29 @@ test('a failed saved-choice read retries on the next start of the same conversat
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
 
   failReads(false);
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+});
+
+test('a failed read of another conversation does not hide a return to the last one', { options: ROUTED }, async ($, on) => {
+  const { env, failReads, resume, sessionId: idA } = setup(on, {savedOff: true});
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  on('process.run', () => ({value: {exitCode: 0, stdout: '', stderr: ''}}));
+  on('session.start', () => ({cwd: '/work'}));
+
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+
+  // Routing was turned back on in-process; B's saved choice cannot be read.
+  Object.assign(env, ROUTED);
+  failReads(true);
+  resume(conversationId());
+  await $.session.start(start);
+
+  // Returning to A is a real resume, not a /compact of A, so its saved OFF applies again.
+  failReads(false);
+  resume(idA);
   await $.session.start(start);
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
 });
