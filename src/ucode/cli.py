@@ -3990,44 +3990,8 @@ def auth_token_cmd(
                 workspace, profile, force_refresh=force_refresh, browser_login=browser_login
             )
     except RuntimeError as exc:
-        if (
-            isinstance(exc, DatabricksLoginRequiredError)
-            and client_id is None
-            and profile
-            and isinstance(saved_oauth, dict)
-            and saved_oauth.get("profile") == profile
-            and isinstance(saved_oauth.get("client_id"), str)
-            and bool(saved_oauth["client_id"].strip())
-            and isinstance(saved_oauth.get("scopes"), list)
-            and all(isinstance(scope, str) for scope in saved_oauth["scopes"])
-            and isinstance(saved_workspace, str)
-            and bool(saved_workspace.strip())
-        ):
-            try:
-                parsed = split_workspace_url(workspace)
-                saved_parsed = split_workspace_url(saved_workspace)
-            except RuntimeError:
-                pass
-            else:
-                saved_id = state.get("workspace_id")
-                if not isinstance(saved_id, str) or not saved_id:
-                    saved_id = None
-                saved_url_id = saved_parsed.workspace_id
-                if (
-                    parsed.host == saved_parsed.host
-                    and (not saved_id or not saved_url_id or saved_id == saved_url_id)
-                    and (
-                        not parsed.workspace_id
-                        or not (saved_id or saved_url_id)
-                        or parsed.workspace_id == (saved_id or saved_url_id)
-                    )
-                ):
-                    # Per-user helpers carry only --profile; retain the custom-client hint.
-                    active_id = next(iter(workspace_id_args(parsed.host)[1:]), None)
-                    selected_id = parsed.workspace_id or saved_id or saved_url_id or active_id
-                    exc = custom_oauth.custom_cli_login_required(
-                        workspace, profile, saved_oauth, selected_id, exc.reason
-                    )
+        if isinstance(exc, DatabricksLoginRequiredError) and client_id is None:
+            exc = custom_oauth.saved_custom_login_error(exc, workspace, profile, state)
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         sys.stderr.write(f"ERROR {exc}\n")
         raise typer.Exit(1) from None

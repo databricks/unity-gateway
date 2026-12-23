@@ -20,6 +20,7 @@ import pytest
 
 import ucode.custom_oauth as custom_oauth_mod
 import ucode.databricks as db_mod
+from tests.auth_test_helpers import isolate_auth_paths
 from tests.conftest import (
     _clear_proxy_env,
     _force_pooled,
@@ -3630,14 +3631,7 @@ class TestScrubJson:
 class TestGetDatabricksToken:
     @pytest.fixture(autouse=True)
     def _fresh_databricks_cli_cache(self, tmp_path, monkeypatch):
-        import ucode.config_io as config_io_mod
-        import ucode.state as state_mod
-
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(tmp_path / "databrickscfg"))
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path / ".ucode")
-        monkeypatch.setattr(state_mod, "APP_DIR", tmp_path / ".ucode")
-        monkeypatch.setattr(state_mod, "STATE_PATH", tmp_path / ".ucode" / "state.json")
+        isolate_auth_paths(monkeypatch, tmp_path)
         # Real-subprocess tests below give each fake `databricks` script sole
         # ownership of PATH (see `_fake_databricks`); a resolution cached from
         # an earlier test (or a different PATH) must not leak in.
@@ -4246,6 +4240,7 @@ class TestGetDatabricksToken:
             ("invalid_grant", "expired", "Databricks login expired or invalid"),
             ("Refresh token is invalid", "expired", "Databricks login expired or invalid"),
             ("no cached credentials", "missing", "No cached Databricks login"),
+            ("cached token has no refresh token", "missing", "No cached Databricks login"),
             ("not configured for this host", "missing", "No cached Databricks login"),
             (
                 "no cached credentials; invalid_grant",

@@ -114,6 +114,7 @@ _TOKEN_EXPIRED_MARKERS = (
 _TOKEN_MISSING_MARKERS = (
     "no cached token",
     "no cached credentials",
+    "cached token has no refresh token",
     "not configured for this host",
 )
 # `get_databricks_token` is called from many places during one launch, and each
@@ -2393,7 +2394,7 @@ def _fetch_databricks_token_for_profile(
             )
         profile_name = profile or find_profile_name_for_host(workspace)
         args = ["databricks", "auth", "login", "--host", workspace, *_profile_args(profile_name)]
-        error = _cli_login_required_message(
+        error = cli_login_required_message(
             workspace, subprocess_cross_os.shell_command(args), reason
         )
         # A skipped or forced re-auth must not memoize the failure.
@@ -2557,7 +2558,7 @@ class PermissionDeniedError(RuntimeError):
     denial for a consumer."""
 
 
-def _cli_login_required_message(
+def cli_login_required_message(
     workspace: str, command: str, reason: Literal["expired", "missing"] | None = None
 ) -> str:
     if reason == "expired":
