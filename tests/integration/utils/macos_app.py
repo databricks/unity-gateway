@@ -284,9 +284,10 @@ class MacApp:
         activation LaunchServices gives it. The native command fails rather than drive a second
         instance if LaunchServices does not resolve the bundle to this process."""
         result = self.session.run(
-            "reveal", str(self.proc.pid), str(self.bundle), binary=self.client, timeout=60
+            "reveal", str(self.proc.pid), str(self.bundle), binary=self.client, timeout=60, ok=False
         )
         self._observe("reveal", helper_returncode=result.returncode)
+        assert result.returncode == 0, f"reveal failed:\n{result.stdout}\n{result.stderr}"
 
     def type_line(self, text: str, *, submit: bool = True) -> None:
         """Type with real keystrokes, optionally pressing Return."""

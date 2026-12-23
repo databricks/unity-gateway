@@ -413,3 +413,19 @@ def test_reveal_reopens_this_process_and_records_it(diagnostic_app, tmp_path):
     events = json.loads((app.session.artifacts / "chatgpt-lifecycle.json").read_text())["events"]
     assert [event["event"] for event in events] == ["launch", "reveal", "exit"]
     assert events[1]["helper_returncode"] == 0
+
+
+def test_failed_reveal_is_recorded_before_it_fails(diagnostic_app, tmp_path):
+    app = diagnostic_app
+    app.bundle = tmp_path / "ChatGPT.app"
+    app.session.run = lambda *args, **kwargs: SimpleNamespace(
+        returncode=1, stdout="", stderr="Reopen started a second instance, PID 7"
+    )
+
+    with pytest.raises(AssertionError, match="second instance"):
+        with app:
+            app.reveal()
+
+    events = json.loads((app.session.artifacts / "chatgpt-lifecycle.json").read_text())["events"]
+    assert [event["event"] for event in events] == ["launch", "reveal", "exit"]
+    assert events[1]["helper_returncode"] == 1
