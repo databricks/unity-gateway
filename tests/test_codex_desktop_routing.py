@@ -1471,6 +1471,68 @@ def test_off_recovers_a_trust_write_whose_reply_was_lost(home, monkeypatch, lost
         assert (home / "config.toml").read_bytes() == config_before
 
 
+@pytest.mark.parametrize("already_absent", [True, False])
+def test_native_approval_forget_removes_only_ug_trust(home, monkeypatch, already_absent):
+    path = home / "hooks.json"
+    hook = {
+        "source": "user",
+        "sourcePath": str(path),
+        "eventName": "preToolUse",
+        "handlerType": "command",
+        "matcher": "spawn_agent",
+        "command": "ug-hook",
+        "enabled": True,
+        "isManaged": False,
+        "key": "ug-installed",
+        "currentHash": "digest",
+        "trustStatus": "trusted",
+    }
+    calls = []
+
+    def request(method, params):
+        calls.append((method, params))
+        if method == "hooks/list":
+            item = {**hook, "trustStatus": "untrusted" if len(calls) > 2 else "trusted"}
+            return {"data": [{"hooks": [item]}]}
+        if method == "config/read":
+            return {
+                "layers": [
+                    {
+                        "name": {"type": "user", "file": str(home / "config.toml")},
+                        "version": "current-version",
+                        "config": {
+                            "hooks": {
+                                "state": {
+                                    **(
+                                        {}
+                                        if already_absent
+                                        else {"ug-installed": {"trusted_hash": "digest"}}
+                                    ),
+                                    "unrelated": {"trusted_hash": "keep"},
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        return {"status": "ok"}
+
+    monkeypatch.setattr(approval, "_native_client", lambda _: nullcontext(request))
+    approval.forget(path, "spawn_agent", "ug-hook")
+    assert calls[1][0] == "config/read"
+    if already_absent:
+        assert len(calls) == 2
+        return
+    assert calls[2][0] == "config/value/write"
+    assert calls[2][1] == {
+        "keyPath": "hooks.state",
+        "value": {"unrelated": {"trusted_hash": "keep"}},
+        "mergeStrategy": "replace",
+        "filePath": str(home / "config.toml"),
+        "expectedVersion": "current-version",
+    }
+
+
 def _ug_and_later_trusted_hook_home(home, monkeypatch, **client_options):
     ug_group = desktop._user_group(None)
     after_group = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo after"}]}

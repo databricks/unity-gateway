@@ -198,6 +198,14 @@ def _read_user_hook_state(request, config_path) -> tuple[dict, str]:
     return state, layer["version"]
 
 
+def _user_hook_state(request, config_path, key):
+    state, version = _read_user_hook_state(request, config_path)
+    if key not in state:
+        return None
+    remaining = {name: value for name, value in state.items() if name != key}
+    return remaining, version
+
+
 def _parse_pre_tool_use_key(key: str, prefix: str) -> tuple[int, int] | None:
     if not key.startswith(prefix):
         return None
@@ -433,6 +441,40 @@ def reconcile_pre_tool_use(
                 f"hook approval state ({exc}). Check Desktop Settings > Hooks."
             )
             return
+        raise RuntimeError(
+            "Codex could not remove the UG hook's trust record. Check Desktop Settings > Hooks."
+        ) from exc
+
+
+def forget(path, matcher: str, command: str) -> None:
+    """Remove only the native trust record Codex assigned to this UG hook."""
+    try:
+        with _native_client(path.parent) as request:
+            hook = _reviewable_hook(request, path, matcher, command)
+            config_path = path.parent / "config.toml"
+            record = _user_hook_state(request, config_path, hook["key"])
+            if record is None:
+                return
+            state, version = record
+            result = request(
+                "config/value/write",
+                {
+                    "keyPath": "hooks.state",
+                    "value": state,
+                    "mergeStrategy": "replace",
+                    "filePath": str(config_path),
+                    "expectedVersion": version,
+                },
+            )
+            verified = _reviewable_hook(request, path, matcher, command)
+            if (
+                not isinstance(result, dict)
+                or result.get("status") != "ok"
+                or verified["key"] != hook["key"]
+                or verified["trustStatus"] == "trusted"
+            ):
+                raise RuntimeError("Codex did not confirm hook approval cleanup")
+    except _NATIVE_CLIENT_ERRORS as exc:
         raise RuntimeError(
             "Codex could not remove the UG hook's trust record. Check Desktop Settings > Hooks."
         ) from exc
