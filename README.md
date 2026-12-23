@@ -579,7 +579,12 @@ V2 Unity Gateway servers can be added with typed selectors such as
 UG automatically shares the MCP proxy across agents to reduce memory usage while
 keeping each connection's session and credentials separate. No configuration changes
 are needed. If a proxy connection closes unexpectedly, reconnect the MCP server in
-your agent.
+your agent. The first MCP server to start launches the shared proxy and gives it 60 seconds
+to load; servers that start at the same time wait for it. If the proxy still is not ready,
+the server fails with `Shared MCP proxy did not start`. On a machine where loading takes
+longer, for example the first start after a Windows boot with endpoint protection, set
+`UG_MCP_PROXY_STARTUP_TIMEOUT_S` (1 to 600 seconds) in the environment the agent starts its
+MCP servers with.
 
 Claude-only setup also discovers GPT models for its generated `web_search`
 server; installing or configuring Codex is not required. Search registration

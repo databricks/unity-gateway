@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import socket
 import stat
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO
 
@@ -25,8 +27,18 @@ from ucode.state_file import current_workspace_state, read_state_file
 
 PROTOCOL_VERSION = 1
 MAX_FRAME_BYTES = 64 * 1024 * 1024
-STARTUP_TIMEOUT_SECONDS = 20.0
 IDLE_TIMEOUT_SECONDS = 60.0
+
+# Most of a backend's start is Python imports, which took 3 to 24 seconds on a Windows laptop
+# with endpoint protection (#2459), close to the old 20-second limit; 60 seconds leaves room
+# for the slowest of those while other servers start at the same time.
+STARTUP_TIMEOUT_ENV = "UG_MCP_PROXY_STARTUP_TIMEOUT_S"
+DEFAULT_STARTUP_TIMEOUT_SECONDS = 60.0
+MIN_STARTUP_TIMEOUT_SECONDS = 1.0
+MAX_STARTUP_TIMEOUT_SECONDS = 600.0
+_TERMINATE_WAIT_SECONDS = 5.0
+# A relay queued on start.lock outlasts the holder's whole attempt, terminate wait included.
+_LOCK_WAIT_MARGIN_SECONDS = _TERMINATE_WAIT_SECONDS + 5.0
 
 # A backend may inherit credentials and CLI/network configuration, never another
 # client's request headers. External bearer commands can depend on arbitrary env.
@@ -144,15 +156,59 @@ def _connect(directory: Path) -> socket.socket | None:
         return None
 
 
+def startup_timeout_seconds() -> float:
+    """Seconds a relay gives a backend it started before stopping it."""
+    raw = os.environ.get(STARTUP_TIMEOUT_ENV, "").strip()
+    if not raw:
+        return DEFAULT_STARTUP_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value):
+        print(
+            f"ug mcp-proxy: ignoring {STARTUP_TIMEOUT_ENV}={raw!r}; "
+            f"using {DEFAULT_STARTUP_TIMEOUT_SECONDS:g} seconds",
+            file=sys.stderr,
+            flush=True,
+        )
+        return DEFAULT_STARTUP_TIMEOUT_SECONDS
+    return min(max(value, MIN_STARTUP_TIMEOUT_SECONDS), MAX_STARTUP_TIMEOUT_SECONDS)
+
+
+def _did_not_start(reason: str, started: float, directory: Path, window: float | None) -> str:
+    elapsed = time.monotonic() - started
+    longer = (
+        f", or set {STARTUP_TIMEOUT_ENV} above {window:g} seconds on a slow machine"
+        if window is not None
+        else ""
+    )
+    return (
+        f"Shared MCP proxy did not start: {reason} after {elapsed:.0f}s. Reconnect the MCP server "
+        f"or restart the agent (for example Claude Desktop) to retry{longer}. "
+        f"See {directory / 'backend.log'}"
+    )
+
+
 def connect_backend(directory: Path) -> socket.socket:
     private_directory(directory.parent)
     private_directory(directory)
     if connection := _connect(directory):
         return connection
+    window = startup_timeout_seconds()
+    started = time.monotonic()
     # Keep the lock inode: unlinking it lets concurrent launchers lock different files.
     with (directory / "start.lock").open("a+b") as lock:
-        acquire_exclusive_file_lock(lock, timeout=STARTUP_TIMEOUT_SECONDS)
         try:
+            acquire_exclusive_file_lock(lock, timeout=window + _LOCK_WAIT_MARGIN_SECONDS)
+        except TimeoutError:
+            raise RuntimeError(
+                _did_not_start(
+                    "another ug mcp-proxy was still starting it", started, directory, window
+                )
+            ) from None
+        try:
+            # The previous holder may have left a backend that is now ready.
             if connection := _connect(directory):
                 return connection
             log_fd = os.open(
@@ -181,7 +237,9 @@ def connect_backend(directory: Path) -> socket.socket:
                     },
                     **options,
                 )
-            deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS
+            # A backend that is still running is still loading: wait out the whole window.
+            # If this relay's client gives up first, the backend keeps starting for its retry.
+            deadline = time.monotonic() + window
             while time.monotonic() < deadline:
                 if connection := _connect(directory):
                     # Reap on idle exit without keeping the agent's relay alive.
@@ -191,12 +249,19 @@ def connect_backend(directory: Path) -> socket.socket:
                     # Another daemon may have won the lifetime lock after a launcher died.
                     if connection := _connect(directory):
                         return connection
-                    break
+                    raise RuntimeError(
+                        _did_not_start("the backend exited", started, directory, None)
+                    )
                 time.sleep(0.05)
+            # Stop only a backend that outlived the window, so a hung one can't hold the
+            # lifetime lock and make every later start exit.
             if child.poll() is None:
                 child.terminate()
-                child.wait(timeout=5)
-            raise RuntimeError(f"Shared MCP proxy did not start. See {directory / 'backend.log'}")
+                with suppress(subprocess.TimeoutExpired):
+                    child.wait(timeout=_TERMINATE_WAIT_SECONDS)
+            raise RuntimeError(
+                _did_not_start("the backend was still not ready", started, directory, window)
+            )
         finally:
             release_file_lock(lock)
 

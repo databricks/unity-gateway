@@ -3144,6 +3144,14 @@ sentinels. These local protocol checks do not establish a latest Desktop or gate
 Proxy startup has component coverage in `test_mcp_proxy_cli.py`: both console-script
 entry points bypass MCP and CLI imports, preserve saved workspace/profile/PAT
 settings, accept explicit overrides, and report a missing workspace on stderr.
+`test_mcp_proxy_startup.py` covers the shared backend's start window on a fake clock and
+backend process: a backend slower than the old 20-second limit is left running until it is
+ready, one still not ready after the window is stopped with a retry hint and the elapsed time,
+one that exits fails without waiting, and `UG_MCP_PROXY_STARTUP_TIMEOUT_S` is parsed and
+clamped to 1-600 seconds. With real file locks and a local handshake endpoint, a relay queued
+on `start.lock` outlasts another relay's start window and connects to the backend it left
+ready, and reports the window when the start never finishes. These are not a Windows cold-boot
+or native Claude Desktop connector run.
 `test_mcp_proxy_shared.py` runs real relay and backend processes against a local
 HTTP MCP peer. It covers concurrent startup, colliding request IDs, independent
 sessions and headers, credential separation, one agent closing while another keeps
