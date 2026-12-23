@@ -1034,7 +1034,7 @@ def test_manual_on_rejects_invalid_native_catalog(home, personal, monkeypatch):
     assert not personal
 
 
-def _positional_codex_client(home, *, fail_writes=False):
+def _positional_codex_client(home, *, fail_writes=False, fail_verify_list=False):
     """Simulate Codex's positional hooks.json keys and config.toml hooks.state store."""
     hooks_path = home / "hooks.json"
     config_path = home / "config.toml"
@@ -1043,6 +1043,8 @@ def _positional_codex_client(home, *, fail_writes=False):
         "PostToolUse": ("post_tool_use", "postToolUse"),
     }
     command_key = "command_windows" if sys.platform == "win32" else "command"
+    writes = []
+    list_calls = 0
 
     def read_config():
         if not config_path.exists():
@@ -1105,7 +1107,11 @@ def _positional_codex_client(home, *, fail_writes=False):
         return listed
 
     def request(method, params):
+        nonlocal list_calls
         if method == "hooks/list":
+            list_calls += 1
+            if fail_verify_list and list_calls > 1:
+                raise RuntimeError("Simulated post-write hooks/list failure")
             return {"data": [{"hooks": list_hooks(), "errors": []}]}
         if method == "config/read":
             config, version = read_config()
@@ -1135,15 +1141,19 @@ def _positional_codex_client(home, *, fail_writes=False):
                 config["hooks"]["state"] = params["value"]
             else:
                 raise AssertionError(params["mergeStrategy"])
+            writes.append(params)
             config_io.write_toml_file(config_path, config)
             _, new_version = read_config()
             return {"status": "ok", "version": new_version}
         raise AssertionError(f"Unexpected RPC {method}")
 
+    request.writes = writes  # type: ignore[attr-defined]
     return request, list_hooks, read_config
 
 
-def _setup_positional_home(home, monkeypatch, pre_groups, *, post_groups=None, fail_writes=False):
+def _setup_positional_home(
+    home, monkeypatch, pre_groups, *, post_groups=None, fail_writes=False, fail_verify_list=False
+):
     config_io.write_toml_file(home / "config.toml", codex.render_overlay(WS))
     hooks_section = {"PreToolUse": pre_groups}
     if post_groups is not None:
@@ -1157,7 +1167,9 @@ def _setup_positional_home(home, monkeypatch, pre_groups, *, post_groups=None, f
             desktop.ENABLED_STATE_KEY: True,
         }
     )
-    request, list_hooks, read_config = _positional_codex_client(home, fail_writes=fail_writes)
+    request, list_hooks, read_config = _positional_codex_client(
+        home, fail_writes=fail_writes, fail_verify_list=fail_verify_list
+    )
     monkeypatch.setattr(approval, "_native_client", lambda _: nullcontext(request))
     return request, list_hooks, read_config
 
@@ -1311,7 +1323,7 @@ def test_off_rekeys_multiple_groups_and_multi_hook_group(home, monkeypatch):
     }
 
 
-@pytest.mark.parametrize("kind", ["legacy", "old_interpreter", "duplicate_owned"])
+@pytest.mark.parametrize("kind", ["legacy", "old_interpreter", "duplicate_owned", "keep_in_place"])
 def test_on_replacing_mid_list_owned_group_preserves_later_user_hooks(home, monkeypatch, kind):
     before_group = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo before"}]}
     after_trusted = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo after-ok"}]}
@@ -1327,6 +1339,11 @@ def test_on_replacing_mid_list_owned_group_preserves_later_user_hooks(home, monk
             old_install.setattr(sys, "executable", str(home.parent / "old-python" / "python"))
             old_ug = desktop._user_group(None)
         pre_groups = [before_group, old_ug, after_trusted, after_untrusted]
+    elif kind == "keep_in_place":
+        with monkeypatch.context() as old_install:
+            old_install.setattr(sys, "executable", str(home.parent / "old-python" / "python"))
+            old_ug = desktop._user_group(None)
+        pre_groups = [old_ug, current_ug, after_trusted]
     else:
         pre_groups = [
             before_group,
@@ -1336,14 +1353,17 @@ def test_on_replacing_mid_list_owned_group_preserves_later_user_hooks(home, monk
             _legacy_group(home),
         ]
 
-    _, list_hooks, read_config = _setup_positional_home(home, monkeypatch, pre_groups)
+    request, list_hooks, read_config = _setup_positional_home(home, monkeypatch, pre_groups)
     initial = {hook["command"]: hook for hook in list_hooks()}
     command_key = "command_windows" if sys.platform == "win32" else "command"
     ug_cmd = current_ug["hooks"][0][command_key]
     trusted_state = {
-        initial["echo before"]["key"]: {"trusted_hash": initial["echo before"]["currentHash"]},
         initial["echo after-ok"]["key"]: {"trusted_hash": initial["echo after-ok"]["currentHash"]},
     }
+    if before_group in pre_groups:
+        trusted_state[initial["echo before"]["key"]] = {
+            "trusted_hash": initial["echo before"]["currentHash"]
+        }
     for group in pre_groups:
         if group not in (before_group, after_trusted, after_untrusted):
             cmd = group["hooks"][0][command_key]
@@ -1354,8 +1374,22 @@ def test_on_replacing_mid_list_owned_group_preserves_later_user_hooks(home, monk
     assert result.exit_code == 0, result.output
 
     groups = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"]
-    assert groups == [before_group, after_trusted, after_untrusted, current_ug]
     after = {hook["command"]: hook for hook in list_hooks()}
+    if kind == "keep_in_place":
+        assert groups == [after_trusted, current_ug]
+        assert after["echo after-ok"]["trustStatus"] == "trusted"
+        assert after["echo after-ok"]["key"] == f"{home / 'hooks.json'}:pre_tool_use:0:0"
+        assert after[ug_cmd]["trustStatus"] == "trusted"
+        assert after[ug_cmd]["key"] == f"{home / 'hooks.json'}:pre_tool_use:1:0"
+        # Keeping current_ug in place preserves its trust record without re-approving via upsert.
+        assert [write["mergeStrategy"] for write in request.writes] == ["replace"]
+        assert set(read_config()[0]["hooks"]["state"]) == {
+            f"{home / 'hooks.json'}:pre_tool_use:0:0",
+            f"{home / 'hooks.json'}:pre_tool_use:1:0",
+        }
+        return
+
+    assert groups == [before_group, after_trusted, after_untrusted, current_ug]
     assert after["echo before"]["trustStatus"] == "trusted"
     assert after["echo after-ok"]["trustStatus"] == "trusted"
     assert after["echo after-ok"]["key"] == f"{home / 'hooks.json'}:pre_tool_use:1:0"
@@ -1387,12 +1421,72 @@ def test_rekey_write_failure_keeps_hooks_json_and_config_consistent(home, monkey
     hooks_before = (home / "hooks.json").read_bytes()
     config_before = (home / "config.toml").read_bytes()
 
-    with pytest.raises(RuntimeError, match="hook approval state"):
-        desktop.remove_user_hook()
+    result = CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "off"])
+    assert result.exit_code == 1
+    output = " ".join(result.output.split())
+    assert "Smart Routing is off" in output
+    assert "left its hook in hooks.json" in output
+    assert "later hooks" in output
+    assert "codex" in output
+    assert "ug chatgpt-desktop-smart-routing off" in output
+    assert "ug revert" in output
 
     assert (home / "hooks.json").read_bytes() == hooks_before
     assert (home / "config.toml").read_bytes() == config_before
     assert {h["command"]: h["trustStatus"] for h in list_hooks()}["echo after"] == "trusted"
+
+
+def test_off_removes_ug_hook_when_reconcile_fails_without_shifting(home, monkeypatch):
+    before_group = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo before"}]}
+    ug_group = desktop._user_group(None)
+    _, list_hooks, _ = _setup_positional_home(
+        home, monkeypatch, [before_group, ug_group], fail_writes=True
+    )
+    initial = {hook["command"]: hook for hook in list_hooks()}
+    ug_cmd = ug_group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
+    _set_hook_state(
+        home,
+        {
+            initial["echo before"]["key"]: {"trusted_hash": initial["echo before"]["currentHash"]},
+            initial[ug_cmd]["key"]: {"trusted_hash": initial[ug_cmd]["currentHash"]},
+        },
+    )
+
+    with pytest.raises(RuntimeError, match="Could not clear Codex Desktop hook approval state"):
+        desktop.remove_user_hook()
+
+    assert json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"] == [before_group]
+    assert {h["command"]: h["trustStatus"] for h in list_hooks()} == {"echo before": "trusted"}
+
+
+def test_verify_failure_after_writes_reports_check_desktop_settings(home, monkeypatch):
+    ug_group = desktop._user_group(None)
+    after_group = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo after"}]}
+    _, list_hooks, read_config = _setup_positional_home(
+        home, monkeypatch, [ug_group, after_group], fail_verify_list=True
+    )
+    initial = {hook["command"]: hook for hook in list_hooks()}
+    ug_cmd = ug_group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
+    _set_hook_state(
+        home,
+        {
+            initial[ug_cmd]["key"]: {"trusted_hash": initial[ug_cmd]["currentHash"]},
+            initial["echo after"]["key"]: {"trusted_hash": initial["echo after"]["currentHash"]},
+        },
+    )
+
+    with pytest.raises(RuntimeError) as raised:
+        desktop.remove_user_hook()
+
+    message = str(raised.value)
+    assert "Desktop Settings > Hooks" in message
+    assert "could not remove" not in message.lower()
+    assert json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"] == [after_group]
+    assert read_config()[0]["hooks"]["state"] == {
+        f"{home / 'hooks.json'}:pre_tool_use:0:0": {
+            "trusted_hash": initial["echo after"]["currentHash"]
+        }
+    }
 
 
 def test_hooks_json_write_failure_rolls_back_rekeyed_state(home, monkeypatch):
@@ -1418,6 +1512,39 @@ def test_hooks_json_write_failure_rolls_back_rekeyed_state(home, monkeypatch):
     assert (home / "hooks.json").read_bytes() == hooks_before
     assert read_config()[0]["hooks"]["state"] == original_state
     assert {h["command"]: h["trustStatus"] for h in list_hooks()}["echo after"] == "trusted"
+
+
+def test_hooks_json_write_failure_with_failed_rollback_raises_guidance(home, monkeypatch):
+    ug_group = desktop._user_group(None)
+    after_group = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo after"}]}
+    _, list_hooks, _ = _setup_positional_home(home, monkeypatch, [ug_group, after_group])
+    initial = {hook["command"]: hook for hook in list_hooks()}
+    ug_cmd = ug_group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
+    _set_hook_state(
+        home,
+        {
+            initial[ug_cmd]["key"]: {"trusted_hash": initial[ug_cmd]["currentHash"]},
+            initial["echo after"]["key"]: {
+                "trusted_hash": initial["echo after"]["currentHash"],
+                "enabled": False,
+            },
+        },
+    )
+
+    def fail_write_after_concurrent_config_edit(*args, **kwargs):
+        config_path = home / "config.toml"
+        config_path.write_text(config_path.read_text() + "\n# Desktop concurrent edit\n")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(config_io, "atomic_write_json", fail_write_after_concurrent_config_edit)
+    with pytest.raises(RuntimeError) as raised:
+        desktop.remove_user_hook()
+
+    message = str(raised.value)
+    assert "Desktop Settings > Hooks" in message
+    assert "different hook" in message
+    assert isinstance(raised.value.__cause__, OSError)
+    assert "disk full" in str(raised.value.__cause__)
 
 
 def test_off_rekeys_later_user_hook_even_when_ug_trust_record_absent(home, monkeypatch):

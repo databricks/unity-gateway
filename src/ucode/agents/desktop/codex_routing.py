@@ -240,7 +240,20 @@ def _sync_user_hook(group: dict | None) -> bool:
                 if not shifted_groups:
                     # No user group shifts position, so removing UG's group preserves user trust.
                     write_hooks()
-                raise RuntimeError("Could not clear Codex Desktop hook approval state.") from exc
+                    raise RuntimeError(
+                        "Could not clear Codex Desktop hook approval state."
+                    ) from exc
+                if group is None:
+                    raise RuntimeError(
+                        "Smart Routing is off, but Unity Gateway left its hook in hooks.json "
+                        "because Codex could not update trust for later hooks. Make sure `codex` "
+                        "works and rerun `ug chatgpt-desktop-smart-routing off` (or `ug revert`)."
+                    ) from exc
+                raise RuntimeError(
+                    "Unity Gateway left hooks.json unchanged because Codex could not update "
+                    "trust for later hooks. Make sure `codex` works and rerun "
+                    "`ug chatgpt-desktop-smart-routing on`."
+                ) from exc
             return True
         finally:
             release_file_lock(lock)

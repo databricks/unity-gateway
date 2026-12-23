@@ -214,11 +214,9 @@ def _parse_pre_tool_use_key(key: str, prefix: str) -> tuple[int, int] | None:
 
 
 def _obsolete_hook_keys(
-    before_hooks: list[dict], path, obsolete: list[tuple[int, str, str]]
-) -> tuple[dict[tuple[int, str, str], str], str]:
-    default_prefix = f"{path}:pre_tool_use:"
+    before_hooks: list[dict], obsolete: list[tuple[int, str, str]]
+) -> dict[tuple[int, str, str], str]:
     matched: dict[tuple[int, str, str], str] = {}
-    prefix: str | None = None
     for entry in obsolete:
         group_index, matcher, command = entry
         candidates = [
@@ -231,12 +229,8 @@ def _obsolete_hook_keys(
             candidates = [hook for hook in candidates if hook["key"].endswith(suffix)]
         if len(candidates) != 1:
             raise RuntimeError("Native Codex did not identify exactly one obsolete UG handler")
-        key = candidates[0]["key"]
-        matched[entry] = key
-        suffix = f":{group_index}:0"
-        if prefix is None and key.startswith(f"{path}:") and key.endswith(suffix):
-            prefix = key[: -len(f"{group_index}:0")]
-    return matched, prefix or default_prefix
+        matched[entry] = candidates[0]["key"]
+    return matched
 
 
 def _expected_shifted_hooks(
@@ -281,7 +275,9 @@ def _rewrite_pre_tool_use_state(
     return updated
 
 
-def _rollback_hook_state(request, config_path, old_state: dict, written_version) -> None:
+def _rollback_hook_state(
+    request, config_path, old_state: dict, written_version, write_exc: BaseException
+) -> None:
     params = {
         "keyPath": "hooks.state",
         "value": old_state,
@@ -291,9 +287,22 @@ def _rollback_hook_state(request, config_path, old_state: dict, written_version)
     if isinstance(written_version, str):
         params["expectedVersion"] = written_version
     try:
-        request("config/value/write", params)
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
-        pass
+        result = request("config/value/write", params)
+        if not isinstance(result, dict) or result.get("status") != "ok":
+            raise RuntimeError("Codex did not confirm hook state rollback")
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+        subprocess.TimeoutExpired,
+    ) as rollback_exc:
+        raise RuntimeError(
+            "Could not update hooks.json or restore Codex hook trust state "
+            f"({rollback_exc}). Recheck Desktop Settings > Hooks because hook trust or "
+            "disabled flags may now apply to a different hook."
+        ) from write_exc
 
 
 def _verify_reconciled_hooks(
@@ -337,10 +346,12 @@ def reconcile_pre_tool_use(
 ):
     """Drop obsolete UG trust records and re-key shifted PreToolUse records around a hooks write."""
     body_failed = False
+    verifying = False
     try:
         with _native_client(path.parent) as request:
             before_hooks = _user_pre_tool_use_hooks(request, path)
-            obsolete_keys, prefix = _obsolete_hook_keys(before_hooks, path, obsolete)
+            prefix = f"{path}:pre_tool_use:"
+            obsolete_keys = _obsolete_hook_keys(before_hooks, obsolete)
             obsolete_indices = {group_index for group_index, _, _ in obsolete}
             expected_shifted = _expected_shifted_hooks(before_hooks, prefix, shifted_groups)
             config_path = path.parent / "config.toml"
@@ -371,11 +382,14 @@ def reconcile_pre_tool_use(
                 written_version = result.get("version")
             try:
                 yield
-            except BaseException:
+            except BaseException as write_exc:
                 body_failed = True
                 if wrote_state:
-                    _rollback_hook_state(request, config_path, old_state, written_version)
+                    _rollback_hook_state(
+                        request, config_path, old_state, written_version, write_exc
+                    )
                 raise
+            verifying = True
             _verify_reconciled_hooks(
                 request,
                 path,
@@ -392,6 +406,11 @@ def reconcile_pre_tool_use(
     ) as exc:
         if body_failed:
             raise
+        if verifying:
+            raise RuntimeError(
+                "Updated Codex hooks and trust state, but Codex could not confirm the final "
+                "hook approval state. Check Desktop Settings > Hooks."
+            ) from exc
         raise RuntimeError(
             "Codex could not remove the UG hook's trust record. Check Desktop Settings > Hooks."
         ) from exc
