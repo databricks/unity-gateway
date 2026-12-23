@@ -437,7 +437,7 @@ def sync_hooks(doc: dict, *, agent: str, launch: dict | None = None) -> None:
         if agent == AGENT_CLAUDE:
             groups["SubagentStop"] = [{"hooks": [hook]}]
             groups["PostToolUse"] = [
-                {"matcher": "Agent|Task|TaskOutput|SendMessage", "hooks": [hook]}
+                {"matcher": "Agent|Task|TaskOutput|SendMessage|Skill", "hooks": [hook]}
             ]
         groups["UserPromptSubmit"] = [{"hooks": [_prompt_route_hook(argv, launch, agent=agent)]}]
         groups["SessionStart"] = [
@@ -616,6 +616,17 @@ def _prompt_invokes_installed_skill(payload: Mapping[str, Any]) -> bool:
         return _installed_skill_by_name(match.group(1), payload.get("cwd") or os.getcwd())
     except (OSError, RuntimeError, ValueError):
         # An unresolvable home, a removed cwd or an overlong name fails open.
+        return False
+
+
+def _tool_invokes_installed_skill(payload: Mapping[str, Any]) -> bool:
+    """Whether a finished tool call is the Skill tool loading an installed skill."""
+    tool_input = payload.get("tool_input")
+    if payload.get("tool_name") != "Skill" or not isinstance(tool_input, dict):
+        return False
+    try:
+        return _installed_skill_by_name(tool_input.get("skill"), payload.get("cwd") or os.getcwd())
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
@@ -3029,6 +3040,15 @@ def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: st
             return routed
         if agent == AGENT_CLAUDE:
             _remember_user_task(payload, agent=agent)
+    elif event == "PostToolUse":
+        # A skill loaded mid-turn supersedes the workflow now, before the root's next spawn
+        # of a UG role is refused; waiting for the next prompt would be too late.
+        if not (
+            agent == AGENT_CLAUDE
+            and enabled(agent=agent)
+            and _tool_invokes_installed_skill(payload)
+        ):
+            return None
     elif not (
         event == "SessionStart"
         and (
@@ -3056,7 +3076,9 @@ def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: st
         # The transcript/skill checks stay behind the readable-workflow gate: an
         # unreadable skill never pays for a scan.
         skill = agent == AGENT_CLAUDE and (
+            # The scan runs first so the record the native mod reads follows the skill too.
             installed_skill_active(payload)
+            or event == "PostToolUse"
             or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
         )
         remind = True
