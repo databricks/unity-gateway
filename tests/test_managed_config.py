@@ -198,6 +198,22 @@ class TestNormalize:
         agents = normalize_managed_config(raw)["enabled_agents"]
         assert agents["opencode"] == {"opencode": {"managed_config": {"share": "disabled"}}}
 
+    def test_cursor_agent_normalizes_without_native_config_variant(self):
+        raw = {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_CURSOR",
+                    "config": {
+                        "models": {"model_services": ["system.ai.gemini-4-neon"]},
+                        "agent_native_config": {"cursor": {"ignored": True}},
+                    },
+                }
+            ]
+        }
+        agents = normalize_managed_config(raw)["enabled_agents"]
+        assert agents["cursor"] == {"model_config": {"model_services": ["system.ai.gemini-4-neon"]}}
+        assert "cursor" not in agents["cursor"]
+
     def test_struct_integral_floats_normalize_to_ints(self):
         # protobuf's Struct serializes every JSON number as an IEEE-754 double, so an admin's
         # integers arrive as floats. The harness configs distinguish the two (Codex's Rust parser

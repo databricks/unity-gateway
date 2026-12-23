@@ -399,6 +399,49 @@ class TestConfigureManagedMcpSync:
         expected = {"claude", "cursor"} if expect_cursor else {"claude"}
         assert seen["agents"] == expected
 
+    def test_cursor_only_managed_config_syncs_mcp_and_skills(self, monkeypatch):
+        from ucode import cli as cli_mod
+        from ucode.managed_config import normalize_managed_config
+        from ucode.managed_resolve import reject_disabled_agent
+        from ucode.managed_setup import serialize_managed_config
+
+        raw = {
+            "enabled_agents": [{"agent": "CODING_AGENT_CURSOR", "config": {}}],
+            "mcp_servers": {"sources": ["system.ai.web_search"]},
+        }
+        managed = normalize_managed_config(raw)
+        assert list(managed["enabled_agents"]) == ["cursor"]
+
+        wire = serialize_managed_config(managed)
+        assert wire["enabled_agents"] == [{"agent": "CODING_AGENT_CURSOR"}]
+
+        with pytest.raises(RuntimeError, match="Enabled: Cursor"):
+            reject_disabled_agent(managed, "claude")
+
+        mcp_calls: list[dict] = []
+        skill_calls: list[dict] = []
+        monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": WS})
+        monkeypatch.setattr(cli_mod, "save_state", lambda _s: None)
+        monkeypatch.setattr(cli_mod, "state_workspace_key", lambda _s: WS)
+        monkeypatch.setattr(
+            cli_mod, "_configure_shared_workspace_states", lambda *_a, **_k: [{"workspace": WS}]
+        )
+        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda _s, _p: (managed, None))
+        monkeypatch.setattr(cli_mod, "_withdraw_kilo_native_config", lambda: None)
+        monkeypatch.setattr(cli_mod, "_withdraw_opencode_native_config", lambda: None)
+        monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_files", lambda _t: None)
+        monkeypatch.setattr(
+            cli_mod, "_configure_managed_mcp_servers", lambda m, **_k: mcp_calls.append(m)
+        )
+        monkeypatch.setattr(cli_mod, "_configure_managed_skills", lambda m: skill_calls.append(m))
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *_a: None)
+        monkeypatch.setattr(cli_mod, "note_user_scope_over_managed_config", lambda *_a, **_k: None)
+
+        rc = cli_mod.configure_workspace_command(workspaces=[(WS, None)])
+        assert rc == 0
+        assert mcp_calls == [managed]
+        assert skill_calls == [managed]
+
 
 class TestWriteUserMcpServers:
     def test_batched_add_remove_preserves_user_entries(self, tmp_path, monkeypatch):

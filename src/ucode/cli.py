@@ -1767,6 +1767,11 @@ def _configure_workspace_command(
     # Configure always reads fresh so it never applies a config the admin has since changed.
     managed, _ = _refresh_configured_policy(state, previous_workspace)
     managed_tools = managed_enabled_tools(managed) if managed is not None else []
+    # Cursor has no local model-routing settings file (models are governed server-side via
+    # Cursor's LLM Gateway), so keep it out of local model-config loops while honoring its
+    # presence in CodingAgentConfig for managed MCP/skills sync.
+    managed_cursor_enabled = "cursor" in managed_tools
+    managed_tools = [tool for tool in managed_tools if tool != "cursor"]
     # Before the Genie registration and the requested subset: the MCP and skills syncs below run
     # for every enabled agent, Claude and Codex included, so an enabled agent's managed file
     # refuses `--user` even when the run names only other agents — leaving nothing behind.
@@ -1785,7 +1790,16 @@ def _configure_workspace_command(
         _withdraw_kilo_native_config()
     if "opencode" not in managed_tools:
         _withdraw_opencode_native_config()
-    if managed is not None and managed_tools:
+    if managed is not None and (managed_tools or managed_cursor_enabled):
+        if not managed_tools:
+            if not is_dry_run():
+                _configure_managed_mcp_servers(
+                    managed, **({"extra_agents": extra_mcp_agents} if extra_mcp_agents else {})
+                )
+                _configure_managed_skills(managed)
+                _restore_mcp_after_workspace_switch(previous_workspace, state)
+            note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[])
+            return 0
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
         if selected_tools is not None:
             managed_tools, unavailable_tools = _partition_selected_tools(
@@ -2814,9 +2828,12 @@ app.add_typer(
     rich_help_panel="Tools and Skills",
 )
 
-# Tool keys that a managed config can govern — sourced from the same enum map managed_config uses —
+# Tool keys that a managed config can govern locally — sourced from the same enum map
+# managed_config uses (excluding Cursor, which has no local model-routing settings file) —
 # plus Antigravity, which the managed config can't name yet and so only runs self-managed.
-_MANAGEABLE_AGENTS: frozenset[str] = frozenset(AGENT_ENUM_TO_TOOL.values()) | {"antigravity"}
+_MANAGEABLE_AGENTS: frozenset[str] = (frozenset(AGENT_ENUM_TO_TOOL.values()) - {"cursor"}) | {
+    "antigravity"
+}
 
 
 def _valid_agent_or_raise(agent: str) -> str:
