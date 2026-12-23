@@ -237,8 +237,8 @@ def connect_backend(directory: Path) -> socket.socket:
                     },
                     **options,
                 )
-            # A backend that is still running is still loading: wait out the whole window.
-            # If this relay's client gives up first, the backend keeps starting for its retry.
+            # Wait the whole window while the backend runs: a cold start's imports alone can take
+            # most of it. A relay killed by its client leaves the backend starting for the retry.
             deadline = time.monotonic() + window
             while time.monotonic() < deadline:
                 if connection := _connect(directory):

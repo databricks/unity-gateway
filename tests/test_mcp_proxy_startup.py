@@ -151,7 +151,7 @@ def test_startup_window_comes_from_the_environment_within_bounds(
 
 
 def test_slow_backend_is_left_running_until_it_is_ready(slow_start, directory):
-    """A cold start slower than the old 20-second limit connects instead of being killed."""
+    """A backend that takes 45 seconds to start is left running and then used."""
     slow_start.ready_at = 45.0
     assert mcp_proxy_runtime.connect_backend(directory) is slow_start.connection
     (backend,) = slow_start.spawned

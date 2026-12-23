@@ -3145,7 +3145,7 @@ Proxy startup has component coverage in `test_mcp_proxy_cli.py`: both console-sc
 entry points bypass MCP and CLI imports, preserve saved workspace/profile/PAT
 settings, accept explicit overrides, and report a missing workspace on stderr.
 `test_mcp_proxy_startup.py` covers the shared backend's start window on a fake clock and
-backend process: a backend slower than the old 20-second limit is left running until it is
+backend process: a backend that takes 45 seconds to start is left running until it is
 ready, one still not ready after the window is stopped with a retry hint and the elapsed time,
 one that exits fails without waiting, and `UG_MCP_PROXY_STARTUP_TIMEOUT_S` is parsed and
 clamped to 1-600 seconds. With real file locks and a local handshake endpoint, a relay queued
