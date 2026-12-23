@@ -102,6 +102,24 @@ def record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, rep
     )
 
 
+def recorded_routes(recorder, requests):
+    """Each routes:select request in ``requests``, paired with its recorded response."""
+    return tuple(
+        (request, recorder.response_for(request))
+        for request in requests
+        if request.path == ROUTING_PATH
+    )
+
+
+def assert_prompt_routes(routes, prompt):
+    """Assert the turn routed its own prompt and the router answered every select."""
+    assert routes, "The turn made no routes:select request"
+    for request, response in routes:
+        assert prompt in request.payload["task"]["prompt"], request.payload
+        assert response.status_code == 200, response
+        assert response.payload["route_selection"], response.payload
+
+
 def canonical_model(value):
     """Only documented gateway aliases, not fuzzy family/date matching."""
     # Claude reports a session-scoped gateway prefix, for example

@@ -44,12 +44,14 @@ from .helpers.evidence import (
     SessionEvidence,
     SessionObservation,
     assert_inference_evidence,
+    assert_prompt_routes,
     assert_subagent_routing_evidence,
     canonical_model,
     claude_file_task,
     completed_codex_usage_reports,
     completed_turn,
     message_text,
+    recorded_routes,
     served_inference_request,
     task_inference_request,
 )
@@ -365,7 +367,7 @@ class SessionCase:
     requests: tuple[RecordedRequest, ...]
     inference_request: RecordedRequest
     inference_response: RecordedResponse
-    route_responses: tuple[RecordedResponse, ...] = ()
+    routes: tuple[tuple[RecordedRequest, RecordedResponse], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -464,11 +466,7 @@ def run_smart_routing_journeys(cuj) -> SmartRoutingSessionResults:
             requests=requests,
             inference_request=inference_request,
             inference_response=recorder.response_for(inference_request),
-            route_responses=tuple(
-                recorder.response_for(request)
-                for request in requests
-                if request.path == ROUTING_PATH
-            ),
+            routes=recorded_routes(recorder, requests),
         )
 
         task = _file_task(session, agent)
@@ -1496,13 +1494,7 @@ class TestCujSmartRouting(BaseCujTest):
         native one, or the standing context when the route yields no verdict.
         """
         case = completed_smart_routing_runs.no_model_override[CLAUDE]
-        routes = [request for request in case.requests if request.path == ROUTING_PATH]
-        assert routes
-        assert all(case.task.prompt in route.payload["task"]["prompt"] for route in routes)
-        assert len(case.route_responses) == len(routes)
-        for response in case.route_responses:
-            assert response.status_code == 200
-            assert response.payload["route_selection"]
+        assert_prompt_routes(case.routes, case.task.prompt)
         body = case.inference_request.body
         assert any(
             marker.encode() in body
