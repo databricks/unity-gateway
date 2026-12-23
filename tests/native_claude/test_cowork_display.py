@@ -20,15 +20,19 @@ from ucode.agents.desktop import cowork_routing
 from ucode.smart_routing import orchestrator, pricing, savings
 
 
-def _hook_contexts(request, event):
-    """Hook additionalContext the native host delivered in one model request, oldest first."""
-    prefix = f"<system-reminder>\n{event} hook additional context: "
+def _delivered_contexts(request, contexts):
+    """Names of the ``contexts`` texts a request's user blocks carry, oldest first.
+
+    Matches the text ug generates, not the host's wrapper around hook context.
+    """
     return [
-        block["text"].removeprefix(prefix).rpartition("</system-reminder>")[0].strip()
+        name
         for message in request["messages"]
         if message["role"] == "user" and isinstance(message["content"], list)
         for block in message["content"]
-        if block.get("type") == "text" and block["text"].startswith(prefix)
+        if block.get("type") == "text"
+        for name, text in contexts.items()
+        if text in block["text"]
     ]
 
 
@@ -152,6 +156,7 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
             user_settings={"permissions": {"allow": ["Agent"]}},
         ) as session:
             expected_recipes = []
+            delivered_contexts = []
             for phase, (action, recipe) in enumerate(
                 [(None, "task_v3"), ("off", "DISABLED"), ("on", "task_v3")]
             ):
@@ -197,12 +202,10 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                     parent,
                 ]
                 delegating, child, _ = requests[-3:]
-                # Off supersedes earlier active context rather than erasing it.
-                prompt_contexts = _hook_contexts(delegating, "UserPromptSubmit")
-                assert prompt_contexts[-1] == orchestrator_context[recipe], prompt_contexts
-                assert not _hook_contexts(child, "UserPromptSubmit")
-                if phase == 1:
-                    assert orchestrator_context["task_v3"] in prompt_contexts[:-1]
+                # Each prompt adds one context; off supersedes earlier active text, not erases it.
+                delivered_contexts.append(recipe)
+                assert _delivered_contexts(delegating, orchestrator_context) == delivered_contexts
+                assert not _delivered_contexts(child, orchestrator_context)
                 expected_recipes.extend([recipe, recipe, recipe])
                 records = [
                     json.loads(line)
@@ -265,9 +268,10 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
             session.send("/compact")
             assert session.send("Say compacted.")["result"] == "compacted"
             expected_recipes.extend(["task_v3", "task_v3"])
-            assert _hook_contexts(requests[-1], "SessionStart") == [orchestrator_context["task_v3"]]
-            assert _hook_contexts(requests[-1], "UserPromptSubmit") == [
-                orchestrator_context["task_v3"]
+            # One copy from SessionStart(source=compact), one from the prompt.
+            assert _delivered_contexts(requests[-1], orchestrator_context) == [
+                "task_v3",
+                "task_v3",
             ]
             snapshot = json.loads(snapshots[0].read_text())
 
