@@ -228,10 +228,14 @@ async function prepareFeedbackTarget(
       const cause = unsupportedOption(result.stderr, '--inspect-target') ? FEEDBACK_OUTDATED_ISAAC_CAUSE : '';
       throw new FeedbackTargetError(`could not identify the feedback target${cause ? ` (${cause})` : ''}`);
     }
-    const inspected = JSON.parse(result.stdout).message_id ?? null;
-    if (state.lastPromptId === undefined) state.lastPromptId = inspected;
-    target.promptId = state.lastPromptId;
-    target.promptPreview = state.lastPromptPreview;
+    const record = JSON.parse(result.stdout);
+    // Pin the task the report started with, even if a prompt arrived during inspection.
+    target.promptId = record.message_id ?? null;
+    target.promptPreview = typeof record.prompt === 'string' ? promptPreview(record.prompt) || undefined : undefined;
+    if (state.lastPromptId === undefined) {
+      state.lastPromptId = target.promptId;
+      state.lastPromptPreview = target.promptPreview;
+    }
   }
   state.pendingTarget = target;
   return target;

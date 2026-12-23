@@ -19,6 +19,7 @@ const PANE = {
 function feedbackSession(on: On, settings: {
   failure?: 'unplaced' | 'thrown';
   historyTarget?: string | null | (() => Promise<string | null>);
+  historyPrompt?: string;
   sessionId?: () => Promise<string>;
   logs?: unknown[];
   otherUploads?: { category: string; text?: string }[];
@@ -56,7 +57,8 @@ function feedbackSession(on: On, settings: {
     }
     if (e.argv.includes('--inspect-target') && settings.inspect) return { value: settings.inspect() };
     return { value: { exitCode: 0, stdout: e.argv.includes('--inspect-target')
-      ? JSON.stringify({ message_id: typeof historyTarget === 'function' ? await historyTarget() : historyTarget }) : '', stderr: '' } };
+      ? JSON.stringify({ message_id: typeof historyTarget === 'function' ? await historyTarget() : historyTarget,
+        prompt: settings.historyPrompt ?? null }) : '', stderr: '' } };
   });
   return () => uploads.map(argv => argv[argv.indexOf('--turn-id') + 1]);
 }
@@ -259,10 +261,11 @@ test('a failed form retains the task found in restored history', { options }, as
   expect(targets()).toEqual([ORIGINAL]);
 });
 
-test('a prompt observed during history lookup becomes the initial feedback target', { options }, async ($, on) => {
+test('a prompt observed during history lookup keeps the inspected feedback target', { options }, async ($, on) => {
   const started = deferred();
   const inspection = deferred<string>();
-  const targets = feedbackSession(on, { historyTarget: () => { started.resolve(); return inspection.promise; } });
+  const targets = feedbackSession(on, { historyPrompt: 'Summarize the parser error',
+    historyTarget: () => { started.resolve(); return inspection.promise; } });
   const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
   try {
     await waitForStart(started.promise, 'initial target lookup');
@@ -275,13 +278,14 @@ test('a prompt observed during history lookup becomes the initial feedback targe
   const form = await $.ui.mount(PANE);
   try {
     const rendered = JSON.stringify(await form.drawn());
-    expect(rendered).toContain('Explain the new cache entry');
+    expect(rendered).toContain('Summarize the parser error');
+    expect(rendered).not.toContain('Explain the new cache entry');
     expect(rendered).not.toContain('Check memory usage');
-    await form.input({ key: 'reason', text: 'The cache explanation was incomplete' });
+    await form.input({ key: 'reason', text: 'The parser summary was incomplete' });
   } finally {
     await form.unmount();
   }
-  expect(targets()).toEqual([LATER]);
+  expect(targets()).toEqual([ORIGINAL]);
 });
 
 test('resuming another session selects its history instead of the abandoned form', { options }, async ($, on) => {

@@ -2297,8 +2297,7 @@ cover these feedback behaviors:
 - Task selection: failed forms and environment preparation retain the original
   target for an empty retry, including empty and resumed sessions. Failed history
   inspection can retry without caching an empty target. A prompt observed during
-  initial inspection takes precedence over its delayed history result, including
-  the displayed preview. New text, a different
+  initial inspection does not replace the inspected task or its preview. New text, a different
   manual-model choice and a completed or cancelled report let the next report
   select its own task.
 - Form lifecycle: Cancel, Escape and session changes end the report and upload
