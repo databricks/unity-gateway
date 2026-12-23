@@ -5036,10 +5036,10 @@ def test_macos_cowork_reinstalls_an_unverifiable_app_cache():
     cache_branch, rest = installer.split('if [ "${COWORK_VERIFIED_APP_CACHE_HIT:-}"', 1)[1].split(
         "\nelse\n", 1
     )
-    assert "&&" in cache_branch
-    assert (
-        "/usr/bin/codesign --verify --deep --strict /Applications/Claude.app; then" in cache_branch
-    )
+    assert cache_branch.count("&&") == 2
+    assert "/usr/bin/codesign --verify --deep --strict /Applications/Claude.app" in cache_branch
+    # A restored app must also pass Gatekeeper assessment to be trusted.
+    assert "/usr/sbin/spctl --assess --type execute /Applications/Claude.app; then" in cache_branch
     reinstall, verify = rest.split("\nfi\n", 1)
     assert (
         reinstall.index("shasum -a 256 --check")
