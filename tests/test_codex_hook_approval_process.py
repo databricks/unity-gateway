@@ -72,7 +72,8 @@ def app_server(monkeypatch, home):
 
             def wait(timeout=None):
                 process.requested_waits.append(timeout)
-                return real_wait(timeout=min(timeout, WAIT_CAP_SECONDS))
+                capped = WAIT_CAP_SECONDS if timeout is None else min(timeout, WAIT_CAP_SECONDS)
+                return real_wait(timeout=capped)
 
             process.wait = wait
             started.append(process)
@@ -172,7 +173,8 @@ def response_waits(monkeypatch):
     class PromptQueue(queue.Queue):
         def get(self, block=True, timeout=None):
             requested.append(timeout)
-            return super().get(block, min(timeout, WAIT_CAP_SECONDS))
+            capped = WAIT_CAP_SECONDS if timeout is None else min(timeout, WAIT_CAP_SECONDS)
+            return super().get(block, capped)
 
     monkeypatch.setattr(approval, "queue", SimpleNamespace(Queue=PromptQueue, Empty=queue.Empty))
     return requested

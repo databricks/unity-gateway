@@ -10,7 +10,6 @@ fake reports; trust writes update `trust.json`; every received line is appended 
 import json
 import signal
 import sys
-import time
 from pathlib import Path
 
 MODE = sys.argv[1]
@@ -58,6 +57,10 @@ def main():
         request = json.loads(line)
         if "id" not in request:
             continue
+        if MODE == "exit_after_initialize" and request["method"] != "initialize":
+            # Exit only once ug's next request has arrived, so ug sees end of output rather than
+            # racing a closed pipe on its write.
+            return
         if MODE in ("silent", "ignore_sigterm"):
             continue
         if MODE == "malformed":
@@ -75,10 +78,6 @@ def main():
         # Real app-servers interleave notifications; ug must skip to its own response id.
         send({"method": "configWarning", "params": {"summary": "noise"}})
         send(response)
-        if MODE == "exit_after_initialize":
-            # Give ug time to observe the response before the pipe closes.
-            time.sleep(0.2)
-            return
 
 
 main()
