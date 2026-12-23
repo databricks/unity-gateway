@@ -421,9 +421,15 @@ def reconcile_pre_tool_use(
             except BaseException as write_exc:
                 body_failed = True
                 if wrote_state:
-                    _rollback_hook_state(
-                        request, config_path, old_state, new_state, written_version, write_exc
-                    )
+                    try:
+                        _rollback_hook_state(
+                            request, config_path, old_state, new_state, written_version, write_exc
+                        )
+                    except RuntimeError as rollback_exc:
+                        if isinstance(write_exc, Exception):
+                            raise
+                        # Keep Ctrl-C and SystemExit visible; only report the failed rollback.
+                        print_warning_err(str(rollback_exc))
                 raise
             verifying = True
             _verify_reconciled_hooks(

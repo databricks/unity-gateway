@@ -251,12 +251,18 @@ def _sync_user_hook(group: dict | None, *, removal: HookRemoval = HookRemoval.OF
                     raise
                 if group is None and removal is HookRemoval.REVERT:
                     write_hooks()
-                    print_warning_err(
-                        "Removed the Unity Gateway hook from hooks.json, but Codex could not "
-                        f"update trust for later hooks ({exc}). Those hooks may show as untrusted, and "
-                        "their disabled flags may now apply to a different hook; recheck them in "
-                        "Desktop Settings > Hooks."
-                    )
+                    if shifted_groups:
+                        print_warning_err(
+                            "Removed the Unity Gateway hook from hooks.json, but Codex could not "
+                            f"update trust for later hooks ({exc}). Those hooks may show as "
+                            "untrusted, and their disabled flags may now apply to a different hook; "
+                            "recheck them in Desktop Settings > Hooks."
+                        )
+                    else:
+                        print_warning_err(
+                            "Removed the Unity Gateway hook from hooks.json, but could not clear "
+                            f"its Codex Desktop hook approval state ({exc})."
+                        )
                     return True
                 if isinstance(exc, codex_hook_approval.HookTrustStateUnknownError):
                     raise

@@ -1433,6 +1433,23 @@ def test_revert_removes_ug_hook_and_warns_when_codex_cannot_rekey_later_hooks(ho
     assert "Desktop Settings > Hooks" in warning
 
 
+def test_revert_without_later_hooks_warns_only_about_ug_approval_cleanup(home, monkeypatch):
+    ug_group = desktop._user_group(None)
+    _, list_hooks, _ = _setup_positional_home(home, monkeypatch, [ug_group], fail_writes=True)
+    [ug_hook] = list_hooks()
+    _set_hook_state(home, {ug_hook["key"]: {"trusted_hash": ug_hook["currentHash"]}})
+    warnings = []
+    monkeypatch.setattr(desktop, "print_warning_err", warnings.append)
+
+    codex.revert_legacy_shared_config()
+
+    assert "PreToolUse" not in json.loads((home / "hooks.json").read_text()).get("hooks", {})
+    [warning] = warnings
+    assert "Removed the Unity Gateway hook" in warning
+    assert "approval state" in warning
+    assert "later hooks" not in warning
+
+
 @pytest.mark.parametrize("lost_write_reply", ["after_apply", "before_apply"])
 def test_off_recovers_a_trust_write_whose_reply_was_lost(home, monkeypatch, lost_write_reply):
     ug_group = desktop._user_group(None)
@@ -1736,6 +1753,35 @@ def test_hooks_json_write_failure_with_failed_rollback_raises_guidance(home, mon
     assert "different hook" in message
     assert isinstance(raised.value.__cause__, OSError)
     assert "disk full" in str(raised.value.__cause__)
+
+
+def test_interrupted_hooks_write_with_failed_rollback_keeps_the_interrupt(home, monkeypatch):
+    ug_group = desktop._user_group(None)
+    after_group = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo after"}]}
+    _, list_hooks, _ = _setup_positional_home(home, monkeypatch, [ug_group, after_group])
+    initial = {hook["command"]: hook for hook in list_hooks()}
+    ug_cmd = ug_group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
+    _set_hook_state(
+        home,
+        {
+            initial[ug_cmd]["key"]: {"trusted_hash": initial[ug_cmd]["currentHash"]},
+            initial["echo after"]["key"]: {"trusted_hash": initial["echo after"]["currentHash"]},
+        },
+    )
+
+    def interrupt_after_concurrent_config_edit(*args, **kwargs):
+        config_path = home / "config.toml"
+        config_path.write_text(config_path.read_text() + "\n# Desktop concurrent edit\n")
+        raise KeyboardInterrupt
+
+    warnings = []
+    monkeypatch.setattr(approval, "print_warning_err", warnings.append)
+    monkeypatch.setattr(config_io, "atomic_write_json", interrupt_after_concurrent_config_edit)
+    with pytest.raises(KeyboardInterrupt):
+        desktop.remove_user_hook()
+
+    [warning] = warnings
+    assert "different hook" in warning
 
 
 def test_off_rekeys_later_user_hook_even_when_ug_trust_record_absent(home, monkeypatch):
