@@ -98,6 +98,7 @@ AGENT_ENUM_TO_TOOL: dict[str, str] = {
     "CODING_AGENT_PI": "pi",
     "CODING_AGENT_OPENCODE": "opencode",
     "CODING_AGENT_KILO": "kilo",
+    "CODING_AGENT_CURSOR": "cursor",
 }
 
 _AGENT_ENUM_PREFIX = "CODING_AGENT_"
