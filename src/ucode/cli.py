@@ -253,6 +253,7 @@ from ucode.smart_routing.claude_hooks import (
     ROUTE_VALIDATION_MOD_EVENT,
 )
 from ucode.smart_routing.session_env import (
+    adopt_hook_session,
     effective_environment,
     session_env_path,
     set_session_environment,
@@ -4409,6 +4410,14 @@ def claude_router_hook_cmd(
     import json
     import sys
 
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return
+    if not isinstance(payload, dict):
+        return
+    # The payload names the session whose controls decide whether this hook routes.
+    adopt_hook_session(payload)
     environment = effective_environment(agent=AGENT_CLAUDE)
     # The toggle validates while the session controls still keep routing off.
     if event != ROUTE_VALIDATION_MOD_EVENT and not smart_routing_v2.smart_routing_enabled(
@@ -4421,12 +4430,6 @@ def claude_router_hook_cmd(
         record_subagent_start,
     )
 
-    try:
-        payload = json.loads(sys.stdin.read() or "{}")
-    except ValueError:
-        return
-    if not isinstance(payload, dict):
-        return
     if event == ROUTE_FIRST_PROMPT_EVENT:
         if not socket_path:
             socket_path = os.environ.get(FIRST_PROMPT_SOCKET_ENV)
@@ -4818,11 +4821,22 @@ def _toggle_current_smart_routing_session(
     except RuntimeError:
         return False
     from ucode.smart_routing.feedback import smart_router_feedback_required
-    from ucode.smart_routing.session_env import session_routing_enabled
+    from ucode.smart_routing.session_env import (
+        CLAUDE_SESSION_ID_ENV_VAR,
+        readable_controls,
+        session_routing_enabled,
+    )
 
     state = "on" if enabled else "off"
+    # Claude names its session in the environment of everything it runs; an agent-view launch
+    # keeps the on/off switch per session.
     try:
-        unchanged = session_routing_enabled(controls) == enabled
+        unchanged = (
+            session_routing_enabled(
+                readable_controls(controls, os.environ.get(CLAUDE_SESSION_ID_ENV_VAR))
+            )
+            == enabled
+        )
     except (OSError, UnicodeError, ValueError):
         unchanged = False
     if unchanged:
@@ -5149,7 +5163,9 @@ def _smart_routing_launch_shape(
         )
     if explicit_prompt:
         return True
-    return tool == "claude" and tool_args[0].startswith("-")
+    return tool == "claude" and (
+        tool_args[0].startswith("-") or smart_routing_v2.claude_agent_view(tool_args)
+    )
 
 
 def _smart_routing_supported(tool: str, provider: str | None) -> bool:
@@ -5621,6 +5637,7 @@ def _launch_tool(
             tool == AGENT_CLAUDE
             and smart_routing_config.auto_mode_enabled()
             and not smart_routing_v2.claude_print_mode(ctx.args)
+            and not smart_routing_v2.claude_agent_view(ctx.args)
             and _routes_launch(
                 tool,
                 ctx.args,

@@ -4,7 +4,7 @@ import {
   LOGS_DETAILS_HINT, SMART_ROUTING_KEY, SUBAGENT_ONLY_KEY, UNSUPPORTED_MODEL_LIST_WARNING, UNSUPPORTED_ROUTER_STATE,
   VALIDATION_FAILED_WARNING,
 } from './constants.ts'
-import { isRoutingEnabled } from './routing-state.ts'
+import { isRoutingEnabled, readControlsText } from './routing-state.ts'
 import { launchedName, routedModels, safeText } from './subagent-routing.ts'
 
 const BANNER = 'unity gateway smart router'
@@ -61,7 +61,12 @@ async function readRoutingState($: any): Promise<RoutingState> {
   } catch {}
   if (typeof file === 'string' && file) {
     try {
-      const overrides = JSON.parse(await $.fs.read(file))
+      const overrides = JSON.parse(await readControlsText({
+        launchFile: file,
+        directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
+        sessionId: () => $.session.id(),
+        read: (path: string) => $.fs.read(path),
+      }))
       if (overrides && typeof overrides === 'object') {
         if (SMART_ROUTING_KEY in overrides) full = overrides[SMART_ROUTING_KEY]
         if (SUBAGENT_ONLY_KEY in overrides) subagentOnly = overrides[SUBAGENT_ONLY_KEY]

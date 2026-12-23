@@ -3,7 +3,7 @@ import {
   DEFAULT_MODEL_FIELD, DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD,
 } from './constants.ts';
 import { mergeExtraBody } from './extra-body.ts';
-import { isRoutingEnabled } from './routing-state.ts';
+import { isRoutingEnabled, readControlsText } from './routing-state.ts';
 import { boundedRouteRead, GATE_PROTECTED_WAIT_MS, PendingCaptures, PROTECTED_CONFLICT, RequestGate, RouteSettingsCache, type GateLease } from './request_gate.ts';
 import { captureMatcher, classifyRoute, isFamilyAlias, providerFromHeaders, supportsDispatch } from './route_classifier.ts';
 import { RecipeOwnership } from './recipe_ownership.ts';
@@ -67,7 +67,12 @@ async function routingFlags($: EngineInterface): Promise<Record<string, unknown>
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (sessionFile) {
     try {
-      const controls = JSON.parse(await $.fs.read(sessionFile));
+      const controls = JSON.parse(await readControlsText({
+        launchFile: sessionFile,
+        directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
+        sessionId: () => $.session.id(),
+        read: (path: string) => $.fs.read(path),
+      }));
       for (const key of Object.keys(environment)) {
         if (typeof controls?.[key] === 'string') environment[key] = controls[key];
       }

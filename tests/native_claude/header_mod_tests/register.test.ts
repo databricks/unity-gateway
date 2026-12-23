@@ -201,6 +201,33 @@ test('external routing controls invalidate language context once per transition 
   }
 });
 
+test('a session under an agent-view launch follows its own controls file for language context', async ($, on) => {
+  setup(on, {
+    ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
+    UCODE_SESSION_ENV_FILE: '/session/env.json',
+    UCODE_SESSION_CONTROLS_DIR: '/session/sessions',
+  });
+  let session = 'session-a';
+  const files: Record<string, string> = {
+    '/session/env.json': '{}',
+    '/session/sessions/session-a.json': JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' }),
+    '/session/sessions/sibling.json': '{}',
+  };
+  on('session.id', () => ({ value: session }));
+  on('fs.read', ($, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }));
+  on('settings.read', () => ({ value: { language: 'English' } }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('prompt.context', ($, e) => ({ blocks: e.blocks }));
+  on('prompt.submit', ($, e) => ({ text: e.text, context: e.context }));
+  await $.session.start(start);
+
+  // One session turned routing off; a sibling under the same launch did not.
+  expect((await $.prompt.context({ blocks: [] })).blocks).toEqual([]);
+  session = 'sibling';
+  await $.prompt.submit({ text: 'task', context: [] });
+  expect((await $.prompt.context({ blocks: [] })).blocks).toHaveLength(1);
+});
+
 function userRequestBody(model: unknown, control: unknown): string {
   return JSON.stringify({
     model,

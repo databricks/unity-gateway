@@ -1,4 +1,5 @@
 import type { EngineInterface, On } from 'claude-code';
+import { readControlsText } from './routing-state.ts';
 
 // Adds the launch's `UG_HEADERS` lines (`ug --header`) to `ANTHROPIC_CUSTOM_HEADERS` for this
 // process only. ug installs it as the organization's mod, the one tier allowed to change a variable
@@ -47,7 +48,12 @@ async function routingEnabled($: EngineInterface): Promise<boolean> {
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (sessionFile) {
     try {
-      const controls = JSON.parse(await $.fs.read(sessionFile));
+      const controls = JSON.parse(await readControlsText({
+        launchFile: sessionFile,
+        directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
+        sessionId: () => $.session.id(),
+        read: (path: string) => $.fs.read(path),
+      }));
       for (const key of Object.keys(environment)) {
         if (typeof controls?.[key] === 'string') environment[key] = controls[key];
       }

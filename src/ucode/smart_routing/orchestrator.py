@@ -49,6 +49,7 @@ from ucode.smart_routing.config import (
 )
 from ucode.smart_routing.hooks import sync_managed_hooks
 from ucode.smart_routing.session_env import (
+    adopt_hook_session,
     effective_environment,
     session_env_path,
     session_revision,
@@ -3242,6 +3243,8 @@ def main() -> None:
             "models": args.model or [],
             "started_at": started_at,
         }
+    if args.agent == AGENT_CLAUDE:
+        adopt_hook_session(payload)
     try:
         output = hook_output(payload, agent=args.agent, launch=launch)
     except Exception as error:  # noqa: BLE001 - a broken hook must never block the agent

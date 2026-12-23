@@ -593,6 +593,10 @@ def main(argv: list[str]) -> None:
         return
     if match_poll(payload.get("tool_name"), payload.get("tool_input"), session_id) is None:
         return
+    from ucode.smart_routing.session_env import adopt_hook_session
+
+    # Every later read of the controls, including each tick of a hold, is this session's.
+    adopt_hook_session(payload)
     if not _routing_enabled(strict=False):
         return
     if event == HOLD_EVENT:
