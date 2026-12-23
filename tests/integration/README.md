@@ -3258,8 +3258,71 @@ environment; the real `code.cmd` and `ug.exe` chain on Windows remains a manual 
 `test_ug_copilot_plugin_isolation.py` (plain `copilot` marker) installs ug's desktop-app plugin into
 the Copilot home with the step configure runs once it finds the app, turns Copilot's experimental
 features on, and shows a `ug copilot` session still completes on its Databricks model while the
-plugin's extension records that it was not under the app. None of these drive the real desktop app,
-which needs a signed-in GitHub account.
+plugin's extension records that it was not under the app. None of these drive the real desktop app.
+
+`test_ug_copilot_app.py` (marker `copilot_app`) drives the real GitHub Copilot desktop app on macOS
+and Windows in its own non-blocking lanes, **Full journeys · Copilot app · macOS** and **· Windows**.
+`scripts/run_integration.py` collects it only with `--desktop-app`, because it installs the app,
+and the fixture refuses to install or replace the app (and so to quit a running one) unless
+`UG_INTEGRATION_COPILOT_APP_REPLACE=1`, which only these lanes set; a local run on a machine whose
+installed app may be replaced sets it too.
+Each run tests the latest app release, so the lanes report its compatibility with ug: the job
+resolves `github/app`'s latest release through the GitHub releases API, takes its asset (the
+macOS arm64 `.zip`, the Windows x64 NSIS `setup.exe`) and the SHA-256 `digest` GitHub publishes
+for it (failing when there is none), writes the version and digest to the job summary, downloads
+the asset, checks the digest and caches it under that digest in `UG_INTEGRATION_COPILOT_APP_CACHE`.
+The fixture checks the digest again, installs it (`ditto` into `/Applications`, `setup.exe /S`
+per user) with only the OS variables the installer needs, so it never sees the suite's
+credentials or the app login, asserts the installed version is the release's and records both in
+`copilot-app-install.json`. A local run without `UG_INTEGRATION_COPILOT_APP_VERSION` and
+`UG_INTEGRATION_COPILOT_APP_SHA256` resolves the latest release itself. The app's own updater
+stays on: with the latest release installed it finds nothing newer, and if a release lands during
+the job, the app may update itself. Every launch asserts the installed app is the release or newer
+and records each version seen (`copilot-app-versions.json`); when the app quits to install an
+update, the driver waits (up to 5 minutes) for the install to settle and reopens the app unless the
+updater already did.
+
+The fixture launches the app signed out and waits for its sign-in wall and its migrated
+`~/.copilot/data.db`, then signs it in by restoring a dedicated test GitHub account's login from
+`UG_INTEGRATION_COPILOT_APP_LOGIN` (the runner passes the `COPILOT_APP_LOGIN` repository secret):
+JSON with `token`, `account_id`, `login`, `host`, `client_id` and `scope`. A missing or malformed
+login fails the test after the signed-out wall. The restore adds the token where the app's
+keyring store reads it and a minimal `accounts` row; onboarding is not seeded:
+
+- macOS: a generic password (`service=github-copilot-app`, `account=<account_id>`) in a fresh,
+  unlocked keychain in the scratch home's `Library/Keychains`, made the user default (Security
+  resolves keychains from `HOME`). It is added through `security -i` on stdin, with the app's team
+  in its partition list so the app reads it without a prompt.
+- Windows: a generic credential `<account_id>.github-copilot-app` (user name `<account_id>`, the
+  token as UTF-16), removed at teardown; a removal that fails for any reason but the credential
+  being gone fails the test after the rest of teardown. The Windows app resolves its home from the user profile
+  rather than `USERPROFILE`, so the fixture sets `COPILOT_HOME`, which ug also honors.
+
+To capture a login, sign the app in once with a device code in a fresh home, then read the token
+and the `accounts` row; a UI sign-out does not revoke the token at GitHub.
+
+The journey presses "Continue as" and then Skip on "Connect your work", runs
+`ug configure --agents copilot` with a saved token profile in the home's own `~/.databrickscfg`
+(ug's app restart does not forward `DATABRICKS_CONFIG_FILE`), quits and reopens the app, and on
+macOS waits for ug's plugin to restart it once (its `app-restart.log` and the app's pid). On
+Windows nothing the app starts can reopen it, so the plugin posts its restart hint instead (the
+extension's log says the restart is unsupported, and the app's session events hold the hint), and
+the journey quits and reopens the app once more. It asserts `ug status` reports the models registered (with the app's version on macOS only), and the picker's
+Model submenu lists the Databricks rows. UIA sees only the rows the submenu's scrolled list has
+rendered, so on Windows each row is found through the submenu's "Search models" box, and after
+revert a search for each test model must find no Databricks row. The journey opens the picker
+with its Ctrl+Shift+E (Command+Shift+E) shortcut from the composer. It then chats on the Claude test model and the GPT test model:
+each reply carries a random marker, every gateway request of the turn reaches the model's route
+through the request recorder, and the app's `session-state/<id>/events.jsonl` records the turn on
+that model with an API call id. Finally `ug revert` runs with the app open, the reopened picker
+lists no Databricks row, and no file under the home holds the Databricks bearer (outside
+`~/.databrickscfg`) or the GitHub token. Input is the OS accessibility API: on macOS ug's AX client
+(`utils/macos_ax.swift`, mouse clicks at element frames) and System Events keys, on Windows ug's UI
+Automation client (`utils/windows_uia.ps1`, Invoke or focus) and `SendInput` keys. The app turns
+WebView2's UIA provider off, but UIA still reads its buttons and text through MSAA. A failing step
+records the accessibility tree; screenshots are taken only before the sign-in is restored, so none
+shows the account. Not covered: the GitHub sign-in itself, Linux, a Copilot seat, provider
+services, MCP and tracing in the app.
 Native Windows global deployment validation (separate test branch):
 [run 42948740241](https://github.com/databricks/unity-gateway/actions/runs/42948740241)
 passed public configure/reconfigure, standard-user read/execute and write denial,

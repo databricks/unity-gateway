@@ -70,6 +70,7 @@ runs:
         CLAUDE_CODE_OAUTH_TOKEN: ''
         CODEX_ACCESS_TOKEN: ''
         COPILOT_SEAT_GITHUB_TOKEN: ''
+        COPILOT_APP_LOGIN: ''
         UG_CUJ1_WORKSPACE: ''
         UG_CUJ_SP_CLIENT_ID: ''
         UG_CUJ_SP_CLIENT_SECRET: ''
@@ -103,6 +104,9 @@ runs:
           antigravity) args=(--antigravity-build "$ANTIGRAVITY_BUILD") ;;
           vscode) args=(--copilot-version "$COPILOT_VERSION" --vscode-version "$VSCODE_VERSION") ;;
         esac
+        if [[ "${DESKTOP_APP:-}" == true ]]; then
+          args+=(--desktop-app)
+        fi
         if [[ -n "$DEPENDENCY" ]]; then
           args+=(--dependency "$DEPENDENCY")
         fi

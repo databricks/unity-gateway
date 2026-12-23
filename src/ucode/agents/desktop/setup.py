@@ -858,9 +858,10 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
     )
     print_note(
         "In the GitHub Copilot app: open it, or quit and reopen it if it's open (a new chat "
-        "doesn't load ug's plugin). It restarts once by itself to load the models; then open the "
-        "model picker -> Model > and choose one marked "
-        "(Databricks). Run `ug status` with the app open to check they arrived."
+        "doesn't load ug's plugin). It then restarts once by itself to load the models (on "
+        "Windows it can't: quit and reopen it yourself once more for their names and icons). "
+        "Then open the model picker -> Model > and choose one marked (Databricks). Run "
+        "`ug status` with the app open to check they arrived."
     )
     if name := _managed_default_display_name(state, catalog, desired):
         print_note(
@@ -1105,7 +1106,8 @@ def _copilot_app_refusal(
 _COPILOT_APP_NOT_REGISTERED = (
     "ug's plugin is installed, but the GitHub Copilot app has no Databricks models yet. Start a "
     "chat in the app (allow unity-gateway if the app asks to run it); the app then restarts once "
-    "to load them. If `ug status` still says not registered, run `ug doctor`."
+    "by itself to load them (on Windows it can't: quit and reopen it yourself once more). If "
+    "`ug status` still says not registered, run `ug doctor`."
 )
 
 

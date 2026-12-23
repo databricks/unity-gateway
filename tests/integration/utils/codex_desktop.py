@@ -24,14 +24,15 @@ USER_HOOK_GROUPS = [
 ]
 
 
-def configure_databricks_token_profile(session, workspace: str) -> str:
+def configure_databricks_token_profile(
+    session, workspace: str, profile: str = "codex-desktop-ci"
+) -> str:
     """Reuse the suite's credential through the saved-token path used by desktop connectors."""
     token = session.env.pop("DATABRICKS_BEARER").strip()
     assert token, "The desktop profile requires the existing integration bearer"
     # Use the default profile location so MCP startup needs no forwarded auth environment.
     for name in ("DATABRICKS_BEARER_COMMAND", "DATABRICKS_CONFIG_FILE"):
         session.env.pop(name, None)
-    profile = "codex-desktop-ci"
     cli = session.which("databricks")
     session.run(
         "configure",

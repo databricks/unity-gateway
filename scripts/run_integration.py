@@ -106,8 +106,13 @@ WINDOWS_UNSUPPORTED_MODULES = {
     # Uses sudo and the Linux/macOS OS-managed settings paths.
     "test_ug_configure_scope.py",
 }
-# Drive the installed ChatGPT desktop app, so they run only with --desktop-app (the desktop CI jobs).
-DESKTOP_APP_MODULES = {"test_ug_codex_desktop_macos.py", "test_ug_codex_desktop_windows.py"}
+# Drive an installed desktop app (the ChatGPT app, or the GitHub Copilot app they install), so they
+# run only with --desktop-app (the desktop CI jobs).
+DESKTOP_APP_MODULES = {
+    "test_ug_codex_desktop_macos.py",
+    "test_ug_codex_desktop_windows.py",
+    "test_ug_copilot_app.py",
+}
 WINDOWS_UNSUPPORTED_NODES = {
     # Seeds machine-wide managed settings, which ug has no Windows path for.
     "test_ug_configure_claude_lifecycle.py::test_unmanaged_claude_preserves_preexisting_family_defaults",
@@ -133,6 +138,17 @@ def agent_version_output(agent: str, output: str) -> str:
         # "1.144.0", then the commit and the architecture on later lines.
         return output.splitlines()[0] if output else output
     return output
+
+
+def copilot_app_login_values(raw: str) -> list[str]:
+    """The GitHub Copilot app login's token and account names, redacted like the login itself."""
+    try:
+        login = json.loads(raw) if raw else None
+    except ValueError:
+        return []
+    if not isinstance(login, dict):
+        return []
+    return [str(login[key]) for key in ("token", "login", "account_id") if login.get(key)]
 
 
 def redact_secrets(value: str, secrets: Iterable[str]) -> str:
@@ -1059,7 +1075,7 @@ def arguments(
         # /integration-test runs the default branch's workflow, which may still pass the old name.
         "--macos-desktop",
         action="store_true",
-        help="Also collect the journeys that drive the installed ChatGPT desktop app.",
+        help="Also collect the journeys that drive a desktop app (ChatGPT, GitHub Copilot).",
     )
     parser.add_argument(
         "--test-shard",
@@ -1184,6 +1200,10 @@ def isolated_base_environment(environment: Mapping[str, str]) -> dict[str, str]:
         "UG_MODEL_LEDGER",
         "UG_INTEGRATION_OLD_CODEX_BIN_DIR",
         "UG_INTEGRATION_NPM_CACHE",
+        "UG_INTEGRATION_COPILOT_APP_CACHE",
+        "UG_INTEGRATION_COPILOT_APP_VERSION",
+        "UG_INTEGRATION_COPILOT_APP_SHA256",
+        "UG_INTEGRATION_COPILOT_APP_REPLACE",
     )
     return {key: environment[key] for key in keep if key in environment}
 
@@ -1258,6 +1278,7 @@ def main() -> int:
     oauth_token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
     codex_access_token = os.environ.get("CODEX_ACCESS_TOKEN", "").strip()
     copilot_seat_github_token = os.environ.get("COPILOT_SEAT_GITHUB_TOKEN", "").strip()
+    copilot_app_login = os.environ.get("COPILOT_APP_LOGIN", "").strip()
     client_secrets = (os.environ.get("DATABRICKS_CLIENT_SECRET", ""),)
 
     def redact(value: str) -> str:
@@ -1269,6 +1290,8 @@ def main() -> int:
                 oauth_token,
                 codex_access_token,
                 copilot_seat_github_token,
+                copilot_app_login,
+                *copilot_app_login_values(copilot_app_login),
                 *client_secrets,
             ),
         )
@@ -1694,6 +1717,7 @@ def main() -> int:
                 "UG_INTEGRATION_CODEX_ACCESS_TOKEN": codex_access_token,
                 "UG_INTEGRATION_COPILOT_SEAT_PROVIDER": args.copilot_seat_provider,
                 "UG_INTEGRATION_COPILOT_SEAT_GITHUB_TOKEN": copilot_seat_github_token,
+                "UG_INTEGRATION_COPILOT_APP_LOGIN": copilot_app_login,
                 "UG_INTEGRATION_CODEX_CUSTOM_PROVIDER": args.codex_custom_provider,
                 "UG_INTEGRATION_CODEX_PROVIDER_MODEL": args.codex_provider_model,
                 "UG_INTEGRATION_CODEX_CUSTOM_PROVIDER_MODEL": args.codex_custom_provider_model,

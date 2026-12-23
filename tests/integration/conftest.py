@@ -336,6 +336,31 @@ def copilot_seat_github_token():
     return value
 
 
+@pytest.fixture
+def copilot_app(live_session):
+    """The latest GitHub Copilot app release installed, launched once signed out to its sign-in
+    wall, and a dedicated test GitHub account's sign-in restored into the fresh home (the
+    COPILOT_APP_LOGIN secret); the app is closed and has never finished onboarding."""
+    from utils.copilot_app import (
+        AppDesktop,
+        install_latest_app,
+        open_signed_out,
+        required_login,
+        restore_login,
+    )
+
+    cache = os.environ.get("UG_INTEGRATION_COPILOT_APP_CACHE") or str(
+        Path(os.environ["UG_INTEGRATION_RUN_DIR"]) / "copilot-app"
+    )
+    installed = install_latest_app(Path(cache))
+    live_session.record("copilot-app-install.json", installed)
+    with AppDesktop(live_session, installed["version"]) as desktop:
+        open_signed_out(desktop)
+        desktop.login = required_login()
+        restore_login(desktop, desktop.login)
+        yield desktop
+
+
 @pytest.fixture(scope="session")
 def claude_bedrock_provider():
     # A Bedrock MPS that restricts its allowed models to an explicit set (Sonnet + Opus).

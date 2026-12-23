@@ -109,7 +109,9 @@ export async function runningUnderApp({
   const started = Date.now();
   const appPid = readAppPid(home);
   const details = {};
-  const parentOf = await parentLookup(platform, run, details);
+  // The marker settles it, and the app's sessions must not wait for a process listing: on Windows
+  // that can outlast the first turn, which then goes out without the session's Databricks token.
+  const parentOf = SANDBOX_MARKER_ENV in env ? null : await parentLookup(platform, run, details);
   const ancestors = parentOf ? ancestorsOf(pid, parentOf) : null;
   const decision = hostDecision({ appPid, ancestors, env });
   debug("host.check", {
