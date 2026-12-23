@@ -264,6 +264,32 @@ def native_tree(*, windows=0, trusted=True, **overrides):
     )
 
 
+def test_missing_window_records_geometry_counts_without_window_contents(
+    diagnostic_app, monkeypatch
+):
+    app = diagnostic_app
+    monkeypatch.setattr(
+        macos_app.subprocess,
+        "run",
+        lambda *args, **kwargs: native_tree(
+            windows=2,
+            windowserver_onscreen_windows=0,
+            windowserver_nonempty_windows=1,
+            windowserver_main_display_windows=1,
+            windowserver_window_title="private-window-title",
+        ),
+    )
+    with pytest.raises(AssertionError, match="never showed AXRadioButton 'Engineering'"):
+        with app:
+            app.wait_for("AXRadioButton", "Engineering", timeout=-1)
+    text = (app.session.artifacts / "chatgpt-lifecycle.json").read_text()
+    tree = json.loads(text)["events"][-2]
+    assert tree["windowserver_nonempty_windows"] == 1
+    assert tree["windowserver_main_display_windows"] == 1
+    assert tree["windowserver_onscreen_windows"] == 0
+    assert "private-window-title" not in text
+
+
 def test_missing_window_failure_saves_correlated_private_lifecycle(diagnostic_app, monkeypatch):
     app = diagnostic_app
     monkeypatch.setenv("GITHUB_RUN_ID", "51182383619")
@@ -388,7 +414,11 @@ def test_lifecycle_drops_private_text_in_known_metadata_keys(diagnostic_app, mon
     monkeypatch.setattr(
         macos_app.subprocess,
         "run",
-        lambda *args, **kwargs: native_tree(hidden="private-known-key-text"),
+        lambda *args, **kwargs: native_tree(
+            hidden="private-known-key-text",
+            windowserver_nonempty_windows="private-frame",
+            windowserver_main_display_windows=None,
+        ),
     )
 
     with app:
@@ -396,6 +426,9 @@ def test_lifecycle_drops_private_text_in_known_metadata_keys(diagnostic_app, mon
 
     text = (app.session.artifacts / "chatgpt-lifecycle.json").read_text()
     assert "private-known-key-text" not in text
+    assert "private-frame" not in text
     tree = json.loads(text)["events"][1]
     assert tree["hidden"] is None
+    assert tree["windowserver_nonempty_windows"] is None
+    assert tree["windowserver_main_display_windows"] is None
     assert tree["running_application"] is True

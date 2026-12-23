@@ -26,3 +26,11 @@ Retrieve `chatgpt-lifecycle.json` under each test's artifacts in
 Linux component tests exercise a controlled missing-control failure and the
 artifact/privacy/failure-isolation paths. Native macOS collection, app-internal
 Apple Events targets and Automation permission state remain unverified.
+
+In run 51449553865 all four journeys again lacked an AX window, despite a running
+app and nonzero WindowServer window counts; none were reported onscreen. The same
+Apple Events error also appeared in passing run 50910748352, so it does not establish
+cause. Additional bounded counts distinguish nonempty WindowServer frames that
+intersect the main display from zero-sized or off-display frames. They do not expose
+coordinates or window titles, establish visibility on other displays, or identify
+why a window is absent. The cause remains unresolved.

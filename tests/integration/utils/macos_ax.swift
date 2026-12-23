@@ -85,6 +85,17 @@ if arguments[1] == "tree" {
         ($0[kCGWindowOwnerPID as String] as? Int) == Int(pid)
             && ($0[kCGWindowLayer as String] as? Int) == 0
     }
+    let frames = owned.map { windows in
+        windows.compactMap { window -> CGRect? in
+            guard let bounds = window[kCGWindowBounds as String] as? [String: NSNumber],
+                let x = bounds["X"], let y = bounds["Y"],
+                let width = bounds["Width"], let height = bounds["Height"] else { return nil }
+            return CGRect(x: CGFloat(x.doubleValue), y: CGFloat(y.doubleValue),
+                          width: CGFloat(width.doubleValue), height: CGFloat(height.doubleValue))
+        }
+    }
+    let completeFrames = frames?.count == owned?.count ? frames : nil
+    let mainDisplay = CGDisplayBounds(CGMainDisplayID())
     let metadata: [String: Any] = [
         "ax_trusted": AXIsProcessTrusted(),
         "running_application": running != nil,
@@ -93,6 +104,11 @@ if arguments[1] == "tree" {
         "finished_launching": running?.isFinishedLaunching as Any? ?? NSNull(),
         "windowserver_windows": owned.map { $0.count } as Any? ?? NSNull(),
         "windowserver_onscreen_windows": owned.map { $0.filter { ($0[kCGWindowIsOnscreen as String] as? Bool) == true }.count } as Any? ?? NSNull(),
+        "windowserver_nonempty_windows": completeFrames.map { $0.filter { !$0.isEmpty && !$0.isNull }.count } as Any? ?? NSNull(),
+        "windowserver_main_display_windows": completeFrames.flatMap { frames -> Int? in
+            guard !mainDisplay.isEmpty, !mainDisplay.isNull else { return nil }
+            return frames.filter { !$0.isEmpty && !$0.isNull && $0.intersects(mainDisplay) }.count
+        } as Any? ?? NSNull(),
     ]
     if let data = try? JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys]),
         let text = String(data: data, encoding: .utf8) {

@@ -140,6 +140,8 @@ class MacApp:
                     "finished_launching",
                     "windowserver_windows",
                     "windowserver_onscreen_windows",
+                    "windowserver_nonempty_windows",
+                    "windowserver_main_display_windows",
                 )
             )
             try:
