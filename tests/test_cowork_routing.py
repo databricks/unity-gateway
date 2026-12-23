@@ -2388,3 +2388,18 @@ def test_configure_surfaces_the_resolver_refusal_once_after_the_plugin_installs(
     (tmp_path / "shell" / "resolver.py").chmod(0o666)
     assert attachment_context.check_resolver_trust_once(AGENT_CLAUDE) is False
     assert "chmod go-w" in capsys.readouterr().err
+
+
+def test_compaction_restores_the_startup_routing_note_within_claudes_context_cap(configured):
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    startup = cowork_routing.hook_output(session, configured)["hookSpecificOutput"]
+    assert startup["additionalContext"] == cowork_routing.ROUTING_CONTEXT
+    compacted = cowork_routing.hook_output({**session, "source": "compact"}, configured)
+    text = compacted["hookSpecificOutput"]["additionalContext"]
+    assert "Smart Router Orchestrator is on" in text
+    assert text.endswith(cowork_routing.ROUTING_CONTEXT)
+    assert len(text) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    prompt = cowork_routing.hook_output(
+        {**session, "hook_event_name": "UserPromptSubmit", "prompt": "Fix it"}, configured
+    )
+    assert cowork_routing.ROUTING_CONTEXT not in prompt["hookSpecificOutput"]["additionalContext"]

@@ -393,7 +393,8 @@ profile and workspace ID. A stale plugin left behind by a failed workspace refre
 
 As with the CLI's default `subagent_orch_savings_v1_blind_subagent_model` version, enabling routing also turns on Smart Router
 Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and
-Agent guidance, so the parent delegates substantive work to the workflow's `ug:explorer`,
+Agent guidance. Compaction also restores the startup routing note while the combined context fits
+Claude's hook-context limit. The parent delegates substantive work to the workflow's `ug:explorer`,
 `ug:researcher`, `ug:worker`, `ug:tester` and `ug:reviewer` role agents. Each role child gets a
 routed model, and the role's instructions stay unchanged. The
 hooks read the saved setting on every prompt: turning routing off tells the running session to
