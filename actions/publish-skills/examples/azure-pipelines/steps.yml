@@ -27,7 +27,10 @@ steps:
       git init "$PUBLISHER_ROOT"
       git -C "$PUBLISHER_ROOT" remote add origin https://github.com/databricks/unity-gateway.git
       git -C "$PUBLISHER_ROOT" fetch --filter=blob:none --no-tags origin refs/heads/main
-      git -C "$PUBLISHER_ROOT" merge-base --is-ancestor "$PUBLISHER_COMMIT" FETCH_HEAD
+      if ! git -C "$PUBLISHER_ROOT" merge-base --is-ancestor "$PUBLISHER_COMMIT" FETCH_HEAD; then
+        echo "Publisher commit is not reachable from upstream main" >&2
+        exit 1
+      fi
       git -C "$PUBLISHER_ROOT" checkout --detach "$PUBLISHER_COMMIT"
       if ! grep -Fxq "# Publisher commit: $PUBLISHER_COMMIT" "$SOURCE_DIRECTORY/$REQUIREMENTS_FILE"; then
         echo 'Dependency lock does not match publisherCommit; review and update both together' >&2

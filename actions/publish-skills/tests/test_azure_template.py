@@ -91,6 +91,12 @@ def test_installer_accepts_only_upstream_main_history(tmp_path, revision):
         assert git(destination, "rev-parse", "HEAD") == selected
     else:
         assert result.returncode != 0, result.stdout
+        expected = {
+            "malformed": "40-character commit SHA",
+            "unmerged": "Publisher commit is not reachable from upstream main",
+            "mismatched-lock": "Dependency lock does not match",
+        }[revision]
+        assert expected in result.stderr, result.stderr
 
 
 @pytest.mark.parametrize("value", ["", "$(DATABRICKS_HOST)"])
