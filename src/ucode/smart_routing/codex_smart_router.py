@@ -8,6 +8,7 @@ import json
 import os
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -181,6 +182,21 @@ async def collect_feedback(ask: AskFeedback) -> str | None:
     return notes[0].removeprefix("user_note: ")
 
 
+@dataclass
+class _OffRequest:
+    thread_id: str
+    expected_turn_id: str | None
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def confirmed_turn_id(self, result: object) -> str | None:
+        if not isinstance(result, dict):
+            return None
+        if self.expected_turn_id is not None:
+            return self.expected_turn_id if result.get("turnId") == self.expected_turn_id else None
+        turn = result.get("turn")
+        return turn["id"] if isinstance(turn, dict) and isinstance(turn.get("id"), str) else None
+
+
 class CodexSmartRouter:
     def __init__(self, controls: Path, validate: ValidateModelList | None = None):
         self.controls = controls
@@ -190,7 +206,7 @@ class CodexSmartRouter:
         self.pending_feedback: dict[str, str | None] = {}
         self.threads: dict[str, ThreadOwnership] = {}
         self.thread_requests: dict[str | int, bool] = {}
-        self.off_requests: dict[str | int, tuple[str, asyncio.Event]] = {}
+        self.off_requests: dict[str | int, _OffRequest] = {}
         self.off_turns: set[tuple[str, str]] = set()
         self.uploads: dict[str, feedback.FeedbackUpload] = {}
         self.lock = asyncio.Lock()
@@ -200,7 +216,7 @@ class CodexSmartRouter:
         method, params = message.get("method"), message.get("params")
         request_id = message.get("id")
         if (
-            method == "turn/start"
+            method in ("turn/start", "turn/steer")
             and isinstance(params, dict)
             and isinstance(request_id, (str, int))
         ):
@@ -223,7 +239,12 @@ class CodexSmartRouter:
                     and isinstance(texts[0], str)
                     and texts[0].strip() in ("$smart-router off", "/smart-router off")
                 ):
-                    self.off_requests[request_id] = (thread_id, asyncio.Event())
+                    expected_turn_id = None
+                    if method == "turn/steer":
+                        expected_turn_id = params.get("expectedTurnId")
+                        if not isinstance(expected_turn_id, str) or not expected_turn_id:
+                            return
+                    self.off_requests[request_id] = _OffRequest(thread_id, expected_turn_id)
             return
         if (
             method not in ("thread/start", "thread/resume", "thread/fork")
@@ -251,15 +272,19 @@ class CodexSmartRouter:
                 and isinstance(params.get("threadId"), str)
                 and isinstance(turn.get("id"), str)
             ):
-                self.off_turns.discard((params["threadId"], turn["id"]))
+                key = (params["threadId"], turn["id"])
+                self.off_turns.discard(key)
+                for pending_id, pending in list(self.off_requests.items()):
+                    if (pending.thread_id, pending.expected_turn_id) == key:
+                        self.off_requests.pop(pending_id)
+                        pending.ready.set()
         is_response = message.get("method") is None
         if is_response and isinstance(request_id, (str, int)) and request_id in self.off_requests:
-            thread_id, ready = self.off_requests.pop(request_id)
-            result = message.get("result")
-            turn = result.get("turn") if isinstance(result, dict) else None
-            if isinstance(turn, dict) and isinstance(turn.get("id"), str):
-                self.off_turns.add((thread_id, turn["id"]))
-            ready.set()
+            pending = self.off_requests.pop(request_id)
+            turn_id = pending.confirmed_turn_id(message.get("result"))
+            if turn_id is not None and "error" not in message:
+                self.off_turns.add((pending.thread_id, turn_id))
+            pending.ready.set()
         if (
             not is_response
             or not isinstance(request_id, (str, int))
@@ -305,7 +330,9 @@ class CodexSmartRouter:
         if not isinstance(thread_id, str) or not isinstance(turn_id, str):
             return False
         pending = [
-            ready.wait() for thread, ready in self.off_requests.values() if thread == thread_id
+            request.ready.wait()
+            for request in self.off_requests.values()
+            if request.thread_id == thread_id and request.expected_turn_id in (None, turn_id)
         ]
         if pending:
             try:

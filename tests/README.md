@@ -2285,7 +2285,10 @@ Unchanged controls and already-off sessions need only read access, including ses
 that store only the routing-off flags. A real change still requires write permission.
 An already-off state with different ancillary overrides must not count as a new routing transition.
 
-`test_smart_router_feedback.py` covers native command authorization, session binding,
+`test_smart_router_feedback.py` covers native command authorization on new turns
+(`turn/start`) and during active turns (`turn/steer`). A steer must be acknowledged
+for the expected turn before it completes. Rejected, mismatched and late replies
+leave routing on and do not start feedback capture. Tests also cover session binding,
 removal of inherited Claude session identity, duplicate off commands, and failed or
 concurrent control writes. Permission and runtime write errors cannot confirm capture.
 Missing collectors leave off successful with a debug diagnostic, and manual Isaac
