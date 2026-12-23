@@ -131,7 +131,7 @@ def orchestrator_context_error(records, task):
     if delivered_active:
         return "Disabled routing still delivered the active orchestrator context"
     # A fresh routing-off task has no prompt hook; same-task off keeps it and supersedes.
-    if task.get("followup") and not (contexts and DISABLED_CONTEXT in contexts[-1]):
+    if task.get("followup") and not (contexts and contexts[-1] == DISABLED_CONTEXT):
         return "Same-task off did not deliver the disabled orchestrator context"
     return None
 

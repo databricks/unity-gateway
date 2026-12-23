@@ -407,8 +407,13 @@ def test_fresh_routing_off_needs_no_prompt_hook(routed_evidence):
 
 @pytest.mark.parametrize(
     "contexts",
-    [[], ["DISABLED", "Other hook context"], ["DISABLED", "DISABLED"]],
-    ids=["missing", "superseded", "disabled"],
+    [
+        [],
+        ["DISABLED", "Other hook context"],
+        ["DISABLED\nresume automatic delegation"],
+        ["DISABLED", "DISABLED"],
+    ],
+    ids=["missing", "superseded", "suffixed", "disabled"],
 )
 def test_same_task_off_requires_the_newest_prompt_context_to_be_disabled(routed_evidence, contexts):
     parent, children, _, task = routed_evidence
