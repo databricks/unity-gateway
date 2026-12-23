@@ -2235,30 +2235,20 @@ def launch_claude(
             except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
                 raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
             model_args = launch_model_args(remaining, start_model)
-            if agent_view:
-                # Only options given to `agents` itself reach the sessions it dispatches.
-                argv = [
-                    binary,
-                    *_claude_mod_launch_args(mod_options),
-                    "agents",
-                    "--settings",
-                    str(settings_path),
-                    *model_args,
-                    "--plugin-dir",
-                    str(plugin_dir),
-                    *remaining[1:],
-                ]
-            else:
-                argv = [
-                    binary,
-                    "--settings",
-                    str(settings_path),
-                    *_claude_mod_launch_args(mod_options),
-                    *model_args,
-                    "--plugin-dir",
-                    str(plugin_dir),
-                    *remaining,
-                ]
+            mod_args = _claude_mod_launch_args(mod_options)
+            settings_args = ["--settings", str(settings_path)]
+            # Only options given to `agents` itself reach the sessions it dispatches.
+            prefix = (
+                [*mod_args, "agents", *settings_args] if agent_view else [*settings_args, *mod_args]
+            )
+            argv = [
+                binary,
+                *prefix,
+                *model_args,
+                "--plugin-dir",
+                str(plugin_dir),
+                *(remaining[1:] if agent_view else remaining),
+            ]
             if claude_print_mode(remaining) and orchestrator.enabled(agent=AGENT_CLAUDE):
                 # Orchestrated headless runs wait for background helpers by default;
                 # a caller-set value, including "0", keeps precedence.

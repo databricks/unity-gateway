@@ -128,4 +128,4 @@ def test_job_state_names_a_directory_under_a_non_ascii_home(tmp_path, ensure_asc
     state = json.dumps({"respawnFlags": [str(directory / "plugin")]}, ensure_ascii=ensure_ascii)
     (job / "state.json").write_text(state, encoding="utf-8")
 
-    assert launch_directory._named_by_background_job(directory)
+    assert launch_directory._named_by_background_job(directory, launch_directory._job_states())

@@ -24,16 +24,21 @@ def _launch(tmp_path, *, agent_view=True):
     return controls, {**ROUTED, **env}
 
 
+def _in(env, session_id):
+    """The environment Claude gives everything one of its sessions runs."""
+    return {**env, session_env.CLAUDE_SESSION_ID_ENV_VAR: session_id}
+
+
 def _routing(env, session_id):
     """Whether a hook for this session would route, as the Claude hook decides it."""
-    effective = session_env.effective_environment(env, agent=AGENT_CLAUDE, session_id=session_id)
+    effective = session_env.effective_environment(_in(env, session_id), agent=AGENT_CLAUDE)
     return v2.smart_routing_enabled(effective, default=False, agent=AGENT_CLAUDE)
 
 
 def test_turning_routing_off_in_one_session_leaves_its_sibling_on(tmp_path):
     controls, env = _launch(tmp_path)
 
-    assert session_env.disable_session_routing(env=env, session_id="session-a") is True
+    assert session_env.disable_session_routing(env=_in(env, "session-a")) is True
 
     assert _routing(env, "session-a") is False
     assert _routing(env, "session-b") is True
@@ -50,7 +55,7 @@ def test_a_session_without_its_own_controls_follows_the_launch_defaults(tmp_path
     assert _routing(env, "fresh-session") is False
 
     # One session turning routing on takes nothing from the others or from the launch.
-    session_env.set_session_environment({}, env=env, session_id="session-a")
+    session_env.set_session_environment({}, env=_in(env, "session-a"))
     assert _routing(env, "session-a") is True
     assert _routing(env, "fresh-session") is False
     assert session_env.session_routing_enabled(controls) is False
@@ -59,7 +64,7 @@ def test_a_session_without_its_own_controls_follows_the_launch_defaults(tmp_path
 def test_a_launch_without_the_directory_keeps_one_shared_switch(tmp_path):
     controls, env = _launch(tmp_path, agent_view=False)
 
-    session_env.disable_session_routing(env=env, session_id="session-a")
+    session_env.disable_session_routing(env=_in(env, "session-a"))
 
     assert _routing(env, "session-b") is False
     assert session_env.session_routing_enabled(controls) is False
@@ -74,7 +79,7 @@ def test_a_session_id_that_is_not_a_plain_token_never_names_a_file(tmp_path, ses
 
     assert session_env.per_session_controls(controls, session_id) is None
     # Fails closed to the launch's file rather than writing anywhere else.
-    session_env.disable_session_routing(env=env, session_id=session_id)
+    session_env.disable_session_routing(env=_in(env, session_id))
     assert session_env.session_routing_enabled(controls) is False
     assert sorted(path.name for path in tmp_path.rglob("*.json")) == ["env.json"]
     assert not list((tmp_path / "sessions").iterdir())

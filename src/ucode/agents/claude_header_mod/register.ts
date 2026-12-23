@@ -1,4 +1,5 @@
 import type { EngineInterface, On } from 'claude-code';
+import { readControlsText } from './routing-state.ts';
 
 // Adds the launch's `UG_HEADERS` lines (`ug --header`) to `ANTHROPIC_CUSTOM_HEADERS` for this
 // process only. ug installs it as the organization's mod, the one tier allowed to change a variable
@@ -37,29 +38,6 @@ async function apply($: EngineInterface): Promise<void> {
   const base = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
   const merged = headerLines(base, await $.env.get('UG_HEADERS'));
   if (merged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', merged);
-}
-
-// Mirrors claude_mods/routing-state.ts: an agent-view launch keeps one controls file per session
-// in this directory, and a session that has not written one follows the launch's file.
-async function readControlsText(io: {
-  launchFile: string;
-  directory: unknown;
-  sessionId: () => Promise<unknown>;
-  read: (path: string) => Promise<string>;
-}): Promise<string> {
-  let own: string | undefined;
-  // Only an agent-view launch names a directory, so other launches never ask for the session.
-  if (typeof io.directory === 'string' && io.directory) {
-    try {
-      const sessionId = await io.sessionId();
-      if (typeof sessionId === 'string' && /^(\/|[A-Za-z]:[\\/])/.test(io.directory)
-        && /^[A-Za-z0-9_-]{1,100}$/.test(sessionId)) {
-        own = `${io.directory.replace(/[\\/]+$/, '')}/${sessionId}.json`;
-      }
-    } catch {}
-  }
-  if (own) { try { return await io.read(own); } catch {} }
-  return io.read(io.launchFile);
 }
 
 async function routingEnabled($: EngineInterface): Promise<boolean> {

@@ -17,40 +17,48 @@ LAUNCH_DIRECTORY_PREFIX = "claude-v2-"
 _OWNER_LOCK = ".owner.lock"
 
 
-def _named_by_background_job(directory: Path) -> bool:
+def _job_states() -> list[str]:
+    """The text of every Claude background job's state."""
+    texts = []
+    for state in (_claude_config_dir() / "jobs").glob("*/state.json"):
+        try:
+            texts.append(state.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+    return texts
+
+
+def _named_by_background_job(directory: Path, job_states: list[str]) -> bool:
     """Whether a Claude background job records this directory in its respawn flags.
 
     The job state holds the ``--settings`` and ``--plugin-dir`` paths as JSON strings, so a
     substring match on the escaped path avoids depending on the rest of its layout.
     """
     needles = [json.dumps(str(directory), ensure_ascii=escaped)[1:-1] for escaped in (True, False)]
-    for state in (_claude_config_dir() / "jobs").glob("*/state.json"):
-        try:
-            text = state.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        if any(needle in text for needle in needles):
-            return True
-    return False
+    return any(needle in text for text in job_states for needle in needles)
 
 
 def prune_stale_launch_directories(parent: Path) -> None:
     """Remove launch directories whose ug has exited and that no background job names."""
-    for directory in parent.glob(f"{LAUNCH_DIRECTORY_PREFIX}*"):
-        lock_path = directory / _OWNER_LOCK
-        if directory.is_symlink() or not lock_path.is_file():
-            continue
+    candidates = [
+        directory
+        for directory in parent.glob(f"{LAUNCH_DIRECTORY_PREFIX}*")
+        if not directory.is_symlink() and (directory / _OWNER_LOCK).is_file()
+    ]
+    job_states = _job_states() if candidates else []
+    for directory in candidates:
         try:
-            with open(lock_path, "a", encoding="utf-8") as lock:
+            with open(directory / _OWNER_LOCK, "a", encoding="utf-8") as lock:
                 acquire_exclusive_file_lock(lock, timeout=0)
                 try:
-                    stale = not _named_by_background_job(directory)
+                    if _named_by_background_job(directory, job_states):
+                        continue
                 finally:
                     release_file_lock(lock)
-        except (OSError, TimeoutError):
+        except OSError:  # includes the TimeoutError of a directory a live ug still owns
             continue
-        if stale:
-            shutil.rmtree(directory, ignore_errors=True)
+        # Removed once the lock file is closed, which Windows requires.
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 @contextmanager
@@ -73,5 +81,5 @@ def persistent_launch_directory(parent: Path) -> Iterator[Path]:
             release_file_lock(lock)
     finally:
         lock.close()
-        if not _named_by_background_job(directory):
+        if not _named_by_background_job(directory, _job_states()):
             shutil.rmtree(directory, ignore_errors=True)

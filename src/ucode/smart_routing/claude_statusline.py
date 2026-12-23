@@ -22,7 +22,11 @@ from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
 )
-from ucode.smart_routing.session_env import effective_environment, session_env_path
+from ucode.smart_routing.session_env import (
+    CLAUDE_SESSION_ID_ENV_VAR,
+    effective_environment,
+    session_env_path,
+)
 
 ESTIMATE_ENV_VAR = "UCODE_CLAUDE_SAVINGS"
 PUBLICATION_TTL_MS = 3000
@@ -73,7 +77,7 @@ def render(payload: object, env: Mapping[str, str] | None = None) -> str:
         if not _trusted_segment(segment, session_id, controls, now):
             return ""
         active = effective_environment(
-            source, agent=AGENT_CLAUDE, strict=True, session_id=session_id
+            {**source, CLAUDE_SESSION_ID_ENV_VAR: session_id}, agent=AGENT_CLAUDE, strict=True
         )
         if active.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) != "1" or not any(
             active.get(key) == "1"

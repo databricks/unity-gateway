@@ -2735,9 +2735,11 @@ def managed_mod_files(root: Path) -> dict[Path, str]:
     files = {root / name: json.dumps(doc, indent=2) + "\n" for name, doc in docs.items()}
     source = Path(__file__).with_name("claude_header_mod") / "register.ts"
     files[root / "ug-headers/hooks/register.ts"] = source.read_text(encoding="utf-8")
-    # The recipe mod shares the session mod's modules, so they stay one implementation.
-    recipe_mod = Path(__file__).with_name("claude_recipe_mod")
+    # Both mods share the session mod's modules, so they stay one implementation.
     mods = Path(__file__).with_name("claude_mods")
+    for name in ("constants.ts", "routing-state.ts"):
+        files[root / "ug-headers/hooks" / name] = (mods / name).read_text(encoding="utf-8")
+    recipe_mod = Path(__file__).with_name("claude_recipe_mod")
     for name, origin in (
         ("register.ts", recipe_mod / "register.ts"),
         ("request_gate.ts", recipe_mod / "request_gate.ts"),

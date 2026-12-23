@@ -4830,9 +4830,13 @@ def _toggle_current_smart_routing_session(
     state = "on" if enabled else "off"
     # Claude names its session in the environment of everything it runs; an agent-view launch
     # keeps the on/off switch per session.
-    session_id = os.environ.get(CLAUDE_SESSION_ID_ENV_VAR) if agent == AGENT_CLAUDE else None
     try:
-        unchanged = session_routing_enabled(readable_controls(controls, session_id)) == enabled
+        unchanged = (
+            session_routing_enabled(
+                readable_controls(controls, os.environ.get(CLAUDE_SESSION_ID_ENV_VAR))
+            )
+            == enabled
+        )
     except (OSError, UnicodeError, ValueError):
         unchanged = False
     if unchanged:
@@ -4860,10 +4864,7 @@ def _toggle_current_smart_routing_session(
         )
         raise typer.Exit(2)
     try:
-        set_session_environment(
-            dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if not enabled else {},
-            session_id=session_id,
-        )
+        set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if not enabled else {})
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))

@@ -3,7 +3,7 @@ import {
   DEFAULT_MODEL_FIELD, DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD,
 } from './constants.ts';
 import { mergeExtraBody } from './extra-body.ts';
-import { isRoutingEnabled } from './routing-state.ts';
+import { isRoutingEnabled, readControlsText } from './routing-state.ts';
 import { boundedRouteRead, GATE_PROTECTED_WAIT_MS, PendingCaptures, PROTECTED_CONFLICT, RequestGate, RouteSettingsCache, type GateLease } from './request_gate.ts';
 import { captureMatcher, classifyRoute, isFamilyAlias, providerFromHeaders, supportsDispatch } from './route_classifier.ts';
 import { RecipeOwnership } from './recipe_ownership.ts';
@@ -55,29 +55,6 @@ async function applyEntrypoint($: EngineInterface, interactive: boolean | undefi
 
 const DEGRADATION_NOTICE = 'Smart Router recipe isolation fell back to unclassified behavior after contention.';
 
-
-// Mirrors claude_mods/routing-state.ts: an agent-view launch keeps one controls file per session
-// in this directory, and a session that has not written one follows the launch's file.
-async function readControlsText(io: {
-  launchFile: string;
-  directory: unknown;
-  sessionId: () => Promise<unknown>;
-  read: (path: string) => Promise<string>;
-}): Promise<string> {
-  let own: string | undefined;
-  // Only an agent-view launch names a directory, so other launches never ask for the session.
-  if (typeof io.directory === 'string' && io.directory) {
-    try {
-      const sessionId = await io.sessionId();
-      if (typeof sessionId === 'string' && /^(\/|[A-Za-z]:[\\/])/.test(io.directory)
-        && /^[A-Za-z0-9_-]{1,100}$/.test(sessionId)) {
-        own = `${io.directory.replace(/[\\/]+$/, '')}/${sessionId}.json`;
-      }
-    } catch {}
-  }
-  if (own) { try { return await io.read(own); } catch {} }
-  return io.read(io.launchFile);
-}
 
 async function routingFlags($: EngineInterface): Promise<Record<string, unknown> | null> {
   // Claude's capability scanner requires literal environment-variable names.
