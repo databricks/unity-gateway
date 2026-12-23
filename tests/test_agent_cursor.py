@@ -399,27 +399,62 @@ class TestConfigureManagedMcpSync:
         expected = {"claude", "cursor"} if expect_cursor else {"claude"}
         assert seen["agents"] == expected
 
-    def test_cursor_only_managed_config_syncs_mcp_and_skills(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("scope_mode", "expect_cursor_mcp"),
+        [
+            ("bare", True),
+            ("user", True),
+            ("global", False),
+        ],
+    )
+    def test_cursor_only_managed_config_syncs_mcp_by_scope(
+        self, monkeypatch, scope_mode, expect_cursor_mcp
+    ):
         from ucode import cli as cli_mod
-        from ucode.managed_config import normalize_managed_config
-        from ucode.managed_resolve import reject_disabled_agent
-        from ucode.managed_setup import serialize_managed_config
 
-        raw = {
-            "enabled_agents": [{"agent": "CODING_AGENT_CURSOR", "config": {}}],
+        managed = {
+            "enabled_agents": {"cursor": {}},
             "mcp_servers": {"sources": ["system.ai.web_search"]},
         }
-        managed = normalize_managed_config(raw)
-        assert list(managed["enabled_agents"]) == ["cursor"]
-
-        wire = serialize_managed_config(managed)
-        assert wire["enabled_agents"] == [{"agent": "CODING_AGENT_CURSOR"}]
-
-        with pytest.raises(RuntimeError, match="Enabled: Cursor"):
-            reject_disabled_agent(managed, "claude")
-
-        mcp_calls: list[dict] = []
+        reconciled_agents: list[set[str]] = []
         skill_calls: list[dict] = []
+        monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": WS})
+        monkeypatch.setattr(cli_mod, "save_state", lambda _s: None)
+        monkeypatch.setattr(cli_mod, "state_workspace_key", lambda _s: WS)
+        monkeypatch.setattr(cli_mod, "machine_wide_only", lambda: scope_mode == "global")
+        monkeypatch.setattr(cli_mod, "available_mcp_clients", lambda: ["cursor"])
+        monkeypatch.setattr(
+            cli_mod, "_configure_shared_workspace_states", lambda *_a, **_k: [{"workspace": WS}]
+        )
+        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda _s, _p: (managed, None))
+        monkeypatch.setattr(cli_mod, "_withdraw_kilo_native_config", lambda: None)
+        monkeypatch.setattr(cli_mod, "_withdraw_opencode_native_config", lambda: None)
+        monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_files", lambda _t: None)
+        monkeypatch.setattr(
+            cli_mod,
+            "reconcile_managed_mcp_servers",
+            lambda _m, agents: reconciled_agents.append(set(agents)) or [],
+        )
+        monkeypatch.setattr(cli_mod, "_configure_managed_skills", lambda m: skill_calls.append(m))
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *_a: None)
+        monkeypatch.setattr(cli_mod, "note_user_scope_over_managed_config", lambda *_a, **_k: None)
+
+        rc = cli_mod.configure_workspace_command(workspaces=[(WS, None)])
+        assert rc == 0
+        expected_agents = {"cursor"} if expect_cursor_mcp else set()
+        assert reconciled_agents == [expected_agents]
+        assert skill_calls == [managed]
+
+    def test_cursor_only_managed_config_rejects_provider_and_warns_unavailable_agents(
+        self, monkeypatch
+    ):
+        from ucode import cli as cli_mod
+
+        managed = {
+            "enabled_agents": {"cursor": {}},
+            "mcp_servers": {"sources": ["system.ai.web_search"]},
+        }
+        warnings: list[str] = []
         monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": WS})
         monkeypatch.setattr(cli_mod, "save_state", lambda _s: None)
         monkeypatch.setattr(cli_mod, "state_workspace_key", lambda _s: WS)
@@ -430,17 +465,25 @@ class TestConfigureManagedMcpSync:
         monkeypatch.setattr(cli_mod, "_withdraw_kilo_native_config", lambda: None)
         monkeypatch.setattr(cli_mod, "_withdraw_opencode_native_config", lambda: None)
         monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_files", lambda _t: None)
-        monkeypatch.setattr(
-            cli_mod, "_configure_managed_mcp_servers", lambda m, **_k: mcp_calls.append(m)
-        )
-        monkeypatch.setattr(cli_mod, "_configure_managed_skills", lambda m: skill_calls.append(m))
+        monkeypatch.setattr(cli_mod, "print_warning", warnings.append)
+        monkeypatch.setattr(cli_mod, "_configure_managed_mcp_servers", lambda *_a, **_k: [])
+        monkeypatch.setattr(cli_mod, "_configure_managed_skills", lambda *_a: False)
         monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *_a: None)
         monkeypatch.setattr(cli_mod, "note_user_scope_over_managed_config", lambda *_a, **_k: None)
 
-        rc = cli_mod.configure_workspace_command(workspaces=[(WS, None)])
+        with pytest.raises(RuntimeError, match="provider"):
+            cli_mod.configure_workspace_command(
+                selected_tools=["claude"],
+                workspaces=[(WS, None)],
+                provider="main.default.foo",
+            )
+
+        rc = cli_mod.configure_workspace_command(
+            selected_tools=["claude"],
+            workspaces=[(WS, None)],
+        )
         assert rc == 0
-        assert mcp_calls == [managed]
-        assert skill_calls == [managed]
+        assert any("Claude Code" in msg for msg in warnings)
 
 
 class TestWriteUserMcpServers:

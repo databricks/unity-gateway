@@ -1791,15 +1791,6 @@ def _configure_workspace_command(
     if "opencode" not in managed_tools:
         _withdraw_opencode_native_config()
     if managed is not None and (managed_tools or managed_cursor_enabled):
-        if not managed_tools:
-            if not is_dry_run():
-                _configure_managed_mcp_servers(
-                    managed, **({"extra_agents": extra_mcp_agents} if extra_mcp_agents else {})
-                )
-                _configure_managed_skills(managed)
-                _restore_mcp_after_workspace_switch(previous_workspace, state)
-            note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[])
-            return 0
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
         if selected_tools is not None:
             managed_tools, unavailable_tools = _partition_selected_tools(
@@ -1811,18 +1802,19 @@ def _configure_workspace_command(
                     f"Skipping agent(s) not enabled by the workspace's published configuration: "
                     f"{displays}."
                 )
-            if not managed_tools:
-                if not is_dry_run():
-                    _configure_managed_mcp_servers(
-                        managed, **({"extra_agents": extra_mcp_agents} if extra_mcp_agents else {})
-                    )
-                    _configure_managed_skills(managed)
-                    _restore_mcp_after_workspace_switch(previous_workspace, state)
-                # The syncs just applied the config's MCP servers and skills to this user, so the
-                # note runs here too; no agent was configured, so no native settings are named.
-                note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[])
+        if not managed_tools:
+            if not is_dry_run():
+                _configure_managed_mcp_servers(
+                    managed, **({"extra_agents": extra_mcp_agents} if extra_mcp_agents else {})
+                )
+                _configure_managed_skills(managed)
+                _restore_mcp_after_workspace_switch(previous_workspace, state)
+            # The syncs just applied the config's MCP servers and skills to this user, so the
+            # note runs here too; no agent was configured, so no native settings are named.
+            note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[])
+            if selected_tools is not None or not managed_cursor_enabled:
                 print_note("No coding agents selected — nothing to configure.")
-                return 0
+            return 0
         # After every refusal that can still stop the run: the note says "applying", so it must
         # not print and then fail. `managed_tools` is the partitioned set this run configures.
         note_user_scope_over_managed_config(state.get("workspace"), managed, tools=managed_tools)
@@ -5054,10 +5046,13 @@ def _configure_managed_mcp_servers(
         agents = set(only_agents)
     else:
         agents = {tool for tool in managed_enabled_tools(managed) if tool in MCP_CLIENTS}
-        # Cursor has no CodingAgentConfig entry yet, so auto-include an installed Cursor CLI/IDE
-        # for user-scope managed MCP sync without requiring a prior `ug mcp add --agents cursor`.
-        if "cursor" in (load_state().get("mcp_clients") or []) or (
-            not machine_wide_only() and "cursor" in available_mcp_clients()
+        if machine_wide_only():
+            # Cursor only stores MCP servers in per-user ~/.cursor/mcp.json.
+            agents.discard("cursor")
+        # Also auto-include an installed Cursor CLI/IDE for user-scope managed MCP sync when
+        # the workspace's CodingAgentConfig doesn't list Cursor yet.
+        elif "cursor" in (load_state().get("mcp_clients") or []) or (
+            "cursor" in available_mcp_clients()
         ):
             agents.add("cursor")
         agents.update(extra_agents or ())
@@ -6332,10 +6327,17 @@ def _launch_managed_default(
     # The budget tier can move the org to a cheaper agent, so it outranks the config's
     # default_agent. Fetched here and handed to _launch_tool so it is read once per launch.
     recommendation = _fetch_budget_recommendation(state, managed)
+    enabled_agents = managed.get("enabled_agents") or {}
     tool = recommended_agent(recommendation, managed) or next(
-        iter(managed.get("enabled_agents") or {}), None
+        (agent for agent in enabled_agents if agent in TOOL_SPECS), None
     )
-    if not isinstance(tool, str) or not tool:
+    if not isinstance(tool, str) or not tool or tool not in TOOL_SPECS:
+        if tool == "cursor" or (tool is None and "cursor" in enabled_agents):
+            raise RuntimeError(
+                "Your workspace's managed config selects Cursor. Launch Cursor directly with "
+                "`ug cursor --experimental` or `ug cursor-ide --experimental`, or run another "
+                "agent with `ug <agent>`."
+            )
         raise RuntimeError(
             "Your workspace's managed config names no agent to launch. Ask an admin to set a "
             "default agent, or run `ug <agent>` directly."

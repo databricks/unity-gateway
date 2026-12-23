@@ -13154,6 +13154,35 @@ class TestBareUcode:
         assert result.exit_code == 0, result.output
         assert launched[0][0] == "opencode"
 
+    def test_bare_launch_skips_cursor_when_falling_back_to_first_enabled_agent(self, monkeypatch):
+        managed = {"enabled_agents": {"cursor": {}, "claude": {}}}
+        result, launched = self._run(monkeypatch, managed=managed)
+        assert result.exit_code == 0, result.output
+        assert launched[0][0] == "claude"
+
+    @pytest.mark.parametrize(
+        ("managed", "recommendation"),
+        [
+            ({"default_agent": "cursor", "enabled_agents": {"cursor": {}, "claude": {}}}, None),
+            ({"enabled_agents": {"cursor": {}}}, None),
+            (
+                {"default_agent": "claude", "enabled_agents": {"claude": {}, "cursor": {}}},
+                {"agent": "cursor"},
+            ),
+        ],
+        ids=["default-cursor", "cursor-only", "budget-recommended-cursor"],
+    )
+    def test_bare_launch_guides_user_when_cursor_is_selected(
+        self, monkeypatch, managed, recommendation
+    ):
+        monkeypatch.setattr(
+            "ucode.cli._fetch_budget_recommendation", lambda *_a, **_k: recommendation
+        )
+        result, launched = self._run(monkeypatch, managed=managed)
+        assert result.exit_code == 1
+        assert launched == []
+        assert "ug cursor" in result.output
+
     def test_launch_banner_is_abridged_not_the_full_box(self, monkeypatch):
         managed = {
             "default_agent": "claude",
