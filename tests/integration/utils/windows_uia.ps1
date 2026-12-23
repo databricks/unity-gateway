@@ -242,6 +242,18 @@ function Invoke-Action($action, $argsList) {
                         Start-Sleep -Milliseconds 250
                         $hasFocus = $script:composer.Current.HasKeyboardFocus
                     }
+                } catch {
+                    # Keep the provider's exception type and HRESULT without recording its message.
+                    try {
+                        $chain = @()
+                        $exception = $_.Exception
+                        while ($exception -and $chain.Count -lt 8) {
+                            $chain += @{ type = $exception.GetType().FullName; hresult = $exception.HResult }
+                            $exception = $exception.InnerException
+                        }
+                        $script:diagnostics.composer_focus_exception = $chain
+                    } catch { $script:diagnostics.composer_focus_diagnostics_error = $_.Exception.GetType().Name }
+                    throw
                 } finally {
                     $script:metrics.composer_focus_wait_ms = $focusClock.Elapsed.TotalMilliseconds
                     $script:metrics.composer_refocuses = $refocuses

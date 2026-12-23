@@ -113,7 +113,7 @@ namespace Stub {
             if (pattern.Key == "invoke" && Current.ControlType == ControlType.Button) { value = new InvokePattern(); return true; }
             value = null; return false;
         }
-        public void SetFocus() { FocusedElement = this; State.Event("focus"); }
+        public void SetFocus() { if (State.FocusChecks == 1 && Environment.GetEnvironmentVariable("UIA_TEST_FAIL_COMPOSER_FOCUS") == "1") throw new InvalidOperationException("private provider detail"); FocusedElement = this; State.Event("focus"); }
     }
     public class ValuePattern {
         public static readonly AutomationProperty ValueProperty = new AutomationProperty("value");
@@ -137,9 +137,7 @@ namespace Stub {
 """
 
 
-def _stub_uia_script(tmp_path, monkeypatch, *, fail_probe=False):
-    pwsh = shutil.which("pwsh")
-    assert pwsh, "PowerShell Core is required for the UIA helper contract"
+def _stub_uia_source(*, fail_probe=False):
     source = UIA_CLIENT.read_text(encoding="utf-8")
     probe_source = UIA_CLIENT.with_name("windows_uia_probe.cs").read_text(encoding="utf-8")
     probe_source = "\n".join(
@@ -160,12 +158,49 @@ def _stub_uia_script(tmp_path, monkeypatch, *, fail_probe=False):
     source = source.replace("[Drawing.Imaging.ImageFormat]", "[Stub.ImageFormat]")
     source = source.replace("[Drawing.Bitmap]", "[Stub.Bitmap]")
     source = source.replace("[Drawing.Graphics]", "[Stub.Graphics]")
+    return source
+
+
+def _stub_uia_script(tmp_path, monkeypatch, *, fail_probe=False):
+    pwsh = shutil.which("pwsh")
+    assert pwsh, "PowerShell Core is required for the UIA helper contract"
     script = tmp_path / "stub-uia.ps1"
-    script.write_text(source, encoding="utf-8")
+    script.write_text(_stub_uia_source(fail_probe=fail_probe), encoding="utf-8")
     events = tmp_path / "events.txt"
     monkeypatch.delenv("UG_UIA_PROBE_ASSEMBLY", raising=False)
     monkeypatch.setenv("UIA_TEST_EVENTS", str(events))
     return pwsh, script, events
+
+
+def test_composer_focus_failure_records_provider_exception_without_changing_failure(tmp_path):
+    pwsh = shutil.which("pwsh")
+    assert pwsh, "PowerShell Core is required for the UIA helper contract"
+    script = tmp_path / "stub-uia.ps1"
+    script.write_text(_stub_uia_source(), encoding="utf-8")
+    events = tmp_path / "events.txt"
+    env = {**os.environ, "UIA_TEST_EVENTS": str(events), "UIA_TEST_FAIL_COMPOSER_FOCUS": "1"}
+    env.pop("UG_UIA_PROBE_ASSEMBLY", None)
+    requests = [
+        {"command": "click", "args": ["ControlType.Edit", "", "5"]},
+        {"command": "type", "args": ["private prompt", ""]},
+    ]
+    result = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(script), "session", "123"],
+        input="".join(json.dumps(request) + "\n" for request in requests),
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=True,
+        env=env,
+    )
+    ready, click, failure = (json.loads(line) for line in result.stdout.splitlines())
+    assert ready["event"] == "ready" and click["ok"]
+    assert not failure["ok"] and "SetFocus" in failure["error"]
+    chain = failure["diagnostics"]["composer_focus_exception"]
+    assert any(item["type"] == "System.InvalidOperationException" for item in chain)
+    assert all(isinstance(item["hresult"], int) for item in chain)
+    assert "private" not in json.dumps(failure["diagnostics"])
+    assert "type" not in events.read_text().splitlines()
 
 
 def test_powershell_uia_commands_use_one_live_helper_against_stub_controls(
