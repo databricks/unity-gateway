@@ -32,7 +32,7 @@ import {
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult } from './isaac-feedback.ts';
+import { createIsaacFeedbackState, discardFeedbackTargetUnlessManualReportActive, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult, SESSION_CHANGED_MESSAGE } from './isaac-feedback.ts';
 import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
 import { registerSmartRouterDebug } from './smart-router-debug.ts';
 import {
@@ -1177,13 +1177,6 @@ export function register(on: On, options: PluginOptions): void {
       }
       return next(e);
     });
-    on('ui.close', {id:'auto-main'}, ($, e, next) => {
-      if (manualOffRequest?.phase === 'feedback' && !feedback.submitted) {
-        manualOffRequest = undefined;
-        if (routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
-      }
-      return next(e);
-    });
     on('session.append', {door:'prompt'}, async ($, e, next) => {
       if (!e.agentId && !e.message.isMeta) {
         routingSync.turnActive = true;
@@ -1379,6 +1372,7 @@ export function register(on: On, options: PluginOptions): void {
       reopenChooser = openChooser;
       if (e.command === 'auto') {
         if (manualOffRequest?.phase === 'committing') return {};
+        discardFeedbackTargetUnlessManualReportActive(feedback);
         if (manualOffRequest) {
           resetChooser();
           await $.ui.close({id:'auto-main'}).catch(() => undefined);
@@ -1478,6 +1472,10 @@ export function register(on: On, options: PluginOptions): void {
         ? internalModels.indexOf(selected) : -1;
       const internalSwitch = Boolean(saving) || internalIndex >= 0 || fallbackSwitch;
       if (!internalSwitch && (setModel || keptModel)) {
+        // Active manual reports keep their target when Auto controls are used.
+        if (auto.models.some(row => row.autoModel === selected)) {
+          discardFeedbackTargetUnlessManualReportActive(feedback);
+        }
         pendingManualOff?.cancel();
         pendingManualOff = undefined;
         routingSync.selectionGeneration++;
@@ -1626,14 +1624,21 @@ export function register(on: On, options: PluginOptions): void {
             };
             feedback.paneId = 'auto-main';
             if (!feedback.openAutoRoutingOff) throw new Error('Feedback controls are unavailable.');
-            const error = await feedback.openAutoRoutingOff();
-            if (error) {
+            const error = await feedback.openAutoRoutingOff(request.manualModel);
+            if (manualOffRequest !== request) {
+              // Session cleanup drops the request first; still say why nothing was sent.
+              if (error === SESSION_CHANGED_MESSAGE) $.ui.toast(error);
+              return;
+            }
+            // An empty result ends a request superseded by another report without a toast.
+            if (error !== undefined) {
               feedback.paneId = undefined;
-              if (manualOffRequest === request) manualOffRequest = undefined;
-              $.ui.toast(error);
+              manualOffRequest = undefined;
+              if (error) $.ui.toast(error);
             }
           } catch (error) {
-            if (manualOffRequest === request) manualOffRequest = undefined;
+            if (manualOffRequest !== request) return;
+            manualOffRequest = undefined;
             feedback.paneId = undefined;
             $.ui.toast(`Could not open the feedback form: ${String(error)}. Retry selecting a model in /model.`);
           }

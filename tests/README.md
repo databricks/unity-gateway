@@ -2314,15 +2314,52 @@ restored for a later off. Failed results and rejected control-process promises c
 preservation of every routing key, fresh capture IDs on retry, and failure after re-enabling.
 Failed feedback target inspection leaves the form closed and never displays stderr;
 an unsupported `--inspect-target` names the fixed cause and suggests `isaac update`.
-`native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
-against a failing control writer while upload is pending. It checks that Auto and
-routing remain enabled, the user gets retry guidance without an off-success reply,
-and feedback upload can still complete. Failed inspection also keeps routing enabled
-and reports the fixed cause without opening the form.
-That scenario uses a handler adapter because the pinned native runner cannot
-complete the transcript append that opens the Auto form.
+Failed inspection in the Auto path keeps routing enabled and reports the fixed cause
+without opening the form.
+`native_claude/mod_tests/feedback-target.test.ts` and `auto-validation.test.ts`
+cover these feedback behaviors:
+
+- Task selection: failed forms and environment preparation retain the original
+  target for an empty retry, including empty and resumed sessions. Failed history
+  inspection can retry without caching an empty target. A prompt observed during
+  initial inspection does not replace the inspected task or its preview. New text, a different
+  manual-model choice and a completed or cancelled report let the next report
+  select its own task.
+- Form lifecycle: Cancel, Escape and session changes end the report and upload
+  nothing, including a submission still preparing; delayed history, environment
+  or placement work cannot revive it or overwrite a newer report, and a report
+  superseded by another one ends without a failure message. Cases: `manual cancel/escape
+  during preparation prevents upload...`, `Cancel during feedback preparation abandons
+  the Auto-off request and its upload`, `a session change during Auto feedback
+  preparation says the report ended`, `a target lookup finishing after session end...`,
+  `a late form closes after its replacement finishes by ...` and `manual replacement
+  (...) ends superseded Auto preparation without a failure toast`.
+- Auto controls: retrying the same model choice or empty `/isaac-feedback` retains
+  its task, including chained failures. Reselecting Auto abandons unplaced forms and
+  turn-off reports while preserving placed manual reports through `/auto`,
+  `/model auto` and native Auto reselection. Manual feedback requests no routing change.
+  Auto reselection also preserves direct-text manual feedback during target lookup.
+  Explicit Cancel during feedback preparation abandons the routing-off request and its upload.
+  Refused Auto placement keeps retry guidance; a failed control write preserves
+  routing and the selected Auto model while feedback finishes.
+- Form content: earlier-task notices update after later prompts. Preview collection
+  stops after a 2,000-code-unit input prefix and displays at most 120 Unicode code
+  points without splitting astral characters. Text blocks retain separators and
+  control characters are normalized. Malformed text blocks are ignored while the
+  prompt is forwarded and valid text remains in the preview. Other feedback sends
+  its category and text and ends the pending report.
+
+The native component runner executes the production mod with controlled UI
+placement and Isaac-process boundaries. Host closure, rejected promises and Auto
+post-command continuations use `support/registered-handlers.ts`; internal closes
+carry a simulated plugin origin. These checks make no model calls and do not
+establish native host dispatch, terminal clipping or live delivery; native
+acceptance follows steps 2-7 of the [manual feedback checks](integration/README.md).
 `native_claude/test_mod.py` runs the pinned Claude binary with the real Python
 control writer for a direct launch and an Omni launch with a prompt exemption.
+It preserves each test's relative path and copies `mod_tests/support/` to the temporary runner's `tests/support`.
+Import support relative to the test file: `./support/` from a top-level test and
+`../support/` from a test nested one directory deeper.
 Under quiet/narrow output, off must update persisted and live routing without
 changing the parent session's feedback settings.
 

@@ -415,10 +415,19 @@ form, evidence capture, and background uploader. It remains available
 after routing is turned off so users can report on an earlier routed task. It asks
 for a category when none was supplied, and for feedback text when the invocation is empty.
 `/isaac-feedback --category smart-routing <text>` submits directly. Smart-routing
-reports pin the current session's most recent task by its native user-message ID.
-The `session.append` hook remembers that ID; a session with no observed prompt uses
-Isaac's existing target inspection before opening the form. Empty sessions use an
-unmatched `no-prior-task` selector so subsequent work cannot become their target.
+feedback follows four rules:
+
+- A report keeps the task it started with through failed form opens, empty
+  retries and later work. Choosing a non-Auto model in `/model` starts a turn-off
+  report; choosing the same model again retries it, and reselecting Auto ends it.
+  Reselecting Auto also ends a manual report whose form has not opened yet, with
+  retry guidance.
+- When later work starts, the form shows an earlier-task notice and, when known,
+  a prompt preview. Empty sessions report that no earlier task was found.
+- To report the latest task, cancel and reopen, enter new feedback text, or
+  choose a different model. Cancel or Escape during preparation uploads nothing.
+- Changing sessions ends the report; open a new report in the current session.
+
 The native flow does not generate an agent note. Other reports retain their text-only
 transport and do not receive an evidence feedback ID. `/isaac-feedback retry <id>` uploads the saved
 snapshot in the background without capturing it again.
