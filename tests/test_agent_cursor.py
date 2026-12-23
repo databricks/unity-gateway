@@ -400,16 +400,19 @@ class TestConfigureManagedMcpSync:
         assert seen["agents"] == expected
 
     @pytest.mark.parametrize(
-        ("scope_mode", "expect_cursor_mcp"),
+        ("scope_args", "expect_cursor_mcp"),
         [
-            ("bare", True),
-            ("user", True),
-            ("global", False),
+            ([], True),
+            (["--user"], True),
+            (["--global"], False),
         ],
+        ids=["bare", "user", "global"],
     )
     def test_cursor_only_managed_config_syncs_mcp_by_scope(
-        self, monkeypatch, scope_mode, expect_cursor_mcp
+        self, monkeypatch, scope_args, expect_cursor_mcp
     ):
+        from typer.testing import CliRunner
+
         from ucode import cli as cli_mod
 
         managed = {
@@ -418,10 +421,12 @@ class TestConfigureManagedMcpSync:
         }
         reconciled_agents: list[set[str]] = []
         skill_calls: list[dict] = []
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **_k: None)
         monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": WS})
         monkeypatch.setattr(cli_mod, "save_state", lambda _s: None)
         monkeypatch.setattr(cli_mod, "state_workspace_key", lambda _s: WS)
-        monkeypatch.setattr(cli_mod, "machine_wide_only", lambda: scope_mode == "global")
         monkeypatch.setattr(cli_mod, "available_mcp_clients", lambda: ["cursor"])
         monkeypatch.setattr(
             cli_mod, "_configure_shared_workspace_states", lambda *_a, **_k: [{"workspace": WS}]
@@ -439,8 +444,8 @@ class TestConfigureManagedMcpSync:
         monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *_a: None)
         monkeypatch.setattr(cli_mod, "note_user_scope_over_managed_config", lambda *_a, **_k: None)
 
-        rc = cli_mod.configure_workspace_command(workspaces=[(WS, None)])
-        assert rc == 0
+        result = CliRunner().invoke(cli_mod.app, ["configure", "--workspace", WS, *scope_args])
+        assert result.exit_code == 0, result.output
         expected_agents = {"cursor"} if expect_cursor_mcp else set()
         assert reconciled_agents == [expected_agents]
         assert skill_calls == [managed]

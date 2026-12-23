@@ -6328,9 +6328,22 @@ def _launch_managed_default(
     # default_agent. Fetched here and handed to _launch_tool so it is read once per launch.
     recommendation = _fetch_budget_recommendation(state, managed)
     enabled_agents = managed.get("enabled_agents") or {}
-    tool = recommended_agent(recommendation, managed) or next(
-        (agent for agent in enabled_agents if agent in TOOL_SPECS), None
-    )
+    tool = recommended_agent(recommendation, managed)
+    if tool == "cursor" and managed.get("default_agent") != "cursor":
+        fallback = (
+            managed.get("default_agent")
+            if managed.get("default_agent") in TOOL_SPECS
+            else next((agent for agent in enabled_agents if agent in TOOL_SPECS), None)
+        )
+        if fallback is not None:
+            print_note(
+                "Budget policy recommends Cursor, which bare `ug` does not launch directly; "
+                f"launching {TOOL_SPECS[fallback]['display']} instead. "
+                "Use `ug cursor --experimental` or `ug cursor-ide --experimental` for Cursor."
+            )
+            tool = fallback
+    if not tool:
+        tool = next((agent for agent in enabled_agents if agent in TOOL_SPECS), None)
     if not isinstance(tool, str) or not tool or tool not in TOOL_SPECS:
         if tool == "cursor" or (tool is None and "cursor" in enabled_agents):
             raise RuntimeError(

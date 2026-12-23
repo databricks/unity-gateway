@@ -2908,8 +2908,10 @@ def _default_agent(t: Target) -> str:
     the answer is Claude.
     """
     managed = load_managed_state(t.key) or {}
-    agent = recommended_agent(None, managed) or next(iter(managed_enabled_tools(managed)), None)
-    return agent if agent in _AGENTS else "claude"
+    default = recommended_agent(None, managed)
+    if default in _AGENTS:
+        return default
+    return next((a for a in managed_enabled_tools(managed) if a in _AGENTS), "claude")
 
 
 @dataclass(frozen=True)

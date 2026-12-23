@@ -13165,12 +13165,8 @@ class TestBareUcode:
         [
             ({"default_agent": "cursor", "enabled_agents": {"cursor": {}, "claude": {}}}, None),
             ({"enabled_agents": {"cursor": {}}}, None),
-            (
-                {"default_agent": "claude", "enabled_agents": {"claude": {}, "cursor": {}}},
-                {"agent": "cursor"},
-            ),
         ],
-        ids=["default-cursor", "cursor-only", "budget-recommended-cursor"],
+        ids=["default-cursor", "cursor-only"],
     )
     def test_bare_launch_guides_user_when_cursor_is_selected(
         self, monkeypatch, managed, recommendation
@@ -13181,6 +13177,16 @@ class TestBareUcode:
         result, launched = self._run(monkeypatch, managed=managed)
         assert result.exit_code == 1
         assert launched == []
+        assert "ug cursor" in result.output
+
+    def test_bare_launch_falls_back_when_budget_tier_recommends_cursor(self, monkeypatch):
+        managed = {"default_agent": "claude", "enabled_agents": {"claude": {}, "cursor": {}}}
+        monkeypatch.setattr(
+            "ucode.cli._fetch_budget_recommendation", lambda *_a, **_k: {"agent": "cursor"}
+        )
+        result, launched = self._run(monkeypatch, managed=managed)
+        assert result.exit_code == 0, result.output
+        assert launched and launched[0][0] == "claude"
         assert "ug cursor" in result.output
 
     def test_launch_banner_is_abridged_not_the_full_box(self, monkeypatch):
