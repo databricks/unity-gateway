@@ -376,6 +376,9 @@ jobs:
     steps:
       - *budget-start
       - *checkout
+      - name: Verify Windows timing diagnostics
+        shell: powershell
+        run: ./tests/mdm/windows-timing.Tests.ps1
       - *budget-setup-done
       - name: Windows provisioning helpers (Windows PowerShell 5.1)
         shell: powershell
@@ -404,6 +407,14 @@ jobs:
             }
           }
 
+      - name: Upload Windows provisioning timing evidence
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: windows-provisioning-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ug-windows-provisioning-timing-*.json
+          if-no-files-found: warn
       - *budget-check
 
   # Checks every shard's slice added up to the whole collected suite and records per-file timings.

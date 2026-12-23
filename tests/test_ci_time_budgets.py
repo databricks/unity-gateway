@@ -1143,6 +1143,18 @@ def test_step_clock_accumulates_only_pr_work_and_preserves_failure(tmp_path, exi
         assert not output.exists()
 
 
+def test_windows_provisioning_uploads_timing_before_budget_check():
+    job = _workflow_jobs("ci.yml")["windows-provisioning"]
+    assert "run: ./tests/mdm/windows-timing.Tests.ps1" in job
+    upload = job.split("- name: Upload Windows provisioning timing evidence", 1)[1]
+    assert job.index("- name: Upload Windows provisioning timing evidence") < job.index(
+        "- *budget-check"
+    )
+    assert "if: ${{ always() }}" in upload
+    assert "continue-on-error: true" in upload
+    assert "ug-windows-provisioning-timing-*.json" in upload
+
+
 @pytest.mark.parametrize("event", ["pull_request", "issue_comment", "merge_group"])
 @pytest.mark.parametrize("failure", ["exit", "native", "throw"])
 def test_powershell_clock_preserves_native_exit_and_error_semantics(tmp_path, event, failure):
