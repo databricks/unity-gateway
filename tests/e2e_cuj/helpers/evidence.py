@@ -112,10 +112,18 @@ def recorded_routes(recorder, requests):
 
 
 def assert_prompt_routes(routes, prompt):
-    """Assert the turn routed its own prompt and the router answered every select."""
-    assert routes, "The turn made no routes:select request"
-    for request, response in routes:
-        assert prompt in request.payload["task"]["prompt"], request.payload
+    """Assert the turn routed its own prompt and the router answered each of those selects.
+
+    A delegating turn also routes its subagents with their own briefs, so only the selects
+    that carry the user's prompt are checked.
+    """
+    prompt_routes = [
+        (request, response)
+        for request, response in routes
+        if prompt in request.payload.get("task", {}).get("prompt", "")
+    ]
+    assert prompt_routes, "The turn made no routes:select request for its prompt"
+    for _request, response in prompt_routes:
         assert response.status_code == 200, response
         assert response.payload["route_selection"], response.payload
 
