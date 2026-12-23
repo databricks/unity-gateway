@@ -101,6 +101,41 @@ def offered_deferred_tools(records):
     }
 
 
+def prompt_hook_contexts(records):
+    """Context texts the parent's UserPromptSubmit hooks added, oldest first."""
+    return [
+        "\n".join(text for text in attachment["content"] if isinstance(text, str))
+        for record in records
+        if isinstance(record, dict)
+        and record.get("isSidechain") is not True
+        and isinstance(attachment := record.get("attachment"), dict)
+        and attachment.get("type") == "hook_additional_context"
+        and attachment.get("hookEvent") == "UserPromptSubmit"
+        and isinstance(attachment.get("content"), list)
+    ]
+
+
+def orchestrator_context_error(records, task):
+    # The evaluator runs in the runtime the hook runs in, so the skill directory in the
+    # generated text matches; Cowork records carry no context id marker to match instead.
+    from ucode.agents.desktop.cowork_routing import active_orchestrator_context
+    from ucode.smart_routing.orchestrator import DISABLED_CONTEXT
+
+    active = active_orchestrator_context()
+    if active is None:
+        return "Could not build the expected orchestrator context"
+    contexts = prompt_hook_contexts(records)
+    delivered_active = any(active in text for text in contexts)
+    if task["routingEnabled"]:
+        return None if delivered_active else "Parent prompt lacks the active orchestrator context"
+    if delivered_active:
+        return "Disabled routing still delivered the active orchestrator context"
+    # A fresh routing-off task has no prompt hook; same-task off keeps it and supersedes.
+    if task.get("followup") and not (contexts and DISABLED_CONTEXT in contexts[-1]):
+        return "Same-task off did not deliver the disabled orchestrator context"
+    return None
+
+
 def evaluate_mcp(answer, calls, results, task, blocks, records):
     # Desktop names connector tools mcp__<connector>__<tool>.
     tool_name = f"mcp__{task['mcpServer']}__{task['mcpTool']}"
@@ -430,6 +465,8 @@ def evaluate_routing(records, children, decisions, task):
     parent_model = task["parentModel"]
     if any(not response_matches_model(model, parent_model, task["candidates"]) for model in models):
         return {**failure, "error": "Parent response does not match the expected model"}
+    if error := orchestrator_context_error(records, task):
+        return {**failure, "error": error}
     calls = {
         block["id"]: block
         for message in messages

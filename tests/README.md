@@ -1803,6 +1803,11 @@ or prove which model backs a service.
 `requested_model` must match `selected_model`, and the native receipt must resolve to that
 selection. Component regressions reject mismatched or missing UG requests and retain
 completed-reply, assignment and receipt checks.
+It also checks orchestrator delivery through redacted parent `hook_additional_context` records
+shaped like Cowork's: routing on fails without the active context on a parent
+`UserPromptSubmit` (disabled, sidechain or `SessionStart` copies don't count), routing off fails
+with it, and a same-task off follow-up fails unless its newest prompt context is the disabled
+text. These are offline checks; the GUI lanes need `/integration-test <sha>` to run them live.
 All explicit tasks, routing parents and routed children use one expected-model response keyword
 check with case/digit-version equivalence and token boundaries. Longer matching IDs from the
 configured inventory prevent confusing base and Flash variants. Component cases cover dated and
