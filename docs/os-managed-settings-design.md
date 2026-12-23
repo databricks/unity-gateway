@@ -260,12 +260,13 @@ reconciliation.
 
 ## Claude Subscription Relay
 
-Claude relay is intentionally local-only. It routes through a loopback refresh proxy whose address
-and lifetime belong to one `ucode claude` session. Persisting that address in OS-managed settings
-would break bare `claude` launches and future sessions.
+Claude relay has two modes.
 
-Relay therefore never creates or updates the managed file. It allows an absent file or unrelated
-enterprise settings, but blocks these higher-precedence conflicts:
+The ad-hoc relay, started by `ucode claude --provider` on one session, is local-only. It routes
+through a loopback refresh proxy whose address and lifetime belong to that session. Persisting that
+address in OS-managed settings would break bare `claude` launches and future sessions. The ad-hoc
+relay never creates or updates the managed file. It allows an absent file or unrelated enterprise
+settings, but blocks these higher-precedence conflicts:
 
 - `apiKeyHelper`;
 - `env.ANTHROPIC_BASE_URL`;
@@ -274,6 +275,17 @@ enterprise settings, but blocks these higher-precedence conflicts:
 If ucode wrote those values during an earlier standard configuration, the user runs `ucode revert`
 interactively before switching to relay. External conflicting values require administrator action or
 standard Databricks authentication.
+
+The managed relay, added by a published agent configuration whose Claude model provider service
+relays a subscription (`ug` 0.2.6 and later), is the exception. A managed run (`ug configure --global`)
+writes `env.ANTHROPIC_BASE_URL` to the fixed loopback endpoint `http://127.0.0.1:24863/claude-subscription-relay`,
+omits `apiKeyHelper`, and blanks the Anthropic API-key settings. The fixed port is shared by every
+launch on the machine, and only one OS user can hold it at a time. Launches start or join one
+on-demand relay per user, workspace, and provider, and the last launcher to exit stops it. Requests
+from another OS user are refused with 403, and a second user's launch fails with "Managed Claude
+relay port 24863 is already in use; no agent was launched." Because the managed file names the
+port, the managed run is the only writer of that file, and config changes need `ug configure --global`
+or MDM again.
 
 ## Status and Messages
 
