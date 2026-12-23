@@ -468,7 +468,9 @@ modified more than 30 days ago.
 Routed children use the parent model at launch as their baseline; unrouted work uses its
 own rate. Usage persists under `~/.ucode/cowork-savings/` across task restarts. An unreadable
 snapshot is retried; a corrupt snapshot starts usage fresh, so earlier usage is omitted.
-Incomplete usage is priced with a warning that totals may be undercounted. Prices refresh on
+Incomplete usage is priced with a warning that totals may be undercounted. Compaction summary
+requests are not counted: Claude Code delivers their usage only to `session.compact`, which it
+does not pass to user-tier plugins. Prices refresh on
 demand using the shared workspace cache. The command makes no model request.
 
 Anthropic also documents [interactive connectors (MCP Apps)](https://support.claude.com/en/articles/13454812-use-interactive-connectors-in-claude)
