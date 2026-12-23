@@ -421,7 +421,7 @@ text keeps the same task. A form also keeps its task when
 later work starts, and shows an earlier-task notice and, when known, a prompt preview.
 Selecting Auto keeps an open manual report and lets a direct-text submission finish.
 If Auto is selected before the manual form opens, that request ends with retry guidance.
-Cancel or Escape during manual feedback preparation stops the upload.
+Cancel or Escape during feedback preparation stops the upload, including for a turn-off report.
 
 Cancel and reopen, or enter new feedback text, to report the latest task.
 After you submit or dismiss a report, the next one selects the latest task.

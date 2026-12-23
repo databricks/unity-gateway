@@ -2301,31 +2301,17 @@ cover these feedback behaviors:
   the displayed preview. New text, a different
   manual-model choice and a completed or cancelled report let the next report
   select its own task.
-- Form lifecycle: Cancel, external closure and session changes release the target;
-  Clear attempts to close a placed pane and forwards cleanup if closure rejects.
-  Delayed history,
-  environment reads and placement cannot revive an abandoned report or overwrite
-  its replacement. Auto abandonment releases pending submission state without
-  releasing a newer submission. A late form closes after its replacement submits,
-  cancels or finishes a direct-text report, and Clear leaves no pane behind. A later
-  Auto selection after replacement submission cannot revive the old retry guidance.
-  Session changes report that preparation ended without an upload.
-  Manual Cancel and person-origin closure during preparation prevent upload and
-  allow a new report. Cancelled direct-text preparation returns retry guidance only
-  when no successor report has started. Manual and Auto successors remain usable
-  and submit their own task. A manual form abandoned before placement returns retry guidance.
-  Superseded Auto preparation reports retry guidance; cancelling or externally closing
-  a manual replacement cannot cancel a separate pending Auto preparation.
-  Replacing a placed Auto report closes its pane and releases its routing-off
-  request and any eligible failed-validation fallback. Empty replacements retain
-  the earlier task after later work; new text selects the task current when the
-  command starts. Delayed pane cleanup cannot overwrite a newer report.
+- Form lifecycle: Cancel, Escape and session changes end the report and upload
+  nothing, including a submission still preparing; delayed history, environment
+  or placement work cannot revive it or overwrite a newer report, and a report
+  superseded by another one ends without a failure message. See the
+  `cancel`, `session`, `late form`, `superseded` and `replacement` cases in both files.
 - Auto controls: retrying the same model choice or empty `/isaac-feedback` retains
   its task, including chained failures. Reselecting Auto abandons unplaced forms and
   turn-off reports while preserving placed manual reports through `/auto`,
   `/model auto` and native Auto reselection. Manual feedback requests no routing change.
   Auto reselection also preserves direct-text manual feedback during target lookup.
-  Explicit Cancel still abandons a routing-off request during feedback preparation.
+  Explicit Cancel during feedback preparation abandons the routing-off request and its upload.
   Refused Auto placement keeps retry guidance; a failed control write preserves
   routing and the selected Auto model while feedback finishes.
 - Form content: earlier-task notices update after later prompts. Preview collection

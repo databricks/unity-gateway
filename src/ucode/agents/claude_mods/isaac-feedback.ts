@@ -5,7 +5,7 @@ import {
 import { unsupportedOption } from './isaac-cli-errors.ts';
 
 const FEEDBACK_PANE = 'smart-router-feedback';
-const SESSION_CHANGED_MESSAGE = 'The session changed, so this feedback report ended. Nothing was uploaded.';
+export const SESSION_CHANGED_MESSAGE = 'The session changed, so this feedback report ended. Nothing was uploaded.';
 const PREPARATION_CANCELLED_MESSAGE = 'Feedback preparation was cancelled. Nothing was uploaded; retry /isaac-feedback.';
 const PROMPT_PREVIEW_INPUT_LIMIT = 2000;
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -304,19 +304,25 @@ async function submitFeedback(
   if (state.formRequest === formRequest) state.submitted = false;
 }
 
-function cancelManualFeedback(state: FeedbackState): void {
-  if (state.turnOff) return;
+// A person's Cancel or Escape ends the report, including a submission still preparing.
+function abandonFeedback(state: FeedbackState): void {
+  if (state.turnOff) state.cancelRoutingOff?.();
   // Supersede pending preparation without changing which pane the request owns.
   state.formRequest = { paneId: state.formRequest?.paneId };
   state.submitted = false;
 }
 
-async function closeFeedbackPane($: EngineInterface, state: FeedbackState): Promise<void> {
-  const id = state.paneId ?? FEEDBACK_PANE;
-  if (!state.submitted && state.turnOff) state.cancelRoutingOff?.();
+// Every close path releases the pane here; only an unsubmitted turn-off still owns a routing-off request.
+function releaseFeedbackPane(state: FeedbackState, releaseRoutingOff: boolean): void {
+  if (releaseRoutingOff && !state.submitted && state.turnOff) state.cancelRoutingOff?.();
   state.formPlaced = false;
   if (state.formRequest) state.formRequest.paneId = undefined;
   state.paneId = undefined;
+}
+
+async function closeFeedbackPane($: EngineInterface, state: FeedbackState): Promise<void> {
+  const id = state.paneId ?? FEEDBACK_PANE;
+  releaseFeedbackPane(state, true);
   await $.ui.close({ id });
 }
 
@@ -389,7 +395,10 @@ async function openAutoRoutingOff(
     state.reason = '';
     state.category = 'smart-routing';
     state.turnOff = true;
-    if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory, manualModel) === 'placed') return;
+    const result = await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory, manualModel);
+    if (result === 'placed') return;
+    // A newer report owns the screen; end this request without a failure message.
+    if (result === 'superseded') return '';
   } catch (error) {
     // No reason was collected, so leave routing unchanged.
     failure = error;
@@ -484,15 +493,10 @@ export function registerIsaacFeedback(
   });
   on('ui.close', ($, e, next) => {
     if (e.id === (state.paneId ?? FEEDBACK_PANE)) {
-      if (e.origin.kind === 'person') cancelManualFeedback(state);
-      // Closing an unplaced form must keep its target available for retry.
-      if (state.formPlaced) {
-        state.pendingTarget = undefined;
-        if (!state.submitted && state.turnOff) state.cancelRoutingOff?.();
-      }
-      state.formPlaced = false;
-      if (state.formRequest) state.formRequest.paneId = undefined;
-      state.paneId = undefined;
+      if (e.origin.kind === 'person') abandonFeedback(state);
+      // Closing an unplaced form must keep its target and routing-off request available for retry.
+      if (state.formPlaced) state.pendingTarget = undefined;
+      releaseFeedbackPane(state, state.formPlaced === true);
     }
     return next(e);
   });
@@ -640,7 +644,7 @@ export function registerIsaacFeedback(
         Button({ key: 'routing', label: 'Smart routing (with session details)', autoFocus: true, onPress: () => choose('smart-routing') }),
         Button({ key: 'other', label: 'Other (text only)', onPress: () => choose('other') }),
         Button({ key: 'cancel', label: 'Cancel', onPress: () => {
-          cancelManualFeedback(state);
+          abandonFeedback(state);
           return closeFeedbackForm($, state);
         } }),
       ] });
@@ -669,9 +673,7 @@ export function registerIsaacFeedback(
           },
         }),
         Button({ key: 'cancel', label: 'Cancel', onPress: () => {
-          // closeFeedbackPane cancels an unsubmitted turn-off; this covers one still preparing.
-          if (state.submitted && state.paneId === 'auto-main') state.cancelRoutingOff?.();
-          cancelManualFeedback(state);
+          abandonFeedback(state);
           return closeFeedbackForm($, state);
         } }),
       ],

@@ -821,7 +821,7 @@ test('a failed Auto-form inspection preserves routing and names the fixed cause'
   expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
 });
 
-test('Cancel during feedback preparation abandons the Auto-off request', async () => {
+test('Cancel during feedback preparation abandons the Auto-off request and its upload', async () => {
   const started = deferred();
   const preparation = deferred();
   let preparing = false;
@@ -843,7 +843,9 @@ test('Cancel during feedback preparation abandons the Auto-off request', async (
     preparation.resolve();
     await sending;
   }
-  expect(session.targets).toEqual(['task-a']);
+  expect(session.targets).toEqual([]);
+  expect(session.uploadStarted()).toBe(false);
+  expect(session.logs.join('\n')).not.toContain('Could not turn Smart Router off');
   expect(session.offAttempts()).toBe(0);
   expect(session.selected()).toBe(AUTO_ALIAS);
   expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
@@ -958,7 +960,7 @@ for (const failure of ['unplaced', 'thrown'] as const) {
 }
 
 for (const replacement of ['open', 'cancel', 'escape'] as const) {
-  test(`manual replacement (${replacement}) reports superseded Auto preparation`, async () => {
+  test(`manual replacement (${replacement}) ends superseded Auto preparation without a failure toast`, async () => {
     const started = deferred();
     const history = deferred<string>();
     let inspections = 0;
@@ -978,7 +980,7 @@ for (const replacement of ['open', 'cancel', 'escape'] as const) {
       history.resolve('original-task');
       await opening;
     }
-    expect(session.toasts.join('\n')).toContain('Retry selecting a model in /model');
+    expect(session.toasts).toEqual([]);
     expect(session.panes.has('auto-main')).toBe(false);
     expect(session.panes.has('smart-router-feedback')).toBe(replacement === 'open');
     expect(session.targets).toEqual([]);

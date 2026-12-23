@@ -1626,10 +1626,11 @@ export function register(on: On, options: PluginOptions): void {
             if (!feedback.openAutoRoutingOff) throw new Error('Feedback controls are unavailable.');
             const error = await feedback.openAutoRoutingOff(request.manualModel);
             if (manualOffRequest !== request) return;
-            if (error) {
+            // An empty result ends a request superseded by another report without a toast.
+            if (error !== undefined) {
               feedback.paneId = undefined;
               manualOffRequest = undefined;
-              $.ui.toast(error);
+              if (error) $.ui.toast(error);
             }
           } catch (error) {
             if (manualOffRequest !== request) return;

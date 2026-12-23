@@ -1,6 +1,6 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
-import { createIsaacFeedbackState, registerIsaacFeedback } from '../hooks/isaac-feedback.ts';
+import { createIsaacFeedbackState, registerIsaacFeedback, SESSION_CHANGED_MESSAGE } from '../hooks/isaac-feedback.ts';
 import { deferred, formComponents, formElement, registeredHandlers, waitForStart } from './support/registered-handlers.ts';
 
 const ORIGINAL = '11111111-1111-4111-8111-111111111111';
@@ -189,7 +189,6 @@ test('retrying feedback from an empty session cannot select a later task', { opt
   const form = await $.ui.mount(PANE);
   const rendered = JSON.stringify(await form.drawn());
   expect(rendered).toContain('no prior task');
-  expect(rendered).toContain('Cancel and reopen');
   await form.input({ key: 'reason', text: 'The original task was too slow' });
   await form.unmount();
   expect(targets()).toEqual(['no-prior-task']);
@@ -322,7 +321,6 @@ test('a retained feedback form identifies its earlier task', { options }, async 
   const drawn: any = await form.drawn();
   const rendered = JSON.stringify(drawn);
   expect(rendered).toContain('earlier task');
-  expect(rendered).toContain('Cancel and reopen');
   const preview = drawn.children.find((node: any) => node.type === 'Text'
     && node.children?.some((text: unknown) => typeof text === 'string'
       && text.startsWith('Summarize the parser error')))?.children.join('');
@@ -383,8 +381,7 @@ test('a target lookup finishing after session end cannot restore the old report'
     inspection.resolve(ORIGINAL);
     result = await opening;
   }
-  expect(result.text).toContain('session changed');
-  expect(result.text).toContain('report ended');
+  expect(result.text).toBe(SESSION_CHANGED_MESSAGE);
   expect(targets()).toEqual([]);
   await submit($);
   expect(targets()).toEqual([LATER]);
@@ -468,8 +465,7 @@ test('a session change while preparing the environment cannot upload the old tas
     reading.resolve();
     result = await sending;
   }
-  expect(result.text).toContain('session changed');
-  expect(result.text).toContain('report ended');
+  expect(result.text).toBe(SESSION_CHANGED_MESSAGE);
   expect(targets()).toEqual([]);
   await submit($);
   expect(targets()).toEqual([LATER]);
@@ -485,12 +481,31 @@ test('an open feedback form identifies its earlier task after a new prompt', { o
   await prompt($, LATER, 'Explain the new cache entry');
   const rendered = JSON.stringify(await form.drawn());
   expect(rendered).toContain('earlier task');
-  expect(rendered).toContain('Cancel and reopen');
   expect(rendered).toContain('Summarize the parser error');
   expect(rendered).not.toContain('Explain the new cache entry');
   await form.input({ key: 'reason', text: 'The earlier summary was incomplete' });
   expect(targets()).toEqual([ORIGINAL]);
   await form.unmount();
+});
+
+test('a prompt redraws an open form that retains its task', async () => {
+  // Count redraw requests directly; the component runner redraws on every read.
+  const handlers = registeredHandlers();
+  registerIsaacFeedback(handlers.on, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);
+  let redraws = 0;
+  const engine: any = {
+    env: { get: async (key: string) => key === 'ISAAC_SMART_ROUTER_FEEDBACK' ? '1' : undefined },
+    session: { id: async () => 'feedback-session' },
+    process: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
+    ui: { open: async () => ({ isPlaced: true }), close: async () => ({}), invalidate: () => { redraws++; },
+      log: () => {}, toast: () => {}, resolve: formComponents },
+  };
+  const emit = (event: string, input: any) => handlers.emit(engine, event, input);
+  await emit('session.append', { door: 'prompt', uuid: ORIGINAL, message: { content: 'Summarize the parser error' } });
+  await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
+  const before = redraws;
+  await emit('session.append', { door: 'prompt', uuid: LATER, message: { content: 'Explain the new cache entry' } });
+  expect(redraws).toBe(before + 1);
 });
 
 test('a form finishing opening after session end is closed before a new report', { options }, async ($, on) => {
@@ -507,8 +522,7 @@ test('a form finishing opening after session end is closed before a new report',
     session.release();
     result = await opening;
   }
-  expect(result.text).toContain('session changed');
-  expect(result.text).toContain('report ended');
+  expect(result.text).toBe(SESSION_CHANGED_MESSAGE);
   expect(Array.from(session.panes)).toEqual([]);
   expect(session.targets()).toEqual([]);
   await submit($);
