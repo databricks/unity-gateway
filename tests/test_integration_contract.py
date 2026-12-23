@@ -84,7 +84,7 @@ def test_integration_model_ledger_captures_before_session_cleanup():
 def test_windows_desktop_experiment_keeps_visible_setup_before_the_restart_gate():
     source = Path(__file__).parent / "integration/test_ug_codex_desktop_windows.py"
     cases = source.read_text().split("    with WindowsApp(")[1:]
-    assert len(cases) == 3
+    assert len(cases) == 4
     for case in cases:
         setup = case.index("wait_for_windows_setup(app)")
         assert setup < case.index('app.click("ControlType.Button", "Continue")', setup)
@@ -940,6 +940,7 @@ def test_codex_desktop_macos_ci_is_blocking_and_installs_a_pinned_app():
         _ci_marker_expression(jobs["codex-routing-macos"], "codex")
     ) == {
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_routes_a_completed_subagent",
+        "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_personal_opt_in_routes_a_completed_subagent",
     }
 
 
@@ -965,6 +966,7 @@ def test_codex_desktop_windows_ci_is_blocking_and_installs_a_pinned_app():
         _ci_marker_expression(jobs["codex-routing-windows"], "codex")
     ) == {
         "test_ug_codex_desktop_windows.py::test_ug_codex_desktop_windows_routes_a_completed_subagent",
+        "test_ug_codex_desktop_windows.py::test_ug_codex_desktop_windows_personal_opt_in_routes_a_completed_subagent",
     }
 
 
@@ -986,6 +988,7 @@ def test_latest_harness_runs_the_newest_signed_chatgpt_app():
     assert "${{ matrix.suite == 'desktop' && '--desktop-app' || '' }}" in workflow
     assert _collect_integration_cases(entry.group(2)) == {
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_completes_a_gateway_turn",
+        "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_personal_opt_in_routes_a_completed_subagent",
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_routes_a_completed_subagent",
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_skill_calls_mcp",
     }
@@ -2971,6 +2974,13 @@ def test_live_suites_do_not_use_pytest_monkeypatch():
     assert not violations, "pytest monkeypatch is forbidden in live suites:\n" + "\n".join(
         violations
     )
+
+
+def test_codex_desktop_journeys_expect_the_matcher_ug_writes():
+    from tests.integration.utils.codex_desktop import UG_SPAWN_HOOK_MATCHER
+    from ucode.smart_routing import codex_hooks
+
+    assert UG_SPAWN_HOOK_MATCHER == codex_hooks.spawn_hook_group([])["matcher"]
 
 
 def test_integration_suite_uses_only_public_process_boundaries():

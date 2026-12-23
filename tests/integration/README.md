@@ -9,6 +9,12 @@ legacy and interpreter hook migration, wildcard catalog filtering and uncatalogu
 catalog model IDs, the missing catalog and fallback validation. Wildcard Desktop routing has not
 been tested live.
 
+The same routing jobs run a personal opt-in journey: the workspace leaves routing off,
+`ug chatgpt-desktop-smart-routing on` must trust only ug's hook in the pinned Codex's own
+`hooks/list`, a Desktop launched afterwards must route a child, and `off` must leave the user's
+hooks and trust record unchanged. `test_ug_codex_desktop_personal_hook_trust.py` checks the same
+trust contract without Desktop in the Linux managed-smart lane.
+
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance
 must verify answers and follow-ups, cancellation before capture and during inference,

@@ -1,5 +1,7 @@
 """User-authored skill input and native rollout evidence for the desktop journeys."""
 
+import itertools
+import json
 import time
 import tomllib
 from pathlib import Path
@@ -11,6 +13,15 @@ MCP_SERVICE = "system.ai.web_search"
 MCP_SERVER = "system-ai-web_search"
 SKILL_NAME = "ug-desktop-search"
 SEARCH_APPROVAL = f'Allow the {MCP_SERVER} MCP server to run tool "web_search"?'
+_HOOK_LISTINGS = itertools.count(1)
+DESKTOP_ROUTING_MODULE = "ucode.agents.desktop.codex_routing"
+# ug writes this for its personal routing group; test_integration_contract pins it to the source.
+UG_SPAWN_HOOK_MATCHER = "Agent|.*spawn_agent$"
+# Pre-existing user hooks: one the user already trusted in Desktop Settings, one never reviewed.
+USER_HOOK_GROUPS = [
+    {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo trusted"}]},
+    {"matcher": "Read", "hooks": [{"type": "command", "command": "echo unknown"}]},
+]
 
 
 def configure_databricks_token_profile(session, workspace: str) -> str:
@@ -238,3 +249,71 @@ def assert_desktop_skill_mcp_session(session, query: str, marker: str, model: st
     }
     assert len(roots) == 1, f"Expected one desktop root session, got {list(roots)}"
     assert_skill_mcp_turn(next(iter(roots.values())), query, marker, model)
+
+
+def native_user_hooks(session) -> dict[str, dict]:
+    """Ask the pinned Codex app-server, not ug, which user hooks exist and which it trusts."""
+    listed = session.app_server_handshake(
+        ["app-server", "--listen", "stdio://"],
+        request=("hooks/list", {"cwds": [str(session.cwd)]}),
+        binary=session.which("codex"),
+        name="codex-hooks-list",
+    )
+    hooks = [hook for entry in listed["result"]["data"] for hook in entry["hooks"]]
+    session.record(f"codex-hooks-list-{next(_HOOK_LISTINGS)}.json", hooks)
+    user_hooks = [hook for hook in hooks if hook["source"] == "user"]
+    by_command = {hook["command"]: hook for hook in user_hooks}
+    assert len(by_command) == len(user_hooks), user_hooks
+    return by_command
+
+
+def hook_trust_records(session) -> dict:
+    config = tomllib.loads((session.home / ".codex" / "config.toml").read_text())
+    return config.get("hooks", {}).get("state", {})
+
+
+def write_trusted_user_hooks(session) -> dict:
+    """Write USER_HOOK_GROUPS and the user's earlier Desktop approval of the first one.
+
+    The trust record uses the key and hash the pinned Codex reports, as Desktop Settings would.
+    Returns that record.
+    """
+    codex_home = session.home / ".codex"
+    codex_home.mkdir(parents=True, exist_ok=True)
+    (codex_home / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": USER_HOOK_GROUPS}}))
+    trusted = native_user_hooks(session)["echo trusted"]
+    # JSON quoting keeps Windows paths in the key valid TOML.
+    (codex_home / "config.toml").write_text(
+        f"[hooks.state.{json.dumps(trusted['key'])}]\n"
+        f"trusted_hash = {json.dumps(trusted['currentHash'])}\n"
+    )
+    assert native_user_hooks(session)["echo trusted"]["trustStatus"] == "trusted"
+    return {trusted["key"]: {"trusted_hash": trusted["currentHash"]}}
+
+
+def assert_only_ug_hook_newly_trusted(session, user_trust: dict) -> None:
+    """Codex lists one trusted ug routing hook, and only its record joined the user's."""
+    hooks = native_user_hooks(session)
+    ug_hooks = [hook for command, hook in hooks.items() if DESKTOP_ROUTING_MODULE in command]
+    assert len(ug_hooks) == 1, hooks
+    [ug_hook] = ug_hooks
+    assert (ug_hook["matcher"], ug_hook["trustStatus"]) == (UG_SPAWN_HOOK_MATCHER, "trusted"), (
+        ug_hook
+    )
+    assert hooks["echo trusted"]["trustStatus"] == "trusted", hooks
+    assert hooks["echo unknown"]["trustStatus"] == "untrusted", hooks
+    assert hook_trust_records(session) == {
+        **user_trust,
+        ug_hook["key"]: {"trusted_hash": ug_hook["currentHash"]},
+    }
+
+
+def assert_user_hooks_unchanged_without_ug(session, user_trust: dict) -> None:
+    """After opting out, the user's hooks and trust are exactly as they wrote them."""
+    hooks_path = session.home / ".codex" / "hooks.json"
+    assert json.loads(hooks_path.read_text())["hooks"]["PreToolUse"] == USER_HOOK_GROUPS
+    hooks = native_user_hooks(session)
+    assert not [command for command in hooks if DESKTOP_ROUTING_MODULE in command], hooks
+    assert hooks["echo trusted"]["trustStatus"] == "trusted", hooks
+    assert hooks["echo unknown"]["trustStatus"] == "untrusted", hooks
+    assert hook_trust_records(session) == user_trust
