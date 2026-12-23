@@ -75,7 +75,38 @@ func sizeValue(_ element: AXUIElement, _ name: String) -> (size: CGSize, error: 
     return (size, error == .success ? .failure : error)
 }
 
+func windowGeometryCounts(_ windows: [[String: Any]]?, mainDisplay: CGRect) -> (Int?, Int?) {
+    guard let windows else { return (nil, nil) }
+    let frames = windows.compactMap { window -> CGRect? in
+        guard let bounds = window[kCGWindowBounds as String] as? [String: NSNumber],
+            let x = bounds["X"], let y = bounds["Y"],
+            let width = bounds["Width"], let height = bounds["Height"] else { return nil }
+        return CGRect(x: CGFloat(x.doubleValue), y: CGFloat(y.doubleValue),
+                      width: CGFloat(width.doubleValue), height: CGFloat(height.doubleValue))
+    }
+    guard frames.count == windows.count else { return (nil, nil) }
+    let nonempty = frames.filter { !$0.isEmpty && !$0.isNull }
+    guard !mainDisplay.isEmpty, !mainDisplay.isNull else { return (nonempty.count, nil) }
+    return (nonempty.count, nonempty.filter { $0.intersects(mainDisplay) }.count)
+}
+
 let arguments = CommandLine.arguments
+if arguments.count == 2 && arguments[1] == "geometry-self-test" {
+    func window(_ x: Int, _ y: Int, _ width: Int, _ height: Int) -> [String: Any] {
+        [kCGWindowBounds as String: ["X": NSNumber(value: x), "Y": NSNumber(value: y),
+                                    "Width": NSNumber(value: width), "Height": NSNumber(value: height)]]
+    }
+    let display = CGRect(x: 0, y: 0, width: 100, height: 100)
+    let counts = windowGeometryCounts([window(90, 90, 20, 20), window(200, 200, 20, 20), window(0, 0, 0, 20)], mainDisplay: display)
+    precondition(counts.0 == 2 && counts.1 == 1)
+    let missing = windowGeometryCounts([window(0, 0, 1, 1), [:]], mainDisplay: display)
+    precondition(missing.0 == nil && missing.1 == nil)
+    let unavailable = windowGeometryCounts(nil, mainDisplay: display)
+    precondition(unavailable.0 == nil && unavailable.1 == nil)
+    let noDisplay = windowGeometryCounts([window(0, 0, 1, 1)], mainDisplay: .zero)
+    precondition(noDisplay.0 == 1 && noDisplay.1 == nil)
+    exit(0)
+}
 guard arguments.count >= 3, let pid = pid_t(arguments[2]) else { fatalError("usage: tree|click|press PID [ROLE LABEL [WAIT]]") }
 if arguments[1] == "tree" {
     // WindowServer counts distinguish a missing window from an incomplete AX tree, without titles.
@@ -85,17 +116,7 @@ if arguments[1] == "tree" {
         ($0[kCGWindowOwnerPID as String] as? Int) == Int(pid)
             && ($0[kCGWindowLayer as String] as? Int) == 0
     }
-    let frames = owned.map { windows in
-        windows.compactMap { window -> CGRect? in
-            guard let bounds = window[kCGWindowBounds as String] as? [String: NSNumber],
-                let x = bounds["X"], let y = bounds["Y"],
-                let width = bounds["Width"], let height = bounds["Height"] else { return nil }
-            return CGRect(x: CGFloat(x.doubleValue), y: CGFloat(y.doubleValue),
-                          width: CGFloat(width.doubleValue), height: CGFloat(height.doubleValue))
-        }
-    }
-    let completeFrames = frames?.count == owned?.count ? frames : nil
-    let mainDisplay = CGDisplayBounds(CGMainDisplayID())
+    let (nonemptyWindows, mainDisplayWindows) = windowGeometryCounts(owned, mainDisplay: CGDisplayBounds(CGMainDisplayID()))
     let metadata: [String: Any] = [
         "ax_trusted": AXIsProcessTrusted(),
         "running_application": running != nil,
@@ -104,11 +125,8 @@ if arguments[1] == "tree" {
         "finished_launching": running?.isFinishedLaunching as Any? ?? NSNull(),
         "windowserver_windows": owned.map { $0.count } as Any? ?? NSNull(),
         "windowserver_onscreen_windows": owned.map { $0.filter { ($0[kCGWindowIsOnscreen as String] as? Bool) == true }.count } as Any? ?? NSNull(),
-        "windowserver_nonempty_windows": completeFrames.map { $0.filter { !$0.isEmpty && !$0.isNull }.count } as Any? ?? NSNull(),
-        "windowserver_main_display_windows": completeFrames.flatMap { frames -> Int? in
-            guard !mainDisplay.isEmpty, !mainDisplay.isNull else { return nil }
-            return frames.filter { !$0.isEmpty && !$0.isNull && $0.intersects(mainDisplay) }.count
-        } as Any? ?? NSNull(),
+        "windowserver_nonempty_windows": nonemptyWindows as Any? ?? NSNull(),
+        "windowserver_main_display_windows": mainDisplayWindows as Any? ?? NSNull(),
     ]
     if let data = try? JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys]),
         let text = String(data: data, encoding: .utf8) {
