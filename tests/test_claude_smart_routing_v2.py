@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -4175,6 +4176,44 @@ class TestInstalledSkillYield:
         read_sizes.clear()
         assert orchestrator.installed_skill_active(payload) is True
         assert read_sizes == []
+
+    def test_mid_turn_skill_steps_aside_before_the_next_ug_spawn(self, skill_session, monkeypatch):
+        # A skill the root invokes mid-turn must tell it the workflow stepped aside before
+        # its next ug-smart-router spawn is refused, not only at the next prompt.
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+        settings = {}
+        orchestrator.sync_hooks(settings, agent=AGENT_CLAUDE)
+        (group,) = settings["hooks"]["PostToolUse"]
+        assert re.fullmatch(group["matcher"], "Skill")
+
+        transcript = _write_lines(
+            skill_session / "t.jsonl", _user_line("benchmark it"), _skill_call(_INSTALLED_SKILL)
+        )
+        base = {"session_id": "s1", "cwd": str(skill_session), "transcript_path": str(transcript)}
+        skill_done = {
+            **base,
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Skill",
+            "tool_input": {"skill": _INSTALLED_SKILL},
+        }
+        output = orchestrator.hook_output(skill_done, agent=AGENT_CLAUDE)
+        assert output["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+        assert _context(skill_done) == _skill_context()
+        # The context names the refusal the next spawn would meet, so the root avoids it.
+        assert "ug-smart-router:* agents are refused" in _skill_context()
+
+        spawn = {
+            **base,
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "ug-smart-router:explorer", "prompt": "map it"},
+        }
+        refusal = v2.installed_skill_refusal(spawn, hook_output=True)
+        assert refusal["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+        for skill in ("dataviz", "smart-router-orchestrator"):
+            other = {**skill_done, "tool_input": {"skill": skill}}
+            assert orchestrator.hook_output(other, agent=AGENT_CLAUDE) is None
 
     def test_installed_skill_denies_ug_routed_spawns(self, skill_session, monkeypatch):
         transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
