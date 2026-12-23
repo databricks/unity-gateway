@@ -528,8 +528,8 @@ export function registerIsaacFeedback(
     state.openAutoRoutingOff = undefined;
     state.cancelRoutingOff = undefined;
     state.routingOffPending = undefined;
-    // Native panes survive session changes unless explicitly closed.
-    if (id) await $.ui.close({ id }).catch(() => {});
+    // Native panes survive session changes unless explicitly closed; a stalled close must not hold later cleanup.
+    if (id) void $.ui.close({ id }).catch(() => {});
     return next(e);
   });
   on('command.run', { command: 'isaac-feedback' }, async ($, e, next) => {
@@ -669,6 +669,7 @@ export function registerIsaacFeedback(
           },
         }),
         Button({ key: 'cancel', label: 'Cancel', onPress: () => {
+          // closeFeedbackPane cancels an unsubmitted turn-off; this covers one still preparing.
           if (state.submitted && state.paneId === 'auto-main') state.cancelRoutingOff?.();
           cancelManualFeedback(state);
           return closeFeedbackForm($, state);

@@ -2339,9 +2339,8 @@ The native component runner executes the production mod with controlled UI
 placement and Isaac-process boundaries. Host closure, rejected promises and Auto
 post-command continuations use `support/registered-handlers.ts`; internal closes
 carry a simulated plugin origin. These checks make no model calls and do not
-establish native host dispatch, terminal clipping or live delivery. Native
-acceptance must check the earlier-task notice, preview, input and Cancel button in
-a narrow terminal while a form stays open across a later task.
+establish native host dispatch, terminal clipping or live delivery; native
+acceptance follows step 2 of the [manual feedback checks](integration/README.md).
 `native_claude/test_mod.py` runs the pinned Claude binary with the real Python
 control writer for a direct launch and an Omni launch with a prompt exemption.
 It preserves each test's relative path and copies `mod_tests/support/` to the temporary runner's `tests/support`.

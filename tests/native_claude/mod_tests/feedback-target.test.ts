@@ -132,15 +132,18 @@ test('cancelling feedback lets the next report select a new task', { options }, 
 
 for (const boundary of [
   { name: 'externally closing feedback lets the next report select a new task',
-    event: 'ui.close', input: { id: PANE.requestId, origin: { kind: 'person' } }, rejectClose: false },
+    event: 'ui.close', input: { id: PANE.requestId, origin: { kind: 'person' } }, close: 'resolve' },
   { name: 'session cleanup continues if closing the feedback form fails',
-    event: 'session.end', input: { reason: 'clear' }, rejectClose: true },
-]) {
+    event: 'session.end', input: { reason: 'clear' }, close: 'reject' },
+  { name: 'session cleanup continues while closing the feedback form stalls',
+    event: 'session.end', input: { reason: 'clear' }, close: 'stall' },
+] as const) {
   test(boundary.name, async () => {
     // Drive host closure and rejected engine promises through the registered handlers.
     const handlers = registeredHandlers();
     registerIsaacFeedback(handlers.on, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);
     const targets: string[] = [];
+    let closes = 0;
     const emit = (event: string, input: any) => handlers.emit(engine, event, input);
     const engine: any = {
       env: { get: async (key: string) => key === 'ISAAC_SMART_ROUTER_FEEDBACK' ? '1' : undefined },
@@ -152,7 +155,8 @@ for (const boundary of [
       ui: {
         open: async () => ({ isPlaced: true }),
         close: async (input: any) => {
-          if (boundary.rejectClose) throw new Error('Pane already closed');
+          if (++closes === 1 && boundary.close === 'stall') return new Promise(() => {});
+          if (boundary.close === 'reject') throw new Error('Pane already closed');
           return emit('ui.close', { ...input, origin: { kind: 'plugin' } });
         },
         invalidate: () => {}, log: () => {}, toast: () => {},
