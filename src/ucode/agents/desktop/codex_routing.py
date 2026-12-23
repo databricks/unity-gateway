@@ -157,7 +157,12 @@ def _read_hooks(path: Path) -> bytes | None:
     return path.read_bytes() if path.exists() else None
 
 
-def _sync_user_hook(group: dict | None, *, remove_despite_untrusted_shift: bool = False) -> bool:
+def _sync_user_hook(
+    group: dict | None,
+    *,
+    remove_despite_untrusted_shift: bool = False,
+    replaced_by_managed_hooks: bool = False,
+) -> bool:
     path = _home() / "hooks.json"
     if group is None and not path.exists():
         return False
@@ -254,6 +259,12 @@ def _sync_user_hook(group: dict | None, *, remove_despite_untrusted_shift: bool 
                         "re-approve them in Desktop Settings > Hooks."
                     )
                     return True
+                if group is None and replaced_by_managed_hooks:
+                    raise RuntimeError(
+                        "Unity Gateway left its personal routing hook in hooks.json next to the "
+                        "managed routing hooks because Codex could not update trust for later "
+                        "hooks. Make sure `codex` works and rerun `ug configure --agents codex`."
+                    ) from exc
                 if group is None:
                     raise RuntimeError(
                         "Smart Routing is off, but Unity Gateway left its hook in hooks.json "
@@ -270,7 +281,9 @@ def _sync_user_hook(group: dict | None, *, remove_despite_untrusted_shift: bool 
             release_file_lock(lock)
 
 
-def remove_user_hook(*, remove_despite_untrusted_shift: bool = False) -> bool:
+def remove_user_hook(
+    *, remove_despite_untrusted_shift: bool = False, replaced_by_managed_hooks: bool = False
+) -> bool:
     """Remove UG's hook group from the user's hooks.json.
 
     `remove_despite_untrusted_shift` is for revert, which usually precedes uninstall: a leftover
@@ -278,7 +291,11 @@ def remove_user_hook(*, remove_despite_untrusted_shift: bool = False) -> bool:
     """
     if config_io.is_dry_run() or managed_files.machine_wide_only():
         return False
-    return _sync_user_hook(None, remove_despite_untrusted_shift=remove_despite_untrusted_shift)
+    return _sync_user_hook(
+        None,
+        remove_despite_untrusted_shift=remove_despite_untrusted_shift,
+        replaced_by_managed_hooks=replaced_by_managed_hooks,
+    )
 
 
 def _desktop_state() -> dict:
@@ -515,7 +532,7 @@ def configure(*, opt_in: bool = False) -> None:
     if managed:
         if not codex_admin.available():
             raise RuntimeError("Cannot verify managed Codex routing hooks.")
-        remove_user_hook()
+        remove_user_hook(replaced_by_managed_hooks=True)
     else:
         from ucode.agents.desktop import codex_hook_approval
 

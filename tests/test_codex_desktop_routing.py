@@ -1039,7 +1039,9 @@ def _positional_codex_client(
 ):
     """Simulate Codex's positional hooks.json keys and config.toml hooks.state store.
 
-    `lost_write_reply` drops the first write's reply "before_apply" or "after_apply".
+    `lost_write_reply` drops the first write's reply "before_apply" or "after_apply"; with
+    "after_apply_then_unreadable" every later config/read fails, and with
+    "after_apply_then_changed" another writer changes hooks.state before ug re-reads it.
     """
     hooks_path = home / "hooks.json"
     config_path = home / "config.toml"
@@ -1119,6 +1121,8 @@ def _positional_codex_client(
                 raise RuntimeError("Simulated post-write hooks/list failure")
             return {"data": [{"hooks": list_hooks(), "errors": []}]}
         if method == "config/read":
+            if writes and lost_write_reply == "after_apply_then_unreadable":
+                raise RuntimeError("Simulated config/read failure")
             config, version = read_config()
             return {
                 "layers": [
@@ -1153,6 +1157,12 @@ def _positional_codex_client(
             writes.append(params)
             config_io.write_toml_file(config_path, config)
             if lose_reply:
+                if lost_write_reply == "after_apply_then_changed":
+                    config["hooks"]["state"] = {
+                        **config["hooks"]["state"],
+                        "/other/hooks.json:pre_tool_use:0:0": {"trusted_hash": "sha256:concurrent"},
+                    }
+                    config_io.write_toml_file(config_path, config)
                 raise RuntimeError("Simulated lost write reply")
             _, new_version = read_config()
             return {"status": "ok", "version": new_version}
@@ -1522,6 +1532,72 @@ def test_off_recovers_a_trust_write_whose_reply_was_lost(home, monkeypatch, lost
         assert "left its hook in hooks.json" in " ".join(result.output.split())
         assert (home / "hooks.json").read_bytes() == hooks_before
         assert (home / "config.toml").read_bytes() == config_before
+
+
+def _ug_and_later_trusted_hook_home(home, monkeypatch, **client_options):
+    ug_group = desktop._user_group(None)
+    after_group = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo after"}]}
+    request, list_hooks, read_config = _setup_positional_home(
+        home, monkeypatch, [ug_group, after_group], **client_options
+    )
+    initial = {hook["command"]: hook for hook in list_hooks()}
+    ug_cmd = ug_group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
+    _set_hook_state(
+        home,
+        {
+            initial[ug_cmd]["key"]: {"trusted_hash": initial[ug_cmd]["currentHash"]},
+            initial["echo after"]["key"]: {"trusted_hash": initial["echo after"]["currentHash"]},
+        },
+    )
+    return request
+
+
+@pytest.mark.parametrize(
+    "lost_write_reply", ["after_apply_then_unreadable", "after_apply_then_changed"]
+)
+def test_unconfirmed_trust_write_asks_to_recheck_desktop_settings(
+    home, monkeypatch, lost_write_reply
+):
+    _ug_and_later_trusted_hook_home(home, monkeypatch, lost_write_reply=lost_write_reply)
+    hooks_before = (home / "hooks.json").read_bytes()
+
+    with pytest.raises(approval.HookTrustStateUnknownError, match="Desktop Settings > Hooks"):
+        desktop.remove_user_hook()
+
+    assert (home / "hooks.json").read_bytes() == hooks_before
+
+
+def test_non_object_trust_write_reply_is_a_reported_failure(home, monkeypatch):
+    request = _ug_and_later_trusted_hook_home(home, monkeypatch)
+
+    def reply_with_a_list(method, params):
+        reply = request(method, params)
+        return [] if method == "config/value/write" else reply
+
+    monkeypatch.setattr(approval, "_native_client", lambda _: nullcontext(reply_with_a_list))
+    hooks_before = (home / "hooks.json").read_bytes()
+
+    with pytest.raises(RuntimeError, match="left its hook in hooks.json"):
+        desktop.remove_user_hook()
+
+    assert (home / "hooks.json").read_bytes() == hooks_before
+
+
+def test_switch_to_managed_routing_reports_the_kept_personal_hook(home, monkeypatch):
+    _ug_and_later_trusted_hook_home(home, monkeypatch, fail_writes=True)
+    monkeypatch.setattr(desktop, "_repair_missing_desktop_catalog", lambda *_: None)
+    monkeypatch.setattr(desktop, "_configuration", lambda *_: ({}, None, True))
+    monkeypatch.setattr(codex_admin, "available", lambda: True)
+    hooks_before = (home / "hooks.json").read_bytes()
+
+    with pytest.raises(RuntimeError) as raised:
+        desktop.configure(opt_in=True)
+
+    message = str(raised.value)
+    assert "Smart Routing is off" not in message
+    assert "managed routing hooks" in message
+    assert "ug configure --agents codex" in message
+    assert (home / "hooks.json").read_bytes() == hooks_before
 
 
 def test_off_removes_ug_hook_when_reconcile_fails_without_shifting(home, monkeypatch):
