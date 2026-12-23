@@ -129,6 +129,8 @@ from ucode.smart_routing.config import (
 )
 from ucode.smart_routing.deadline import commit
 from ucode.smart_routing.session_env import (
+    SESSION_CONTROLS_DIR_ENV_VAR,
+    SESSION_CONTROLS_DIRECTORY,
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
@@ -2094,6 +2096,12 @@ def launch_claude(
                     provider=state.get("_claude_launch_provider"),
                 )
             env[SESSION_ENV_VAR] = str(session_path)
+            controls_directory = launch_dir / SESSION_CONTROLS_DIRECTORY
+            if agent_view:
+                # Dispatched sessions share this launch; each keeps its own on/off switch.
+                controls_directory.mkdir()
+            # An outer agent-view launch's directory must not reach a nested launch.
+            env[SESSION_CONTROLS_DIR_ENV_VAR] = str(controls_directory) if agent_view else ""
             env.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
             env["UCODE_AGENT_LABELS_DIR"] = str(APP_DIR / "claude-agent-labels")
             env[SESSION_PYTHON_ENV_VAR] = os.environ[SESSION_PYTHON_ENV_VAR]

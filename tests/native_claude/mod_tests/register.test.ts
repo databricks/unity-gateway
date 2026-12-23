@@ -9,6 +9,7 @@ import {
   envBool, ROUTING_CONTROL_KEYS, SAVED_OFF_KEY_PREFIX, SAVED_OFF_READ_WARNING, SAVED_OFF_RESTORE_WARNING,
   SAVED_OFF_SAVE_WARNING,
 } from '../hooks/constants.ts';
+import { sessionControlsPath } from '../hooks/routing-state.ts';
 import { formatElapsed, helperSummary } from '../hooks/smart-routing-status.ts';
 
 const CALLER_BODY = '{"caller_field":"keep"}';
@@ -412,6 +413,77 @@ test('the hint row reads ON or OFF from each toggle through the second turn', { 
       await $.turn.complete({ answer: 'done' });
       expect(await hint()).toBe(expected);
     }
+  }
+});
+
+const SESSION_OFF = JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' });
+
+test('under an agent-view launch the hint row follows each session\'s own controls', { options: ROUTED }, async ($, on) => {
+  const { env, resume, sessionId } = setup(on);
+  const { tails } = engine(on, env);
+  env.UCODE_SESSION_CONTROLS_DIR = '/session/sessions';
+  const files: Record<string, string> = {
+    '/session/env.json': '{}',
+    [`/session/sessions/${sessionId}.json`]: SESSION_OFF,
+    '/session/sessions/sibling.json': '{}',
+  };
+  on('fs.read', ($, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }));
+  const hint = () => hintTail($, tails);
+
+  // This session turned routing off; a sibling under the same launch did not.
+  expect(await hint()).toBe('smart router OFF');
+  resume('sibling');
+  expect(await hint()).toBe('smart router ON');
+  // A session with no file of its own follows the launch's defaults.
+  files['/session/env.json'] = SESSION_OFF;
+  resume('fresh-session');
+  expect(await hint()).toBe('smart router OFF');
+  // An id that is not a plain token never leaves the directory; the launch's file answers.
+  files['/session/env.json'] = '{}';
+  resume('../../env');
+  expect(await hint()).toBe('smart router ON');
+});
+
+test('a launch without a controls directory keeps one switch for every session', { options: ROUTED }, async ($, on) => {
+  const { env, resume, sessionId } = setup(on);
+  const { tails } = engine(on, env);
+  const files: Record<string, string> = {
+    '/session/env.json': SESSION_OFF,
+    [`/session/sessions/${sessionId}.json`]: '{}',
+  };
+  const reads: string[] = [];
+  on('fs.read', ($, e) => { reads.push(e.path); return e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }; });
+
+  expect(await hintTail($, tails)).toBe('smart router OFF');
+  resume('sibling');
+  expect(await hintTail($, tails)).toBe('smart router OFF');
+  expect(reads.every(path => path === '/session/env.json')).toBe(true);
+});
+
+test('the toggle names its session to the controls command, so the command writes that session\'s file', { options: ROUTED }, async ($, on) => {
+  const { env, sessionId } = setup(on);
+  mock.clock(on);
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  const children: { argv: readonly string[]; env: Record<string, string> | undefined }[] = [];
+  on('process.run', ($, e) => { children.push({ argv: e.argv, env: e.init?.env }); return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
+
+  await $.command.run({ command: 'smart-router', args: 'off' });
+  await $.command.run({ command: 'smart-router', args: 'on' });
+
+  const controls = children.filter(child => child.argv.some(arg => arg.endsWith('smart-routing')));
+  expect(controls.length).toBeGreaterThan(0);
+  expect(controls.every(child => child.env?.CLAUDE_CODE_SESSION_ID === sessionId)).toBe(true);
+});
+
+test('a session id builds a controls path only from a plain token under an absolute directory', () => {
+  expect(sessionControlsPath('/launch/sessions', 'a1b2-C3_d4')).toBe('/launch/sessions/a1b2-C3_d4.json');
+  expect(sessionControlsPath('C:\\launch\\sessions\\', 'abc')).toBe('C:\\launch\\sessions/abc.json');
+  for (const id of ['../escape', 'a/b', 'a\\b', '..', '.hidden', '', 'x'.repeat(101), undefined, 7]) {
+    expect(sessionControlsPath('/launch/sessions', id)).toBeUndefined();
+  }
+  for (const directory of ['', 'relative/sessions', '0', undefined, null]) {
+    expect(sessionControlsPath(directory, 'abc')).toBeUndefined();
   }
 });
 

@@ -458,6 +458,35 @@ test('session controls override the launch flags', async ($, on) => {
   }
 });
 
+test('under an agent-view launch each session carries its own routing state in the recipe', async ($, on) => {
+  const env = setup(on, {
+    ...routed, SMART_ROUTER_NAME: 'task_v3', UCODE_SESSION_ENV_FILE: '/session/env.json',
+    UCODE_SESSION_CONTROLS_DIR: '/session/sessions',
+    CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${RECIPE_FIELD}":"task_v3"}`,
+  });
+  let session = 'session-a';
+  const files: Record<string, string> = {
+    '/session/env.json': '{}',
+    '/session/sessions/session-a.json': JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' }),
+    '/session/sessions/sibling.json': '{}',
+  };
+  on('session.id', () => ({ value: session }));
+  on('fs.read', ($, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }));
+  const event = { turnId: 'parent', index: 0, model: 'system.ai.claude-opus-4-8', messageCount: 1 } as const;
+  const chunk = { kind: 'text', index: 0, text: 'Answer' } as const;
+  const result = { turnId: event.turnId, index: event.index, answer: chunk.text, toolUses: [], stopReason: 'end_turn', usage: null } as const;
+  on('turn.step', async function* () { yield chunk; return result; });
+  await $.session.start(start);
+  // One session turned routing off; a sibling under the same launch did not.
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)[RECIPE_FIELD]).toBe('DISABLED');
+  session = 'sibling';
+  env.CLAUDE_CODE_EXTRA_BODY = `{"caller_field":"keep","${RECIPE_FIELD}":"stale"}`;
+  const stream = $.turn.step(event);
+  expect(await stream.next()).toEqual({ done: false, value: chunk });
+  expect(await stream.next()).toEqual({ done: true, value: result });
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)[RECIPE_FIELD]).toBe('task_v3');
+});
+
 test('the marker is copied into the body on every turn', async ($, on) => {
   const env = setup(on, {
     ...routed, UG_CLAUDE_DEFAULT_MODEL: 'system.ai.claude-opus-5-5', CLAUDE_CODE_EXTRA_BODY: body,

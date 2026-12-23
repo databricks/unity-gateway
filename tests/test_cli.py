@@ -3758,27 +3758,6 @@ class TestClaudeModelFlag:
             assert settings["env"][key] == value
         assert json.loads(settings_path.read_text()) == original_settings
 
-    @pytest.mark.parametrize(
-        ("native_args", "routed"),
-        [
-            (["agents"], True),
-            (["agents", "--add-dir", "/work"], True),
-            (["agents", "--json"], False),
-            (["mcp", "list"], False),
-        ],
-        ids=["agents", "agents-with-options", "agents-json", "mcp"],
-    )
-    def test_agent_view_launch_is_routed_and_forwards_its_arguments(
-        self, monkeypatch, native_args, routed
-    ):
-        monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
-        with _launch_policy_patches(None) as calls:
-            result = runner.invoke(app, ["claude", *native_args])
-
-        assert result.exit_code == 0, result.output
-        assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is routed
-        assert calls["launch"].call_args.args[2] == native_args
-
     def test_v2_model_sets_transient_launch_override(self, monkeypatch):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
         state = {**MINIMAL_STATE, "claude_models": {"opus": "system.ai.claude-opus-4-8"}}

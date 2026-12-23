@@ -37,7 +37,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, discardFeedbackTargetUnlessManualReportActive, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult, SESSION_CHANGED_MESSAGE } from './isaac-feedback.ts';
-import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
+import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled, readControlsText } from './routing-state.ts';
 import { registerSmartRouterDebug } from './smart-router-debug.ts';
 import {
   AUTO_RETRY_HINT,
@@ -413,7 +413,12 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (sessionFile) {
     try {
-      const overrides = JSON.parse(await $.fs.read(sessionFile));
+      const overrides = JSON.parse(await readControlsText({
+        launchFile: sessionFile,
+        directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
+        sessionId: () => $.session.id(),
+        read: (path: string) => $.fs.read(path),
+      }));
       for (const key of ROUTING_CONTROL_KEYS) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }
@@ -508,6 +513,11 @@ async function sessionControlPython($: EngineInterface): Promise<string> {
   return python;
 }
 
+// The child names this session's controls file from the id in its environment.
+async function sessionIdEnvironment($: EngineInterface): Promise<Record<string, string>> {
+  try { return { CLAUDE_CODE_SESSION_ID: await $.session.id() }; } catch { return {}; }
+}
+
 // Python serializes session-control writes across the native and CLI entry points.
 async function writeSessionControls(
   $: EngineInterface,
@@ -518,8 +528,11 @@ async function writeSessionControls(
   const python = await sessionControlPython($);
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
   const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
-  const env = syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK:'0'} : undefined;
-  const result = await $.process.run(args, env ? {env} : undefined);
+  const env = {
+    ...await sessionIdEnvironment($),
+    ...(syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK: '0'} : {}),
+  };
+  const result = await $.process.run(args, {env});
   if (result.exitCode !== 0) {
     throw new Error(`Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`);
   }
@@ -528,7 +541,10 @@ async function writeSessionControls(
 
 async function writeNativeOffControls($: EngineInterface): Promise<RoutingControlResult> {
   const python = await sessionControlPython($);
-  const result = await $.process.run([python, '-m', SESSION_ENV_MODULE, DISABLE_ROUTING_FLAG], { timeoutMs: 30000 });
+  const result = await $.process.run([python, '-m', SESSION_ENV_MODULE, DISABLE_ROUTING_FLAG], {
+    timeoutMs: 30000,
+    env: await sessionIdEnvironment($),
+  });
   let reply: { changed?: unknown; error?: unknown } | undefined;
   try { reply = JSON.parse(result.stdout?.trim().split('\n').pop() ?? ''); } catch {}
   if (result.exitCode !== 0) {

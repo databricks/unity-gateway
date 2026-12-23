@@ -7,6 +7,7 @@ import errno
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import sys
@@ -21,6 +22,7 @@ from typing import Any
 from ucode import metrics
 from ucode.config_io import atomic_write_json, atomic_write_text
 from ucode.constants import (
+    AGENT_CLAUDE,
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
@@ -37,6 +39,13 @@ AUTO_MODEL = "ug-auto-codex"
 SESSION_ENV_VAR = "UCODE_SESSION_ENV_FILE"
 SESSION_DIRECTORY_PREFIX = "ug-session-env-"
 SESSION_PYTHON_ENV_VAR = "UCODE_SMART_ROUTER_PYTHON"
+# A Claude agent-view launch keeps one controls file per session in this directory beside the
+# launch's, so turning routing off in one dispatched session leaves its siblings on. The mods
+# read the directory from the settings env; Python finds it beside the launch controls.
+SESSION_CONTROLS_DIRECTORY = "sessions"
+SESSION_CONTROLS_DIR_ENV_VAR = "UCODE_SESSION_CONTROLS_DIR"
+CLAUDE_SESSION_ID_ENV_VAR = "CLAUDE_CODE_SESSION_ID"
+_SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 CONTROLS_READ_ATTEMPTS = 10
 CONTROLS_READ_RETRY_SECONDS = 0.1
 # The retired attachment flag is read again as a session opt-out, so controls
@@ -261,6 +270,33 @@ def session_env_path(env: Mapping[str, str] | None = None) -> Path:
     )
 
 
+def per_session_controls(launch_controls: Path, session_id: object) -> Path | None:
+    """The controls file of one Claude session, or None when the launch shares one file.
+
+    Only an agent-view launch creates the directory. The id comes from a hook payload or the
+    environment, so it must be a plain token before it names a file.
+    """
+    if not isinstance(session_id, str) or _SESSION_ID.fullmatch(session_id) is None:
+        return None
+    directory = launch_controls.parent / SESSION_CONTROLS_DIRECTORY
+    if launch_controls.name != "env.json" or not directory.is_dir():
+        return None
+    return directory / f"{session_id}.json"
+
+
+def readable_controls(launch_controls: Path, session_id: object) -> Path:
+    """The session's own controls once it has written them, else the launch's defaults."""
+    own = per_session_controls(launch_controls, session_id)
+    return own if own is not None and own.is_file() else launch_controls
+
+
+def adopt_hook_session(payload: object) -> None:
+    """Resolve this Claude hook's controls for the session named in its payload."""
+    session_id = payload.get("session_id") if isinstance(payload, Mapping) else None
+    if isinstance(session_id, str) and _SESSION_ID.fullmatch(session_id) is not None:
+        os.environ[CLAUDE_SESSION_ID_ENV_VAR] = session_id
+
+
 def auto_state_path(controls: Path) -> Path:
     return controls.with_suffix(".auto.json")
 
@@ -389,13 +425,20 @@ def effective_environment(
     agent: str,
     strict: bool = False,
     retry: bool = True,
+    session_id: str | None = None,
 ) -> dict[str, str]:
-    """Overlay the latest session controls on the hook process environment."""
+    """Overlay the latest session controls on the hook process environment.
+
+    A Claude session of an agent-view launch reads its own controls; the session is the
+    caller's or the environment's.
+    """
     effective = resolve_environment(env, agent=agent)
     try:
         path = session_env_path(effective)
     except RuntimeError:
         return effective
+    if agent == AGENT_CLAUDE:
+        path = readable_controls(path, session_id or effective.get(CLAUDE_SESSION_ID_ENV_VAR))
     try:
         effective.update(_read_with_retry(path) if retry else _read(path))
     except (OSError, UnicodeError, ValueError) as exc:
@@ -408,17 +451,25 @@ def effective_environment(
 
 
 def set_session_environment(
-    values: Mapping[str, str], *, env: Mapping[str, str] | None = None
+    values: Mapping[str, str],
+    *,
+    env: Mapping[str, str] | None = None,
+    session_id: str | None = None,
 ) -> bool:
     """Atomically replace changed session overrides."""
     requested = validate_overrides(dict(values))
-    return _replace_session_environment(requested, env=env) != requested
+    return _replace_session_environment(requested, env=env, session_id=session_id) != requested
 
 
-def disable_session_routing(*, env: Mapping[str, str] | None = None) -> bool:
+def disable_session_routing(
+    *, env: Mapping[str, str] | None = None, session_id: str | None = None
+) -> bool:
     """Turn routing off and report whether this write performed the transition."""
     previous = _replace_session_environment(
-        dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env, only_if_routing_enabled=True
+        dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
+        env=env,
+        session_id=session_id,
+        only_if_routing_enabled=True,
     )
     return routing_enabled_from_overrides(previous)
 
@@ -427,9 +478,12 @@ def _replace_session_environment(
     requested: dict[str, str],
     *,
     env: Mapping[str, str] | None,
+    session_id: str | None = None,
     only_if_routing_enabled: bool = False,
 ) -> dict[str, str]:
-    path = session_env_path(env)
+    launch = session_env_path(env)
+    # A session of an agent-view launch starts from the launch's controls and writes its own.
+    path = per_session_controls(launch, session_id) or launch
     permission_help = (
         "Request native command approval to retry this command."
         if env is None
@@ -438,7 +492,7 @@ def _replace_session_environment(
 
     def read_current() -> dict[str, str]:
         try:
-            return _read_with_retry(path)
+            return _read_with_retry(path if path.is_file() else launch)
         except PermissionError as exc:
             raise RuntimeError(
                 f"Permission denied reading Smart Router session controls at {path}. {permission_help}"
@@ -498,7 +552,7 @@ def main() -> int:
     parser.add_argument("--disable-smart-routing", action="store_true", required=True)
     parser.parse_args()
     try:
-        changed = disable_session_routing()
+        changed = disable_session_routing(session_id=os.environ.get(CLAUDE_SESSION_ID_ENV_VAR))
     except RuntimeError as exc:
         print(json.dumps({"error": str(exc)}))
         print(str(exc), file=sys.stderr)

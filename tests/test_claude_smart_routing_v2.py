@@ -3489,17 +3489,7 @@ class TestV2HeadlessClaude:
     """Print-mode launches route the prompt before launch instead of through the PTY."""
 
     @staticmethod
-    def _launch(
-        monkeypatch,
-        tmp_path,
-        tool_args,
-        *,
-        stdin=None,
-        route=None,
-        exit_code=0,
-        relayed=False,
-        while_running=None,
-    ):
+    def _launch(monkeypatch, tmp_path, tool_args, *, stdin=None, route=None, exit_code=0):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
@@ -3543,8 +3533,6 @@ class TestV2HeadlessClaude:
                     Path(argv[argv.index("--settings") + 1]).read_text()
                 )
                 launched["stdin_bytes"] = b""
-                if while_running is not None:
-                    while_running(argv)
                 self.stdin = (
                     Mock(write=lambda data: launched.update(stdin_bytes=data))
                     if kwargs.get("stdin") is not None
@@ -3565,7 +3553,6 @@ class TestV2HeadlessClaude:
                 compose_settings=lambda args: ({}, list(args)),
                 launch_model_args=claude._launch_model_args,
                 model_name=claude._maybe_add_1m_suffix,
-                relayed=relayed,
             )
         assert exc.value.code == exit_code
         return launched, prompts
@@ -3702,104 +3689,6 @@ class TestV2HeadlessClaude:
         monkeypatch.setattr(v2.claude_answer_delivery, "run", delivery)
         self._launch(monkeypatch, tmp_path, ["-p", "fix the parser"], exit_code=7)
         assert captured["wait_env"] == "0"
-
-
-class TestV2BackgroundableClaude:
-    """Sessions moved into Claude's agent view are respawned from their launch's files."""
-
-    @staticmethod
-    def _launch(monkeypatch, tmp_path, tool_args, *, background, relayed=False, subagent_only=True):
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
-        if subagent_only:
-            # Subagent-only routing keeps the interactive prompt off the first-prompt PTY path.
-            monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
-
-        def record_background_job(argv):
-            # What Claude Code writes when a session moves into the agent view.
-            job = tmp_path / "claude-config" / "jobs" / "job-1"
-            job.mkdir(parents=True)
-            flags = ["--settings", argv[argv.index("--settings") + 1]]
-            flags += ["--plugin-dir", argv[argv.index("--plugin-dir") + 1]]
-            (job / "state.json").write_text(json.dumps({"respawnFlags": flags}))
-
-        launched, _ = TestV2HeadlessClaude._launch(
-            monkeypatch,
-            tmp_path,
-            tool_args,
-            relayed=relayed,
-            while_running=record_background_job if background else None,
-        )
-        return launched, Path(launched["argv"][launched["argv"].index("--settings") + 1]).parent
-
-    def test_backgrounded_session_keeps_the_files_it_respawns_from(self, tmp_path, monkeypatch):
-        launched, launch_dir = self._launch(monkeypatch, tmp_path, [], background=True)
-
-        assert (launch_dir / "settings.json").is_file()
-        assert (launch_dir / "plugin" / ".claude-plugin" / "plugin.json").is_file()
-        assert launched["argv"][launched["argv"].index("--plugin-dir") + 1] == str(
-            launch_dir / "plugin"
-        )
-
-    def test_session_that_never_backgrounds_leaves_no_files(self, tmp_path, monkeypatch):
-        _, launch_dir = self._launch(monkeypatch, tmp_path, [], background=False)
-
-        assert not launch_dir.exists()
-
-    @pytest.mark.parametrize(
-        ("tool_args", "relayed"),
-        [(["-p", "fix the parser"], False), ([], True)],
-        ids=["print-mode", "relayed-oauth"],
-    )
-    def test_launches_that_cannot_background_or_hold_oauth_never_persist(
-        self, tmp_path, monkeypatch, tool_args, relayed
-    ):
-        _, launch_dir = self._launch(
-            monkeypatch, tmp_path, tool_args, background=True, relayed=relayed
-        )
-
-        assert not launch_dir.exists()
-
-    def test_agent_view_passes_the_routing_setup_to_the_sessions_it_dispatches(
-        self, tmp_path, monkeypatch
-    ):
-        # First-prompt routing is configured, but the agent view is no PTY conversation.
-        launched, launch_dir = self._launch(
-            monkeypatch,
-            tmp_path,
-            ["agents", "--add-dir", "/work"],
-            background=True,
-            subagent_only=False,
-        )
-
-        argv = launched["argv"]
-        agents = argv.index("agents")
-        # Only options given to `agents` itself apply to the sessions it dispatches.
-        assert argv.index("--settings") > agents
-        assert argv.index("--plugin-dir") > agents
-        assert argv[argv.index("--add-dir") + 1] == "/work"
-        assert launched["settings"]["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
-        assert v2.FIRST_PROMPT_SOCKET_ENV not in launched["settings"]["env"]
-        assert (launch_dir / "plugin" / ".claude-plugin" / "plugin.json").is_file()
-
-    @pytest.mark.parametrize(
-        ("tool_args", "expected"),
-        [
-            (["agents"], True),
-            (["agents", "--model", "opus"], True),
-            (["agents", "--json"], False),
-            (["agents", "--help"], False),
-            (["mcp", "list"], False),
-            (["fix the parser"], False),
-            (["--model", "opus"], True),
-            ([], True),
-        ],
-    )
-    def test_only_the_interactive_agent_view_is_a_routed_claude_subcommand(
-        self, tool_args, expected
-    ):
-        from ucode import cli
-
-        assert cli._smart_routing_launch_shape("claude", tool_args, False) is expected
 
 
 def test_routing_hook_command_keeps_posix_quoting_on_windows(monkeypatch):

@@ -1264,7 +1264,10 @@ collection controls, frozen routing context, duplicate suppression and recovery.
 An invalid control acknowledgement warns only when capture was attempted; otherwise
 it is logged for debugging. Routing stays off and capture remains unconfirmed.
 `native_claude/test_mod.py` also exercises
-the real Python control writer. `test_smart_router_feedback.py` and
+the real Python control writer. `tests/test_session_controls_per_session.py` runs the real toggle, native-off
+writer and routing hook as processes against one agent-view launch directory: turning routing off in one
+session leaves its sibling on, and the writer and the hook resolve the same session file. The three mods'
+`register.test.ts` cases check the hint row, language context and recipe follow each session's own file. `test_smart_router_feedback.py` and
 `test_codex_metadata.py` cover Codex's automatic handoff and retained manual feedback.
 Codex permission cases require no collector dispatch for textual opt-outs; failed
 toggles leave routing on without requesting approval.

@@ -39,6 +39,29 @@ async function apply($: EngineInterface): Promise<void> {
   if (merged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', merged);
 }
 
+// Mirrors claude_mods/routing-state.ts: an agent-view launch keeps one controls file per session
+// in this directory, and a session that has not written one follows the launch's file.
+async function readControlsText(io: {
+  launchFile: string;
+  directory: unknown;
+  sessionId: () => Promise<unknown>;
+  read: (path: string) => Promise<string>;
+}): Promise<string> {
+  let own: string | undefined;
+  // Only an agent-view launch names a directory, so other launches never ask for the session.
+  if (typeof io.directory === 'string' && io.directory) {
+    try {
+      const sessionId = await io.sessionId();
+      if (typeof sessionId === 'string' && /^(\/|[A-Za-z]:[\\/])/.test(io.directory)
+        && /^[A-Za-z0-9_-]{1,100}$/.test(sessionId)) {
+        own = `${io.directory.replace(/[\\/]+$/, '')}/${sessionId}.json`;
+      }
+    } catch {}
+  }
+  if (own) { try { return await io.read(own); } catch {} }
+  return io.read(io.launchFile);
+}
+
 async function routingEnabled($: EngineInterface): Promise<boolean> {
   const environment: Record<string, unknown> = {
     ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
@@ -47,7 +70,12 @@ async function routingEnabled($: EngineInterface): Promise<boolean> {
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (sessionFile) {
     try {
-      const controls = JSON.parse(await $.fs.read(sessionFile));
+      const controls = JSON.parse(await readControlsText({
+        launchFile: sessionFile,
+        directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
+        sessionId: () => $.session.id(),
+        read: (path: string) => $.fs.read(path),
+      }));
       for (const key of Object.keys(environment)) {
         if (typeof controls?.[key] === 'string') environment[key] = controls[key];
       }
