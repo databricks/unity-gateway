@@ -121,7 +121,7 @@ FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0 = (
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY = "first_prompt_and_subagent_orch_v0_claude_only"
 
 # Selected by --enable-smart-routing and managed smart routing when no known version is set.
-DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
+DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2
 
 _RESTORE_KEYS = (*SMART_ROUTING_CONFIG_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
 # Savings v0 plus routed effort (_v0), and plus the prompt route as well (_v1).

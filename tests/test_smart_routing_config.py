@@ -545,7 +545,7 @@ def test_enabled_version_selects_shared_preset_over_legacy_flags(agent, selector
 
     previous = config.apply_enabled_version(applied, agent=agent)
 
-    expected = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL]
+    expected = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2]
     assert applied == {
         **expected,
         "INHERITED_SETTING": "preserved",
@@ -931,10 +931,10 @@ def test_default_version_reports_blind_orchestration_inside_the_launch_scope(mon
     with config.version_scope():
         previous = config.apply_enabled_version(agent=agent)
         try:
-            assert config.selected_version() == config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
+            assert config.selected_version() == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2
             assert not config.auto_mode_enabled()
             assert os.environ[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] == "0"
-            assert os.environ[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == "1"
+            assert os.environ[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == "0"
             assert SMART_ROUTER_CONFIG_VERSION_ENV_VAR not in os.environ
         finally:
             v2.restore_smart_routing_env(previous)
@@ -1021,12 +1021,15 @@ def test_first_prompt_preset_routes_and_attaches_the_policy_layer():
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_default_preset_attaches_the_policy_layer(agent):
-    assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
+    assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2
     source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.DEFAULT_ENABLED_VERSION}
     resolved = config.resolve_environment(source, agent=agent)
     assert resolved[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
-    assert resolved[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == "1"
-    assert resolved[ENABLE_SMART_ROUTING_EFFORT_ENV_VAR] == "0"
+    assert resolved[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == "0"
+    assert resolved[ENABLE_SMART_ROUTING_EFFORT_ENV_VAR] == "1"
+    assert resolved[ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR] == "1"
+    assert resolved[ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR] == "1"
+    assert config.attachment_context_accepted(config.DEFAULT_ENABLED_VERSION, {})
 
 
 def test_apply_config_drops_and_restores_an_exported_policy_version():

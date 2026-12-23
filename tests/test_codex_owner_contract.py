@@ -2119,7 +2119,7 @@ def test_legacy_no_selector_v2_orchestrator_session_routes_prompts(monkeypatch, 
     [
         config.SUBAGENT_ORCH_V0,
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0,
-        config.DEFAULT_ENABLED_VERSION,
+        config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL,
     ],
 )
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
