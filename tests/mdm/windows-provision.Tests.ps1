@@ -8,7 +8,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
 if ($errors.Count) { throw ($errors | Out-String) }
 
 # Load only helpers; never run the installer or modify machine settings in this test
-$helpers = @('Assert-Sha256', 'Get-Sha256Sum', 'Update-PathEntry', 'Set-SharedReadAccess', 'Get-AgentAliases', 'Update-AgentProfile', 'Get-OverrideArgs')
+$helpers = @('Assert-Sha256', 'Get-Sha256Sum', 'Update-PathEntry', 'Set-SharedReadAccess', 'Remove-AgentProfileBlock', 'Get-OverrideArgs')
 foreach ($node in $ast.FindAll({ param($n)
   $n -is [System.Management.Automation.Language.FunctionDefinitionAst]
 }, $true)) {
@@ -95,38 +95,92 @@ try {
   Write-Output 'PASS: checksum match, mismatch, missing hash and sums lookup'
 
   $path = '%SystemRoot%\System32;C:\Tools'
-  $updated = Update-PathEntry $path 'C:\Program Files\UnityGateway\npm'
-  Assert-Equal $updated ($path + ';C:\Program Files\UnityGateway\npm')
-  Assert-Equal (Update-PathEntry $updated 'c:\program files\UnityGateway\npm') $updated
+  $updated = Update-PathEntry $path 'C:\Program Files\UnityGateway\bin'
+  Assert-Equal $updated ($path + ';C:\Program Files\UnityGateway\bin')
+  Assert-Equal (Update-PathEntry $updated 'c:\program files\UnityGateway\bin') $updated
   Assert-Equal (Update-PathEntry '' 'C:\Tools') 'C:\Tools'
-  Assert-Equal (Update-PathEntry $updated 'C:\Program Files\UnityGateway\npm' -Remove) $path
-  Write-Output 'PASS: PATH retains unexpanded entries and avoids duplicates'
+  Assert-Equal (Update-PathEntry $updated 'C:\Program Files\UnityGateway\bin' -Remove) $path
+  $legacyNpm = 'C:\Program Files\UnityGateway\npm'
+  $legacyNode = 'C:\Program Files\UnityGateway\node'
+  $pathWithLegacy = "$path;$legacyNpm;$legacyNode;C:\Other\npm"
+  $withoutNpm = Update-PathEntry $pathWithLegacy $legacyNpm -Remove
+  Assert-Equal (Update-PathEntry $withoutNpm $legacyNode -Remove) "$path;C:\Other\npm"
+  Assert-Equal (Update-PathEntry $withoutNpm $legacyNpm -Remove) $withoutNpm
+  $legacyPathLoops = @($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.ForEachStatementAst] -and
+    ($_.Condition.Extent.Text -replace '\s', '') -eq '$NpmDir,$NodeDir'
+  })
+  Assert-Equal $legacyPathLoops.Count 2
+  $processCalls = @($legacyPathLoops[0].Body.FindAll({ param($n)
+    $n -is [System.Management.Automation.Language.CommandAst] -and
+    $n.GetCommandName() -eq 'Update-PathEntry' -and
+    @($n.CommandElements | Where-Object {
+      $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq 'Remove'
+    }).Count -eq 1
+  }, $true))
+  $machineCalls = @($legacyPathLoops[1].Body.FindAll({ param($n)
+    $n -is [System.Management.Automation.Language.CommandAst] -and
+    $n.GetCommandName() -eq 'Set-MachinePath' -and
+    @($n.CommandElements | Where-Object {
+      $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq 'Remove'
+    }).Count -eq 1
+  }, $true))
+  Assert-Equal $processCalls.Count 1
+  Assert-Equal $machineCalls.Count 1
+  $processAssignments = @($legacyPathLoops[0].Body.FindAll({ param($n)
+    $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+    $n.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+    $n.Left.VariablePath.UserPath -eq 'env:Path'
+  }, $true))
+  Assert-Equal $processAssignments.Count 1
+  $configureCalls = @($ast.FindAll({ param($n)
+    $n -is [System.Management.Automation.Language.CommandAst] -and
+    $n.Extent.Text -match 'ug\.exe' -and
+    @($n.CommandElements | Where-Object { $_.Extent.Text -eq 'configure' }).Count -eq 1
+  }, $true))
+  Assert-Equal $configureCalls.Count 1
+  $configureTry = @($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.TryStatementAst] -and
+    $_.Body.Extent.StartOffset -le $configureCalls[0].Extent.StartOffset -and
+    $_.Body.Extent.EndOffset -ge $configureCalls[0].Extent.EndOffset
+  })
+  Assert-Equal $configureTry.Count 1
+  $configureFailures = @($configureTry[0].Body.FindAll({ param($n)
+    $n -is [System.Management.Automation.Language.IfStatementAst] -and
+    $n.Extent.Text -match '\$LASTEXITCODE\s+-ne\s+0' -and
+    @($n.FindAll({ param($throw)
+      $throw -is [System.Management.Automation.Language.ThrowStatementAst] -and
+      $throw.Extent.Text -match 'ug configure failed'
+    }, $true)).Count -eq 1
+  }, $true))
+  Assert-Equal $configureFailures.Count 1
+  Assert-Equal ($legacyPathLoops[0].Extent.EndOffset -lt $configureTry[0].Extent.StartOffset) $true
+  Assert-Equal ($configureTry[0].Extent.EndOffset -lt $legacyPathLoops[1].Extent.StartOffset) $true
+  Write-Output 'PASS: PATH cleanup surrounds configure and preserves machine PATH on failure'
 
-  # A local stand-in verifies wrapper argument forwarding and environment restoration
-  $fakeUg = Join-Path $dir "ug's test.ps1"
-  Set-Content -LiteralPath $fakeUg -Value @'
-if ($args -contains '--fail') { throw 'agent failed' }
-"$env:UG_SKIP_OS_SETTINGS|$($args -join '|')"
-'@
-  $block = Get-AgentAliases $fakeUg
-  $existing = "function unrelated { 'keep me' }`r`n"
-  $profile = Update-AgentProfile $existing $block
-  Assert-Equal (Update-AgentProfile $profile $block) $profile
-  Assert-Equal (Update-AgentProfile $profile '') ($existing.TrimEnd())
-  Assert-Equal ([regex]::Matches($profile, '# BEGIN unity-gateway').Count) 1
-  Invoke-Expression $profile
-  Assert-Equal (unrelated) 'keep me'
-  foreach ($value in @($null, 'original')) {
-    foreach ($agent in 'claude', 'codex') {
-      $env:UG_SKIP_OS_SETTINGS = $value
-      Assert-Equal (& $agent 'two words' '--version') "1|$agent|two words|--version"
-      Assert-Equal $env:UG_SKIP_OS_SETTINGS $value
-      Assert-Throws { & $agent '--fail' } 'agent failed'
-      Assert-Equal $env:UG_SKIP_OS_SETTINGS $value
-    }
+  # Legacy alias blocks are removed from existing profiles; unrelated and unmarked content stays
+  $legacy = "function unrelated { 'keep me' }`r`n# BEGIN unity-gateway`r`nfunction claude { 'old' }`r`n# END unity-gateway`r`n"
+  $profile = Join-Path $dir 'profile.ps1'
+  Set-Content -LiteralPath $profile -Value $legacy -Encoding UTF8
+  Remove-AgentProfileBlock $profile
+  Assert-Equal ((Get-Content -Raw -LiteralPath $profile).TrimEnd()) "function unrelated { 'keep me' }"
+  $clean = "function unrelated { 'keep me' }`r`n"
+  Set-Content -LiteralPath $profile -Value $clean -NoNewline -Encoding UTF8
+  $before = (Get-Item -LiteralPath $profile).LastWriteTimeUtc
+  Remove-AgentProfileBlock $profile
+  Assert-Equal (Get-Content -Raw -LiteralPath $profile) $clean
+  Assert-Equal (Get-Item -LiteralPath $profile).LastWriteTimeUtc $before
+  Remove-AgentProfileBlock (Join-Path $dir 'missing.ps1')
+  Assert-Equal (Test-Path -LiteralPath (Join-Path $dir 'missing.ps1')) $false
+  Write-Output 'PASS: legacy profile blocks are removed and other profiles are left untouched'
+
+  $commandNames = @($ast.FindAll({ param($n)
+    $n -is [System.Management.Automation.Language.CommandAst]
+  }, $true) | ForEach-Object { $_.GetCommandName() })
+  foreach ($gone in 'npm', 'npm.cmd', 'node', 'node.exe', 'Set-ExecutionPolicy', 'Get-AgentAliases', 'claude.cmd', 'codex.cmd') {
+    Assert-Equal ($commandNames -contains $gone) $false
   }
-  Write-Output 'PASS: profiles are idempotent and preserve existing content'
-  Write-Output 'PASS: both wrappers forward arguments and restore unset/set environment on success/failure'
+  Write-Output 'PASS: provisioning has no legacy npm, alias or execution-policy commands'
 
   if ($env:OS -eq 'Windows_NT') {
     $shared = Join-Path $dir 'shared'

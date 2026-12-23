@@ -2613,7 +2613,7 @@ class TestMdmOs:
 
         assert mc_mod.MANAGED_CONFIG_PATH.read_bytes() == before
         assert not mc_mod.USER_MANAGED_CONFIG_PATH.exists()
-        # The machine's saved mark still reaches the run, as MDM aliases set UG_SKIP_OS_SETTINGS.
+        # The machine's saved mark still reaches the run when OS writes are skipped.
         assert os.environ["MDM_OS"] == "Linux"
         assert len(warnings) == (1 if enabled else 0)
 

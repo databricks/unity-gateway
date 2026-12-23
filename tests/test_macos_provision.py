@@ -1,7 +1,5 @@
 """Run the Jamf script with redirected paths and stubbed installers, never as root."""
 
-import hashlib
-import re
 import shutil
 import subprocess
 import sys
@@ -29,9 +27,7 @@ def provision(tmp_path):
     etc.mkdir()
     for name in ("zshrc", "bashrc"):
         (etc / name).write_text("# existing settings\n")
-    downloads = tmp_path / "downloads"
-    downloads.mkdir()
-    for name in ("mkdir", "mktemp", "rm", "cat"):
+    for name in ("mkdir", "rm", "cat", "awk"):
         executable = shutil.which(name)
         assert executable is not None
         (mocks / name).symlink_to(executable)
@@ -50,32 +46,22 @@ def provision(tmp_path):
     )
     _executable(
         mocks / "curl",
-        'if [ "$1" = -fsSL ]; then\n'
-        '  printf "node installer fixture" > "$3"\n'
-        "else\n"
-        "  cat >/dev/null\n"
-        '  printf \'{"access_token":"test-token"}\'\n'
-        "fi\n",
+        'printf "%s\\n" "$*" >> "$TEST_ROOT/curl-log"\n'
+        "cat >/dev/null\n"
+        'printf \'{"access_token":"test-token"}\'\n',
     )
     _executable(mocks / "plutil", 'cat >/dev/null\nprintf "test-token"\n')
     _executable(
         mocks / "installer",
-        'printf "installed\\n" >> "$TEST_ROOT/node-install"\n'
-        "for tool in node npm; do\n"
-        '  /bin/ln -s /usr/bin/true "$npm_config_prefix/bin/$tool"\n'
-        "done\n",
+        'printf "installed\\n" >> "$TEST_ROOT/installer-log"\n',
     )
     _executable(
         bin_dir / "ug",
         'if [ "$1" = --version ]; then echo "9.9.9"; exit 0; fi\n'
         'printf "%s\\n" "$*" > "$TEST_ROOT/configure-args"\n'
-        'printf "%s\\n" "$npm_config_prefix" "$HOME" "$DATABRICKS_BEARER" '
+        'printf "%s\\n" "${npm_config_prefix-unset}" "$HOME" "$DATABRICKS_BEARER" '
         '> "$TEST_ROOT/configure-env"\n'
-        'if [ "${UG_EXIT:-0}" != 0 ]; then exit "$UG_EXIT"; fi\n'
-        "for agent in claude codex; do\n"
-        '  [ "$agent" != "${MISSING_AGENT:-}" ] || continue\n'
-        '  /bin/ln -sf /usr/bin/true "$npm_config_prefix/bin/$agent"\n'
-        "done\n",
+        'exit "${UG_EXIT:-0}"\n',
     )
     text = SCRIPT.read_text()
     text = text.replace("/usr/local", str(shared)).replace("/var/root", str(tmp_path / "root"))
@@ -84,19 +70,11 @@ def provision(tmp_path):
     text = text.replace("/etc/bashrc", str(etc / "bashrc"))
     text = text.replace("/usr/bin/curl", str(mocks / "curl"))
     text = text.replace("/usr/sbin/installer", str(mocks / "installer"))
-    text = re.sub(
-        r"NODE_SHA256=[0-9a-f]+",
-        "NODE_SHA256=" + hashlib.sha256(b"node installer fixture").hexdigest(),
-        text,
-    )
     script = tmp_path / "provision.sh"
     script.write_text(text)
-    env = {"PATH": str(mocks), "TMPDIR": str(downloads), "TEST_ROOT": str(tmp_path)}
+    env = {"PATH": str(mocks), "TEST_ROOT": str(tmp_path)}
 
-    def run(*, node_present=False, extra=(), **overrides):
-        if node_present:
-            for name in ("node", "npm"):
-                (bin_dir / name).symlink_to("/usr/bin/true")
+    def run(*, extra=(), **overrides):
         return subprocess.run(
             [
                 "/bin/bash",
@@ -131,20 +109,40 @@ def test_provision_delegates_agents_and_marks_mdm(provision):
         "https://workspace.invalid",
         "--agents",
         "claude,codex",
+        "--skip-installs",
     ]
     assert (root / "configure-env").read_text().splitlines() == [
-        str(root / "usr/local"),
+        "unset",
         str(root / "root"),
         "test-token",
     ]
-    assert (root / "node-install").read_text() == "installed\n"
     assert "Installed Unity Gateway version: 9.9.9" in result.stdout
-    assert list((root / "downloads").iterdir()) == []
+    assert not (root / "installer-log").exists()
+    assert "nodejs.org" not in (root / "curl-log").read_text()
     for name in ("zshrc", "bashrc"):
-        content = (root / "etc" / name).read_text()
-        assert content.startswith("# existing settings\n")
-        assert "alias claude='UG_SKIP_OS_SETTINGS=1 ug claude'" in content
-        assert "alias codex='UG_SKIP_OS_SETTINGS=1 ug codex'" in content
+        assert (root / "etc" / name).read_text() == "# existing settings\n"
+
+
+def test_provision_removes_legacy_alias_blocks_and_keeps_other_content(provision):
+    run, root = provision
+    legacy = (
+        "# before\n"
+        "# BEGIN unity-gateway (managed by MDM)\n"
+        "alias claude='UG_SKIP_OS_SETTINGS=1 ug claude'\n"
+        "alias codex='UG_SKIP_OS_SETTINGS=1 ug codex'\n"
+        "# END unity-gateway\n"
+        "alias ll='ls -l'\n"
+        "alias claude='my-claude'\n"
+    )
+    for name in ("zshrc", "bashrc"):
+        (root / "etc" / name).write_text(legacy)
+    for _ in range(2):
+        result = run()
+        assert result.returncode == 0, result.stdout + result.stderr
+    for name in ("zshrc", "bashrc"):
+        assert (root / "etc" / name).read_text() == (
+            "# before\nalias ll='ls -l'\nalias claude='my-claude'\n"
+        )
 
 
 @pytest.mark.parametrize(
@@ -164,6 +162,7 @@ def test_provision_passes_the_override_target(provision, extra, flags):
         *base,
         "--agents",
         "claude,codex",
+        "--skip-installs",
         *flags,
     ]
 
@@ -173,7 +172,7 @@ def test_provision_rejects_principal_with_groups_before_installing(provision):
     result = run(extra=("user@example.com", "eng"))
     assert result.returncode == 2
     assert "not both" in result.stderr
-    assert not (root / "node-install").exists()
+    assert not (root / "uv-args").exists()
     assert not (root / "configure-args").exists()
 
 
@@ -191,7 +190,7 @@ def test_provision_rejects_a_bad_override_target_before_installing(provision, ex
     result = run(extra=extra)
     assert result.returncode == 2
     assert message in result.stderr
-    assert not (root / "node-install").exists()
+    assert not (root / "uv-args").exists()
     assert not (root / "configure-args").exists()
 
 
@@ -207,6 +206,7 @@ def test_provision_trims_the_override_target(provision):
         "https://workspace.invalid",
         "--agents",
         "claude,codex",
+        "--skip-installs",
         "--principal",
         "user@example.com",
     ]
@@ -220,43 +220,41 @@ def test_provision_trims_the_override_target(provision):
         "https://workspace.invalid",
         "--agents",
         "claude,codex",
+        "--skip-installs",
         "--group",
         "eng,ml",
     ]
 
 
-def test_provision_reuses_shared_node_and_rewrites_aliases(provision):
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        "# BEGIN unity-gateway\n# missing end\n",
+        "# END unity-gateway\n# BEGIN unity-gateway\n",
+        "# BEGIN unity-gateway\n# BEGIN unity-gateway\n# END unity-gateway\n",
+        "# BEGIN unity-gateway\n# END unity-gateway\n# BEGIN unity-gateway\n",
+    ],
+)
+def test_provision_refuses_malformed_alias_blocks_before_changes(provision, malformed):
     run, root = provision
-    for result in (run(node_present=True), run()):
-        assert result.returncode == 0, result.stdout + result.stderr
-    assert not (root / "node-install").exists()
-    for name in ("zshrc", "bashrc"):
-        assert (root / "etc" / name).read_text().count("# BEGIN unity-gateway") == 1
-
-
-@pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_provision_accepts_a_single_agent_workspace(provision, agent):
-    run, root = provision
-    result = run(MISSING_AGENT=agent)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert not (root / "usr/local/bin" / agent).exists()
-    assert "# BEGIN unity-gateway" in (root / "etc/zshrc").read_text()
+    first = root / "etc/zshrc"
+    rc = root / "etc/bashrc"
+    original = "# BEGIN unity-gateway\nalias claude=ug\n# END unity-gateway\n"
+    first.write_text(original)
+    rc.write_text(malformed)
+    result = run()
+    assert result.returncode == 1
+    assert "malformed unity-gateway markers" in result.stderr
+    assert first.read_text() == original
+    assert rc.read_text() == malformed
+    assert not (root / "uv-args").exists()
+    assert not (root / "configure-args").exists()
 
 
 def test_provision_propagates_configure_failure(provision):
     run, root = provision
     assert run(UG_EXIT="42").returncode == 42
-    assert "# BEGIN unity-gateway" not in (root / "etc/zshrc").read_text()
-
-
-def test_provision_rejects_bad_node_checksum(provision):
-    run, root = provision
-    _executable(root / "mocks/curl", 'printf "corrupt installer" > "$3"\n')
-    result = run()
-    assert result.returncode != 0
-    assert not (root / "node-install").exists()
-    assert not (root / "configure-args").exists()
-    assert list((root / "downloads").iterdir()) == []
+    assert (root / "etc/zshrc").read_text() == "# existing settings\n"
 
 
 def test_provision_installs_the_latest_pypi_release_by_default(provision):

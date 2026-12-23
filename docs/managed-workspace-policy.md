@@ -135,7 +135,8 @@ failed `ug configure` fetch falls back to it. A non-root, non-elevated launch wi
 that run without installing or caching it, so a first launch before any `ug configure` is still
 managed. An installed policy still wins: with `UG_SKIP_OS_SETTINGS=1`
 a developer's launch reads it read-only, never writes OS-managed files, and builds only user-owned
-settings. That is the supported developer mode on an MDM machine whose administrator ran `ug configure`.
+settings. On an MDM machine provisioned against a published workspace configuration the installed
+marker makes plain `ug` launches behave this way automatically, so developers set no variable.
 
 There is no refresh-interval setting in the currently supported `CodingAgentConfig` shape, and
 launches do not poll; the installed workspace selects the remote source for `ug configure`.

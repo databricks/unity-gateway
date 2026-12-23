@@ -1056,6 +1056,17 @@ jobs:
             "@anthropic-ai/claude-code@$CLAUDE_VERSION" \
             "@openai/codex@$CODEX_VERSION" \
             "@github/copilot@$COPILOT_VERSION"
+      - name: Make pinned agents available machine-wide for MDM provisioning
+        if: ${{ matrix.test == 'test_cuj12_mdm_provisioning.py' }}
+        run: |
+          for bin in node claude codex; do
+            source="$(command -v "$bin")"
+            if [ "$source" != "/usr/local/bin/$bin" ]; then
+              sudo ln -sf "$source" "/usr/local/bin/$bin"
+            fi
+          done
+          sudo env PATH=/usr/local/bin:/usr/bin:/bin claude --version
+          sudo env PATH=/usr/local/bin:/usr/bin:/bin codex --version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: quarantine-list

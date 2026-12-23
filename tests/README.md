@@ -567,20 +567,25 @@ default `medium`, including the suffixed `gemini-4-neon-fast`), and Gemini 3.5 F
 (`minimal`/`low`/`medium`/`high`, default `low`), all with 1,048,576 tokens and text and image inputs.
 Native metadata takes precedence. Provider acceptance is not established by these component checks.
 
-`mdm/windows-provision.Tests.ps1` checks Windows provisioning helpers without running the installer.
+`mdm/windows-provision.Tests.ps1` checks Windows provisioning helpers without running the installer,
+including legacy profile-block and PATH-entry removal. Static command checks also cover legacy npm,
+alias and execution-policy commands.
 On Windows it also repairs a temporary package file with a protected ACL, requiring Users read/execute
 but no write access, preserved owner access, and failure on an invalid target. These checks do not
 provision a machine or establish an Intune end-to-end pass.
 
 `test_macos_provision.py` runs the Jamf script with sandboxed paths and stubbed installers.
-It covers shared Node/npm reuse and installation, checksum rejection, configure's MDM flag and
-npm prefix, credential cleanup before alias setup, single-agent workspaces, configure failures,
-and idempotent aliases.
+It covers configure's MDM and `--skip-installs` flags, no Node.js or installer calls, no alias
+block on clean startup files, removal of legacy marked alias blocks while keeping other content,
+credential cleanup before that removal, and configure failures.
 It does not install real packages, contact Databricks, or establish a macOS/Jamf integration pass.
 `test_linux_provision.py` does the same for `scripts/mdm/linux-provision.sh` on Linux. It also
-covers Node older than 22, http workspace URLs, non-root runs and missing arguments, unsupported CPU
-architectures, an alias block with no END line, and token parsing that ignores modules in the
+covers Node.js from earlier runs being left alone, http workspace URLs, non-root runs and missing
+arguments, malformed legacy alias blocks, and token parsing that ignores modules in the
 working directory. It does not establish a Linux MDM integration pass.
+`test_mdm_marker_validation.py` runs the shell scripts' marker-validation expressions in isolation.
+`test_provision_parser.py` extracts configure flags from all three provisioning scripts and checks
+the real CLI parser accepts them, including the optional override flags.
 
 `test_security_scan_request.py` verifies the default-branch Security Scan's request
 validation, GitHub-sourced policy metadata, main policy checkout and isolated hosted scan.
