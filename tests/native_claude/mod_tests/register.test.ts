@@ -123,7 +123,7 @@ test('a failed saved-OFF restore warns, still restores later, and retries on the
   expect(env.ENABLE_SMART_ROUTING_V2).toBe('0');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
 
-  // A same-id start (compact or reload) retries the restore instead of giving up.
+  // A same-id start (a compact) retries the restore instead of giving up.
   exitCode = 0;
   await $.session.start(start);
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
