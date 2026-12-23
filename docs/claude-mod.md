@@ -415,10 +415,25 @@ form, evidence capture, and background uploader. It remains available
 after routing is turned off so users can report on an earlier routed task. It asks
 for a category when none was supplied, and for feedback text when the invocation is empty.
 `/isaac-feedback --category smart-routing <text>` submits directly. Smart-routing
-reports pin the current session's most recent task by its native user-message ID.
-The `session.append` hook remembers that ID; a session with no observed prompt uses
-Isaac's existing target inspection before opening the form. Empty sessions use an
-unmatched `no-prior-task` selector so subsequent work cannot become their target.
+feedback reports the latest task in the current session. If the form cannot open,
+or a direct-text submission cannot prepare its environment, retrying without new
+text keeps the same task. A form also keeps its task when
+later work starts, and shows an earlier-task notice and, when known, a prompt preview.
+Selecting Auto keeps an open manual report and lets a direct-text submission finish.
+If Auto is selected before the manual form opens, that request ends with retry guidance.
+Cancel or Escape during manual feedback preparation stops the upload.
+
+Cancel and reopen, or enter new feedback text, to report the latest task.
+After you submit or dismiss a report, the next one selects the latest task.
+Changing sessions ends the report; open a new report in the current session.
+
+Choosing a non-Auto model in `/model` starts a Smart Router turn-off report.
+If that form cannot open, choosing the same model again retries its original task;
+choosing a different model starts a new report for the latest task.
+Reselecting Auto abandons the report even if its form could not open.
+A later manual-model choice starts a report for the latest task.
+Retrying with an empty `/isaac-feedback` also keeps the original task and leaves routing unchanged.
+Empty sessions report that no earlier task was found.
 The native flow does not generate an agent note. Other reports retain their text-only
 transport and do not receive an evidence feedback ID. `/isaac-feedback retry <id>` uploads the saved
 snapshot in the background without capturing it again.

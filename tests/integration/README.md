@@ -1027,17 +1027,55 @@ failure. Live manual-picker submission and native off's Omnigent deduplication
 remain coverage gaps. Existing threads created without the native tool still need
 an updated launch/new thread, with no shell fallback or automatic conversation restart.
 
-The required Isaac feedback form, evidence submission, and background delivery
-notifications need a separate manual Isaac check. The gateway toggle journey does
-not cover the form or notification timing. Use the released Isaac skill with the
-existing capture/retry CLI to check native category selection and retries,
-immediate form dismissal without model requests, and completion during another task.
-Verify the original task stays selected when a new prompt precedes capture, and
-routing settings stay fixed across subsequent toggles. Check immutable saved
-evidence, upload permission denials, local previews, and text-only Other reports.
-In a session launched with routing, check that `/isaac-feedback` remains asynchronous
-after routing is turned off. A session launched without routing should use the
-existing feedback skill without loading the router plugin.
+The Isaac feedback form and background delivery notifications need a separate
+manual check with the released Isaac skill and existing capture/retry CLI:
+
+1. Select each feedback category and submit. Check immediate form dismissal
+   without a model request, completion during another task, local previews,
+   text-only Other reports and upload permission failures.
+2. Open a report for task A, then start task B. Check that submission and an empty
+   retry after failed placement still report A. New feedback text must select B,
+   both with an explicit category and through the category picker. Keep the form
+   open, narrow the terminal, and edit long feedback; the earlier-task notice,
+   preview, input and Cancel button must stay visible. Verify the received text.
+3. Use Cancel and physical Escape, then start a new report; it must select the
+   latest task. Cancelling a manual report during preparation must prevent upload.
+   Start direct-text feedback while its form is open, cancel during preparation,
+   then start a manual or Auto report. The older command must stay silent and the
+   successor must submit its own task; without a successor, retry guidance remains.
+   Clear with a form open and check that the old pane closes. Resume
+   another session and check its own history. An empty-session retry must retain
+   its empty target after a later task.
+4. Leave Auto after failed manual feedback; the report must select the current
+   task. Retry a failed Auto form with the same `/model` choice or empty
+   `/isaac-feedback`; both must retain the target, and manual feedback must leave
+   routing enabled. Repeat after an intervening failed empty feedback retry.
+   Replace a placed Auto report with empty manual feedback after a later task;
+   the Auto pane must close and the manual report must retain the earlier task.
+   New text must select the task current when the command starts, even if another
+   task arrives while the previous pane is closing.
+   A different manual-model choice must select the latest task and that model.
+5. Reselect Auto while a turn-off or unplaced report is pending, then open and
+   submit new feedback. The abandoned report must not block it or leave a late
+   pane. After replacement submission, select Auto again before the old form finishes;
+   it must stay silent. A manual form cancelled before opening without a replacement
+   must show retry guidance.
+   A placed manual report, including one reusing a failed Auto target, must
+   keep its original task through `/auto`, `/model auto` and native Auto reselection
+   after later work. Submitting it must leave routing enabled.
+6. Refuse a form in an empty session, reselect Auto, start task A and refuse its
+   manual-model report. Start B and retry the same model; the report must still
+   refer to A.
+7. Verify frozen routing settings across later toggles, immutable saved evidence,
+   the delivery result and retry of a saved report after delivery failure. In a
+   session launched with routing, feedback must remain asynchronous after routing
+   is turned off. A session launched without routing uses the existing feedback
+   skill without loading the router plugin.
+
+See the [component coverage](../README.md#routing-off-feedback) for
+controlled feedback lifecycle, malformed-block forwarding and race checks. Those
+checks and the gateway toggle journey do not establish native form behavior or
+receiving-side task attribution.
 
 The existing unit tests keep their fixtures. Integration has an independent
 pytest configuration and uses `--confcutdir` so those fixtures cannot leak in.
