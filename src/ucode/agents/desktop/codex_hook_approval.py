@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import subprocess
 import threading
 from contextlib import contextmanager
@@ -15,6 +16,7 @@ MANUAL_APPROVAL_GUIDANCE = (
     "Codex could not confirm automatic hook approval. Check Unity Gateway's PreToolUse "
     "handler in Desktop Settings > Hooks and retry ug chatgpt-desktop-smart-routing on."
 )
+_PRE_TOOL_USE_KEY_RE = re.compile(r"^([0-9]+):([0-9]+)$")
 
 
 @contextmanager
@@ -95,11 +97,11 @@ def _native_client(home):
                 output_stream.close()
 
 
-def _reviewable_hook(request, path, matcher, command):
+def _user_pre_tool_use_hooks(request, path) -> list[dict]:
     entries = request("hooks/list", {"cwds": [str(path.parent)]})["data"]
     if not isinstance(entries, list):
         raise RuntimeError("Invalid native hook inventory")
-    hooks = [
+    return [
         hook
         for entry in entries
         if isinstance(entry, dict) and not entry.get("errors")
@@ -110,9 +112,7 @@ def _reviewable_hook(request, path, matcher, command):
             and hook.get("sourcePath") == str(path)
             and hook.get("eventName") == "preToolUse"
             and hook.get("handlerType") == "command"
-            and hook.get("matcher") == matcher
-            and hook.get("command") == command
-            and hook.get("enabled") is True
+            and isinstance(hook.get("enabled"), bool)
             and hook.get("isManaged") is False
             and hook.get("trustStatus") in {"trusted", "untrusted", "modified"}
             and isinstance(hook.get("key"), str)
@@ -120,6 +120,16 @@ def _reviewable_hook(request, path, matcher, command):
             and isinstance(hook.get("currentHash"), str)
             and hook["currentHash"]
         )
+    ]
+
+
+def _reviewable_hook(request, path, matcher, command):
+    hooks = [
+        hook
+        for hook in _user_pre_tool_use_hooks(request, path)
+        if hook.get("matcher") == matcher
+        and hook.get("command") == command
+        and hook.get("enabled") is True
     ]
     if len(hooks) != 1:
         raise RuntimeError("Native Codex did not identify exactly one enabled UG handler")
@@ -162,7 +172,7 @@ def approve(path, matcher: str, command: str) -> None:
         raise RuntimeError(MANUAL_APPROVAL_GUIDANCE) from exc
 
 
-def _user_hook_state(request, config_path, key):
+def _read_user_hook_state(request, config_path) -> tuple[dict, str]:
     response = request("config/read", {"includeLayers": True})
     layers = response.get("layers") if isinstance(response, dict) else None
     if not isinstance(layers, list):
@@ -183,10 +193,208 @@ def _user_hook_state(request, config_path, key):
     state = hooks.get("state", {}) if isinstance(hooks, dict) else None
     if not isinstance(state, dict) or not isinstance(layer.get("version"), str):
         raise RuntimeError("Codex did not return the UG hook trust record")
+    return state, layer["version"]
+
+
+def _user_hook_state(request, config_path, key):
+    state, version = _read_user_hook_state(request, config_path)
     if key not in state:
         return None
     remaining = {name: value for name, value in state.items() if name != key}
-    return remaining, layer["version"]
+    return remaining, version
+
+
+def _parse_pre_tool_use_key(key: str, prefix: str) -> tuple[int, int] | None:
+    if not key.startswith(prefix):
+        return None
+    match = _PRE_TOOL_USE_KEY_RE.match(key[len(prefix) :])
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def _obsolete_hook_keys(
+    before_hooks: list[dict], path, obsolete: list[tuple[int, str, str]]
+) -> tuple[dict[tuple[int, str, str], str], str]:
+    default_prefix = f"{path}:pre_tool_use:"
+    matched: dict[tuple[int, str, str], str] = {}
+    prefix: str | None = None
+    for entry in obsolete:
+        group_index, matcher, command = entry
+        candidates = [
+            hook
+            for hook in before_hooks
+            if hook.get("matcher") == matcher and hook.get("command") == command
+        ]
+        if len(candidates) > 1:
+            suffix = f":{group_index}:0"
+            candidates = [hook for hook in candidates if hook["key"].endswith(suffix)]
+        if len(candidates) != 1:
+            raise RuntimeError("Native Codex did not identify exactly one obsolete UG handler")
+        key = candidates[0]["key"]
+        matched[entry] = key
+        suffix = f":{group_index}:0"
+        if prefix is None and key.startswith(f"{path}:") and key.endswith(suffix):
+            prefix = key[: -len(f"{group_index}:0")]
+    return matched, prefix or default_prefix
+
+
+def _expected_shifted_hooks(
+    before_hooks: list[dict], prefix: str, shifted_groups: dict[int, int]
+) -> dict[str, tuple[str, str, bool]]:
+    expected: dict[str, tuple[str, str, bool]] = {}
+    for hook in before_hooks:
+        parsed = _parse_pre_tool_use_key(hook["key"], prefix)
+        if parsed is None:
+            continue
+        old_group_index, hook_index = parsed
+        if old_group_index in shifted_groups:
+            new_key = f"{prefix}{shifted_groups[old_group_index]}:{hook_index}"
+            expected[new_key] = (hook["currentHash"], hook["trustStatus"], hook["enabled"])
+    return expected
+
+
+def _rewrite_pre_tool_use_state(
+    state: dict,
+    *,
+    prefix: str,
+    obsolete_keys: set[str],
+    obsolete_indices: set[int],
+    shifted_groups: dict[int, int],
+) -> dict:
+    updated: dict = {}
+    for key, value in state.items():
+        if key in obsolete_keys:
+            continue
+        parsed = _parse_pre_tool_use_key(key, prefix)
+        if parsed is None:
+            updated[key] = value
+            continue
+        old_group_index, hook_index = parsed
+        if old_group_index in obsolete_indices:
+            continue
+        if old_group_index in shifted_groups:
+            new_key = f"{prefix}{shifted_groups[old_group_index]}:{hook_index}"
+            updated[new_key] = value
+        else:
+            updated[key] = value
+    return updated
+
+
+def _rollback_hook_state(request, config_path, old_state: dict, written_version) -> None:
+    params = {
+        "keyPath": "hooks.state",
+        "value": old_state,
+        "mergeStrategy": "replace",
+        "filePath": str(config_path),
+    }
+    if isinstance(written_version, str):
+        params["expectedVersion"] = written_version
+    try:
+        request("config/value/write", params)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        pass
+
+
+def _verify_reconciled_hooks(
+    request,
+    path,
+    *,
+    obsolete_keys: dict[tuple[int, str, str], str],
+    expected_shifted: dict[str, tuple[str, str, bool]],
+) -> None:
+    after_hooks = _user_pre_tool_use_hooks(request, path)
+    after_by_key = {hook["key"]: hook for hook in after_hooks}
+
+    for new_key, (expected_hash, expected_status, expected_enabled) in expected_shifted.items():
+        hook = after_by_key.get(new_key)
+        if (
+            hook is None
+            or hook["currentHash"] != expected_hash
+            or hook["trustStatus"] != expected_status
+            or hook["enabled"] is not expected_enabled
+        ):
+            raise RuntimeError("Codex did not confirm shifted hook trust state")
+
+    for entry, old_key in obsolete_keys.items():
+        if old_key in expected_shifted:
+            continue
+        _, matcher, command = entry
+        hook = after_by_key.get(old_key)
+        if hook is None:
+            continue
+        if (hook.get("matcher") == matcher and hook.get("command") == command) or hook[
+            "trustStatus"
+        ] == "trusted":
+            raise RuntimeError("Codex did not confirm hook approval cleanup")
+
+
+@contextmanager
+def reconcile_pre_tool_use(
+    path,
+    obsolete: list[tuple[int, str, str]],
+    shifted_groups: dict[int, int],
+):
+    """Drop obsolete UG trust records and re-key shifted PreToolUse records around a hooks write."""
+    body_failed = False
+    try:
+        with _native_client(path.parent) as request:
+            before_hooks = _user_pre_tool_use_hooks(request, path)
+            obsolete_keys, prefix = _obsolete_hook_keys(before_hooks, path, obsolete)
+            obsolete_indices = {group_index for group_index, _, _ in obsolete}
+            expected_shifted = _expected_shifted_hooks(before_hooks, prefix, shifted_groups)
+            config_path = path.parent / "config.toml"
+            old_state, version = _read_user_hook_state(request, config_path)
+            new_state = _rewrite_pre_tool_use_state(
+                old_state,
+                prefix=prefix,
+                obsolete_keys=set(obsolete_keys.values()),
+                obsolete_indices=obsolete_indices,
+                shifted_groups=shifted_groups,
+            )
+            wrote_state = False
+            written_version = None
+            if new_state != old_state:
+                result = request(
+                    "config/value/write",
+                    {
+                        "keyPath": "hooks.state",
+                        "value": new_state,
+                        "mergeStrategy": "replace",
+                        "filePath": str(config_path),
+                        "expectedVersion": version,
+                    },
+                )
+                if result.get("status") != "ok":
+                    raise RuntimeError("Codex did not confirm hook approval cleanup")
+                wrote_state = True
+                written_version = result.get("version")
+            try:
+                yield
+            except BaseException:
+                body_failed = True
+                if wrote_state:
+                    _rollback_hook_state(request, config_path, old_state, written_version)
+                raise
+            _verify_reconciled_hooks(
+                request,
+                path,
+                obsolete_keys=obsolete_keys,
+                expected_shifted=expected_shifted,
+            )
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+        subprocess.TimeoutExpired,
+    ) as exc:
+        if body_failed:
+            raise
+        raise RuntimeError(
+            "Codex could not remove the UG hook's trust record. Check Desktop Settings > Hooks."
+        ) from exc
 
 
 def forget(path, matcher: str, command: str) -> None:

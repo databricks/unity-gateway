@@ -101,4 +101,4 @@ path = "hooks.state"
 class = "conditionally_reserved"
 feature = "smart_routing"
 in_managed_file = false
-note = "Native hook trust is scoped to a handler hash; UG removes only its own Desktop handler record."
+note = "Native hook trust is scoped to a handler hash; UG removes only its own Desktop handler record and re-keys later PreToolUse handler records whose position shifts."

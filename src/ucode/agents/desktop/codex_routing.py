@@ -170,42 +170,78 @@ def _sync_user_hook(group: dict | None) -> bool:
             if not isinstance(hooks, dict) or not isinstance(hooks.get("PreToolUse", []), list):
                 raise RuntimeError(f"Cannot safely update malformed hooks at {path}.")
             groups = hooks.get("PreToolUse", [])
-            owned = [item for item in groups if _owned_group(item) or _legacy_owned_group(item)]
-            kept = [item for item in groups if item not in owned]
+            owned_indices = [
+                index
+                for index, item in enumerate(groups)
+                if _owned_group(item) or _legacy_owned_group(item)
+            ]
+            owned_set = set(owned_indices)
+            kept_indexed = [
+                (index, item) for index, item in enumerate(groups) if index not in owned_set
+            ]
+            kept = [item for _, item in kept_indexed]
             if group is not None:
                 if _MODULE in json.dumps(kept):
                     raise RuntimeError(f"Review the modified Desktop routing hook at {path}.")
-                if group in groups and len(groups) == len(kept) + 1:
+                if len(owned_indices) == 1 and groups[owned_indices[0]] == group:
                     return False
                 kept.append(group)
-            errors = []
-            obsolete = owned if group is None else [item for item in owned if item != group]
-            if obsolete:
-                from ucode.agents.desktop import codex_hook_approval
+            if groups == kept:
+                return False
 
-                for item in obsolete:
-                    hook = item["hooks"][0]
-                    command_key = "command_windows" if sys.platform == "win32" else "command"
-                    try:
-                        codex_hook_approval.forget(path, item["matcher"], hook[command_key])
-                    except (OSError, RuntimeError, ValueError) as exc:
-                        errors.append(exc)
-            changed = groups != kept
-            if changed:
-                if kept:
-                    doc.setdefault("hooks", {})["PreToolUse"] = kept
-                else:
-                    hooks.pop("PreToolUse", None)
-                    if not hooks:
-                        doc.pop("hooks", None)
+            if kept:
+                doc.setdefault("hooks", {})["PreToolUse"] = kept
+            else:
+                hooks.pop("PreToolUse", None)
+                if not hooks:
+                    doc.pop("hooks", None)
+
+            def write_hooks() -> None:
                 if _read_hooks(path) != before:
                     raise RuntimeError("Codex hooks changed during setup. Retry configure.")
                 config_io.atomic_write_json(path, doc)
-            if errors:
-                raise RuntimeError(
-                    "Could not clear Codex Desktop hook approval state."
-                ) from errors[0]
-            return changed
+
+            new_ug_index = len(kept_indexed) if group is not None else None
+            keep_owned_index = (
+                new_ug_index
+                if new_ug_index is not None
+                and new_ug_index in owned_set
+                and groups[new_ug_index] == group
+                else None
+            )
+            command_key = "command_windows" if sys.platform == "win32" else "command"
+            obsolete = [
+                (index, groups[index]["matcher"], groups[index]["hooks"][0][command_key])
+                for index in owned_indices
+                if index != keep_owned_index
+            ]
+            shifted_groups = {
+                old_index: new_index
+                for new_index, (old_index, _) in enumerate(kept_indexed)
+                if old_index != new_index
+            }
+            if not obsolete:
+                write_hooks()
+                return True
+
+            if _read_hooks(path) != before:
+                raise RuntimeError("Codex hooks changed during setup. Retry configure.")
+
+            from ucode.agents.desktop import codex_hook_approval
+
+            write_attempted = False
+            try:
+                with codex_hook_approval.reconcile_pre_tool_use(path, obsolete, shifted_groups):
+                    write_attempted = True
+                    write_hooks()
+            except (OSError, RuntimeError, ValueError) as exc:
+                if write_attempted:
+                    raise
+                if not shifted_groups:
+                    # No user group shifts position, so removing UG's group preserves user trust.
+                    write_hooks()
+                raise RuntimeError("Could not clear Codex Desktop hook approval state.") from exc
+            return True
         finally:
             release_file_lock(lock)
 
