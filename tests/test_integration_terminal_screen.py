@@ -12,7 +12,36 @@ import pyte
 import pytest
 
 from tests.integration.utils.harness import UserSession
+from tests.integration.utils.model_discovery import codex_model_in_picker
 from tests.integration.utils.terminal import AgentTerminal, TerminalProcess, TerminalScreen
+
+
+def test_choose_uses_codex_model_matcher_without_selecting_a_similar_name():
+    class Menu:
+        choose = TerminalProcess.choose
+        selected_line = TerminalProcess.selected_line
+
+        def __init__(self):
+            self.visible = "Select Model and Effort\n› 1. GPT-6 Luna Pro  other"
+            self.sent = []
+
+        def wait_for(self, predicate, description, **kwargs):
+            assert predicate(self.visible), description
+
+        def send(self, keys, reason):
+            self.sent.append(keys)
+            if keys == "\x1b[B":
+                self.visible = "Select Model and Effort\n› 2. GPT-6 Luna  target"
+            else:
+                self.visible = "closed"
+
+    menu = Menu()
+    menu.choose(
+        "Select",
+        "GPT-6-Luna",
+        matches=lambda row: codex_model_in_picker(row, "system.ai.gpt-6-luna", "GPT-6-Luna"),
+    )
+    assert menu.sent == ["\x1b[B", "\r"]
 
 
 @pytest.mark.parametrize("fail", [False, True])

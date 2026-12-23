@@ -488,7 +488,7 @@ class TerminalProcess:
             "",
         )
 
-    def choose(self, prompt, label):
+    def choose(self, prompt, label, *, matches=None):
         """Navigate the visible menu with arrow keys; never write its saved state."""
         self.wait_for(
             lambda text: prompt in text and self.selected_line(after=prompt), prompt, timeout=120
@@ -496,7 +496,7 @@ class TerminalProcess:
         visited = set()
         for _ in range(100):
             current = self.selected_line(after=prompt)
-            if label in current:
+            if matches(current) if matches is not None else label in current:
                 self.send("\r", f"choose {label}")
                 self.wait_for(
                     lambda text, before=current: (

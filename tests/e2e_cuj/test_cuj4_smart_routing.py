@@ -17,6 +17,7 @@ from tests.integration.utils.evidence import (
     is_child_session,
     read_jsonl,
 )
+from tests.integration.utils.model_discovery import codex_model_in_picker
 from ucode.smart_routing import codex_first_prompt_util, orchestrator, routing
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
@@ -574,7 +575,28 @@ class TestCujAutoModelPicker(BaseCujTest):
                     request.path == ROUTING_PATH for request in recorder.requests_after(checkpoint)
                 )
                 tui.submit("/model")
-                tui.choose("Select", alternate_label)
+                tui.wait_for(
+                    lambda screen: codex_model_in_picker(
+                        screen.rpartition("Select Model and Effort")[2], alternate, alternate_label
+                    ),
+                    "alternate model in the native picker",
+                )
+                matching_rows = [
+                    line
+                    for line in tui.visible.rpartition("Select Model and Effort")[2].splitlines()
+                    if codex_model_in_picker(line, alternate, alternate_label)
+                ]
+                assert len(matching_rows) == 1, matching_rows
+                assert [
+                    row["model"]
+                    for row in catalog
+                    if codex_model_in_picker(matching_rows[0], row["model"], row["displayName"])
+                ] == [alternate], matching_rows
+                tui.choose(
+                    "Select",
+                    alternate_label,
+                    matches=lambda line: codex_model_in_picker(line, alternate, alternate_label),
+                )
                 tui.wait_for(
                     lambda screen: (
                         "Select Reasoning Level" in screen or "smart router off" in screen.lower()

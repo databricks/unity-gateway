@@ -170,6 +170,24 @@ def test_codex_picker_matches_model_only_in_numbered_rows(cursor, label):
     assert codex_model_in_picker(screen, "catalog.models.gpt_luna", "GPT Luna")
 
 
+def test_codex_picker_matches_native_spaced_label_to_hyphenated_catalog_name():
+    assert codex_model_in_picker(
+        "  › 3. GPT-6 Luna      Fast and affordable model for easier tasks.",
+        "system.ai.gpt-6-luna",
+        "GPT-6-Luna",
+    )
+    assert not codex_model_in_picker(
+        "  › 3. GPT-6 Luna Pro  Fast and affordable model for easier tasks.",
+        "system.ai.gpt-6-luna",
+        "GPT-6-Luna",
+    )
+    assert not codex_model_in_picker(
+        "  › 3. Other  GPT-6 Luna is mentioned in the description.",
+        "system.ai.gpt-6-luna",
+        "GPT-6-Luna",
+    )
+
+
 @pytest.mark.parametrize(
     "screen",
     [
@@ -182,6 +200,17 @@ def test_codex_picker_matches_model_only_in_numbered_rows(cursor, label):
 )
 def test_codex_picker_rejects_nonrows_and_different_model_ids(screen):
     assert not codex_model_in_picker(screen, "catalog.models.gpt_luna", "GPT Luna")
+
+
+def test_codex_picker_inventory_accepts_spaced_names_but_rejects_ambiguity():
+    screen = "Select Model and Effort\n  1. GPT-6 Luna  Fast model"
+    assert_picker_inventory(screen, "codex", {"system.ai.gpt-6-luna": "GPT-6-Luna"})
+    with pytest.raises(AssertionError, match="ambiguous"):
+        assert_picker_inventory(
+            screen,
+            "codex",
+            {"model.one": "GPT-6-Luna", "model.two": "GPT-6 Luna"},
+        )
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])

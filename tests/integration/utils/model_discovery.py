@@ -137,7 +137,18 @@ def claude_system_model_ids(models: list[dict]) -> list[str]:
 def codex_model_in_picker(screen: str, model_id: str, display_name: str) -> bool:
     """Match native numbered picker rows, not banners, prompt text, or footers."""
     rows = re.findall(r"(?m)^[ \t]*(?:[❯›>][ \t]*)?\d+[.)][ \t]+([^\n]+)$", screen)
-    return any(_picker_row_matches(row, model_id, display_name) for row in rows)
+    return any(_codex_picker_row_matches(row, model_id, display_name) for row in rows)
+
+
+def _codex_picker_row_matches(label: str, model_id: str, display_name: str | None) -> bool:
+    # Codex can render a catalog name's hyphens as spaces in its native model picker.
+    title = re.split(r"[ \t]{2,}", label.strip(), maxsplit=1)[0].removesuffix(" (current)")
+    normalized_title = re.sub(r"[-\s]+", "", title)
+    return any(
+        normalized_title == re.sub(r"[-\s]+", "", candidate)
+        for candidate in (model_id, display_name)
+        if candidate
+    )
 
 
 def _picker_row_matches(label: str, model_id: str, display_name: str | None) -> bool:
@@ -175,7 +186,11 @@ def assert_picker_inventory(
         matched = {
             model
             for model, display_name in display_names.items()
-            if _picker_row_matches(label, model, display_name)
+            if (
+                _codex_picker_row_matches(label, model, display_name)
+                if agent == "codex"
+                else _picker_row_matches(label, model, display_name)
+            )
         }
         assert len(matched) == 1, (
             f"Unmatched or ambiguous {agent} picker row {label!r}: {sorted(matched)}"
