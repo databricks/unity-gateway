@@ -4180,11 +4180,9 @@ def codex_router_hook_cmd(
         catalog_is_bundled,
         is_spawn_agent_tool,
         record_session_start,
-        record_subagent_result,
-        record_subagent_start,
+        record_subagent_hook_output,
         route_pre_tool_use,
     )
-    from ucode.smart_routing.routing import subagent_hook_output
 
     if not enabled and event != "route-subagent":
         return
@@ -4192,12 +4190,7 @@ def codex_router_hook_cmd(
         record_session_start(payload)
         return
     if event in ("record-subagent", "record-subagent-result"):
-        record = (
-            record_subagent_start(payload)
-            if event == "record-subagent"
-            else record_subagent_result(payload)
-        )
-        output = subagent_hook_output(record, agent_name="Codex", show_model=show_subagent_model)
+        output = record_subagent_hook_output(event, payload, environment)
         if output is not None:
             sys.stdout.write(json.dumps(output))
         # Missing child identity or model evidence cannot verify routing.

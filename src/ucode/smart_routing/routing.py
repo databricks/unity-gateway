@@ -923,7 +923,7 @@ def _select_route(
     pick that was not offered is rejected. Returns ``(decision, error)``; a
     failed call yields ``(None, reason)`` so callers can fail open.
     """
-    # Local audit hooks also import this module; workspace UI belongs to network calls.
+    # Import cost, not a cycle: ucode.workspace loads the UI stack the audit hook skips.
     from ucode.workspace import workspace_headers
 
     metrics.annotate(routing_trigger=metrics.routing_trigger())
@@ -1360,6 +1360,12 @@ def subagent_hook_output(
     return None
 
 
+# Each hook reads under the 1 s audit lock and the files only shrink on revert, so
+# correlation reads only the newest rows; a spawn's decision, start and result are recent.
+# ponytail: an older decision stays unknown; prune per session if one call outlives the window.
+AUDIT_READ_WINDOW_BYTES = 4 * 1024 * 1024
+
+
 def audit_lock_path(audit_path: Path) -> Path:
     return audit_path.with_suffix(".lock")
 
@@ -1374,7 +1380,9 @@ def _record_subagent_event(
             acquire_exclusive_file_lock(lock, timeout=1.0)
             try:
                 _correlate_subagent_event(
-                    record, _read_jsonl(decisions_path), _read_jsonl(audit_path)
+                    record,
+                    _read_jsonl(decisions_path, max_bytes=AUDIT_READ_WINDOW_BYTES),
+                    _read_jsonl(audit_path, max_bytes=AUDIT_READ_WINDOW_BYTES),
                 )
                 _append_jsonl(audit_path, record)
             finally:
@@ -1534,9 +1542,15 @@ def _selected_model(payload: Any) -> str | None:
     return model if isinstance(model, str) and model else None
 
 
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+def _read_jsonl(path: Path, *, max_bytes: int | None = None) -> list[dict[str, Any]]:
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        with path.open("rb") as handle:
+            if max_bytes is not None and handle.seek(0, os.SEEK_END) > max_bytes:
+                handle.seek(-max_bytes, os.SEEK_END)
+                handle.readline()  # Drop the row the window starts inside.
+            else:
+                handle.seek(0)
+            lines = handle.read().decode("utf-8").splitlines()
     except OSError:
         return []
     records = []

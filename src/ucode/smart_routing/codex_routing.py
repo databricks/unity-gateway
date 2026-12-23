@@ -372,6 +372,21 @@ def record_subagent_result(payload: dict[str, Any]) -> dict[str, Any] | None:
     return routing.record_subagent_result(DECISIONS_PATH, AUDIT_PATH, payload)
 
 
+def record_subagent_hook_output(
+    event: str, payload: dict[str, Any], environment: Mapping[str, str]
+) -> dict[str, str] | None:
+    from ucode.smart_routing.config import subagent_model_visible
+
+    record = (
+        record_subagent_start(payload)
+        if event == "record-subagent"
+        else record_subagent_result(payload)
+    )
+    return routing.subagent_hook_output(
+        record, agent_name="Codex", show_model=subagent_model_visible(environment)
+    )
+
+
 def clear_routing_artifacts() -> None:
     """Remove ucode-owned routing canary, audit, lock, and decision files."""
     routing.clear_artifacts(

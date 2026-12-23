@@ -305,6 +305,57 @@ def test_result_does_not_guess_an_unknown_or_duplicate_call(tmp_path, identity):
     assert "decision_id" not in record
 
 
+def test_correlation_reads_only_the_newest_audit_rows(tmp_path):
+    decisions, audit = tmp_path / "decisions.jsonl", tmp_path / "audit.jsonl"
+    _decision(decisions, "old")
+    filler = json.dumps({"session_id": "other", "task_name": "x" * 1000}) + "\n"
+    rows = routing.AUDIT_READ_WINDOW_BYTES // len(filler) + 1
+    with decisions.open("a", encoding="utf-8") as handle:
+        handle.write(filler * rows)
+    _decision(decisions, "new")
+
+    def result(call_id):
+        return routing.record_subagent_result(
+            decisions,
+            audit,
+            {
+                "hook_event_name": "PostToolUse",
+                "session_id": "parent",
+                "tool_use_id": call_id,
+                "tool_response": {"agentId": call_id, "resolvedModel": "routed-model"},
+            },
+        )
+
+    # A call older than the window stays unknown rather than slowing every locked hook.
+    assert "decision_id" not in result("old")
+    assert result("new")["matches_router_decision"] is True
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_codex_hook_output_matches_the_claude_wrapper(tmp_path, monkeypatch, visible):
+    from ucode.smart_routing import codex_routing
+
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+    monkeypatch.setattr(codex_routing, "AUDIT_PATH", tmp_path / "audit.jsonl")
+    _decision(codex_routing.DECISIONS_PATH, "call")
+    output = codex_routing.record_subagent_hook_output(
+        "record-subagent-result",
+        {
+            "hook_event_name": "PostToolUse",
+            "session_id": "parent",
+            "tool_use_id": "call",
+            "tool_name": "spawn_agent",
+            "tool_response": {"agentId": "child", "resolvedModel": "routed-model"},
+        },
+        {} if visible else {"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "0"},
+    )
+    assert output == (
+        {"systemMessage": "Smart Routing verified. Subagent is using routed-model."}
+        if visible
+        else None
+    )
+
+
 def test_result_never_uses_the_parent_model_as_the_child_model(tmp_path):
     decisions, audit = tmp_path / "decisions.jsonl", tmp_path / "audit.jsonl"
     _decision(decisions, "call")
