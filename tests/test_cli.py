@@ -1212,16 +1212,16 @@ class TestSubcommandRouting:
 
     @pytest.mark.parametrize("tool", ["codex", "claude"])
     @pytest.mark.parametrize(
-        ("tool_args", "explicit_prompt", "model", "provider", "expected"),
+        ("tool_args", "explicit_prompt", "model", "provider", "codex_expected", "claude_expected"),
         [
-            ([], False, None, None, True),
-            (["fix this"], True, None, None, True),
-            (["fix this"], False, None, None, False),
-            (["update"], False, None, None, False),
+            ([], False, None, None, True, True),
+            (["fix this"], True, None, None, True, True),
+            (["fix this"], False, None, None, True, False),
+            (["update"], False, None, None, False, False),
         ],
     )
-    def test_codex_and_claude_share_smart_routing_policy(
-        self, tool, tool_args, explicit_prompt, model, provider, expected
+    def test_agent_smart_routing_launch_policy(
+        self, tool, tool_args, explicit_prompt, model, provider, codex_expected, claude_expected
     ):
         options = cli_mod._launch_options(
             tool,
@@ -1232,13 +1232,14 @@ class TestSubcommandRouting:
             provider=provider,
         )
 
+        expected = codex_expected if tool == "codex" else claude_expected
         assert options.launch_smart_routing is expected
 
     @pytest.mark.parametrize(
         ("tool_args", "expected"),
         [
             (["app-server", "--listen", "ws://127.0.0.1:1"], True),
-            (["-c", "a=1", "exec", "fix this"], False),
+            (["-c", "a=1", "exec", "fix this"], True),
         ],
     )
     def test_codex_app_server_launch_routes(self, tool_args, expected):
@@ -1252,6 +1253,30 @@ class TestSubcommandRouting:
         )
 
         assert options.launch_smart_routing is expected
+
+    @pytest.mark.parametrize(
+        "defaults",
+        [["-c", "model=x"], ["-p", "team"], ["--profile=team"], ["-mx"], ["--model", "x"]],
+    )
+    def test_codex_server_defaults_do_not_pin_client_threads(self, monkeypatch, defaults):
+        monkeypatch.delenv(CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR, raising=False)
+        monkeypatch.setenv(
+            "SMART_ROUTER_CONFIG_VERSION", smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0
+        )
+
+        def routed(args):
+            return cli_mod._launch_options(
+                "codex",
+                args,
+                smart_routing_enabled=True,
+                explicit_prompt=False,
+                user_pinned_model=cli_mod.explicit_model_arg_value(args),
+                provider=None,
+            ).launch_smart_routing
+
+        assert routed([*defaults, "app-server"])
+        assert not routed(defaults)
+        assert not routed([*defaults, "app-server", "generate-ts"])
 
     @pytest.mark.parametrize(("tool", "expected"), [("claude", True), ("codex", True)])
     def test_provider_routing_is_supported_for_claude_and_codex(self, tool, expected):
@@ -1730,6 +1755,18 @@ class TestSubcommandRouting:
             ("codex", ["--disable-smart-routing"], {}, False, False, False),
             ("codex", ["--disable-smart-routing"], {}, True, False, False),
             ("codex", ["--enable-smart-routing", "app"], {}, False, False, False),
+            ("codex", ["resume", "--last"], {}, True, False, True),
+            ("codex", ["--disable-smart-routing", "resume", "--last"], {}, True, False, False),
+            ("codex", ["--", "--add-dir=/work"], {}, True, False, True),
+            ("codex", ["--enable-smart-routing", "--", "--add-dir=/work"], {}, False, False, True),
+            (
+                "codex",
+                ["--", "--add-dir=/work"],
+                {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"},
+                False,
+                False,
+                True,
+            ),
             ("claude", ["--enable-smart-routing"], {}, False, False, True),
             ("claude", [], {}, True, False, True),
         ],
@@ -1743,6 +1780,11 @@ class TestSubcommandRouting:
             "codex-disable-flag",
             "codex-disable-flag-over-managed",
             "codex-native-subcommand",
+            "codex-managed-resume",
+            "codex-managed-resume-opt-out",
+            "codex-managed-add-dir",
+            "codex-enabled-add-dir",
+            "codex-legacy-add-dir",
             "claude-enable-flag",
             "claude-managed-default",
         ],
@@ -1829,6 +1871,9 @@ class TestSubcommandRouting:
             ["--remote", "ws://127.0.0.1:1"],
             ["--remote=ws://127.0.0.1:1"],
             ["--model", "gpt-6.2-astra", "--help"],
+            ["resume", "--help"],
+            ["fork", "--remote", "ws://127.0.0.1:1"],
+            ["--add-dir", "/tmp", "review"],
         ],
     )
     def test_codex_utility_options_do_not_enable_routing(self, monkeypatch, native_args):
@@ -1840,8 +1885,9 @@ class TestSubcommandRouting:
         assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False
 
     @pytest.mark.parametrize("subcommand", ["exec", "review", "app"])
-    def test_codex_model_before_subcommand_does_not_enable_routing(self, monkeypatch, subcommand):
+    def test_codex_model_before_subcommand_routes_only_exec(self, monkeypatch, subcommand):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ORCH_V0)
+        monkeypatch.setattr(cli_mod.codex_agent, "minimum_version_error", lambda **kw: None)
         with (
             _launch_policy_patches(None) as calls,
             patch("ucode.cli.redirect_output_to_stderr"),
@@ -1849,7 +1895,9 @@ class TestSubcommandRouting:
             result = runner.invoke(app, ["codex", "--", "--model", "gpt-6.2-astra", subcommand])
 
         assert result.exit_code == 0, result.output
-        assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False
+        assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is (
+            subcommand == "exec"
+        )
 
     @pytest.mark.parametrize(
         "launch_args",
@@ -1857,8 +1905,27 @@ class TestSubcommandRouting:
             ["-c", "developer_instructions=isaac guidance"],
             ["--", "-c", "developer_instructions=isaac guidance"],
             ["--", "--config=developer_instructions=isaac guidance", "--search"],
+            ["resume"],
+            [
+                "--dangerously-bypass-hook-trust",
+                "--",
+                "-c",
+                "developer_instructions=isaac",
+                "resume",
+                "session-name",
+            ],
+            ["--", "fork", "--last"],
+            ["--", "--add-dir", "/tmp", "--add-dir", "/work"],
         ],
-        ids=["isaac-config", "forwarded-config", "config-and-search"],
+        ids=[
+            "isaac-config",
+            "forwarded-config",
+            "config-and-search",
+            "resume",
+            "isaac-resume",
+            "fork",
+            "add-dirs",
+        ],
     )
     def test_codex_native_options_keep_subagent_routing(self, monkeypatch, launch_args):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ORCH_V0)
@@ -1867,6 +1934,26 @@ class TestSubcommandRouting:
 
         assert result.exit_code == 0, result.output
         assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is True
+
+    @pytest.mark.parametrize(
+        "version",
+        [
+            smart_routing_config.SUBAGENT_AUTO_V0,
+            smart_routing_config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL,
+            smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
+        ],
+    )
+    @pytest.mark.parametrize("prompt", [[], ["fix this"]])
+    def test_codex_worktree_warns_and_keeps_native_unrouted_launch(
+        self, monkeypatch, version, prompt
+    ):
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
+        with _launch_policy_patches(None) as calls:
+            result = runner.invoke(app, ["codex", "--", "--worktree", *prompt])
+
+        assert result.exit_code == 0, result.output
+        assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False
+        assert "--worktree preparation" in result.output
 
     def test_bare_launch_keeps_a_known_version_over_managed_smart_routing(self, monkeypatch):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ONLY_V0)
@@ -3025,7 +3112,7 @@ class TestManagedConfigLaunchSourceGuard:
             ["--enable-smart-routing", "--", "exec", "-m", "main.team.chatgpt", "hi"],
             ["main.team.chatgpt"],
             False,
-            {"relay"},
+            {"relay", "warning"},
         ),
         (
             [],
@@ -13643,6 +13730,77 @@ class TestChildStdoutLaunch:
 
         monkeypatch.setattr(runner, "isolation", isolation)
 
+    @pytest.mark.parametrize(
+        "preset,installed,managed_enabled",
+        [
+            (smart_routing_config.SUBAGENT_AUTO_V0, "0.179.0", False),
+            (smart_routing_config.SUBAGENT_AUTO_V0, "0.179.0", True),
+            (smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0, "0.179.0", False),
+            (smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0, "0.179.0", True),
+            (None, "0.179.0", False),
+            (smart_routing_config.SUBAGENT_ORCH_V0, "0.170.0", False),
+            (smart_routing_config.SUBAGENT_ORCH_V0, "0.170.0", True),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "args", [["exec", "--json", "-"], ["exec", "resume", "--last", "next"]]
+    )
+    def test_unavailable_exec_routing_warns_and_preserves_native_io(
+        self, monkeypatch, tmp_path, capfd, preset, installed, managed_enabled, args
+    ):
+        codex = cli_mod.codex_agent
+        if preset is None:
+            monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+        else:
+            monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", preset)
+        managed = {"enabled_agents": {"codex": {"smart_routing_enabled": managed_enabled}}}
+        profile = tmp_path / "ucode.config.toml"
+        profile.write_text('model_provider = "Databricks"\n')
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", profile)
+        monkeypatch.setattr(codex, "agent_version", lambda *a, **kw: installed)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
+        monkeypatch.setattr(codex, "_launch_token", lambda *a: "synthetic-token")
+        monkeypatch.setattr(
+            codex, "use_model_service_relay", lambda *a, **kw: codex.LaunchAuth(False, False, None)
+        )
+        monkeypatch.setattr(
+            agents, "ensure_minimum_version", lambda *a, **kw: pytest.fail("upgrade prompt")
+        )
+        monkeypatch.setattr(
+            codex, "_launch_smart_routing", lambda *a, **kw: pytest.fail("routed fallback")
+        )
+        child_output = b'{"type":"native-result"}\n'
+
+        def native(argv):
+            assert argv[-len(args) :] == args
+            assert sys.stdin.read() == "piped prompt\n"
+            assert not cli_mod.smart_routing_v2.smart_routing_enabled(
+                None, default=False, agent="codex"
+            )
+            assert not any("hooks." in a or "smart_router_recipe_name" in a for a in argv)
+            os.write(1, child_output)
+            raise SystemExit(7)
+
+        monkeypatch.setattr(codex, "exec_or_spawn", native)
+        launch_agent = cli_mod.launch_agent
+        with _launch_policy_patches(managed) as calls:
+            calls["launch"].side_effect = launch_agent
+            result = runner.invoke(app, ["codex", "--", *args], input="piped prompt\n")
+        captured = capfd.readouterr()
+        assert result.exit_code == 7, result.output
+        assert captured.out == child_output.decode()
+        assert result.stdout == ""
+        assert "without smart routing" in " ".join(_strip_ansi(result.stderr).split())
+
+    def test_managed_exec_default_overrides_legacy_first_prompt_flag(self, monkeypatch):
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+        managed = {"enabled_agents": {"codex": {"smart_routing_enabled": True}}}
+        monkeypatch.setattr(cli_mod.codex_agent, "minimum_version_error", lambda **kw: None)
+        with _launch_policy_patches(managed) as calls:
+            result = runner.invoke(app, ["codex", "--", "exec", "--json", "task"])
+        assert result.exit_code == 0, result.output
+        assert calls["launch"].call_args.kwargs["options"].launch_smart_routing
+
     @pytest.mark.parametrize("separator", [[], ["--"]], ids=["direct", "separator"])
     @pytest.mark.parametrize(
         ("tool", "tool_args", "display"),
@@ -15646,3 +15804,138 @@ class TestExternalCodexConfigCatalog:
         config.write_text("")
         monkeypatch.setattr(cli_mod.codex_agent, "codex_system_config_path", lambda: None)
         assert cli_mod.codex_agent._catalog_supplied_below_launch(args)
+
+
+class TestCodexInteractiveInitialPrompts:
+    @pytest.mark.parametrize("word, routed", [("refactor", True), ("future-command", False)])
+    def test_first_launch_discovers_commands_after_install(
+        self, tmp_path, monkeypatch, word, routed
+    ):
+        import shutil
+
+        from tests.conftest import isolate_cli_env, write_fake_executable
+        from ucode import codex_prompt
+
+        isolate_cli_env(monkeypatch, tmp_path)
+        monkeypatch.setattr(codex_prompt.subprocess_cross_os, "shutil", shutil)
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ORCH_V0)
+        monkeypatch.setattr(cli_mod.codex_agent, "agent_version", lambda *_a: "0.179.0")
+
+        def install(*args, **kwargs):
+            write_fake_executable(
+                tmp_path,
+                "codex",
+                'assert sys.argv[1:] == ["--help"]\n'
+                'print("Commands:\\n  future-command  Example\\n\\nArguments:")',
+            )
+
+        before = _routing_env()
+        codex_prompt._native_commands.cache_clear()
+        try:
+            with _launch_policy_patches(None) as calls:
+                cli_mod.ensure_bootstrap_dependencies.side_effect = install
+                result = runner.invoke(app, ["codex", "--", word])
+            assert result.exit_code == 0, result.output
+            launch = calls["launch"].call_args
+            assert launch.args[2] == [word]
+            assert launch.kwargs["options"].launch_smart_routing is routed
+            assert _routing_env() == before
+        finally:
+            codex_prompt._native_commands.cache_clear()
+
+    @pytest.mark.parametrize(
+        "args,forwarded",
+        [
+            (["summarize the diff"], ["summarize the diff"]),
+            (["--", "summarize the diff"], ["summarize the diff"]),
+            (
+                ["--", "--dangerously-bypass-hook-trust", "--approve-for-me", "summarize the diff"],
+                ["--dangerously-bypass-hook-trust", "--approve-for-me", "summarize the diff"],
+            ),
+            (
+                ["--dangerously-bypass-hook-trust", "--", "summarize the diff"],
+                ["--dangerously-bypass-hook-trust", "summarize the diff"],
+            ),
+            (
+                [
+                    "--dangerously-bypass-hook-trust",
+                    "-c",
+                    "developer_instructions=isaac",
+                    "--",
+                    "summarize the diff",
+                ],
+                [
+                    "--dangerously-bypass-hook-trust",
+                    "-c",
+                    "developer_instructions=isaac",
+                    "summarize the diff",
+                ],
+            ),
+            (["--", "--add-dir=/work", "initial prompt"], ["--add-dir=/work", "initial prompt"]),
+            (["--", "--", "exec"], ["--", "exec"]),
+            (["--", "--", "--help"], ["--", "--help"]),
+        ],
+    )
+    @pytest.mark.parametrize("disabled", [False, True])
+    def test_real_launch_options_preserve_prompt_and_routing(
+        self, monkeypatch, args, forwarded, disabled
+    ):
+        version = smart_routing_config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
+        monkeypatch.setattr(cli_mod.codex_agent, "agent_version", lambda *_a: "0.179.0")
+        before = _routing_env()
+        with _launch_policy_patches(None) as calls:
+            result = runner.invoke(
+                app, ["codex", *(["--disable-smart-routing"] if disabled else []), *args]
+            )
+        assert result.exit_code == 0, result.output
+        launch = calls["launch"].call_args
+        assert launch.args[2] == forwarded
+        assert launch.kwargs["options"].launch_smart_routing is (not disabled)
+        assert _routing_env() == before
+
+    @pytest.mark.parametrize(
+        "command", ["exec", "e", "review", "app", "doctor", "help", "resume", "fork"]
+    )
+    def test_ug_separator_does_not_turn_native_command_into_prompt(self, monkeypatch, command):
+        monkeypatch.setenv(
+            "SMART_ROUTER_CONFIG_VERSION",
+            smart_routing_config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0,
+        )
+        monkeypatch.setattr(cli_mod.codex_agent, "agent_version", lambda *_a: "0.179.0")
+        with _launch_policy_patches(None) as calls, patch("ucode.cli.redirect_output_to_stderr"):
+            result = runner.invoke(app, ["codex", "--", command])
+        assert result.exit_code == 0, result.output
+        assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is (
+            command in {"exec", "e", "resume", "fork"}
+        )
+
+
+@pytest.mark.parametrize("model_arg", ["-mpinned", "-m=pinned"])
+def test_initial_prompt_attached_model_keeps_first_prompt_routing_off(monkeypatch, model_arg):
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    options = cli_mod._launch_options(
+        "codex",
+        [model_arg, "initial prompt"],
+        smart_routing_enabled=True,
+        explicit_prompt=False,
+        user_pinned_model=None,
+        provider=None,
+    )
+    assert options.launch_smart_routing is False
+
+
+@pytest.mark.parametrize("option", ["--worktree"])
+def test_native_only_prompt_options_warn_and_keep_original_launch(monkeypatch, option):
+    monkeypatch.setenv(
+        "SMART_ROUTER_CONFIG_VERSION",
+        smart_routing_config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0,
+    )
+    with _launch_policy_patches(
+        {"enabled_agents": {"codex": {"smart_routing_enabled": True}}}
+    ) as calls:
+        result = runner.invoke(app, ["codex", "--", option, "initial prompt"])
+    assert result.exit_code == 0, result.output
+    assert calls["launch"].call_args.args[2] == [option, "initial prompt"]
+    assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False
+    assert "without smart routing" in " ".join(result.output.split())

@@ -32,6 +32,8 @@ from typer.core import TyperCommand, TyperGroup
 
 from ucode import cloud_compat, cloud_probe, cloud_saved, cloud_version, ui
 from ucode.cloud_terminal import agent_title, redact, tmux_argv
+from ucode.codex_args import codex_command_index as _codex_command_index
+from ucode.codex_config import CODEX_SESSION_COMMANDS
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
 from ucode.constants import CLOUD_HEADLESS_AUTO_ENV_VAR, UG_FORCE_AGENT_CONFIG_ENV_VAR
 from ucode.custom_oauth import state_cli_profile
@@ -1469,81 +1471,6 @@ def session_path(t: Target, agent: str) -> Path:
     return SESSION_DIR / (hashlib.sha256(key.encode()).hexdigest() + ".json")
 
 
-def _codex_command_index(args: list[str]) -> int | None:
-    """Locate a command after known ug/Codex options without scanning prompt text.
-
-    Keep argv unchanged for the remote launcher. Unknown options are ambiguous
-    (they may consume the next token), so do not infer a command past them.
-    """
-    value_options = {
-        "--model",
-        "-m",
-        "--config",
-        "-c",
-        "--profile",
-        "-p",
-        "--sandbox",
-        "-s",
-        "--ask-for-approval",
-        "-a",
-        "--cd",
-        "-C",
-        "--image",
-        "-i",
-        "--add-dir",
-        "--enable",
-        "--disable",
-        "--local-provider",
-        "--remote",
-        "--env",
-        "--remote-auth-token-env",
-        # Options consumed by ug before forwarding to native Codex.
-        "--provider",
-        "--model-location",
-        "--client-id",
-        "--redirect-url",
-        "--scopes",
-        "--smart-router-feedback",
-    }
-    switches = {
-        "--search",
-        "--last",
-        "--all",
-        "--include-non-interactive",
-        "--cloud",
-        "--oss",
-        "--full-auto",
-        "--approve-for-me",
-        "--strict-config",
-        "--no-alt-screen",
-        "--no-daemon",
-        "--worktree",
-        "--dangerously-bypass-approvals-and-sandbox",
-        "--dangerously-bypass-hook-trust",
-        "--refresh",
-        "--skip-preflight",
-        "--enable-smart-routing",
-        "--disable-smart-routing",
-    }
-    index = 0
-    while index < len(args):
-        arg = args[index]
-        if arg == "--":
-            return None  # All remaining tokens are positional prompt text.
-        if not arg.startswith("-"):
-            return index
-        flag, separator, _ = arg.partition("=")
-        if flag in value_options:
-            index += 1 if separator else 2
-        elif arg in switches:
-            index += 1
-        elif not arg.startswith("--") and len(arg) > 2 and arg[:2] in value_options:
-            index += 1  # Attached short option, e.g. -mMODEL or -cKEY=VALUE.
-        else:
-            return None
-    return None
-
-
 def codex_command(args: list[str]) -> str | None:
     index = _codex_command_index(args)
     return args[index] if index is not None else None
@@ -1551,7 +1478,7 @@ def codex_command(args: list[str]) -> str | None:
 
 def native_session_requested(agent: str, region: list[str]) -> bool:
     if agent == "codex":
-        return codex_command(region) in {"resume", "fork"}
+        return codex_command(region) in CODEX_SESSION_COMMANDS
     return any(
         a.split("=", 1)[0]
         in {"-r", "--resume", "-c", "--continue", "--session-id", "--fork-session"}

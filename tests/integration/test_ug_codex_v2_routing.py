@@ -22,7 +22,7 @@ from utils.evidence import (
     read_jsonl,
 )
 from utils.managed import use_managed_config_fixture
-from utils.request_recorder import TuiRequestRecorder
+from utils.request_recorder import TuiRequestRecorder, served_inference_request
 from utils.terminal import AgentTerminal
 
 pytestmark = [
@@ -75,22 +75,28 @@ def _seed_user_owned_native_codex_settings(session) -> tuple[Path, bytes, bytes]
 
 
 @pytest.mark.parametrize(
-    ("model_args", "managed_catalog"),
+    ("model_args", "managed_catalog", "headless"),
     [
-        pytest.param((), False, id="saved", marks=pytest.mark.live),
+        pytest.param((), False, False, id="saved", marks=pytest.mark.live),
+        pytest.param((), False, True, id="exec-stdin", marks=pytest.mark.live),
         pytest.param(
-            ("--model", CODEX_NATIVE_CATALOG_MODELS[1]), False, id="split", marks=pytest.mark.live
+            ("--model", CODEX_NATIVE_CATALOG_MODELS[1]),
+            False,
+            False,
+            id="split",
+            marks=pytest.mark.live,
         ),
         pytest.param(
             ("--model=system.ai.gpt-6-luna",),
             True,
+            False,
             id="managed-equals",
             marks=pytest.mark.managed_fixture,
         ),
     ],
 )
 def test_ug_codex_native_v2_plain_assignment_routing(
-    live_session, workspace, model_args, managed_catalog
+    live_session, workspace, model_args, managed_catalog, headless
 ):
     """Scenario: configure ug with a user-owned native v2 catalog that disables tools
     in code mode and an observer hook, then delegate one multiline file task with
@@ -99,7 +105,8 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     overridable machine default in the system config.toml while the user-owned catalog
     keeps driving the launch. UG must expose the plaintext
     tool path. Launch with the saved model, split `--model VALUE`, or managed equals-form
-    `--model=VALUE`.
+    `--model=VALUE`. The headless variant approves the same hooks through the native
+    TUI, exits, then pipes the task to native `exec --json -`.
 
     Expected: the native message contains the exact requested assignment, optionally enclosed
     by BEGIN and END lines; orchestration instructions may follow. Every routing request has a
@@ -108,7 +115,8 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     model, overriding the saved model when explicitly supplied. Requests use the configured
     Databricks provider through the recorder and preserve the user's config, without
     user-supplied native feature flags. The observer sees the original task name; routed
-    children carry the enabled attribution suffix.
+    children carry the enabled attribution suffix. Headless stdout is JSONL; served
+    parent and child inference requests carry the recipe and configured default model.
     """
     session = live_session
     task = FileTask(session)
@@ -176,8 +184,14 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         if model_args:
             start_model = model_args[-1].removeprefix("--model=")
             launch_args = ["--enable-smart-routing", "--", *model_args]
+        additional_dir = None
+        if model_args and not managed_catalog:
+            additional_dir = session.home / "additional native root"
+            additional_dir.mkdir()
+            launch_args.extend(
+                ["--no-daemon", "--add-dir", str(additional_dir), "--sandbox", "workspace-write"]
+            )
         session.record("launch-model.json", {"model": start_model, "args": launch_args})
-        request_checkpoint = recorder.checkpoint()
 
         def completed_assignment():
             sessions = agent_sessions(session, "codex")
@@ -205,14 +219,32 @@ def test_ug_codex_native_v2_plain_assignment_routing(
             "codex-native-v2-routing",
         ) as tui:
             tui.boot()
-            tui.submit(prompt)
-            tui.wait_for_task(
-                task,
-                timeout=300,
-                completion=completed_assignment,
-                description="a completed parent answer and child file read",
-            )
+            request_checkpoint = recorder.checkpoint()
+            if not headless:
+                tui.submit(prompt)
+                tui.wait_for_task(
+                    task,
+                    timeout=300,
+                    completion=completed_assignment,
+                    description="a completed parent answer and child file read",
+                )
             tui.exit_normally()
+
+        if headless:
+            result = session.run(
+                "codex",
+                "--",
+                "exec",
+                "--json",
+                "--skip-git-repo-check",
+                "-",
+                input_text=prompt + "\n",
+                timeout=300,
+            )
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            assert events and all(isinstance(event, dict) for event in events)
+            task.assert_headless_answer("codex", result)
+            assert completed_assignment(), "No completed native child file read and parent answer"
 
         hooks = read_jsonl(session.home / ".codex/native-pre-tool-use.jsonl")
         assignments = {
@@ -281,6 +313,55 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         assert native_assignment in routing_prompts, (
             "No route request carried the complete assignment"
         )
+        if headless:
+            requests = recorder.requests_after(request_checkpoint)
+            inferences = [
+                request
+                for request in requests
+                if request.method == "POST" and request.path == "/ai-gateway/codex/v1/responses"
+            ]
+            assert inferences, "No headless inference reached the gateway recorder"
+            recipe_names = {
+                request.payload["route_selector"]["router_name"] for request in routing_requests
+            }
+            inference_models = set()
+            for request in inferences:
+                served_inference_request(recorder, requests, request, "codex")
+                metadata = json.loads(request.payload["client_metadata"]["x-codex-turn-metadata"])
+                assert metadata["smart_router_recipe_name"] in recipe_names
+                assert metadata["default_model"] == CODEX_NATIVE_START_MODEL
+                inference_models.add(request.payload["model"])
+            assert start_model in inference_models
+            assert codex.routing_native_slugs([outcome[2] for outcome in routing_outcomes]) <= (
+                inference_models
+            )
+        else:
+            root_ids = {
+                row["payload"]["id"]
+                for path, records in agent_sessions(session, "codex").items()
+                if not is_child_session("codex", path, records)
+                for row in records
+                if row.get("type") == "session_meta"
+            }
+            main_requests = []
+            for request in recorder.requests_after(request_checkpoint):
+                if request.method != "POST" or not request.path.endswith("/responses"):
+                    continue
+                metadata = request.payload.get("client_metadata", {})
+                if metadata.get("thread_id") not in root_ids:
+                    continue
+                turn_metadata = json.loads(metadata["x-codex-turn-metadata"])
+                assert turn_metadata["smart_router_state"] == "on", request.sequence
+                response = recorder.response_for(request, timeout=240)
+                main_requests.append(
+                    {
+                        "sequence": request.sequence,
+                        "status": response.status_code,
+                        "state": turn_metadata["smart_router_state"],
+                    }
+                )
+            assert main_requests and any(request["status"] == 200 for request in main_requests)
+            session.record("codex-main-routing-metadata.json", main_requests)
 
     # Native trust records may be added; user settings must remain intact.
     before, after = tomllib.loads(original_config.decode()), tomllib.loads(config.read_text())
@@ -363,6 +444,11 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         if row.get("type") == "turn_context" and row["payload"]["turn_id"] not in parent_turns
     ]
     assert parent_contexts and child_contexts
+    if additional_dir is not None:
+        assert all(
+            str(additional_dir) in context["sandbox_policy"].get("writable_roots", [])
+            for context in parent_contexts
+        )
     assert all(r.get("multi_agent_version") == "v2" for r in parent_contexts + child_contexts)
     parent_models = [
         (metadata["id"], codex.completed_task_models(records, None))

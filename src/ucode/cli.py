@@ -70,7 +70,11 @@ from ucode.agents.codex import revert_legacy_shared_config
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
 from ucode.cloud import app as cloud_app
 from ucode.cloud_probe import probe_json as cloud_probe_json
-from ucode.codex_config import is_codex_app_server_launch, is_codex_interactive_launch
+from ucode.codex_config import (
+    is_codex_app_server_launch,
+    is_codex_exec_launch,
+    is_codex_interactive_launch,
+)
 from ucode.config_io import is_dry_run, restore_file, set_dry_run
 from ucode.constants import (
     AGENT_CLAUDE,
@@ -4857,14 +4861,16 @@ def _toggle_current_smart_routing_session(
 
 @contextmanager
 def _disable_smart_routing_for_subcommand(tool: str, ctx: Any) -> Iterator[None]:
-    """Keep native agent subcommands out of every smart-routing path.
+    """Keep unsupported native agent subcommands out of every smart-routing path.
 
     The environment flag is also consulted during bootstrap/version checks,
-    before the final launch options are built. Native positional subcommands
+    before the final launch options are built. Unsupported positional subcommands
     must therefore suppress the flag for the whole ucode launch flow. An
     explicit prompt after `--` remains eligible for routing.
     """
-    if _smart_routing_launch_shape(tool, ctx.args, _has_explicit_prompt(ctx)):
+    if _smart_routing_launch_shape(
+        tool, ctx.args, _has_explicit_prompt(ctx), before_bootstrap=True
+    ) or (tool == AGENT_CODEX and not smart_routing_v2.can_route_codex_tui(ctx.args)):
         yield
         return
     previous = smart_routing_v2.disable_smart_routing()
@@ -5113,19 +5119,36 @@ def _should_launch_smart_routing(
     explicit_prompt: bool,
     model: str | None,
 ) -> bool:
-    pinned = model is not None or has_explicit_model_arg(tool_args)
+    if tool == AGENT_CODEX:
+        # Clients choose their own thread models, regardless of app-server defaults.
+        if is_codex_app_server_launch(tool_args):
+            return True
+        pinned = model is not None or smart_routing_v2.codex_model_pinned_by_args(tool_args)
+    else:
+        pinned = model is not None or has_explicit_model_arg(tool_args)
     # Subagent-only routing keeps a pinned root model; first-prompt routing would replace it.
     if pinned and smart_routing_v2.first_prompt_routing_enabled(agent=tool):
         return False
     return _smart_routing_launch_shape(tool, tool_args, explicit_prompt)
 
 
-def _smart_routing_launch_shape(tool: str, tool_args: list[str], explicit_prompt: bool) -> bool:
-    """Whether the forwarded arguments represent an interactive launch or Codex's app-server."""
-    if not tool_args or explicit_prompt:
+def _smart_routing_launch_shape(
+    tool: str, tool_args: list[str], explicit_prompt: bool, *, before_bootstrap: bool = False
+) -> bool:
+    """Whether forwarded arguments represent a supported agent session."""
+    if not tool_args:
         return True
     if tool == AGENT_CODEX:
-        return is_codex_interactive_launch(tool_args) or is_codex_app_server_launch(tool_args)
+        from ucode.codex_prompt import codex_initial_prompt
+
+        return (
+            is_codex_interactive_launch(tool_args)
+            or is_codex_app_server_launch(tool_args)
+            or is_codex_exec_launch(tool_args)
+            or codex_initial_prompt(tool_args, before_bootstrap=before_bootstrap) is not None
+        )
+    if explicit_prompt:
+        return True
     return tool == "claude" and tool_args[0].startswith("-")
 
 
@@ -5398,6 +5421,13 @@ def _launch_tool(
             tool,
             skip_cli_version_check=skip_preflight,
         )
+        # A single word may name a command introduced by the just-installed Codex.
+        if (
+            tool == AGENT_CODEX
+            and not _smart_routing_launch_shape(tool, ctx.args, explicit_prompt)
+            and smart_routing_v2.can_route_codex_tui(ctx.args)
+        ):
+            previous = {**smart_routing_v2.disable_smart_routing(), **previous}
         first_codex_launch = needs_auto_configure and tool == AGENT_CODEX
         config_catalog = (
             codex_agent.configured_external_catalog(ctx.args)
@@ -5515,7 +5545,15 @@ def _launch_tool(
         # Managed smart routing overrides individual routing env vars, but not the flag or a known
         # version. Its version is applied right before launch, after the launch options below.
         workspace_routing_enabled = _managed_smart_routing_enabled(managed, tool)
-        managed_smart_routing_applies = workspace_routing_enabled and not routing_chosen
+        managed_smart_routing_applies = (
+            workspace_routing_enabled
+            and not routing_chosen
+            and (
+                tool != AGENT_CODEX
+                or _smart_routing_launch_shape(tool, ctx.args, explicit_prompt)
+                or not smart_routing_v2.can_route_codex_tui(ctx.args)
+            )
+        )
         # Checked before the managed version is applied, which consumes the selector. A version
         # that leaves this agent unrouted makes the launch a plain one: no skills, hooks, or note.
         # The flag sets routing_chosen, so at most one of these holds.
@@ -5528,6 +5566,18 @@ def _launch_tool(
             managed_smart_routing_applies
             or smart_routing_v2.smart_routing_enabled(None, default=False, agent=tool)
         )
+        if (
+            tool == AGENT_CODEX
+            and smart_routing_enabled
+            and not smart_routing_v2.can_route_codex_tui(ctx.args)
+        ):
+            print_warning(
+                "Smart routing cannot preserve native --worktree preparation. "
+                "Running Codex with its original arguments and without smart routing."
+            )
+            smart_routing_enabled = False
+            managed_smart_routing_applies = False
+            previous = {**smart_routing_v2.disable_smart_routing(), **previous}
         if routing_skipped and _smart_routing_launch_shape(tool, ctx.args, explicit_prompt):
             display = TOOL_SPECS[tool]["display"]
             print_warning(
@@ -5725,13 +5775,22 @@ def _launch_tool(
         routing_unavailable = None
         codex_auth = None
         if tool == AGENT_CODEX:
+            with _smart_routing_v2_flag(
+                True if managed_smart_routing_applies else None, agent=tool
+            ):
+                exec_routing_unavailable = (
+                    codex_agent.exec_smart_routing_unavailable(ctx.args)
+                    if smart_routing_enabled
+                    else None
+                )
             codex_auth = codex_agent.launch_relay_and_routing(
                 state,
                 selected_service,
                 provider=provider,
                 parent_schema=parent_schema,
                 relayed=relayed,
-                routed=_routes_launch(
+                routed=not exec_routing_unavailable
+                and _routes_launch(
                     tool,
                     ctx.args,
                     smart_routing_enabled=smart_routing_enabled,
@@ -5739,11 +5798,12 @@ def _launch_tool(
                     model=selected_service,
                     provider=provider,
                 ),
-                managed_routing=managed_smart_routing_applies,
+                managed_routing=managed_smart_routing_applies and not exec_routing_unavailable,
                 workspace_routing_enabled=workspace_routing_enabled,
+                allow_upgrade=not is_codex_exec_launch(ctx.args),
             )
             relayed = codex_auth.relayed
-            routing_unavailable = codex_auth.routing_unavailable
+            routing_unavailable = exec_routing_unavailable or codex_auth.routing_unavailable
         if routing_unavailable:
             print_warning(f"{routing_unavailable} Running without smart routing.")
             smart_routing_enabled = False

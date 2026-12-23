@@ -226,7 +226,7 @@ class CodexSmartRouter:
                     self.off_requests[request_id] = (thread_id, asyncio.Event())
             return
         if (
-            method not in ("thread/start", "thread/resume")
+            method not in ("thread/start", "thread/resume", "thread/fork")
             or not isinstance(params, dict)
             or not isinstance(request_id, (str, int))
         ):
