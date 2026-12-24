@@ -489,11 +489,7 @@ class TerminalProcess:
         )
 
     def choose_catalog_label(self, prompt, label):
-        """Choose the row for a catalog label, however the menu reformats its separators.
-
-        Codex 0.180.0 renders the catalog displayName "GPT-6-Luna" as "GPT-6 Luna" in its
-        native picker, so an exact substring match misses the row it used to select.
-        """
+        """Choose the row for a catalog label; native pickers may reformat its separators."""
         canonical = re.sub(r"[^0-9a-z]+", "", label.lower())
         self.choose(
             prompt, label, match=lambda line: canonical in re.sub(r"[^0-9a-z]+", "", line.lower())
