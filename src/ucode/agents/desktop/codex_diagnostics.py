@@ -48,6 +48,53 @@ METHODS = frozenset(
     }
 )
 ACTIONS = frozenset({"on", "off", "status", "logs", "usage", "cancel", "other"})
+ERROR_REASONS = frozenset(
+    {
+        "invalid_thread_id",
+        "missing_context",
+        "cwd_missing",
+        "project_override",
+        "workspace_changed",
+        "settings_changed",
+        "unknown_resume",
+        "static_state",
+        "static_recipe",
+        "model_provider",
+        "request_overrides",
+        "metadata_type",
+        "cwd_changed",
+        "other",
+    }
+)
+ROOT_SETTINGS = frozenset(
+    {
+        "model",
+        "model_reasoning_effort",
+        "notice",
+        "projects",
+        "personality",
+        "model_verbosity",
+        "features",
+        "model_provider",
+        "model_providers",
+        "model_catalog_json",
+        "hooks",
+        "responses_api_metadata",
+        "approval_policy",
+        "sandbox_mode",
+        "sandbox_workspace_write",
+        "permissions",
+        "profile",
+        "profiles",
+        "mcp_servers",
+        "history",
+        "tui",
+        "analytics",
+        "check_for_update_on_startup",
+        "notify",
+        "other",
+    }
+)
 ENUM_FIELDS = {
     "mode": frozenset({"session", "passthrough"}),
     "method": METHODS,
@@ -55,6 +102,8 @@ ENUM_FIELDS = {
     "registration": frozenset({"ready", "unavailable", "caller", "child", "unmatched", "error"}),
     "action": ACTIONS,
     "error_kind": frozenset({"io", "value", "runtime", "unexpected"}),
+    "error_reason": ERROR_REASONS,
+    "setting": ROOT_SETTINGS,
 }
 BOOLEAN_FIELDS = frozenset(
     {
@@ -117,6 +166,18 @@ def error_kind(exc: Exception) -> str:
     if isinstance(exc, RuntimeError):
         return "runtime"
     return "unexpected"
+
+
+class DesktopControlError(ValueError):
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason if reason in ERROR_REASONS else "other"
+
+
+def error_reason(exc: Exception) -> str:
+    if isinstance(exc, DesktopControlError) and exc.reason in ERROR_REASONS:
+        return exc.reason
+    return "other"
 
 
 class AdapterDiagnostics:

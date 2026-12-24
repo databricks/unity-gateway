@@ -332,6 +332,9 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
                         **macos_process_handoff(app.proc.pid, CHATGPT_APP),
                     },
                 )
+            if not baseline_completed:
+                with suppress(OSError, ValueError, AssertionError, subprocess.SubprocessError):
+                    session.record("desktop-baseline-failure-ui.json", {"tree": app.read_tree()})
         config_paths = [session.home / ".codex/config.toml", session.home / ".codex/hooks.json"]
         settings = {path: path.read_bytes() for path in config_paths if path.is_file()}
 

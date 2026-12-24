@@ -9,7 +9,10 @@ from tests.integration.utils.codex_handoff import (
     bundled_executable_selection,
     process_handoff_metadata,
 )
-from tests.integration.utils.macos_app import codex_adapter_file_diagnostics
+from tests.integration.utils.macos_app import (
+    codex_adapter_diagnostics,
+    codex_adapter_file_diagnostics,
+)
 
 
 def test_pinned_bundle_selection_reads_plaintext_references_without_executing(tmp_path):
@@ -142,3 +145,38 @@ def test_adapter_file_capture_does_not_follow_external_files(tmp_path, link):
     report = codex_adapter_file_diagnostics(home)
 
     assert report["processes"] == []
+
+
+@pytest.mark.parametrize(
+    "reason,setting",
+    [
+        ("cwd_missing", "other"),
+        ("workspace_changed", "other"),
+        ("settings_changed", "features"),
+        ("settings_changed", "model_provider"),
+        ("settings_changed", "responses_api_metadata"),
+    ],
+)
+def test_preflight_metadata_preserves_only_fixed_reasons_and_setting_labels(reason, setting):
+    record = {
+        "event": "error",
+        "sequence": 6,
+        "error_kind": "value",
+        "error_reason": reason,
+        "setting": setting,
+        "ownership": "unknown",
+    }
+    report = codex_adapter_diagnostics("UG_CODEX_DESKTOP_ADAPTER " + json.dumps(record))
+
+    assert report["records"] == [record]
+
+
+@pytest.mark.parametrize("field", ["error_reason", "setting"])
+def test_preflight_metadata_drops_arbitrary_labels(field):
+    record = {"event": "error", "sequence": 6, field: "private-setting-or-exception-text"}
+
+    report = codex_adapter_diagnostics("UG_CODEX_DESKTOP_ADAPTER " + json.dumps(record))
+
+    assert report["records"] == []
+    assert report["invalid_count"] == 1
+    assert "private-setting-or-exception-text" not in json.dumps(report)

@@ -2441,6 +2441,8 @@ runtime-override context stays bounded to the installed app's plaintext code.
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.
+Preflight diagnostics use fixed reason codes and known root-setting labels only;
+baseline failure captures the visible UI without changing acceptance assertions.
 The adapter recognizes app-server after global Codex options; native tests still
 require actual tool calls/results rather than process shape alone.
 

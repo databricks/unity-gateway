@@ -23,9 +23,12 @@ from ucode.agents.desktop import codex_routing
 from ucode.agents.desktop.codex_diagnostics import (
     ACTIONS,
     METHODS,
+    ROOT_SETTINGS,
     AdapterDiagnostics,
+    DesktopControlError,
     argument_shape,
     error_kind,
+    error_reason,
 )
 from ucode.codex_args import codex_command_index
 from ucode.constants import ENABLE_SUBAGENT_ROUTING_ENV_VAR, SMART_ROUTING_CONFIG_KEYS
@@ -48,13 +51,19 @@ CLIENT_DRAIN_TIMEOUT_SECONDS = 5
 
 def thread_controls(root: Path, thread_id: object) -> Path:
     if not isinstance(thread_id, str):
-        raise ValueError("Desktop did not supply a valid thread ID; start a new chat.")
+        raise DesktopControlError(
+            "invalid_thread_id", "Desktop did not supply a valid thread ID; start a new chat."
+        )
     try:
         canonical = str(UUID(thread_id))
     except (ValueError, AttributeError) as exc:
-        raise ValueError("Desktop did not supply a valid thread ID; start a new chat.") from exc
+        raise DesktopControlError(
+            "invalid_thread_id", "Desktop did not supply a valid thread ID; start a new chat."
+        ) from exc
     if canonical != thread_id:
-        raise ValueError("Desktop did not supply a canonical thread ID; start a new chat.")
+        raise DesktopControlError(
+            "invalid_thread_id", "Desktop did not supply a canonical thread ID; start a new chat."
+        )
     return root / canonical / "env.json"
 
 
@@ -64,7 +73,10 @@ def controls_for_thread(root: Path, thread_id: object) -> Path:
     if binding.exists():
         controls = thread_controls(root, json.loads(binding.read_bytes())["root"])
     if not controls.is_file():
-        raise ValueError("Desktop session context is unavailable; start a new chat through ug.")
+        raise DesktopControlError(
+            "missing_context",
+            "Desktop session context is unavailable; start a new chat through ug.",
+        )
     return controls
 
 
@@ -75,7 +87,9 @@ def is_bound_child(thread_id: str) -> bool:
 
 def _check_cwd(cwd: object) -> Path:
     if not isinstance(cwd, str) or not Path(cwd).is_absolute():
-        raise ValueError("Desktop did not identify this chat's workspace; reopen the workspace.")
+        raise DesktopControlError(
+            "cwd_missing", "Desktop did not identify this chat's workspace; reopen the workspace."
+        )
     path = Path(cwd).resolve()
     home = codex_routing._home()
     if any(
@@ -83,9 +97,10 @@ def _check_cwd(cwd: object) -> Path:
         for parent in (path, *path.parents)
         if parent / ".codex" != home
     ):
-        raise ValueError(
+        raise DesktopControlError(
+            "project_override",
             "Desktop session controls cannot verify project Codex provider overrides. "
-            "Use a workspace without .codex/config.toml or launch through ug codex."
+            "Use a workspace without .codex/config.toml or launch through ug codex.",
         )
     return path
 
@@ -169,7 +184,10 @@ class DesktopControls:
         state = codex_routing._desktop_state()
         policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
         if state != self.state or policy != self.policy:
-            raise ValueError("The configured workspace changed. Quit Desktop and relaunch with ug.")
+            raise DesktopControlError(
+                "workspace_changed",
+                "The configured workspace changed. Quit Desktop and relaunch with ug.",
+            )
         current, _, _ = codex_routing._configuration(state, policy, resolved_models=self.models)
         current_binding = {
             key: value for key, value in current.items() if key not in _MUTABLE_NATIVE_PREFERENCES
@@ -180,7 +198,22 @@ class DesktopControls:
             if key not in _MUTABLE_NATIVE_PREFERENCES
         }
         if current_binding != launch_binding:
-            raise ValueError("Codex settings changed. Quit Desktop and relaunch with ug.")
+            for key in dict.fromkeys((*current_binding, *launch_binding)):
+                if (
+                    key not in current_binding
+                    or key not in launch_binding
+                    or current_binding[key] != launch_binding[key]
+                ):
+                    self.diagnostics.emit(
+                        "error",
+                        error_kind="value",
+                        error_reason="settings_changed",
+                        ownership="unknown",
+                        setting=key if key in ROOT_SETTINGS else "other",
+                    )
+            raise DesktopControlError(
+                "settings_changed", "Codex settings changed. Quit Desktop and relaunch with ug."
+            )
 
     def validate(self) -> dict[str, Any]:
         self.check_binding()
@@ -235,31 +268,35 @@ class DesktopControls:
                 self.pending[request_id] = _PendingThread(message, Path.cwd(), router)
                 return
             if method != "thread/start" and source_thread not in self.threads:
-                raise ValueError(
+                raise DesktopControlError(
+                    "unknown_resume",
                     "This chat was not started by the current Desktop integration. "
-                    "Start a new chat through ug; no routing settings changed."
+                    "Start a new chat through ug; no routing settings changed.",
                 )
             self.check_binding()
             if "smart_router_state" in self.settings.get("responses_api_metadata", {}):
-                raise ValueError(
+                raise DesktopControlError(
+                    "static_state",
                     "A static responses_api_metadata.smart_router_state overrides session attribution. "
-                    "Remove that static setting, then relaunch Desktop through ug."
+                    "Remove that static setting, then relaunch Desktop through ug.",
                 )
             configured_recipe = self.settings.get("responses_api_metadata", {}).get(
                 "smart_router_recipe_name"
             )
             if configured_recipe and configured_recipe != self.recipe:
-                raise ValueError(
+                raise DesktopControlError(
+                    "static_recipe",
                     "Static smart_router_recipe_name conflicts with this launch's recipe. "
-                    "Remove that static setting, then relaunch Desktop through ug."
+                    "Remove that static setting, then relaunch Desktop through ug.",
                 )
             native_cwd = params.get("cwd")
             if native_cwd is None and source_thread in self.threads:
                 native_cwd = str(self.threads[source_thread].cwd)
             cwd = _check_cwd(native_cwd)
             if params.get("modelProvider") not in (None, "Databricks"):
-                raise ValueError(
-                    "Desktop session controls require the configured Databricks provider."
+                raise DesktopControlError(
+                    "model_provider",
+                    "Desktop session controls require the configured Databricks provider.",
                 )
             overrides = params.get("config") or {}
             if not isinstance(overrides, dict) or any(
@@ -267,13 +304,16 @@ class DesktopControls:
                 or key.startswith(("model_provider", "profiles.", "hooks."))
                 for key in overrides
             ):
-                raise ValueError(
-                    "Desktop session controls cannot verify provider or hook overrides."
+                raise DesktopControlError(
+                    "request_overrides",
+                    "Desktop session controls cannot verify provider or hook overrides.",
                 )
             metadata = self.settings.get("responses_api_metadata", {})
             extra_metadata = overrides.get("responses_api_metadata", {})
             if not isinstance(metadata, dict) or not isinstance(extra_metadata, dict):
-                raise ValueError("Desktop session attribution requires a metadata object.")
+                raise DesktopControlError(
+                    "metadata_type", "Desktop session attribution requires a metadata object."
+                )
             metadata = {**metadata, **extra_metadata}
             # Static product metadata wins over per-turn patches in Codex core.
             metadata = {
@@ -321,16 +361,22 @@ class DesktopControls:
             return
         context = self.threads.get(thread_id) if isinstance(thread_id, str) else None
         if context is None:
-            raise ValueError(
+            raise DesktopControlError(
+                "missing_context",
                 "Desktop session context is unavailable. Quit Desktop, launch with "
-                "ug chatgpt-desktop and start a new chat. No routing settings changed."
+                "ug chatgpt-desktop and start a new chat. No routing settings changed.",
             )
         self.check_binding()
         native_cwd = params.get("cwd")
         if _check_cwd(str(context.cwd) if native_cwd is None else native_cwd) != context.cwd:
-            raise ValueError("This chat's workspace changed; start a new chat in that workspace.")
+            raise DesktopControlError(
+                "cwd_changed", "This chat's workspace changed; start a new chat in that workspace."
+            )
         if params.get("modelProvider") not in (None, "Databricks"):
-            raise ValueError("Desktop session controls require the configured Databricks provider.")
+            raise DesktopControlError(
+                "model_provider",
+                "Desktop session controls require the configured Databricks provider.",
+            )
         context.router.before_tui(message)
         await context.metadata.before_tui(message)
         if method == "turn/start":
@@ -355,7 +401,12 @@ class DesktopControls:
         try:
             await self._observe(message)
         except (OSError, RuntimeError, ValueError) as exc:
-            self.diagnostics.emit("error", error_kind=error_kind(exc), ownership="unknown")
+            self.diagnostics.emit(
+                "error",
+                error_kind=error_kind(exc),
+                error_reason=error_reason(exc),
+                ownership="unknown",
+            )
             params = message.get("params")
             params = params if isinstance(params, dict) else {}
             result = message.get("result")
@@ -546,8 +597,13 @@ async def bridge(
             return
         try:
             response = await controls.tool_call(message)
-        except Exception:  # noqa: BLE001 -- An owned tool must settle its native request after a handler failure.
-            controls.diagnostics.emit("error", error_kind="unexpected", ownership="adapter")
+        except Exception as exc:  # noqa: BLE001 -- An owned tool must settle its native request after a handler failure.
+            controls.diagnostics.emit(
+                "error",
+                error_kind="unexpected",
+                error_reason=error_reason(exc),
+                ownership="adapter",
+            )
             response = {
                 "id": message["id"],
                 "result": {
@@ -571,7 +627,12 @@ async def bridge(
             try:
                 await controls.before_client(message)
             except (OSError, RuntimeError, ValueError) as exc:
-                controls.diagnostics.emit("error", error_kind=error_kind(exc), ownership="unknown")
+                controls.diagnostics.emit(
+                    "error",
+                    error_kind=error_kind(exc),
+                    error_reason=error_reason(exc),
+                    ownership="unknown",
+                )
                 await send(
                     client_output,
                     output_lock,
@@ -721,7 +782,9 @@ def main() -> None:
         policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
         settings, models, _ = codex_routing._configuration(state, policy)
     except (OSError, RuntimeError, ValueError) as exc:
-        diagnostics.emit("error", error_kind=error_kind(exc), ownership="unknown")
+        diagnostics.emit(
+            "error", error_kind=error_kind(exc), error_reason=error_reason(exc), ownership="unknown"
+        )
         raise SystemExit(
             f"Desktop session controls could not start: {exc} "
             "Quit Desktop, correct its Unity Gateway configuration, and relaunch through ug."

@@ -1,6 +1,7 @@
 """Operational adapter records have a fixed, bounded metadata-only contract."""
 
 import asyncio
+import copy
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import pytest
 
 from tests.test_codex_desktop_controls import ROOT, call, result, start, turn
 from tests.test_codex_desktop_controls import controller as controller
+from tests.test_codex_desktop_controls_recovery import Bridge
 from ucode.agents.desktop import codex_app_server as desktop
 from ucode.agents.desktop import codex_diagnostics as diagnostics
 
@@ -43,6 +45,8 @@ SAFE_FIELDS = {
     "registration",
     "action",
     "error_kind",
+    "error_reason",
+    "setting",
 }
 
 
@@ -111,6 +115,10 @@ def test_argument_shape_records_presence_without_values_paths_or_unknown_flags()
         {"argument_count": 257},
         {"command_index": -2},
         {"error_kind": SECRET},
+        {"error_reason": SECRET},
+        {"error_reason": {"message": SECRET}},
+        {"setting": SECRET},
+        {"setting": ["model_provider"]},
         {"sequence": 1},
         {"cwd": PRIVATE_PATH},
         {"method": None},
@@ -216,7 +224,9 @@ def test_registration_error_reports_only_category(controller, tmp_path, monkeypa
         monkeypatch.setattr(Path, "replace", replace)
         await start(controller, tmp_path)
         rows = records(stream)
-        assert any(row.get("error_kind") == "io" for row in rows)
+        assert any(
+            row.get("error_kind") == "io" and row.get("error_reason") == "other" for row in rows
+        )
         assert any(row.get("registration") == "unavailable" for row in rows)
         assert SECRET not in stream.getvalue()
         assert PRIVATE_PATH not in stream.getvalue()
@@ -272,6 +282,7 @@ def test_main_enters_controls_after_global_options(tmp_path, monkeypatch, capsys
     assert rows[0]["app_server_index"] == rows[0]["command_index"] == 2
     assert rows[1]["event"] == "dispatch" and rows[1]["mode"] == "session"
     assert rows[-1]["event"] == "error" and rows[-1]["error_kind"] == "runtime"
+    assert rows[-1]["error_reason"] == "other"
     assert captured.out == ""
     assert SECRET not in text
     assert str(tmp_path) not in text
@@ -434,3 +445,306 @@ def test_default_storage_failures_never_change_controls_or_emit_stderr(
     asyncio.run(run())
     captured = capsys.readouterr()
     assert captured.out == captured.err == ""
+
+
+@pytest.mark.parametrize(
+    "thread_id,message",
+    [
+        (None, "Desktop did not supply a valid thread ID; start a new chat."),
+        (SECRET, "Desktop did not supply a valid thread ID; start a new chat."),
+        (
+            "00000000-0000-4000-8000-00000000000A",
+            "Desktop did not supply a canonical thread ID; start a new chat.",
+        ),
+    ],
+)
+def test_thread_validator_preserves_refusal_with_fixed_reason(tmp_path, thread_id, message):
+    root = tmp_path / "controls"
+    with pytest.raises(ValueError) as caught:
+        desktop.thread_controls(root, thread_id)
+    assert str(caught.value) == message
+    assert diagnostics.error_reason(caught.value) == "invalid_thread_id"
+    assert not root.exists()
+
+
+def test_missing_thread_controls_and_malformed_binding_have_distinct_safe_reasons(tmp_path):
+    with pytest.raises(ValueError) as caught:
+        desktop.controls_for_thread(tmp_path, ROOT)
+    assert (
+        str(caught.value) == "Desktop session context is unavailable; start a new chat through ug."
+    )
+    assert diagnostics.error_reason(caught.value) == "missing_context"
+    binding = desktop.thread_controls(tmp_path, ROOT).with_name("root.json")
+    binding.parent.mkdir()
+    binding.write_text(SECRET)
+    with pytest.raises(ValueError) as caught:
+        desktop.controls_for_thread(tmp_path, ROOT)
+    assert diagnostics.error_reason(caught.value) == "other"
+    binding.write_text(json.dumps({"root": SECRET}))
+    with pytest.raises(ValueError) as caught:
+        desktop.controls_for_thread(tmp_path, ROOT)
+    assert diagnostics.error_reason(caught.value) == "invalid_thread_id"
+
+
+@pytest.mark.parametrize("cwd", [None, "", "relative-private-workspace"])
+def test_missing_workspace_guard_has_fixed_reason(cwd):
+    with pytest.raises(ValueError) as caught:
+        desktop._check_cwd(cwd)
+    assert (
+        str(caught.value) == "Desktop did not identify this chat's workspace; reopen the workspace."
+    )
+    assert diagnostics.error_reason(caught.value) == "cwd_missing"
+
+
+def test_project_override_guard_has_fixed_reason(tmp_path):
+    project = tmp_path / "workspace"
+    config = project / ".codex" / "config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(f'model_provider = "{SECRET}"\n')
+    with pytest.raises(ValueError) as caught:
+        desktop._check_cwd(str(project))
+    assert diagnostics.error_reason(caught.value) == "project_override"
+    assert str(caught.value) == (
+        "Desktop session controls cannot verify project Codex provider overrides. "
+        "Use a workspace without .codex/config.toml or launch through ug codex."
+    )
+
+
+@pytest.mark.parametrize("changed", ["workspace", "policy"])
+def test_workspace_binding_guard_has_fixed_reason(controller, monkeypatch, changed):
+    if changed == "workspace":
+        monkeypatch.setattr(desktop.codex_routing, "_desktop_state", lambda: {"workspace": SECRET})
+    else:
+        monkeypatch.setattr(
+            desktop.managed_config, "load_managed_state", lambda _: {SECRET: SECRET}
+        )
+    with pytest.raises(ValueError) as caught:
+        controller.check_binding()
+    assert diagnostics.error_reason(caught.value) == "workspace_changed"
+    assert (
+        str(caught.value) == "The configured workspace changed. Quit Desktop and relaunch with ug."
+    )
+    assert controller.pending == controller.threads == {}
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "personality",
+        "model_verbosity",
+        "features",
+        "model_provider",
+        "model_providers",
+        "model_catalog_json",
+        "hooks",
+        "responses_api_metadata",
+        "approval_policy",
+        "sandbox_mode",
+        "sandbox_workspace_write",
+        "permissions",
+        "profile",
+        "profiles",
+        "mcp_servers",
+        "history",
+        "tui",
+        "analytics",
+        "check_for_update_on_startup",
+        "notify",
+        SECRET,
+    ],
+)
+def test_settings_guard_records_only_changed_root_label(controller, monkeypatch, setting, capsys):
+    current = {**copy.deepcopy(controller.settings), setting: {PRIVATE_PATH: SECRET}}
+    monkeypatch.setattr(
+        desktop.codex_routing, "_configuration", lambda *a, **k: (current, ["child"], False)
+    )
+    with pytest.raises(ValueError) as caught:
+        controller.check_binding()
+    assert diagnostics.error_reason(caught.value) == "settings_changed"
+    assert str(caught.value) == "Codex settings changed. Quit Desktop and relaunch with ug."
+    text = default_log_path().read_text()
+    rows = records(io.StringIO(text))
+    assert len(rows) == 1
+    assert rows[0]["error_reason"] == "settings_changed"
+    assert rows[0]["error_kind"] == "value"
+    assert rows[0]["setting"] == ("other" if setting == SECRET else setting)
+    assert controller.pending == controller.threads == {}
+    for private in (PRIVATE_PATH, SECRET, str(controller.root)):
+        assert private not in text
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+
+
+def test_settings_changes_preserve_missing_none_and_mutable_preference_semantics(
+    controller, monkeypatch
+):
+    stream = io.StringIO()
+    controller.diagnostics = diagnostics.AdapterDiagnostics(stream)
+    controller.settings.update({"hooks": None, "personality": SECRET, "permissions": SECRET})
+    current = {
+        **controller.settings,
+        "features": None,
+        "permissions": {PRIVATE_PATH: SECRET},
+        "model": SECRET,
+        "model_reasoning_effort": SECRET,
+        "notice": SECRET,
+        "projects": {PRIVATE_PATH: SECRET},
+    }
+    del current["hooks"]
+    monkeypatch.setattr(
+        desktop.codex_routing, "_configuration", lambda *a, **k: (current, ["child"], False)
+    )
+    with pytest.raises(ValueError) as caught:
+        controller.check_binding()
+    assert diagnostics.error_reason(caught.value) == "settings_changed"
+    assert {row["setting"] for row in records(stream)} == {"hooks", "features", "permissions"}
+    current["hooks"] = None
+    del current["features"]
+    current["permissions"] = SECRET
+    controller.check_binding()
+    assert len(records(stream)) == 3
+    assert SECRET not in stream.getvalue()
+    assert PRIVATE_PATH not in stream.getvalue()
+
+
+def test_many_private_setting_changes_obey_existing_process_budget(controller, monkeypatch):
+    current = {**controller.settings, **{f"{SECRET}-{index}": PRIVATE_PATH for index in range(100)}}
+    monkeypatch.setattr(
+        desktop.codex_routing, "_configuration", lambda *a, **k: (current, ["child"], False)
+    )
+    with pytest.raises(ValueError) as caught:
+        controller.check_binding()
+    assert diagnostics.error_reason(caught.value) == "settings_changed"
+    text = default_log_path().read_text()
+    rows = records(io.StringIO(text))
+    assert len(rows) == 64
+    assert rows[-1] == {"event": "limit", "sequence": 64}
+    assert all(row["setting"] == "other" for row in rows[:-1])
+    assert SECRET not in text
+    assert PRIVATE_PATH not in text
+
+
+@pytest.mark.parametrize(
+    "method,params,metadata,reason",
+    [
+        ("thread/start", {"cwd": None}, None, "cwd_missing"),
+        ("thread/resume", {"threadId": ROOT}, None, "unknown_resume"),
+        ("thread/fork", {"threadId": ROOT}, None, "unknown_resume"),
+        ("thread/start", {}, {"smart_router_state": SECRET}, "static_state"),
+        ("thread/start", {}, {"smart_router_recipe_name": SECRET}, "static_recipe"),
+        ("thread/start", {"modelProvider": SECRET}, None, "model_provider"),
+        ("thread/start", {"config": {"profile": SECRET}}, None, "request_overrides"),
+        ("thread/start", {"config": {"hooks.private": SECRET}}, None, "request_overrides"),
+        ("thread/start", {"config": [SECRET]}, None, "request_overrides"),
+        (
+            "thread/start",
+            {"config": {"responses_api_metadata": [SECRET]}},
+            None,
+            "metadata_type",
+        ),
+        ("turn/start", {"threadId": ROOT}, None, "missing_context"),
+    ],
+)
+def test_preflight_bridge_records_fixed_reason_without_forwarding_or_mutation(
+    controller, tmp_path, method, params, metadata, reason, capsys
+):
+    if metadata is not None:
+        controller.settings["responses_api_metadata"] = metadata
+    message = {
+        "id": SECRET,
+        "method": method,
+        "params": {"cwd": str(tmp_path), "private_prompt": PRIVATE_PATH, **params},
+    }
+    before = copy.deepcopy(message)
+    with pytest.raises(ValueError) as caught:
+        asyncio.run(controller.before_client(copy.deepcopy(message)))
+    assert diagnostics.error_reason(caught.value) == reason
+    bridge = Bridge(controller)
+    try:
+        bridge.send(bridge.gui_write, message)
+        response = bridge.gui.get(timeout=5)
+        assert response == {"id": SECRET, "error": {"code": -32602, "message": str(caught.value)}}
+        assert bridge.native.empty()
+        assert controller.pending == controller.threads == {}
+        assert list(controller.root.iterdir()) == []
+        assert message == before
+    finally:
+        bridge.close()
+    text = default_log_path().read_text()
+    rows = records(io.StringIO(text))
+    assert rows[-1]["error_kind"] == "value"
+    assert rows[-1]["error_reason"] == reason
+    for private in (SECRET, PRIVATE_PATH, str(tmp_path)):
+        assert private not in text
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+
+
+@pytest.mark.parametrize("reason", ["cwd_changed", "model_provider"])
+def test_existing_turn_guards_keep_frozen_controls_and_safe_reasons(controller, tmp_path, reason):
+    async def run():
+        await start(controller, tmp_path)
+        controls = desktop.thread_controls(controller.root, ROOT)
+        before = controls.read_bytes()
+        params = {"threadId": ROOT}
+        if reason == "cwd_changed":
+            elsewhere = tmp_path / SECRET
+            elsewhere.mkdir()
+            params["cwd"] = str(elsewhere)
+        else:
+            params["modelProvider"] = SECRET
+        with pytest.raises(ValueError) as caught:
+            await controller.before_client({"id": SECRET, "method": "turn/start", "params": params})
+        assert diagnostics.error_reason(caught.value) == reason
+        assert str(caught.value) == (
+            "This chat's workspace changed; start a new chat in that workspace."
+            if reason == "cwd_changed"
+            else "Desktop session controls require the configured Databricks provider."
+        )
+        assert controls.read_bytes() == before
+
+    asyncio.run(run())
+
+
+def test_unknown_error_reason_never_inspects_exception_text():
+    class PrivateError(ValueError):
+        reason = SECRET
+
+        def __str__(self):
+            raise AssertionError("Exception text must not be read")
+
+    exc = PrivateError()
+    assert diagnostics.error_kind(exc) == "value"
+    assert diagnostics.error_reason(exc) == "other"
+    assert (
+        diagnostics.error_reason(diagnostics.DesktopControlError(SECRET, PRIVATE_PATH)) == "other"
+    )
+
+
+def test_invalid_native_child_id_reports_reason_without_losing_root(controller, tmp_path):
+    async def run():
+        await start(controller, tmp_path)
+        controls = desktop.thread_controls(controller.root, ROOT)
+        before = controls.read_bytes()
+        await controller.observe(
+            {
+                "method": "thread/started",
+                "params": {"thread": {"id": SECRET, "parentThreadId": ROOT, "cwd": PRIVATE_PATH}},
+            }
+        )
+        assert set(controller.threads) == {ROOT}
+        assert controller.children == {}
+        assert controls.read_bytes() == before
+        assert result(await call(controller, "status"))["enabled"] is True
+        text = default_log_path().read_text()
+        rows = records(io.StringIO(text))
+        assert any(
+            row.get("error_kind") == "value"
+            and row.get("error_reason") == "invalid_thread_id"
+            and row.get("ownership") == "unknown"
+            for row in rows
+        )
+        for private in (SECRET, PRIVATE_PATH, ROOT, str(tmp_path)):
+            assert private not in text
+
+    asyncio.run(run())

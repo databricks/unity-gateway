@@ -34,6 +34,9 @@ It also captures validated normal adapter log files, bounded by process count an
 bytes, without exporting raw contents or following external symlinks. File capture
 still works when Desktop does not forward child stderr; storage errors preserve
 the original UI failure.
+Preflight failures retain only approved reason codes and known root-setting
+labels, without exception text or configuration values. Baseline failures also
+capture the visible UI while the app remains open.
 Pinned executable-selection diagnostics read only app-bundle plaintext references.
 Runtime-override context includes a bounded following code section so selection
 helpers beyond the variable definition remain observable. Process capture runs
@@ -258,6 +261,8 @@ without the full assignment.
 
 Cowork session controls have on/off/on component journeys checking routing decisions,
 prompt/compaction context, workspace/session isolation and no authentication for off.
+Request-budget coverage freezes the monotonic clock at a rounding boundary and
+keeps outgoing timeouts within the configured limit without relaxing strict checks.
 Cache-eviction coverage uses a two-verdict limit and preserves explicit on/off controls
 after an open task's validation result is evicted, including subsequent child routing.
 Concurrent status initialization cannot undo `ug cowork-smart-routing off`. Invalid
