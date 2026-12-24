@@ -2446,7 +2446,10 @@ baseline failure captures the visible UI without changing acceptance assertions.
 Task UI/completion failures refresh native parent/child snapshots before recording
 bounded public finals, completion states and delegation status metadata. These
 exclude prompts, reasoning, developer context, tool arguments and raw outputs;
-incomplete turns remain explicitly incomplete. UI waits and task assertions are unchanged.
+incomplete turns remain explicitly incomplete. UI result and task assertions remain unchanged.
+Task waits use the observed `Scroll to bottom` button when present to reveal the
+latest reply, then still require the exact expected AX text within the original
+deadline. They do not resend a task or accept native completion as UI evidence.
 Spawn-hook evidence retains only approved stage/reason enums. Binding failures add
 fixed guard and file-role labels, without paths, IDs, values or exception text.
 Report content is transported as literal Unicode; the reply comparison remains exact.

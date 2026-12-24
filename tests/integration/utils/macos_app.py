@@ -437,18 +437,25 @@ class MacApp:
         finally:
             self._observe_tree(started, result, tree, error_type)
 
-    def wait_for(self, role: str, label: str | None, timeout: float) -> list[list[str]]:
+    def wait_for(
+        self, role: str, label: str | None, timeout: float, *, scroll_to_bottom: bool = False
+    ) -> list[list[str]]:
         """Wait for a ``role`` element labelled ``label`` (any label if None)."""
         deadline = time.monotonic() + timeout
         while True:
             tree = self.read_tree()
             if any(matches(row, role, label) for row in tree):
                 return tree
-            if time.monotonic() > deadline:
+            now = time.monotonic()
+            if now > deadline:
                 self.session.record(
                     f"{self.name}-tree.json", {"waiting_for": [role, label], "tree": tree}
                 )
                 raise AssertionError(f"{self.name} never showed {role} {label!r}")
+            if scroll_to_bottom and any(
+                matches(row, "AXButton", "Scroll to bottom") for row in tree
+            ):
+                self.click("AXButton", "Scroll to bottom", timeout=min(10, deadline - now))
             time.sleep(2)
 
     def click(self, role: str, label: str | None, timeout: float = 60) -> None:

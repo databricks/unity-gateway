@@ -388,7 +388,7 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
             app.click("AXButton", "Send")
             wait_for_submitted_prompt(session, prompt)
             try:
-                app.wait_for("AXStaticText", task.value, 300)
+                app.wait_for("AXStaticText", task.value, 300, scroll_to_bottom=True)
                 deadline = time.monotonic() + 90
                 while not task.completed(session, "codex", child=True) or not completed_task_models(
                     session, "codex", task.value

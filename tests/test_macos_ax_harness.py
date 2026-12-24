@@ -82,6 +82,68 @@ def test_click_waits_and_clicks_through_one_native_command(tmp_path):
     assert default["timeout"] == 90
 
 
+@pytest.mark.parametrize("scroll_to_bottom", [False, True])
+def test_wait_for_text_uses_visible_scroll_control_only_when_requested(
+    tmp_path, monkeypatch, scroll_to_bottom
+):
+    monkeypatch.setattr(macos_app.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(macos_app.time, "monotonic", lambda: 0)
+    session = RecordingSession(tmp_path / "artifacts")
+    app = mac_app(session, client=tmp_path / "macos-ax")
+    answer = [["AXStaticText", "ug_123abc=76", "", ""]]
+    trees = iter([[["AXButton", "Scroll to bottom", "", ""]], answer])
+    app.read_tree = lambda: next(trees)
+
+    assert (
+        app.wait_for("AXStaticText", "ug_123abc=76", 300, scroll_to_bottom=scroll_to_bottom)
+        == answer
+    )
+
+    assert len(session.runs) == int(scroll_to_bottom)
+    if scroll_to_bottom:
+        assert session.runs[0]["argv"][1:] == [
+            "click",
+            "1813",
+            "AXButton",
+            "Scroll to bottom",
+            "10",
+        ]
+
+
+def test_wait_for_text_does_not_scroll_after_result_is_visible(tmp_path):
+    session = RecordingSession(tmp_path / "artifacts")
+    app = mac_app(session)
+    tree = [["AXButton", "Scroll to bottom", "", ""], ["AXStaticText", "ug_123abc=76", "", ""]]
+    app.read_tree = lambda: tree
+
+    assert app.wait_for("AXStaticText", "ug_123abc=76", 300, scroll_to_bottom=True) == tree
+    assert session.runs == []
+
+
+@pytest.mark.parametrize("button_present", [False, True])
+def test_wait_for_text_still_fails_at_original_deadline_after_scroll(
+    tmp_path, monkeypatch, button_present
+):
+    clock = iter([0, 1, 301])
+    monkeypatch.setattr(macos_app.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(macos_app.time, "sleep", lambda seconds: None)
+    session = RecordingSession(tmp_path / "artifacts")
+    app = mac_app(session)
+    tree = (
+        [["AXButton", "Scroll to bottom", "", ""]]
+        if button_present
+        else [["AXWebArea", "", "", ""]]
+    )
+    app.read_tree = lambda: tree
+
+    with pytest.raises(AssertionError, match="never showed AXStaticText 'ug_123abc=76'"):
+        app.wait_for("AXStaticText", "ug_123abc=76", 300, scroll_to_bottom=True)
+
+    assert len(session.runs) == int(button_present)
+    failure = json.loads((session.artifacts / "chatgpt-tree.json").read_text())
+    assert failure == {"waiting_for": ["AXStaticText", "ug_123abc=76"], "tree": tree}
+
+
 def test_wait_gone_returns_once_the_screen_leaves_the_element(tmp_path, monkeypatch):
     monkeypatch.setattr(macos_app.time, "sleep", lambda seconds: None)
     app = mac_app(RecordingSession(tmp_path / "artifacts"))
