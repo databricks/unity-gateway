@@ -2443,8 +2443,9 @@ home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.
 Preflight diagnostics use fixed reason codes and known root-setting labels only;
 baseline failure captures the visible UI without changing acceptance assertions.
-Spawn-hook evidence retains only approved stage/reason enums. Report content is
-transported as literal Unicode; the reply comparison remains exact.
+Spawn-hook evidence retains only approved stage/reason enums. Binding failures add
+fixed guard and file-role labels, without paths, IDs, values or exception text.
+Report content is transported as literal Unicode; the reply comparison remains exact.
 Logs detail uses the latest ID displayed by the native logs table; routing-audit
 IDs remain independent evidence and are not passed to the history reader.
 Component coverage verifies private binding proofs for integrated hooks and keeps

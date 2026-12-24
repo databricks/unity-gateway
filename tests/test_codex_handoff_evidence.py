@@ -206,3 +206,84 @@ def test_spawn_hook_metadata_rejects_arbitrary_stage_or_reason(field):
     assert report["records"] == []
     assert report["invalid_count"] == 1
     assert "private-stage-or-exception" not in json.dumps(report)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "root_path",
+        "path_type",
+        "path_permissions",
+        "thread_id",
+        "parent_size",
+        "parent_json",
+        "parent_schema",
+        "parent_chain",
+        "parent_changed",
+        "controls_missing",
+        "controls_environment",
+        "proof_size",
+        "proof_json",
+        "proof_record_schema",
+        "proof_schema",
+        "cwd_missing",
+        "cwd_changed",
+        "project_override",
+        "configuration",
+        "digest_mismatch",
+        "other",
+    ],
+)
+def test_binding_metadata_preserves_fixed_guard_reason(reason):
+    record = {
+        "event": "spawn_hook",
+        "sequence": 3,
+        "stage": "error",
+        "hook_reason": "invalid_binding",
+        "binding_reason": reason,
+        "error_kind": "value",
+        "success": False,
+    }
+
+    report = codex_adapter_diagnostics("UG_CODEX_DESKTOP_ADAPTER " + json.dumps(record))
+
+    assert report["records"] == [record]
+
+
+@pytest.mark.parametrize("target", ["root", "thread", "parent", "controls", "proof"])
+def test_binding_file_capture_preserves_fixed_target(tmp_path, target):
+    directory = tmp_path / ".ucode/codex-desktop"
+    directory.mkdir(parents=True)
+    record = {
+        "event": "spawn_hook",
+        "sequence": 3,
+        "stage": "error",
+        "hook_reason": "invalid_binding",
+        "binding_reason": "path_permissions",
+        "binding_target": target,
+        "error_kind": "value",
+        "success": False,
+    }
+    (directory / "adapter-123.log").write_text("UG_CODEX_DESKTOP_ADAPTER " + json.dumps(record))
+
+    report = codex_adapter_file_diagnostics(tmp_path)
+
+    assert report["processes"][0]["records"] == [record]
+
+
+@pytest.mark.parametrize("field", ["binding_reason", "binding_target"])
+@pytest.mark.parametrize("value", ["private-value", None, 3, True, [], {"secret": "value"}])
+def test_binding_metadata_rejects_private_or_mistyped_fields(field, value):
+    record = {
+        "event": "spawn_hook",
+        "sequence": 3,
+        "stage": "error",
+        "hook_reason": "invalid_binding",
+        field: value,
+    }
+
+    report = codex_adapter_diagnostics("UG_CODEX_DESKTOP_ADAPTER " + json.dumps(record))
+
+    assert report["records"] == []
+    assert report["invalid_count"] == 1
+    assert "private-value" not in json.dumps(report)

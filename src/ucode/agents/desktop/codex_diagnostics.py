@@ -98,6 +98,32 @@ ROOT_SETTINGS = frozenset(
         "other",
     }
 )
+BINDING_REASONS = frozenset(
+    {
+        "root_path",
+        "path_type",
+        "path_permissions",
+        "thread_id",
+        "parent_size",
+        "parent_json",
+        "parent_schema",
+        "parent_chain",
+        "parent_changed",
+        "controls_missing",
+        "controls_environment",
+        "proof_size",
+        "proof_json",
+        "proof_record_schema",
+        "proof_schema",
+        "cwd_missing",
+        "cwd_changed",
+        "project_override",
+        "configuration",
+        "digest_mismatch",
+        "other",
+    }
+)
+BINDING_TARGETS = frozenset({"root", "thread", "parent", "controls", "proof"})
 ENUM_FIELDS = {
     "mode": frozenset({"session", "passthrough"}),
     "method": METHODS,
@@ -107,6 +133,8 @@ ENUM_FIELDS = {
     "error_kind": frozenset({"io", "value", "runtime", "unexpected"}),
     "error_reason": ERROR_REASONS,
     "setting": ROOT_SETTINGS,
+    "binding_reason": BINDING_REASONS,
+    "binding_target": BINDING_TARGETS,
     "stage": frozenset(
         {"entry", "payload", "binding", "preflight", "selection", "return", "error"}
     ),
@@ -211,6 +239,32 @@ class DesktopControlError(ValueError):
         self.reason = reason if reason in ERROR_REASONS else "other"
 
 
+class DesktopBindingError(ValueError):
+    def __init__(self, reason: str, message: str, *, target: str | None = None):
+        super().__init__(message)
+        self.reason = reason if reason in BINDING_REASONS else "other"
+        self.target = target if target in BINDING_TARGETS else None
+
+
+def binding_error_fields(
+    error: Exception, *, reason: str | None = None, target: str | None = None
+) -> dict[str, object]:
+    if isinstance(error, DesktopBindingError):
+        reason, target = error.reason, error.target
+    elif isinstance(error, DesktopControlError):
+        reason = {
+            "invalid_thread_id": "thread_id",
+            "missing_context": "controls_missing",
+            "cwd_missing": "cwd_missing",
+            "project_override": "project_override",
+        }.get(error.reason, "other")
+        target = "controls" if reason == "controls_missing" else None
+    fields: dict[str, object] = {"binding_reason": reason if reason in BINDING_REASONS else "other"}
+    if target in BINDING_TARGETS:
+        fields["binding_target"] = target
+    return fields
+
+
 def error_reason(exc: Exception) -> str:
     if isinstance(exc, DesktopControlError) and exc.reason in ERROR_REASONS:
         return exc.reason
@@ -224,6 +278,8 @@ def record_spawn_hook(
     *,
     success: bool | None = None,
     error: Exception | None = None,
+    binding_reason: str | None = None,
+    binding_target: str | None = None,
 ) -> None:
     if diagnostics is None:
         return
@@ -232,11 +288,19 @@ def record_spawn_hook(
         fields["success"] = success
     if error is not None:
         fields["error_kind"] = error_kind(error)
+        if hook_reason == "invalid_binding":
+            fields.update(binding_error_fields(error, reason=binding_reason, target=binding_target))
     diagnostics.emit("spawn_hook", **fields)
 
 
 @contextmanager
-def spawn_hook_errors(diagnostics: AdapterDiagnostics | None, reason: str) -> Iterator[None]:
+def spawn_hook_errors(
+    diagnostics: AdapterDiagnostics | None,
+    reason: str,
+    *,
+    binding_reason: str | None = None,
+    binding_target: str | None = None,
+) -> Iterator[None]:
     try:
         yield
     except Exception as exc:  # noqa: BLE001 -- Record only a fixed category, then preserve the exception.
@@ -246,6 +310,8 @@ def spawn_hook_errors(diagnostics: AdapterDiagnostics | None, reason: str) -> It
             "budget_expired" if isinstance(exc, TimeoutError) else reason,
             success=False,
             error=exc,
+            binding_reason=binding_reason,
+            binding_target=binding_target,
         )
         raise
 

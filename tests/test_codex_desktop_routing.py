@@ -2220,9 +2220,35 @@ def test_integrated_config_mtime_exemption_requires_exact_private_binding(
         proof.mkdir()
     transcript.write_text(json.dumps(record) + "\n")
     before = native.read_bytes()
-    assert _run(payload, monkeypatch, capsys) is None
+    stream = io.StringIO()
+    assert (
+        _run(payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream)) is None
+    )
     assert not gateway
     assert native.read_bytes() == before
+    expected = {
+        "missing-proof": ("other", "proof"),
+        "malformed-proof": ("proof_json", "proof"),
+        "oversized-proof": ("proof_size", "proof"),
+        "extra-proof-key": ("proof_schema", "proof"),
+        "wrong-version": ("proof_schema", "proof"),
+        "invalid-models": ("proof_schema", "proof"),
+        "wrong-proof-cwd": ("cwd_changed", None),
+        "wrong-digest": ("digest_mismatch", None),
+        "copied-proof": ("digest_mismatch", None),
+        "unknown-root": ("other", "proof"),
+        "wrong-payload-cwd": ("cwd_changed", None),
+        "project-override": ("project_override", None),
+        "root-map-chain": ("parent_chain", "parent"),
+        "proof-directory": ("path_type", "proof"),
+    }
+    if failure in expected:
+        reason, target = expected[failure]
+        assert any(
+            row.get("binding_reason") == reason and row.get("binding_target") == target
+            for row in _hook_records(stream)
+        )
+    assert str(home) not in stream.getvalue()
 
 
 @pytest.mark.parametrize("changed_path", ["hooks", "system", "managed", "policy"])
@@ -2688,3 +2714,131 @@ def test_managed_hook_payload_failure_reads_one_bounded_input_and_keeps_output_e
     assert "private-" not in stream.getvalue()
     captured = capsys.readouterr()
     assert captured.out == captured.err == ""
+
+
+@pytest.mark.parametrize(
+    "failure,reason,target",
+    [
+        ("root-path", "root_path", "root"),
+        ("root-type", "path_type", "root"),
+        ("thread-type", "path_type", "thread"),
+        ("thread-id", "thread_id", None),
+        ("parent-size", "parent_size", "parent"),
+        ("parent-json", "parent_json", "parent"),
+        ("parent-record-schema", "parent_schema", "parent"),
+        ("parent-keys", "parent_schema", "parent"),
+        ("parent-resolution", "parent_changed", "parent"),
+        ("controls-missing", "controls_missing", "controls"),
+        ("controls-environment", "controls_environment", "controls"),
+        ("proof-record-schema", "proof_record_schema", "proof"),
+        ("cwd-missing", "cwd_missing", None),
+        ("configuration", "configuration", None),
+    ],
+)
+def test_binding_value_guard_details_preserve_decline_and_hide_all_private_material(
+    home, integrated_desktop, failure, reason, target, monkeypatch, capsys, gateway
+):
+    from tests.test_codex_desktop_controls import OTHER
+    from ucode.agents.desktop import codex_app_server
+
+    controller, payload = integrated_desktop
+    controls = codex_app_server.thread_controls(controller.root, payload["session_id"])
+    proof = controls.with_name(desktop.BINDING_PROOF_FILE)
+    if failure == "root-path":
+        monkeypatch.setenv(codex_app_server.SESSION_ROOT_ENV, "private-relative-root")
+    elif failure == "root-type":
+        monkeypatch.setenv(codex_app_server.SESSION_ROOT_ENV, str(controls))
+    elif failure == "thread-type":
+        private = codex_app_server.thread_controls(controller.root, OTHER).parent
+        private.write_text("private-thread-path")
+        payload["session_id"] = OTHER
+    elif failure == "thread-id":
+        payload["session_id"] = "private-invalid-thread"
+    elif failure.startswith("parent-") and failure != "parent-resolution":
+        mapping = controls.with_name("root.json")
+        if failure == "parent-size":
+            raw = "x" * 1025
+        elif failure == "parent-json":
+            raw = "private-invalid-parent-json"
+        elif failure == "parent-record-schema":
+            raw = "[]"
+        else:
+            raw = json.dumps({"root": payload["session_id"], "private-key": "private-value"})
+        config_io.atomic_write_text(mapping, raw)
+    elif failure == "parent-resolution":
+        monkeypatch.setattr(
+            codex_app_server,
+            "controls_for_thread",
+            lambda *args: codex_app_server.thread_controls(controller.root, OTHER),
+        )
+    elif failure == "controls-missing":
+        controls.unlink()
+    elif failure == "controls-environment":
+        config_io.atomic_write_text(controls, "private-invalid-controls-json")
+    elif failure == "proof-record-schema":
+        config_io.atomic_write_text(proof, "[]")
+    elif failure == "cwd-missing":
+        payload["cwd"] = None
+    else:
+        config_io.atomic_write_text(home / "config.toml", "private-invalid-toml = [")
+    before = {path: path.read_bytes() for path in controller.root.rglob("*") if path.is_file()}
+    native = (home / "config.toml").read_bytes()
+    stream = io.StringIO()
+    assert (
+        _run(payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream)) is None
+    )
+    rows = _hook_records(stream)
+    assert any(
+        row.get("stage") == "error"
+        and row.get("hook_reason") == "invalid_binding"
+        and row.get("binding_reason") == reason
+        and row.get("binding_target") == target
+        and row.get("success") is False
+        for row in rows
+    )
+    assert not gateway
+    assert {path: path.read_bytes() for path in before} == before
+    assert (home / "config.toml").read_bytes() == native
+    for private in (str(home), str(controller.root), "private-", MODEL, payload["session_id"]):
+        assert private not in stream.getvalue()
+    assert capsys.readouterr().err == ""
+
+
+def test_private_binding_guard_reports_permissions_without_mode_or_owner_values(home, monkeypatch):
+    from types import SimpleNamespace
+
+    from ucode.agents.desktop.codex_diagnostics import record_spawn_hook
+
+    path = home / "private-binding.json"
+    config_io.atomic_write_text(path, "{}")
+    owner = path.lstat().st_uid
+    monkeypatch.setattr(desktop, "os", SimpleNamespace(name="posix", getuid=lambda: owner + 1))
+    with pytest.raises(ValueError) as caught:
+        desktop._private_binding_path(path, target="proof")
+    assert str(caught.value) == "Desktop routing binding is not private."
+    stream = io.StringIO()
+    record_spawn_hook(
+        desktop.AdapterDiagnostics(stream), "error", "invalid_binding", error=caught.value
+    )
+    row = _hook_records(stream)[0]
+    assert row["binding_reason"] == "path_permissions"
+    assert row["binding_target"] == "proof"
+    assert str(path) not in stream.getvalue()
+    assert "owner" not in stream.getvalue()
+    assert "mode" not in stream.getvalue()
+
+
+@pytest.mark.parametrize("target,reason", [("parent", "parent_json"), ("proof", "proof_json")])
+def test_binding_json_diagnostics_preserve_original_decoder_exception(home, target, reason):
+    path = home / "private-record.json"
+    config_io.atomic_write_text(path, "private-invalid-json")
+    stream = io.StringIO()
+    with pytest.raises(json.JSONDecodeError):
+        desktop._read_binding_file(
+            path, target=target, diagnostics=desktop.AdapterDiagnostics(stream)
+        )
+    row = _hook_records(stream)[0]
+    assert row["binding_reason"] == reason
+    assert row["binding_target"] == target
+    assert row["error_kind"] == "value"
+    assert "private-" not in stream.getvalue()

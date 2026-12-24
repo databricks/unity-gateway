@@ -25,6 +25,7 @@ from ucode.agents import codex, model_sources
 from ucode.agents.codex_catalog import enable_desktop_collaboration, validate_codex_catalog
 from ucode.agents.desktop.codex_diagnostics import (
     AdapterDiagnostics,
+    DesktopBindingError,
     record_spawn_hook,
     spawn_hook_errors,
 )
@@ -94,49 +95,98 @@ def _binding_digest(
     ).hexdigest()
 
 
-def _private_binding_path(path: Path, *, directory: bool = False, private: bool = True) -> None:
-    info = path.lstat()
+def _private_binding_path(
+    path: Path,
+    *,
+    directory: bool = False,
+    private: bool = True,
+    target: str | None = None,
+    diagnostics: AdapterDiagnostics | None = None,
+) -> None:
+    with spawn_hook_errors(diagnostics, "invalid_binding", binding_target=target):
+        info = path.lstat()
     valid_type = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
     if not valid_type or path.is_symlink() or path.is_junction():
-        raise ValueError("Desktop routing binding is unavailable.")
+        raise DesktopBindingError(
+            "path_type", "Desktop routing binding is unavailable.", target=target
+        )
     if os.name != "nt" and (
         info.st_uid != os.getuid() or info.st_mode & (0o077 if private else 0o022)
     ):
-        raise ValueError("Desktop routing binding is not private.")
+        raise DesktopBindingError(
+            "path_permissions", "Desktop routing binding is not private.", target=target
+        )
 
 
-def _read_binding_file(path: Path, limit: int = _MAX_INPUT) -> dict:
-    _private_binding_path(path)
-    with path.open("rb") as stream:
-        raw = stream.read(limit + 1)
+def _read_binding_file(
+    path: Path,
+    limit: int = _MAX_INPUT,
+    *,
+    target: str | None = None,
+    diagnostics: AdapterDiagnostics | None = None,
+) -> dict:
+    _private_binding_path(path, target=target, diagnostics=diagnostics)
+    with spawn_hook_errors(diagnostics, "invalid_binding", binding_target=target):
+        with path.open("rb") as stream:
+            raw = stream.read(limit + 1)
     if len(raw) > limit:
-        raise ValueError("Desktop routing binding exceeds its size limit.")
-    value = json.loads(raw)
+        raise DesktopBindingError(
+            "parent_size" if target == "parent" else "proof_size",
+            "Desktop routing binding exceeds its size limit.",
+            target=target,
+        )
+    with spawn_hook_errors(
+        diagnostics,
+        "invalid_binding",
+        binding_reason="parent_json" if target == "parent" else "proof_json",
+        binding_target=target,
+    ):
+        value = json.loads(raw)
     if not isinstance(value, dict):
-        raise ValueError("Desktop routing binding is malformed.")
+        raise DesktopBindingError(
+            "parent_schema" if target == "parent" else "proof_record_schema",
+            "Desktop routing binding is malformed.",
+            target=target,
+        )
     return value
 
 
-def _binding_controls(root: Path, thread_id: object) -> Path:
+def _binding_controls(
+    root: Path, thread_id: object, diagnostics: AdapterDiagnostics | None = None
+) -> Path:
     from ucode.agents.desktop.codex_app_server import controls_for_thread, thread_controls
 
     if not root.is_absolute():
-        raise ValueError("Desktop routing binding needs an absolute session root.")
-    _private_binding_path(root, directory=True)
+        raise DesktopBindingError(
+            "root_path", "Desktop routing binding needs an absolute session root.", target="root"
+        )
+    _private_binding_path(root, directory=True, target="root", diagnostics=diagnostics)
     controls = thread_controls(root, thread_id)
-    _private_binding_path(controls.parent, directory=True, private=False)
+    _private_binding_path(
+        controls.parent, directory=True, private=False, target="thread", diagnostics=diagnostics
+    )
     mapping = controls.with_name("root.json")
     if mapping.exists() or mapping.is_symlink():
-        value = _read_binding_file(mapping, 1024)
+        value = _read_binding_file(mapping, 1024, target="parent", diagnostics=diagnostics)
         if set(value) != {"root"}:
-            raise ValueError("Desktop routing parent binding is malformed.")
+            raise DesktopBindingError(
+                "parent_schema", "Desktop routing parent binding is malformed.", target="parent"
+            )
         controls = thread_controls(root, value["root"])
-        _private_binding_path(controls.parent, directory=True, private=False)
+        _private_binding_path(
+            controls.parent, directory=True, private=False, target="thread", diagnostics=diagnostics
+        )
         if controls.with_name("root.json").exists() or controls.with_name("root.json").is_symlink():
-            raise ValueError("Desktop routing parent binding must identify a root.")
+            raise DesktopBindingError(
+                "parent_chain",
+                "Desktop routing parent binding must identify a root.",
+                target="parent",
+            )
     if controls_for_thread(root, thread_id) != controls:
-        raise ValueError("Desktop routing parent binding changed.")
-    _private_binding_path(controls)
+        raise DesktopBindingError(
+            "parent_changed", "Desktop routing parent binding changed.", target="parent"
+        )
+    _private_binding_path(controls, target="controls", diagnostics=diagnostics)
     return controls
 
 
@@ -173,7 +223,7 @@ def write_binding_proof(
         raise ValueError("Desktop routing binding exceeds its size limit.")
     path = controls.with_name(BINDING_PROOF_FILE)
     if path.exists() or path.is_symlink():
-        _private_binding_path(path)
+        _private_binding_path(path, target="proof")
     config_io.atomic_write_text(path, text)
 
 
@@ -190,12 +240,18 @@ class _DesktopBinding:
     digest: str
 
 
-def _verified_binding(payload: dict, root: Path, controls: Path) -> _DesktopBinding:
+def _verified_binding(
+    payload: dict, root: Path, controls: Path, diagnostics: AdapterDiagnostics | None = None
+) -> _DesktopBinding:
     from ucode.agents.desktop.codex_app_server import _check_cwd
 
-    if _binding_controls(root, payload.get("session_id")) != controls:
-        raise ValueError("Desktop routing parent binding changed.")
-    proof = _read_binding_file(controls.with_name(BINDING_PROOF_FILE))
+    if _binding_controls(root, payload.get("session_id"), diagnostics) != controls:
+        raise DesktopBindingError(
+            "parent_changed", "Desktop routing parent binding changed.", target="parent"
+        )
+    proof = _read_binding_file(
+        controls.with_name(BINDING_PROOF_FILE), target="proof", diagnostics=diagnostics
+    )
     if (
         set(proof) != {"version", "cwd", "models", "digest"}
         or type(proof["version"]) is not int
@@ -206,16 +262,19 @@ def _verified_binding(payload: dict, root: Path, controls: Path) -> _DesktopBind
         or not isinstance(proof["digest"], str)
         or re.fullmatch(r"[0-9a-f]{64}", proof["digest"]) is None
     ):
-        raise ValueError("Desktop routing binding is malformed.")
+        raise DesktopBindingError(
+            "proof_schema", "Desktop routing binding is malformed.", target="proof"
+        )
     cwd = _check_cwd(payload.get("cwd"))
     if str(cwd) != proof["cwd"]:
-        raise ValueError("Desktop routing workspace changed.")
-    state = _desktop_state()
-    policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
-    settings, models, managed = _configuration(state, policy, resolved_models=proof["models"])
-    digest = _binding_digest(controls.parent.name, cwd, state, policy, settings, models)
+        raise DesktopBindingError("cwd_changed", "Desktop routing workspace changed.")
+    with spawn_hook_errors(diagnostics, "invalid_binding", binding_reason="configuration"):
+        state = _desktop_state()
+        policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
+        settings, models, managed = _configuration(state, policy, resolved_models=proof["models"])
+        digest = _binding_digest(controls.parent.name, cwd, state, policy, settings, models)
     if digest != proof["digest"]:
-        raise ValueError("Desktop routing configuration changed.")
+        raise DesktopBindingError("digest_mismatch", "Desktop routing configuration changed.")
     return _DesktopBinding(root, controls, cwd, state, policy, settings, models, managed, digest)
 
 
@@ -957,7 +1016,8 @@ def _route(
                 diagnostics,
                 "binding",
                 "invalid_binding",
-                _verified_binding(payload, binding.root, binding.controls).digest != binding.digest,
+                _verified_binding(payload, binding.root, binding.controls, diagnostics).digest
+                != binding.digest,
             )
             or not _desktop_spawn(payload, binding, diagnostics)
         ):
@@ -995,13 +1055,19 @@ def main(
         binding = None
         if root := os.environ.get(SESSION_ROOT_ENV):
             failure_reason = "invalid_binding"
-            controls = _binding_controls(Path(root), payload.get("session_id"))
+            controls = _binding_controls(Path(root), payload.get("session_id"), diagnostics)
             os.environ[SESSION_ENV_VAR] = str(controls)
-            environment = effective_environment(agent="codex", strict=True)
+            with spawn_hook_errors(
+                diagnostics,
+                "invalid_binding",
+                binding_reason="controls_environment",
+                binding_target="controls",
+            ):
+                environment = effective_environment(agent="codex", strict=True)
             session_enabled = routing_enabled_from_overrides(environment)
             os.environ.update(environment)
             managed_files.set_config_scope(load_config_scope())
-            binding = _verified_binding(payload, Path(root), controls)
+            binding = _verified_binding(payload, Path(root), controls, diagnostics)
             record_spawn_hook(diagnostics, "binding", "accepted", success=True)
         failure_reason = "invalid_transcript"
         if not _desktop_spawn(payload, binding, diagnostics):

@@ -49,6 +49,8 @@ SAFE_FIELDS = {
     "setting",
     "stage",
     "hook_reason",
+    "binding_reason",
+    "binding_target",
 }
 
 
@@ -125,6 +127,10 @@ def test_argument_shape_records_presence_without_values_paths_or_unknown_flags()
         {"hook_reason": SECRET},
         {"stage": {"private": SECRET}},
         {"hook_reason": ["accepted"]},
+        {"binding_reason": SECRET},
+        {"binding_target": PRIVATE_PATH},
+        {"binding_reason": {"private": SECRET}},
+        {"binding_target": ["proof"]},
         {"sequence": 1},
         {"cwd": PRIVATE_PATH},
         {"method": None},
@@ -909,3 +915,121 @@ def test_spawn_hook_stages_share_existing_process_record_limit():
     rows = records(stream)
     assert len(rows) == 64
     assert rows[-1] == {"event": "limit", "sequence": 64}
+
+
+def test_binding_diagnostic_contract_is_fixed_flat_and_private(capsys):
+    reasons = {
+        "root_path",
+        "path_type",
+        "path_permissions",
+        "thread_id",
+        "parent_size",
+        "parent_json",
+        "parent_schema",
+        "parent_chain",
+        "parent_changed",
+        "controls_missing",
+        "controls_environment",
+        "proof_size",
+        "proof_json",
+        "proof_record_schema",
+        "proof_schema",
+        "cwd_missing",
+        "cwd_changed",
+        "project_override",
+        "configuration",
+        "digest_mismatch",
+        "other",
+    }
+    targets = {"root", "thread", "parent", "controls", "proof"}
+    assert diagnostics.ENUM_FIELDS["binding_reason"] == reasons
+    assert diagnostics.ENUM_FIELDS["binding_target"] == targets
+    recorder = diagnostics.AdapterDiagnostics()
+    for reason in sorted(reasons):
+        diagnostics.record_spawn_hook(
+            recorder,
+            "error",
+            "invalid_binding",
+            success=False,
+            error=diagnostics.DesktopBindingError(reason, SECRET),
+        )
+    for target in sorted(targets):
+        diagnostics.record_spawn_hook(
+            recorder,
+            "error",
+            "invalid_binding",
+            success=False,
+            error=diagnostics.DesktopBindingError("path_type", PRIVATE_PATH, target=target),
+        )
+    raw = default_log_path().read_text()
+    rows = records(io.StringIO(raw))
+    assert len(rows) == len(reasons) + len(targets)
+    assert {row["binding_reason"] for row in rows} == reasons
+    assert {row["binding_target"] for row in rows if "binding_target" in row} == targets
+    assert all(row["error_kind"] == "value" for row in rows)
+    assert SECRET not in raw
+    assert PRIVATE_PATH not in raw
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+
+
+@pytest.mark.parametrize(
+    "control_reason,binding_reason,target",
+    [
+        ("invalid_thread_id", "thread_id", None),
+        ("missing_context", "controls_missing", "controls"),
+        ("cwd_missing", "cwd_missing", None),
+        ("project_override", "project_override", None),
+        ("workspace_changed", "other", None),
+    ],
+)
+def test_binding_boundary_reuses_existing_control_reasons_without_reading_messages(
+    control_reason, binding_reason, target
+):
+    error = diagnostics.DesktopControlError(control_reason, SECRET)
+    assert isinstance(error, ValueError)
+    fields = diagnostics.binding_error_fields(error)
+    assert fields["binding_reason"] == binding_reason
+    assert fields.get("binding_target") == target
+    assert SECRET not in json.dumps(fields)
+
+
+def test_unknown_binding_error_has_no_arbitrary_attributes_or_exception_text():
+    class UnknownError(ValueError):
+        reason = SECRET
+        target = PRIVATE_PATH
+
+        def __str__(self):
+            raise AssertionError("exception text must not be read")
+
+    error = UnknownError()
+    stream = io.StringIO()
+    diagnostics.record_spawn_hook(
+        diagnostics.AdapterDiagnostics(stream),
+        "error",
+        "invalid_binding",
+        success=False,
+        error=error,
+    )
+    row = records(stream)[0]
+    assert row["binding_reason"] == "other"
+    assert "binding_target" not in row
+    assert SECRET not in stream.getvalue()
+    assert PRIVATE_PATH not in stream.getvalue()
+    assert diagnostics.binding_error_fields(
+        diagnostics.DesktopBindingError(SECRET, PRIVATE_PATH, target=SECRET)
+    ) == {"binding_reason": "other"}
+
+
+def test_binding_details_preserve_existing_process_budget():
+    stream = io.StringIO()
+    recorder = diagnostics.AdapterDiagnostics(stream)
+    error = diagnostics.DesktopBindingError("path_type", SECRET, target="proof")
+    for _ in range(100):
+        diagnostics.record_spawn_hook(
+            recorder, "error", "invalid_binding", success=False, error=error
+        )
+    rows = records(stream)
+    assert len(rows) == 64
+    assert rows[-1] == {"event": "limit", "sequence": 64}
+    assert SECRET not in stream.getvalue()

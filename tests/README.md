@@ -43,6 +43,8 @@ labels, without exception text or configuration values. Baseline failures also
 capture the visible UI while the app remains open.
 Spawn-hook diagnostics accept only fixed stages and reasons, including stale-file
 categories; arbitrary values and exception text are rejected by the reader.
+Binding diagnostics preserve only fixed guard and file-role labels; reader tests
+reject private, nested, null and mistyped labels without exporting their contents.
 Binding regressions cover native notification, MCP and unrelated settings writes,
 while provider, hook, catalog, attribution, permission and policy changes still
 refuse before routing state or pending thread ownership changes.
