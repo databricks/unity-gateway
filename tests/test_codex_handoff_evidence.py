@@ -24,6 +24,22 @@ def test_pinned_bundle_selection_reads_plaintext_references_without_executing(tm
     assert "process.env.CODEX_CLI_PATH" in evidence["sources"][0]["references"][0]["context"]
 
 
+def test_runtime_override_context_includes_selection_helper_with_fixed_limit(tmp_path):
+    bundle = tmp_path / "ChatGPT.app"
+    resources = bundle / "Contents/Resources"
+    resources.mkdir(parents=True)
+    name = "CODEX_APP_RUNTIME_CLI_PATH"
+    data = name + " " * 8192 + "publicRuntimeSelection()" + " " * 32768 + "outsideContext()"
+    (resources / "app.asar").write_text(data)
+
+    reference = bundled_executable_selection(bundle)["sources"][0]["references"][0]
+
+    assert reference["variable"] == name
+    assert "publicRuntimeSelection()" in reference["context"]
+    assert "outsideContext()" not in reference["context"]
+    assert len(reference["context"]) == len(name) + 32768
+
+
 def test_process_handoff_excludes_values_and_unrelated_processes(tmp_path):
     bundle = tmp_path / "ChatGPT.app"
     native = bundle / "Contents/Resources/codex"

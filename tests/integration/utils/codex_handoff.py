@@ -37,7 +37,9 @@ def bundled_executable_selection(bundle: Path) -> dict:
                     counts[name] = counts.get(name, 0) + 1
                     if counts[name] > 4:
                         continue
-                    start, end = max(0, match.start() - 384), min(limit, match.end() + 768)
+                    context_after = 32 * 1024 if name == "CODEX_APP_RUNTIME_CLI_PATH" else 768
+                    start = max(0, match.start() - 384)
+                    end = min(limit, match.end() + context_after)
                     context = data[start:end].decode("utf-8", errors="replace")
                     matches.append({"variable": name, "offset": match.start(), "context": context})
                     if len(matches) == 16:

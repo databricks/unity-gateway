@@ -300,25 +300,38 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
     baseline = fresh_id()
 
     with MacApp(session, CHATGPT_APP, "chatgpt-commands", launcher=launcher) as app:
+        session.record(
+            "desktop-process-handoff-before-baseline.json",
+            macos_process_handoff(app.proc.pid, CHATGPT_APP),
+        )
         assert not PINNED_APP_VERSION or app.version == PINNED_APP_VERSION, app.version
         select_engineering_onboarding(app)
         app.click("AXButton", "Continue")
         app.click("AXButton", "Skip")
         dismiss_skip_setup_dialog(app)
-        prompt = f"Reply with exactly {baseline} and nothing else."
-        type_prompt(app, prompt)
-        app.click("AXButton", "Send")
-        wait_for_submitted_prompt(session, prompt)
-        app.wait_for("AXStaticText", baseline, 300)
-        deadline = time.monotonic() + 60
-        while not completed_task_models(session, "codex", baseline):
-            assert time.monotonic() < deadline, "Desktop never completed the baseline task"
-            time.sleep(1)
-        root = root_id_for_answer(session, baseline)
-        assert_completed_task_model(session, "codex", baseline, SMART_ROUTING_CODEX_MODEL)
-        session.record(
-            "desktop-process-handoff.json", macos_process_handoff(app.proc.pid, CHATGPT_APP)
-        )
+        baseline_completed = False
+        try:
+            prompt = f"Reply with exactly {baseline} and nothing else."
+            type_prompt(app, prompt)
+            app.click("AXButton", "Send")
+            wait_for_submitted_prompt(session, prompt)
+            app.wait_for("AXStaticText", baseline, 300)
+            deadline = time.monotonic() + 60
+            while not completed_task_models(session, "codex", baseline):
+                assert time.monotonic() < deadline, "Desktop never completed the baseline task"
+                time.sleep(1)
+            root = root_id_for_answer(session, baseline)
+            assert_completed_task_model(session, "codex", baseline, SMART_ROUTING_CODEX_MODEL)
+            baseline_completed = True
+        finally:
+            with suppress(OSError, ValueError, AssertionError, subprocess.SubprocessError):
+                session.record(
+                    "desktop-process-handoff.json",
+                    {
+                        "baseline_completed": baseline_completed,
+                        **macos_process_handoff(app.proc.pid, CHATGPT_APP),
+                    },
+                )
         config_paths = [session.home / ".codex/config.toml", session.home / ".codex/hooks.json"]
         settings = {path: path.read_bytes() for path in config_paths if path.is_file()}
 

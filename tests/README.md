@@ -31,6 +31,9 @@ MacApp retains validated adapter startup metadata from the complete app log befo
 truncating ordinary log text. Schema checks reject arbitrary strings, nested values
 and unknown fields; counts remain bounded across multiple adapter invocations.
 Pinned executable-selection diagnostics read only app-bundle plaintext references.
+Runtime-override context includes a bounded following code section so selection
+helpers beyond the variable definition remain observable. Process capture runs
+before baseline and after baseline success or failure.
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.

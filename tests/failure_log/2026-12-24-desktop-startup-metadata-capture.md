@@ -15,3 +15,8 @@ executable-selection references and sanitized live descendant process shape to
 distinguish an unused override from bypassed dispatch or uncaptured child stderr.
 Never export process argument values, environment or files outside the pinned
 bundle. Native receipt assertions remain unchanged.
+
+An early baseline failure then bypassed process capture. Keep a snapshot before
+baseline and a failure-preserving finally snapshot, with completion marked
+explicitly. Expand only the fixed runtime-override reference's following public
+code context to 32 KiB to include selection helpers beyond its constant definition.
