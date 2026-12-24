@@ -33,29 +33,36 @@ def _account_snapshot(user: str, home: Path) -> dict:
         except OSError as error:
             paths[str(path)] = {"errno": error.errno}
     ps = shutil.which("ps")
-    assert ps, "ps is unavailable"
-    result = subprocess.run(
-        [
-            ps,
-            "-C",
-            "sudo,useradd,userdel,groupadd,groupdel,sss_cache",
-            "-o",
-            "pid=,ppid=,uid=,stat=,wchan:32=,comm=",
-        ],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=3,
-        check=False,
-        env={"PATH": os.defpath, "LC_ALL": "C"},
-    )
+    processes, ps_status = [], "unavailable"
+    if ps:
+        # A stuck (D-state) process can hang ps; keep the identity and path evidence regardless.
+        try:
+            result = subprocess.run(
+                [
+                    ps,
+                    "-C",
+                    "sudo,useradd,userdel,groupadd,groupdel,sss_cache",
+                    "-o",
+                    "pid=,ppid=,uid=,stat=,wchan:32=,comm=",
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+                env={"PATH": os.defpath, "LC_ALL": "C"},
+            )
+            processes = [line.split() for line in result.stdout.splitlines()[:50]]
+            ps_status = result.returncode
+        except (OSError, subprocess.SubprocessError) as error:
+            ps_status = type(error).__name__
     return {
         "identity": identity,
         "paths": paths,
         # Never collect argv, environments, account database contents or command stdout/stderr.
         "process_columns": ["pid", "ppid", "uid", "state", "wait_channel", "command_name"],
-        "processes": [line.split() for line in result.stdout.splitlines()[:50]],
-        "ps_returncode": result.returncode,
+        "processes": processes,
+        "ps_returncode": ps_status,
     }
 
 
