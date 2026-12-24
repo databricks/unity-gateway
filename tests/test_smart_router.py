@@ -299,8 +299,12 @@ def test_generated_hooks_ignore_project_packages_that_shadow_stdlib(tmp_path, mo
         assert result.stderr == ""
         output = json.loads(result.stdout)["hookSpecificOutput"]
         assert "Smart Router Orchestrator is on for this session." in output["additionalContext"]
-    for command in commands.values():
-        assert shlex.split(command)[:4] == [sys.executable, "-P", "-m", orchestrator.HOOK_MODULE]
+    handlers = [group["hooks"][0] for groups in settings["hooks"].values() for group in groups]
+    for handler in handlers:
+        prefix = [sys.executable, "-P", "-m", orchestrator.HOOK_MODULE]
+        assert shlex.split(handler["command"])[:4] == prefix
+        if agent == "codex":
+            assert handler["command_windows"].startswith(subprocess.list2cmdline(prefix))
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])

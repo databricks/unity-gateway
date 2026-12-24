@@ -2110,6 +2110,8 @@ The model-forwarding cases fix Codex's reported version at 0.165.0 so managed ro
 does not depend on an agent installed on the test runner.
 `test_smart_router.py` also runs each agent's orchestrator hook in a fresh Python
 process and requires enabled workflow context, covering hook-startup import cycles.
+It also runs the generated hook commands from a project whose `types/` package would
+shadow the standard library, so every orchestrator hook must launch with `python -P`.
 Reviewer-outage component tests preserve the spawn while pricing is unavailable, including
 pending/failed refreshes, and decline the same fallback once root pricing is known.
 `test_codex_config.py` distinguishes native option values and session arguments
