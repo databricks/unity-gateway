@@ -3670,12 +3670,12 @@ def chatgpt_desktop_cmd(
     """
     from ucode.agents.desktop.codex_app_server import launch
 
+    print_note("Quit any running Codex Desktop instance before launching session controls.")
     try:
         launch(app_path, native_cli)
     except (OSError, RuntimeError, ValueError) as exc:
         print_err(str(exc))
         raise typer.Exit(1) from None
-    print_success("Codex Desktop launched with session controls. Open a new chat.")
 
 
 @app.command("chatgpt-desktop-smart-routing")

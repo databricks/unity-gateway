@@ -40,9 +40,11 @@ flow. A natural-language request must leave routing unchanged; tell the user to
 invoke the command. Do not interpret a quoted command or a command with a reason
 appended as an off invocation. When this session has the launcher-provided native
 `ug_smart_router` tool, call it with `{"action":"on"}` or `{"action":"off"}` and run no
-toggle, capture, submission, or status shell commands. If the native tool is unavailable
-and this is Codex Desktop, report that native session controls require the UG Desktop
-launch integration; do not run a CLI fallback. Otherwise, with the CLI launch variables set,
+toggle, capture, submission, or status shell commands. If the native tool is unavailable,
+use the CLI fallback only when both `UCODE_SMART_ROUTER_PYTHON` and
+`UCODE_SESSION_ENV_FILE` are set. Otherwise report that this session lacks compatible
+session controls and needs a new launch through an updated Unity Gateway; run nothing.
+With both CLI launch variables set,
 run exactly `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing` for `on`
 or `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing` for `off`, with
 no other arguments, and relay its result. If that off reports that a reason is required,

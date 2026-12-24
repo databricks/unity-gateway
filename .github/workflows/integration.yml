@@ -57,10 +57,6 @@ on:
         type: choice
         options: [default, eng-ml-inference-staging]
         default: default
-      npm_registry:
-        description: npm registry for the manually selected Desktop routing platform
-        default: https://registry.npmjs.org
-        required: true
       ug_version:
         description: Exact ug release, or checkout
         default: checkout
@@ -1514,13 +1510,26 @@ jobs:
           ditto -x -k "$zip" /Applications
       - *budget-setup-done
       - *quarantine-download
+      - name: Authenticate Desktop package installs with GitHub OIDC
+        if: ${{ env.PACKAGE_AUTH == 'jfrog-oidc' }}
+        id: desktop-packages
+        uses: jfrog/setup-jfrog-cli@279b1f629f43dd5bc658d8361ac4802a7ef8d2d5  # v4.9.1
+        env:
+          JF_URL: https://databricks.jfrog.io
+        with:
+          oidc-provider-name: github-actions
       - name: Complete a Codex turn in the desktop app against the managed e2e workspace
         env:
           UCODE_TEST_WORKSPACE: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_routing_workspace == 'eng-ml-inference-staging' && (inputs.desktop_routing_platform == 'macos' || inputs.desktop_routing_platform == 'windows') && 'https://eng-ml-inference.staging.cloud.databricks.com' || secrets.E2E_ADMIN_WORKSPACE }}
           DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
           DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
+          UG_INTEGRATION_PACKAGE_USERNAME: ${{ steps.desktop-packages.outputs.oidc-user }}
+          UG_INTEGRATION_PACKAGE_TOKEN: ${{ steps.desktop-packages.outputs.oidc-token }}
         run: |
           args=(--codex-version "$CODEX_VERSION" --npm-registry "$NPM_REGISTRY")
+          if [[ -n "${PACKAGE_AUTH:-}" ]]; then
+            args+=(--package-auth "$PACKAGE_AUTH")
+          fi
           if [[ -n "$DEPENDENCY" ]]; then
             args+=(--dependency "$DEPENDENCY")
           fi
@@ -1550,6 +1559,10 @@ jobs:
             ${{ runner.temp }}/ug-integration/*.log
             ${{ runner.temp }}/ug-integration/artifacts/
 
+      - name: Remove Desktop package authentication
+        if: ${{ always() && env.PACKAGE_AUTH == 'jfrog-oidc' }}
+        shell: bash
+        run: rm -rf "$HOME/.jfrog"
       - *budget-check
 
   codex-routing-macos:
@@ -1558,13 +1571,18 @@ jobs:
     # Model ledgers reject observed overlap with managed lanes.
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all' || inputs.desktop_routing_platform == 'macos') }}
     runs-on: macos-latest
+    permissions:
+      contents: read
+      id-token: write
     timeout-minutes: 30
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Codex desktop smart routing · macOS
       DEPENDENCY: ${{ inputs.dependency }}
       EXPECTED_WORKSPACE: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_routing_workspace == 'eng-ml-inference-staging' && (inputs.desktop_routing_platform == 'macos' || inputs.desktop_routing_platform == 'windows') && 'https://eng-ml-inference.staging.cloud.databricks.com' || 'https://eng-ml-inference-team-us-east-1.cloud.databricks.com' }}
-      NPM_REGISTRY: ${{ inputs.npm_registry || 'https://registry.npmjs.org' }}
+      PACKAGE_AUTH: jfrog-oidc
+      PACKAGE_INDEX: https://databricks.jfrog.io/artifactory/api/pypi/db-pypi/simple
+      NPM_REGISTRY: https://databricks.jfrog.io/artifactory/api/npm/db-npm/
       # The desktop harness launches the app with CODEX_SPARKLE_ENABLED=false (the app's own
       # Sparkle gate, in tests/integration/utils/macos_app.py), so every journey runs exactly
       # this SHA-pinned build instead of a newer appcast one applied mid-job.
@@ -1641,14 +1659,27 @@ jobs:
           }
       - *budget-setup-done
       - *quarantine-download
+      - name: Authenticate Desktop package installs with GitHub OIDC
+        if: ${{ env.PACKAGE_AUTH == 'jfrog-oidc' }}
+        id: desktop-packages
+        uses: jfrog/setup-jfrog-cli@279b1f629f43dd5bc658d8361ac4802a7ef8d2d5  # v4.9.1
+        env:
+          JF_URL: https://databricks.jfrog.io
+        with:
+          oidc-provider-name: github-actions
       - name: Complete a Codex turn in the desktop app against the managed e2e workspace
         shell: bash
         env:
           UCODE_TEST_WORKSPACE: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_routing_workspace == 'eng-ml-inference-staging' && (inputs.desktop_routing_platform == 'macos' || inputs.desktop_routing_platform == 'windows') && 'https://eng-ml-inference.staging.cloud.databricks.com' || secrets.E2E_ADMIN_WORKSPACE }}
           DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
           DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
+          UG_INTEGRATION_PACKAGE_USERNAME: ${{ steps.desktop-packages.outputs.oidc-user }}
+          UG_INTEGRATION_PACKAGE_TOKEN: ${{ steps.desktop-packages.outputs.oidc-token }}
         run: |
           args=(--codex-version "$CODEX_VERSION" --npm-registry "$NPM_REGISTRY")
+          if [[ -n "${PACKAGE_AUTH:-}" ]]; then
+            args+=(--package-auth "$PACKAGE_AUTH")
+          fi
           if [[ -n "$DEPENDENCY" ]]; then
             args+=(--dependency "$DEPENDENCY")
           fi
@@ -1678,6 +1709,10 @@ jobs:
             ${{ runner.temp }}/ug-integration/*.xml
             ${{ runner.temp }}/ug-integration/*.log
             ${{ runner.temp }}/ug-integration/artifacts/
+      - name: Remove Desktop package authentication
+        if: ${{ always() && env.PACKAGE_AUTH == 'jfrog-oidc' }}
+        shell: bash
+        run: rm -rf "$HOME/.jfrog"
       - *budget-check
 
   codex-routing-windows:
@@ -1686,13 +1721,18 @@ jobs:
     # Separate runners isolate app/config state; only inference quota is shared (ITPM 1.5M).
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all' || inputs.desktop_routing_platform == 'windows') }}
     runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
     timeout-minutes: 30
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Codex desktop smart routing · Windows
       DEPENDENCY: ${{ inputs.dependency }}
       EXPECTED_WORKSPACE: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_routing_workspace == 'eng-ml-inference-staging' && (inputs.desktop_routing_platform == 'macos' || inputs.desktop_routing_platform == 'windows') && 'https://eng-ml-inference.staging.cloud.databricks.com' || 'https://eng-ml-inference-team-us-east-1.cloud.databricks.com' }}
-      NPM_REGISTRY: ${{ inputs.npm_registry || 'https://registry.npmjs.org' }}
+      PACKAGE_AUTH: jfrog-oidc
+      PACKAGE_INDEX: https://databricks.jfrog.io/artifactory/api/pypi/db-pypi/simple
+      NPM_REGISTRY: https://databricks.jfrog.io/artifactory/api/npm/db-npm/
       CHATGPT_APP_VERSION: 26.1103.7773.0
       CHATGPT_APP_SHA256: c043c8032b7a1e6ab383252a910176405265ac3edbc909218d875fb284dea672
       TEST_MARKER: managed_fixture and windows_desktop and codex and codex_smart_routing

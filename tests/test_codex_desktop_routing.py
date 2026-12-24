@@ -494,6 +494,32 @@ def _run(payload, monkeypatch, capsys, *, managed=False, workspace_id=None):
     return json.loads(output)["hookSpecificOutput"]["updatedInput"] if output else None
 
 
+@pytest.mark.parametrize("failure", ["missing", "malformed"])
+def test_adapter_never_falls_back_to_workspace_routing_without_bound_controls(
+    home, personal, gateway, monkeypatch, capsys, failure
+):
+    from ucode.agents.desktop import codex_app_server
+
+    desktop.configure(opt_in=True)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    root = home.parent / "unavailable-session-controls"
+    root.mkdir()
+    thread_id = "00000000-0000-4000-8000-000000000001"
+    if failure == "malformed":
+        binding = codex_app_server.thread_controls(root, thread_id).with_name("root.json")
+        binding.parent.mkdir()
+        binding.write_text("invalid binding")
+    monkeypatch.setenv(codex_app_server.SESSION_ROOT_ENV, str(root))
+    payload = _payload(home)
+    payload["session_id"] = thread_id
+    transcript = Path(payload["transcript_path"])
+    record = json.loads(transcript.read_text())
+    record["payload"]["id"] = thread_id
+    transcript.write_text(json.dumps(record) + "\n")
+    assert _run(payload, monkeypatch, capsys) is None
+    assert not gateway
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("explicit_model", [None, "gpt-6-sol"])
 @pytest.mark.parametrize("is_child", [False, True])

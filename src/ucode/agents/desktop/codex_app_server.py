@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import sysconfig
@@ -33,6 +34,8 @@ NATIVE_CLI_ENV = "UG_CODEX_DESKTOP_NATIVE_CLI"
 SESSION_ROOT_ENV = "UG_CODEX_DESKTOP_SESSION_ROOT"
 _ATTRIBUTION_KEYS = frozenset({"smart_router_state", "smart_router_recipe_name"})
 _THREAD_METHODS = frozenset({"thread/start", "thread/resume", "thread/fork"})
+_MUTABLE_NATIVE_PREFERENCES = frozenset({"model", "model_reasoning_effort", "notice", "projects"})
+CLIENT_DRAIN_TIMEOUT_SECONDS = 5
 
 
 def thread_controls(root: Path, thread_id: object) -> Path:
@@ -86,6 +89,14 @@ class _Thread:
     cwd: Path
 
 
+@dataclass
+class _PendingThread:
+    request: dict
+    cwd: Path
+    router: CodexSmartRouter
+    directory: Path | None = None
+
+
 class DesktopControls:
     def __init__(self, root: Path, state: dict, policy: dict, settings: dict, models: list[str]):
         self.root = root
@@ -97,7 +108,7 @@ class DesktopControls:
         self.children: dict[str, str] = {}
         self.unavailable: set[str] = set()
         self.foreign: set[str] = set()
-        self.pending: dict[str | int, tuple[dict, Path, CodexSmartRouter]] = {}
+        self.pending: dict[str | int, _PendingThread] = {}
         self.environment = dict(os.environ)
         self.revision = config.selected_version(self.environment)
         config.apply_config(self.environment, agent="codex")
@@ -110,7 +121,15 @@ class DesktopControls:
         if state != self.state or policy != self.policy:
             raise ValueError("The configured workspace changed. Quit Desktop and relaunch with ug.")
         current, _, _ = codex_routing._configuration(state, policy, resolved_models=self.models)
-        if current != self.settings:
+        current_binding = {
+            key: value for key, value in current.items() if key not in _MUTABLE_NATIVE_PREFERENCES
+        }
+        launch_binding = {
+            key: value
+            for key, value in self.settings.items()
+            if key not in _MUTABLE_NATIVE_PREFERENCES
+        }
+        if current_binding != launch_binding:
             raise ValueError("Codex settings changed. Quit Desktop and relaunch with ug.")
 
     def validate(self) -> dict[str, Any]:
@@ -151,8 +170,9 @@ class DesktopControls:
             if isinstance(tools, list) and any(
                 isinstance(tool, dict) and tool.get("name") == "ug_smart_router" for tool in tools
             ):
-                self.pending[request_id] = (message, Path.cwd(), self._router(self.root / "unused"))
-                self.pending[request_id][2].before_tui(message)
+                router = self._router(self.root / "unused")
+                router.before_tui(message)
+                self.pending[request_id] = _PendingThread(message, Path.cwd(), router)
                 return
             if method != "thread/start" and source_thread not in self.threads:
                 raise ValueError(
@@ -212,23 +232,26 @@ class DesktopControls:
             }
             provisional = self.root / f"pending-{uuid4().hex}"
             provisional.mkdir()
-            controls = session_env.start_session(env={}, directory=provisional)
-            if method == "thread/fork":
-                source = self.threads[source_thread].router
-                environment = session_env.effective_environment(
-                    source.environment, agent="codex", strict=True
-                )
-                session_env.set_session_environment(
-                    {
-                        key: value
-                        for key, value in environment.items()
-                        if key in SMART_ROUTING_CONFIG_KEYS
-                    },
-                    env={session_env.SESSION_ENV_VAR: str(controls)},
-                )
-            router = self._router(controls)
-            router.before_tui(message)
-            self.pending[request_id] = (message, cwd, router)
+            with contextlib.ExitStack() as cleanup:
+                cleanup.callback(shutil.rmtree, provisional, ignore_errors=True)
+                controls = session_env.start_session(env={}, directory=provisional)
+                if method == "thread/fork":
+                    source = self.threads[source_thread].router
+                    environment = session_env.effective_environment(
+                        source.environment, agent="codex", strict=True
+                    )
+                    session_env.set_session_environment(
+                        {
+                            key: value
+                            for key, value in environment.items()
+                            if key in SMART_ROUTING_CONFIG_KEYS
+                        },
+                        env={session_env.SESSION_ENV_VAR: str(controls)},
+                    )
+                router = self._router(controls)
+                router.before_tui(message)
+                self.pending[request_id] = _PendingThread(message, cwd, router, provisional)
+                cleanup.pop_all()
             return
         if method not in ("turn/start", "turn/steer"):
             return
@@ -242,7 +265,8 @@ class DesktopControls:
                 "ug chatgpt-desktop and start a new chat. No routing settings changed."
             )
         self.check_binding()
-        if params.get("cwd") is not None and _check_cwd(params["cwd"]) != context.cwd:
+        native_cwd = params.get("cwd")
+        if _check_cwd(str(context.cwd) if native_cwd is None else native_cwd) != context.cwd:
             raise ValueError("This chat's workspace changed; start a new chat in that workspace.")
         if params.get("modelProvider") not in (None, "Databricks"):
             raise ValueError("Desktop session controls require the configured Databricks provider.")
@@ -254,25 +278,60 @@ class DesktopControls:
             ]
             session_env.write_latest_user_instruction(context.router.controls, "\n".join(texts))
 
+    def _parent_root(self, thread: dict) -> str | None:
+        source = thread.get("source")
+        subagent = source.get("subAgent") if isinstance(source, dict) else None
+        spawned = subagent.get("thread_spawn") if isinstance(subagent, dict) else None
+        parent = thread.get("parentThreadId") or (
+            spawned.get("parent_thread_id") if isinstance(spawned, dict) else None
+        )
+        if not isinstance(parent, str):
+            return None
+        return parent if parent in self.threads else self.children.get(parent)
+
     async def observe(self, message: dict) -> None:
+        pending = self.pending.get(message.get("id")) if message.get("method") is None else None
+        try:
+            await self._observe(message)
+        except (OSError, RuntimeError, ValueError):
+            params = message.get("params")
+            params = params if isinstance(params, dict) else {}
+            result = message.get("result")
+            result = result if isinstance(result, dict) else {}
+            thread = result.get("thread") or params.get("thread") or {}
+            thread = thread if isinstance(thread, dict) else {}
+            thread_id = thread.get("id") or params.get("threadId")
+            if not isinstance(thread_id, str) or thread_id in self.foreign:
+                return
+            try:
+                thread_controls(self.root, thread_id)
+            except ValueError:
+                return
+            owned = thread_id in self.threads or self._parent_root(thread) is not None
+            if pending is not None:
+                owned = pending.router.threads.get(thread_id) is ThreadOwnership.ROOT
+            if owned:
+                self.unavailable.add(thread_id)
+                self.threads.pop(thread_id, None)
+                self.children.pop(thread_id, None)
+        finally:
+            if pending is not None and pending.directory is not None:
+                shutil.rmtree(pending.directory, ignore_errors=True)
+
+    async def _observe(self, message: dict) -> None:
         params = message.get("params")
         if message.get("method") == "thread/started" and isinstance(params, dict):
             thread = params.get("thread")
             if isinstance(thread, dict):
-                source = thread.get("source")
-                subagent = source.get("subAgent") if isinstance(source, dict) else None
-                spawned = subagent.get("thread_spawn") if isinstance(subagent, dict) else None
-                parent = thread.get("parentThreadId") or (
-                    spawned.get("parent_thread_id") if isinstance(spawned, dict) else None
-                )
-                root_id = parent if parent in self.threads else self.children.get(parent)
+                root_id = self._parent_root(thread)
                 if root_id is not None and isinstance(thread.get("id"), str):
                     controls = thread_controls(self.root, thread["id"])
                     config_io.atomic_write_json(controls.with_name("root.json"), {"root": root_id})
                     self.children[thread["id"]] = root_id
         request_id = message.get("id")
         if message.get("method") is None and request_id in self.pending:
-            request, cwd, router = self.pending.pop(request_id)
+            pending = self.pending.pop(request_id)
+            request, cwd, router = pending.request, pending.cwd, pending.router
             router.observe(message)
             for thread_id, ownership in router.threads.items():
                 if ownership is ThreadOwnership.CALLER:
@@ -317,12 +376,28 @@ class DesktopControls:
             context.router.observe(message)
             context.metadata.observe(message)
 
-    async def tool_call(self, message: dict) -> dict | None:
+    def handles_tool_call(self, message: dict) -> bool:
         params = message.get("params")
-        if not isinstance(params, dict):
+        if (
+            message.get("method") != "item/tool/call"
+            or not isinstance(message.get("id"), (str, int))
+            or not isinstance(params, dict)
+            or not isinstance(params.get("threadId"), str)
+            or not isinstance(params.get("turnId"), str)
+            or params.get("tool") != "ug_smart_router"
+            or params.get("namespace") not in (None, "")
+        ):
+            return False
+        context = self.threads.get(params["threadId"])
+        return params["threadId"] in self.unavailable or (
+            context is not None and context.router.handles(message)
+        )
+
+    async def tool_call(self, message: dict) -> dict | None:
+        if not self.handles_tool_call(message):
             return None
-        context = self.threads.get(params.get("threadId"))
-        if params.get("threadId") in self.unavailable and params.get("tool") == "ug_smart_router":
+        params = message["params"]
+        if params["threadId"] in self.unavailable:
             return {
                 "id": message["id"],
                 "result": {
@@ -330,13 +405,12 @@ class DesktopControls:
                     "contentItems": [
                         {
                             "type": "inputText",
-                            "text": "Desktop could not verify this chat's Databricks provider and workspace. Start a new chat through ug after checking Codex configuration. No routing settings changed.",
+                            "text": "Session controls are unavailable for this chat. Check its Codex configuration and file permissions, then start a new chat through ug. Other chats are unchanged.",
                         }
                     ],
                 },
             }
-        if context is None or not context.router.handles(message):
-            return None
+        context = self.threads[params["threadId"]]
         try:
             self.check_binding()
             result = await context.router.call(params)
@@ -378,7 +452,24 @@ async def bridge(
             await asyncio.to_thread(stream.flush)
 
     async def handle_tool(message: dict) -> None:
-        response = await controls.tool_call(message)
+        if not controls.handles_tool_call(message):
+            await send(client_output, output_lock, message)
+            return
+        try:
+            response = await controls.tool_call(message)
+        except Exception:  # noqa: BLE001 -- An owned tool must settle its native request after a handler failure.
+            response = {
+                "id": message["id"],
+                "result": {
+                    "success": False,
+                    "contentItems": [
+                        {
+                            "type": "inputText",
+                            "text": "Smart Router could not finish this command. Run $smart-router status to check this chat's state.",
+                        }
+                    ],
+                },
+            }
         if response is None:
             await send(client_output, output_lock, message)
         else:
@@ -419,7 +510,8 @@ async def bridge(
         for task in done:
             task.result()
         if readers[0] in done and readers[1] not in done:
-            await asyncio.wait_for(readers[1], timeout=5)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(readers[1], timeout=CLIENT_DRAIN_TIMEOUT_SECONDS)
     finally:
         for task in [*readers, *tasks]:
             task.cancel()
@@ -441,20 +533,26 @@ def is_session_server(argv: list[str]) -> bool:
 
 def verify_runtime(native_cli: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="ug-codex-capabilities-") as directory:
-        result = subprocess_cross_os.run(
-            [
-                str(native_cli),
-                "app-server",
-                "generate-json-schema",
-                "--experimental",
-                "--out",
-                directory,
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=30,
-        )
+        try:
+            result = subprocess_cross_os.run(
+                [
+                    str(native_cli),
+                    "app-server",
+                    "generate-json-schema",
+                    "--experimental",
+                    "--out",
+                    directory,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(
+                "Timed out checking Codex Desktop runtime capabilities. "
+                "Check the bundled executable path and retry the launch."
+            ) from None
         try:
             turn = json.loads((Path(directory) / "v2/TurnStartParams.json").read_bytes())
             thread = json.loads((Path(directory) / "v2/ThreadStartParams.json").read_bytes())
@@ -520,11 +618,17 @@ def main() -> None:
     if not is_session_server(argv):
         launcher.exec_or_spawn([native, *argv])
         return
-    state = codex_routing._desktop_state()
-    if state.get("workspace_id"):
-        workspace.pin(state["workspace"], state["workspace_id"])
-    policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
-    settings, models, _ = codex_routing._configuration(state, policy)
+    try:
+        state = codex_routing._desktop_state()
+        if state.get("workspace_id"):
+            workspace.pin(state["workspace"], state["workspace_id"])
+        policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
+        settings, models, _ = codex_routing._configuration(state, policy)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SystemExit(
+            f"Desktop session controls could not start: {exc} "
+            "Quit Desktop, correct its Unity Gateway configuration, and relaunch through ug."
+        ) from None
     with tempfile.TemporaryDirectory(prefix="ug-codex-desktop-") as directory:
         root = Path(directory)
         controller = DesktopControls(root, state, policy, settings, models)

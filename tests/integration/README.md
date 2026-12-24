@@ -2419,8 +2419,14 @@ workflow runs retain complete coverage, including callers that supply no selecti
 Use `desktop_routing_workspace=eng-ml-inference-staging` only with a platform selection
 to target that workspace with the existing CI service-principal credentials. The runner
 must authenticate there; this option does not grant access or replace shared secrets.
-For approved internal package access, supply `default_index` and `npm_registry`; both
-reach the selected job's integration runner. Platform selection preserves pinned app
+The two routing jobs use the approved JFrog `db-pypi` and `db-npm` proxies with GitHub
+OIDC. Only these jobs have `id-token: write`; reusable callers forward the permission
+ceiling without granting it to other jobs. Their short-lived credentials are passed only
+to package installation subprocesses, redacted from diagnostics, and removed before
+native tests. `scripts/run_integration.py --package-auth jfrog-oidc` requires the two
+approved JFrog registry URLs plus `UG_INTEGRATION_PACKAGE_USERNAME` and
+`UG_INTEGRATION_PACKAGE_TOKEN`. Other runs ignore these ambient credentials.
+Platform selection preserves pinned app
 versions, native UI assertions, artifact uploads and required PR coverage. Contract tests
 verify selection and event coverage; they do not prove a native UI pass.
 

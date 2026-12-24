@@ -1,5 +1,11 @@
 # Test suites and user journeys
 
+`test_codex_desktop_controls_recovery.py` covers observer and owned-tool failures
+over real pipes, affected-thread isolation, clean shutdown with slow native exit,
+provisional-file cleanup, actionable capability/startup errors, and native preference
+writes. Provider, hook, catalog, metadata and project-override guards remain asserted.
+These are controlled component checks, without native UI or live inference.
+
 `test_codex_desktop_controls.py` covers per-thread Desktop on/off/on and status,
 unchanged controls, validation failures, exact off authorization, native parent
 binding for descendants, same-launch resume and fork isolation, caller-owned
@@ -16,8 +22,12 @@ native Desktop UI, real outbound request fields, or live usage attribution.
 
 `test_integration_contract.py` evaluates manual Codex Desktop platform selection and
 checks that ordinary PR, reusable, push and scheduled runs retain their full job set.
-The manual staging option preserves existing CI credentials and passes Python/npm
-registry choices to the selected native lane. These checks do not establish runner
+The manual staging option preserves existing CI credentials. Only the two routing
+jobs receive OIDC permission for the approved JFrog Python/npm proxies; reusable callers
+forward that permission ceiling while other jobs retain read-only defaults.
+`test_integration_package_auth.py` checks destination restrictions, installation-only
+credential scope, ambient credential rejection, and cleanup on success/failure.
+These checks do not establish runner
 access to staging, a native UI pass, or live usage attribution.
 
 `test_codex_desktop_routing.py` covers bare and user configure, published global

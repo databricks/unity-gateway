@@ -3272,10 +3272,7 @@ def test_cowork_ci_permissions_and_required_gate(job_name, matrix_input):
     assert needs is not None
     # The aggregator waits for the one Cowork caller job, which waits on every lane.
     assert "cowork" in {name.strip() for name in needs.group(1).split(",")}
-    for caller in ("ci.yml", "fork-integration.yml"):
-        integration = _workflow(caller).split("\n  integration:\n", 1)[1].split("\n  #", 1)[0]
-        integration = re.split(r"\n  [a-z-]+:\n", integration, maxsplit=1)[0]
-        assert "id-token:" not in integration
+    assert "id-token:" not in _integration_jobs()["cowork"]
 
 
 @pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
@@ -4852,10 +4849,12 @@ def test_desktop_manual_runs_keep_workspace_and_package_choices_scoped():
     assert "options: [default, eng-ml-inference-staging]" in dispatch
     for platform in ("macos", "windows"):
         routing = jobs[f"codex-routing-{platform}"]
+        assert "PACKAGE_AUTH: jfrog-oidc" in routing
         assert (
-            "      NPM_REGISTRY: ${{ inputs.npm_registry || 'https://registry.npmjs.org' }}"
+            "PACKAGE_INDEX: https://databricks.jfrog.io/artifactory/api/pypi/db-pypi/simple"
             in routing
         )
+        assert "NPM_REGISTRY: https://databricks.jfrog.io/artifactory/api/npm/db-npm/" in routing
         assert "EXPECTED_WORKSPACE:" in routing
         steps = jobs[f"codex-desktop-{platform}"]
         assert 'args=(--codex-version "$CODEX_VERSION" --npm-registry "$NPM_REGISTRY")' in steps
@@ -4863,6 +4862,33 @@ def test_desktop_manual_runs_keep_workspace_and_package_choices_scoped():
         assert "|| secrets.E2E_ADMIN_WORKSPACE" in steps
         assert "DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}" in steps
         assert "DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}" in steps
+
+
+def test_native_package_oidc_is_limited_to_routing_jobs_and_forwarded_by_callers():
+    jobs = _integration_jobs()
+    assert {name for name, job in jobs.items() if "id-token: write" in job} == {
+        "codex-routing-macos",
+        "codex-routing-windows",
+    }
+    assert "permissions:\n  contents: read\n" in WORKFLOW.read_text()
+    for platform in ("macos", "windows"):
+        steps = jobs[f"codex-desktop-{platform}"]
+        assert "if: ${{ env.PACKAGE_AUTH == 'jfrog-oidc' }}" in steps
+        assert "jfrog/setup-jfrog-cli@279b1f629f43dd5bc658d8361ac4802a7ef8d2d5" in steps
+        assert 'args+=(--package-auth "$PACKAGE_AUTH")' in steps
+        assert (
+            "UG_INTEGRATION_PACKAGE_TOKEN: ${{ steps.desktop-packages.outputs.oidc-token }}"
+            in steps
+        )
+        assert "if: ${{ always() && env.PACKAGE_AUTH == 'jfrog-oidc' }}" in steps
+    for workflow, job in (
+        ("ci.yml", "integration"),
+        ("fork-integration.yml", "integration"),
+        ("release.yml", "ci"),
+    ):
+        source = _workflow(workflow).split(f"\n  {job}:\n", 1)[1]
+        caller = re.split(r"\n  [a-z][a-z0-9-]*:\n", source, maxsplit=1)[0]
+        assert "id-token: write" in caller
 
 
 def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
