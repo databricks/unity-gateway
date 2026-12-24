@@ -725,7 +725,7 @@ test('subagent routing guidance preserves the host description and is absent whe
   expect((await describe()).description).toBe(host);
 });
 
-const NATIVE_OFF = ['/ug/python', '-m', 'ucode.smart_routing.session_env', '--disable-smart-routing'];
+const NATIVE_OFF = ['/ug/python', '-P', '-m', 'ucode.smart_routing.session_env', '--disable-smart-routing'];
 const WITH_ISAAC = { ...ROUTED, isaacExecutable: '/isaac/bin/isaac', isaacFeedbackDirectory: '/isaac/feedback' };
 // Only the native engine's process, environment and UI boundaries are replaced.
 type FeedbackSessionOptions = {
@@ -1284,3 +1284,13 @@ for (const [index, [stderr, cause]] of ([
     expect(runs.some(argv => argv.includes('--with-evidence'))).toBe(false);
   });
 }
+
+// A project package such as `types/` must not shadow the stdlib in UG's Python.
+test('every session-control Python module runs with -P before -m', { options: WITH_ISAAC }, async ($, on) => {
+  const { runs } = feedbackSession(on);
+  await $.command.run({ command: 'smart-router', args: 'off' });
+  await $.command.run({ command: 'smart-router', args: 'on' });
+  const python = runs.filter(argv => argv[0] === '/ug/python');
+  expect([...new Set(python.map(argv => argv[3]))].sort()).toEqual(['ucode.cli', 'ucode.smart_routing.session_env']);
+  for (const argv of python) expect(argv.slice(1, 3)).toEqual(['-P', '-m']);
+});
