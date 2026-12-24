@@ -342,20 +342,56 @@ def test_record_root_model_cli_writes_the_readers_record(tmp_path, monkeypatch, 
         assert orchestrator._session_root_model(payload, agent) == "system.ai.claude-opus-4-8"
 
 
-@pytest.mark.parametrize("isolated", [False, True], ids=["without-P", "with-P"])
-def test_claude_mod_python_commands_ignore_project_packages_that_shadow_stdlib(
-    tmp_path, monkeypatch, isolated
-):
-    """The Claude mod's /smart-router and root-record commands, run from a project whose
-    ``types/`` package would shadow the stdlib (report f1242b33), need ``python -P``."""
-    controls = tmp_path / "controls.json"
-    controls.write_text("{}")
-    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+def _project_shadowing_stdlib(tmp_path):
     project = tmp_path / "project"
     (project / "types").mkdir(parents=True)
     (project / "types" / "__init__.py").write_text(
         "raise ImportError('project types/ shadowed stdlib')\n"
     )
+    return project
+
+
+def _launcher_argvs():
+    from ucode.agents import cursor
+    from ucode.agents.desktop import cowork_routing
+
+    workspace = "https://example.databricks.com"
+    return {
+        "cursor-auth-helper": cursor.build_gateway_auth_argv(
+            {"workspace": workspace, "profile": "p"}
+        ),
+        "cowork-hook": cowork_routing.hook_argv(workspace),
+    }
+
+
+@pytest.mark.parametrize("isolated", [False, True], ids=["without-P", "with-P"])
+@pytest.mark.parametrize("launcher", ["cursor-auth-helper", "cowork-hook"])
+def test_launcher_python_commands_ignore_project_packages_that_shadow_stdlib(
+    tmp_path, launcher, isolated
+):
+    """Launchers that run in the user's project (Cursor's key helper, Cowork hooks) must not let a project ``types/`` package shadow the stdlib."""
+    argv = _launcher_argvs()[launcher]
+    assert argv[1] == "-P"
+    if not isolated:
+        del argv[1]
+    result = subprocess.run(
+        [*argv, "--help"],
+        cwd=_project_shadowing_stdlib(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert ("project types/ shadowed stdlib" in result.stderr) is not isolated, result.stderr
+    assert (result.returncode == 0) is isolated, result.stderr
+
+
+@pytest.mark.parametrize("isolated", [False, True], ids=["without-P", "with-P"])
+def test_claude_mod_python_commands_ignore_project_packages_that_shadow_stdlib(tmp_path, isolated):
+    """The Claude mod's /smart-router and root-record commands, run from a project whose
+    ``types/`` package would shadow the stdlib (report f1242b33), need ``python -P``."""
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    project = _project_shadowing_stdlib(tmp_path)
     python = [sys.executable, "-P"] if isolated else [sys.executable]
     commands = [
         ["-m", "ucode.smart_routing.session_env", "--disable-smart-routing"],
@@ -388,9 +424,9 @@ def test_claude_mod_python_commands_ignore_project_packages_that_shadow_stdlib(
     for result in results:
         assert ("project types/ shadowed stdlib" in result.stderr) is not isolated, result.stderr
     if isolated:
-        assert [result.returncode for result in results] == [0, 0, 0]
+        assert [result.returncode for result in results] == [0, 0, 0], [r.stderr for r in results]
         assert json.loads(results[0].stdout.splitlines()[-1]) == {"changed": True}
-        assert "Smart Router is on for this session" in results[1].stdout
+        assert "Smart Router is on for this session" in " ".join(results[1].stdout.split())
         records = list(controls.parent.glob("orchestrator-root-model-*"))
         assert [record.read_text(encoding="utf-8") for record in records] == ["m1"]
 

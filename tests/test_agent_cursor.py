@@ -175,6 +175,7 @@ class TestGatewayCliVersionAndHelper:
         argv = cursor.build_gateway_auth_argv(state)
         assert argv == [
             os.path.abspath(sys.executable),
+            "-P",
             "-m",
             "ucode.cli",
             "auth-token",
