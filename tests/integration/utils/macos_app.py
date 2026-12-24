@@ -35,13 +35,14 @@ class MacApp:
     # The AX calls that failed in the last read_tree traversal, reported by the native client.
     ax_errors: list[str] = []
 
-    def __init__(self, session, bundle: Path, name: str):
+    def __init__(self, session, bundle: Path, name: str, *, launcher: list[str] | None = None):
         assert bundle.is_dir(), f"{bundle} is not installed"
         self.session = session
         self.name = name
         info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
         self.version = info["CFBundleShortVersionString"]
         self.executable = bundle / "Contents/MacOS" / info["CFBundleExecutable"]
+        self.launcher = launcher or []
         self.client = session.home.parent / "macos-ax"
         self.log = session.home.parent / f"{name}.log"
 
@@ -62,7 +63,7 @@ class MacApp:
         with self.log.open("w") as log:
             # The session environment gives the app the same HOME and CODEX_HOME as ug.
             self.proc = subprocess.Popen(
-                [str(self.executable)],
+                [*self.launcher, str(self.executable)],
                 env=app_environment(self.session.env),
                 stdin=subprocess.DEVNULL,
                 stdout=log,

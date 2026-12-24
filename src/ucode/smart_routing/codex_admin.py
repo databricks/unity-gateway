@@ -442,13 +442,22 @@ def _desktop_payload() -> dict | None:
             record.get("type") != "session_meta"
             or not isinstance(metadata, dict)
             or metadata.get("id") != payload["session_id"]
-            or metadata.get("originator") not in ("Codex Desktop", "codex_work_desktop")
+            or (
+                metadata.get("originator") not in ("Codex Desktop", "codex_work_desktop")
+                and not _bound_desktop_child(payload["session_id"])
+            )
             or metadata.get("model_provider") != "Databricks"
         ):
             return None
         return payload
     except (OSError, AttributeError, KeyError, TypeError, ValueError):
         return None
+
+
+def _bound_desktop_child(thread_id: str) -> bool:
+    from ucode.agents.desktop.codex_app_server import is_bound_child
+
+    return is_bound_child(thread_id)
 
 
 def main() -> None:

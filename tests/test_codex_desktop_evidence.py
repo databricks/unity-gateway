@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.integration.utils import codex_desktop, windows_app
+from tests.integration.utils.codex_commands import command_evidence
 from tests.integration.utils.codex_desktop import (
     MCP_SERVER,
     SKILL_NAME,
@@ -25,6 +26,93 @@ from tests.integration.utils.codex_desktop import (
 QUERY = "Databricks Unity Catalog documentation a13b42"
 MARKER = "b39c21"
 MODEL = "system.ai.gpt-5-6-sol"
+
+
+def native_command_records(prompt="$smart-router status", action="status", result=None):
+    result = {"enabled": True} if result is None else result
+    return [
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "command-turn"}},
+        {"type": "turn_context", "payload": {"turn_id": "command-turn", "model": MODEL}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": prompt}],
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "turn_id": "command-turn",
+                "item": {
+                    "type": "DynamicToolCall",
+                    "tool": "ug_smart_router",
+                    "arguments": {"action": action},
+                    "status": "completed",
+                    "success": True,
+                    "content_items": [{"type": "inputText", "text": json.dumps(result)}],
+                },
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "command-turn",
+                "last_agent_message": "Smart Router is on.",
+            },
+        },
+    ]
+
+
+def test_desktop_command_evidence_requires_fresh_completed_native_result():
+    records = native_command_records()
+    evidence = command_evidence(records, "$smart-router status", set())
+    assert evidence["turn_id"] == "command-turn"
+    assert evidence["results"] == [{"enabled": True}]
+    assert evidence["models"] == [MODEL]
+    assert command_evidence(records, "$smart-router status", {"command-turn"}) is None
+    assert command_evidence(records[:-1], "$smart-router status", set()) is None
+    assert command_evidence(records, "$smart-router off", set()) is None
+
+
+@pytest.mark.parametrize("failure", ["no-tool", "wrong-action", "failed-tool", "extra-failed-tool"])
+def test_desktop_command_evidence_rejects_model_claims_and_failed_native_calls(failure):
+    records = native_command_records()
+    item = records[3]["payload"]["item"]
+    if failure == "no-tool":
+        records.pop(3)
+    elif failure == "wrong-action":
+        item["arguments"]["action"] = "on"
+    elif failure == "failed-tool":
+        item.update(status="failed", success=False)
+    else:
+        extra = copy.deepcopy(records[3])
+        extra["payload"]["item"].update(status="failed", success=False)
+        records.insert(4, extra)
+    with pytest.raises(AssertionError):
+        command_evidence(records, "$smart-router status", set())
+
+
+@pytest.mark.parametrize("answer", ["summary", "drop-row", "exact"])
+def test_desktop_log_evidence_requires_literal_native_report(answer):
+    report = "Two rows\nID   MODEL\n1234 model-one\n5678 model-two"
+    records = native_command_records("$smart-router logs", "logs", {"report": report})
+    response = {
+        "summary": "Two routing decisions recorded.",
+        "drop-row": "```text\n" + report.rsplit("\n", 1)[0] + "\n```",
+        "exact": f"```text\n{report}\n```",
+    }[answer]
+    records[-1]["payload"]["last_agent_message"] = response
+    if answer == "exact":
+        assert command_evidence(records, "$smart-router logs", set())["results"] == [
+            {"report": report}
+        ]
+    else:
+        with pytest.raises(AssertionError):
+            command_evidence(records, "$smart-router logs", set())
 
 
 def test_persistent_windows_uia_protocol_preserves_process_and_errors():

@@ -1,5 +1,25 @@
 # Test suites and user journeys
 
+`test_codex_desktop_controls.py` covers per-thread Desktop on/off/on and status,
+unchanged controls, validation failures, exact off authorization, native parent
+binding for descendants, same-launch resume and fork isolation, caller-owned
+dynamic tools, model/permission preservation, static attribution conflicts, and
+macOS/Windows public launcher environment scoping. A real-pipe component test
+drives the stdio adapter and its native control responses through controlled
+app-server messages, including shutdown while GUI input remains open.
+Its logs dispatch case checks per-root overview/detail isolation, retained history after
+off, unchanged controls and log files, and no authentication or route validation during reads.
+`test_codex_desktop_routing.py` also checks explicit-model child stamps and off
+arriving during selection: the current child keeps its snapshot and the next
+spawn is off. These checks use controlled gateway responses and do not establish
+native Desktop UI, real outbound request fields, or live usage attribution.
+
+`test_integration_contract.py` evaluates manual Codex Desktop platform selection and
+checks that ordinary PR, reusable, push and scheduled runs retain their full job set.
+The manual staging option preserves existing CI credentials and passes Python/npm
+registry choices to the selected native lane. These checks do not establish runner
+access to staging, a native UI pass, or live usage attribution.
+
 `test_codex_desktop_routing.py` covers bare and user configure, published global
 setup with a fresh employee home, workspace opt-in, hook identity and approval,
 policy withdrawal, opt-out, revert, subagent model selection, and recovery from a missing legacy Desktop catalog with valid user or system fallback. It uses isolated settings
@@ -1154,6 +1174,14 @@ not live agent, Windows, or gateway coverage.
 Record-shape assertions live here; missing/unreadable reader behavior is covered through
 the CLI tests below. Filesystem failure cases cover directory creation, opening, and locking.
 `test_smart_router_logs_cli.py` covers the hidden `ug smart-router-logs` JSON reader.
+Its Codex fallback cases also check retained overview/detail history while off and reject
+another session's detail ID. `test_codex_smart_router_logs.py` exercises the same local
+reader through the native session tool: empty history, exact CLI report parity, recorded
+model/source identities and literal content, saved validation failures, missing or invalid
+controls, malformed/unknown/ambiguous IDs, and root binding. Malformed IDs fail before
+any history read. Blocked local I/O cannot block or undo concurrent on/off controls.
+The existing usage action retains its report contract. These are component checks;
+they do not establish native Desktop UI behavior, skill-turn inference counts, or live usage.
 Python supplies `selected_model_display_name` for overview/detail selections and `display_name`
 for detail candidates and validation options through additive response fields. Component cases cover numeric and
 legacy aliases, context hints, custom names and malformed aliases without changing stored

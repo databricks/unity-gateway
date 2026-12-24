@@ -15,6 +15,16 @@ The same routing jobs run a personal opt-in journey: the workspace leaves routin
 hooks and trust record unchanged. `test_ug_codex_desktop_personal_hook_trust.py` checks the same
 trust contract without Desktop in the Linux managed-smart lane.
 
+`test_ug_codex_desktop_macos_session_commands` adds the complete in-session command journey
+through the installed `ug chatgpt-desktop` launcher and real Accessibility composer/Send.
+It requires native completed results for status, empty/populated logs and detail, repeated
+on/off toggles, completed routed children before and after off, an explicit-model child
+with no new decision while off, unchanged settings and parent model, and isolation when
+switching between two chats. Logs must reproduce the native report exactly in a text fence.
+It retains UI trees, native rollouts and UTC/thread/turn phase evidence. Local evidence-parser
+and workflow checks do not establish a native pass or usage-table attribution; those need
+the pinned macOS job and correlated usage rows. The Windows command journey is not yet added.
+
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance
 must verify answers and follow-ups, cancellation before capture and during inference,
@@ -2401,6 +2411,18 @@ selection to installation checks, including when additional filters are used.
 selected agent). The two modes are mutually exclusive.
 
 ## Run in GitHub Actions
+
+Manual **Integration** dispatch defaults to every lane. Select
+`desktop_routing_platform=macos` or `windows` to run only that platform's existing
+Codex Desktop routing job; the run name identifies the subset. Pull-request and reusable
+workflow runs retain complete coverage, including callers that supply no selection.
+Use `desktop_routing_workspace=eng-ml-inference-staging` only with a platform selection
+to target that workspace with the existing CI service-principal credentials. The runner
+must authenticate there; this option does not grant access or replace shared secrets.
+For approved internal package access, supply `default_index` and `npm_registry`; both
+reach the selected job's integration runner. Platform selection preserves pinned app
+versions, native UI assertions, artifact uploads and required PR coverage. Contract tests
+verify selection and event coverage; they do not prove a native UI pass.
 
 The **CI** workflow calls **Integration** on ready pull requests and hourly/manual `main` runs,
 starting alongside unit tests and the existing agent e2e shards. Integration has

@@ -1,10 +1,19 @@
 """CUJ: configure Codex through ug, then complete a turn in the real ChatGPT desktop app on macOS."""
 
 import os
+import re
 import time
 from pathlib import Path
 
 import pytest
+from utils.codex_commands import (
+    completed_turn_ids,
+    root_id_for_answer,
+    routing_decisions,
+    thread_records,
+    utc_now,
+    wait_for_command,
+)
 from utils.codex_desktop import (
     MCP_SERVICE,
     SKILL_NAME,
@@ -261,6 +270,158 @@ def test_ug_codex_desktop_macos_personal_opt_in_routes_a_completed_subagent(
 
     session.run("chatgpt-desktop-smart-routing", "off", timeout=120)
     assert_user_hooks_unchanged_without_ug(session, user_trust)
+
+
+@pytest.mark.codex_smart_routing
+def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
+    """Scenario: launch the pinned Desktop through ug, then use its installed Smart Router skill.
+
+    Expected: real composer sends complete status/logs/on/off/on turns in one native thread.
+    Routed children complete before and after off, an explicitly requested child completes
+    without a decision while off, and logs retain history and exact native reports. Repeated
+    toggles preserve settings and parent model. Another native thread starts on and stays on
+    while switching back confirms the first remains off. Local collection is not a GUI pass.
+    """
+    session = live_session
+    use_smart_routing_fixture(session, "codex", workspace)
+    session.run(
+        "configure", "--agents", "codex", "--workspace", workspace, "--skip-upgrade", timeout=240
+    )
+    native_cli = CHATGPT_APP / "Contents/Resources/codex"
+    assert native_cli.is_file(), f"Pinned Desktop has no bundled runtime at {native_cli}"
+    session.run("--version", binary=native_cli, timeout=30)
+    launcher = [str(session.binary), "chatgpt-desktop", "--native-cli", str(native_cli), "--app"]
+    journey = []
+    baseline = fresh_id()
+
+    with MacApp(session, CHATGPT_APP, "chatgpt-commands", launcher=launcher) as app:
+        assert not PINNED_APP_VERSION or app.version == PINNED_APP_VERSION, app.version
+        select_engineering_onboarding(app)
+        app.click("AXButton", "Continue")
+        app.click("AXButton", "Skip")
+        dismiss_skip_setup_dialog(app)
+        prompt = f"Reply with exactly {baseline} and nothing else."
+        type_prompt(app, prompt)
+        app.click("AXButton", "Send")
+        wait_for_submitted_prompt(session, prompt)
+        app.wait_for("AXStaticText", baseline, 300)
+        deadline = time.monotonic() + 60
+        while not completed_task_models(session, "codex", baseline):
+            assert time.monotonic() < deadline, "Desktop never completed the baseline task"
+            time.sleep(1)
+        root = root_id_for_answer(session, baseline)
+        assert_completed_task_model(session, "codex", baseline, SMART_ROUTING_CODEX_MODEL)
+        config_paths = [session.home / ".codex/config.toml", session.home / ".codex/hooks.json"]
+        settings = {path: path.read_bytes() for path in config_paths if path.is_file()}
+
+        def command(text, *, thread_id=root, state=None):
+            previous = completed_turn_ids(thread_records(session, thread_id))
+            started = utc_now()
+            type_prompt(app, text)
+            app.click("AXButton", "Send")
+            wait_for_submitted_prompt(session, text)
+            evidence = wait_for_command(session, thread_id, text, previous)
+            assert evidence["models"] == [SMART_ROUTING_CODEX_MODEL], evidence
+            if state is not None:
+                assert all(result.get("enabled") is state for result in evidence["results"]), (
+                    evidence
+                )
+            journey.append({"submitted_at": started, **evidence})
+            session.record("smart-router-journey.json", journey)
+            session.record(f"smart-router-ui-{len(journey)}.json", {"tree": app.read_tree()})
+            return evidence["results"][-1]
+
+        command("$smart-router status", state=True)
+        assert not routing_decisions(session, root), "Startup unexpectedly routed a child"
+        command("$smart-router logs")
+        command("$smart-router on")
+        command("$smart-router status", state=True)
+
+        for phase, task in (
+            ("on", SubagentCalculation("31 + 44", "75")),
+            ("off", SubagentCalculation("32 + 44", "76")),
+            ("on-again", SubagentCalculation("33 + 44", "77")),
+        ):
+            before = routing_decisions(session, root)
+            started = utc_now()
+            prompt = task.prompt
+            if phase == "off":
+                prompt += f" Use model {SMART_ROUTING_CODEX_MODEL} explicitly for this child."
+            type_prompt(app, prompt)
+            app.click("AXButton", "Send")
+            wait_for_submitted_prompt(session, prompt)
+            app.wait_for("AXStaticText", task.value, 300)
+            deadline = time.monotonic() + 90
+            while not task.completed(session, "codex", child=True) or not completed_task_models(
+                session, "codex", task.value
+            ):
+                assert time.monotonic() < deadline, f"Desktop never completed both {phase} tasks"
+                time.sleep(1)
+            task.assert_completed(session, "codex", child=True)
+            assert_completed_task_model(session, "codex", task.value, SMART_ROUTING_CODEX_MODEL)
+            after = routing_decisions(session, root)
+            if phase == "off":
+                assert after == before, "Off-phase child created a new router decision"
+            else:
+                assert_subagent_routed(session, "codex", task)
+                assert len(after) > len(before), f"No new decision in {phase} phase"
+            journey.append(
+                {
+                    "phase": phase,
+                    "submitted_at": started,
+                    "completed_at": utc_now(),
+                    "thread_id": root,
+                    "marker": task.marker,
+                    "decisions": after[len(before) :],
+                }
+            )
+            session.record("smart-router-journey.json", journey)
+            command("$smart-router logs")
+            if phase == "on":
+                decision_id = after[-1]["decision_id"]
+                assert re.fullmatch(r"[0-9a-f]{4,32}", decision_id), decision_id
+                command(f"$smart-router logs --id {decision_id}")
+                command("$smart-router off")
+                command("$smart-router status", state=False)
+                command("$smart-router off")
+                command("$smart-router logs")
+            elif phase == "off":
+                command("$smart-router on")
+                command("$smart-router status", state=True)
+                command("$smart-router on")
+
+        command("$smart-router off")
+        command("$smart-router status", state=False)
+        command("$smart-router logs")
+        assert {path: path.read_bytes() for path in settings} == settings
+
+        def shortcut(key, modifiers):
+            script = (
+                'on run argv\ntell application "System Events"\n'
+                "set frontmost of (first process whose unix id is (item 1 of argv as integer)) to true\n"
+                f"keystroke {key} using {{{modifiers}}}\nend tell\nend run"
+            )
+            session.run("-e", script, str(app.proc.pid), binary=OSASCRIPT, timeout=60)
+
+        shortcut('"n"', "command down")
+        other_answer = fresh_id()
+        prompt = f"Reply with exactly {other_answer} and nothing else."
+        type_prompt(app, prompt)
+        app.click("AXButton", "Send")
+        wait_for_submitted_prompt(session, prompt)
+        app.wait_for("AXStaticText", other_answer, 300)
+        deadline = time.monotonic() + 60
+        while not completed_task_models(session, "codex", other_answer):
+            assert time.monotonic() < deadline, "Second Desktop thread did not complete"
+            time.sleep(1)
+        other_root = root_id_for_answer(session, other_answer)
+        assert other_root != root
+        command("$smart-router status", thread_id=other_root, state=True)
+        shortcut("tab", "control down, shift down")
+        command("$smart-router status", state=False)
+        shortcut("tab", "control down")
+        command("$smart-router status", thread_id=other_root, state=True)
+        session.record("agent-sessions.json", agent_sessions(session, "codex"))
 
 
 def test_ug_codex_desktop_macos_skill_calls_mcp(live_session, workspace):

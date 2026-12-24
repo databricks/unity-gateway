@@ -77,6 +77,35 @@ def test_record_keeps_the_canonical_model_beside_the_raw_selection(log_dir):
     )
 
 
+def test_codex_history_preserves_recorded_content_and_scope_after_routing_off(log_dir, monkeypatch):
+    recorded = routing.RoutingDecision(
+        "custom.team.model",
+        "Literal `reason` $5 | <tags> 日本語",
+        (("custom.team.model", "codex"),),
+        "stable",
+        canonical_model="gpt-recorded",
+    )
+    for harness, session in [("codex", "current"), ("codex", "other"), ("cowork", "current")]:
+        session_log.append_decision(
+            harness,
+            {"session_id": session},
+            "Inspect `résumé` $5",
+            recorded,
+            "parent",
+            routing_ms=345,
+        )
+    before = {path.name: path.read_bytes() for path in log_dir.iterdir()}
+    monkeypatch.setenv("ENABLE_SUBAGENT_ROUTING", "0")
+    [record] = session_log.read_history("codex", "current")
+    assert record["session_id"] == "current" and record["harness"] == "codex"
+    assert record["selected_model"] == "custom.team.model"
+    assert record["canonical_model"] == "gpt-recorded"
+    assert record["prompt"]["preview"] == "Inspect `résumé` $5"
+    assert record["rationale"] == "Literal `reason` $5 | <tags> 日本語"
+    assert record["routing_ms"] == 345
+    assert {path.name: path.read_bytes() for path in log_dir.iterdir()} == before
+
+
 def test_preview_first_nonblank_line_truncated(log_dir, decision):
     task = "\n  \n  " + "x" * 161 + "  \nsecond line"
     write({"session_id": "s1"}, decision, task)

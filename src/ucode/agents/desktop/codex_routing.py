@@ -35,7 +35,12 @@ from ucode.managed_resolve import (
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.os_compatibility.system_cross_os import windows_system32_dir
 from ucode.smart_routing import codex_admin, codex_hooks, codex_routing, routing
-from ucode.smart_routing.session_env import SESSION_ENV_VAR
+from ucode.smart_routing.codex_metadata import stamp_spawn
+from ucode.smart_routing.session_env import (
+    SESSION_ENV_VAR,
+    effective_environment,
+    routing_enabled_from_overrides,
+)
 from ucode.state import (
     get_managed_model_source_expansions,
     load_config_scope,
@@ -517,6 +522,20 @@ def _repair_missing_desktop_catalog(state: dict, policy: dict) -> None:
     config_io.write_toml_file(path, editable)
 
 
+def configure_session_hook(state: dict, *, managed: bool) -> None:
+    if managed:
+        if not codex_admin.available():
+            raise RuntimeError("Cannot verify managed Codex routing hooks.")
+        remove_user_hook(removal=HookRemoval.MANAGED_SWITCH)
+        return
+    from ucode.agents.desktop import codex_hook_approval
+
+    group = _user_group(state.get("workspace_id"))
+    _sync_user_hook(group)
+    command = group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
+    codex_hook_approval.approve(_home() / "hooks.json", group["matcher"], command)
+
+
 def configure(*, opt_in: bool = False) -> None:
     if config_io.is_dry_run() or managed_files.machine_wide_only():
         return
@@ -532,17 +551,7 @@ def configure(*, opt_in: bool = False) -> None:
         raise RuntimeError(
             "Invalid Codex Desktop configuration. Check the provider and catalog."
         ) from exc
-    if managed:
-        if not codex_admin.available():
-            raise RuntimeError("Cannot verify managed Codex routing hooks.")
-        remove_user_hook(removal=HookRemoval.MANAGED_SWITCH)
-    else:
-        from ucode.agents.desktop import codex_hook_approval
-
-        group = _user_group(state.get("workspace_id"))
-        _sync_user_hook(group)
-        command = group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
-        codex_hook_approval.approve(_home() / "hooks.json", group["matcher"], command)
+    configure_session_hook(state, managed=managed)
     if opt_in and not enabled(state, policy):
         reference = settings.get("model_catalog_json")
         if (
@@ -563,7 +572,6 @@ def _desktop_spawn(payload: dict) -> bool:
         payload.get("hook_event_name") != "PreToolUse"
         or not codex_routing.is_spawn_agent_tool(payload.get("tool_name"))
         or not isinstance(tool_input, dict)
-        or routing.explicit_spawn_model(tool_input.get("model"))
         or not isinstance(tool_input.get("message"), str)
         or not routing.spawn_assignment(tool_input)
         or not payload.get("session_id")
@@ -579,7 +587,10 @@ def _desktop_spawn(payload: dict) -> bool:
     if (
         record.get("type") != "session_meta"
         or meta.get("id") != payload["session_id"]
-        or meta.get("originator") not in ("Codex Desktop", "codex_work_desktop")
+        or (
+            meta.get("originator") not in ("Codex Desktop", "codex_work_desktop")
+            and not _bound_desktop_child(payload["session_id"])
+        )
         or meta.get("model_provider") != "Databricks"
     ):
         return False
@@ -611,17 +622,32 @@ def _discover_models(host: str, token: str) -> list[str]:
     return codex_hooks.routing_models({"codex_models": models, "oss_models": oss})
 
 
+def _bound_desktop_child(thread_id: str) -> bool:
+    from ucode.agents.desktop.codex_app_server import is_bound_child
+
+    return is_bound_child(thread_id)
+
+
 def _route(
-    payload: dict, managed_cli: Path | None, workspace_id: str | None, deadline: float
+    payload: dict,
+    managed_cli: Path | None,
+    workspace_id: str | None,
+    deadline: float,
+    *,
+    session_enabled: bool | None = None,
 ) -> dict | None:
     if not _desktop_spawn(payload):
+        return None
+    if session_enabled is False:
+        return None
+    if routing.explicit_spawn_model(payload["tool_input"].get("model")):
         return None
     managed_files.set_config_scope(load_config_scope())
     state = _desktop_state()
     if managed_cli is None and workspace_id != state.get("workspace_id"):
         return None
     policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
-    if not enabled(state, policy):
+    if not enabled(state, policy) and not os.environ.get(SESSION_ENV_VAR):
         return None
     if managed_cli is not None:
         codex_admin.pin_cli(managed_cli)
@@ -692,7 +718,20 @@ def main(
             if len(data) > _MAX_INPUT:
                 return
             payload = json.loads(data)
-        output = _route(payload, managed_cli, workspace_id, deadline)
+        from ucode.agents.desktop.codex_app_server import SESSION_ROOT_ENV, controls_for_thread
+
+        session_enabled = None
+        if root := os.environ.get(SESSION_ROOT_ENV):
+            controls = controls_for_thread(Path(root), payload.get("session_id"))
+            os.environ[SESSION_ENV_VAR] = str(controls)
+            environment = effective_environment(agent="codex", strict=True)
+            session_enabled = routing_enabled_from_overrides(environment)
+            os.environ.update(environment)
+        output = _route(
+            payload, managed_cli, workspace_id, deadline, session_enabled=session_enabled
+        )
+        if session_enabled is not None and _desktop_spawn(payload):
+            output = stamp_spawn(payload, session_enabled, output)
         if output is not None:
             print(json.dumps(output))
     except Exception as exc:  # noqa: BLE001 -- Native delegation must survive a failed hook.

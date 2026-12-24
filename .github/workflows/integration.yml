@@ -1,4 +1,5 @@
 name: Integration
+run-name: Integration · ${{ inputs.desktop_routing_platform || 'all' }}
 
 on:
   workflow_call:
@@ -45,8 +46,21 @@ on:
         type: string
         default: ''
   workflow_dispatch:
-    # Manual dispatch runs every integration lane.
     inputs:
+      desktop_routing_platform:
+        description: Run every lane, or only one Codex Desktop routing platform
+        type: choice
+        options: [all, macos, windows]
+        default: all
+      desktop_routing_workspace:
+        description: Workspace for the manually selected Desktop routing platform
+        type: choice
+        options: [default, eng-ml-inference-staging]
+        default: default
+      npm_registry:
+        description: npm registry for the manually selected Desktop routing platform
+        default: https://registry.npmjs.org
+        required: true
       ug_version:
         description: Exact ug release, or checkout
         default: checkout
@@ -119,6 +133,7 @@ env:
 
 jobs:
   installation:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all' }}
     name: Installation tests
     env:
       BUDGET_WORKFLOW: integration
@@ -258,6 +273,7 @@ jobs:
             --ended "$(date +%s)" --run-seconds "${BUDGET_RUN_SECONDS:-0}" "${reports[@]}" --changed-files "$changed"
 
   installation-windows:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all' }}
     name: Windows installation tests
     env:
       BUDGET_WORKFLOW: integration
@@ -320,7 +336,7 @@ jobs:
     name: Cowork
     # The inner jobs carry their own guards too; this one keeps fork PRs from
     # reaching the credentialed workflow.
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     uses: ./.github/workflows/cowork.yml
     with:
       ref: ${{ inputs.ref }}
@@ -336,7 +352,7 @@ jobs:
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Workspace validation
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -370,6 +386,7 @@ jobs:
       - *budget-check
 
   smoke:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all' }}
     name: Smoke journeys · ${{ matrix.agent == 'claude' && 'Claude' || 'Codex' }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
     needs: workspace
     runs-on: ${{ matrix.os }}
@@ -403,7 +420,7 @@ jobs:
 
   anthropic-mps:
     name: Anthropic MPS - Staging workspace · Claude · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     runs-on:
       group: databricks-protected-runner-group
       labels: ${{ matrix.os == 'windows-latest' && 'windows-server-latest' || 'linux-ubuntu-latest' }}
@@ -459,7 +476,7 @@ jobs:
   # anthropic-mps job above.
   anthropic-mps-copilot:
     name: Anthropic MPS - Staging workspace · Copilot · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     runs-on:
       group: databricks-protected-runner-group
       labels: ${{ matrix.os == 'windows-latest' && 'windows-server-latest' || 'linux-ubuntu-latest' }}
@@ -495,6 +512,7 @@ jobs:
       - *budget-check
 
   headless-windows:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all' }}
     name: Windows headless journey · Claude
     needs: workspace
     runs-on: windows-latest
@@ -568,7 +586,7 @@ jobs:
 
   full:
     name: Full journeys · ${{ matrix.agent == 'claude' && 'Claude' || 'Codex' }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}${{ matrix.smart_routing && ' · Smart routing' || '' }}
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !cancelled() && needs.workspace.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     needs: workspace
     runs-on: ${{ matrix.os }}
     # The runner enforces its own 3600s pytest deadline; keep the job above it
@@ -656,7 +674,7 @@ jobs:
 
   full-codex-windows:
     name: Full journeys · Codex · Windows
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !cancelled() && needs.workspace.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     needs: workspace
     runs-on: ${{ matrix.os }}
     timeout-minutes: 70
@@ -705,6 +723,7 @@ jobs:
       - *budget-check
 
   codex-relay:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all' }}
     name: Codex relay login and inference
     needs: workspace
     runs-on:
@@ -740,7 +759,7 @@ jobs:
   # scripts/run_integration.py names in the test workspace, and a GitHub token with a Copilot seat.
   copilot-seat:
     name: Full journeys · Copilot seat relay · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }} (non-blocking)
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !cancelled() && needs.workspace.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     needs: workspace
     continue-on-error: true
     runs-on: ${{ matrix.os }}
@@ -776,7 +795,7 @@ jobs:
   # API, signed in with the login secret of a dedicated test GitHub account.
   copilot-app:
     name: Full journeys · Copilot app · ${{ matrix.os == 'windows-latest' && 'Windows' || 'macOS' }} (non-blocking)
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !cancelled() && needs.workspace.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     needs: workspace
     continue-on-error: true
     runs-on: ${{ matrix.os }}
@@ -863,7 +882,7 @@ jobs:
   # and Linux, and ug installs no Windows build.
   antigravity:
     name: Full journeys · Antigravity · Linux
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !cancelled() && needs.workspace.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     needs: workspace
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -891,7 +910,7 @@ jobs:
 
   opencode:
     name: Full journeys · OpenCode · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !cancelled() && needs.workspace.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     needs: workspace
     runs-on: ${{ matrix.os }}
     strategy:
@@ -922,7 +941,7 @@ jobs:
       - *budget-check
   copilot:
     name: Full journeys · Copilot · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !cancelled() && needs.workspace.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     needs: workspace
     runs-on: ${{ matrix.os }}
     strategy:
@@ -957,7 +976,7 @@ jobs:
   # sits well below the required lanes' standard.
   vscode:
     name: Full journeys · VS Code Copilot Chat · Linux
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !cancelled() && needs.workspace.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     needs: workspace
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -985,7 +1004,7 @@ jobs:
   # The managed lane is Linux-only; anthropic-mps covers Claude MPS on Windows.
   managed:
     name: Managed config · ${{ matrix.agent == 'claude' && 'Claude' || 'Codex' }}
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -1087,7 +1106,7 @@ jobs:
 
   managed-smart:
     name: Managed config · Codex · Smart routing
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -1121,7 +1140,7 @@ jobs:
   # `managed` lane).
   managed-opencode:
     name: Managed OpenCode self-managed
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
@@ -1200,7 +1219,7 @@ jobs:
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Plan E2E CUJs
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -1239,6 +1258,7 @@ jobs:
       - *budget-check
 
   dedicated-cuj:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all' }}
     name: E2E CUJs · ${{ matrix.name }}
     # CUJ definitions: https://docs.google.com/document/d/1WKd1fdWD0Y4tAV1H9Si-SGx2UZFL7iZ2S3HtBjidmS0/edit?usp=drive_web&ouid=117446678071138243519
     # One runner per file: CUJs own separate workspaces but share machine-wide /etc agent settings.
@@ -1324,7 +1344,7 @@ jobs:
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Live shard coverage
-    if: ${{ !cancelled() && needs.full.result == 'success' && needs.full-codex-windows.result == 'success' && needs.anthropic-mps.result == 'success' && needs.dedicated-cuj.result == 'success' && needs.managed-smart.result == 'success' }}
+    if: ${{ !cancelled() && needs.full.result == 'success' && needs.full-codex-windows.result == 'success' && needs.anthropic-mps.result == 'success' && needs.dedicated-cuj.result == 'success' && needs.managed-smart.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     needs: [full, full-codex-windows, anthropic-mps, dedicated-cuj, managed-smart]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1409,7 +1429,7 @@ jobs:
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: All integration tests
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     needs: [installation, installation-windows, headless-windows, cowork, workspace, smoke, full, full-codex-windows, codex-relay, anthropic-mps, anthropic-mps-copilot, antigravity, opencode, copilot, vscode, managed, managed-smart, managed-opencode, codex-desktop-macos, codex-desktop-windows, codex-routing-macos, codex-routing-windows, dedicated-cuj-plan, dedicated-cuj, live-shard-times]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1448,7 +1468,7 @@ jobs:
   codex-desktop-macos:
     name: Codex desktop inference · macOS
     # Model ledgers reject observed overlap with managed lanes.
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -1496,11 +1516,11 @@ jobs:
       - *quarantine-download
       - name: Complete a Codex turn in the desktop app against the managed e2e workspace
         env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+          UCODE_TEST_WORKSPACE: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_routing_workspace == 'eng-ml-inference-staging' && (inputs.desktop_routing_platform == 'macos' || inputs.desktop_routing_platform == 'windows') && 'https://eng-ml-inference.staging.cloud.databricks.com' || secrets.E2E_ADMIN_WORKSPACE }}
           DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
           DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
         run: |
-          args=(--codex-version "$CODEX_VERSION")
+          args=(--codex-version "$CODEX_VERSION" --npm-registry "$NPM_REGISTRY")
           if [[ -n "$DEPENDENCY" ]]; then
             args+=(--dependency "$DEPENDENCY")
           fi
@@ -1536,13 +1556,15 @@ jobs:
     needs: managed-smart
     name: Codex desktop smart routing · macOS
     # Model ledgers reject observed overlap with managed lanes.
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all' || inputs.desktop_routing_platform == 'macos') }}
     runs-on: macos-latest
     timeout-minutes: 30
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Codex desktop smart routing · macOS
       DEPENDENCY: ${{ inputs.dependency }}
+      EXPECTED_WORKSPACE: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_routing_workspace == 'eng-ml-inference-staging' && (inputs.desktop_routing_platform == 'macos' || inputs.desktop_routing_platform == 'windows') && 'https://eng-ml-inference.staging.cloud.databricks.com' || 'https://eng-ml-inference-team-us-east-1.cloud.databricks.com' }}
+      NPM_REGISTRY: ${{ inputs.npm_registry || 'https://registry.npmjs.org' }}
       # The desktop harness launches the app with CODEX_SPARKLE_ENABLED=false (the app's own
       # Sparkle gate, in tests/integration/utils/macos_app.py), so every journey runs exactly
       # this SHA-pinned build instead of a newer appcast one applied mid-job.
@@ -1558,7 +1580,7 @@ jobs:
   codex-desktop-windows:
     name: Codex desktop inference · Windows
     # Separate runners isolate app/config state; only inference quota is shared (ITPM 1.5M).
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all') }}
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -1622,11 +1644,11 @@ jobs:
       - name: Complete a Codex turn in the desktop app against the managed e2e workspace
         shell: bash
         env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+          UCODE_TEST_WORKSPACE: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_routing_workspace == 'eng-ml-inference-staging' && (inputs.desktop_routing_platform == 'macos' || inputs.desktop_routing_platform == 'windows') && 'https://eng-ml-inference.staging.cloud.databricks.com' || secrets.E2E_ADMIN_WORKSPACE }}
           DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
           DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
         run: |
-          args=(--codex-version "$CODEX_VERSION")
+          args=(--codex-version "$CODEX_VERSION" --npm-registry "$NPM_REGISTRY")
           if [[ -n "$DEPENDENCY" ]]; then
             args+=(--dependency "$DEPENDENCY")
           fi
@@ -1662,13 +1684,15 @@ jobs:
     needs: managed-smart
     name: Codex desktop smart routing · Windows
     # Separate runners isolate app/config state; only inference quota is shared (ITPM 1.5M).
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.desktop_routing_platform == '' || inputs.desktop_routing_platform == 'all' || inputs.desktop_routing_platform == 'windows') }}
     runs-on: windows-latest
     timeout-minutes: 30
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Codex desktop smart routing · Windows
       DEPENDENCY: ${{ inputs.dependency }}
+      EXPECTED_WORKSPACE: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_routing_workspace == 'eng-ml-inference-staging' && (inputs.desktop_routing_platform == 'macos' || inputs.desktop_routing_platform == 'windows') && 'https://eng-ml-inference.staging.cloud.databricks.com' || 'https://eng-ml-inference-team-us-east-1.cloud.databricks.com' }}
+      NPM_REGISTRY: ${{ inputs.npm_registry || 'https://registry.npmjs.org' }}
       CHATGPT_APP_VERSION: 26.1103.7773.0
       CHATGPT_APP_SHA256: c043c8032b7a1e6ab383252a910176405265ac3edbc909218d875fb284dea672
       TEST_MARKER: managed_fixture and windows_desktop and codex and codex_smart_routing

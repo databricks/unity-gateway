@@ -494,6 +494,70 @@ def _run(payload, monkeypatch, capsys, *, managed=False, workspace_id=None):
     return json.loads(output)["hookSpecificOutput"]["updatedInput"] if output else None
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("explicit_model", [None, "gpt-6-sol"])
+@pytest.mark.parametrize("is_child", [False, True])
+@pytest.mark.parametrize("toggle_during_route", [False, True])
+def test_session_control_stamps_every_new_child_without_changing_explicit_models(
+    home,
+    personal,
+    gateway,
+    monkeypatch,
+    capsys,
+    enabled,
+    explicit_model,
+    is_child,
+    toggle_during_route,
+):
+    from ucode.agents.desktop import codex_app_server
+    from ucode.smart_routing import session_env
+
+    desktop.configure(opt_in=True)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    root_id = "00000000-0000-4000-8000-000000000001"
+    child_id = "00000000-0000-4000-8000-000000000002"
+    root = home.parent / "session-controls"
+    controls = codex_app_server.thread_controls(root, root_id)
+    controls.parent.mkdir(parents=True)
+    session_env.start_session(env={}, directory=controls.parent)
+    if not enabled:
+        session_env.disable_session_routing(env={session_env.SESSION_ENV_VAR: str(controls)})
+    thread_id = child_id if is_child else root_id
+    if is_child:
+        config_io.atomic_write_json(
+            codex_app_server.thread_controls(root, child_id).with_name("root.json"),
+            {"root": root_id},
+        )
+    monkeypatch.setenv(codex_app_server.SESSION_ROOT_ENV, str(root))
+    payload = _payload(home, originator="codex_exec" if is_child else "Codex Desktop")
+    payload["session_id"] = thread_id
+    path = Path(payload["transcript_path"])
+    record = json.loads(path.read_text())
+    record["payload"]["id"] = thread_id
+    path.write_text(json.dumps(record) + "\n")
+    if explicit_model:
+        payload["tool_input"]["model"] = explicit_model
+    if toggle_during_route:
+        select = routing.select_route
+
+        def select_then_disable(*args, **kwargs):
+            session_env.disable_session_routing(env={session_env.SESSION_ENV_VAR: str(controls)})
+            return select(*args, **kwargs)
+
+        monkeypatch.setattr(routing, "select_route", select_then_disable)
+    updated = _run(payload, monkeypatch, capsys)
+    assert updated["task_name"] == f"worker__sr_{'on' if enabled else 'off'}"
+    assert updated.get("model") == (explicit_model or (MODEL if enabled else None))
+    assert bool(gateway) == (enabled and explicit_model is None)
+    if toggle_during_route and enabled and explicit_model is None:
+        monkeypatch.delenv(session_env.SESSION_ENV_VAR)
+        gateway.clear()
+        subsequent = _run(payload, monkeypatch, capsys)
+        assert subsequent["task_name"] == "worker__sr_off"
+        assert subsequent.get("model") is None
+        assert not gateway
+
+
 @pytest.mark.parametrize(
     "tool", ["spawn_agent", "multi_agent_v1.spawn_agent", "collaborationspawn_agent"]
 )
