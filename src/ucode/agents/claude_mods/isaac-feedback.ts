@@ -76,17 +76,23 @@ function showResult($: EngineInterface, feedbackId: string, sent: boolean): void
   }
 }
 
+// The current report's identity and form state. Reset paths clear only the fields they own.
+type FeedbackReport = {
+  target?: FeedbackTarget;
+  placed?: boolean;
+  request?: FeedbackFormRequest;
+  // Retain report identity after form cleanup so late results can recognize a successor.
+  latest?: FeedbackFormRequest;
+};
+
 type FeedbackState = {
   submitted: boolean;
   reason: string;
+  // Counts sessions, not reports; a changed value ends any report started earlier.
   sessionEpoch: number;
   lastPromptId?: string | null;
   lastPromptPreview?: string;
-  pendingTarget?: FeedbackTarget;
-  formPlaced?: boolean;
-  formRequest?: FeedbackFormRequest;
-  // Retain report identity after form cleanup so late results can recognize a successor.
-  latestReportRequest?: FeedbackFormRequest;
+  report: FeedbackReport;
   category?: FeedbackCategory;
   turnOff?: boolean;
   readRoutingEnabled?: () => Promise<boolean>;
@@ -99,7 +105,7 @@ type FeedbackState = {
 };
 
 export function createIsaacFeedbackState(): FeedbackState {
-  return { submitted: false, reason: '', sessionEpoch: 0 };
+  return { submitted: false, reason: '', sessionEpoch: 0, report: {} };
 }
 
 function promptPreview(text: string): string {
@@ -201,19 +207,20 @@ function feedbackCause(error: unknown): string {
 }
 
 export function discardFeedbackTargetUnlessManualReportActive(state: FeedbackState): void {
-  const manualReportActive = !state.turnOff && (state.formPlaced || state.submitted);
+  const manualReportActive = !state.turnOff && (state.report.placed || state.submitted);
   if (manualReportActive) return;
-  state.pendingTarget = undefined;
+  state.report.target = undefined;
   // Release the abandoned request before its delayed preparation completes.
-  state.formRequest = undefined;
+  state.report.request = undefined;
   state.submitted = false;
 }
 
 async function prepareFeedbackTarget(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, manualModel?: string,
 ): Promise<FeedbackTarget | undefined> {
-  if (state.pendingTarget) return state.pendingTarget;
-  const { sessionEpoch, formRequest } = state;
+  if (state.report.target) return state.report.target;
+  const { sessionEpoch } = state;
+  const formRequest = state.report.request;
   const target: FeedbackTarget = { promptId: state.lastPromptId ?? null,
     manualModel, promptPreview: state.lastPromptPreview };
   if (state.lastPromptId === undefined) {
@@ -223,7 +230,7 @@ async function prepareFeedbackTarget(
       { timeoutMs: 10000 },
     );
     if (state.sessionEpoch !== sessionEpoch) throw new FeedbackSessionChangedError('The feedback session changed.');
-    if (state.formRequest !== formRequest) return;
+    if (state.report.request !== formRequest) return;
     if (result.exitCode !== 0) {
       const cause = unsupportedOption(result.stderr, '--inspect-target') ? FEEDBACK_OUTDATED_ISAAC_CAUSE : '';
       throw new FeedbackTargetError(`could not identify the feedback target${cause ? ` (${cause})` : ''}`);
@@ -237,7 +244,7 @@ async function prepareFeedbackTarget(
       state.lastPromptPreview = target.promptPreview;
     }
   }
-  state.pendingTarget = target;
+  state.report.target = target;
   return target;
 }
 
@@ -273,7 +280,8 @@ async function submitFeedback(
   if (!state.category || !isaacExecutable || !isaacFeedbackDirectory) return 'Isaac feedback is unavailable.';
   state.submitted = true;
   const feedbackId = state.category === 'smart-routing' ? crypto.randomUUID() : '';
-  const { turnOff, disableRouting, sessionEpoch, formRequest } = state;
+  const { turnOff, disableRouting, sessionEpoch } = state;
+  const formRequest = state.report.request;
   let env: Record<string, string> | undefined;
   let promptId: string | null | undefined;
   let args = ['--category', 'other'];
@@ -284,20 +292,20 @@ async function submitFeedback(
       promptId = target.promptId;
       env = await feedbackEnvironment($);
       if (state.sessionEpoch !== sessionEpoch) throw new FeedbackSessionChangedError('The feedback session changed.');
-      if (state.formRequest !== formRequest) return supersededMessage;
+      if (state.report.request !== formRequest) return supersededMessage;
       args = ['--category', 'smart-routing', '--harness', 'claude',
         '--session-id', env.CLAUDE_CODE_SESSION_ID, '--feedback-id', feedbackId, '--with-evidence',
         // An unmatched selector keeps an empty session from picking up the user's next task.
         '--turn-id', promptId ?? 'no-prior-task'];
     }
   } catch (error) {
-    if (state.formRequest !== formRequest) return supersededMessage;
+    if (state.report.request !== formRequest) return supersededMessage;
     state.submitted = false;
     if (sessionChanged(state, sessionEpoch, error)) return SESSION_CHANGED_MESSAGE;
     return `Could not prepare feedback${feedbackCause(error)}. Nothing was uploaded; retry /isaac-feedback.`;
   }
   await closeFeedbackForm($, state).catch(() => {});
-  if (state.formRequest !== formRequest) return supersededMessage;
+  if (state.report.request !== formRequest) return supersededMessage;
   showSending($, feedbackId);
   if (feedbackId && promptId === null) {
     $.ui.log('No earlier task was found. This feedback can help diagnose setup or controls, but has no task or model request to analyze.');
@@ -312,22 +320,22 @@ async function submitFeedback(
       $.ui.log('Could not turn Smart Router off. Feedback is still being sent; retry selecting a model in /model or restart through UG.');
     }
   }
-  if (state.formRequest === formRequest) state.submitted = false;
+  if (state.report.request === formRequest) state.submitted = false;
 }
 
 // A person's Cancel or Escape ends the report, including a submission still preparing.
 function abandonFeedback(state: FeedbackState): void {
   if (state.turnOff) state.cancelRoutingOff?.();
   // Supersede pending preparation without changing which pane the request owns.
-  state.formRequest = { paneId: state.formRequest?.paneId };
+  state.report.request = { paneId: state.report.request?.paneId };
   state.submitted = false;
 }
 
 // Every close path releases the pane here; only an unsubmitted turn-off still owns a routing-off request.
 function releaseFeedbackPane(state: FeedbackState, releaseRoutingOff: boolean): void {
   if (releaseRoutingOff && !state.submitted && state.turnOff) state.cancelRoutingOff?.();
-  state.formPlaced = false;
-  if (state.formRequest) state.formRequest.paneId = undefined;
+  state.report.placed = false;
+  if (state.report.request) state.report.request.paneId = undefined;
   state.paneId = undefined;
 }
 
@@ -338,7 +346,7 @@ async function closeFeedbackPane($: EngineInterface, state: FeedbackState): Prom
 }
 
 async function closeFeedbackForm($: EngineInterface, state: FeedbackState): Promise<void> {
-  state.pendingTarget = undefined;
+  state.report.target = undefined;
   await closeFeedbackPane($, state);
 }
 
@@ -350,17 +358,17 @@ async function openFeedbackForm(
   const sessionEpoch = state.sessionEpoch;
   const id = state.paneId ?? FEEDBACK_PANE;
   const request: FeedbackFormRequest = {};
-  state.formRequest = request;
-  state.latestReportRequest = request;
+  state.report.request = request;
+  state.report.latest = request;
   const interruptedResult = (): FeedbackFormResult =>
-    state.latestReportRequest === request ? 'cancelled' : 'superseded';
+    state.report.latest === request ? 'cancelled' : 'superseded';
   try {
     if (state.category !== 'other') await prepareFeedbackTarget($, state, isaacExecutable, manualModel);
     if (closingPreviousPane) await closingPreviousPane;
-    if (state.formRequest !== request) return interruptedResult();
+    if (state.report.request !== request) return interruptedResult();
     if (state.sessionEpoch !== sessionEpoch) throw new FeedbackSessionChangedError('The feedback session changed.');
     $.ui.invalidate('ui.render');
-    state.formPlaced = false;
+    state.report.placed = false;
     request.paneId = id;
     const pane = await $.ui.open({
       id, title: state.turnOff ? 'Turn Smart Router off' : 'Isaac feedback',
@@ -369,23 +377,23 @@ async function openFeedbackForm(
       rows: state.category === 'other' ? 6 : 9, columns: 56,
     });
     // A replacement owns its opening or placed pane only until that pane closes.
-    if (state.formRequest !== request) {
-      if (state.formRequest?.paneId !== id) await $.ui.close({ id });
+    if (state.report.request !== request) {
+      if (state.report.request?.paneId !== id) await $.ui.close({ id });
       return interruptedResult();
     }
     if (state.sessionEpoch !== sessionEpoch) {
       await $.ui.close({ id });
       throw new FeedbackSessionChangedError('The feedback session changed.');
     }
-    state.formPlaced = pane.isPlaced;
+    state.report.placed = pane.isPlaced;
     if (pane.isPlaced) return 'placed';
     await $.ui.close({ id });
     return 'failed';
   } catch (error) {
-    if (state.formRequest !== request) return interruptedResult();
+    if (state.report.request !== request) return interruptedResult();
     throw error;
   } finally {
-    if (state.formRequest === request && !state.formPlaced) request.paneId = undefined;
+    if (state.report.request === request && !state.report.placed) request.paneId = undefined;
   }
 }
 
@@ -402,7 +410,7 @@ async function openAutoRoutingOff(
     }
     if (!await state.readRoutingEnabled() && !state.routingOffPending?.()) return SMART_ROUTER_OFF_REPLY;
     // Only the same model choice retries a failed Auto form.
-    if (state.pendingTarget?.manualModel !== manualModel) state.pendingTarget = undefined;
+    if (state.report.target?.manualModel !== manualModel) state.report.target = undefined;
     state.submitted = false;
     state.reason = '';
     state.category = 'smart-routing';
@@ -508,8 +516,8 @@ export function registerIsaacFeedback(
     if (e.id === (state.paneId ?? FEEDBACK_PANE)) {
       if (e.origin.kind === 'person') abandonFeedback(state);
       // Closing an unplaced form must keep its target and routing-off request available for retry.
-      if (state.formPlaced) state.pendingTarget = undefined;
-      releaseFeedbackPane(state, state.formPlaced === true);
+      if (state.report.placed) state.report.target = undefined;
+      releaseFeedbackPane(state, state.report.placed === true);
     }
     return next(e);
   });
@@ -530,17 +538,17 @@ export function registerIsaacFeedback(
         }
       }
       state.lastPromptPreview = promptPreview(text);
-      if (state.pendingTarget) $.ui.invalidate('ui.render');
+      if (state.report.target) $.ui.invalidate('ui.render');
     }
     return next(e);
   });
   on('session.end', ($, e, next) => {
-    const id = state.formPlaced ? (state.paneId ?? FEEDBACK_PANE) : undefined;
+    const id = state.report.placed ? (state.paneId ?? FEEDBACK_PANE) : undefined;
     state.sessionEpoch++;
     state.lastPromptId = undefined;
     state.lastPromptPreview = undefined;
-    state.pendingTarget = undefined;
-    state.formPlaced = false;
+    state.report.target = undefined;
+    state.report.placed = false;
     state.paneId = undefined;
     state.openAutoRoutingOff = undefined;
     state.cancelRoutingOff = undefined;
@@ -582,9 +590,9 @@ export function registerIsaacFeedback(
       }
     }
     // New feedback text starts a report; reopening an empty form retries its target.
-    if (message.trim()) state.pendingTarget = undefined;
+    if (message.trim()) state.report.target = undefined;
     // Capture the replacement's task before waiting for the old pane to close.
-    const closingPreviousPane = state.formPlaced && state.turnOff
+    const closingPreviousPane = state.report.placed && state.turnOff
       ? closeFeedbackPane($, state).catch(() => {}) : undefined;
     state.paneId = undefined;
     state.turnOff = false;
@@ -593,14 +601,14 @@ export function registerIsaacFeedback(
     state.submitted = false;
     if (category && message.trim()) {
       const request: FeedbackFormRequest = {};
-      state.formRequest = request;
-      state.latestReportRequest = request;
+      state.report.request = request;
+      state.report.latest = request;
       const error = await submitFeedback(
         $, state, isaacExecutable, isaacFeedbackDirectory, message,
         PREPARATION_CANCELLED_MESSAGE,
       );
       if (closingPreviousPane) await closingPreviousPane;
-      return error && state.latestReportRequest === request ? { text: error } : {};
+      return error && state.report.latest === request ? { text: error } : {};
     }
     let failure: unknown;
     const sessionEpoch = state.sessionEpoch;
@@ -632,7 +640,7 @@ export function registerIsaacFeedback(
   on('ui.render', { component: 'Pane' }, ($, e, next) => {
     if (e.requestId !== (state.paneId ?? FEEDBACK_PANE) || e.surface === 'mobile') return next(e);
     const { Box, Text, Input, Button } = $.ui.resolve(e);
-    const target = state.pendingTarget;
+    const target = state.report.target;
     const targetNotice = [];
     if (state.category !== 'other' && target && target.promptId !== state.lastPromptId) {
       targetNotice.push(Text({ children: [target.promptId === null
