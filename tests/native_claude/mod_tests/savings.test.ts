@@ -20,7 +20,7 @@ const options = {
 test('a denied savings read preserves orchestration, startup and model requests', { options }, async ($, on) => {
   const env: Record<string, string | undefined> = { ...options } as any;
   on('session.id', () => ({value: 'session'}));
-  on('store.get', () => ({value: undefined}));
+  mockStore(on);
   on('env.get', (_, e) => {
     if (e.name === 'ENABLE_SMART_ROUTING_SAVINGS') return { deny: 'savings read denied' };
     return { value: env[e.name] };

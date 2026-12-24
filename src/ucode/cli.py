@@ -5355,6 +5355,7 @@ def _launch_tool(
     custom_oauth: CustomOAuthConfig | None = None,
     routing_already_chosen: bool = False,
     routing_unsupported: bool = False,
+    explicit_routing_enable: bool = False,
     recommendation_fetched: bool = False,
 ) -> None:
     previous = {}
@@ -6102,7 +6103,11 @@ def _launch_tool(
             launch_model=managed_model if tool == "copilot" else session_model,
         )
         if tool == AGENT_CLAUDE:
-            launch_options = replace(launch_options, claude_gateway_catalog=launch_catalog)
+            launch_options = replace(
+                launch_options,
+                claude_gateway_catalog=launch_catalog,
+                explicit_routing_enable=explicit_routing_enable,
+            )
         elif codex_auth is not None:
             launch_options = replace(
                 launch_options,
@@ -6545,6 +6550,7 @@ def claude_cmd(
                 "claude",
                 ctx,
                 routing_already_chosen=routing_already_chosen,
+                explicit_routing_enable=enable_smart_routing_flag is True,
                 provider=provider,
                 model=model,
                 refresh=refresh,

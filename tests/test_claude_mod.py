@@ -243,6 +243,7 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "debugChatEnabled": "",
         "startupValidation": "1",
+        "explicitEnable": "",
     }
     # Taking the baseline must not alter the caller's launch environment.
     assert env == before
@@ -273,7 +274,13 @@ def test_launch_options_preserve_empty_and_absent_values():
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "debugChatEnabled": "",
         "startupValidation": "1",
+        "explicitEnable": "",
     }
+
+
+def test_explicit_enable_is_passed_only_when_the_launch_asked_for_it():
+    assert v2._claude_mod_launch_options({})["explicitEnable"] == ""
+    assert v2._claude_mod_launch_options({}, explicit_enable=True)["explicitEnable"] == "1"
 
 
 def test_debug_chat_requires_launch_opt_in():

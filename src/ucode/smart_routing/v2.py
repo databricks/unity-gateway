@@ -458,7 +458,10 @@ def _routed_claude_agent_definitions(model_ids: list[str]) -> dict[str, dict[str
 
 
 def _claude_mod_launch_options(
-    env: Mapping[str, str] | None = None, *, config_version: str | None = None
+    env: Mapping[str, str] | None = None,
+    *,
+    config_version: str | None = None,
+    explicit_enable: bool = False,
 ) -> dict:
     launch_env = env if env is not None else os.environ
     source = resolve_environment(env, agent=AGENT_CLAUDE)
@@ -496,6 +499,7 @@ def _claude_mod_launch_options(
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "debugChatEnabled": "1" if launch_env.get(ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR) == "1" else "",
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
+        "explicitEnable": "1" if explicit_enable else "",
     }
 
 
@@ -1044,6 +1048,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": "",
                     "title": "Startup route validation",
                     "description": "1 when ug runs the startup routes:validate check",
+                },
+                "explicitEnable": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Explicit routing enable",
+                    "description": "1 when this launch passed --enable-smart-routing, which overrides a saved OFF",
                 },
                 "debugChatEnabled": {
                     "type": "string",
@@ -1784,6 +1794,7 @@ def launch_claude(
     orchestrator_root_model: str | None = None,
     relayed: bool = False,
     discovery_catalog: AnthropicModelCatalog | None = None,
+    explicit_enable: bool = False,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
@@ -2074,7 +2085,11 @@ def launch_claude(
             route_command = routing_hook_argv(routing_state, ROUTE_SUBAGENT_MOD_EVENT)
             launch_source = {**resolve_environment(agent=AGENT_CLAUDE), **env}
             mod_options = {
-                **_claude_mod_launch_options(launch_source, config_version=selected_version()),
+                **_claude_mod_launch_options(
+                    launch_source,
+                    config_version=selected_version(),
+                    explicit_enable=explicit_enable,
+                ),
                 "routeCommand": route_command,
                 "logsCommand": [route_command[0], "smart-router-logs"],
                 **_claude_savings_launch_options(

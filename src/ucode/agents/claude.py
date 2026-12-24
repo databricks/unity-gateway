@@ -4252,6 +4252,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 model_name=_maybe_add_1m_suffix,
                 relayed=relayed,
                 discovery_catalog=discovery_catalog,
+                explicit_enable=options.explicit_routing_enable,
             )
         except smart_routing_v2.ClaudeRoutingSetupError as exc:
             _debug("Claude smart-routing setup failed; launching normally", traceback.format_exc())

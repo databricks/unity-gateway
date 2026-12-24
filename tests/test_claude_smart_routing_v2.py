@@ -1677,14 +1677,20 @@ class TestV2Launch:
         assert "main.bugbash.bedrock_mps.us.anthropic.claude-opus-5-5" in services
 
     @requires_pty
-    @pytest.mark.parametrize("savings_enabled", [False, True])
     @pytest.mark.parametrize(
-        ("canonical_model", "shown_model"),
-        [(None, "Claude Sonnet 5"), ("claude-sonnet-5", "claude-sonnet-5")],
-        ids=["catalog-label", "canonical"],
+        ("savings_enabled", "canonical_model", "shown_model", "explicit_enable"),
+        [
+            (savings, canonical, shown, False)
+            for savings in (False, True)
+            for canonical, shown in (
+                (None, "Claude Sonnet 5"),
+                ("claude-sonnet-5", "claude-sonnet-5"),
+            )
+        ]
+        + [(False, None, "Claude Sonnet 5", True)],
     )
     def test_restores_model_captured_immediately_before_switch(
-        self, tmp_path, monkeypatch, savings_enabled, canonical_model, shown_model
+        self, tmp_path, monkeypatch, savings_enabled, canonical_model, shown_model, explicit_enable
     ):
         ucode_settings = tmp_path / "ucode-settings.json"
         user_settings = tmp_path / "settings.json"
@@ -1751,6 +1757,7 @@ class TestV2Launch:
             mod_options = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME][
                 "options"
             ]
+            assert mod_options["explicitEnable"] == ("1" if explicit_enable else "")
             assert mod_options["savings_statusline_receipt"] == (
                 str(controls.with_suffix(".savings-rendered.json")) if savings_enabled else ""
             )
@@ -1806,6 +1813,7 @@ class TestV2Launch:
                 compose_settings=claude._compose_v2_settings,
                 launch_model_args=claude._launch_model_args,
                 model_name=claude._maybe_add_1m_suffix,
+                explicit_enable=explicit_enable,
             )
 
         assert exc.value.code == 0

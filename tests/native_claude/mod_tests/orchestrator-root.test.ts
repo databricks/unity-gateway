@@ -25,6 +25,7 @@ function recordingEngine(on: On, model: string) {
   on('fs.exists', () => ({ value: false }));
   on('settings.read', () => ({ value: {} }));
   on('store.get', () => ({ value: undefined }));
+  on('store.keys', () => ({ value: [] }));
   on('store.set', () => ({ value: undefined }));
   on('process.run', (_$, e) => {
     if (e.argv.includes('--record-root-model')) {
@@ -323,6 +324,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     value: { modelOverrides: { [DEFAULT_ALIAS]: MAIN, [OTHER_ALIAS]: OTHER } },
   }));
   on('store.get', ($, e) => ({ value: store[e.key] }));
+  on('store.keys', () => ({ value: Object.keys(store) }));
   on('session.id', () => ({ value: 'auto-static-session' }));
   on('fs.exists', () => ({ value: false }));
   on('store.set', ($, e) => {

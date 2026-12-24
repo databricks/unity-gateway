@@ -6,8 +6,8 @@ import { FEEDBACK_OUTDATED_ISAAC_CAUSE, parseSmartRouterCommand, type RoutingOff
 import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
 import { offReplies, observationContract } from './observation-contract.ts';
 import {
-  envBool, ROUTING_CONTROL_KEYS, SAVED_OFF_KEY_PREFIX, SAVED_OFF_READ_WARNING, SAVED_OFF_RESTORE_WARNING,
-  SAVED_OFF_SAVE_WARNING,
+  envBool, ROUTING_CONTROL_KEYS, SAVED_OFF_KEY_PREFIX, SAVED_OFF_READ_WARNING,
+  SAVED_OFF_RESTORE_WARNING, SAVED_OFF_SAVE_WARNING, SAVED_OFF_TTL_MS,
 } from '../hooks/constants.ts';
 import { formatElapsed, helperSummary } from '../hooks/smart-routing-status.ts';
 
@@ -21,12 +21,12 @@ const ROUTED = {
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
 
-function setup(on: On, { launched = true, failReadsInitially = false, savedOff = false } = {}) {
+function setup(on: On, { launched = true, failReadsInitially = false, savedOff = false, failKeys = false } = {}) {
   let sessionId = conversationId();
   const firstSessionId = sessionId;
   on('session.id', () => ({ value: sessionId }));
   on('fs.exists', () => ({ value: false }));
-  const { store, failRead, failWrite } = mockStore(on, savedOff ? {[`${SAVED_OFF_KEY_PREFIX}${sessionId}`]: true} : {}, {read: failReadsInitially});
+  const { store, calls, settled, failRead, failWrite } = mockStore(on, savedOff ? {[`${SAVED_OFF_KEY_PREFIX}${sessionId}`]: Date.now()} : {}, {read: failReadsInitially, keys: failKeys});
 
   // A routed launch puts its flags in the environment; session.start reads them back
   // so a reload keeps the toggle the session last applied.
@@ -45,7 +45,7 @@ function setup(on: On, { launched = true, failReadsInitially = false, savedOff =
     return { value: undefined };
   });
   return {
-    env, writes, store, sessionId: firstSessionId, resume: (id: string) => { sessionId = id; },
+    env, writes, store, calls, settled, sessionId: firstSessionId, resume: (id: string) => { sessionId = id; },
     failReads: failRead, failWrites: failWrite,
   };
 }
@@ -198,6 +198,7 @@ test('a failed read of another conversation does not hide a return to the last o
   failReads(true);
   resume(conversationId());
   await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(ROUTED.ENABLE_SMART_ROUTING_SUBAGENT_ONLY);
 
   // Returning to A is a real resume, not a /compact of A, so its saved OFF applies again.
   failReads(false);
@@ -249,7 +250,195 @@ test('an Auto launch ignores a saved OFF', {
   expect(runs.filter(argv => argv.includes('--disable-smart-routing'))).toEqual([]);
 });
 
-test('a compact or reload start does not re-apply a saved OFF after routing was turned back on', { options: ROUTED }, async ($, on) => {
+const savedOffKey = (id: string) => `${SAVED_OFF_KEY_PREFIX}${id}`;
+const EXPIRED = () => Date.now() - SAVED_OFF_TTL_MS - 1;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const FAR_FUTURE = () => Date.now() + 2 * DAY_MS;
+
+function savedOffLaunch(on: On, settings: Parameters<typeof setup>[1] = {}) {
+  const launch = setup(on, settings);
+  launch.env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  launch.env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  const runs: string[][] = [];
+  const logs: string[] = [];
+  // Runs while a disable command is in flight, like a native ON in another window.
+  const during: { disable?: () => void } = {};
+  on('process.run', (_, e) => {
+    runs.push([...e.argv]);
+    if (e.argv.includes('--disable-smart-routing')) during.disable?.();
+    return {value: {exitCode: 0, stdout: '', stderr: ''}};
+  });
+  on('ui.log', (_, e) => { logs.push(e.text); return {value: undefined}; });
+  on('session.start', () => ({cwd: '/work'}));
+  return { ...launch, runs, logs, during, pruned: launch.settled, disables: () => runs.filter(argv => argv.includes('--disable-smart-routing')).length };
+}
+
+test('pruning drops expired, future and garbage saved OFF entries and leaves legacy ones', { options: ROUTED }, async ($, on) => {
+  const { pruned, store } = savedOffLaunch(on);
+  const fresh = Date.now();
+  const [expired, kept, legacy] = [conversationId(), conversationId(), conversationId()].map(savedOffKey);
+  const [future, garbage] = [conversationId(), conversationId()].map(savedOffKey);
+  Object.assign(store, {
+    [expired]: EXPIRED(), [kept]: fresh, [legacy]: true, [future]: FAR_FUTURE(), [garbage]: 'yes', 'saved-model': 1,
+  });
+
+  await $.session.start(start);
+  await pruned();
+
+  expect([expired, future, garbage].filter(key => key in store)).toEqual([]);
+  expect(store[kept]).toBe(fresh);
+  expect(store[legacy]).toBe(true);
+  // Only saved OFF entries are pruned, whatever else the plugin keeps.
+  expect(store['saved-model']).toBe(1);
+});
+
+test('an expired saved OFF is dropped instead of restored', { options: ROUTED }, async ($, on) => {
+  const { pruned, env, store, sessionId, disables } = savedOffLaunch(on);
+  store[savedOffKey(sessionId)] = EXPIRED();
+
+  await $.session.start(start);
+  await pruned();
+
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(ROUTED.ENABLE_SMART_ROUTING_SUBAGENT_ONLY);
+  expect(disables()).toBe(0);
+  expect(savedOffKey(sessionId) in store).toBe(false);
+});
+
+for (const [name, value] of [['future timestamp', FAR_FUTURE], ['garbage value', () => 'yes']] as const) {
+  test(`a saved OFF with a ${name} is dropped instead of restored`, { options: ROUTED }, async ($, on) => {
+    const { pruned, env, store, sessionId, disables } = savedOffLaunch(on);
+    store[savedOffKey(sessionId)] = value();
+
+    await $.session.start(start);
+    await pruned();
+
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(ROUTED.ENABLE_SMART_ROUTING_SUBAGENT_ONLY);
+    expect(disables()).toBe(0);
+    expect(savedOffKey(sessionId) in store).toBe(false);
+  });
+}
+
+test('a saved OFF from before timestamps is restored and then stamped', { options: ROUTED }, async ($, on) => {
+  const { env, store, sessionId } = savedOffLaunch(on);
+  const before = Date.now();
+  store[savedOffKey(sessionId)] = true;
+
+  await $.session.start(start);
+
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(store[savedOffKey(sessionId)]).toBeGreaterThanOrEqual(before);
+});
+
+test('a saved OFF a little ahead of the clock is skew, so it is restored and kept', { options: ROUTED }, async ($, on) => {
+  const { pruned, env, store, sessionId } = savedOffLaunch(on);
+  const ahead = Date.now() + 60_000;
+  store[savedOffKey(sessionId)] = ahead;
+
+  await $.session.start(start);
+  await pruned();
+
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(savedOffKey(sessionId) in store).toBe(true);
+});
+
+test('pruning keeps an entry that is active when it is read, even if it was expired at the key listing', { options: ROUTED }, async ($, on) => {
+  const { store, calls, pruned } = savedOffLaunch(on);
+  const key = savedOffKey(conversationId());
+  const fresh = Date.now();
+  // Listed while expired; another window then writes a fresh stamp before the prune reads it.
+  Object.defineProperty(store, key, {
+    configurable: true, enumerable: true, get: () => calls.keys > 0 ? fresh : EXPIRED() - 60_000,
+  });
+
+  await $.session.start(start);
+  await pruned();
+
+  expect(store[key]).toBe(fresh);
+});
+
+test('two starts in one instance prune the store once', { options: ROUTED }, async ($, on) => {
+  const { calls, pruned } = savedOffLaunch(on);
+
+  await $.session.start(start);
+  await pruned();
+  await $.session.start(start);
+
+  expect(calls.keys).toBe(1);
+});
+
+test('restoring a saved OFF refreshes its timestamp', { options: ROUTED }, async ($, on) => {
+  const { env, store, sessionId } = savedOffLaunch(on);
+  const saved = Date.now() - SAVED_OFF_TTL_MS / 2;
+  store[savedOffKey(sessionId)] = saved;
+
+  await $.session.start(start);
+
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(store[savedOffKey(sessionId)]).toBeGreaterThan(saved);
+});
+
+test('a restore does not bring back a saved OFF removed while its controls were written', { options: ROUTED }, async ($, on) => {
+  const { env, store, sessionId, during, pruned } = savedOffLaunch(on, { savedOff: true });
+  during.disable = () => { delete store[savedOffKey(sessionId)]; };
+
+  await $.session.start(start);
+  await pruned();
+
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(savedOffKey(sessionId) in store).toBe(false);
+});
+
+test('a restore refreshes a stamp that expired while its controls were written, so the prune keeps it', { options: ROUTED }, async ($, on) => {
+  const { env, store, sessionId, during, pruned } = savedOffLaunch(on);
+  store[savedOffKey(sessionId)] = Date.now() - SAVED_OFF_TTL_MS + 60_000;
+  const expired = Date.now() - SAVED_OFF_TTL_MS - 60_000;
+  during.disable = () => { store[savedOffKey(sessionId)] = expired; };
+
+  await $.session.start(start);
+  await pruned();
+
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(store[savedOffKey(sessionId)]).toBeGreaterThan(expired);
+});
+
+for (const failure of ['keys', 'get'] as const) {
+  test(`a prune whose ${failure} call fails is silent and the saved OFF is still restored`, { options: ROUTED }, async ($, on) => {
+    const { pruned, env, logs, store } = savedOffLaunch(on, { savedOff: true, failKeys: failure === 'keys' });
+    if (failure === 'get') {
+      Object.defineProperty(store, savedOffKey(conversationId()), {
+        configurable: true, enumerable: true, get: () => { throw new Error('read denied'); },
+      });
+    }
+
+    await $.session.start(start);
+    await pruned();
+
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    expect(logs).toEqual([]);
+  });
+}
+
+test('an explicit enable launch ignores the saved OFF of every conversation it starts', { options: { ...ROUTED, explicitEnable: '1' } }, async ($, on) => {
+  const { pruned, env, disables, resume, store, sessionId } = savedOffLaunch(on, { savedOff: true });
+  const saved = store[savedOffKey(sessionId)];
+
+  await $.session.start(start);
+  expect(store[savedOffKey(sessionId)]).toBe(saved);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(ROUTED.ENABLE_SMART_ROUTING_SUBAGENT_ONLY);
+
+  const other = conversationId();
+  const otherSaved = Date.now();
+  store[savedOffKey(other)] = otherSaved;
+  resume(other);
+  await $.session.start(start);
+  await pruned();
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(ROUTED.ENABLE_SMART_ROUTING_SUBAGENT_ONLY);
+  expect(disables()).toBe(0);
+  // The saved OFF stays as it was, for a later plain resume.
+  expect(store[savedOffKey(other)]).toBe(otherSaved);
+});
+
+test('a compact start does not re-apply a saved OFF after routing was turned back on', { options: ROUTED }, async ($, on) => {
   const { env } = setup(on, {savedOff: true});
   env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
   env.UCODE_SESSION_ENV_FILE = '/session/env.json';
@@ -736,13 +925,14 @@ type FeedbackSessionOptions = {
   offReply?: string;
   collector?: 'ready' | 'failed' | 'unsupported' | Promise<void>;
   onCommit?: () => void;
+  savedOff?: boolean;
 };
 
 function feedbackSession(
   on: On,
-  { environment = {}, offExitCode = 0, offStderr = '', offAlreadyChanged = false, offReply, collector = 'ready', onCommit }: FeedbackSessionOptions = {},
+  { environment = {}, offExitCode = 0, offStderr = '', offAlreadyChanged = false, offReply, collector = 'ready', onCommit, savedOff }: FeedbackSessionOptions = {},
 ) {
-  const { env, writes, sessionId } = setup(on);
+  const { env, writes, sessionId } = setup(on, { savedOff });
   Object.assign(env, {
     ISAAC_SMART_ROUTER_FEEDBACK: '1',
     UCODE_SMART_ROUTER_PYTHON: '/ug/python',
@@ -850,6 +1040,17 @@ test('off uses an observed prompt without inspecting the session', { options: WI
   expect(runs.some(argv => argv.includes('--inspect-target'))).toBe(false);
   expect(handoffs.map(item => item.payload.run_id)).toEqual(['observed-task', 'observed-task']);
   expect(observations).toHaveLength(1);
+});
+
+test('restoring a saved OFF on resume neither opens feedback nor records an observation', { options: WITH_ISAAC }, async ($, on) => {
+  const { env, runs, panes, observations, handoffs } = feedbackSession(on, { savedOff: true });
+  on('session.start', () => ({ cwd: '/work' }));
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(runs.some(argv => argv.includes('--disable-smart-routing'))).toBe(true);
+  expect(panes).toEqual([]);
+  expect(handoffs).toEqual([]);
+  expect(observations).toEqual([]);
 });
 
 for (const mode of ['direct', 'omni']) {

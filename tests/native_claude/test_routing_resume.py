@@ -1,5 +1,7 @@
 """Native routing controls across process restarts, without model requests."""
 
+import json
+import time
 from pathlib import Path
 
 from session import Session
@@ -77,9 +79,27 @@ def test_native_off_survives_resume_without_changing_new_session_defaults(native
     transcript = latest_transcript(config_dir, session_id)
     assert transcript.stat().st_size > 0
 
+    # The real plugin store backs the mod's saved-OFF TTL: a stale entry from another conversation
+    # must be gone after the next conversation starts, and this one's entry must remain.
+    (store_path,) = [
+        path
+        for path in config_dir.glob("plugins/store/*.json")
+        if f"smart-router-off:{session_id}" in path.read_text()
+    ]
+    saved = json.loads(store_path.read_text())
+    saved["smart-router-off:stale-conversation"] = 1
+    store_path.write_text(json.dumps(saved))
+
     resumed, controls = launch("resumed", resume=transcript, feedback=True)
     with resumed:
         assert_routing(resumed, controls, False)
+        # Pruning runs after session start returns, so give it a moment.
+        deadline = time.monotonic() + 10
+        while "smart-router-off:stale-conversation" in store_path.read_text():
+            assert time.monotonic() < deadline, "stale saved OFF was never pruned"
+            time.sleep(0.1)
+        pruned = json.loads(store_path.read_text())
+        assert pruned[f"smart-router-off:{session_id}"] >= saved[f"smart-router-off:{session_id}"]
         # Restoring an accepted choice does not require another feedback form.
         result = resumed.send("/smart-router off")
         assert result["session_id"] == session_id

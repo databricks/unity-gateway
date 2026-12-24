@@ -385,13 +385,25 @@ Outside Auto, successful native OFF commands also save the choice in Claude's pl
 store by native conversation ID. Relaunching that conversation restores OFF into the new
 controls file and process environment without collecting feedback again. Native ON removes
 the saved OFF choice, including when validation temporarily keeps routing off. New
-conversations use their launch default; Auto uses its restored model selection. CLI/skill-only
+conversations use their launch default; Auto uses its restored model selection. Each saved
+OFF carries a timestamp, so it survives within 30 days of its last save or restore. The first
+session start of a routed launch (Auto and explicit enable included; a launch without routing
+never touches the store) drops older entries, after routing is set and without waiting for it,
+and treats a timestamp more than a day ahead of the clock as expired. Restoring a saved OFF
+refreshes its timestamp. An entry saved before timestamps existed is still restored and is
+refreshed when its conversation is resumed; one whose conversation is never resumed stays in
+the store. An older version of the mod reads only those untimestamped entries, so after this
+version saves a timestamp, a downgrade or another install sharing the store loses the saved OFF
+and starts with the launch default. A launch with `--enable-smart-routing` passes the mod an
+`explicitEnable` option, so that process never restores a saved OFF and does not refresh its
+timestamp. CLI/skill-only
 toggles still affect the current process's controls. The mod cannot observe these cases, so a
 saved OFF survives them:
 
 - A skill or CLI ON leaves the saved OFF in place for the next resume.
-- An explicit `--enable-smart-routing` launch that resumes the conversation still restores OFF.
-- A plugin reload re-applies the saved OFF once.
+- An explicit `--enable-smart-routing` launch skips the saved OFF but leaves it stored, so the next
+  plain resume turns routing off again.
+- A plugin reload re-applies the saved OFF once, unless the launch was an explicit enable.
 
 To clear a saved OFF, run `/smart-router on` in the resumed conversation.
 
