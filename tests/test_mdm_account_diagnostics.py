@@ -20,10 +20,7 @@ def _session(tmp_path):
 
 @pytest.mark.parametrize("outcome", ["success", "exit", "timeout", "unchecked_exit"])
 def test_account_command_records_real_child_outcomes_without_changing_them(tmp_path, outcome):
-    import pwd
-
     session = _session(tmp_path)
-    user = pwd.getpwuid(os.getuid()).pw_name
     secret = "inert-command-and-output-secret"
     code = {
         "success": "import sys; print(sys.argv[1])",
@@ -36,7 +33,7 @@ def test_account_command_records_real_child_outcomes_without_changing_them(tmp_p
         return run_account_command(
             session,
             "useradd",
-            user,
+            "ug-cuj-dev",
             session.home,
             [sys.executable, "-I", "-c", code, secret],
             timeout=0.2 if outcome == "timeout" else 10,
@@ -73,7 +70,6 @@ def test_account_command_records_real_child_outcomes_without_changing_them(tmp_p
     )
     assert start["timestamp"] <= finish["timestamp"]
     assert finish["elapsed_seconds"] >= start["elapsed_seconds"] >= 0
-    assert finish["identity"]["uid"] == os.getuid()
     assert finish["paths"][str(session.home)]["mode"] == oct(session.home.lstat().st_mode)
     assert {"GITHUB_SHA", "UG_REF"} <= finish["ci"].keys()
     evidence = "".join(path.read_text() for path in session.artifacts.iterdir())

@@ -8,13 +8,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 
-def _account_processes() -> list[dict]:
+def _account_processes() -> tuple[list[dict], bool]:
     processes = []
     deadline = time.monotonic() + 1
     # Read only kernel metadata; ps may inspect a stuck process's memory and never exit.
     for count, path in enumerate(Path("/proc").iterdir()):
         if count >= 4096 or len(processes) >= 50 or time.monotonic() > deadline:
-            break
+            return processes, True
         if not path.name.isdecimal():
             continue
         try:
@@ -36,7 +36,7 @@ def _account_processes() -> list[dict]:
             processes.append(process)
         except (OSError, ValueError, IndexError):
             continue  # Processes can exit between kernel metadata reads.
-    return processes
+    return processes, False
 
 
 def _local_account_identity(user: str, passwd_text: str) -> dict | None:
@@ -71,7 +71,7 @@ def _account_snapshot(user: str, home: Path) -> dict:
             paths[str(path)] = {"errno": error.errno}
     try:
         # Never collect argv, environments, account database contents or command stdout/stderr.
-        snapshot["processes"] = _account_processes()
+        snapshot["processes"], snapshot["process_snapshot_truncated"] = _account_processes()
     except OSError as error:
         snapshot["process_error"] = type(error).__name__
     return snapshot
