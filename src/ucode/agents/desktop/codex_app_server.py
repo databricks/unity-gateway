@@ -20,6 +20,13 @@ from uuid import UUID, uuid4
 
 from ucode import config_io, launcher, managed_config, tls, workspace
 from ucode.agents.desktop import codex_routing
+from ucode.agents.desktop.codex_diagnostics import (
+    ACTIONS,
+    METHODS,
+    AdapterDiagnostics,
+    argument_shape,
+    error_kind,
+)
 from ucode.constants import ENABLE_SUBAGENT_ROUTING_ENV_VAR, SMART_ROUTING_CONFIG_KEYS
 from ucode.custom_oauth import state_cli_profile
 from ucode.os_compatibility import subprocess_cross_os
@@ -98,7 +105,16 @@ class _PendingThread:
 
 
 class DesktopControls:
-    def __init__(self, root: Path, state: dict, policy: dict, settings: dict, models: list[str]):
+    def __init__(
+        self,
+        root: Path,
+        state: dict,
+        policy: dict,
+        settings: dict,
+        models: list[str],
+        *,
+        diagnostics: AdapterDiagnostics | None = None,
+    ):
         self.root = root
         self.state = state
         self.policy = policy
@@ -114,6 +130,39 @@ class DesktopControls:
         config.apply_config(self.environment, agent="codex")
         self.environment[ENABLE_SUBAGENT_ROUTING_ENV_VAR] = "1"
         self.recipe = routing.configured_router_name()
+        self.diagnostics = diagnostics if diagnostics is not None else AdapterDiagnostics()
+        self.client_methods: set[str] = set()
+
+    def _record_client_method(
+        self, method: object, *, experimental_api: bool | None = None
+    ) -> None:
+        if not isinstance(method, str):
+            return
+        known = method if method in METHODS else "other"
+        if known in self.client_methods:
+            return
+        self.client_methods.add(known)
+        fields: dict[str, object] = {"method": known}
+        if experimental_api is not None:
+            fields["experimental_api"] = experimental_api
+        self.diagnostics.emit("client_method", **fields)
+
+    def _record_injection(
+        self, router: CodexSmartRouter, request_id: str | int, before: object, after: object
+    ) -> None:
+        owns = router.thread_requests.get(request_id)
+        self.diagnostics.emit(
+            "tool_injection",
+            ownership="adapter" if owns is True else "caller" if owns is False else "unknown",
+            tool_count_before=min(len(before), 256) if isinstance(before, list) else 0,
+            tool_count_after=min(len(after), 256) if isinstance(after, list) else 0,
+        )
+
+    @staticmethod
+    def _tool_action(params: dict) -> str:
+        arguments = params.get("arguments")
+        action = arguments.get("action") if isinstance(arguments, dict) else None
+        return action if isinstance(action, str) and action in ACTIONS else "other"
 
     def check_binding(self) -> None:
         state = codex_routing._desktop_state()
@@ -154,12 +203,21 @@ class DesktopControls:
 
     async def before_client(self, message: dict) -> None:
         method, params = message.get("method"), message.get("params")
+        if method != "initialize":
+            self._record_client_method(method)
         if not isinstance(params, dict):
+            if method == "initialize":
+                self._record_client_method(method, experimental_api=False)
             return
         if method == "initialize":
             capabilities = params.setdefault("capabilities", {})
             if isinstance(capabilities, dict):
                 capabilities["experimentalApi"] = True
+            self._record_client_method(
+                method,
+                experimental_api=isinstance(capabilities, dict)
+                and capabilities.get("experimentalApi") is True,
+            )
             return
         request_id = message.get("id")
         if method in _THREAD_METHODS and isinstance(request_id, (str, int)):
@@ -172,6 +230,7 @@ class DesktopControls:
             ):
                 router = self._router(self.root / "unused")
                 router.before_tui(message)
+                self._record_injection(router, request_id, tools, params.get("dynamicTools"))
                 self.pending[request_id] = _PendingThread(message, Path.cwd(), router)
                 return
             if method != "thread/start" and source_thread not in self.threads:
@@ -250,6 +309,7 @@ class DesktopControls:
                     )
                 router = self._router(controls)
                 router.before_tui(message)
+                self._record_injection(router, request_id, tools, params.get("dynamicTools"))
                 self.pending[request_id] = _PendingThread(message, cwd, router, provisional)
                 cleanup.pop_all()
             return
@@ -293,7 +353,8 @@ class DesktopControls:
         pending = self.pending.get(message.get("id")) if message.get("method") is None else None
         try:
             await self._observe(message)
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.diagnostics.emit("error", error_kind=error_kind(exc), ownership="unknown")
             params = message.get("params")
             params = params if isinstance(params, dict) else {}
             result = message.get("result")
@@ -314,6 +375,9 @@ class DesktopControls:
                 self.unavailable.add(thread_id)
                 self.threads.pop(thread_id, None)
                 self.children.pop(thread_id, None)
+                self.diagnostics.emit(
+                    "registration", registration="unavailable", ownership="unavailable"
+                )
         finally:
             if pending is not None and pending.directory is not None:
                 shutil.rmtree(pending.directory, ignore_errors=True)
@@ -328,14 +392,22 @@ class DesktopControls:
                     controls = thread_controls(self.root, thread["id"])
                     config_io.atomic_write_json(controls.with_name("root.json"), {"root": root_id})
                     self.children[thread["id"]] = root_id
+                    self.diagnostics.emit("registration", registration="child", ownership="child")
         request_id = message.get("id")
         if message.get("method") is None and request_id in self.pending:
             pending = self.pending.pop(request_id)
             request, cwd, router = pending.request, pending.cwd, pending.router
             router.observe(message)
+            if not router.threads:
+                self.diagnostics.emit(
+                    "registration",
+                    registration="error" if "error" in message else "unmatched",
+                    ownership="unknown",
+                )
             for thread_id, ownership in router.threads.items():
                 if ownership is ThreadOwnership.CALLER:
                     self.foreign.add(thread_id)
+                    self.diagnostics.emit("registration", registration="caller", ownership="caller")
                     continue
                 if ownership is not ThreadOwnership.ROOT:
                     continue
@@ -346,6 +418,9 @@ class DesktopControls:
                     native_cwd = None
                 if result.get("modelProvider") != "Databricks" or native_cwd != cwd:
                     self.unavailable.add(thread_id)
+                    self.diagnostics.emit(
+                        "registration", registration="unavailable", ownership="unavailable"
+                    )
                     continue
                 controls = thread_controls(self.root, thread_id)
                 controls.parent.mkdir(exist_ok=True)
@@ -371,6 +446,7 @@ class DesktopControls:
                         session_env.disable_session_routing(env=router.environment)
                 metadata = RoutingMetadata(controls, lambda _: None)
                 self.threads[thread_id] = _Thread(router, metadata, cwd)
+                self.diagnostics.emit("registration", registration="ready", ownership="adapter")
             return
         for context in self.threads.values():
             context.router.observe(message)
@@ -397,7 +473,16 @@ class DesktopControls:
         if not self.handles_tool_call(message):
             return None
         params = message["params"]
+        action = self._tool_action(params)
+        self.diagnostics.emit(
+            "tool_call",
+            action=action,
+            ownership="unavailable" if params["threadId"] in self.unavailable else "adapter",
+        )
         if params["threadId"] in self.unavailable:
+            self.diagnostics.emit(
+                "tool_call", action=action, ownership="unavailable", success=False
+            )
             return {
                 "id": message["id"],
                 "result": {
@@ -416,6 +501,9 @@ class DesktopControls:
             result = await context.router.call(params)
         except (OSError, RuntimeError, ValueError) as exc:
             result = {"success": False, "contentItems": [{"type": "inputText", "text": str(exc)}]}
+        self.diagnostics.emit(
+            "tool_call", action=action, ownership="adapter", success=result.get("success") is True
+        )
         return {"id": message["id"], "result": result}
 
 
@@ -458,6 +546,7 @@ async def bridge(
         try:
             response = await controls.tool_call(message)
         except Exception:  # noqa: BLE001 -- An owned tool must settle its native request after a handler failure.
+            controls.diagnostics.emit("error", error_kind="unexpected", ownership="adapter")
             response = {
                 "id": message["id"],
                 "result": {
@@ -481,6 +570,7 @@ async def bridge(
             try:
                 await controls.before_client(message)
             except (OSError, RuntimeError, ValueError) as exc:
+                controls.diagnostics.emit("error", error_kind=error_kind(exc), ownership="unknown")
                 await send(
                     client_output,
                     output_lock,
@@ -608,14 +698,18 @@ def launch(app: Path, native_cli: Path) -> None:
 
 
 def main() -> None:
+    argv = sys.argv[1:]
+    diagnostics = AdapterDiagnostics()
+    diagnostics.emit("entry", **argument_shape(argv))
+    session_server = is_session_server(argv)
+    diagnostics.emit("dispatch", mode="session" if session_server else "passthrough")
     tls.apply()
     native = os.environ.get(NATIVE_CLI_ENV)
     if not native or not Path(native).is_absolute() or not Path(native).is_file():
         raise SystemExit(
             "Desktop native runtime is unavailable. Quit Desktop and launch with ug chatgpt-desktop."
         )
-    argv = sys.argv[1:]
-    if not is_session_server(argv):
+    if not session_server:
         launcher.exec_or_spawn([native, *argv])
         return
     try:
@@ -625,13 +719,14 @@ def main() -> None:
         policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
         settings, models, _ = codex_routing._configuration(state, policy)
     except (OSError, RuntimeError, ValueError) as exc:
+        diagnostics.emit("error", error_kind=error_kind(exc), ownership="unknown")
         raise SystemExit(
             f"Desktop session controls could not start: {exc} "
             "Quit Desktop, correct its Unity Gateway configuration, and relaunch through ug."
         ) from None
     with tempfile.TemporaryDirectory(prefix="ug-codex-desktop-") as directory:
         root = Path(directory)
-        controller = DesktopControls(root, state, policy, settings, models)
+        controller = DesktopControls(root, state, policy, settings, models, diagnostics=diagnostics)
         env = {**controller.environment, SESSION_ROOT_ENV: directory}
         env.pop(session_env.SESSION_ENV_VAR, None)
         env.pop(session_env.SESSION_PYTHON_ENV_VAR, None)

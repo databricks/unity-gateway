@@ -30,6 +30,7 @@ from ucode.agents.desktop import codex_app_server as desktop
 class Bridge:
     def __init__(self, controls):
         self.streams = []
+        self.reader_threads = []
         self.client_input, self.gui_write = self.pipe()
         self.gui_read, self.client_output = self.pipe()
         self.native_read, self.upstream_input = self.pipe()
@@ -47,8 +48,7 @@ class Bridge:
         self.streams.extend((read, write))
         return read, write
 
-    @staticmethod
-    def inbox(stream):
+    def inbox(self, stream):
         messages = queue.Queue()
 
         def read():
@@ -58,7 +58,9 @@ class Bridge:
             except (OSError, ValueError):
                 pass
 
-        threading.Thread(target=read, daemon=True).start()
+        reader = threading.Thread(target=read, daemon=True)
+        self.reader_threads.append(reader)
+        reader.start()
         return messages
 
     def run(self):
@@ -81,12 +83,15 @@ class Bridge:
         stream.write(json.dumps(message).encode() + b"\n")
 
     def close(self):
-        self.native_write.close()
-        self.gui_write.close()
+        for writer in (self.gui_write, self.client_output, self.upstream_input, self.native_write):
+            writer.close()
         self.thread.join(timeout=5)
+        for reader in self.reader_threads:
+            reader.join(timeout=5)
+        assert not self.thread.is_alive()
+        assert all(not reader.is_alive() for reader in self.reader_threads)
         for stream in self.streams:
             stream.close()
-        assert not self.thread.is_alive()
 
 
 def root_response(request_id, cwd, thread_id=OTHER):

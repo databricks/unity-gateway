@@ -27,6 +27,9 @@ bundle contains a compatible runtime or that its UI command journey passes.
 Native command failures retain focused turn/UI diagnostics while preserving the
 original receipt assertion. Evidence-reader tests exclude reasoning, developer
 context and uncorrelated tool output from the diagnostic projection.
+MacApp retains validated adapter startup metadata from the complete app log before
+truncating ordinary log text. Schema checks reject arbitrary strings, nested values
+and unknown fields; counts remain bounded across multiple adapter invocations.
 
 Unit CI requests thread stacks after sixty seconds and retains JUnit/lifecycle
 artifacts even when the job is cancelled. Test limits and coverage gates remain

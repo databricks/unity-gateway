@@ -473,6 +473,7 @@ def test_fork_inherits_selected_state_and_remains_independent(controller, tmp_pa
 
 def test_stdio_bridge_intercepts_native_controls_and_drains_on_native_exit(controller, tmp_path):
     streams = []
+    reader_threads = []
 
     def pipe():
         read_fd, write_fd = os.pipe()
@@ -495,7 +496,9 @@ def test_stdio_bridge_intercepts_native_controls_and_drains_on_native_exit(contr
             except (OSError, ValueError):
                 pass
 
-        threading.Thread(target=read, daemon=True).start()
+        reader = threading.Thread(target=read, daemon=True)
+        reader_threads.append(reader)
+        reader.start()
         return messages
 
     gui, native = inbox(gui_read), inbox(native_read)
@@ -583,6 +586,13 @@ def test_stdio_bridge_intercepts_native_controls_and_drains_on_native_exit(contr
         bridge_thread.join(timeout=5)
         assert not bridge_thread.is_alive()
     finally:
+        for writer in (gui_write, client_output, upstream_input, native_write):
+            writer.close()
+        bridge_thread.join(timeout=5)
+        for reader in reader_threads:
+            reader.join(timeout=5)
+        assert not bridge_thread.is_alive()
+        assert all(not reader.is_alive() for reader in reader_threads)
         for stream in streams:
             stream.close()
 

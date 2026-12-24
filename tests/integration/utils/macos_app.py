@@ -14,6 +14,7 @@ from .harness import process_group_options, stop_process
 
 AX_CLIENT_SOURCE = Path(__file__).with_name("macos_ax.swift")
 OSASCRIPT = Path("/usr/bin/osascript")
+CODEX_ADAPTER_LOG_PREFIX = "UG_CODEX_DESKTOP_ADAPTER "
 
 
 def app_environment(session_env: dict[str, str]) -> dict[str, str]:
@@ -22,6 +23,101 @@ def app_environment(session_env: dict[str, str]) -> dict[str, str]:
     ChatGPT's Sparkle updater otherwise replaces the SHA-pinned build mid-job; the app reads
     this gate once at startup and leaves its updater uninitialized when it is "false"."""
     return {**session_env, "CODEX_SPARKLE_ENABLED": "false"}
+
+
+def codex_adapter_diagnostics(log: str) -> dict:
+    enums = {
+        "event": {
+            "entry",
+            "dispatch",
+            "client_method",
+            "tool_injection",
+            "registration",
+            "tool_call",
+            "error",
+            "limit",
+        },
+        "mode": {"session", "passthrough"},
+        "method": {
+            "initialize",
+            "thread/start",
+            "thread/resume",
+            "thread/fork",
+            "turn/start",
+            "turn/steer",
+            "turn/interrupt",
+            "newConversation",
+            "resumeConversation",
+            "forkConversation",
+            "sendUserMessage",
+            "sendUserTurn",
+            "other",
+        },
+        "ownership": {"adapter", "caller", "unavailable", "child", "unknown"},
+        "registration": {"ready", "unavailable", "caller", "child", "unmatched", "error"},
+        "action": {"on", "off", "status", "logs", "usage", "cancel", "other"},
+        "error_kind": {"io", "value", "runtime", "unexpected"},
+    }
+    bounds = {
+        "sequence": (1, 64),
+        "argument_count": (0, 256),
+        "app_server_index": (-1, 256),
+        "command_index": (-1, 256),
+        "tool_count_before": (0, 256),
+        "tool_count_after": (0, 256),
+    }
+    booleans = {
+        "known_config_flag",
+        "known_enable_flag",
+        "known_disable_flag",
+        "known_stdio_flag",
+        "known_listen_flag",
+        "known_startup_config_flag",
+        "known_help_flag",
+        "known_version_flag",
+        "experimental_api",
+        "success",
+    }
+
+    def valid(record):
+        if not isinstance(record, dict) or not {"event", "sequence"} <= record.keys():
+            return False
+        for key, value in record.items():
+            if key in enums and type(value) is str and value in enums[key]:
+                continue
+            if key in bounds and type(value) is int and bounds[key][0] <= value <= bounds[key][1]:
+                continue
+            if key in booleans and type(value) is bool:
+                continue
+            return False
+        return True
+
+    records = []
+    markers = invalid = valid_count = 0
+    decoder = json.JSONDecoder()
+    for line in log.splitlines():
+        for suffix in line.split(CODEX_ADAPTER_LOG_PREFIX)[1:]:
+            markers += 1
+            candidate = suffix.lstrip()[:4096]
+            record = None
+            for text in (candidate, candidate.replace('\\"', '"')):
+                try:
+                    record, _ = decoder.raw_decode(text)
+                    break
+                except ValueError:
+                    continue
+            if not valid(record):
+                invalid += 1
+                continue
+            valid_count += 1
+            if len(records) < 256:
+                records.append(record)
+    return {
+        "marker_count": markers,
+        "invalid_count": invalid,
+        "records": records,
+        "truncated": valid_count > len(records),
+    }
 
 
 def matches(row: list[str], role: str, label: str | None) -> bool:
@@ -79,7 +175,10 @@ class MacApp:
             stop_process(self.proc)
         finally:
             log = self.session.redact(self.log.read_text(errors="replace"))
-            self.session.record(f"{self.name}-log.json", {"log": log[-20000:]})
+            self.session.record(
+                f"{self.name}-log.json",
+                {"log": log[-20000:], "adapter_diagnostics": codex_adapter_diagnostics(log)},
+            )
 
     def _observe(self, event: str, **fields) -> None:
         # Diagnostics must not replace a UI/process failure, even when storage is unavailable.

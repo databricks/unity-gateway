@@ -194,6 +194,73 @@ def test_app_environment_turns_off_the_app_sparkle_updater():
     assert "CODEX_SPARKLE_ENABLED" not in session_env
 
 
+def test_adapter_startup_diagnostics_survive_log_tail(diagnostic_app):
+    app = diagnostic_app
+    entry = {"event": "entry", "sequence": 1, "argument_count": 7, "known_config_flag": True}
+    with app:
+        app.log.write_text(
+            macos_app.CODEX_ADAPTER_LOG_PREFIX
+            + json.dumps(entry)
+            + "\n"
+            + "normal app log\n" * 2000
+        )
+
+    report = json.loads((app.session.artifacts / "chatgpt-log.json").read_text())
+    assert macos_app.CODEX_ADAPTER_LOG_PREFIX not in report["log"]
+    assert report["adapter_diagnostics"]["records"] == [entry]
+
+
+def test_adapter_diagnostics_extract_escaped_metadata_without_surrounding_log_text():
+    entry = {"event": "dispatch", "sequence": 2, "mode": "session", "command_index": 2}
+    wrapped = json.dumps(
+        {
+            "message": macos_app.CODEX_ADAPTER_LOG_PREFIX + json.dumps(entry),
+            "private": "private-wrapper-text",
+        }
+    )
+
+    result = macos_app.codex_adapter_diagnostics(wrapped)
+
+    assert result["marker_count"] == 1 and result["invalid_count"] == 0
+    assert result["records"] == [entry]
+    assert "private-wrapper-text" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"argument_count": True},
+        {"argument_count": 257},
+        {"sequence": 65},
+        {"mode": "private-path"},
+        {"action": "off private-reason"},
+        {"success": None},
+        {"metadata": {"secret": "private-token"}},
+        {"method": {"secret": "private-token"}},
+    ],
+)
+def test_adapter_diagnostics_reject_non_schema_data(changes):
+    record = {"event": "entry", "sequence": 1, **changes}
+
+    result = macos_app.codex_adapter_diagnostics(
+        macos_app.CODEX_ADAPTER_LOG_PREFIX + json.dumps(record)
+    )
+
+    assert result["records"] == [] and result["invalid_count"] == 1
+    assert "private" not in json.dumps(result)
+
+
+def test_adapter_diagnostics_are_bounded_and_retain_failed_tool_metadata():
+    record = {"event": "tool_call", "sequence": 64, "action": "status", "success": False}
+    line = macos_app.CODEX_ADAPTER_LOG_PREFIX + json.dumps(record)
+
+    result = macos_app.codex_adapter_diagnostics("\n".join([line] * 300))
+
+    assert result["marker_count"] == 300 and result["truncated"] is True
+    assert len(result["records"]) == 256
+    assert result["records"][0] == record
+
+
 @pytest.mark.parametrize("state", ["dropped", "left", "stuck"])
 def test_click_until_gone_repeats_a_dropped_click(tmp_path, monkeypatch, state):
     clock = itertools.count(0, 5)
