@@ -121,6 +121,7 @@ jobs:
           uv tool install .
           npm install -g \
             "@anthropic-ai/claude-code@$CLAUDE_VERSION" \
+            "@github/copilot@$COPILOT_VERSION" \
             "@openai/codex@$CODEX_VERSION"
       - name: Run opted-in CUJs against the latest agents
         if: ${{ matrix.suite == 'cujs' }}
