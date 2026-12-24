@@ -1,7 +1,7 @@
 - date: 2026-12-24
 - test: `tests/test_integration_contract.py::test_managed_integration_ci_is_blocking`
 - kind: change detector
-- PR: pending
+- PR: #2683
 
 The check required the aggregate gate's condition to end immediately after its fork guard.
 Manual Desktop-only runs now intentionally exclude that aggregate gate. Keep the required

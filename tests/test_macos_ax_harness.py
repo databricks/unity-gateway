@@ -32,6 +32,7 @@ def mac_app(session, pid=1813, client=None):
     app = macos_app.MacApp.__new__(macos_app.MacApp)
     app.session = session
     app.name = "chatgpt"
+    app.launcher = []
     app.proc = SimpleNamespace(pid=pid)
     app.client = client
     return app

@@ -1,7 +1,7 @@
 - date: 2026-12-24
 - test: `tests/test_codex_desktop_controls.py::test_public_launch_uses_installed_adapter_and_scoped_environment`
 - kind: test bug
-- PR: not published
+- PR: #2683
 
 Initial new launcher test invented a `both` saved configuration scope, which the
 repository does not support. Removed that unrelated parameter. Launcher coverage
