@@ -480,7 +480,7 @@ def gateway(monkeypatch):
     return calls
 
 
-def _run(payload, monkeypatch, capsys, *, managed=False, workspace_id=None):
+def _run(payload, monkeypatch, capsys, *, managed=False, workspace_id=None, diagnostics=None):
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
     capsys.readouterr()
     if managed:
@@ -491,9 +491,9 @@ def _run(payload, monkeypatch, capsys, *, managed=False, workspace_id=None):
         monkeypatch.setattr(codex_admin, "_protected_cli", lambda _: None)
         monkeypatch.setattr(databricks, "_read_databricks_cli_version", lambda _: (1, 0, 0))
         monkeypatch.setattr(databricks, "_DISCOVERED_DATABRICKS_CLIS_ORDERED", None)
-        codex_admin.main()
+        codex_admin.main(diagnostics=diagnostics)
     else:
-        desktop.main(workspace_id=workspace_id)
+        desktop.main(workspace_id=workspace_id, diagnostics=diagnostics)
     output = capsys.readouterr().out
     return json.loads(output)["hookSpecificOutput"]["updatedInput"] if output else None
 
@@ -2295,12 +2295,19 @@ def test_integrated_off_and_explicit_children_after_benign_write_do_not_authenti
     native_before = (home / "config.toml").read_bytes()
     read_controls = Mock(wraps=desktop.effective_environment)
     monkeypatch.setattr(desktop, "effective_environment", read_controls)
-    updated = _run(payload, monkeypatch, capsys)
+    stream = io.StringIO()
+    recorder = desktop.AdapterDiagnostics(stream)
+    updated = _run(payload, monkeypatch, capsys, diagnostics=recorder)
     assert updated["task_name"] == ("worker__sr_on" if explicit else "worker__sr_off")
     assert updated.get("model") == ("parent-selected-model" if explicit else None)
     read_controls.assert_called_once()
     assert not gateway
     assert (home / "config.toml").read_bytes() == native_before
+    assert any(
+        row.get("stage") == "preflight"
+        and row.get("hook_reason") == ("explicit_model" if explicit else "disabled")
+        for row in _hook_records(stream)
+    )
 
 
 def test_unwrapped_desktop_keeps_stale_user_config_rejection(
@@ -2370,3 +2377,314 @@ def test_integrated_binding_retains_catalog_inventory_validation(
     updated = _run(payload, monkeypatch, capsys)
     assert updated is None or "model" not in updated
     assert bool(gateway) is change_during_route
+
+
+def _hook_records(stream):
+    return [
+        json.loads(line.removeprefix("UG_CODEX_DESKTOP_ADAPTER "))
+        for line in stream.getvalue().splitlines()
+    ]
+
+
+def test_hook_stages_preserve_routed_output_and_never_include_request_material(
+    home, personal, gateway, monkeypatch, capsys
+):
+    desktop.configure(opt_in=True)
+    payload = _payload(home)
+    secret = "private-hook-stage-sentinel"
+    payload["tool_input"]["message"] = secret
+    stream = io.StringIO()
+    updated = _run(payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream))
+    assert updated == {**payload["tool_input"], "model": MODEL}
+    rows = _hook_records(stream)
+    assert all(row["event"] == "spawn_hook" for row in rows)
+    assert {row["stage"] for row in rows} >= {
+        "entry",
+        "payload",
+        "preflight",
+        "selection",
+        "return",
+    }
+    assert rows[-1]["hook_reason"] == "accepted" and rows[-1]["success"] is True
+    for private in (secret, MODEL, WS, str(home), "session", "transcript_path", "tool_input"):
+        assert private not in stream.getvalue()
+    assert gateway
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    "failure,reason",
+    [
+        ("payload", "invalid_payload"),
+        ("transcript", "invalid_transcript"),
+        ("project", "project_override"),
+        ("explicit", "explicit_model"),
+        ("disabled", "disabled"),
+        ("workspace", "state_changed"),
+        ("managed", "managed_scope"),
+        ("tool", "unsupported_tool"),
+        ("auth", "missing_auth"),
+        ("candidates", "missing_candidates"),
+        ("decision", "no_decision"),
+    ],
+)
+def test_existing_hook_guard_exits_emit_fixed_reasons(
+    home, personal, gateway, monkeypatch, capsys, failure, reason
+):
+    if failure != "disabled":
+        desktop.configure(opt_in=True)
+    payload = _payload(home)
+    options = {}
+    if failure == "payload":
+        payload["hook_event_name"] = "private-invalid-event"
+    elif failure == "transcript":
+        payload["transcript_path"] = str(home.parent / "private-missing-rollout.jsonl")
+    elif failure == "project":
+        project = home.parent / "project"
+        config_io.write_toml_file(project / ".codex/config.toml", {"model_provider": "foreign"})
+        payload["cwd"] = str(project)
+    elif failure == "explicit":
+        payload["tool_input"]["model"] = "private-explicit-model"
+    elif failure == "workspace":
+        options["workspace_id"] = "12345"
+    elif failure == "managed":
+        configuration = desktop._configuration
+
+        def managed_configuration(*args, **kwargs):
+            settings, models, _ = configuration(*args, **kwargs)
+            return settings, models, True
+
+        monkeypatch.setattr(desktop, "_configuration", managed_configuration)
+    elif failure == "tool":
+        payload["tool_name"] = "foreignspawn_agent"
+    elif failure == "auth":
+        monkeypatch.setattr(prompt_route, "router_hook_token_with_deadline", lambda *args: None)
+    elif failure == "candidates":
+        configuration = desktop._configuration
+
+        def empty_configuration(*args, **kwargs):
+            settings, _, managed = configuration(*args, **kwargs)
+            return settings, [], managed
+
+        monkeypatch.setattr(desktop, "_configuration", empty_configuration)
+        monkeypatch.setattr(desktop, "_discover_models", lambda *args: [])
+    elif failure == "decision":
+        monkeypatch.setattr(
+            desktop.codex_routing, "route_pre_tool_use", lambda *args, **kwargs: None
+        )
+    stream = io.StringIO()
+    assert (
+        _run(
+            payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream), **options
+        )
+        is None
+    )
+    assert any(
+        row.get("hook_reason") == reason and row.get("success") is False
+        for row in _hook_records(stream)
+    )
+    assert "private-" not in stream.getvalue()
+    assert str(home) not in stream.getvalue()
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    "category",
+    [
+        "stale_policy",
+        "stale_managed",
+        "stale_hooks",
+        "stale_system",
+        "stale_user_config",
+        "stale_config",
+    ],
+)
+def test_stale_hook_records_identify_fixed_file_category_without_paths(
+    home, personal, monkeypatch, category
+):
+    desktop.configure(opt_in=True)
+    payload = _payload(home)
+    transcript = Path(payload["transcript_path"])
+    record = json.loads(transcript.read_text())
+    if category == "stale_config":
+        record["payload"]["timestamp"] = "2100-01-01T00:00:00"
+    else:
+        record["payload"]["timestamp"] = "2000-01-01T00:00:00Z"
+    transcript.write_text(json.dumps(record) + "\n")
+    paths = {
+        "stale_policy": home.parent / "private-policy.toml",
+        "stale_managed": home.parent / "private-managed.toml",
+        "stale_hooks": home / "hooks.json",
+        "stale_system": home.parent / "private-system.toml",
+        "stale_user_config": home / "config.toml",
+    }
+    monkeypatch.setattr(codex_admin, "policy_path", lambda: paths["stale_policy"])
+    monkeypatch.setattr(codex, "codex_managed_config_path", lambda: paths["stale_managed"])
+    monkeypatch.setattr(codex, "codex_system_config_path", lambda: paths["stale_system"])
+    active = category == "stale_config"
+    for reason, path in paths.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_text("")
+        if reason == category:
+            active = True
+        stamp = 1_000_000_000 if active else 1
+        os.utime(path, (stamp, stamp))
+    stream = io.StringIO()
+    assert desktop._desktop_spawn(payload, diagnostics=desktop.AdapterDiagnostics(stream)) is False
+    rows = _hook_records(stream)
+    assert rows[-1]["stage"] == "preflight"
+    assert rows[-1]["hook_reason"] == category
+    assert str(home) not in stream.getvalue()
+    assert "private-" not in stream.getvalue()
+
+
+@pytest.mark.parametrize("prefill", [0, 60])
+def test_managed_desktop_handoff_shares_one_bounded_recorder_and_reads_stdin_once(
+    home, gateway, monkeypatch, capsys, prefill
+):
+    _install_machine_policy(home, monkeypatch, True)
+    payload = _payload(home)
+    stream = io.StringIO()
+    recorder = desktop.AdapterDiagnostics(stream)
+    for _ in range(prefill):
+        recorder.emit("spawn_hook", stage="entry", hook_reason="other")
+    monkeypatch.setattr(
+        desktop, "AdapterDiagnostics", Mock(side_effect=AssertionError("recorder reset"))
+    )
+    updated = _run(payload, monkeypatch, capsys, managed=True, diagnostics=recorder)
+    assert updated == {**payload["tool_input"], "model": MODEL}
+    rows = _hook_records(stream)
+    assert [row["sequence"] for row in rows] == list(range(1, len(rows) + 1))
+    assert recorder.count == len(rows) <= 64
+    if prefill:
+        assert rows[-1] == {"event": "limit", "sequence": 64}
+    else:
+        assert sum(row.get("stage") == "entry" for row in rows) == 2
+        assert any(row.get("stage") == "selection" for row in rows)
+    assert gateway
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "state_changed",
+        "policy_changed",
+        "settings_changed",
+        "models_changed",
+        "managed_scope",
+        "budget_expired",
+    ],
+)
+def test_hook_final_guard_tags_do_not_apply_declined_selection(
+    home, personal, gateway, monkeypatch, capsys, failure
+):
+    desktop.configure(opt_in=True)
+    payload = _payload(home)
+    selected = False
+    configuration = desktop._configuration
+
+    def current_configuration(*args, **kwargs):
+        settings, models, managed = configuration(*args, **kwargs)
+        if selected and failure == "models_changed":
+            models = [*models, "different-model"]
+        if selected and failure == "managed_scope":
+            managed = not managed
+        return settings, models, managed
+
+    monkeypatch.setattr(desktop, "_configuration", current_configuration)
+    clock = time.monotonic
+
+    def selection(*args, **kwargs):
+        nonlocal selected
+        selected = True
+        if failure == "state_changed":
+            state.save_state({**state.load_state(), "profile": "private-changed-profile"})
+        elif failure == "policy_changed":
+            _publish(False)
+        elif failure == "settings_changed":
+            _rewrite_native_after_start(home, payload, {"notify": ["private-notify"]})
+        elif failure == "budget_expired":
+            monkeypatch.setattr(desktop.time, "monotonic", lambda: clock() + 10000)
+        return {"hookSpecificOutput": {"updatedInput": {**payload["tool_input"], "model": MODEL}}}
+
+    monkeypatch.setattr(desktop.codex_routing, "route_pre_tool_use", selection)
+    stream = io.StringIO()
+    assert (
+        _run(payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream)) is None
+    )
+    assert selected
+    assert any(
+        row.get("stage") == "selection"
+        and row.get("hook_reason") == failure
+        and row.get("success") is False
+        for row in _hook_records(stream)
+    )
+    assert "private-" not in stream.getvalue()
+    assert str(home) not in stream.getvalue()
+
+
+@pytest.mark.parametrize("remove_during_selection", [False, True])
+def test_binding_failure_hook_tags_leave_root_controls_unchanged(
+    integrated_desktop, home, gateway, monkeypatch, capsys, remove_during_selection
+):
+    from ucode.agents.desktop import codex_app_server
+
+    controller, payload = integrated_desktop
+    controls = codex_app_server.thread_controls(controller.root, payload["session_id"])
+    proof = controls.with_name(desktop.BINDING_PROOF_FILE)
+    before = controls.read_bytes()
+    if remove_during_selection:
+        select = routing.select_route
+
+        def remove_then_select(*args, **kwargs):
+            proof.unlink()
+            return select(*args, **kwargs)
+
+        monkeypatch.setattr(routing, "select_route", remove_then_select)
+    else:
+        proof.unlink()
+    stream = io.StringIO()
+    assert (
+        _run(payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream)) is None
+    )
+    rows = _hook_records(stream)
+    assert any(
+        row.get("hook_reason") == "invalid_binding" and row.get("success") is False for row in rows
+    )
+    assert bool(gateway) is remove_during_selection
+    assert controls.read_bytes() == before
+    assert str(home) not in stream.getvalue()
+
+
+@pytest.mark.parametrize("invalid", ["payload", "transcript"])
+def test_managed_hook_payload_failure_reads_one_bounded_input_and_keeps_output_empty(
+    home, personal, monkeypatch, capsys, invalid
+):
+    class CountedInput(io.BytesIO):
+        reads = 0
+
+        def read(self, size=-1):
+            self.reads += 1
+            return super().read(size)
+
+    payload = _payload(home)
+    payload["transcript_path"] = str(home.parent / "private-transcript.jsonl")
+    raw = b"private-invalid-json" if invalid == "payload" else json.dumps(payload).encode()
+    source = CountedInput(raw)
+    monkeypatch.setattr(codex_admin.sys, "stdin", io.TextIOWrapper(source))
+    monkeypatch.setattr(codex_admin.sys, "argv", ["codex_admin", "route-subagent", "/private/cli"])
+    monkeypatch.delenv(codex_admin.LAUNCH_ENV, raising=False)
+    monkeypatch.delenv(SESSION_ENV_VAR, raising=False)
+    protected = Mock(side_effect=AssertionError("CLI guard must not run after payload failure"))
+    monkeypatch.setattr(codex_admin, "_protected_cli", protected)
+    stream = io.StringIO()
+    codex_admin.main(diagnostics=desktop.AdapterDiagnostics(stream))
+    assert source.reads == 1
+    protected.assert_not_called()
+    assert _hook_records(stream)[-1]["hook_reason"] == (
+        "invalid_payload" if invalid == "payload" else "invalid_transcript"
+    )
+    assert "private-" not in stream.getvalue()
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""

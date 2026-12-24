@@ -75,6 +75,23 @@ def test_empty_history_does_not_create_a_log_or_change_controls(router):
     router.validate.assert_not_called()
 
 
+@pytest.mark.parametrize("populated", [False, True])
+def test_native_report_transport_keeps_literal_unicode_and_original_report(router, populated):
+    if populated:
+        record_decision()
+    expected = session_log.render_table(session_log.read_history("codex", ROOT))
+
+    response = call(router)
+    text = response["contentItems"][0]["text"]
+
+    assert response["success"] is True
+    assert "│" in text
+    assert "\\u2502" not in text
+    assert json.loads(text)["report"] == expected
+    if populated:
+        assert "résumé" in text and "日本語" in text
+
+
 @pytest.mark.parametrize("state", ["enabled", "off", "missing", "unreadable"])
 @pytest.mark.parametrize("detail", [False, True])
 def test_native_report_matches_cli_and_preserves_history(router, monkeypatch, state, detail):

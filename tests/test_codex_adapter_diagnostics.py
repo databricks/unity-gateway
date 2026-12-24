@@ -47,6 +47,8 @@ SAFE_FIELDS = {
     "error_kind",
     "error_reason",
     "setting",
+    "stage",
+    "hook_reason",
 }
 
 
@@ -119,6 +121,10 @@ def test_argument_shape_records_presence_without_values_paths_or_unknown_flags()
         {"error_reason": {"message": SECRET}},
         {"setting": SECRET},
         {"setting": ["model_provider"]},
+        {"stage": SECRET},
+        {"hook_reason": SECRET},
+        {"stage": {"private": SECRET}},
+        {"hook_reason": ["accepted"]},
         {"sequence": 1},
         {"cwd": PRIVATE_PATH},
         {"method": None},
@@ -823,3 +829,83 @@ def test_invalid_proof_inventory_cannot_register_an_owned_root(controller, tmp_p
     assert ROOT in controller.unavailable
     controls = desktop.thread_controls(controller.root, ROOT)
     assert not controls.with_name(desktop.codex_routing.BINDING_PROOF_FILE).exists()
+
+
+def test_spawn_hook_schema_accepts_only_frozen_categories_and_keeps_default_storage_private(capsys):
+    stages = {"entry", "payload", "binding", "preflight", "selection", "return", "error"}
+    reasons = {
+        "accepted",
+        "invalid_payload",
+        "invalid_launch",
+        "invalid_cli",
+        "invalid_binding",
+        "invalid_transcript",
+        "stale_config",
+        "stale_policy",
+        "stale_managed",
+        "stale_hooks",
+        "stale_system",
+        "stale_user_config",
+        "project_override",
+        "disabled",
+        "explicit_model",
+        "state_changed",
+        "policy_changed",
+        "settings_changed",
+        "models_changed",
+        "managed_scope",
+        "unsupported_tool",
+        "missing_auth",
+        "missing_candidates",
+        "budget_expired",
+        "no_decision",
+        "unexpected",
+        "other",
+    }
+    assert diagnostics.ENUM_FIELDS["stage"] == stages
+    assert diagnostics.ENUM_FIELDS["hook_reason"] == reasons
+    recorder = diagnostics.AdapterDiagnostics()
+    for index, reason in enumerate(sorted(reasons)):
+        diagnostics.record_spawn_hook(
+            recorder, sorted(stages)[index % len(stages)], reason, success=False
+        )
+    text = default_log_path().read_text()
+    rows = records(io.StringIO(text))
+    assert len(rows) == len(reasons)
+    assert {row["hook_reason"] for row in rows} == reasons
+    assert all(row["event"] == "spawn_hook" for row in rows)
+    for forbidden in (SECRET, PRIVATE_PATH, str(default_log_path())):
+        assert forbidden not in text
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+
+
+@pytest.mark.parametrize(
+    "error,kind",
+    [(ValueError(SECRET), "value"), (OSError(PRIVATE_PATH), "io"), (TimeoutError(SECRET), "io")],
+)
+def test_spawn_hook_exception_recording_preserves_exception_and_hides_message(error, kind):
+    stream = io.StringIO()
+    recorder = diagnostics.AdapterDiagnostics(stream)
+    with pytest.raises(type(error)) as caught:
+        with diagnostics.spawn_hook_errors(recorder, "invalid_binding"):
+            raise error
+    assert caught.value is error
+    rows = records(stream)
+    assert rows[0]["error_kind"] == kind
+    assert rows[0]["hook_reason"] == (
+        "budget_expired" if isinstance(error, TimeoutError) else "invalid_binding"
+    )
+    assert rows[0]["success"] is False
+    assert SECRET not in stream.getvalue()
+    assert PRIVATE_PATH not in stream.getvalue()
+
+
+def test_spawn_hook_stages_share_existing_process_record_limit():
+    stream = io.StringIO()
+    recorder = diagnostics.AdapterDiagnostics(stream)
+    for _ in range(100):
+        diagnostics.record_spawn_hook(recorder, "entry", "accepted")
+    rows = records(stream)
+    assert len(rows) == 64
+    assert rows[-1] == {"event": "limit", "sequence": 64}

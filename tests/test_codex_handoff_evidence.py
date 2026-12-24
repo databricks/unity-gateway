@@ -180,3 +180,29 @@ def test_preflight_metadata_drops_arbitrary_labels(field):
     assert report["records"] == []
     assert report["invalid_count"] == 1
     assert "private-setting-or-exception-text" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("reason", ["accepted", "stale_user_config", "missing_auth", "invalid_cli"])
+def test_spawn_hook_metadata_preserves_fixed_stage_without_private_values(reason):
+    record = {
+        "event": "spawn_hook",
+        "sequence": 3,
+        "stage": "preflight",
+        "hook_reason": reason,
+        "success": False,
+    }
+
+    report = codex_adapter_diagnostics("UG_CODEX_DESKTOP_ADAPTER " + json.dumps(record))
+
+    assert report["records"] == [record]
+
+
+@pytest.mark.parametrize("field", ["stage", "hook_reason"])
+def test_spawn_hook_metadata_rejects_arbitrary_stage_or_reason(field):
+    record = {"event": "spawn_hook", "sequence": 3, field: "private-stage-or-exception"}
+
+    report = codex_adapter_diagnostics("UG_CODEX_DESKTOP_ADAPTER " + json.dumps(record))
+
+    assert report["records"] == []
+    assert report["invalid_count"] == 1
+    assert "private-stage-or-exception" not in json.dumps(report)

@@ -400,7 +400,9 @@ class CodexSmartRouter:
             async with guard:
                 result = await asyncio.to_thread(self.execute, params)
             return {
-                "contentItems": [{"type": "inputText", "text": json.dumps(result)}],
+                "contentItems": [
+                    {"type": "inputText", "text": json.dumps(result, ensure_ascii=False)}
+                ],
                 "success": True,
             }
         except (OSError, RuntimeError, ValueError) as exc:

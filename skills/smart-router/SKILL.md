@@ -70,6 +70,8 @@ Reply with ONLY a fenced `text` code block containing the returned `report`
 exactly, with no text before or after it. Preserve every row, identity and literal
 value; do not reformat, summarize, drop rows, or recalculate. Relay malformed,
 unknown or ambiguous ID errors without trying another session.
+Copy box characters, padding and line breaks directly from the report. Do not
+redraw, resize or normalize a box, including the empty-history report.
 
 Logs remain available after routing is off. The history reader requires no
 authentication, route selection, routing toggle, or new task inference. Run no

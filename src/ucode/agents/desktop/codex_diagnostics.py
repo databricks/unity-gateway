@@ -7,6 +7,8 @@ import os
 import re
 import stat
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TextIO
 
@@ -28,6 +30,7 @@ EVENTS = frozenset(
         "tool_call",
         "error",
         "limit",
+        "spawn_hook",
     }
 )
 METHODS = frozenset(
@@ -104,6 +107,40 @@ ENUM_FIELDS = {
     "error_kind": frozenset({"io", "value", "runtime", "unexpected"}),
     "error_reason": ERROR_REASONS,
     "setting": ROOT_SETTINGS,
+    "stage": frozenset(
+        {"entry", "payload", "binding", "preflight", "selection", "return", "error"}
+    ),
+    "hook_reason": frozenset(
+        {
+            "accepted",
+            "invalid_payload",
+            "invalid_launch",
+            "invalid_cli",
+            "invalid_binding",
+            "invalid_transcript",
+            "stale_config",
+            "stale_policy",
+            "stale_managed",
+            "stale_hooks",
+            "stale_system",
+            "stale_user_config",
+            "project_override",
+            "disabled",
+            "explicit_model",
+            "state_changed",
+            "policy_changed",
+            "settings_changed",
+            "models_changed",
+            "managed_scope",
+            "unsupported_tool",
+            "missing_auth",
+            "missing_candidates",
+            "budget_expired",
+            "no_decision",
+            "unexpected",
+            "other",
+        }
+    ),
 }
 BOOLEAN_FIELDS = frozenset(
     {
@@ -178,6 +215,39 @@ def error_reason(exc: Exception) -> str:
     if isinstance(exc, DesktopControlError) and exc.reason in ERROR_REASONS:
         return exc.reason
     return "other"
+
+
+def record_spawn_hook(
+    diagnostics: AdapterDiagnostics | None,
+    stage: str,
+    hook_reason: str,
+    *,
+    success: bool | None = None,
+    error: Exception | None = None,
+) -> None:
+    if diagnostics is None:
+        return
+    fields: dict[str, object] = {"stage": stage, "hook_reason": hook_reason}
+    if success is not None:
+        fields["success"] = success
+    if error is not None:
+        fields["error_kind"] = error_kind(error)
+    diagnostics.emit("spawn_hook", **fields)
+
+
+@contextmanager
+def spawn_hook_errors(diagnostics: AdapterDiagnostics | None, reason: str) -> Iterator[None]:
+    try:
+        yield
+    except Exception as exc:  # noqa: BLE001 -- Record only a fixed category, then preserve the exception.
+        record_spawn_hook(
+            diagnostics,
+            "error",
+            "budget_expired" if isinstance(exc, TimeoutError) else reason,
+            success=False,
+            error=exc,
+        )
+        raise
 
 
 class AdapterDiagnostics:

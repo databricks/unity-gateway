@@ -23,6 +23,11 @@ from pathlib import Path
 from ucode import config_io, databricks, managed_config, managed_files, tls, workspace
 from ucode.agents import codex, model_sources
 from ucode.agents.codex_catalog import enable_desktop_collaboration, validate_codex_catalog
+from ucode.agents.desktop.codex_diagnostics import (
+    AdapterDiagnostics,
+    record_spawn_hook,
+    spawn_hook_errors,
+)
 from ucode.agents.model_sources import is_model_source_wildcard
 from ucode.codex_config import ModelVisibility, catalog_slugs
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
@@ -725,7 +730,11 @@ def configure(*, opt_in: bool = False) -> None:
         save_state({**state, ENABLED_STATE_KEY: True})
 
 
-def _desktop_spawn(payload: dict, binding: _DesktopBinding | None = None) -> bool:
+def _desktop_spawn(
+    payload: dict,
+    binding: _DesktopBinding | None = None,
+    diagnostics: AdapterDiagnostics | None = None,
+) -> bool:
     tool_input = payload.get("tool_input")
     if (
         payload.get("hook_event_name") != "PreToolUse"
@@ -735,10 +744,12 @@ def _desktop_spawn(payload: dict, binding: _DesktopBinding | None = None) -> boo
         or not routing.spawn_assignment(tool_input)
         or not payload.get("session_id")
     ):
+        record_spawn_hook(diagnostics, "payload", "invalid_payload", success=False)
         return False
     home = _home()
     path = Path(payload["transcript_path"]).resolve()
     if not path.is_relative_to((home / "sessions").resolve()):
+        record_spawn_hook(diagnostics, "preflight", "invalid_transcript", success=False)
         return False
     with path.open("rb") as stream:
         record = json.loads(stream.readline(_MAX_INPUT))
@@ -760,26 +771,49 @@ def _desktop_spawn(payload: dict, binding: _DesktopBinding | None = None) -> boo
             )
         )
     ):
+        record_spawn_hook(diagnostics, "preflight", "invalid_transcript", success=False)
         return False
     # A running Desktop app may still be connected to the previous workspace.
     started = datetime.fromisoformat(meta["timestamp"])
+    stale_reason = "stale_config"
+
+    def stale_path(path: Path | None, reason: str) -> bool:
+        nonlocal stale_reason
+        stale = path and path.exists() and path.stat().st_mtime > started.timestamp()
+        if stale:
+            stale_reason = reason
+        return bool(stale)
+
     if started.tzinfo is None or any(
-        path and path.exists() and path.stat().st_mtime > started.timestamp()
-        for path in (
-            codex_admin.policy_path(),
-            codex.codex_managed_config_path(),
-            home / "hooks.json",
-            codex.codex_system_config_path(),
-            home / "config.toml" if binding is None else None,
+        stale_path(path, reason)
+        for path, reason in (
+            (codex_admin.policy_path(), "stale_policy"),
+            (codex.codex_managed_config_path(), "stale_managed"),
+            (home / "hooks.json", "stale_hooks"),
+            (codex.codex_system_config_path(), "stale_system"),
+            (home / "config.toml" if binding is None else None, "stale_user_config"),
         )
     ):
+        record_spawn_hook(diagnostics, "preflight", stale_reason, success=False)
         return False
     cwd = Path(payload["cwd"])
-    return cwd.is_absolute() and not any(
+    allowed = cwd.is_absolute() and not any(
         (parent / ".codex" / "config.toml").exists()
         for parent in (cwd.resolve(), *cwd.resolve().parents)
         if parent / ".codex" != home
     )
+    record_spawn_hook(
+        diagnostics, "preflight", "accepted" if allowed else "project_override", success=allowed
+    )
+    return allowed
+
+
+def _hook_declined(
+    diagnostics: AdapterDiagnostics | None, stage: str, reason: str, condition: bool
+) -> bool:
+    if condition:
+        record_spawn_hook(diagnostics, stage, reason, success=False)
+    return condition
 
 
 def _discover_models(host: str, token: str) -> list[str]:
@@ -803,30 +837,42 @@ def _route(
     *,
     session_enabled: bool | None = None,
     binding: _DesktopBinding | None = None,
+    diagnostics: AdapterDiagnostics | None = None,
 ) -> dict | None:
     if session_enabled is False:
+        record_spawn_hook(diagnostics, "preflight", "disabled", success=False)
         return None
     if routing.explicit_spawn_model(payload["tool_input"].get("model")):
+        record_spawn_hook(diagnostics, "preflight", "explicit_model", success=False)
         return None
     managed_files.set_config_scope(load_config_scope())
     state = _desktop_state()
     if managed_cli is None and workspace_id != state.get("workspace_id"):
+        record_spawn_hook(diagnostics, "preflight", "state_changed", success=False)
         return None
     policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
     if not enabled(state, policy) and not os.environ.get(SESSION_ENV_VAR):
+        record_spawn_hook(diagnostics, "preflight", "disabled", success=False)
         return None
     if managed_cli is not None:
         codex_admin.pin_cli(managed_cli)
-    settings, models, managed = _configuration(state, policy, deadline=deadline)
+    with spawn_hook_errors(diagnostics, "settings_changed"):
+        settings, models, managed = _configuration(state, policy, deadline=deadline)
     if binding is not None and (
-        state != binding.state
-        or policy != binding.policy
-        or binding_settings(settings) != binding_settings(binding.settings)
-        or models != binding.models
-        or managed != binding.managed
+        _hook_declined(diagnostics, "preflight", "state_changed", state != binding.state)
+        or _hook_declined(diagnostics, "preflight", "policy_changed", policy != binding.policy)
+        or _hook_declined(
+            diagnostics,
+            "preflight",
+            "settings_changed",
+            binding_settings(settings) != binding_settings(binding.settings),
+        )
+        or _hook_declined(diagnostics, "preflight", "models_changed", models != binding.models)
+        or _hook_declined(diagnostics, "preflight", "managed_scope", managed != binding.managed)
     ):
         return None
     if managed != (managed_cli is not None):
+        record_spawn_hook(diagnostics, "preflight", "managed_scope", success=False)
         return None
     v2 = settings.get("features", {}).get("multi_agent_v2")
     namespace = (
@@ -837,82 +883,118 @@ def _route(
         "multi_agent_v1.spawn_agent",
         f"{namespace}spawn_agent",
     ):
+        record_spawn_hook(diagnostics, "preflight", "unsupported_tool", success=False)
         return None
     from ucode.smart_routing.prompt_route import router_hook_token_with_deadline
 
     host = state["workspace"]
     if workspace_id := state.get("workspace_id"):
         workspace.pin(host, workspace_id)
-    token = routing.run_within(
-        deadline,
-        lambda: router_hook_token_with_deadline(
-            host, state_cli_profile(state), bool(state.get("use_pat")), deadline
-        ),
-    )
+    with spawn_hook_errors(diagnostics, "missing_auth"):
+        token = routing.run_within(
+            deadline,
+            lambda: router_hook_token_with_deadline(
+                host, state_cli_profile(state), bool(state.get("use_pat")), deadline
+            ),
+        )
     if not token:
+        record_spawn_hook(diagnostics, "preflight", "missing_auth", success=False)
         return None
     # Fresh MDM users may have neither a published list nor a local discovery cache.
-    candidates = models or routing.run_within(deadline, lambda: _discover_models(host, token))
+    with spawn_hook_errors(diagnostics, "missing_candidates"):
+        candidates = models or routing.run_within(deadline, lambda: _discover_models(host, token))
     if not candidates:
+        record_spawn_hook(diagnostics, "preflight", "missing_candidates", success=False)
         return None
-    result = codex_routing.route_pre_tool_use(
-        payload,
-        workspace=host,
-        token=token,
-        available_models=candidates,
-        audit_decision=True,
-        show_notice=False,
-        bundled_catalog=False,
-        allowed_models=frozenset(candidates),
-        deadline=deadline,
-    )
-    if not result or time.monotonic() >= deadline or state != _desktop_state():
+    record_spawn_hook(diagnostics, "selection", "accepted")
+    with spawn_hook_errors(diagnostics, "unexpected"):
+        result = codex_routing.route_pre_tool_use(
+            payload,
+            workspace=host,
+            token=token,
+            available_models=candidates,
+            audit_decision=True,
+            show_notice=False,
+            bundled_catalog=False,
+            allowed_models=frozenset(candidates),
+            deadline=deadline,
+        )
+    if (
+        _hook_declined(diagnostics, "selection", "no_decision", not result)
+        or _hook_declined(diagnostics, "selection", "budget_expired", time.monotonic() >= deadline)
+        or _hook_declined(diagnostics, "selection", "state_changed", state != _desktop_state())
+    ):
         return None
     current = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
     if current != policy:
+        record_spawn_hook(diagnostics, "selection", "policy_changed", success=False)
         return None
-    current_settings, current_models, current_managed = _configuration(
-        state,
-        current,
-        deadline=deadline,
-        resolved_models=models if not settings.get("model_catalog_json") else None,
-    )
+    with spawn_hook_errors(diagnostics, "settings_changed"):
+        current_settings, current_models, current_managed = _configuration(
+            state,
+            current,
+            deadline=deadline,
+            resolved_models=models if not settings.get("model_catalog_json") else None,
+        )
     if (
-        current_models != models
-        or current_managed != managed
-        or (
-            binding_settings(current_settings) != binding_settings(settings)
-            if binding is not None
-            else current_settings != settings
+        _hook_declined(diagnostics, "selection", "models_changed", current_models != models)
+        or _hook_declined(diagnostics, "selection", "managed_scope", current_managed != managed)
+        or _hook_declined(
+            diagnostics,
+            "selection",
+            "settings_changed",
+            (
+                binding_settings(current_settings) != binding_settings(settings)
+                if binding is not None
+                else current_settings != settings
+            ),
         )
     ):
         return None
-    if binding is not None and (
-        _verified_binding(payload, binding.root, binding.controls).digest != binding.digest
-        or not _desktop_spawn(payload, binding)
-    ):
-        return None
+    with spawn_hook_errors(diagnostics, "invalid_binding"):
+        if binding is not None and (
+            _hook_declined(
+                diagnostics,
+                "binding",
+                "invalid_binding",
+                _verified_binding(payload, binding.root, binding.controls).digest != binding.digest,
+            )
+            or not _desktop_spawn(payload, binding, diagnostics)
+        ):
+            return None
+    record_spawn_hook(diagnostics, "return", "accepted", success=True)
     return result
 
 
 def main(
-    *, managed_cli: Path | None = None, workspace_id: str | None = None, payload: dict | None = None
+    *,
+    managed_cli: Path | None = None,
+    workspace_id: str | None = None,
+    payload: dict | None = None,
+    diagnostics: AdapterDiagnostics | None = None,
 ) -> None:
+    diagnostics = diagnostics if diagnostics is not None else AdapterDiagnostics()
+    record_spawn_hook(diagnostics, "entry", "accepted")
     if os.environ.get(SESSION_ENV_VAR) or os.environ.get(codex_admin.LAUNCH_ENV):
+        record_spawn_hook(diagnostics, "entry", "invalid_launch", success=False)
         return
+    failure_reason = "invalid_payload"
     try:
         deadline = time.monotonic() + routing.SPAWN_ROUTE_BUDGET_S
         tls.apply()
         if payload is None:
             data = sys.stdin.buffer.read(_MAX_INPUT + 1)
             if len(data) > _MAX_INPUT:
+                record_spawn_hook(diagnostics, "payload", "invalid_payload", success=False)
                 return
             payload = json.loads(data)
+        record_spawn_hook(diagnostics, "payload", "accepted", success=True)
         from ucode.agents.desktop.codex_app_server import SESSION_ROOT_ENV
 
         session_enabled = None
         binding = None
         if root := os.environ.get(SESSION_ROOT_ENV):
+            failure_reason = "invalid_binding"
             controls = _binding_controls(Path(root), payload.get("session_id"))
             os.environ[SESSION_ENV_VAR] = str(controls)
             environment = effective_environment(agent="codex", strict=True)
@@ -920,8 +1002,11 @@ def main(
             os.environ.update(environment)
             managed_files.set_config_scope(load_config_scope())
             binding = _verified_binding(payload, Path(root), controls)
-        if not _desktop_spawn(payload, binding):
+            record_spawn_hook(diagnostics, "binding", "accepted", success=True)
+        failure_reason = "invalid_transcript"
+        if not _desktop_spawn(payload, binding, diagnostics):
             return
+        failure_reason = "unexpected"
         output = _route(
             payload,
             managed_cli,
@@ -929,12 +1014,23 @@ def main(
             deadline,
             session_enabled=session_enabled,
             binding=binding,
+            diagnostics=diagnostics,
         )
         if session_enabled is not None:
             output = stamp_spawn(payload, session_enabled, output)
         if output is not None:
+            record_spawn_hook(diagnostics, "return", "accepted", success=True)
             print(json.dumps(output))
+        else:
+            record_spawn_hook(diagnostics, "return", "no_decision", success=False)
     except Exception as exc:  # noqa: BLE001 -- Native delegation must survive a failed hook.
+        record_spawn_hook(
+            diagnostics,
+            "error",
+            "budget_expired" if isinstance(exc, TimeoutError) else failure_reason,
+            success=False,
+            error=exc,
+        )
         logging.getLogger(__name__).debug("Desktop routing unavailable (%s)", type(exc).__name__)
 
 

@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import tomlkit
 
 from ucode import managed_files
+from ucode.agents.desktop.codex_diagnostics import AdapterDiagnostics, record_spawn_hook
 from ucode.os_compatibility import subprocess_cross_os, system_cross_os, windows_machine_paths
 
 MODULE = "ucode.smart_routing.codex_admin"
@@ -421,21 +422,28 @@ def pin_cli(cli: Path) -> None:
     ]
 
 
-def _desktop_payload() -> dict | None:
+def _desktop_payload(diagnostics: AdapterDiagnostics | None = None) -> dict | None:
+    failure_reason = "invalid_payload"
     try:
         data = sys.stdin.buffer.read(_MAX_DESKTOP_HOOK_INPUT + 1)
         if len(data) > _MAX_DESKTOP_HOOK_INPUT:
+            record_spawn_hook(diagnostics, "payload", "invalid_payload", success=False)
             return None
         payload = json.loads(data)
         if not isinstance(payload, dict) or not payload.get("session_id"):
+            record_spawn_hook(diagnostics, "payload", "invalid_payload", success=False)
             return None
+        record_spawn_hook(diagnostics, "payload", "accepted", success=True)
+        failure_reason = "invalid_transcript"
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
         transcript = Path(payload["transcript_path"]).resolve()
         if not transcript.is_relative_to((home / "sessions").resolve()):
+            record_spawn_hook(diagnostics, "preflight", "invalid_transcript", success=False)
             return None
         with transcript.open("rb") as stream:
             record = json.loads(stream.readline(_MAX_DESKTOP_HOOK_INPUT))
         if not isinstance(record, dict):
+            record_spawn_hook(diagnostics, "preflight", "invalid_transcript", success=False)
             return None
         metadata = record.get("payload")
         if (
@@ -448,9 +456,12 @@ def _desktop_payload() -> dict | None:
             )
             or metadata.get("model_provider") != "Databricks"
         ):
+            record_spawn_hook(diagnostics, "preflight", "invalid_transcript", success=False)
             return None
+        record_spawn_hook(diagnostics, "preflight", "accepted", success=True)
         return payload
-    except (OSError, AttributeError, KeyError, TypeError, ValueError):
+    except (OSError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        record_spawn_hook(diagnostics, "error", failure_reason, success=False, error=exc)
         return None
 
 
@@ -460,9 +471,13 @@ def _bound_desktop_child(thread_id: str) -> bool:
     return is_bound_child(thread_id)
 
 
-def main() -> None:
+def main(*, diagnostics: AdapterDiagnostics | None = None) -> None:
     started_at = time.monotonic()
+    if diagnostics is None and sys.argv[1:2] == ["route-subagent"]:
+        diagnostics = AdapterDiagnostics()
+    record_spawn_hook(diagnostics, "entry", "accepted")
     if len(sys.argv) != 3 or sys.argv[1] not in {"wait-agent", *(op for op, _ in _EVENTS.values())}:
+        record_spawn_hook(diagnostics, "entry", "invalid_launch", success=False)
         raise SystemExit(2)
     from ucode.smart_routing.session_env import SESSION_ENV_VAR
 
@@ -471,18 +486,23 @@ def main() -> None:
     desktop_spawn = (
         operation == "route-subagent" and not raw and not os.environ.get(SESSION_ENV_VAR)
     )
-    desktop_payload = _desktop_payload() if desktop_spawn else None
+    desktop_payload = _desktop_payload(diagnostics) if desktop_spawn else None
     if desktop_spawn and desktop_payload is None:
         return
     if not desktop_spawn and (not raw or len(raw.encode("utf-8")) > 16_384):
+        record_spawn_hook(diagnostics, "entry", "invalid_launch", success=False)
         return
+    failure_reason = "invalid_launch"
     try:
         launch = None if desktop_spawn else _validate_launch(json.loads(raw))
         if launch is not None and not _owns_hook(launch["pid"]):
+            record_spawn_hook(diagnostics, "entry", "invalid_launch", success=False)
             return
+        failure_reason = "invalid_cli"
         cli = Path(sys.argv[2])
         _protected_cli(cli)
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        record_spawn_hook(diagnostics, "error", failure_reason, success=False, error=exc)
         return
     os.environ["PATH"] = str(cli.parent)
     for key in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "DATABRICKS_BEARER_COMMAND"):
@@ -496,14 +516,16 @@ def main() -> None:
     if launch is None:
         from ucode.agents.desktop import codex_routing
 
-        codex_routing.main(managed_cli=cli, payload=desktop_payload)
+        codex_routing.main(managed_cli=cli, payload=desktop_payload, diagnostics=diagnostics)
         return
     controls = os.environ.get(SESSION_ENV_VAR)
     if not controls:
+        record_spawn_hook(diagnostics, "binding", "invalid_binding", success=False)
         return
     try:
         path = Path(controls)
         if not path.is_absolute():
+            record_spawn_hook(diagnostics, "binding", "invalid_binding", success=False)
             return
         parent = path.parent.lstat()
         info = path.lstat()
@@ -512,13 +534,17 @@ def main() -> None:
             or not stat.S_ISREG(info.st_mode)
             or info.st_size > 1024 * 1024
         ):
+            record_spawn_hook(diagnostics, "binding", "invalid_binding", success=False)
             return
         if sys.platform != "win32" and (
             parent.st_uid != os.getuid() or parent.st_mode & 0o077 or info.st_uid != os.getuid()
         ):
+            record_spawn_hook(diagnostics, "binding", "invalid_binding", success=False)
             return
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        record_spawn_hook(diagnostics, "error", "invalid_binding", success=False, error=exc)
         return
+    record_spawn_hook(diagnostics, "binding", "accepted", success=True)
     from ucode import tls
     from ucode.smart_routing import orchestrator
     from ucode.workspace import pin, split_workspace_key
@@ -541,6 +567,7 @@ def main() -> None:
             model=launch["models"],
             workspace_id=workspace_id,
         )
+        record_spawn_hook(diagnostics, "return", "accepted")
         return
     if not orchestrator.feature_enabled(agent="codex"):
         return
