@@ -2,6 +2,7 @@
 
 import json
 import time
+from contextlib import suppress
 from datetime import UTC, datetime
 
 from .evidence import agent_sessions, is_child_session, read_jsonl
@@ -121,17 +122,103 @@ def command_evidence(records: list[dict], prompt: str, previous_turns: set[str])
     }
 
 
+def command_diagnostics(records: list[dict]) -> list[dict]:
+    router_names = {"ug_smart_router", "functions.ug_smart_router"}
+    recent = records[-200:]
+    router_calls = {
+        row["payload"].get("call_id")
+        for row in recent
+        if row.get("type") == "response_item"
+        and row.get("payload", {}).get("name") in router_names
+        and isinstance(row["payload"].get("call_id"), str)
+    }
+    result = []
+    for row in recent:
+        payload = row.get("payload", {})
+        kind = payload.get("type")
+        if kind in {"reasoning", "agent_reasoning"} or payload.get("channel") == "analysis":
+            continue
+        entry = {"record_type": row.get("type"), "type": kind, "keys": sorted(payload)}
+        for key in (
+            "turn_id",
+            "thread_id",
+            "call_id",
+            "id",
+            "name",
+            "tool",
+            "role",
+            "channel",
+            "model",
+        ):
+            if isinstance(payload.get(key), str):
+                entry[key] = payload[key][:500]
+        if kind in {"task_complete", "user_message"}:
+            for key in ("last_agent_message", "message"):
+                if isinstance(payload.get(key), str):
+                    entry[key] = payload[key][:4000]
+        elif kind == "message" and payload.get("role") in {"user", "assistant"}:
+            entry["content"] = [
+                {"type": part.get("type"), "text": part["text"][:4000]}
+                for part in payload.get("content", [])
+                if part.get("type") in {"input_text", "output_text"}
+                and isinstance(part.get("text"), str)
+            ]
+        elif payload.get("name") in router_names:
+            entry["arguments"] = payload.get("arguments")
+        elif kind == "function_call_output" and payload.get("call_id") in router_calls:
+            entry["output"] = payload.get("output")
+        item = payload.get("item")
+        if isinstance(item, dict):
+            entry["item_keys"] = sorted(item)
+            entry["item"] = {
+                key: item[key]
+                for key in (
+                    "type",
+                    "tool",
+                    "name",
+                    "id",
+                    "call_id",
+                    "namespace",
+                    "status",
+                    "success",
+                )
+                if key in item
+            }
+            if item.get("tool") in router_names or item.get("name") in router_names:
+                entry["item"].update(
+                    {
+                        key: item[key]
+                        for key in ("arguments", "content_items", "contentItems")
+                        if key in item
+                    }
+                )
+        result.append(entry)
+    return result
+
+
 def wait_for_command(session, thread_id, prompt, previous_turns, *, timeout=300) -> dict:
     deadline = time.monotonic() + timeout
     while True:
         records = thread_records(session, thread_id)
-        evidence = command_evidence(records, prompt, previous_turns)
+        try:
+            evidence = command_evidence(records, prompt, previous_turns)
+        except AssertionError:
+            with suppress(OSError, ValueError):
+                session.record(
+                    "smart-router-command-failure.json",
+                    {
+                        "thread_id": thread_id,
+                        "prompt": prompt,
+                        "records": command_diagnostics(records),
+                    },
+                )
+            raise
         if evidence is not None:
             return {**evidence, "thread_id": thread_id, "completed_at": utc_now()}
         if time.monotonic() >= deadline:
             session.record(
                 "smart-router-command-timeout.json",
-                {"thread_id": thread_id, "prompt": prompt, "records": records},
+                {"thread_id": thread_id, "prompt": prompt, "records": command_diagnostics(records)},
             )
             raise AssertionError(f"Desktop never completed {prompt!r} in thread {thread_id}")
         time.sleep(1)

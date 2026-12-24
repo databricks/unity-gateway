@@ -24,6 +24,13 @@ native Desktop UI, real outbound request fields, or live usage attribution.
 the pinned bundle, selects one executable native Codex file, and refuses missing,
 ambiguous, text or external candidates. These filesystem checks do not prove the
 bundle contains a compatible runtime or that its UI command journey passes.
+Native command failures retain focused turn/UI diagnostics while preserving the
+original receipt assertion. Evidence-reader tests exclude reasoning, developer
+context and uncorrelated tool output from the diagnostic projection.
+
+Unit CI requests thread stacks after sixty seconds and retains JUnit/lifecycle
+artifacts even when the job is cancelled. Test limits and coverage gates remain
+enforced; diagnostics do not establish a Windows bridge shutdown fix.
 
 `test_integration_contract.py` evaluates manual Codex Desktop platform selection and
 checks that ordinary PR, reusable, push and scheduled runs retain their full job set.

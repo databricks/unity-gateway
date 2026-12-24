@@ -16,7 +16,11 @@ from types import SimpleNamespace
 import pytest
 
 from tests.integration.utils import codex_desktop, windows_app
-from tests.integration.utils.codex_commands import command_evidence
+from tests.integration.utils.codex_commands import (
+    command_diagnostics,
+    command_evidence,
+    wait_for_command,
+)
 from tests.integration.utils.codex_desktop import (
     MCP_SERVER,
     SKILL_NAME,
@@ -122,6 +126,115 @@ def test_desktop_command_evidence_requires_fresh_completed_native_result():
     assert command_evidence(records, "$smart-router status", {"command-turn"}) is None
     assert command_evidence(records[:-1], "$smart-router status", set()) is None
     assert command_evidence(records, "$smart-router off", set()) is None
+
+
+def test_native_command_failure_retains_focused_turn_evidence(tmp_path):
+    records = [
+        {"type": "session_meta", "payload": {"id": "root-thread"}},
+        *native_command_records(),
+    ]
+    records.pop(4)
+    records.insert(
+        3, {"type": "response_item", "payload": {"type": "reasoning", "text": "private-reasoning"}}
+    )
+    directory = tmp_path / ".codex/sessions"
+    directory.mkdir(parents=True)
+    (directory / "root.jsonl").write_text("\n".join(json.dumps(row) for row in records) + "\n")
+    captured = {}
+    session = SimpleNamespace(home=tmp_path, record=captured.__setitem__)
+
+    with pytest.raises(AssertionError, match="without its native tool result"):
+        wait_for_command(session, "root-thread", "$smart-router status", set())
+
+    evidence = captured["smart-router-command-failure.json"]
+    assert evidence["thread_id"] == "root-thread"
+    assert evidence["prompt"] == "$smart-router status"
+    assert any(
+        row.get("last_agent_message") == "Smart Router is on." for row in evidence["records"]
+    )
+    assert "private-reasoning" not in json.dumps(evidence)
+
+
+def test_native_command_diagnostics_exclude_private_context_and_unrelated_tool_output():
+    records = [
+        {
+            "type": "turn_context",
+            "payload": {
+                "turn_id": "turn",
+                "model": MODEL,
+                "developer_instructions": "private-developer",
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "channel": "analysis",
+                "content": [{"type": "output_text", "text": "private-analysis"}],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "ug_smart_router",
+                "call_id": "router-call",
+                "arguments": '{"action":"status"}',
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "router-call",
+                "output": '{"enabled":true}',
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "unrelated-call",
+                "output": "unrelated-private-output",
+            },
+        },
+        {"type": "response_item", "payload": {"type": "function_call", "name": "ug_smart_router"}},
+        {
+            "type": "response_item",
+            "payload": {"type": "function_call_output", "output": "uncorrelated-private-output"},
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "DynamicToolCall",
+                    "tool": "unrelated",
+                    "arguments": {"secret": "private-tool-argument"},
+                    "contentItems": [{"type": "inputText", "text": "private-tool-result"}],
+                },
+            },
+        },
+    ]
+
+    evidence = command_diagnostics(records)
+    encoded = json.dumps(evidence)
+
+    assert all(
+        value not in encoded
+        for value in (
+            "private-developer",
+            "private-analysis",
+            "unrelated-private-output",
+            "uncorrelated-private-output",
+            "private-tool-argument",
+            "private-tool-result",
+        )
+    )
+    assert any(row.get("output") == '{"enabled":true}' for row in evidence)
+    assert any(row.get("arguments") == '{"action":"status"}' for row in evidence)
+    assert any(row.get("model") == MODEL for row in evidence)
 
 
 @pytest.mark.parametrize("failure", ["no-tool", "wrong-action", "failed-tool", "extra-failed-tool"])

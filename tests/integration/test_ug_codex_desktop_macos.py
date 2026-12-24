@@ -2,7 +2,9 @@
 
 import os
 import re
+import subprocess
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -321,7 +323,15 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
             type_prompt(app, text)
             app.click("AXButton", "Send")
             wait_for_submitted_prompt(session, text)
-            evidence = wait_for_command(session, thread_id, text, previous)
+            try:
+                evidence = wait_for_command(session, thread_id, text, previous)
+            except AssertionError:
+                with suppress(OSError, ValueError, AssertionError, subprocess.SubprocessError):
+                    session.record(
+                        "smart-router-command-failure-ui.json",
+                        {"thread_id": thread_id, "prompt": text, "tree": app.read_tree()},
+                    )
+                raise
             assert evidence["models"] == [SMART_ROUTING_CODEX_MODEL], evidence
             if state is not None:
                 assert all(result.get("enabled") is state for result in evidence["results"]), (

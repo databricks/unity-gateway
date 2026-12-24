@@ -114,11 +114,15 @@ def test_windows_uia_observer_is_compiled_before_desktop_launch():
     assert "shell: powershell" in observer
 
 
-def test_unit_shards_upload_junit_evidence_even_when_a_test_fails():
+def test_unit_shards_retain_failure_and_timeout_diagnostics():
     workflow = _workflow("ci.yml")
     report = workflow.split("      - &unit-report\n", 1)[1].split("\n\n  unit-windows:", 1)[0]
-    assert "if: ${{ !cancelled() }}" in report
+    assert "if: ${{ always() }}" in report
     assert "${{ runner.temp }}/junit.xml" in report
+    assert "${{ runner.temp }}/unit-lifecycle.jsonl" in report
+    run = workflow.split("      - &unit-run\n", 1)[1].split("      - &unit-report\n", 1)[0]
+    assert "-o faulthandler_timeout=60" in run
+    assert "faulthandler_exit_on_timeout" not in run
 
 
 def test_quota_diagnostics_emit_only_rate_and_caller_permission_fields():
