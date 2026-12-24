@@ -423,7 +423,9 @@ def _prompt_route_hook(argv: list[str], launch: dict | None, *, agent: str) -> d
 
 
 def sync_hooks(doc: dict, *, agent: str, launch: dict | None = None) -> None:
-    argv = [sys.executable, "-m", HOOK_MODULE, "--agent", agent]
+    # -P: the hook runs in the project directory, whose packages (``types/``) must not shadow
+    # the standard library or ucode.
+    argv = [sys.executable, "-P", "-m", HOOK_MODULE, "--agent", agent]
     hook = {
         "type": "command",
         "command": shlex.join(argv),
