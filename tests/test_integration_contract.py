@@ -3554,7 +3554,7 @@ def test_vscode_lane_pins_vscode_and_copilot_and_blocks_the_gate():
     ) in action
     assert "vscode" in _cujs_needs()
     windows = _advisory_jobs()["vscode-windows"]
-    assert "runs-on: windows-latest" in windows
+    assert re.search(r"(?m)^    runs-on: windows-latest$", windows)
     assert "AGENT: vscode" in windows
     assert "TEST_MARKER: live and vscode" in windows
     assert "needs: workspace" in windows
@@ -4619,8 +4619,7 @@ def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
     source = ADVISORY_WORKFLOW.read_text()
     trigger = source.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
     assert "cron: '0 */6 * * *'" in trigger
-    assert "workflow_dispatch:" in trigger
-    assert "pull_request" not in trigger and "push:" not in trigger
+    assert set(re.findall(r"(?m)^  ([a-z_]+):", trigger)) == {"schedule", "workflow_dispatch"}
     advisory = _advisory_jobs()
     assert set(advisory) == {"workspace", "claude-smart-router-toggles", "vscode-windows"}
     for name, job in advisory.items():
