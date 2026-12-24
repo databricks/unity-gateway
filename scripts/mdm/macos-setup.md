@@ -104,6 +104,9 @@ frees the port. Each request keeps its own subscription credentials and request 
 UG verifies the helper before joining; an unrelated port owner causes a safe launch error.
 Close existing sessions before switching workspace, profile or provider.
 
+The provider is set with `models.model_provider_service` in the published configuration. See
+[Model provider services](../../docs/admin-managed-settings-reference.md#model-provider-services).
+
 Macs provisioned by the older script keep their native agent installations; this is not an automatic
 migration to npm. Before moving those Macs to npm, remove the old native installations through your
 software-management process, then rerun the policy. Do not rely on a native agent's updater running
