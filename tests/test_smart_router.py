@@ -342,6 +342,59 @@ def test_record_root_model_cli_writes_the_readers_record(tmp_path, monkeypatch, 
         assert orchestrator._session_root_model(payload, agent) == "system.ai.claude-opus-4-8"
 
 
+@pytest.mark.parametrize("isolated", [False, True], ids=["without-P", "with-P"])
+def test_claude_mod_python_commands_ignore_project_packages_that_shadow_stdlib(
+    tmp_path, monkeypatch, isolated
+):
+    """The Claude mod's /smart-router and root-record commands, run from a project whose
+    ``types/`` package would shadow the stdlib (report f1242b33), need ``python -P``."""
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    project = tmp_path / "project"
+    (project / "types").mkdir(parents=True)
+    (project / "types" / "__init__.py").write_text(
+        "raise ImportError('project types/ shadowed stdlib')\n"
+    )
+    python = [sys.executable, "-P"] if isolated else [sys.executable]
+    commands = [
+        ["-m", "ucode.smart_routing.session_env", "--disable-smart-routing"],
+        ["-m", "ucode.cli", "claude", "--enable-smart-routing"],
+        [
+            "-m",
+            "ucode.smart_routing.orchestrator",
+            "--agent",
+            "claude",
+            "--record-root-model",
+            "m1",
+        ],
+    ]
+    results = [
+        subprocess.run(
+            python + command,
+            cwd=project,
+            input=json.dumps({"session_id": "s1"}),
+            env={
+                **os.environ,
+                "SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0",
+                session_env.SESSION_ENV_VAR: str(controls),
+            },
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        for command in commands
+    ]
+    for result in results:
+        assert ("project types/ shadowed stdlib" in result.stderr) is not isolated, result.stderr
+    if isolated:
+        assert [result.returncode for result in results] == [0, 0, 0]
+        assert json.loads(results[0].stdout.splitlines()[-1]) == {"changed": True}
+        assert "Smart Router is on for this session" in results[1].stdout
+        records = list(controls.parent.glob("orchestrator-root-model-*"))
+        assert [record.read_text(encoding="utf-8") for record in records] == ["m1"]
+
+
 def test_session_end_cleanup_registers_without_the_orchestrator_feature(monkeypatch):
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
