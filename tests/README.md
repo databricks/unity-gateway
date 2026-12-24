@@ -398,8 +398,10 @@ and propagates installation failures before launching tests. These are
 workflow-contract tests; they do not verify GitHub event delivery or live suites.
 
 `test_integration_contract.py` verifies that the Windows VS Code advisory job selects
-the managed public Windows runner only for schedules or manual dispatches from `main`.
-Other refs and PR, merge-queue, or comment events retain the GitHub-hosted runner.
+the managed public Windows runner and internal package indexes only for schedules or
+manual dispatches from `main`.
+Feature-branch dispatches retain the GitHub-hosted runner. The tests also evaluate
+the expression for PR, merge-queue, and comment events, which do not trigger this workflow.
 These checks do not establish managed-image compatibility or network connectivity.
 
 `test_ci_time_budgets.py` checks that PR CI jobs retain their setup, run and total limits,

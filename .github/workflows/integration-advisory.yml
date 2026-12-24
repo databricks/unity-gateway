@@ -101,9 +101,9 @@ jobs:
       AGENT: vscode
       TEST_MARKER: live and vscode
       ARTIFACT_NAME: integration-full-vscode-windows-latest
-      PACKAGE_INDEX: ${{ github.ref == 'refs/heads/main' && 'https://pypi-proxy.cloud.databricks.com/simple' || 'https://pypi.org/simple' }}
-      UV_DEFAULT_INDEX: ${{ github.ref == 'refs/heads/main' && 'https://pypi-proxy.cloud.databricks.com/simple' || 'https://pypi.org/simple' }}
-      NPM_REGISTRY: ${{ github.ref == 'refs/heads/main' && 'https://npm-proxy.cloud.databricks.com' || 'https://registry.npmjs.org' }}
+      PACKAGE_INDEX: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'https://pypi-proxy.cloud.databricks.com/simple' || 'https://pypi.org/simple' }}
+      UV_DEFAULT_INDEX: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'https://pypi-proxy.cloud.databricks.com/simple' || 'https://pypi.org/simple' }}
+      NPM_REGISTRY: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'https://npm-proxy.cloud.databricks.com' || 'https://registry.npmjs.org' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:

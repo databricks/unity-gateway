@@ -4619,8 +4619,7 @@ def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
     source = ADVISORY_WORKFLOW.read_text()
     trigger = source.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
     assert "cron: '0 */6 * * *'" in trigger
-    assert "workflow_dispatch:" in trigger
-    assert "pull_request" not in trigger and "push:" not in trigger
+    assert set(re.findall(r"(?m)^  ([a-z_]+):", trigger)) == {"schedule", "workflow_dispatch"}
     advisory = _advisory_jobs()
     assert set(advisory) == {"workspace", "claude-smart-router-toggles", "vscode-windows"}
     for name, job in advisory.items():
@@ -4651,6 +4650,23 @@ def test_windows_advisory_runner_requires_a_main_schedule_or_dispatch(event, ref
         if managed
         else "windows-latest"
     )
+    for name, internal, public in (
+        (
+            "PACKAGE_INDEX",
+            "https://pypi-proxy.cloud.databricks.com/simple",
+            "https://pypi.org/simple",
+        ),
+        (
+            "UV_DEFAULT_INDEX",
+            "https://pypi-proxy.cloud.databricks.com/simple",
+            "https://pypi.org/simple",
+        ),
+        ("NPM_REGISTRY", "https://npm-proxy.cloud.databricks.com", "https://registry.npmjs.org"),
+    ):
+        value = re.search(rf"(?m)^      {name}: (.+)$", job)[1]
+        assert _evaluate_workflow_expression(value, github=github) == (
+            internal if managed else public
+        )
 
 
 def test_no_pr_triggered_workflow_selects_the_flaky_tail():
