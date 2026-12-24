@@ -1,0 +1,76 @@
+"""Executable-selection evidence never exports process arguments or user files."""
+
+import json
+import os
+
+import pytest
+
+from tests.integration.utils.codex_handoff import (
+    bundled_executable_selection,
+    process_handoff_metadata,
+)
+
+
+def test_pinned_bundle_selection_reads_plaintext_references_without_executing(tmp_path):
+    bundle = tmp_path / "ChatGPT.app"
+    resources = bundle / "Contents/Resources"
+    resources.mkdir(parents=True)
+    (resources / "app.asar").write_bytes(b"public code:process.env.CODEX_CLI_PATH||fallback;")
+
+    evidence = bundled_executable_selection(bundle)
+
+    assert evidence["sources"][0]["path"] == "app.asar"
+    assert evidence["sources"][0]["references"][0]["variable"] == "CODEX_CLI_PATH"
+    assert "process.env.CODEX_CLI_PATH" in evidence["sources"][0]["references"][0]["context"]
+
+
+def test_process_handoff_excludes_values_and_unrelated_processes(tmp_path):
+    bundle = tmp_path / "ChatGPT.app"
+    native = bundle / "Contents/Resources/codex"
+    listing = f"100 1 {bundle}/Contents/MacOS/ChatGPT\n101 100 {native}\n102 100 /private/python3.12\n999 1 /private/other\n"
+    commands = {
+        101: f"{native} -c api_key=private-token app-server --listen stdio://",
+        102: "/private/python3.12 /private/ug-codex-desktop app-server",
+        999: "/private/other private-unrelated",
+    }
+
+    evidence = process_handoff_metadata(100, listing, commands, bundle)
+    encoded = json.dumps(evidence)
+
+    assert {row["pid"] for row in evidence["processes"]} == {100, 101, 102}
+    native_row = next(row for row in evidence["processes"] if row["pid"] == 101)
+    assert native_row["kind"] == "native_cli" and native_row["known_config_flag"] is True
+    assert native_row["app_server_position_with_executable"] == 3
+    assert (
+        next(row for row in evidence["processes"] if row["pid"] == 102)["adapter_argument_present"]
+        is True
+    )
+    assert all(
+        value not in encoded
+        for value in ("private-token", "api_key", "/private", "private-unrelated")
+    )
+
+
+def test_process_handoff_reports_parse_failure_without_exporting_input(tmp_path):
+    evidence = process_handoff_metadata(
+        100, "100 1 /private/python", {100: 'python "private-unclosed'}, tmp_path / "app"
+    )
+
+    assert evidence["processes"][0]["arguments_parsed"] is False
+    assert "private-unclosed" not in json.dumps(evidence)
+
+
+@pytest.mark.parametrize("link", [False, True] if os.name != "nt" else [False])
+def test_bundle_selection_never_reads_user_files_outside_resources(tmp_path, link):
+    bundle = tmp_path / "ChatGPT.app"
+    resources = bundle / "Contents/Resources"
+    resources.mkdir(parents=True)
+    outside = tmp_path / "private.txt"
+    outside.write_text("CODEX_CLI_PATH private-user-data")
+    if link:
+        (resources / "app.asar").symlink_to(outside)
+
+    evidence = bundled_executable_selection(bundle)
+
+    assert evidence["sources"] == []
+    assert "private-user-data" not in json.dumps(evidence)

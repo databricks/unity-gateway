@@ -9,3 +9,9 @@ registration evidence. Preserve only validated bounded adapter metadata from the
 complete log, including escaped stderr records, while retaining the existing
 ordinary log tail. Reject raw values, unknown fields and surrounding log text.
 This is diagnostic capture; native invocation root cause remains unresolved.
+
+Full-log capture later reported zero markers. Add read-only pinned-bundle
+executable-selection references and sanitized live descendant process shape to
+distinguish an unused override from bypassed dispatch or uncaptured child stderr.
+Never export process argument values, environment or files outside the pinned
+bundle. Native receipt assertions remain unchanged.

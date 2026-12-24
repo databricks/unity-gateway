@@ -30,6 +30,10 @@ context and uncorrelated tool output from the diagnostic projection.
 MacApp retains validated adapter startup metadata from the complete app log before
 truncating ordinary log text. Schema checks reject arbitrary strings, nested values
 and unknown fields; counts remain bounded across multiple adapter invocations.
+Pinned executable-selection diagnostics read only app-bundle plaintext references.
+Process-handoff diagnostics keep descendant identities, executable kinds and
+argument shape; they never export argument values, environment or unrelated
+processes. These observations do not replace native control receipts.
 
 Unit CI requests thread stacks after sixty seconds and retains JUnit/lifecycle
 artifacts even when the job is cancelled. Test limits and coverage gates remain

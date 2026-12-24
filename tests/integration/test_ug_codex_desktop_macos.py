@@ -29,6 +29,7 @@ from utils.codex_desktop import (
     write_search_skill,
     write_trusted_user_hooks,
 )
+from utils.codex_handoff import bundled_executable_selection, macos_process_handoff
 from utils.evidence import (
     SubagentCalculation,
     agent_sessions,
@@ -293,6 +294,7 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
     native_cli = macos_bundled_codex(CHATGPT_APP)
     session.record("bundled-codex-runtime.json", {"path": str(native_cli.relative_to(CHATGPT_APP))})
     session.run("--version", binary=native_cli, timeout=30)
+    session.record("bundled-executable-selection.json", bundled_executable_selection(CHATGPT_APP))
     launcher = [str(session.binary), "chatgpt-desktop", "--native-cli", str(native_cli), "--app"]
     journey = []
     baseline = fresh_id()
@@ -314,6 +316,9 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
             time.sleep(1)
         root = root_id_for_answer(session, baseline)
         assert_completed_task_model(session, "codex", baseline, SMART_ROUTING_CODEX_MODEL)
+        session.record(
+            "desktop-process-handoff.json", macos_process_handoff(app.proc.pid, CHATGPT_APP)
+        )
         config_paths = [session.home / ".codex/config.toml", session.home / ".codex/hooks.json"]
         settings = {path: path.read_bytes() for path in config_paths if path.is_file()}
 
@@ -330,6 +335,10 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
                     session.record(
                         "smart-router-command-failure-ui.json",
                         {"thread_id": thread_id, "prompt": text, "tree": app.read_tree()},
+                    )
+                    session.record(
+                        "desktop-process-handoff-failure.json",
+                        macos_process_handoff(app.proc.pid, CHATGPT_APP),
                     )
                 raise
             assert evidence["models"] == [SMART_ROUTING_CODEX_MODEL], evidence
