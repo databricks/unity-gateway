@@ -2452,6 +2452,18 @@ latest reply, then still require the exact expected AX text within the original
 deadline. They do not resend a task or accept native completion as UI evidence.
 The unchanged settings-byte check records fixed file/root-key labels and equality
 flags on failure, excluding settings contents and paths.
+Root labels come from the exact pinned public Codex schema at
+[`c40729e`](https://github.com/openai/codex/blob/c40729ea5cf8e947481b130c59807273eda2f8e9/codex-rs/core/config.schema.json);
+three extra labels come from the immutable current schema at
+[`f70b6e7`](https://github.com/openai/codex/blob/f70b6e7ccc663fff004ce597cfd863d7c40590d1/codex-rs/core/config.schema.json).
+Keys outside that closed public vocabulary stay `other`; labels do not claim
+pinned runtime support. Protection checks are unchanged.
+`test_ug_codex_desktop_macos_usage_schema` reuses the existing CI credential through
+an isolated public CLI profile and resolves the usage fields with `WHERE false`.
+It records the exact workspace/query and structured metadata result, without usage
+rows. This checks access/schema only; both native journeys and correlated usage
+rows remain required for acceptance. It does not use personal credentials or
+change workspace permissions.
 Spawn-hook evidence retains only approved stage/reason enums. Binding failures add
 fixed guard and file-role labels, without paths, IDs, values or exception text.
 Report content is transported as literal Unicode; the reply comparison remains exact.

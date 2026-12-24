@@ -1,5 +1,6 @@
 """CUJ: configure Codex through ug, then complete a turn in the real ChatGPT desktop app on macOS."""
 
+import json
 import os
 import subprocess
 import time
@@ -104,6 +105,47 @@ def type_prompt(app: MacApp, prompt: str) -> None:
         except AssertionError as error:
             if str(error) != f"{app.name} never showed AXTextArea {prompt!r}":
                 raise
+
+
+@pytest.mark.codex_smart_routing
+def test_ug_codex_desktop_macos_usage_schema(live_session, workspace):
+    """Scenario: use the CI account to resolve usage fields in its own workspace.
+
+    Expected: the public Databricks CLI executes the known metadata-only SELECT
+    successfully and returns structured results. WHERE false returns no usage
+    rows; this establishes query access and field resolution, not UI acceptance
+    or actual request attribution. Credentials stay in the isolated CI home.
+    """
+    session = live_session
+    profile = configure_databricks_token_profile(session, workspace)
+    query = (
+        "SELECT request_id, invocation_id, unix_millis(event_time) AS event_time_epoch_ms, "
+        "session_metadata.client_session_id, session_metadata.client_subagent_id, "
+        "session_metadata.coding_agent, session_metadata.surface, "
+        "session_metadata.default_model, session_metadata.smart_router_name, "
+        "invocation_metadata.source, invocation_metadata.trace_id, "
+        "COALESCE(model_metadata.destination_model, model_provider_metadata.provider_model, "
+        "destination_model) AS served_model, routing_information.attempts, request_tags, "
+        "status_code FROM system.ai_gateway.usage WHERE false"
+    )
+    result = session.run(
+        "experimental",
+        "aitools",
+        "tools",
+        "query",
+        query,
+        "--profile",
+        profile,
+        "--output",
+        "json",
+        binary=session.which("databricks"),
+        timeout=180,
+    )
+    data = json.loads(result.stdout)
+    assert isinstance(data, (dict, list)), "Usage metadata query returned no structured result"
+    session.record(
+        "smart-router-usage-schema.json", {"workspace": workspace, "query": query, "result": data}
+    )
 
 
 def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace):

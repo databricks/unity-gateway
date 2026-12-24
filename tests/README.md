@@ -36,6 +36,12 @@ before requiring the same exact result text. Scrolling does not satisfy the wait
 replay a prompt or extend its deadline; other UI waiters retain their behavior.
 Settings-preservation failures retain only fixed file/root-key labels and equality
 flags; byte-for-byte preservation remains required and contents are not exported.
+Labels use 103 roots from the bundled CLI's exact `rust-v0.167.0-alpha.3.2`
+schema plus three published current-schema labels; unknown user keys stay `other`.
+Diagnostic vocabulary does not establish a pinned runtime capability.
+The macOS routing lane separately verifies usage-schema query access in its own CI
+workspace through the public Databricks CLI and the existing runner credential.
+Its metadata-only SELECT returns no rows; actual usage correlation remains required.
 Native report transport retains literal Unicode and the exact decoded report;
 the UI journey still requires an unchanged fenced reply, including box spacing.
 The detail journey selects an ID from the actual native logs table, independently
@@ -79,6 +85,11 @@ commands or utility flags.
 Unit CI requests thread stacks after sixty seconds and retains JUnit/lifecycle
 artifacts even when the job is cancelled. Test limits and coverage gates remain
 enforced; diagnostics do not establish a Windows bridge shutdown fix.
+The existing lifecycle artifact also records planned test module/class/function
+names with parameters removed and fixed setup/call/teardown phases. It caps test
+transitions at 4,096, concurrent active entries at 64 and planned names at 8,192;
+hitting a cap marks tracking unavailable. It exports no raw node parameters,
+locals or report text and adds no polling thread. Windows overhead remains unmeasured.
 
 `test_integration_contract.py` evaluates manual Codex Desktop platform selection and
 checks that ordinary PR, reusable, push and scheduled runs retain their full job set.

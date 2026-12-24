@@ -3,8 +3,11 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+from tests import unit_lifecycle
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -75,6 +78,8 @@ def test_shard_preserves_private_lifecycle_evidence(tmp_path, workers, capture):
             "tests.unit_lifecycle",
             "-c",
             os.devnull,
+            "--rootdir",
+            str(tmp_path),
             f"--confcutdir={tmp_path}",
             "-n",
             str(workers),
@@ -138,3 +143,128 @@ def test_shard_preserves_private_lifecycle_evidence(tmp_path, workers, capture):
     assert ("worker_collection" in kinds) == bool(workers)
     assert events[-1]["worker_ready"] == workers
     assert events[-1]["worker_collections"] == workers
+    starts = [event for event in events if event["event"] == "test_start"]
+    phases = [event for event in events if event["event"] == "test_phase"]
+    ends = [event for event in events if event["event"] == "test_end"]
+    assert len(starts) == len(ends) == count
+    assert len(phases) == 2 * count
+    assert {event["test_name"] for event in starts} == {"test_case.py::test_case"}
+    assert {event["phase"] for event in starts} == {"setup"}
+    assert {event["phase"] for event in phases} == {"call", "teardown"}
+    assert {event["test_id"] for event in starts} == {event["test_id"] for event in ends}
+    assert events[-1]["active_test_count"] == 0
+    assert events[-1]["test_tracking_unavailable"] is False
+
+
+@pytest.mark.parametrize(
+    "setup_outcome,expected_phase",
+    [("passed", "call"), ("failed", "teardown"), ("skipped", "teardown")],
+)
+def test_active_phase_tracks_pending_fixture_or_call_without_private_data(
+    tmp_path, setup_outcome, expected_phase
+):
+    path = tmp_path / "lifecycle.jsonl"
+    recorder = unit_lifecycle.UnitLifecycle(str(path))
+    nodeid = "tests/test_example.py::TestCase::test_work[private-parameter]"
+    recorder.pytest_collection_finish(
+        SimpleNamespace(items=[SimpleNamespace(nodeid=nodeid)], testscollected=1)
+    )
+    recorder.pytest_runtest_logstart(nodeid, ())
+    recorder.pytest_runtest_logreport(
+        SimpleNamespace(
+            nodeid=nodeid,
+            when="setup",
+            outcome=setup_outcome,
+            node=SimpleNamespace(gateway=SimpleNamespace(id="gw2")),
+            longrepr="private-report",
+        )
+    )
+
+    text = path.read_text()
+    row = json.loads(text.splitlines()[-1])
+    assert row["event"] == "test_phase"
+    assert row["test_name"] == "tests/test_example.py::TestCase::test_work"
+    assert row["phase"] == expected_phase
+    assert row["worker"] == "gw2"
+    assert row["reported_outcome"] == setup_outcome
+    assert "private-" not in text
+
+
+@pytest.mark.parametrize(
+    "nodeid",
+    [
+        "tests/test_secret.py::test_private[private-param]",
+        "/private-home/test_example.py::test_work",
+        "../private-home/test_example.py::test_work",
+    ],
+)
+def test_active_names_require_planned_safe_source_name(tmp_path, nodeid):
+    path = tmp_path / "lifecycle.jsonl"
+    recorder = unit_lifecycle.UnitLifecycle(str(path))
+    recorder.pytest_collection_finish(SimpleNamespace(items=[], testscollected=0))
+    recorder.pytest_runtest_logstart(nodeid, ())
+
+    row = json.loads(path.read_text().splitlines()[-1])
+    assert row["name_available"] is False
+    assert "test_name" not in row
+    assert "private" not in path.read_text()
+
+
+@pytest.mark.parametrize(
+    "nodeid",
+    [
+        "private-home/test_example.py::test_work",
+        "/private-home/test_example.py::test_work",
+        "../private-home/test_example.py::test_work",
+    ],
+)
+def test_collected_paths_outside_public_test_tree_are_withheld(tmp_path, nodeid):
+    path = tmp_path / "lifecycle.jsonl"
+    recorder = unit_lifecycle.UnitLifecycle(str(path))
+    recorder.pytest_collection_finish(
+        SimpleNamespace(items=[SimpleNamespace(nodeid=nodeid)], testscollected=1)
+    )
+    recorder.pytest_runtest_logstart(nodeid, ())
+
+    row = json.loads(path.read_text().splitlines()[-1])
+    assert row["name_available"] is False
+    assert "test_name" not in row
+    assert "private" not in path.read_text()
+
+
+@pytest.mark.parametrize(
+    "limit,reason",
+    [
+        ("MAX_TEST_EVENTS", "event_limit"),
+        ("MAX_ACTIVE_TESTS", "active_limit"),
+        ("MAX_PLANNED_NAMES", "planned_limit"),
+    ],
+)
+def test_active_tracking_limits_mark_state_unavailable_and_keep_existing_counts(
+    tmp_path, monkeypatch, limit, reason
+):
+    monkeypatch.setattr(unit_lifecycle, limit, 1)
+    path = tmp_path / "lifecycle.jsonl"
+    recorder = unit_lifecycle.UnitLifecycle(str(path))
+    nodes = [
+        "tests/test_example.py::test_one[private-one]",
+        "tests/test_example.py::test_two[private-two]",
+    ]
+    recorder.pytest_collection_finish(
+        SimpleNamespace(items=[SimpleNamespace(nodeid=n) for n in nodes], testscollected=2)
+    )
+    recorder.pytest_runtest_logstart(nodes[0], ())
+    recorder.pytest_runtest_logstart(nodes[1], ())
+    recorder.pytest_runtest_logfinish(nodes[0], ())
+    recorder.pytest_runtest_logfinish(nodes[1], ())
+    recorder.pytest_sessionfinish(SimpleNamespace(), 0)
+
+    text = path.read_text()
+    rows = [json.loads(line) for line in text.splitlines()]
+    unavailable = [row for row in rows if row["event"] == "test_tracking_unavailable"]
+    assert len(unavailable) == 1 and unavailable[0]["reason"] == reason
+    assert recorder.active == {}
+    assert rows[-1]["started_events"] == rows[-1]["finished_events"] == 2
+    assert rows[-1]["test_tracking_unavailable"] is True
+    assert rows[-1]["active_test_count"] is None
+    assert "private-" not in text

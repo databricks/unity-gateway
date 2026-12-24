@@ -946,6 +946,7 @@ def test_codex_desktop_macos_ci_is_blocking_and_installs_a_pinned_app():
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_routes_a_completed_subagent",
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_personal_opt_in_routes_a_completed_subagent",
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_session_commands",
+        "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_usage_schema",
     }
 
 
@@ -997,6 +998,7 @@ def test_latest_harness_runs_the_newest_signed_chatgpt_app():
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_routes_a_completed_subagent",
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_session_commands",
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_skill_calls_mcp",
+        "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_usage_schema",
     }
 
 
