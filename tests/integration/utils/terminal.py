@@ -490,10 +490,13 @@ class TerminalProcess:
 
     def choose_catalog_label(self, prompt, label):
         """Choose the row for a catalog label; native pickers may reformat its separators."""
-        canonical = re.sub(r"[^0-9a-z]+", "", label.lower())
-        self.choose(
-            prompt, label, match=lambda line: canonical in re.sub(r"[^0-9a-z]+", "", line.lower())
-        )
+
+        def key(text):
+            return re.sub(r"[\s_-]+", " ", text.lower()).strip()
+
+        # "." stays significant and bounds the match, so GPT-5 never selects a GPT-5.1 row.
+        row = re.compile(rf"(?<![\w.]){re.escape(key(label))}(?![\w.])")
+        self.choose(prompt, label, match=lambda line: row.search(key(line)) is not None)
 
     def choose(self, prompt, label, match=None):
         """Navigate the visible menu with arrow keys; never write its saved state.

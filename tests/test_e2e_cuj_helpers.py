@@ -1643,9 +1643,13 @@ def test_choose_catalog_label_selects_the_row_across_picker_renderings(tmp_path,
 
 
 @requires_pty
-def test_choose_catalog_label_still_fails_without_a_matching_row(tmp_path):
-    """A label no row renders must still fail instead of selecting a look-alike."""
-    session = _fake_ug(tmp_path, _picker_fake_body("GPT-6 Luna", wrap=True))
+@pytest.mark.parametrize(
+    ("picker_label", "label"),
+    [("GPT-6 Luna", "GPT-6.1-Luna"), ("GPT-61-Luna", "GPT-6-Luna"), ("GPT-61-Luna", "GPT-6")],
+)
+def test_choose_catalog_label_still_fails_without_a_matching_row(tmp_path, picker_label, label):
+    """A label no row renders must still fail instead of selecting a look-alike version."""
+    session = _fake_ug(tmp_path, _picker_fake_body(picker_label, wrap=True))
     with Terminal(session, "picker-label", [], agent=CODEX) as tui:
         with pytest.raises(AssertionError, match="Menu does not offer"):
-            tui.choose_catalog_label("Select", "GPT-6.1-Luna")
+            tui.choose_catalog_label("Select", label)
