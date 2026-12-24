@@ -54,9 +54,9 @@ from ucode.state import (
     get_managed_model_source_expansions,
     load_config_scope,
     load_full_state,
-    load_state,
     save_state,
 )
+from ucode.state_file import current_workspace_state
 from ucode.ui import print_warning_err
 
 ENABLED_STATE_KEY = "codex_desktop_smart_routing_enabled"
@@ -530,7 +530,8 @@ def remove_user_hook(*, removal: HookRemoval = HookRemoval.OFF) -> bool:
 
 
 def _desktop_state() -> dict:
-    state = load_state()
+    state = current_workspace_state(load_full_state())
+    workspace.activate_state(state)
     installed = managed_config.managed_state_workspace()
     if installed and workspace.state_workspace_key(state) != installed:
         # MDM installs the policy before the employee has any per-user UG state.

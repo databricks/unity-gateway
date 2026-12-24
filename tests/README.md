@@ -52,6 +52,9 @@ Integrated hook regressions verify a private root binding before accepting benig
 post-start user-config writes. They retain legacy stale-config rejection, other
 stale-file guards, exact child mapping, critical settings/catalog/policy checks
 and frozen off/explicit-child attribution without new authentication.
+State bindings compare the full saved workspace state before process-specific
+helper commands are derived. PATH and launcher differences preserve the binding;
+saved state changes still fail validation.
 Pinned executable-selection diagnostics read only app-bundle plaintext references.
 Runtime-override context includes a bounded following code section so selection
 helpers beyond the variable definition remain observable. Process capture runs

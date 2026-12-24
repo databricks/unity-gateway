@@ -2449,8 +2449,10 @@ Report content is transported as literal Unicode; the reply comparison remains e
 Logs detail uses the latest ID displayed by the native logs table; routing-audit
 IDs remain independent evidence and are not passed to the history reader.
 Component coverage verifies private binding proofs for integrated hooks and keeps
-legacy stale-config guards. The live journey must still prove completed routed
-and unrouted children; a proof file alone does not establish routing.
+legacy stale-config guards. It also verifies saved-state bindings across different
+helper PATH and launcher contexts without excluding persisted state fields.
+The live journey must still prove completed routed and unrouted children; a proof
+file alone does not establish routing.
 The adapter recognizes app-server after global Codex options; native tests still
 require actual tool calls/results rather than process shape alone.
 

@@ -2842,3 +2842,185 @@ def test_binding_json_diagnostics_preserve_original_decoder_exception(home, targ
     assert row["binding_target"] == target
     assert row["error_kind"] == "value"
     assert "private-" not in stream.getvalue()
+
+
+@pytest.mark.parametrize("discovery", ["path", "argv"])
+def test_saved_binding_survives_process_specific_auth_command_hydration(
+    home, personal, gateway, monkeypatch, capsys, discovery
+):
+    from tests.test_codex_desktop_controls import ROOT, call, result, start
+    from ucode.agents.desktop import codex_app_server
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    tools = home.parent / "adapter-tools"
+    isolated = home.parent / "isolated-hook-tools"
+    tools.mkdir()
+    isolated.mkdir()
+    launcher = tools / ("ug.exe" if os.name == "nt" else "ug")
+    launcher.touch()
+    launcher.chmod(0o755)
+    monkeypatch.setenv("PATHEXT", ".EXE")
+    monkeypatch.setenv("PATH", str(tools if discovery == "path" else isolated))
+    monkeypatch.setattr(sys, "argv", [str(launcher) if discovery == "argv" else "adapter-entry"])
+    state.save_state({"workspace": WS, "profile": "personal", "codex_models": [MODEL]})
+    config_io.write_toml_file(home / "config.toml", codex.render_overlay(WS))
+    desktop.configure(opt_in=True)
+    adapter_hydrated = state.load_state()
+    adapter_state = desktop._desktop_state()
+    policy = managed_config.load_managed_state(WS) or {}
+    settings, models, _ = desktop._configuration(adapter_state, policy)
+    root = home.parent / "discovery-controls"
+    root.mkdir(mode=0o700)
+    controller = codex_app_server.DesktopControls(root, adapter_state, policy, settings, models)
+    monkeypatch.setattr(controller, "validate", Mock(return_value={"routing_disabled": False}))
+    asyncio.run(start(controller, home.parent))
+    payload = _payload(home)
+    payload["session_id"] = ROOT
+    transcript = Path(payload["transcript_path"])
+    record = json.loads(transcript.read_text())
+    record["payload"].update(id=ROOT, cwd=payload["cwd"])
+    transcript.write_text(json.dumps(record) + "\n")
+    saved_before = state.STATE_PATH.read_bytes()
+    native_before = (home / "config.toml").read_bytes()
+    with monkeypatch.context() as hook:
+        hook.setattr(os, "environ", os.environ.copy())
+        hook.setenv("PATH", str(isolated))
+        hook.setenv(codex_app_server.SESSION_ROOT_ENV, str(root))
+        hook.setattr(sys, "argv", [desktop.__file__])
+        hook_hydrated = state.load_state()
+        hook_state = desktop._desktop_state()
+        hook_policy = managed_config.load_managed_state(WS) or {}
+        hook_settings, hook_models, _ = desktop._configuration(hook_state, hook_policy)
+        observations = {
+            "saved_state_equal": state.STATE_PATH.read_bytes() == saved_before,
+            "hydrated_state_equal": hook_hydrated == adapter_hydrated,
+            "derived_agents_equal": hook_hydrated["agents"] == adapter_hydrated["agents"],
+            "other_state_equal": {k: v for k, v in hook_hydrated.items() if k != "agents"}
+            == {k: v for k, v in adapter_hydrated.items() if k != "agents"},
+            "policy_equal": hook_policy == policy,
+            "critical_settings_equal": desktop.binding_settings(hook_settings)
+            == desktop.binding_settings(settings),
+            "models_equal": hook_models == models,
+        }
+        assert observations == {
+            "saved_state_equal": True,
+            "hydrated_state_equal": False,
+            "derived_agents_equal": False,
+            "other_state_equal": True,
+            "policy_equal": True,
+            "critical_settings_equal": True,
+            "models_equal": True,
+        }
+        stream = io.StringIO()
+        updated = _run(payload, hook, capsys, diagnostics=desktop.AdapterDiagnostics(stream))
+        outcome = {
+            "desktop_state_equal": hook_state == adapter_state,
+            "digest_mismatch": any(
+                row.get("binding_reason") == "digest_mismatch" for row in _hook_records(stream)
+            ),
+            "output_returned": updated is not None,
+        }
+        assert outcome == {
+            "desktop_state_equal": True,
+            "digest_mismatch": False,
+            "output_returned": True,
+        }
+        assert updated is not None
+        assert updated["model"] == MODEL
+        assert updated["task_name"] == "worker__sr_on"
+    assert state.STATE_PATH.read_bytes() == saved_before
+    assert (home / "config.toml").read_bytes() == native_before
+    assert result(asyncio.run(call(controller, "status")))["enabled"] is True
+    assert gateway
+
+
+@pytest.mark.parametrize(
+    "field", ["agents", "base_urls", "managed_configs", "arbitrary_persisted_field"]
+)
+@pytest.mark.parametrize("boundary", ["start", "final"])
+def test_saved_binding_keeps_every_persisted_field_bound_at_start_and_final(
+    home, integrated_desktop, field, boundary, monkeypatch, capsys, gateway
+):
+    from ucode.agents.desktop import codex_app_server
+
+    controller, payload = integrated_desktop
+    controls = codex_app_server.thread_controls(controller.root, payload["session_id"])
+    proof = controls.with_name(desktop.BINDING_PROOF_FILE)
+    before = (controls.read_bytes(), proof.read_bytes())
+
+    def mutate_saved():
+        full = state.load_full_state()
+        full["workspaces"][WS][field] = {"private-persisted-value": "changed"}
+        config_io.atomic_write_json(state.STATE_PATH, full)
+
+    if boundary == "start":
+        mutate_saved()
+    else:
+        select = routing.select_route
+
+        def select_after_change(*args, **kwargs):
+            mutate_saved()
+            return select(*args, **kwargs)
+
+        monkeypatch.setattr(routing, "select_route", select_after_change)
+    stream = io.StringIO()
+    updated = _run(payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream))
+    assert updated is None or "model" not in updated
+    rows = _hook_records(stream)
+    if boundary == "start":
+        assert any(row.get("binding_reason") == "digest_mismatch" for row in rows)
+    else:
+        assert any(
+            row.get("stage") == "selection" and row.get("hook_reason") == "state_changed"
+            for row in rows
+        )
+    assert bool(gateway) is (boundary == "final")
+    assert (controls.read_bytes(), proof.read_bytes()) == before
+    assert "private-persisted-value" not in stream.getvalue()
+    assert str(home) not in stream.getvalue()
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_saved_desktop_state_activates_canonical_workspace_selector_without_overriding_pin(
+    home, pinned
+):
+    from ucode import workspace
+
+    state.save_state({"workspace": WS, "workspace_id": "111", "codex_models": [MODEL]})
+    if pinned:
+        workspace.pin(WS, "222")
+    else:
+        workspace.activate(None, None)
+    before = state.STATE_PATH.read_bytes()
+    selected = desktop._desktop_state()
+    assert selected["workspace"] == WS
+    assert selected["workspace_id"] == "111"
+    assert "alias_of" not in selected
+    assert workspace.workspace_headers(WS) == workspace.selector_headers("222" if pinned else "111")
+    assert state.STATE_PATH.read_bytes() == before
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_saved_desktop_state_preserves_installed_workspace_fallback_and_activation(home, saved):
+    from ucode import workspace
+
+    installed = workspace.workspace_key(WS, "111")
+    if saved:
+        state.save_state(
+            {"workspace": WS, "workspace_id": "111", "private_persisted_field": {"retained": True}}
+        )
+        state.save_state({"workspace": WS, "workspace_id": "222", "codex_models": [MODEL]})
+    config_io.atomic_write_json(
+        managed_config.MANAGED_CONFIG_PATH, {"workspace": installed, "config": {}}
+    )
+    before = state.load_full_state()
+    selected = desktop._desktop_state()
+    assert selected["workspace"] == WS
+    assert selected["workspace_id"] == "111"
+    if saved:
+        assert selected["private_persisted_field"] == {"retained": True}
+        assert workspace.workspace_headers(WS) == workspace.selector_headers("222")
+    else:
+        assert selected == {"workspace": WS, "workspace_id": "111"}
+        assert workspace.workspace_headers(WS) == {}
+    assert state.load_full_state() == before
