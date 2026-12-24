@@ -153,6 +153,7 @@ def _profile_routing_fields(profile: dict, *, require_models: bool = True) -> di
 def hook_argv(workspace: str) -> list[str]:
     return [
         sys.executable,
+        "-P",
         "-m",
         "ucode.cli",
         HOOK_COMMAND,
@@ -184,6 +185,7 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
             "routeCommand": hook_argv(config["workspace"]),
             "logsCommand": [
                 sys.executable,
+                "-P",
                 "-m",
                 "ucode.cli",
                 "smart-router-logs",

@@ -2114,6 +2114,8 @@ It also runs the generated hook commands from a project whose `types/` package w
 shadow the standard library, so every orchestrator hook must launch with `python -P`.
 It also runs the Claude mod's `/smart-router` and root-record Python commands from a project whose
 `types/` package would shadow the standard library, failing without `python -P`.
+It does the same for Cursor's gateway auth helper and the Cowork hook command, and
+`test_claude_search_provider.py` for the managed web-search MCP server Claude spawns in the project.
 Reviewer-outage component tests preserve the spawn while pricing is unavailable, including
 pending/failed refreshes, and decline the same fallback once root pricing is known.
 `test_codex_config.py` distinguishes native option values and session arguments

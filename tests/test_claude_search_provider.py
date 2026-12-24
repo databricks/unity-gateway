@@ -55,6 +55,29 @@ def _override(args):
     return json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["web_search"]
 
 
+@pytest.mark.parametrize("isolated", [False, True], ids=["without-P", "with-P"])
+def test_override_server_ignores_project_packages_that_shadow_stdlib(
+    search_config, tmp_path, isolated
+):
+    """Claude spawns the stdio server in the user's project, so a project ``types/`` package
+    must not shadow the stdlib (report f1242b33)."""
+    entry = _override(claude._external_web_search_args(search_config.state, []))
+    argv = [entry["command"], *entry["args"]]
+    assert argv[1] == "-P"
+    if not isolated:
+        del argv[1]
+    project = tmp_path / "shadow"
+    (project / "types").mkdir(parents=True)
+    (project / "types" / "__init__.py").write_text(
+        "raise ImportError('project types/ shadowed stdlib')\n"
+    )
+    result = subprocess.run(
+        [*argv, "--capabilities"], cwd=project, capture_output=True, text=True, timeout=60
+    )
+    assert ("project types/ shadowed stdlib" in result.stderr) is not isolated, result.stderr
+    assert (result.returncode == 0) is isolated, result.stderr
+
+
 def _exchange(entry, *, provider="external", call=False):
     requests = [{"id": 1, "method": "initialize"}, {"id": 2, "method": "tools/list"}]
     if call:
@@ -101,10 +124,10 @@ def test_concurrent_standalone_and_custom_helpers_remain_available(search_config
     external = _override(claude._external_web_search_args(search_config.state, []))
     standalone = {
         **external,
-        "args": ["-m", "ucode.cli", "mcp", "web-search", MANAGED_ENTRY_FLAG],
+        "args": ["-P", "-m", "ucode.cli", "mcp", "web-search", MANAGED_ENTRY_FLAG],
         "env": {},
     }
-    custom = {**standalone, "args": ["-m", "ucode.cli", "mcp", "web-search"]}
+    custom = {**standalone, "args": ["-P", "-m", "ucode.cli", "mcp", "web-search"]}
     with ThreadPoolExecutor(max_workers=3) as executor:
         futures = [
             executor.submit(_exchange, external),
@@ -434,7 +457,7 @@ def test_only_verified_override_suppresses_marked_helpers(
     caller_entry = {
         "type": "stdio",
         "command": sys.executable,
-        "args": ["-m", "ucode.cli", "mcp", "web-search", MANAGED_ENTRY_FLAG],
+        "args": ["-P", "-m", "ucode.cli", "mcp", "web-search", MANAGED_ENTRY_FLAG],
         "env": copy.deepcopy(search_config.config["mcpServers"]["web_search"]["env"]),
     }
     args = []
