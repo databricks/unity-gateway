@@ -21,6 +21,7 @@ from utils.codex_desktop import (
     assert_only_ug_hook_newly_trusted,
     assert_user_hooks_unchanged_without_ug,
     configure_databricks_token_profile,
+    macos_bundled_codex,
     wait_for_skill_answer,
     wait_for_submitted_prompt,
     write_search_skill,
@@ -287,8 +288,8 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
     session.run(
         "configure", "--agents", "codex", "--workspace", workspace, "--skip-upgrade", timeout=240
     )
-    native_cli = CHATGPT_APP / "Contents/Resources/codex"
-    assert native_cli.is_file(), f"Pinned Desktop has no bundled runtime at {native_cli}"
+    native_cli = macos_bundled_codex(CHATGPT_APP)
+    session.record("bundled-codex-runtime.json", {"path": str(native_cli.relative_to(CHATGPT_APP))})
     session.run("--version", binary=native_cli, timeout=30)
     launcher = [str(session.binary), "chatgpt-desktop", "--native-cli", str(native_cli), "--app"]
     journey = []

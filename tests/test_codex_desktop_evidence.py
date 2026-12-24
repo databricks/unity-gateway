@@ -3,6 +3,7 @@
 import copy
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -20,12 +21,52 @@ from tests.integration.utils.codex_desktop import (
     MCP_SERVER,
     SKILL_NAME,
     assert_skill_mcp_turn,
+    macos_bundled_codex,
     write_search_skill,
 )
 
 QUERY = "Databricks Unity Catalog documentation a13b42"
 MARKER = "b39c21"
 MODEL = "system.ai.gpt-5-6-sol"
+
+
+def test_macos_runtime_discovery_uses_nested_native_bundle_executable(tmp_path):
+    bundle = tmp_path / "ChatGPT.app"
+    runtime = bundle / "Contents/Resources/native/arm64/codex"
+    runtime.parent.mkdir(parents=True)
+    runtime.write_bytes(bytes.fromhex("cffaedfe") + b"native fixture header")
+    runtime.chmod(0o755)
+    (runtime.parent / "codex.js").write_text("JavaScript resource, not a CLI")
+
+    assert macos_bundled_codex(bundle) == runtime
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["missing", "text", "ambiguous"] + (["outside", "non-executable"] if os.name != "nt" else []),
+)
+def test_macos_runtime_discovery_refuses_unverified_bundle_runtime(tmp_path, invalid):
+    bundle = tmp_path / "ChatGPT.app"
+    resources = bundle / "Contents/Resources"
+    resources.mkdir(parents=True)
+    runtime = resources / "codex"
+    if invalid != "missing":
+        runtime.write_bytes(bytes.fromhex("cffaedfe"))
+        runtime.chmod(0o755)
+    if invalid == "text":
+        runtime.write_text("#!/bin/sh\nexit 0\n")
+    elif invalid == "outside":
+        external = tmp_path / "external-codex"
+        runtime.rename(external)
+        runtime.symlink_to(external)
+    elif invalid == "ambiguous":
+        other = resources / "codex-other-architecture"
+        other.write_bytes(bytes.fromhex("cffaedfe"))
+        other.chmod(0o755)
+    elif invalid == "non-executable":
+        runtime.chmod(0o644)
+    with pytest.raises(AssertionError, match="Expected one executable native Codex CLI"):
+        macos_bundled_codex(bundle)
 
 
 def native_command_records(prompt="$smart-router status", action="status", result=None):

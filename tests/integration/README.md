@@ -2429,6 +2429,10 @@ approved JFrog registry URLs plus `UG_INTEGRATION_PACKAGE_USERNAME` and
 Platform selection preserves pinned app
 versions, native UI assertions, artifact uploads and required PR coverage. Contract tests
 verify selection and event coverage; they do not prove a native UI pass.
+The macOS command journey discovers its executable native Codex CLI inside the pinned
+bundle's Resources tree and records the bundle-relative path. Missing or ambiguous
+runtime candidates fail; the installed standalone CLI cannot substitute. Version and
+native capability probes still run before the integrated GUI launch.
 
 The **CI** workflow calls **Integration** on ready pull requests and hourly/manual `main` runs,
 starting alongside unit tests and the existing agent e2e shards. Integration has

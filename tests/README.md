@@ -20,6 +20,11 @@ arriving during selection: the current child keeps its snapshot and the next
 spawn is off. These checks use controlled gateway responses and do not establish
 native Desktop UI, real outbound request fields, or live usage attribution.
 
+`test_codex_desktop_evidence.py` checks that macOS runtime discovery stays within
+the pinned bundle, selects one executable native Codex file, and refuses missing,
+ambiguous, text or external candidates. These filesystem checks do not prove the
+bundle contains a compatible runtime or that its UI command journey passes.
+
 `test_integration_contract.py` evaluates manual Codex Desktop platform selection and
 checks that ordinary PR, reusable, push and scheduled runs retain their full job set.
 The manual staging option preserves existing CI credentials. Only the two routing
