@@ -55,6 +55,190 @@ def completed_turn_ids(records: list[dict]) -> set[str]:
     }
 
 
+def task_diagnostics(
+    sessions: dict[str, list[dict]], root_id: str, prompt: str, answer: str
+) -> dict:
+    def metadata(records):
+        return next((row["payload"] for row in records if row.get("type") == "session_meta"), {})
+
+    def user_text(payload):
+        if payload.get("type") == "user_message":
+            message = payload.get("message")
+            return message if isinstance(message, str) else ""
+        if payload.get("type") == "message" and payload.get("role") == "user":
+            return "\n".join(
+                part["text"]
+                for part in payload.get("content", [])
+                if part.get("type") == "input_text" and isinstance(part.get("text"), str)
+            )
+        return ""
+
+    def public_turns(records, selected):
+        turns = {}
+        calls = {}
+        current = None
+        for row in records[-2000:]:
+            payload = row.get("payload", {})
+            kind = payload.get("type")
+            if row.get("type") == "turn_context" or kind == "task_started":
+                current = payload.get("turn_id")
+            turn_id = payload.get("turn_id", current)
+            if turn_id not in selected:
+                continue
+            if payload.get("channel") == "analysis" or kind in {"reasoning", "agent_reasoning"}:
+                continue
+            turn = turns.setdefault(
+                turn_id,
+                {
+                    "turn_id": turn_id,
+                    "completed": False,
+                    "aborted": False,
+                    "tool_calls": [],
+                    "tool_calls_truncated": False,
+                },
+            )
+            if row.get("type") == "turn_context" and isinstance(payload.get("model"), str):
+                turn["model"] = payload["model"][:512]
+            if row.get("type") == "event_msg":
+                if kind == "task_complete":
+                    turn["completed"] = True
+                    final = payload.get("last_agent_message")
+                    if isinstance(final, str):
+                        turn["final_answer"] = final[:4000]
+                        turn["final_answer_truncated"] = len(final) > 4000
+                        turn["expected_answer_in_final"] = answer in final
+                elif kind == "turn_aborted":
+                    turn["aborted"] = True
+                elif kind == "error":
+                    turn["error_event_seen"] = True
+            if (
+                row.get("type") == "response_item"
+                and kind == "message"
+                and payload.get("role") == "assistant"
+                and (payload.get("channel") == "final" or payload.get("phase") == "final_answer")
+            ):
+                text = "\n".join(
+                    part["text"]
+                    for part in payload.get("content", [])
+                    if part.get("type") == "output_text" and isinstance(part.get("text"), str)
+                )
+                turn["public_final_message"] = text[:4000]
+                turn["public_final_message_truncated"] = len(text) > 4000
+            if row.get("type") == "response_item" and kind == "function_call":
+                if len(turn["tool_calls"]) >= 32:
+                    turn["tool_calls_truncated"] = True
+                    continue
+                name = str(payload.get("name", "")).rsplit(".", 1)[-1]
+                call = {
+                    "tool": name
+                    if name in {"spawn_agent", "wait", "wait_agent", "close_agent"}
+                    else "other"
+                }
+                if isinstance(payload.get("call_id"), str):
+                    call["call_id"] = payload["call_id"][:500]
+                    if call["tool"] != "other":
+                        calls[payload["call_id"]] = call
+                turn["tool_calls"].append(call)
+            if kind == "function_call_output" and payload.get("call_id") in calls:
+                call = calls[payload["call_id"]]
+                call["output_recorded"] = True
+                output = payload.get("output")
+                if isinstance(output, str) and len(output) <= 8192:
+                    try:
+                        output = json.loads(output)
+                    except ValueError:
+                        output = None
+                if isinstance(output, dict):
+                    call["error_present"] = bool(output.get("error"))
+                    if isinstance(output.get("timed_out"), bool):
+                        call["timed_out"] = output["timed_out"]
+                    agent_id = output.get("agent_id")
+                    if isinstance(agent_id, str) and re.fullmatch(r"[A-Za-z0-9-]{1,100}", agent_id):
+                        call["agent_id"] = agent_id
+                    statuses = output.get("status")
+                    if isinstance(statuses, dict):
+                        call["child_statuses"] = {
+                            key: next(
+                                (
+                                    name
+                                    for name in ("completed", "errored", "interrupted")
+                                    if name in value
+                                ),
+                                "other",
+                            )
+                            for key, value in list(statuses.items())[:8]
+                            if isinstance(key, str)
+                            and re.fullmatch(r"[A-Za-z0-9-]{1,100}", key)
+                            and isinstance(value, dict)
+                        }
+        return list(turns.values())[-16:]
+
+    root_records = next(
+        (records for records in sessions.values() if metadata(records).get("id") == root_id), []
+    )
+    current = None
+    task_turns = set()
+    for row in root_records[-2000:]:
+        payload = row.get("payload", {})
+        if row.get("type") == "turn_context" or payload.get("type") == "task_started":
+            current = payload.get("turn_id")
+        if current and user_text(payload).strip() == prompt:
+            task_turns.add(current)
+    parent_turns = {
+        row["payload"]["turn_id"]
+        for row in root_records
+        if row.get("type") == "turn_context" and isinstance(row["payload"].get("turn_id"), str)
+    }
+    children = []
+    for records in sessions.values():
+        meta = metadata(records)
+        source = meta.get("source")
+        subagent = source.get("subagent") if isinstance(source, dict) else None
+        spawn = subagent.get("thread_spawn") if isinstance(subagent, dict) else None
+        parent = spawn.get("parent_thread_id") if isinstance(spawn, dict) else None
+        child_id = meta.get("id")
+        if (
+            not isinstance(child_id, str)
+            or parent != root_id
+            or not any(answer in user_text(row.get("payload", {})) for row in records[-2000:])
+        ):
+            continue
+        own_turns = {
+            row["payload"]["turn_id"]
+            for row in records[-2000:]
+            if row.get("type") == "turn_context" and isinstance(row["payload"].get("turn_id"), str)
+        } - parent_turns
+        children.append(
+            {
+                "thread_id": child_id[:500],
+                "parent_thread_id": root_id,
+                "turns": public_turns(records, own_turns),
+                "turns_truncated": len(own_turns) > 16,
+                "records_truncated": len(records) > 2000,
+            }
+        )
+    return {
+        "thread_id": root_id,
+        "matching_turn_count": len(task_turns),
+        "turns": public_turns(root_records, task_turns),
+        "turns_truncated": len(task_turns) > 16,
+        "records_truncated": len(root_records) > 2000,
+        "children": children[:8],
+        "children_truncated": len(children) > 8,
+    }
+
+
+def record_task_failure(session, root_id: str, prompt: str, answer: str, phase: str) -> None:
+    session.record(
+        f"smart-router-task-failure-{phase}.json",
+        {
+            "phase": phase,
+            "captured_at": utc_now(),
+            **task_diagnostics(agent_sessions(session, "codex"), root_id, prompt, answer),
+        },
+    )
+
+
 def command_evidence(records: list[dict], prompt: str, previous_turns: set[str]) -> dict | None:
     action = prompt.split()[1]
     current_turn = None

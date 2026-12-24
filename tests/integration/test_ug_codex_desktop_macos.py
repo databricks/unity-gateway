@@ -10,6 +10,7 @@ import pytest
 from utils.codex_commands import (
     completed_turn_ids,
     latest_log_id,
+    record_task_failure,
     root_id_for_answer,
     routing_decisions,
     thread_records,
@@ -386,13 +387,20 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
             type_prompt(app, prompt)
             app.click("AXButton", "Send")
             wait_for_submitted_prompt(session, prompt)
-            app.wait_for("AXStaticText", task.value, 300)
-            deadline = time.monotonic() + 90
-            while not task.completed(session, "codex", child=True) or not completed_task_models(
-                session, "codex", task.value
-            ):
-                assert time.monotonic() < deadline, f"Desktop never completed both {phase} tasks"
-                time.sleep(1)
+            try:
+                app.wait_for("AXStaticText", task.value, 300)
+                deadline = time.monotonic() + 90
+                while not task.completed(session, "codex", child=True) or not completed_task_models(
+                    session, "codex", task.value
+                ):
+                    assert time.monotonic() < deadline, (
+                        f"Desktop never completed both {phase} tasks"
+                    )
+                    time.sleep(1)
+            except AssertionError:
+                with suppress(OSError, ValueError):
+                    record_task_failure(session, root, prompt, task.value, phase)
+                raise
             task.assert_completed(session, "codex", child=True)
             assert_completed_task_model(session, "codex", task.value, SMART_ROUTING_CODEX_MODEL)
             after = routing_decisions(session, root)

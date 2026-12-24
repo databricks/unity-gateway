@@ -27,6 +27,10 @@ bundle contains a compatible runtime or that its UI command journey passes.
 Native command failures retain focused turn/UI diagnostics while preserving the
 original receipt assertion. Evidence-reader tests exclude reasoning, developer
 context and uncorrelated tool output from the diagnostic projection.
+Task UI/completion failures reread the native rollouts at failure time. Bounded
+public parent/child results and delegation status metadata exclude prompts,
+reasoning, developer context, tool arguments and raw tool outputs. Inherited
+parent completions cannot count as completed child turns in that projection.
 Native report transport retains literal Unicode and the exact decoded report;
 the UI journey still requires an unchanged fenced reply, including box spacing.
 The detail journey selects an ID from the actual native logs table, independently

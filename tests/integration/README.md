@@ -2443,6 +2443,10 @@ home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.
 Preflight diagnostics use fixed reason codes and known root-setting labels only;
 baseline failure captures the visible UI without changing acceptance assertions.
+Task UI/completion failures refresh native parent/child snapshots before recording
+bounded public finals, completion states and delegation status metadata. These
+exclude prompts, reasoning, developer context, tool arguments and raw outputs;
+incomplete turns remain explicitly incomplete. UI waits and task assertions are unchanged.
 Spawn-hook evidence retains only approved stage/reason enums. Binding failures add
 fixed guard and file-role labels, without paths, IDs, values or exception text.
 Report content is transported as literal Unicode; the reply comparison remains exact.

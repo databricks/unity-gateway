@@ -20,6 +20,8 @@ from tests.integration.utils.codex_commands import (
     command_diagnostics,
     command_evidence,
     latest_log_id,
+    record_task_failure,
+    task_diagnostics,
     wait_for_command,
 )
 from tests.integration.utils.codex_desktop import (
@@ -33,6 +35,213 @@ from tests.integration.utils.codex_desktop import (
 QUERY = "Databricks Unity Catalog documentation a13b42"
 MARKER = "b39c21"
 MODEL = "system.ai.gpt-5-6-sol"
+
+
+def task_records(prompt, answer=None, *, turn="task-turn"):
+    records = [
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
+        {"type": "turn_context", "payload": {"turn_id": turn, "model": MODEL}},
+        {"type": "event_msg", "payload": {"type": "user_message", "message": prompt}},
+    ]
+    if answer is not None:
+        records.append(
+            {
+                "type": "event_msg",
+                "payload": {"type": "task_complete", "turn_id": turn, "last_agent_message": answer},
+            }
+        )
+    return records
+
+
+def test_task_failure_reads_fresh_public_parent_and_child_outcomes(tmp_path):
+    prompt, answer = "private-prompt asking for ug_123abc=76", "ug_123abc=76"
+    root = [{"type": "session_meta", "payload": {"id": "root"}}]
+    directory = tmp_path / ".codex/sessions"
+    directory.mkdir(parents=True)
+    path = directory / "private-root.jsonl"
+    path.write_text(json.dumps(root[0]) + "\n")
+    root += task_records(prompt, answer)
+    root += [
+        {"type": "response_item", "payload": {"type": "reasoning", "text": "private-reasoning"}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "channel": "analysis",
+                "content": [{"type": "output_text", "text": "private-analysis"}],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "functions.spawn_agent",
+                "call_id": "spawn-call",
+                "arguments": '{"message":"private-child-instructions"}',
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "spawn-call",
+                "output": '{"agent_id":"child","secret":"private-tool-output"}',
+            },
+        },
+    ]
+    root[2]["payload"]["developer_instructions"] = "private-developer"
+    path.write_text("\n".join(json.dumps(row) for row in root) + "\n")
+    child = [
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "child",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "root"}}},
+            },
+        },
+        *root[1:],
+        *task_records(answer, answer, turn="child-turn"),
+    ]
+    (directory / "private-child.jsonl").write_text(
+        "\n".join(json.dumps(row) for row in child) + "\n"
+    )
+    captured = {}
+    session = SimpleNamespace(home=tmp_path, record=captured.__setitem__)
+
+    record_task_failure(session, "root", prompt, answer, "off")
+
+    evidence = captured["smart-router-task-failure-off.json"]
+    assert evidence["phase"] == "off" and evidence["captured_at"]
+    assert evidence["matching_turn_count"] == 1
+    assert evidence["turns"][0]["completed"] is True
+    assert evidence["turns"][0]["final_answer"] == answer
+    assert evidence["turns"][0]["expected_answer_in_final"] is True
+    assert evidence["turns"][0]["tool_calls"] == [
+        {
+            "tool": "spawn_agent",
+            "call_id": "spawn-call",
+            "output_recorded": True,
+            "error_present": False,
+            "agent_id": "child",
+        }
+    ]
+    assert [turn["turn_id"] for turn in evidence["children"][0]["turns"]] == ["child-turn"]
+    assert evidence["children"][0]["turns"][0]["completed"] is True
+    assert "private-" not in json.dumps(evidence)
+
+
+def test_task_failure_keeps_incomplete_final_and_wait_error_distinct_from_completion():
+    prompt, answer = "private-request ug_123abc=76", "ug_123abc=76"
+    records = [{"type": "session_meta", "payload": {"id": "root"}}, *task_records(prompt)]
+    records += [
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "wait",
+                "call_id": "wait-call",
+                "arguments": "private-arguments",
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "wait-call",
+                "output": json.dumps(
+                    {
+                        "error": "private-error",
+                        "timed_out": False,
+                        "status": {"child": {"errored": "private-child-error"}},
+                    }
+                ),
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "channel": "final",
+                "content": [{"type": "output_text", "text": "Child did not complete."}],
+            },
+        },
+        {"type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": "task-turn"}},
+    ]
+    result = task_diagnostics({"private-path": records}, "root", prompt, answer)
+
+    turn = result["turns"][0]
+    assert turn["completed"] is False and turn["aborted"] is True
+    assert turn["public_final_message"] == "Child did not complete."
+    assert "final_answer" not in turn
+    assert turn["tool_calls"][0]["child_statuses"] == {"child": "errored"}
+    assert turn["tool_calls"][0]["error_present"] is True
+    assert turn["tool_calls"][0]["timed_out"] is False
+    assert "private-" not in json.dumps(result)
+
+
+def test_task_failure_excludes_other_roots_and_inherited_parent_completion():
+    prompt, answer = "private-request ug_123abc=76", "ug_123abc=76"
+    root = [{"type": "session_meta", "payload": {"id": "root"}}, *task_records(prompt, answer)]
+    child = [
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "child",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "root"}}},
+            },
+        },
+        *root[1:],
+        *task_records(answer, turn="child-turn"),
+    ]
+    other = [
+        {"type": "session_meta", "payload": {"id": "other"}},
+        *task_records(prompt, "private-unrelated-answer"),
+    ]
+
+    result = task_diagnostics(
+        {"root": root, "child": child, "other": other}, "root", prompt, answer
+    )
+
+    assert len(result["children"]) == 1
+    assert result["children"][0]["turns"][0]["completed"] is False
+    assert "final_answer" not in result["children"][0]["turns"][0]
+    assert "private-" not in json.dumps(result)
+
+
+def test_task_failure_bounds_answers_calls_children_and_record_window():
+    prompt, answer = "request ug_123abc=76", "ug_123abc=76"
+    root = [{"type": "session_meta", "payload": {"id": "root"}}]
+    root += [{"type": "event_msg", "payload": {"type": "token_count"}}] * 2001
+    root += task_records(prompt)
+    root += [
+        {"type": "response_item", "payload": {"type": "function_call", "name": "private-tool-name"}}
+    ] * 33
+    root += task_records(prompt, "x" * 5000 + answer)
+    sessions = {"root": root}
+    for index in range(9):
+        sessions[str(index)] = [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": f"child-{index}",
+                    "source": {"subagent": {"thread_spawn": {"parent_thread_id": "root"}}},
+                },
+            },
+            *task_records(answer, answer, turn=f"child-turn-{index}"),
+        ]
+
+    result = task_diagnostics(sessions, "root", prompt, answer)
+
+    assert result["records_truncated"] is True
+    assert len(result["turns"][0]["final_answer"]) == 4000
+    assert result["turns"][0]["final_answer_truncated"] is True
+    assert result["turns"][0]["expected_answer_in_final"] is True
+    assert len(result["turns"][0]["tool_calls"]) == 32
+    assert result["turns"][0]["tool_calls_truncated"] is True
+    assert len(result["children"]) == 8 and result["children_truncated"] is True
+    assert "private-" not in json.dumps(result)
 
 
 def test_logs_detail_selects_latest_displayed_history_id():
