@@ -48,7 +48,7 @@ def macos_bundled_codex(bundle: Path) -> Path:
             continue
         observed.append(path.relative_to(resources).as_posix())
         if (
-            path.suffix
+            path.name != "codex"
             or not path.resolve().is_relative_to(resources)
             or not os.access(path, os.X_OK)
         ):

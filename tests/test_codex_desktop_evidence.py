@@ -37,6 +37,10 @@ def test_macos_runtime_discovery_uses_nested_native_bundle_executable(tmp_path):
     runtime.write_bytes(bytes.fromhex("cffaedfe") + b"native fixture header")
     runtime.chmod(0o755)
     (runtime.parent / "codex.js").write_text("JavaScript resource, not a CLI")
+    for name in ("codex-exec-server", "codex-code-mode-host"):
+        helper = runtime.parent / name
+        helper.write_bytes(bytes.fromhex("cffaedfe"))
+        helper.chmod(0o755)
 
     assert macos_bundled_codex(bundle) == runtime
 
@@ -60,7 +64,8 @@ def test_macos_runtime_discovery_refuses_unverified_bundle_runtime(tmp_path, inv
         runtime.rename(external)
         runtime.symlink_to(external)
     elif invalid == "ambiguous":
-        other = resources / "codex-other-architecture"
+        other = resources / "other-architecture/codex"
+        other.parent.mkdir()
         other.write_bytes(bytes.fromhex("cffaedfe"))
         other.chmod(0o755)
     elif invalid == "non-executable":
