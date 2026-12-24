@@ -11,6 +11,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +22,7 @@ from tests.integration.utils.codex_commands import (
     command_evidence,
     latest_log_id,
     record_task_failure,
+    settings_diagnostics,
     task_diagnostics,
     wait_for_command,
 )
@@ -35,6 +37,67 @@ from tests.integration.utils.codex_desktop import (
 QUERY = "Databricks Unity Catalog documentation a13b42"
 MARKER = "b39c21"
 MODEL = "system.ai.gpt-5-6-sol"
+
+
+@pytest.mark.parametrize(
+    "old,new,label,critical",
+    [
+        (b'model="private-old"', b'model="private-new"', "model", False),
+        (b'notify=["private-old"]', b'notify=["private-new"]', "notify", False),
+        (
+            b'[mcp_servers.private-name]\nurl="private-old"',
+            b'[mcp_servers.private-name]\nurl="private-new"',
+            "mcp_servers",
+            False,
+        ),
+        (b'private-root="private-old"', b'private-root="private-new"', "other", False),
+        (b'model_provider="private-old"', b'model_provider="private-new"', "model_provider", True),
+        (b"[features]\nhooks=true", b"[features]\nhooks=false", "features", True),
+    ],
+)
+def test_settings_failure_reports_only_fixed_changed_root_labels(old, new, label, critical):
+    path = Path("/private-home/.codex/config.toml")
+
+    rows = settings_diagnostics({path: old}, {path: new})
+
+    assert rows[0]["file_role"] == "codex_config"
+    assert rows[0]["bytes_equal"] is False
+    assert rows[0]["changed_root_labels"] == [label]
+    assert rows[0]["critical_roots_equal"] is not critical
+    assert rows[0]["changed_critical_roots"] == ([label] if critical else [])
+    assert "private-" not in json.dumps(rows)
+
+
+def test_settings_failure_distinguishes_formatting_and_hook_values():
+    config = Path("/private-home/.codex/config.toml")
+    hooks = config.with_name("hooks.json")
+    before = {config: b'model="same"\n', hooks: b'{"hooks":{"private-event":[]}}'}
+    after = {
+        config: b'# private-comment\nmodel = "same"\n',
+        hooks: b'{"hooks":{"private-event":["private-command"]}}',
+    }
+
+    config_row, hooks_row = settings_diagnostics(before, after)
+
+    assert config_row["bytes_equal"] is False and config_row["values_equal"] is True
+    assert config_row["changed_root_labels"] == []
+    assert config_row["critical_roots_equal"] is True
+    assert hooks_row["file_role"] == "codex_hooks"
+    assert hooks_row["changed_root_labels"] == ["hooks"]
+    assert "private-" not in json.dumps([config_row, hooks_row])
+
+
+@pytest.mark.parametrize("value", [None, b'private-invalid = "', b"x" * 1_048_577])
+def test_settings_failure_bounds_missing_invalid_and_oversized_files(value):
+    path = Path("/private-home/.codex/config.toml")
+
+    rows = settings_diagnostics(
+        {path: b'model="private-old"'}, {} if value is None else {path: value}
+    )
+
+    assert rows[0]["parsed"] is False
+    assert rows[0]["bytes_equal"] is False
+    assert "private-" not in json.dumps(rows)
 
 
 def task_records(prompt, answer=None, *, turn="task-turn"):

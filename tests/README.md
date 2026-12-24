@@ -34,6 +34,8 @@ parent completions cannot count as completed child turns in that projection.
 Command-journey task waits click the app's visible `Scroll to bottom` control
 before requiring the same exact result text. Scrolling does not satisfy the wait,
 replay a prompt or extend its deadline; other UI waiters retain their behavior.
+Settings-preservation failures retain only fixed file/root-key labels and equality
+flags; byte-for-byte preservation remains required and contents are not exported.
 Native report transport retains literal Unicode and the exact decoded report;
 the UI journey still requires an unchanged fenced reply, including box spacing.
 The detail journey selects an ID from the actual native logs table, independently

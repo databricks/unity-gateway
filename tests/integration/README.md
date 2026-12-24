@@ -2450,6 +2450,8 @@ incomplete turns remain explicitly incomplete. UI result and task assertions rem
 Task waits use the observed `Scroll to bottom` button when present to reveal the
 latest reply, then still require the exact expected AX text within the original
 deadline. They do not resend a task or accept native completion as UI evidence.
+The unchanged settings-byte check records fixed file/root-key labels and equality
+flags on failure, excluding settings contents and paths.
 Spawn-hook evidence retains only approved stage/reason enums. Binding failures add
 fixed guard and file-role labels, without paths, IDs, values or exception text.
 Report content is transported as literal Unicode; the reply comparison remains exact.

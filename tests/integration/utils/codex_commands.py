@@ -3,6 +3,7 @@
 import json
 import re
 import time
+import tomllib
 from contextlib import suppress
 from datetime import UTC, datetime
 
@@ -237,6 +238,80 @@ def record_task_failure(session, root_id: str, prompt: str, answer: str, phase: 
             **task_diagnostics(agent_sessions(session, "codex"), root_id, prompt, answer),
         },
     )
+
+
+def settings_diagnostics(before: dict, after: dict) -> list[dict]:
+    critical = {
+        "model_provider",
+        "model_providers",
+        "profile",
+        "profiles",
+        "hooks",
+        "model_catalog_json",
+        "responses_api_metadata",
+        "features",
+        "allow_managed_hooks_only",
+        "permissions",
+        "approval_policy",
+        "sandbox_mode",
+        "sandbox_workspace_write",
+    }
+    known = critical | {
+        "model",
+        "model_reasoning_effort",
+        "notice",
+        "projects",
+        "personality",
+        "model_verbosity",
+        "mcp_servers",
+        "history",
+        "tui",
+        "analytics",
+        "check_for_update_on_startup",
+        "notify",
+    }
+    result = []
+    for path in dict.fromkeys([*before, *after]):
+        old, new = before.get(path), after.get(path)
+        role = {"config.toml": "codex_config", "hooks.json": "codex_hooks"}.get(path.name, "other")
+        row = {
+            "file_role": role,
+            "before_present": old is not None,
+            "after_present": new is not None,
+            "bytes_equal": old == new,
+            "parsed": False,
+        }
+        result.append(row)
+        if role == "other" or any(
+            not isinstance(value, bytes) or len(value) > 1_048_576 for value in (old, new)
+        ):
+            continue
+        try:
+            parse = tomllib.loads if role == "codex_config" else json.loads
+            left, right = (parse(value.decode("utf-8-sig")) for value in (old, new))
+        except (UnicodeError, ValueError):
+            continue
+        if not isinstance(left, dict) or not isinstance(right, dict):
+            continue
+        changed = {
+            key
+            for key in left.keys() | right.keys()
+            if key not in left or key not in right or left[key] != right[key]
+        }
+        row.update(
+            {
+                "parsed": True,
+                "values_equal": left == right,
+                "root_order_equal": list(left) == list(right),
+                "changed_root_labels": sorted(
+                    {key if key in known else "other" for key in changed}
+                ),
+            }
+        )
+        if role == "codex_config":
+            row["critical_roots_equal"] = not bool(changed & critical)
+            row["changed_critical_roots"] = sorted(changed & critical)
+    return result
 
 
 def command_evidence(records: list[dict], prompt: str, previous_turns: set[str]) -> dict | None:

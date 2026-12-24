@@ -13,6 +13,7 @@ from utils.codex_commands import (
     record_task_failure,
     root_id_for_answer,
     routing_decisions,
+    settings_diagnostics,
     thread_records,
     utc_now,
     wait_for_command,
@@ -436,7 +437,14 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
         command("$smart-router off")
         command("$smart-router status", state=False)
         command("$smart-router logs")
-        assert {path: path.read_bytes() for path in settings} == settings
+        current_settings = {path: path.read_bytes() for path in settings}
+        settings_match = current_settings == settings
+        if not settings_match:
+            session.record(
+                "smart-router-settings-failure.json",
+                {"files": settings_diagnostics(settings, current_settings)},
+            )
+        assert settings_match, "Saved Codex settings bytes changed during the command journey"
 
         def shortcut(key, modifiers):
             script = (
