@@ -1,7 +1,7 @@
 - date: 2026-12-24
 - test: `tests/e2e_cuj/test_cuj12_mdm_provisioning.py::TestCujMdmProvisioning`
 - kind: pending investigation
-- PR: pending
+- PR: #2684
 
 Main run https://github.com/databricks/unity-gateway/actions/runs/51583309231
 (attempt 1, head `1555852162daf03c1918ccdf3512a03fcc92f094`) timed out in
