@@ -3,6 +3,8 @@
 import asyncio
 import io
 import json
+import os
+import stat
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock
@@ -16,6 +18,7 @@ from ucode.agents.desktop import codex_diagnostics as diagnostics
 
 SECRET = "private-diagnostic-sentinel-xyz"
 PRIVATE_PATH = "/Users/private-account/secret-workspace/private-file.txt"
+PREFIX_LINE = 'UG_CODEX_DESKTOP_ADAPTER {"event":"entry","sequence":1}\n'
 SAFE_FIELDS = {
     "event",
     "sequence",
@@ -55,6 +58,20 @@ def records(stream):
         assert all(type(value) in (str, int, bool) for value in row.values())
         rows.append(row)
     return rows
+
+
+def default_log_path():
+    return diagnostics.config_io.APP_DIR / "codex-desktop" / f"adapter-{os.getpid()}.log"
+
+
+def test_default_sink_never_writes_transport_streams(capsys):
+    recorder = diagnostics.AdapterDiagnostics()
+    recorder.emit("entry", **diagnostics.argument_shape(["app-server", "--stdio"]))
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
+    rows = records(io.StringIO(default_log_path().read_text()))
+    assert rows[0]["event"] == "entry"
 
 
 def test_argument_shape_records_presence_without_values_paths_or_unknown_flags():
@@ -220,13 +237,15 @@ def test_main_reports_prefixed_utility_passthrough(tmp_path, monkeypatch, capsys
     desktop.main()
     captured = capsys.readouterr()
     assert captured.out == ""
-    stream = io.StringIO(captured.err)
+    assert captured.err == ""
+    text = default_log_path().read_text()
+    stream = io.StringIO(text)
     rows = records(stream)
     assert rows[0]["event"] == "entry"
     assert rows[0]["app_server_index"] == rows[0]["command_index"] == 2
     assert rows[1]["event"] == "dispatch" and rows[1]["mode"] == "passthrough"
-    assert SECRET not in captured.err
-    assert str(tmp_path) not in captured.err
+    assert SECRET not in text
+    assert str(tmp_path) not in text
     launch.assert_called_once_with([str(native), *argv])
 
 
@@ -247,13 +266,15 @@ def test_main_enters_controls_after_global_options(tmp_path, monkeypatch, capsys
         desktop.main()
 
     captured = capsys.readouterr()
-    rows = records(io.StringIO(captured.err))
+    assert captured.err == ""
+    text = default_log_path().read_text()
+    rows = records(io.StringIO(text))
     assert rows[0]["app_server_index"] == rows[0]["command_index"] == 2
     assert rows[1]["event"] == "dispatch" and rows[1]["mode"] == "session"
     assert rows[-1]["event"] == "error" and rows[-1]["error_kind"] == "runtime"
     assert captured.out == ""
-    assert SECRET not in captured.err
-    assert str(tmp_path) not in captured.err
+    assert SECRET not in text
+    assert str(tmp_path) not in text
     launch.assert_not_called()
 
 
@@ -289,3 +310,127 @@ def test_closed_diagnostic_sink_never_breaks_controls(controller, tmp_path):
         assert result(await call(controller, "status"))["enabled"] is True
 
     asyncio.run(run())
+
+
+def test_default_file_replaces_old_snapshot_and_stays_private_and_bounded(capsys):
+    path = default_log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(SECRET)
+    if os.name != "nt":
+        path.parent.chmod(0o777)
+        path.chmod(0o666)
+    recorder = diagnostics.AdapterDiagnostics()
+    recorder.emit("entry", **diagnostics.argument_shape(["app-server", "--stdio", PRIVATE_PATH]))
+    first = path.read_text()
+    assert [row["sequence"] for row in records(io.StringIO(first))] == [1]
+    recorder.emit("dispatch", mode="session")
+    second = path.read_text()
+    assert second.startswith(first)
+    assert [row["sequence"] for row in records(io.StringIO(second))] == [1, 2]
+    for _ in range(100):
+        recorder.emit("tool_call", action="status", ownership="adapter", success=True)
+    text = path.read_text()
+    rows = records(io.StringIO(text))
+    assert len(rows) == 64
+    assert [row["sequence"] for row in rows] == list(range(1, 65))
+    assert rows[-1] == {"event": "limit", "sequence": 64}
+    assert len(path.read_bytes()) <= 64 * 2048
+    for forbidden in (SECRET, PRIVATE_PATH, str(path)):
+        assert forbidden not in text
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+
+
+def test_default_retention_keeps_sixteen_newest_numeric_regular_logs(capsys):
+    path = default_log_path()
+    directory = path.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    old = []
+    for pid in (pid for pid in range(1, 22) if pid != os.getpid()):
+        if len(old) == 20:
+            break
+        candidate = directory / f"adapter-{pid}.log"
+        candidate.write_text(PREFIX_LINE)
+        os.utime(candidate, (len(old) + 1, len(old) + 1))
+        old.append(candidate)
+    foreign = {"adapter-not-a-pid.log", "other.log", "adapter-12.log.bak"}
+    for name in foreign:
+        (directory / name).write_text(SECRET)
+    numeric_directory = directory / "adapter-999999999.log"
+    numeric_directory.mkdir()
+    diagnostics.AdapterDiagnostics().emit("entry")
+    expected = {
+        path.name,
+        *(candidate.name for candidate in old[-15:]),
+        *foreign,
+        numeric_directory.name,
+    }
+    assert {candidate.name for candidate in directory.iterdir()} == expected
+    for name in foreign:
+        assert (directory / name).read_text() == SECRET
+    assert numeric_directory.is_dir()
+    assert len(records(io.StringIO(path.read_text()))) == 1
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+
+
+def test_injected_stream_never_creates_a_default_file():
+    stream = io.StringIO()
+    recorder = diagnostics.AdapterDiagnostics(stream)
+    recorder.emit("entry")
+    assert records(stream)[0]["event"] == "entry"
+    assert not default_log_path().exists()
+
+
+@pytest.mark.parametrize("failure", ["mkdir", "write", "list", "unlink"])
+def test_default_storage_failures_never_change_controls_or_emit_stderr(
+    controller, tmp_path, monkeypatch, capsys, failure
+):
+    directory = default_log_path().parent
+    controller.diagnostics = diagnostics.AdapterDiagnostics()
+    if failure == "mkdir":
+        directory.write_text(SECRET)
+    elif failure == "write":
+        native_write = diagnostics.config_io.atomic_write_text
+
+        def write(path, text):
+            if path.parent == directory:
+                raise PermissionError(SECRET)
+            return native_write(path, text)
+
+        monkeypatch.setattr(diagnostics.config_io, "atomic_write_text", write)
+    elif failure == "list":
+        native_iterdir = Path.iterdir
+
+        def iterdir(path):
+            if path == directory:
+                raise OSError(SECRET)
+            return native_iterdir(path)
+
+        monkeypatch.setattr(Path, "iterdir", iterdir)
+    else:
+        directory.mkdir()
+        for pid in range(10000, 10020):
+            (directory / f"adapter-{pid}.log").write_text(PREFIX_LINE)
+        native_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path.parent == directory and path.suffix == ".log":
+                raise PermissionError(SECRET)
+            return native_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+
+    async def run():
+        await start(controller, tmp_path)
+        controls = desktop.thread_controls(controller.root, ROOT)
+        before = controls.read_bytes()
+        assert result(await call(controller, "status"))["enabled"] is True
+        assert controls.read_bytes() == before
+
+    asyncio.run(run())
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""

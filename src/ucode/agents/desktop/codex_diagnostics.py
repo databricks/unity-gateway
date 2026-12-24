@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import json
-import sys
+import os
+import re
+import stat
 import threading
+from pathlib import Path
 from typing import TextIO
 
+from ucode import config_io
 from ucode.codex_args import codex_command_index
 
 PREFIX = "UG_CODEX_DESKTOP_ADAPTER "
 MAX_RECORDS = 64
 MAX_RECORD_BYTES = 2048
+MAX_FILES = 16
+_LOG_NAME = re.compile(r"adapter-[0-9]+\.log")
 EVENTS = frozenset(
     {
         "entry",
@@ -118,6 +124,41 @@ class AdapterDiagnostics:
         self.stream = stream
         self.count = 0
         self.lock = threading.Lock()
+        self.lines: list[str] = []
+
+    def _write_file(self) -> None:
+        try:
+            directory = config_io.APP_DIR / "codex-desktop"
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if directory.is_symlink():
+                return
+            if os.name != "nt":
+                directory.chmod(0o700)
+            path = directory / f"adapter-{os.getpid()}.log"
+            if path.is_symlink():
+                return
+            config_io.atomic_write_text(path, "".join(self.lines))
+            self._prune(directory, path)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _prune(directory: Path, current: Path) -> None:
+        older = []
+        for path in directory.iterdir():
+            if path == current or _LOG_NAME.fullmatch(path.name) is None:
+                continue
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                older.append((info.st_mtime_ns, path.name, path))
+        for _, _, path in sorted(older, reverse=True)[MAX_FILES - 1 :]:
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
     def emit(self, event: str, **fields: object) -> None:
         if not isinstance(event, str) or event not in EVENTS:
@@ -134,9 +175,12 @@ class AdapterDiagnostics:
             line = PREFIX + json.dumps(row, ensure_ascii=True, separators=(",", ":"))
             if len((line + "\n").encode("utf-8")) > MAX_RECORD_BYTES:
                 return
+            self.lines.append(line + "\n")
+            if self.stream is None:
+                self._write_file()
+                return
             try:
-                stream = self.stream if self.stream is not None else sys.stderr
-                stream.write(line + "\n")
-                stream.flush()
+                self.stream.write(line + "\n")
+                self.stream.flush()
             except (OSError, RuntimeError, ValueError):
                 pass

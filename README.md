@@ -1565,6 +1565,9 @@ the override. Native macOS and Windows UI validation remains required for each
 pinned build. Project `.codex/config.toml` overrides and static
 `responses_api_metadata.smart_router_state` settings must be removed before
 using this integration, because UG cannot safely verify their attribution.
+Adapter diagnostics stay in private `.ucode/codex-desktop/adapter-<pid>.log` files
+under your home directory. UG retains at most 16 files with 64 fixed metadata
+records each; these records exclude prompts, argument values and credentials.
 
 When the workspace enables `smart_routing.enabled` for Codex, `ug configure` turns on
 subagent routing for the direct Databricks gateway. An MDM deployment with

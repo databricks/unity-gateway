@@ -210,6 +210,41 @@ def test_adapter_startup_diagnostics_survive_log_tail(diagnostic_app):
     assert report["adapter_diagnostics"]["records"] == [entry]
 
 
+def test_adapter_file_records_survive_absent_gui_stderr(diagnostic_app, tmp_path):
+    app = diagnostic_app
+    app.session.home = tmp_path / "home"
+    directory = app.session.home / ".ucode/codex-desktop"
+    directory.mkdir(parents=True)
+    entry = {"event": "dispatch", "sequence": 2, "mode": "session"}
+    (directory / "adapter-123.log").write_text(
+        macos_app.CODEX_ADAPTER_LOG_PREFIX + json.dumps(entry)
+    )
+
+    with app:
+        pass
+
+    report = json.loads((app.session.artifacts / "chatgpt-adapter-diagnostics.json").read_text())
+    assert report["processes"][0]["pid"] == 123
+    assert report["processes"][0]["records"] == [entry]
+
+
+def test_adapter_capture_storage_error_preserves_ui_failure(diagnostic_app, tmp_path, monkeypatch):
+    app = diagnostic_app
+    app.session.home = tmp_path / "home"
+    record = app.session.record
+
+    def fail_adapter_record(name, value):
+        if name.endswith("adapter-diagnostics.json"):
+            raise OSError("diagnostic storage unavailable")
+        record(name, value)
+
+    monkeypatch.setattr(app.session, "record", fail_adapter_record)
+
+    with pytest.raises(AssertionError, match="primary UI failure"):
+        with app:
+            raise AssertionError("primary UI failure")
+
+
 def test_adapter_diagnostics_extract_escaped_metadata_without_surrounding_log_text():
     entry = {"event": "dispatch", "sequence": 2, "mode": "session", "command_index": 2}
     wrapped = json.dumps(

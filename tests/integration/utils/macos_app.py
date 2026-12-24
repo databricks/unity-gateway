@@ -4,6 +4,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import subprocess
 import time
 from collections import deque
@@ -120,6 +121,40 @@ def codex_adapter_diagnostics(log: str) -> dict:
     }
 
 
+def codex_adapter_file_diagnostics(home: Path) -> dict:
+    directory = home / ".ucode/codex-desktop"
+    report = {"processes": [], "read_errors": 0, "truncated": False}
+    if not directory.is_dir():
+        return report
+    if not directory.resolve().is_relative_to(home.resolve()):
+        return {**report, "outside_home": True}
+    candidates = []
+    for path in directory.glob("adapter-*.log"):
+        match = re.fullmatch(r"adapter-([0-9]{1,16})\.log", path.name)
+        if match is None or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            candidates.append((path.stat().st_mtime_ns, path, int(match[1])))
+        except OSError:
+            report["read_errors"] += 1
+    report["truncated"] = len(candidates) > 16
+    for _, path, pid in sorted(candidates, reverse=True)[:16]:
+        try:
+            with path.open("rb") as stream:
+                data = stream.read(64 * 2048 + 1)
+        except OSError:
+            report["read_errors"] += 1
+            continue
+        report["processes"].append(
+            {
+                "pid": pid,
+                "file_truncated": len(data) > 64 * 2048,
+                **codex_adapter_diagnostics(data[: 64 * 2048].decode("utf-8", errors="replace")),
+            }
+        )
+    return report
+
+
 def matches(row: list[str], role: str, label: str | None) -> bool:
     """True when an AX row is a ``role`` element whose title, description or value is ``label``.
 
@@ -179,6 +214,12 @@ class MacApp:
                 f"{self.name}-log.json",
                 {"log": log[-20000:], "adapter_diagnostics": codex_adapter_diagnostics(log)},
             )
+            if home := getattr(self.session, "home", None):
+                with suppress(OSError, RuntimeError, ValueError):
+                    self.session.record(
+                        f"{self.name}-adapter-diagnostics.json",
+                        codex_adapter_file_diagnostics(home),
+                    )
 
     def _observe(self, event: str, **fields) -> None:
         # Diagnostics must not replace a UI/process failure, even when storage is unavailable.

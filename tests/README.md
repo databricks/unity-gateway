@@ -30,6 +30,10 @@ context and uncorrelated tool output from the diagnostic projection.
 MacApp retains validated adapter startup metadata from the complete app log before
 truncating ordinary log text. Schema checks reject arbitrary strings, nested values
 and unknown fields; counts remain bounded across multiple adapter invocations.
+It also captures validated normal adapter log files, bounded by process count and
+bytes, without exporting raw contents or following external symlinks. File capture
+still works when Desktop does not forward child stderr; storage errors preserve
+the original UI failure.
 Pinned executable-selection diagnostics read only app-bundle plaintext references.
 Runtime-override context includes a bounded following code section so selection
 helpers beyond the variable definition remain observable. Process capture runs

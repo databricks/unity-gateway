@@ -2438,6 +2438,9 @@ bundle and descendant process argument shape. They exclude argument values and
 environment, and do not substitute for correlated native command receipts.
 Snapshots run before baseline and after baseline success or failure. Static
 runtime-override context stays bounded to the installed app's plaintext code.
+The macOS harness reads only bounded numeric adapter log files under the isolated
+home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
+per-process results. Raw logs and unrelated files are not archived.
 The adapter recognizes app-server after global Codex options; native tests still
 require actual tool calls/results rather than process shape alone.
 

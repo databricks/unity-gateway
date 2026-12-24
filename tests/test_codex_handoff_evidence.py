@@ -9,6 +9,7 @@ from tests.integration.utils.codex_handoff import (
     bundled_executable_selection,
     process_handoff_metadata,
 )
+from tests.integration.utils.macos_app import codex_adapter_file_diagnostics
 
 
 def test_pinned_bundle_selection_reads_plaintext_references_without_executing(tmp_path):
@@ -90,3 +91,54 @@ def test_bundle_selection_never_reads_user_files_outside_resources(tmp_path, lin
 
     assert evidence["sources"] == []
     assert "private-user-data" not in json.dumps(evidence)
+
+
+def test_adapter_file_capture_exports_only_validated_metadata(tmp_path):
+    directory = tmp_path / ".ucode/codex-desktop"
+    directory.mkdir(parents=True)
+    entry = {"event": "entry", "sequence": 1, "argument_count": 6}
+    lines = [
+        "private-unrelated-text",
+        "UG_CODEX_DESKTOP_ADAPTER " + json.dumps(entry),
+        'UG_CODEX_DESKTOP_ADAPTER {"event":"entry","sequence":2,"secret":"private-value"}',
+    ]
+    (directory / "adapter-123.log").write_text("\n".join(lines))
+    (directory / "credentials.json").write_text("private-credentials")
+    (directory / "adapter-user.log").write_text("private-user")
+
+    report = codex_adapter_file_diagnostics(tmp_path)
+
+    assert len(report["processes"]) == 1
+    assert report["processes"][0]["pid"] == 123
+    assert report["processes"][0]["records"] == [entry]
+    assert report["processes"][0]["invalid_count"] == 1
+    assert "private-" not in json.dumps(report)
+
+
+def test_adapter_file_capture_bounds_processes_and_file_size(tmp_path):
+    directory = tmp_path / ".ucode/codex-desktop"
+    directory.mkdir(parents=True)
+    for pid in range(17):
+        (directory / f"adapter-{pid}.log").write_text("x" * (64 * 2048 + 1))
+
+    report = codex_adapter_file_diagnostics(tmp_path)
+
+    assert report["truncated"] is True
+    assert len(report["processes"]) == 16
+    assert all(row["file_truncated"] for row in report["processes"])
+    assert all(row["records"] == [] for row in report["processes"])
+
+
+@pytest.mark.parametrize("link", [False, True] if os.name != "nt" else [False])
+def test_adapter_file_capture_does_not_follow_external_files(tmp_path, link):
+    home = tmp_path / "home"
+    directory = home / ".ucode/codex-desktop"
+    directory.mkdir(parents=True)
+    outside = tmp_path / "private.log"
+    outside.write_text('UG_CODEX_DESKTOP_ADAPTER {"event":"entry","sequence":1}')
+    if link:
+        (directory / "adapter-123.log").symlink_to(outside)
+
+    report = codex_adapter_file_diagnostics(home)
+
+    assert report["processes"] == []
