@@ -2608,6 +2608,11 @@ no PR event triggers it, and a failure is a red scheduled run that no PR sees.
 
 ### Advisory tests
 
+The Windows VS Code advisory job uses the managed public Windows runner for schedules
+and manual dispatches from `main`, with internal Python/npm proxies. Other refs retain
+the GitHub-hosted runner. Workflow contracts check this selection; live runs must also
+verify the managed image's desktop and network capabilities.
+
 Use `@pytest.mark.advisory` to keep a flaky integration test's assertions while moving
 its cases out of required CI. `scripts/run_integration.py` deselects the marker from
 every `-m` expression that does not name it; the scheduled advisory workflow selects

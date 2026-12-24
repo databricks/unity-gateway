@@ -19,6 +19,7 @@ import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1726,6 +1727,12 @@ def _workflow(name):
     return (Path(__file__).parent.parent / ".github/workflows" / name).read_text()
 
 
+def _evaluate_workflow_expression(expression, **context):
+    expression = expression.strip().removeprefix("${{").removesuffix("}}")
+    expression = " ".join(expression.replace("&&", " and ").replace("||", " or ").split())
+    return eval(expression, {"__builtins__": {}}, {"fromJSON": json.loads, **context})
+
+
 def test_fork_integration_runs_only_authorized_pr_heads():
     workflow = _workflow("fork-integration.yml")
     authorize = workflow.split("\n  authorize:\n", 1)[1].split("\n  reject:\n", 1)[0]
@@ -2740,8 +2747,6 @@ def test_security_gate_supports_required_workflow_events():
     ],
 )
 def test_security_gate_runner_and_token_respect_event_trust(event_name, head_repo, hosted, waits):
-    from types import SimpleNamespace
-
     workflow = _workflow("security-gate.yml")
     runner = re.search(r"runs-on: >-\n(.*?)\n    timeout-minutes:", workflow, re.S)[1]
     token = re.search(r"GH_TOKEN: (.*)", workflow)[1]
@@ -2758,12 +2763,7 @@ def test_security_gate_runner_and_token_respect_event_trust(event_name, head_rep
         ),
     )
 
-    def evaluate(expression):
-        expression = expression.strip().removeprefix("${{").removesuffix("}}")
-        expression = " ".join(expression.replace("&&", " and ").replace("||", " or ").split())
-        return eval(expression, {"__builtins__": {}}, {"github": github, "fromJSON": json.loads})
-
-    assert evaluate(runner) == (
+    assert _evaluate_workflow_expression(runner, github=github) == (
         "ubuntu-latest"
         if hosted
         else {
@@ -2771,8 +2771,8 @@ def test_security_gate_runner_and_token_respect_event_trust(event_name, head_rep
             "labels": "linux-ubuntu-latest-public-2core-8gb",
         }
     )
-    assert evaluate(token) == ("" if hosted else "test-token")
-    assert evaluate(condition) == waits
+    assert _evaluate_workflow_expression(token, github=github) == ("" if hosted else "test-token")
+    assert _evaluate_workflow_expression(condition, github=github) == waits
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the report step runs bash on Linux")
@@ -3554,7 +3554,7 @@ def test_vscode_lane_pins_vscode_and_copilot_and_blocks_the_gate():
     ) in action
     assert "vscode" in _cujs_needs()
     windows = _advisory_jobs()["vscode-windows"]
-    assert "runs-on: windows-latest" in windows
+    assert '"labels":"windows-latest-public-4core-16gb"' in windows
     assert "AGENT: vscode" in windows
     assert "TEST_MARKER: live and vscode" in windows
     assert "needs: workspace" in windows
@@ -4626,6 +4626,31 @@ def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
     for name, job in advisory.items():
         assert LIVE_STEPS_USE in job or name == "workspace", name
         assert not re.search(r"(?m)^    continue-on-error:", job), name
+
+
+@pytest.mark.parametrize(
+    ("event", "ref", "managed"),
+    [
+        ("schedule", "refs/heads/main", True),
+        ("workflow_dispatch", "refs/heads/main", True),
+        ("workflow_dispatch", "refs/heads/feature", False),
+        ("pull_request", "refs/pull/42/merge", False),
+        ("merge_group", "refs/heads/gh-readonly-queue/main/pr-42", False),
+        ("issue_comment", "refs/heads/main", False),
+    ],
+)
+def test_windows_advisory_runner_requires_a_main_schedule_or_dispatch(event, ref, managed):
+    job = _advisory_jobs()["vscode-windows"]
+    expression = re.search(r"runs-on: >-\n(.*?)\n    timeout-minutes:", job, re.S)[1]
+    github = SimpleNamespace(event_name=event, ref=ref)
+    assert _evaluate_workflow_expression(expression, github=github) == (
+        {
+            "group": "databricks-ghec-public-repos-runner-group-small",
+            "labels": "windows-latest-public-4core-16gb",
+        }
+        if managed
+        else "windows-latest"
+    )
 
 
 def test_no_pr_triggered_workflow_selects_the_flaky_tail():
