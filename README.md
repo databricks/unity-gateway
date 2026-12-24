@@ -1552,6 +1552,9 @@ reads effective state and saved validation failures without changing settings
 or validating. Each chat has its own controls. The command turn retains its
 starting attribution; the next user turn and newly spawned children reflect
 the selected state. Earlier work and the parent model remain unchanged.
+Desktop keeps ownership of notification, MCP and interface settings. Session
+binding checks protect routing configuration and permissions without treating
+unrelated native setting updates as a workspace change.
 
 This launch uses Desktop's undocumented `CODEX_CLI_PATH` executable override and
 requires a bundled runtime exposing native dynamic tools and

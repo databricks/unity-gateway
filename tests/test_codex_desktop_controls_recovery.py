@@ -1,6 +1,7 @@
 """Desktop adapter recovery keeps unrelated native traffic and ownership intact."""
 
 import asyncio
+import copy
 import json
 import os
 import queue
@@ -23,8 +24,9 @@ from tests.test_codex_desktop_controls import (
 from tests.test_codex_desktop_controls import (
     controller as controller,
 )
-from ucode import cli
+from ucode import cli, config_io, databricks
 from ucode.agents.desktop import codex_app_server as desktop
+from ucode.agents.desktop.codex_routing import _configuration as native_configuration
 
 
 class Bridge:
@@ -323,22 +325,39 @@ def test_capability_probe_timeout_is_an_actionable_cli_error(tmp_path, monkeypat
         {"hooks": {"PreToolUse": []}},
         {"responses_api_metadata": {"smart_router_state": "off"}},
         {"model_catalog_json": "/other/catalog.json"},
+        {"profile": "foreign"},
+        {"profiles": {"foreign": {"model_provider": "foreign"}}},
+        {"features": {"hooks": False}},
+        {"allow_managed_hooks_only": True},
+        {"permissions": {"network": {"enabled": True}}},
+        {"approval_policy": "never"},
+        {"sandbox_mode": "danger-full-access"},
+        {"sandbox_workspace_write": {"network_access": True}},
     ],
 )
+@pytest.mark.parametrize("boundary", ["thread-start", "next-turn"])
 def test_native_binding_changes_still_refuse_without_mutation(
-    controller, tmp_path, monkeypatch, change
+    controller, tmp_path, monkeypatch, change, boundary
 ):
     async def run():
         await start(controller, tmp_path)
         controls = desktop.thread_controls(controller.root, ROOT)
         before = controls.read_bytes()
+        directories = set(controller.root.iterdir())
         changed = {**controller.settings, **change}
         monkeypatch.setattr(
             desktop.codex_routing, "_configuration", lambda *a, **k: (changed, ["child"], False)
         )
-        with pytest.raises(ValueError, match="settings changed"):
-            await turn(controller, "work")
+        with pytest.raises(ValueError, match="settings changed") as caught:
+            if boundary == "thread-start":
+                await start(controller, tmp_path, OTHER)
+            else:
+                await turn(controller, "work")
+        assert desktop.error_reason(caught.value) == "settings_changed"
+        assert (await call(controller, "status"))["success"] is False
         assert controls.read_bytes() == before
+        assert set(controller.root.iterdir()) == directories
+        assert set(controller.threads) == {ROOT}
 
     asyncio.run(run())
 
@@ -440,6 +459,100 @@ def test_project_provider_override_added_after_start_is_still_rejected(controlle
         before = controls.read_bytes()
         with pytest.raises(ValueError, match="project Codex provider overrides"):
             await turn(controller, "work")
+        assert controls.read_bytes() == before
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change_before", ["thread-start", "next-turn"])
+def test_native_notification_mcp_and_unrelated_writes_keep_thread_controls_working(
+    controller, tmp_path, monkeypatch, change_before
+):
+    home = tmp_path / ".codex"
+    native = home / "config.toml"
+    settings = {
+        "model_provider": "Databricks",
+        "model": "parent-model",
+        "approval_policy": "on-request",
+        "sandbox_mode": "workspace-write",
+        "model_providers": {
+            "Databricks": {
+                "base_url": databricks.build_tool_base_url("codex", controller.state["workspace"])
+            }
+        },
+    }
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    config_io.write_toml_file(native, settings)
+    controller.settings = native_configuration(controller.state, {}, resolved_models=["child"])[0]
+    original_settings = copy.deepcopy(controller.settings)
+    monkeypatch.setattr(desktop.codex_routing, "_configuration", native_configuration)
+
+    async def run():
+        if change_before == "next-turn":
+            await start(controller, tmp_path)
+        changed = {
+            **settings,
+            "notify": ["native-notification", "private-notification-argument"],
+            "mcp_servers": {"native-server": {"command": "private-server-command"}},
+            "native_unrelated_preference": {"private-root-key": "private-value"},
+            "personality": "friendly",
+            "tui": {"notifications": True},
+        }
+        config_io.write_toml_file(native, changed)
+        native_before = (native.read_bytes(), native.stat().st_mtime_ns)
+        if change_before == "thread-start":
+            request = await start(
+                controller,
+                tmp_path,
+                params={"model": "parent-model", "approvalPolicy": "on-request"},
+            )
+            assert request["params"]["model"] == "parent-model"
+            assert request["params"]["approvalPolicy"] == "on-request"
+            assert ROOT in controller.threads
+        controls = desktop.thread_controls(controller.root, ROOT)
+        before = controls.read_bytes()
+        request = await turn(controller, "$smart-router status")
+        assert request["params"]["responsesapiClientMetadataPatch"] == {"smart_router_state": "on"}
+        assert result(await call(controller, "status"))["enabled"] is True
+        assert "model" not in request["params"]
+        followup = await turn(controller, "continue work", turn_id="followup")
+        assert "model" not in followup["params"]
+        assert controls.read_bytes() == before
+        assert (native.read_bytes(), native.stat().st_mtime_ns) == native_before
+        assert controller.settings == original_settings
+        changed["model_providers"]["Databricks"]["base_url"] = "https://foreign.example.com"
+        config_io.write_toml_file(native, changed)
+        invalid_native = (native.read_bytes(), native.stat().st_mtime_ns)
+        with pytest.raises(RuntimeError, match="configure --agents codex"):
+            await turn(controller, "work after provider changed", turn_id="invalid-provider")
+        assert controls.read_bytes() == before
+        assert (native.read_bytes(), native.stat().st_mtime_ns) == invalid_native
+        assert controller.settings == original_settings
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["workspace", "policy"])
+def test_workspace_or_managed_policy_changes_still_refuse_turn_and_status(
+    controller, tmp_path, monkeypatch, change
+):
+    async def run():
+        await start(controller, tmp_path)
+        controls = desktop.thread_controls(controller.root, ROOT)
+        before = controls.read_bytes()
+        if change == "workspace":
+            changed = {**controller.state, "workspace": "https://other.example.com"}
+            monkeypatch.setattr(desktop.codex_routing, "_desktop_state", lambda: changed)
+        else:
+            monkeypatch.setattr(
+                desktop.managed_config,
+                "load_managed_state",
+                lambda _: {"enabled_agents": {"codex": {"smart_routing": {"enabled": False}}}},
+            )
+        with pytest.raises(ValueError, match="workspace changed") as caught:
+            await turn(controller, "work after binding changed")
+        assert desktop.error_reason(caught.value) == "workspace_changed"
+        assert (await call(controller, "status"))["success"] is False
         assert controls.read_bytes() == before
 
     asyncio.run(run())

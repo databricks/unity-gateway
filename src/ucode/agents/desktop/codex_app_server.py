@@ -45,7 +45,23 @@ NATIVE_CLI_ENV = "UG_CODEX_DESKTOP_NATIVE_CLI"
 SESSION_ROOT_ENV = "UG_CODEX_DESKTOP_SESSION_ROOT"
 _ATTRIBUTION_KEYS = frozenset({"smart_router_state", "smart_router_recipe_name"})
 _THREAD_METHODS = frozenset({"thread/start", "thread/resume", "thread/fork"})
-_MUTABLE_NATIVE_PREFERENCES = frozenset({"model", "model_reasoning_effort", "notice", "projects"})
+_BINDING_SETTINGS = frozenset(
+    {
+        "model_provider",
+        "model_providers",
+        "profile",
+        "profiles",
+        "hooks",
+        "model_catalog_json",
+        "responses_api_metadata",
+        "features",
+        "allow_managed_hooks_only",
+        "permissions",
+        "approval_policy",
+        "sandbox_mode",
+        "sandbox_workspace_write",
+    }
+)
 CLIENT_DRAIN_TIMEOUT_SECONDS = 5
 
 
@@ -189,13 +205,9 @@ class DesktopControls:
                 "The configured workspace changed. Quit Desktop and relaunch with ug.",
             )
         current, _, _ = codex_routing._configuration(state, policy, resolved_models=self.models)
-        current_binding = {
-            key: value for key, value in current.items() if key not in _MUTABLE_NATIVE_PREFERENCES
-        }
+        current_binding = {key: value for key, value in current.items() if key in _BINDING_SETTINGS}
         launch_binding = {
-            key: value
-            for key, value in self.settings.items()
-            if key not in _MUTABLE_NATIVE_PREFERENCES
+            key: value for key, value in self.settings.items() if key in _BINDING_SETTINGS
         }
         if current_binding != launch_binding:
             for key in dict.fromkeys((*current_binding, *launch_binding)):

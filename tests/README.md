@@ -37,6 +37,9 @@ the original UI failure.
 Preflight failures retain only approved reason codes and known root-setting
 labels, without exception text or configuration values. Baseline failures also
 capture the visible UI while the app remains open.
+Binding regressions cover native notification, MCP and unrelated settings writes,
+while provider, hook, catalog, attribution, permission and policy changes still
+refuse before routing state or pending thread ownership changes.
 Pinned executable-selection diagnostics read only app-bundle plaintext references.
 Runtime-override context includes a bounded following code section so selection
 helpers beyond the variable definition remain observable. Process capture runs

@@ -550,11 +550,29 @@ def test_workspace_binding_guard_has_fixed_reason(controller, monkeypatch, chang
         "analytics",
         "check_for_update_on_startup",
         "notify",
+        "allow_managed_hooks_only",
         SECRET,
     ],
 )
 def test_settings_guard_records_only_changed_root_label(controller, monkeypatch, setting, capsys):
-    current = {**copy.deepcopy(controller.settings), setting: {PRIVATE_PATH: SECRET}}
+    critical = setting in {
+        "features",
+        "model_provider",
+        "model_providers",
+        "model_catalog_json",
+        "hooks",
+        "responses_api_metadata",
+        "approval_policy",
+        "sandbox_mode",
+        "sandbox_workspace_write",
+        "permissions",
+        "profile",
+        "profiles",
+        "allow_managed_hooks_only",
+    }
+    root = setting if critical else "model_providers"
+    value = {PRIVATE_PATH: SECRET} if critical else {setting: {PRIVATE_PATH: SECRET}}
+    current = {**copy.deepcopy(controller.settings), root: value}
     monkeypatch.setattr(
         desktop.codex_routing, "_configuration", lambda *a, **k: (current, ["child"], False)
     )
@@ -567,7 +585,7 @@ def test_settings_guard_records_only_changed_root_label(controller, monkeypatch,
     assert len(rows) == 1
     assert rows[0]["error_reason"] == "settings_changed"
     assert rows[0]["error_kind"] == "value"
-    assert rows[0]["setting"] == ("other" if setting == SECRET else setting)
+    assert rows[0]["setting"] == ("other" if root == "allow_managed_hooks_only" else root)
     assert controller.pending == controller.threads == {}
     for private in (PRIVATE_PATH, SECRET, str(controller.root)):
         assert private not in text
@@ -589,6 +607,9 @@ def test_settings_changes_preserve_missing_none_and_mutable_preference_semantics
         "model_reasoning_effort": SECRET,
         "notice": SECRET,
         "projects": {PRIVATE_PATH: SECRET},
+        "personality": PRIVATE_PATH,
+        "mcp_servers": {SECRET: {"command": PRIVATE_PATH}},
+        SECRET: PRIVATE_PATH,
     }
     del current["hooks"]
     monkeypatch.setattr(
@@ -608,18 +629,22 @@ def test_settings_changes_preserve_missing_none_and_mutable_preference_semantics
 
 
 def test_many_private_setting_changes_obey_existing_process_budget(controller, monkeypatch):
-    current = {**controller.settings, **{f"{SECRET}-{index}": PRIVATE_PATH for index in range(100)}}
+    current = {
+        **controller.settings,
+        "model_providers": {f"{SECRET}-{index}": PRIVATE_PATH for index in range(100)},
+    }
     monkeypatch.setattr(
         desktop.codex_routing, "_configuration", lambda *a, **k: (current, ["child"], False)
     )
-    with pytest.raises(ValueError) as caught:
-        controller.check_binding()
-    assert diagnostics.error_reason(caught.value) == "settings_changed"
+    for _ in range(100):
+        with pytest.raises(ValueError) as caught:
+            controller.check_binding()
+        assert diagnostics.error_reason(caught.value) == "settings_changed"
     text = default_log_path().read_text()
     rows = records(io.StringIO(text))
     assert len(rows) == 64
     assert rows[-1] == {"event": "limit", "sequence": 64}
-    assert all(row["setting"] == "other" for row in rows[:-1])
+    assert all(row["setting"] == "model_providers" for row in rows[:-1])
     assert SECRET not in text
     assert PRIVATE_PATH not in text
 
