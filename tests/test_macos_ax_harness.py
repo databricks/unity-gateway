@@ -399,3 +399,50 @@ def test_lifecycle_drops_private_text_in_known_metadata_keys(diagnostic_app, mon
     tree = json.loads(text)["events"][1]
     assert tree["hidden"] is None
     assert tree["running_application"] is True
+
+
+def test_reveal_reopens_this_process_and_records_it(diagnostic_app, tmp_path):
+    app = diagnostic_app
+    app.bundle = tmp_path / "ChatGPT.app"
+
+    with app:
+        app.reveal()
+
+    reveal = app.session.runs[-1]
+    assert reveal["argv"] == [str(tmp_path / "macos-ax"), "reveal", "1813", str(app.bundle)]
+    events = json.loads((app.session.artifacts / "chatgpt-lifecycle.json").read_text())["events"]
+    assert [event["event"] for event in events] == ["launch", "reveal", "exit"]
+    assert events[1]["helper_returncode"] == 0
+
+
+def test_failed_reveal_is_recorded_before_it_fails(diagnostic_app, tmp_path):
+    app = diagnostic_app
+    app.bundle = tmp_path / "ChatGPT.app"
+    app.session.run = lambda *args, **kwargs: SimpleNamespace(
+        returncode=1, stdout="", stderr="Reopen started a second instance, PID 7"
+    )
+
+    with pytest.raises(AssertionError, match="second instance"):
+        with app:
+            app.reveal()
+
+    events = json.loads((app.session.artifacts / "chatgpt-lifecycle.json").read_text())["events"]
+    assert [event["event"] for event in events] == ["launch", "reveal", "exit"]
+    assert events[1]["helper_returncode"] == 1
+
+
+def test_timed_out_reveal_is_recorded_and_keeps_its_error(diagnostic_app, tmp_path):
+    app = diagnostic_app
+    app.bundle = tmp_path / "ChatGPT.app"
+
+    def timed_out(*args, **kwargs):
+        raise AssertionError("Command exceeded 60s")
+
+    with pytest.raises(AssertionError, match="exceeded 60s"):
+        with app:
+            app.session.run = timed_out
+            app.reveal()
+
+    events = json.loads((app.session.artifacts / "chatgpt-lifecycle.json").read_text())["events"]
+    assert [event["event"] for event in events] == ["launch", "reveal", "exit"]
+    assert events[1]["helper_returncode"] is None
