@@ -3113,8 +3113,9 @@ def claude_hook_output(
 ) -> dict | None:
     """Claude hook output for ``context``; a reminder or None when the model already has it.
 
-    Each copy stays in the conversation until compaction, so a prompt repeats the context only
-    when the transcript shows this exact context was not delivered since the last compaction.
+    Each copy stays in the conversation until compaction, so a prompt or a mid-turn skill load
+    repeats the context only when the transcript shows this exact context was not delivered
+    since the last compaction.
     With ``remind``, the prompt gets a one-line reminder instead, which keeps nudging the root
     to delegate. The id line survives the 2K preview Claude keeps of hook output over its
     10,000-character cap; the reminder's marker never counts as a delivery.
@@ -3124,7 +3125,7 @@ def claude_hook_output(
     """
     event = payload.get("hook_event_name")
     context_id = hashlib.sha256(context.encode("utf-8")).hexdigest()[:12]
-    if event == "UserPromptSubmit" and context_id == _delivered_context_id(
+    if event in ("UserPromptSubmit", "PostToolUse") and context_id == _delivered_context_id(
         payload.get("transcript_path")
     ):
         if remind:

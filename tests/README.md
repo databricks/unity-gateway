@@ -328,6 +328,8 @@ verify subscription credential and provider isolation, default user-scope and MC
 provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
 The three launch modes share provider-catalog coverage; one subagent case also checks the
 managed static catalog.
+An installed skill loaded mid-turn gets the orchestrator's installed-skill context once per
+conversation since the last compaction, and nothing while the orchestrator is off.
 These use controlled transport and process boundaries; they do not establish live inference.
 Executable lookup is stubbed in these launcher cases so Windows unit runs need no installed
 Claude binary; native Windows executable resolution is covered in `test_agent_claude.py`.

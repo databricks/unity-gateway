@@ -4215,6 +4215,60 @@ class TestInstalledSkillYield:
             other = {**skill_done, "tool_input": {"skill": skill}}
             assert orchestrator.hook_output(other, agent=AGENT_CLAUDE) is None
 
+    def test_repeated_skill_load_delivers_the_context_once(self, skill_session, monkeypatch):
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+        path = skill_session / "t.jsonl"
+        transcript = _write_lines(path, _user_line("benchmark it"), _skill_call(_INSTALLED_SKILL))
+        skill_done = {
+            "session_id": "s1",
+            "cwd": str(skill_session),
+            "transcript_path": str(transcript),
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Skill",
+            "tool_input": {"skill": _INSTALLED_SKILL},
+        }
+        first = orchestrator.hook_output(skill_done, agent=AGENT_CLAUDE)
+        delivered = first["hookSpecificOutput"]["additionalContext"]
+        assert orchestrator.CONTEXT_ID_PREFIX in delivered
+        # Claude records the delivered context; a second load in the turn must not repeat it.
+        attachment = {
+            "type": "attachment",
+            "attachment": {
+                "type": "hook_additional_context",
+                "hookEvent": "PostToolUse",
+                "content": [delivered],
+            },
+        }
+        again = _skill_call(_INSTALLED_SKILL)
+        chain = (_user_line("benchmark it"), _skill_call(_INSTALLED_SKILL), attachment, again)
+        _write_lines(
+            path,
+            *(
+                {**entry, "uuid": f"e{i}", "parentUuid": f"e{i - 1}" if i else None}
+                for i, entry in enumerate(chain)
+            ),
+        )
+        assert orchestrator.hook_output(skill_done, agent=AGENT_CLAUDE) is None
+
+    def test_skill_load_is_silent_when_the_orchestrator_is_off(self, skill_session, monkeypatch):
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+        # The fixture forces the gate on; restore its env-driven feature check.
+        monkeypatch.setattr(
+            orchestrator,
+            "enabled",
+            lambda *args, agent: orchestrator.feature_enabled(os.environ, agent=agent),
+        )
+        transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
+        skill_done = {
+            "session_id": "s1",
+            "cwd": str(skill_session),
+            "transcript_path": str(transcript),
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Skill",
+            "tool_input": {"skill": _INSTALLED_SKILL},
+        }
+        assert orchestrator.hook_output(skill_done, agent=AGENT_CLAUDE) is None
+
     def test_installed_skill_denies_ug_routed_spawns(self, skill_session, monkeypatch):
         transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
         resolve = Mock(return_value=None)
