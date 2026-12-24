@@ -2,11 +2,41 @@
 
 import os
 import platform
-import shutil
 import subprocess
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+
+
+def _account_processes() -> list[dict]:
+    processes = []
+    deadline = time.monotonic() + 1
+    # Read only kernel metadata; ps may inspect a stuck process's memory and never exit.
+    for count, path in enumerate(Path("/proc").iterdir()):
+        if count >= 4096 or len(processes) >= 50 or time.monotonic() > deadline:
+            break
+        if not path.name.isdecimal():
+            continue
+        try:
+            name = (path / "comm").read_text().strip()
+            if name not in {"sudo", "useradd", "userdel", "groupadd", "groupdel", "sss_cache"}:
+                continue
+            fields = (path / "stat").read_text().rsplit(") ", 1)[1].split()
+            process = {
+                "pid": int(path.name),
+                "ppid": int(fields[1]),
+                "uid": path.stat().st_uid,
+                "state": fields[0],
+                "command_name": name,
+            }
+            try:
+                process["wait_channel"] = (path / "wchan").read_text().strip()
+            except OSError:
+                process["wait_channel"] = "unavailable"
+            processes.append(process)
+        except (OSError, ValueError, IndexError):
+            continue  # Processes can exit between kernel metadata reads.
+    return processes
 
 
 def _account_snapshot(user: str, home: Path) -> dict:
@@ -32,38 +62,13 @@ def _account_snapshot(user: str, home: Path) -> dict:
             paths[str(path)] = {"uid": info.st_uid, "gid": info.st_gid, "mode": oct(info.st_mode)}
         except OSError as error:
             paths[str(path)] = {"errno": error.errno}
-    ps = shutil.which("ps")
-    processes, ps_status = [], "unavailable"
-    if ps:
-        # A stuck (D-state) process can hang ps; keep the identity and path evidence regardless.
-        try:
-            result = subprocess.run(
-                [
-                    ps,
-                    "-C",
-                    "sudo,useradd,userdel,groupadd,groupdel,sss_cache",
-                    "-o",
-                    "pid=,ppid=,uid=,stat=,wchan:32=,comm=",
-                ],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=3,
-                check=False,
-                env={"PATH": os.defpath, "LC_ALL": "C"},
-            )
-            processes = [line.split() for line in result.stdout.splitlines()[:50]]
-            ps_status = result.returncode
-        except (OSError, subprocess.SubprocessError) as error:
-            ps_status = type(error).__name__
-    return {
-        "identity": identity,
-        "paths": paths,
+    snapshot = {"identity": identity, "paths": paths}
+    try:
         # Never collect argv, environments, account database contents or command stdout/stderr.
-        "process_columns": ["pid", "ppid", "uid", "state", "wait_channel", "command_name"],
-        "processes": processes,
-        "ps_returncode": ps_status,
-    }
+        snapshot["processes"] = _account_processes()
+    except OSError as error:
+        snapshot["process_error"] = type(error).__name__
+    return snapshot
 
 
 def run_account_command(
@@ -91,6 +96,7 @@ def run_account_command(
                         "GITHUB_RUN_ATTEMPT",
                         "GITHUB_JOB",
                         "GITHUB_SHA",
+                        "UG_REF",
                     )
                 },
             }
@@ -99,8 +105,9 @@ def run_account_command(
             except Exception as error:
                 value["snapshot_error"] = type(error).__name__
             session.record(f"account-{phase}-{event}.json", value)
-        except Exception as error:
-            print(f"MDM account evidence unavailable ({type(error).__name__})", flush=True)
+        except Exception:
+            # UserSession.record already reports storage failures, including broken stdout.
+            pass
 
     record("start", "started")
     outcome, returncode = "completed", None

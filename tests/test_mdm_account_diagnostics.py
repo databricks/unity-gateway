@@ -80,13 +80,14 @@ def test_account_command_records_real_child_outcomes_without_changing_them(tmp_p
         "GITHUB_RUN_ATTEMPT",
         "GITHUB_JOB",
         "GITHUB_SHA",
+        "UG_REF",
     }
     evidence = "".join(path.read_text() for path in session.artifacts.iterdir())
     assert secret not in evidence
     assert code not in evidence
 
 
-def test_account_command_preserves_failure_when_artifact_storage_is_missing(tmp_path, capsys):
+def test_account_command_preserves_failure_when_artifact_storage_is_missing(tmp_path):
     session = _session(tmp_path)
     session.artifacts.rmdir()
     with pytest.raises(subprocess.CalledProcessError) as failure:
@@ -99,7 +100,6 @@ def test_account_command_preserves_failure_when_artifact_storage_is_missing(tmp_
             timeout=10,
         )
     assert failure.value.returncode == 9
-    assert "MDM account evidence unavailable (FileNotFoundError)" in capsys.readouterr().out
 
 
 def test_account_snapshot_failure_is_recorded_without_masking_the_command(tmp_path):
@@ -117,3 +117,76 @@ def test_account_snapshot_failure_is_recorded_without_masking_the_command(tmp_pa
     assert finish["outcome"] == "completed"
     assert finish["snapshot_error"] == "ValueError"
     assert "invalid" not in json.dumps(finish)
+
+
+def test_missing_storage_and_closed_stdout_do_not_prevent_the_command(tmp_path):
+    code = """
+import subprocess, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from tests.e2e_cuj.helpers.mdm_diagnostics import run_account_command
+from tests.e2e_cuj.helpers.session import UserSession
+root = Path(sys.argv[2])
+session = UserSession(root, Path(sys.executable), root / "artifacts", "inert-bearer")
+session.artifacts.rmdir()
+sys.stdout.close()
+try:
+    run_account_command(session, "mkdir", "ug-cuj-dev", session.home,
+                        [sys.executable, "-I", "-c", "import sys; sys.exit(9)"], timeout=10)
+except subprocess.CalledProcessError as error:
+    (root / "observed-exit").write_text(str(error.returncode))
+"""
+    subprocess.run(
+        [sys.executable, "-I", "-c", code, str(Path(__file__).resolve().parents[1]), str(tmp_path)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+    )
+    assert (tmp_path / "observed-exit").read_text() == "9"
+
+
+def test_process_metadata_includes_real_matching_child_but_not_its_arguments(tmp_path):
+    code = """
+import ctypes, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from tests.e2e_cuj.helpers.mdm_diagnostics import run_account_command
+from tests.e2e_cuj.helpers.session import UserSession
+root = Path(sys.argv[2])
+session = UserSession(root, Path(sys.executable), root / "artifacts", "inert-bearer")
+# Set this component child's native comm name, without replacing an account executable.
+assert ctypes.CDLL(None).prctl(15, b"useradd", 0, 0, 0) == 0
+run_account_command(session, "useradd", "ug-cuj-dev", session.home,
+                    [sys.executable, "-I", "-c", "pass"], timeout=10)
+print(os.getpid())
+"""
+    tested_sha, event_sha = "1" * 40, "2" * 40
+    secret = "inert-private-child-argument"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            code,
+            str(Path(__file__).resolve().parents[1]),
+            str(tmp_path),
+            secret,
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+        env={**os.environ, "UG_REF": tested_sha, "GITHUB_SHA": event_sha},
+    )
+    evidence = (tmp_path / "artifacts/account-useradd-finish.json").read_text()
+    finish = json.loads(evidence)
+    child = next(row for row in finish["processes"] if row["pid"] == int(result.stdout))
+    assert child["command_name"] == "useradd"
+    assert child["uid"] == os.getuid()
+    assert finish["ci"]["UG_REF"] == tested_sha
+    assert finish["ci"]["GITHUB_SHA"] == event_sha
+    assert secret not in evidence
+    assert code not in evidence
