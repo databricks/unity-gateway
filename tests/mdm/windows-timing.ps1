@@ -4,9 +4,9 @@ function Get-WindowsTimingId($Value) {
   return $null
 }
 
-function New-WindowsTimingRecorder([string]$Path, [bool]$Synthetic = $false) {
+function New-WindowsTimingRecorder([string]$Path, [string]$TestName, [bool]$Synthetic = $false) {
   try {
-    if (-not $Path) { return $null }
+    if (-not $Path -or $TestName -notin @('windows-uninstall.Tests.ps1', 'windows-timing.Tests.ps1')) { return $null }
     $repository = Get-WindowsTimingId $env:GITHUB_REPOSITORY
     $run = Get-WindowsTimingId $env:GITHUB_RUN_ID
     $attempt = Get-WindowsTimingId $env:GITHUB_RUN_ATTEMPT
@@ -30,7 +30,7 @@ function New-WindowsTimingRecorder([string]$Path, [bool]$Synthetic = $false) {
         runner_os = (Get-WindowsTimingId $env:RUNNER_OS)
         runner_arch = (Get-WindowsTimingId $env:RUNNER_ARCH)
         powershell_version = $PSVersionTable.PSVersion.ToString()
-        test = 'windows-uninstall.Tests.ps1'
+        test = $TestName
         parent_pid = $PID
         child_pid = $null
         request_id = $null

@@ -93,7 +93,7 @@ try {
   if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_TEMP) {
     . (Join-Path $PSScriptRoot 'windows-timing.ps1')
     $timingPath = Join-Path $env:RUNNER_TEMP "ug-windows-provisioning-timing-$($PSVersionTable.PSVersion.Major).json"
-    $script:windowsTiming = New-WindowsTimingRecorder $timingPath
+    $script:windowsTiming = New-WindowsTimingRecorder $timingPath 'windows-uninstall.Tests.ps1'
   }
 } catch { }
 function Record-WindowsTestTiming([string]$Kind, [string]$Phase, $ExitCode = $null) {

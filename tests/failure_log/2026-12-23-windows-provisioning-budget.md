@@ -14,4 +14,5 @@ capturing commands, paths, output, or credentials. Retrieve the
 `windows-provisioning-timings-<attempt>` artifact from the CI job. These observations
 can distinguish an isolated slow child from latency spread across child calls or
 other test phases; they do not determine why a child was slow. The native Windows
-controlled-failure and privacy check runs before the measured test-work steps.
+controlled-failure and privacy check is measured as test work, and its synthetic
+report is uploaded separately as `windows-timing-self-test-<attempt>`.

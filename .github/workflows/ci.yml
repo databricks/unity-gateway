@@ -376,10 +376,18 @@ jobs:
     steps:
       - *budget-start
       - *checkout
+      - *budget-setup-done
       - name: Verify Windows timing diagnostics
         shell: powershell
-        run: ./tests/mdm/windows-timing.Tests.ps1
-      - *budget-setup-done
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
+          try { ./tests/mdm/windows-timing.Tests.ps1 }
+          finally {
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
+              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
       - name: Windows provisioning helpers (Windows PowerShell 5.1)
         shell: powershell
         env:
@@ -418,6 +426,14 @@ jobs:
         with:
           name: windows-provisioning-timings-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ug-windows-provisioning-timing-*.json
+          if-no-files-found: warn
+      - name: Upload synthetic Windows timing self-test evidence
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: windows-timing-self-test-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ug-windows-timing-self-test.json
           if-no-files-found: warn
       - *budget-check
 
