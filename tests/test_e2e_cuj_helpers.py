@@ -1593,3 +1593,59 @@ def test_cuj2_marker_request_ignores_title_generation(title_first):
     )
     request = cuj2._served_marker_request(recorder, 0, CLAUDE, marker)
     assert request.payload["model"] == "claude-sonnet-5-5[1m]"
+
+
+def _picker_fake_body(label_row, wrap):
+    """A fake Codex 0.180.0-style native picker that answers arrow keys on a real PTY."""
+    return f"""import sys, tty
+tty.setraw(sys.stdin.fileno())
+rows = [
+    "Auto (current)  Choose your main model; smart-route subagents.",
+    "GPT-6.1 Sol     Previous generation model for coding and everyday work.",
+    {label_row!r} + "     Fast and affordable model for easier tasks.",
+]
+index = 0
+
+def show():
+    menu = "Select Model and Effort\\n\\n" + "\\n".join(
+        ("› " if i == index else "  ") + str(i + 1) + ". " + row for i, row in enumerate(rows)
+    ) + "\\n\\n  enter select"
+    print("\\x1b[2J\\x1b[H" + menu.replace("\\n", "\\r\\n"), end="", flush=True)
+
+show()
+while True:
+    key = sys.stdin.read(1)
+    if key == "\\r":
+        print("\\x1b[2J\\x1b[Hselected: " + rows[index], end="", flush=True)
+        break
+    assert key == "\\x1b" and sys.stdin.read(2) == "[B", repr(key)
+    index = index + 1
+    if {wrap!r}:
+        index = index % len(rows)
+    else:
+        index = min(index, len(rows) - 1)
+    show()
+"""
+
+
+@requires_pty
+@pytest.mark.parametrize("picker_label", ["GPT-6-Luna", "GPT-6 Luna"])
+def test_choose_catalog_label_selects_the_row_across_picker_renderings(tmp_path, picker_label):
+    """The catalog displayName must select its row however the picker reformats separators.
+
+    Codex 0.180.0 began rendering the catalog label "GPT-6-Luna" as "GPT-6 Luna" in its
+    native picker; CUJ4's Auto main-model selection failed on the exact-substring match.
+    """
+    session = _fake_ug(tmp_path, _picker_fake_body(picker_label, wrap=False))
+    with Terminal(session, "picker-label", [], agent=CODEX) as tui:
+        tui.choose_catalog_label("Select", "GPT-6-Luna")
+        assert "selected: " + picker_label in tui.visible
+
+
+@requires_pty
+def test_choose_catalog_label_still_fails_without_a_matching_row(tmp_path):
+    """A label no row renders must still fail instead of selecting a look-alike."""
+    session = _fake_ug(tmp_path, _picker_fake_body("GPT-6 Luna", wrap=True))
+    with Terminal(session, "picker-label", [], agent=CODEX) as tui:
+        with pytest.raises(AssertionError, match="Menu does not offer"):
+            tui.choose_catalog_label("Select", "GPT-6.1-Luna")

@@ -574,7 +574,7 @@ class TestCujAutoModelPicker(BaseCujTest):
                     request.path == ROUTING_PATH for request in recorder.requests_after(checkpoint)
                 )
                 tui.submit("/model")
-                tui.choose("Select", alternate_label)
+                tui.choose_catalog_label("Select", alternate_label)
                 tui.wait_for(
                     lambda screen: (
                         "Select Reasoning Level" in screen or "smart router off" in screen.lower()

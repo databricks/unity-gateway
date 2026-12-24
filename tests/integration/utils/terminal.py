@@ -488,15 +488,30 @@ class TerminalProcess:
             "",
         )
 
-    def choose(self, prompt, label):
-        """Navigate the visible menu with arrow keys; never write its saved state."""
+    def choose_catalog_label(self, prompt, label):
+        """Choose the row for a catalog label, however the menu reformats its separators.
+
+        Codex 0.180.0 renders the catalog displayName "GPT-6-Luna" as "GPT-6 Luna" in its
+        native picker, so an exact substring match misses the row it used to select.
+        """
+        canonical = re.sub(r"[^0-9a-z]+", "", label.lower())
+        self.choose(
+            prompt, label, match=lambda line: canonical in re.sub(r"[^0-9a-z]+", "", line.lower())
+        )
+
+    def choose(self, prompt, label, match=None):
+        """Navigate the visible menu with arrow keys; never write its saved state.
+
+        `match(selected_line)` replaces the default `label in selected_line` check.
+        """
+        match = match or (lambda line: label in line)
         self.wait_for(
             lambda text: prompt in text and self.selected_line(after=prompt), prompt, timeout=120
         )
         visited = set()
         for _ in range(100):
             current = self.selected_line(after=prompt)
-            if label in current:
+            if match(current):
                 self.send("\r", f"choose {label}")
                 self.wait_for(
                     lambda text, before=current: (
