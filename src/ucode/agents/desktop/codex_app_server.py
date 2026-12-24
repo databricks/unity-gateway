@@ -45,23 +45,6 @@ NATIVE_CLI_ENV = "UG_CODEX_DESKTOP_NATIVE_CLI"
 SESSION_ROOT_ENV = "UG_CODEX_DESKTOP_SESSION_ROOT"
 _ATTRIBUTION_KEYS = frozenset({"smart_router_state", "smart_router_recipe_name"})
 _THREAD_METHODS = frozenset({"thread/start", "thread/resume", "thread/fork"})
-_BINDING_SETTINGS = frozenset(
-    {
-        "model_provider",
-        "model_providers",
-        "profile",
-        "profiles",
-        "hooks",
-        "model_catalog_json",
-        "responses_api_metadata",
-        "features",
-        "allow_managed_hooks_only",
-        "permissions",
-        "approval_policy",
-        "sandbox_mode",
-        "sandbox_workspace_write",
-    }
-)
 CLIENT_DRAIN_TIMEOUT_SECONDS = 5
 
 
@@ -196,6 +179,11 @@ class DesktopControls:
         action = arguments.get("action") if isinstance(arguments, dict) else None
         return action if isinstance(action, str) and action in ACTIONS else "other"
 
+    def _forget_binding(self, thread_id: str) -> None:
+        proof = thread_controls(self.root, thread_id).with_name(codex_routing.BINDING_PROOF_FILE)
+        with contextlib.suppress(OSError):
+            proof.unlink(missing_ok=True)
+
     def check_binding(self) -> None:
         state = codex_routing._desktop_state()
         policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
@@ -205,10 +193,8 @@ class DesktopControls:
                 "The configured workspace changed. Quit Desktop and relaunch with ug.",
             )
         current, _, _ = codex_routing._configuration(state, policy, resolved_models=self.models)
-        current_binding = {key: value for key, value in current.items() if key in _BINDING_SETTINGS}
-        launch_binding = {
-            key: value for key, value in self.settings.items() if key in _BINDING_SETTINGS
-        }
+        current_binding = codex_routing.binding_settings(current)
+        launch_binding = codex_routing.binding_settings(self.settings)
         if current_binding != launch_binding:
             for key in dict.fromkeys((*current_binding, *launch_binding)):
                 if (
@@ -436,6 +422,7 @@ class DesktopControls:
             if pending is not None:
                 owned = pending.router.threads.get(thread_id) is ThreadOwnership.ROOT
             if owned:
+                self._forget_binding(thread_id)
                 self.unavailable.add(thread_id)
                 self.threads.pop(thread_id, None)
                 self.children.pop(thread_id, None)
@@ -454,6 +441,7 @@ class DesktopControls:
                 root_id = self._parent_root(thread)
                 if root_id is not None and isinstance(thread.get("id"), str):
                     controls = thread_controls(self.root, thread["id"])
+                    controls.parent.mkdir(mode=0o700, exist_ok=True)
                     config_io.atomic_write_json(controls.with_name("root.json"), {"root": root_id})
                     self.children[thread["id"]] = root_id
                     self.diagnostics.emit("registration", registration="child", ownership="child")
@@ -470,6 +458,7 @@ class DesktopControls:
                 )
             for thread_id, ownership in router.threads.items():
                 if ownership is ThreadOwnership.CALLER:
+                    self._forget_binding(thread_id)
                     self.foreign.add(thread_id)
                     self.diagnostics.emit("registration", registration="caller", ownership="caller")
                     continue
@@ -481,13 +470,14 @@ class DesktopControls:
                 except ValueError:
                     native_cwd = None
                 if result.get("modelProvider") != "Databricks" or native_cwd != cwd:
+                    self._forget_binding(thread_id)
                     self.unavailable.add(thread_id)
                     self.diagnostics.emit(
                         "registration", registration="unavailable", ownership="unavailable"
                     )
                     continue
                 controls = thread_controls(self.root, thread_id)
-                controls.parent.mkdir(exist_ok=True)
+                controls.parent.mkdir(mode=0o700, exist_ok=True)
                 fresh = not controls.exists()
                 if not fresh:
                     # Resume keeps this launch's explicit choice.
@@ -509,6 +499,10 @@ class DesktopControls:
                     if verdict["routing_disabled"]:
                         session_env.disable_session_routing(env=router.environment)
                 metadata = RoutingMetadata(controls, lambda _: None)
+                self.check_binding()
+                codex_routing.write_binding_proof(
+                    controls, cwd, self.state, self.policy, self.settings, self.models
+                )
                 self.threads[thread_id] = _Thread(router, metadata, cwd)
                 self.diagnostics.emit("registration", registration="ready", ownership="adapter")
             return

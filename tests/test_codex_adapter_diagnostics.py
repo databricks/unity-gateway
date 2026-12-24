@@ -773,3 +773,53 @@ def test_invalid_native_child_id_reports_reason_without_losing_root(controller, 
             assert private not in text
 
     asyncio.run(run())
+
+
+def test_owned_binding_proof_is_private_bounded_and_contains_no_plaintext_config(
+    controller, tmp_path, monkeypatch, capsys
+):
+    controller.state["private_credential"] = SECRET
+    controller.policy["private_policy"] = {PRIVATE_PATH: SECRET}
+    controller.settings["model_providers"] = {
+        "Databricks": {"http_headers": {"Authorization": SECRET}, "base_url": PRIVATE_PATH}
+    }
+    monkeypatch.setattr(
+        desktop.managed_config, "load_managed_state", lambda _: copy.deepcopy(controller.policy)
+    )
+    asyncio.run(start(controller, tmp_path))
+    assert ROOT in controller.threads
+    controls = desktop.thread_controls(controller.root, ROOT)
+    path = controls.with_name(desktop.codex_routing.BINDING_PROOF_FILE)
+    raw = path.read_text()
+    proof = json.loads(raw)
+    assert set(proof) == {"version", "cwd", "models", "digest"}
+    assert proof["version"] == 1
+    assert proof["cwd"] == str(tmp_path.resolve())
+    assert proof["models"] == ["child"]
+    assert len(proof["digest"]) == 64
+    assert len(raw.encode()) <= 1_048_576
+    for forbidden in (
+        SECRET,
+        PRIVATE_PATH,
+        ROOT,
+        "Authorization",
+        "private_credential",
+        "private_policy",
+    ):
+        assert forbidden not in raw
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(controller.root.stat().st_mode) == 0o700
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+
+
+@pytest.mark.parametrize("models", [["bad model\n"], ["model"] * 1001])
+def test_invalid_proof_inventory_cannot_register_an_owned_root(controller, tmp_path, models):
+    controller.models = models
+    asyncio.run(start(controller, tmp_path))
+    assert ROOT not in controller.threads
+    assert ROOT in controller.unavailable
+    controls = desktop.thread_controls(controller.root, ROOT)
+    assert not controls.with_name(desktop.codex_routing.BINDING_PROOF_FILE).exists()

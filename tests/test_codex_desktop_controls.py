@@ -30,7 +30,7 @@ def controller(tmp_path, monkeypatch):
         codex_routing, "_configuration", lambda *a, **k: (copy.deepcopy(settings), ["child"], False)
     )
     root = tmp_path / "controls"
-    root.mkdir()
+    root.mkdir(mode=0o700)
     result = desktop.DesktopControls(root, state, {}, settings, ["child"])
     monkeypatch.setattr(result, "validate", Mock(return_value={"routing_disabled": False}))
     monkeypatch.setattr(desktop, "router_hook_token_with_deadline", Mock(return_value="test-token"))

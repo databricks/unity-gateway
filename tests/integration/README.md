@@ -2443,6 +2443,11 @@ home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.
 Preflight diagnostics use fixed reason codes and known root-setting labels only;
 baseline failure captures the visible UI without changing acceptance assertions.
+Logs detail uses the latest ID displayed by the native logs table; routing-audit
+IDs remain independent evidence and are not passed to the history reader.
+Component coverage verifies private binding proofs for integrated hooks and keeps
+legacy stale-config guards. The live journey must still prove completed routed
+and unrouted children; a proof file alone does not establish routing.
 The adapter recognizes app-server after global Codex options; native tests still
 require actual tool calls/results rather than process shape alone.
 

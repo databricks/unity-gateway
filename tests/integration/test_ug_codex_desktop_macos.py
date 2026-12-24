@@ -1,7 +1,6 @@
 """CUJ: configure Codex through ug, then complete a turn in the real ChatGPT desktop app on macOS."""
 
 import os
-import re
 import subprocess
 import time
 from contextlib import suppress
@@ -10,6 +9,7 @@ from pathlib import Path
 import pytest
 from utils.codex_commands import (
     completed_turn_ids,
+    latest_log_id,
     root_id_for_answer,
     routing_decisions,
     thread_records,
@@ -412,10 +412,9 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
                 }
             )
             session.record("smart-router-journey.json", journey)
-            command("$smart-router logs")
+            log_result = command("$smart-router logs")
             if phase == "on":
-                decision_id = after[-1]["decision_id"]
-                assert re.fullmatch(r"[0-9a-f]{4,32}", decision_id), decision_id
+                decision_id = latest_log_id(log_result["report"])
                 command(f"$smart-router logs --id {decision_id}")
                 command("$smart-router off")
                 command("$smart-router status", state=False)

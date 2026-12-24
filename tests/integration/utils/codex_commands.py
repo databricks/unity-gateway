@@ -1,6 +1,7 @@
 """Native thread/turn evidence for commands submitted through the Desktop composer."""
 
 import json
+import re
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -230,3 +231,9 @@ def routing_decisions(session, thread_id: str) -> list[dict]:
         for row in read_jsonl(session.home / ".ucode/codex-smart-routing-decisions.jsonl")
         if row.get("session_id") == thread_id
     ]
+
+
+def latest_log_id(report: str) -> str:
+    ids = re.findall(r"(?m)^[ \t]*│[ \t]*([0-9a-f]{4,32})[ \t]+", report)
+    assert ids, "Native logs table contained no decision ID"
+    return ids[-1]

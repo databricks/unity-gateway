@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import logging
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
 import tomllib
+from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -53,6 +56,162 @@ from ucode.ui import print_warning_err
 ENABLED_STATE_KEY = "codex_desktop_smart_routing_enabled"
 _MODULE = "ucode.agents.desktop.codex_routing"
 _MAX_INPUT = 1_048_576
+BINDING_PROOF_FILE = "binding.json"
+_BINDING_SETTINGS = frozenset(
+    {
+        "model_provider",
+        "model_providers",
+        "profile",
+        "profiles",
+        "hooks",
+        "model_catalog_json",
+        "responses_api_metadata",
+        "features",
+        "allow_managed_hooks_only",
+        "permissions",
+        "approval_policy",
+        "sandbox_mode",
+        "sandbox_workspace_write",
+    }
+)
+
+
+def binding_settings(settings: dict) -> dict:
+    return {key: value for key, value in settings.items() if key in _BINDING_SETTINGS}
+
+
+def _binding_digest(
+    root_id: str, cwd: Path, state: dict, policy: dict, settings: dict, models: list[str]
+) -> str:
+    value = [root_id, str(cwd), state, policy, binding_settings(settings), models]
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
+
+
+def _private_binding_path(path: Path, *, directory: bool = False, private: bool = True) -> None:
+    info = path.lstat()
+    valid_type = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
+    if not valid_type or path.is_symlink() or path.is_junction():
+        raise ValueError("Desktop routing binding is unavailable.")
+    if os.name != "nt" and (
+        info.st_uid != os.getuid() or info.st_mode & (0o077 if private else 0o022)
+    ):
+        raise ValueError("Desktop routing binding is not private.")
+
+
+def _read_binding_file(path: Path, limit: int = _MAX_INPUT) -> dict:
+    _private_binding_path(path)
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Desktop routing binding exceeds its size limit.")
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("Desktop routing binding is malformed.")
+    return value
+
+
+def _binding_controls(root: Path, thread_id: object) -> Path:
+    from ucode.agents.desktop.codex_app_server import controls_for_thread, thread_controls
+
+    if not root.is_absolute():
+        raise ValueError("Desktop routing binding needs an absolute session root.")
+    _private_binding_path(root, directory=True)
+    controls = thread_controls(root, thread_id)
+    _private_binding_path(controls.parent, directory=True, private=False)
+    mapping = controls.with_name("root.json")
+    if mapping.exists() or mapping.is_symlink():
+        value = _read_binding_file(mapping, 1024)
+        if set(value) != {"root"}:
+            raise ValueError("Desktop routing parent binding is malformed.")
+        controls = thread_controls(root, value["root"])
+        _private_binding_path(controls.parent, directory=True, private=False)
+        if controls.with_name("root.json").exists() or controls.with_name("root.json").is_symlink():
+            raise ValueError("Desktop routing parent binding must identify a root.")
+    if controls_for_thread(root, thread_id) != controls:
+        raise ValueError("Desktop routing parent binding changed.")
+    _private_binding_path(controls)
+    return controls
+
+
+def _valid_binding_models(models: object) -> bool:
+    return (
+        isinstance(models, list)
+        and len(models) <= 1000
+        and all(
+            isinstance(model, str)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:%/@+\[\]-]{0,511}", model)
+            for model in models
+        )
+    )
+
+
+def write_binding_proof(
+    controls: Path, cwd: Path, state: dict, policy: dict, settings: dict, models: list[str]
+) -> None:
+    root = controls.parent.parent
+    if _binding_controls(root, controls.parent.name) != controls or not _valid_binding_models(
+        models
+    ):
+        raise ValueError("Desktop routing binding cannot be recorded.")
+    proof = {
+        "version": 1,
+        "cwd": str(cwd.resolve()),
+        "models": models,
+        "digest": _binding_digest(
+            controls.parent.name, cwd.resolve(), state, policy, settings, models
+        ),
+    }
+    text = json.dumps(proof, separators=(",", ":"))
+    if len(text.encode()) > _MAX_INPUT:
+        raise ValueError("Desktop routing binding exceeds its size limit.")
+    path = controls.with_name(BINDING_PROOF_FILE)
+    if path.exists() or path.is_symlink():
+        _private_binding_path(path)
+    config_io.atomic_write_text(path, text)
+
+
+@dataclass(frozen=True)
+class _DesktopBinding:
+    root: Path
+    controls: Path
+    cwd: Path
+    state: dict
+    policy: dict
+    settings: dict
+    models: list[str]
+    managed: bool
+    digest: str
+
+
+def _verified_binding(payload: dict, root: Path, controls: Path) -> _DesktopBinding:
+    from ucode.agents.desktop.codex_app_server import _check_cwd
+
+    if _binding_controls(root, payload.get("session_id")) != controls:
+        raise ValueError("Desktop routing parent binding changed.")
+    proof = _read_binding_file(controls.with_name(BINDING_PROOF_FILE))
+    if (
+        set(proof) != {"version", "cwd", "models", "digest"}
+        or type(proof["version"]) is not int
+        or proof["version"] != 1
+        or not isinstance(proof["cwd"], str)
+        or len(proof["cwd"]) > 32768
+        or not _valid_binding_models(proof["models"])
+        or not isinstance(proof["digest"], str)
+        or re.fullmatch(r"[0-9a-f]{64}", proof["digest"]) is None
+    ):
+        raise ValueError("Desktop routing binding is malformed.")
+    cwd = _check_cwd(payload.get("cwd"))
+    if str(cwd) != proof["cwd"]:
+        raise ValueError("Desktop routing workspace changed.")
+    state = _desktop_state()
+    policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
+    settings, models, managed = _configuration(state, policy, resolved_models=proof["models"])
+    digest = _binding_digest(controls.parent.name, cwd, state, policy, settings, models)
+    if digest != proof["digest"]:
+        raise ValueError("Desktop routing configuration changed.")
+    return _DesktopBinding(root, controls, cwd, state, policy, settings, models, managed, digest)
 
 
 def _home() -> Path:
@@ -566,7 +725,7 @@ def configure(*, opt_in: bool = False) -> None:
         save_state({**state, ENABLED_STATE_KEY: True})
 
 
-def _desktop_spawn(payload: dict) -> bool:
+def _desktop_spawn(payload: dict, binding: _DesktopBinding | None = None) -> bool:
     tool_input = payload.get("tool_input")
     if (
         payload.get("hook_event_name") != "PreToolUse"
@@ -592,6 +751,14 @@ def _desktop_spawn(payload: dict) -> bool:
             and not _bound_desktop_child(payload["session_id"])
         )
         or meta.get("model_provider") != "Databricks"
+        or (
+            binding is not None
+            and (
+                not isinstance(meta.get("cwd"), str)
+                or not Path(meta["cwd"]).is_absolute()
+                or Path(meta["cwd"]).resolve() != binding.cwd
+            )
+        )
     ):
         return False
     # A running Desktop app may still be connected to the previous workspace.
@@ -603,7 +770,7 @@ def _desktop_spawn(payload: dict) -> bool:
             codex.codex_managed_config_path(),
             home / "hooks.json",
             codex.codex_system_config_path(),
-            home / "config.toml",
+            home / "config.toml" if binding is None else None,
         )
     ):
         return False
@@ -635,9 +802,8 @@ def _route(
     deadline: float,
     *,
     session_enabled: bool | None = None,
+    binding: _DesktopBinding | None = None,
 ) -> dict | None:
-    if not _desktop_spawn(payload):
-        return None
     if session_enabled is False:
         return None
     if routing.explicit_spawn_model(payload["tool_input"].get("model")):
@@ -652,6 +818,14 @@ def _route(
     if managed_cli is not None:
         codex_admin.pin_cli(managed_cli)
     settings, models, managed = _configuration(state, policy, deadline=deadline)
+    if binding is not None and (
+        state != binding.state
+        or policy != binding.policy
+        or binding_settings(settings) != binding_settings(binding.settings)
+        or models != binding.models
+        or managed != binding.managed
+    ):
+        return None
     if managed != (managed_cli is not None):
         return None
     v2 = settings.get("features", {}).get("multi_agent_v2")
@@ -695,12 +869,28 @@ def _route(
     if not result or time.monotonic() >= deadline or state != _desktop_state():
         return None
     current = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
-    if current != policy or _configuration(
+    if current != policy:
+        return None
+    current_settings, current_models, current_managed = _configuration(
         state,
         current,
         deadline=deadline,
         resolved_models=models if not settings.get("model_catalog_json") else None,
-    ) != (settings, models, managed):
+    )
+    if (
+        current_models != models
+        or current_managed != managed
+        or (
+            binding_settings(current_settings) != binding_settings(settings)
+            if binding is not None
+            else current_settings != settings
+        )
+    ):
+        return None
+    if binding is not None and (
+        _verified_binding(payload, binding.root, binding.controls).digest != binding.digest
+        or not _desktop_spawn(payload, binding)
+    ):
         return None
     return result
 
@@ -718,19 +908,29 @@ def main(
             if len(data) > _MAX_INPUT:
                 return
             payload = json.loads(data)
-        from ucode.agents.desktop.codex_app_server import SESSION_ROOT_ENV, controls_for_thread
+        from ucode.agents.desktop.codex_app_server import SESSION_ROOT_ENV
 
         session_enabled = None
+        binding = None
         if root := os.environ.get(SESSION_ROOT_ENV):
-            controls = controls_for_thread(Path(root), payload.get("session_id"))
+            controls = _binding_controls(Path(root), payload.get("session_id"))
             os.environ[SESSION_ENV_VAR] = str(controls)
             environment = effective_environment(agent="codex", strict=True)
             session_enabled = routing_enabled_from_overrides(environment)
             os.environ.update(environment)
+            managed_files.set_config_scope(load_config_scope())
+            binding = _verified_binding(payload, Path(root), controls)
+        if not _desktop_spawn(payload, binding):
+            return
         output = _route(
-            payload, managed_cli, workspace_id, deadline, session_enabled=session_enabled
+            payload,
+            managed_cli,
+            workspace_id,
+            deadline,
+            session_enabled=session_enabled,
+            binding=binding,
         )
-        if session_enabled is not None and _desktop_spawn(payload):
+        if session_enabled is not None:
             output = stamp_spawn(payload, session_enabled, output)
         if output is not None:
             print(json.dumps(output))

@@ -556,3 +556,74 @@ def test_workspace_or_managed_policy_changes_still_refuse_turn_and_status(
         assert controls.read_bytes() == before
 
     asyncio.run(run())
+
+
+def test_binding_proof_write_failure_leaves_root_unavailable(controller, tmp_path, monkeypatch):
+    native_write = config_io.atomic_write_text
+
+    def write(path, text):
+        if path.name == desktop.codex_routing.BINDING_PROOF_FILE:
+            raise PermissionError("private binding write failed")
+        return native_write(path, text)
+
+    monkeypatch.setattr(config_io, "atomic_write_text", write)
+    asyncio.run(start(controller, tmp_path))
+    assert ROOT not in controller.threads
+    assert ROOT in controller.unavailable
+    controls = desktop.thread_controls(controller.root, ROOT)
+    assert not controls.with_name(desktop.codex_routing.BINDING_PROOF_FILE).exists()
+    assert asyncio.run(call(controller, "status"))["success"] is False
+
+
+def test_caller_owned_thread_never_receives_a_routing_binding_proof(controller, tmp_path):
+    asyncio.run(
+        start(
+            controller,
+            tmp_path,
+            params={"dynamicTools": [{"name": "ug_smart_router", "inputSchema": {}}]},
+        )
+    )
+    assert ROOT in controller.foreign
+    controls = desktop.thread_controls(controller.root, ROOT)
+    assert not controls.with_name(desktop.codex_routing.BINDING_PROOF_FILE).exists()
+
+
+@pytest.mark.parametrize("failure", ["native-provider", "write", "caller"])
+def test_failed_or_caller_owned_resume_revokes_prior_binding_proof(
+    controller, tmp_path, monkeypatch, failure
+):
+    async def run():
+        await start(controller, tmp_path)
+        controls = desktop.thread_controls(controller.root, ROOT)
+        proof = controls.with_name(desktop.codex_routing.BINDING_PROOF_FILE)
+        assert proof.is_file()
+        before = controls.read_bytes()
+        request = {
+            "id": "resume",
+            "method": "thread/resume",
+            "params": {"threadId": ROOT, "cwd": str(tmp_path)},
+        }
+        if failure == "caller":
+            request["params"]["dynamicTools"] = [{"name": "ug_smart_router", "inputSchema": {}}]
+        await controller.before_client(request)
+        if failure == "write":
+            native_write = config_io.atomic_write_text
+
+            def write(path, text):
+                if path == proof:
+                    raise PermissionError("private proof write failure")
+                return native_write(path, text)
+
+            monkeypatch.setattr(config_io, "atomic_write_text", write)
+        response = root_response("resume", tmp_path, ROOT)
+        if failure == "native-provider":
+            response["result"]["modelProvider"] = "foreign"
+        await controller.observe(response)
+        assert not proof.exists()
+        assert controls.read_bytes() == before
+        if failure == "caller":
+            assert ROOT in controller.foreign
+        else:
+            assert ROOT in controller.unavailable
+
+    asyncio.run(run())

@@ -27,6 +27,8 @@ bundle contains a compatible runtime or that its UI command journey passes.
 Native command failures retain focused turn/UI diagnostics while preserving the
 original receipt assertion. Evidence-reader tests exclude reasoning, developer
 context and uncorrelated tool output from the diagnostic projection.
+The detail journey selects an ID from the actual native logs table, independently
+of routing-audit IDs. Component checks reject IDs outside the table's ID column.
 MacApp retains validated adapter startup metadata from the complete app log before
 truncating ordinary log text. Schema checks reject arbitrary strings, nested values
 and unknown fields; counts remain bounded across multiple adapter invocations.
@@ -40,6 +42,10 @@ capture the visible UI while the app remains open.
 Binding regressions cover native notification, MCP and unrelated settings writes,
 while provider, hook, catalog, attribution, permission and policy changes still
 refuse before routing state or pending thread ownership changes.
+Integrated hook regressions verify a private root binding before accepting benign
+post-start user-config writes. They retain legacy stale-config rejection, other
+stale-file guards, exact child mapping, critical settings/catalog/policy checks
+and frozen off/explicit-child attribution without new authentication.
 Pinned executable-selection diagnostics read only app-bundle plaintext references.
 Runtime-override context includes a bounded following code section so selection
 helpers beyond the variable definition remain observable. Process capture runs

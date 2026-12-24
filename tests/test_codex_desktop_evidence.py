@@ -19,6 +19,7 @@ from tests.integration.utils import codex_desktop, windows_app
 from tests.integration.utils.codex_commands import (
     command_diagnostics,
     command_evidence,
+    latest_log_id,
     wait_for_command,
 )
 from tests.integration.utils.codex_desktop import (
@@ -32,6 +33,32 @@ from tests.integration.utils.codex_desktop import (
 QUERY = "Databricks Unity Catalog documentation a13b42"
 MARKER = "b39c21"
 MODEL = "system.ai.gpt-5-6-sol"
+
+
+def test_logs_detail_selects_latest_displayed_history_id():
+    report = (
+        "2 routed subagents this session (showing last 2)\n"
+        "│ ID        WHEN  TASK                              MODEL │\n"
+        "│ a13b42c5  2m    user mentioned deadbeef1234        Luna  │\n"
+        "│ fd02c0f9  now   calculate 31 + 44                  Luna  │\n"
+        "Show one: $smart-router logs --id <ID>"
+    )
+
+    assert latest_log_id(report) == "fd02c0f9"
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "No routed subagents recorded this session yet.",
+        "Use audit ID 9bf5cdb1f79549c28698843cd0f818d8",
+        "│ ID  TASK                       │\n│ ?   user mentioned fd02c0f9     │",
+        "│ abc  invalid short identifier  │",
+    ],
+)
+def test_logs_detail_refuses_ids_outside_the_native_table_id_column(report):
+    with pytest.raises(AssertionError, match="Native logs table contained no decision ID"):
+        latest_log_id(report)
 
 
 def test_macos_runtime_discovery_uses_nested_native_bundle_executable(tmp_path):
