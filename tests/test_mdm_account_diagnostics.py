@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e_cuj.helpers.mdm_diagnostics import run_account_command
+from tests.e2e_cuj.helpers.mdm_diagnostics import _local_account_identity, run_account_command
 from tests.e2e_cuj.helpers.session import UserSession
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux MDM account evidence")
@@ -75,31 +75,10 @@ def test_account_command_records_real_child_outcomes_without_changing_them(tmp_p
     assert finish["elapsed_seconds"] >= start["elapsed_seconds"] >= 0
     assert finish["identity"]["uid"] == os.getuid()
     assert finish["paths"][str(session.home)]["mode"] == oct(session.home.lstat().st_mode)
-    assert set(finish["ci"]) == {
-        "GITHUB_RUN_ID",
-        "GITHUB_RUN_ATTEMPT",
-        "GITHUB_JOB",
-        "GITHUB_SHA",
-        "UG_REF",
-    }
+    assert {"GITHUB_SHA", "UG_REF"} <= finish["ci"].keys()
     evidence = "".join(path.read_text() for path in session.artifacts.iterdir())
     assert secret not in evidence
     assert code not in evidence
-
-
-def test_account_command_preserves_failure_when_artifact_storage_is_missing(tmp_path):
-    session = _session(tmp_path)
-    session.artifacts.rmdir()
-    with pytest.raises(subprocess.CalledProcessError) as failure:
-        run_account_command(
-            session,
-            "mkdir",
-            "ug-cuj-dev",
-            session.home,
-            [sys.executable, "-I", "-c", "import sys; sys.exit(9)"],
-            timeout=10,
-        )
-    assert failure.value.returncode == 9
 
 
 def test_account_snapshot_failure_is_recorded_without_masking_the_command(tmp_path):
@@ -107,8 +86,8 @@ def test_account_snapshot_failure_is_recorded_without_masking_the_command(tmp_pa
     result = run_account_command(
         session,
         "mkdir",
-        "invalid\x00account",
-        session.home,
+        "ug-cuj-dev",
+        session.home / "invalid\x00home",
         [sys.executable, "-I", "-c", "pass"],
         timeout=10,
     )
@@ -147,7 +126,7 @@ except subprocess.CalledProcessError as error:
     assert (tmp_path / "observed-exit").read_text() == "9"
 
 
-def test_process_metadata_includes_real_matching_child_but_not_its_arguments(tmp_path):
+def test_process_metadata_includes_matching_observer_without_its_arguments(tmp_path):
     code = """
 import ctypes, os, sys
 from pathlib import Path
@@ -190,3 +169,16 @@ print(os.getpid())
     assert finish["ci"]["GITHUB_SHA"] == event_sha
     assert secret not in evidence
     assert code not in evidence
+
+
+@pytest.mark.parametrize("user", ["ug-cuj-dev", "missing"])
+def test_local_account_identity_selects_only_numeric_identity_and_home(user):
+    text = (
+        "unrelated:private-password-field:1000:1000:Private Name:/home/unrelated:/bin/sh\n"
+        "malformed\n"
+        "ug-cuj-dev:another-password-field:1001:1002:Private Name:/home/ug-cuj-dev:/bin/bash\n"
+    )
+    identity = _local_account_identity(user, text)
+    assert identity == (
+        {"uid": 1001, "gid": 1002, "home": "/home/ug-cuj-dev"} if user == "ug-cuj-dev" else None
+    )

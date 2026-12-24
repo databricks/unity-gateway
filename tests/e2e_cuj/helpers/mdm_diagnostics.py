@@ -39,15 +39,22 @@ def _account_processes() -> list[dict]:
     return processes
 
 
-def _account_snapshot(user: str, home: Path) -> dict:
-    import pwd
+def _local_account_identity(user: str, passwd_text: str) -> dict | None:
+    for line in passwd_text.splitlines():
+        fields = line.split(":")
+        if len(fields) == 7 and fields[0] == user:
+            return {"uid": int(fields[2]), "gid": int(fields[3]), "home": fields[5]}
+    return None
 
+
+def _account_snapshot(user: str, home: Path) -> dict:
+    snapshot = {"identity": None, "paths": {}}
     try:
-        account = pwd.getpwnam(user)
-        identity = {"uid": account.pw_uid, "gid": account.pw_gid, "home": account.pw_dir}
-    except KeyError:
-        identity = None
-    paths = {}
+        # useradd creates a local account; avoid NSS, which may be the stalled service.
+        snapshot["identity"] = _local_account_identity(user, Path("/etc/passwd").read_text())
+    except (OSError, ValueError) as error:
+        snapshot["identity_error"] = type(error).__name__
+    paths = snapshot["paths"]
     for path in (
         home.parent,
         home,
@@ -62,7 +69,6 @@ def _account_snapshot(user: str, home: Path) -> dict:
             paths[str(path)] = {"uid": info.st_uid, "gid": info.st_gid, "mode": oct(info.st_mode)}
         except OSError as error:
             paths[str(path)] = {"errno": error.errno}
-    snapshot = {"identity": identity, "paths": paths}
     try:
         # Never collect argv, environments, account database contents or command stdout/stderr.
         snapshot["processes"] = _account_processes()
