@@ -429,3 +429,20 @@ def test_failed_reveal_is_recorded_before_it_fails(diagnostic_app, tmp_path):
     events = json.loads((app.session.artifacts / "chatgpt-lifecycle.json").read_text())["events"]
     assert [event["event"] for event in events] == ["launch", "reveal", "exit"]
     assert events[1]["helper_returncode"] == 1
+
+
+def test_timed_out_reveal_is_recorded_and_keeps_its_error(diagnostic_app, tmp_path):
+    app = diagnostic_app
+    app.bundle = tmp_path / "ChatGPT.app"
+
+    def timed_out(*args, **kwargs):
+        raise AssertionError("Command exceeded 60s")
+
+    with pytest.raises(AssertionError, match="exceeded 60s"):
+        with app:
+            app.session.run = timed_out
+            app.reveal()
+
+    events = json.loads((app.session.artifacts / "chatgpt-lifecycle.json").read_text())["events"]
+    assert [event["event"] for event in events] == ["launch", "reveal", "exit"]
+    assert events[1]["helper_returncode"] is None

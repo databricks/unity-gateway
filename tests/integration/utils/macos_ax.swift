@@ -190,8 +190,13 @@ case "reveal" where arguments.count == 4:
     }
     guard result.done.wait(timeout: .now() + 30) == .success else { fatalError("Reopen of PID \(pid) timed out") }
     if let other = result.application, other.processIdentifier != pid {
-        other.forceTerminate()
-        fatalError("Reopen started a second instance, PID \(other.processIdentifier)")
+        // The original process's teardown would leave this one running, so confirm it exits.
+        let other = other.processIdentifier
+        kill(other, SIGKILL)
+        let stop = Date().addingTimeInterval(10)
+        while kill(other, 0) == 0 && Date() < stop { usleep(100_000) }
+        let state = kill(other, 0) == 0 ? "still running" : "killed"
+        fatalError("Reopen started a second instance, PID \(other), \(state)")
     }
     if let error = result.error { fatalError("Reopen of PID \(pid) failed: \(error)") }
     report("revealed PID \(pid), activated \(activated)")
