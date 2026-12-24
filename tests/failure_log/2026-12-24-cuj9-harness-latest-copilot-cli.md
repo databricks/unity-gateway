@@ -1,7 +1,7 @@
 - date: 2026-12-24
 - test: `tests/e2e_cuj/test_cuj9_model_sources.py::TestModelSources::test_sources_codex_smart_router_usage[*]`
 - kind: test bug
-- PR: #TBD
+- PR: #2681
 
 The harness-latest cujs lane installs only the Claude Code and Codex CLIs, and #2537
 opted this Codex test into that lane. CUJ9's module-level autouse fixture
