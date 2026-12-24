@@ -34,6 +34,10 @@ Pinned executable-selection diagnostics read only app-bundle plaintext reference
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.
+Adapter dispatch uses the shared Codex option parser for global options before
+app-server, while preserving utility and non-stdio passthrough. Regression cases
+cover the observed config-prefixed shape and configuration values that look like
+commands or utility flags.
 
 Unit CI requests thread stacks after sixty seconds and retains JUnit/lifecycle
 artifacts even when the job is cancelled. Test limits and coverage gates remain

@@ -2436,6 +2436,8 @@ native capability probes still run before the integrated GUI launch.
 Read-only handoff diagnostics retain executable-selection references from the installed
 bundle and descendant process argument shape. They exclude argument values and
 environment, and do not substitute for correlated native command receipts.
+The adapter recognizes app-server after global Codex options; native tests still
+require actual tool calls/results rather than process shape alone.
 
 The **CI** workflow calls **Integration** on ready pull requests and hourly/manual `main` runs,
 starting alongside unit tests and the existing agent e2e shards. Integration has

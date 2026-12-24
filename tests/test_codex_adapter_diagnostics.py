@@ -208,10 +208,10 @@ def test_registration_error_reports_only_category(controller, tmp_path, monkeypa
     asyncio.run(run())
 
 
-def test_main_reports_prefixed_passthrough_without_changing_dispatch(tmp_path, monkeypatch, capsys):
+def test_main_reports_prefixed_utility_passthrough(tmp_path, monkeypatch, capsys):
     native = tmp_path / "native-codex"
     native.touch()
-    argv = ["-c", f"api_key={SECRET}", "app-server", "--stdio"]
+    argv = ["-c", f"api_key={SECRET}", "app-server", "generate-json-schema"]
     monkeypatch.setattr(desktop.sys, "argv", ["ug-codex-desktop", *argv])
     monkeypatch.setenv(desktop.NATIVE_CLI_ENV, str(native))
     monkeypatch.setattr(desktop.tls, "apply", Mock())
@@ -228,6 +228,33 @@ def test_main_reports_prefixed_passthrough_without_changing_dispatch(tmp_path, m
     assert SECRET not in captured.err
     assert str(tmp_path) not in captured.err
     launch.assert_called_once_with([str(native), *argv])
+
+
+def test_main_enters_controls_after_global_options(tmp_path, monkeypatch, capsys):
+    native = tmp_path / "native-codex"
+    native.touch()
+    argv = ["-c", f"api_key={SECRET}", "app-server", "--stdio"]
+    monkeypatch.setattr(desktop.sys, "argv", ["ug-codex-desktop", *argv])
+    monkeypatch.setenv(desktop.NATIVE_CLI_ENV, str(native))
+    monkeypatch.setattr(desktop.tls, "apply", Mock())
+    monkeypatch.setattr(
+        desktop.codex_routing, "_desktop_state", Mock(side_effect=RuntimeError("not configured"))
+    )
+    launch = Mock()
+    monkeypatch.setattr(desktop.launcher, "exec_or_spawn", launch)
+
+    with pytest.raises(SystemExit, match="Desktop session controls could not start"):
+        desktop.main()
+
+    captured = capsys.readouterr()
+    rows = records(io.StringIO(captured.err))
+    assert rows[0]["app_server_index"] == rows[0]["command_index"] == 2
+    assert rows[1]["event"] == "dispatch" and rows[1]["mode"] == "session"
+    assert rows[-1]["event"] == "error" and rows[-1]["error_kind"] == "runtime"
+    assert captured.out == ""
+    assert SECRET not in captured.err
+    assert str(tmp_path) not in captured.err
+    launch.assert_not_called()
 
 
 @pytest.mark.parametrize(

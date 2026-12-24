@@ -607,6 +607,18 @@ def test_stdio_bridge_intercepts_native_controls_and_drains_on_native_exit(contr
         (["app-server", "--listen", "ws://localhost:1234"], False),
         (["app-server", "--stdio"], True),
         (["app-server", "--listen", "stdio://"], True),
+        (["-c", "features.code_mode_host=true", "app-server"], True),
+        (["--config=features.code_mode_host=true", "app-server", "--stdio"], True),
+        (["-cfeatures.code_mode_host=true", "app-server", "--listen", "stdio://"], True),
+        (["--enable", "code_mode_host", "-c", 'notice="--help"', "app-server"], True),
+        (["-c", "generate-json-schema", "app-server"], True),
+        (["-c", "features.code_mode_host=true", "app-server", "generate-json-schema"], False),
+        (["-c", "features.code_mode_host=true", "app-server", "--print-startup-config"], False),
+        (["-c", "features.code_mode_host=true", "app-server", "--listen", "ws://localhost"], False),
+        (["-c", "app-server"], False),
+        (["--config=app-server", "exec"], False),
+        (["--unknown-option", "app-server"], False),
+        (["--", "app-server"], False),
     ],
 )
 def test_only_stdio_session_invocations_are_intercepted(argv, expected):

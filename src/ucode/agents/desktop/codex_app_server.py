@@ -27,6 +27,7 @@ from ucode.agents.desktop.codex_diagnostics import (
     argument_shape,
     error_kind,
 )
+from ucode.codex_args import codex_command_index
 from ucode.constants import ENABLE_SUBAGENT_ROUTING_ENV_VAR, SMART_ROUTING_CONFIG_KEYS
 from ucode.custom_oauth import state_cli_profile
 from ucode.os_compatibility import subprocess_cross_os
@@ -609,14 +610,15 @@ async def bridge(
 
 
 def is_session_server(argv: list[str]) -> bool:
+    command_index = codex_command_index(argv)
     return bool(
-        argv
-        and argv[0] == "app-server"
+        command_index is not None
+        and argv[command_index] == "app-server"
         and not any(
             arg in {"generate-json-schema", "generate-ts", "--help", "-h", "--version", "-V"}
             or arg == "--print-startup-config"
             or arg.startswith(("ws://", "wss://", "unix://"))
-            for arg in argv[1:]
+            for arg in argv[command_index + 1 :]
         )
     )
 
