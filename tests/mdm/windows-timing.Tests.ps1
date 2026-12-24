@@ -6,10 +6,12 @@ try {
   $env:GITHUB_REPOSITORY = 'unit/repo'
   $env:GITHUB_RUN_ID = '123'
   $env:GITHUB_RUN_ATTEMPT = '2'
-  $env:RUNNER_NAME = 'unit-runner'
+  $env:UG_WINDOWS_TIMING_RUNNER = 'unit-runner'
   $env:PRIVATE_SECRET = 'private-secret'
-  $path = Join-Path $dir 'timing.json'
-  $recorder = New-WindowsTimingRecorder $path
+  $path = if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_TEMP) {
+    Join-Path $env:RUNNER_TEMP 'ug-windows-provisioning-timing-self-test.json'
+  } else { Join-Path $dir 'timing.json' }
+  $recorder = New-WindowsTimingRecorder $path $true
   Add-WindowsTimingEvent $recorder 'child_spawn_requested' 'clean'
   & (Join-Path $env:SystemRoot 'System32\cmd.exe') /d /c 'exit /b 7'
   Add-WindowsTimingEvent $recorder 'child_exit' 'clean' $LASTEXITCODE
@@ -24,7 +26,7 @@ try {
   $report = $text | ConvertFrom-Json
   if ($text.Contains('private-secret') -or $text.Contains($dir)) { throw 'Timing leaked private content' }
   if ($report.context.run_url -ne 'https://github.com/unit/repo/actions/runs/123/attempts/2') { throw 'Run correlation missing' }
-  if ($report.context.runner -ne 'unit-runner' -or $null -ne $report.context.child_pid) { throw 'Runner or child identity incorrect' }
+  if (-not $report.context.synthetic -or $report.context.runner -ne 'unit-runner' -or $null -ne $report.context.child_pid) { throw 'Runner or child identity incorrect' }
   if ($report.events.Count -ne 4 -or $report.events[1].exit_code -ne 7 -or $null -ne $report.events[2].exit_code -or $report.events[3].kind -ne 'test_error') { throw 'Timing events missing' }
   if (-not $report.events[0].timestamp_utc -or $report.events[1].elapsed_ms -lt $report.events[0].elapsed_ms) { throw 'Timing order missing' }
   Add-WindowsTimingEvent $recorder 'private-secret' 'private-secret'

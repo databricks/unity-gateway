@@ -1,10 +1,10 @@
 # Bounded, best-effort test timing evidence; never record command arguments or paths.
 function Get-WindowsTimingId($Value) {
-  if ($Value -is [string] -and $Value -cmatch '^[a-zA-Z0-9_.:/-]{1,160}$') { return $Value }
+  if ($Value -is [string] -and $Value -cmatch '^[a-zA-Z0-9_. :/-]{1,160}$') { return $Value }
   return $null
 }
 
-function New-WindowsTimingRecorder([string]$Path) {
+function New-WindowsTimingRecorder([string]$Path, [bool]$Synthetic = $false) {
   try {
     if (-not $Path) { return $null }
     $repository = Get-WindowsTimingId $env:GITHUB_REPOSITORY
@@ -19,13 +19,14 @@ function New-WindowsTimingRecorder([string]$Path) {
       Clock = [Diagnostics.Stopwatch]::StartNew()
       Events = [Collections.ArrayList]::new()
       Context = [ordered]@{
+        synthetic = $Synthetic
         repository = $repository
         run_id = $run
         run_attempt = $attempt
         run_url = $url
         job = (Get-WindowsTimingId $env:GITHUB_JOB)
         commit = (Get-WindowsTimingId $env:GITHUB_SHA)
-        runner = (Get-WindowsTimingId $env:RUNNER_NAME)
+        runner = (Get-WindowsTimingId $env:UG_WINDOWS_TIMING_RUNNER)
         runner_os = (Get-WindowsTimingId $env:RUNNER_OS)
         runner_arch = (Get-WindowsTimingId $env:RUNNER_ARCH)
         powershell_version = $PSVersionTable.PSVersion.ToString()

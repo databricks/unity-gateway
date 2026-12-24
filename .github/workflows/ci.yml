@@ -382,6 +382,8 @@ jobs:
       - *budget-setup-done
       - name: Windows provisioning helpers (Windows PowerShell 5.1)
         shell: powershell
+        env:
+          UG_WINDOWS_TIMING_RUNNER: ${{ runner.name }}
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
@@ -395,6 +397,8 @@ jobs:
           }
       - name: Windows provisioning helpers (PowerShell 7)
         shell: pwsh
+        env:
+          UG_WINDOWS_TIMING_RUNNER: ${{ runner.name }}
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {

@@ -1146,6 +1146,7 @@ def test_step_clock_accumulates_only_pr_work_and_preserves_failure(tmp_path, exi
 def test_windows_provisioning_uploads_timing_before_budget_check():
     job = _workflow_jobs("ci.yml")["windows-provisioning"]
     assert "run: ./tests/mdm/windows-timing.Tests.ps1" in job
+    assert job.count("UG_WINDOWS_TIMING_RUNNER: ${{ runner.name }}") == 2
     upload = job.split("- name: Upload Windows provisioning timing evidence", 1)[1]
     assert job.index("- name: Upload Windows provisioning timing evidence") < job.index(
         "- *budget-check"
