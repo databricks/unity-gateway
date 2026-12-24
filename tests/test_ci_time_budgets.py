@@ -1143,6 +1143,34 @@ def test_step_clock_accumulates_only_pr_work_and_preserves_failure(tmp_path, exi
         assert not output.exists()
 
 
+def test_windows_provisioning_uploads_timing_before_budget_check():
+    job = _workflow_jobs("ci.yml")["windows-provisioning"]
+    assert job.index("- *budget-setup-done") < job.index(
+        "- name: Verify Windows timing diagnostics"
+    )
+    verify = job.split("- name: Verify Windows timing diagnostics", 1)[1].split("\n      - ", 1)[0]
+    assert "./tests/mdm/windows-timing.Tests.ps1" in verify
+    assert "BUDGET_RUN_SECONDS=$budgetSeconds" in verify
+    assert job.count("UG_WINDOWS_TIMING_RUNNER: ${{ runner.name }}") == 2
+    upload = job.split("- name: Upload Windows provisioning timing evidence", 1)[1].split(
+        "\n      - ", 1
+    )[0]
+    synthetic = job.split("- name: Upload synthetic Windows timing self-test evidence", 1)[1].split(
+        "\n      - ", 1
+    )[0]
+    assert (
+        job.index("- name: Upload Windows provisioning timing evidence")
+        < job.index("- name: Upload synthetic Windows timing self-test evidence")
+        < job.index("- *budget-check")
+    )
+    for step in (upload, synthetic):
+        assert "if: ${{ always() }}" in step
+        assert "continue-on-error: true" in step
+    assert "ug-windows-provisioning-timing-*.json" in upload
+    assert "windows-timing-self-test-${{ github.run_attempt }}" in synthetic
+    assert "ug-windows-timing-self-test.json" in synthetic
+
+
 @pytest.mark.parametrize("event", ["pull_request", "issue_comment", "merge_group"])
 @pytest.mark.parametrize("failure", ["exit", "native", "throw"])
 def test_powershell_clock_preserves_native_exit_and_error_semantics(tmp_path, event, failure):
