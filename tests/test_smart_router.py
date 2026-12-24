@@ -7,6 +7,7 @@ import multiprocessing
 import ntpath
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -263,6 +264,47 @@ def test_orchestrator_hook_activates_in_fresh_process(tmp_path, agent, hook_inpu
     output = json.loads(result.stdout)["hookSpecificOutput"]
     assert output["hookEventName"] == hook_input["hook_event_name"]
     assert "Smart Router Orchestrator is on for this session." in output["additionalContext"]
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_generated_hooks_ignore_project_packages_that_shadow_stdlib(tmp_path, monkeypatch, agent):
+    """A ``types/`` package in the project must not break UG's hooks (report f1242b33)."""
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    project = tmp_path / "project"
+    (project / "types").mkdir(parents=True)
+    (project / "types" / "__init__.py").write_text(
+        "raise ImportError('project types/ shadowed stdlib')\n"
+    )
+    settings: dict = {}
+    orchestrator.sync_hooks(settings, agent=agent)
+    commands = {
+        event: group["hooks"][0]["command"]
+        for event, groups in settings["hooks"].items()
+        for group in groups
+    }
+    for event in ("UserPromptSubmit", "SessionStart"):
+        hook_input = {"hook_event_name": event, "source": "compact"}
+        result = subprocess.run(
+            shlex.split(commands[event]),
+            cwd=project,
+            input=json.dumps(hook_input),
+            env={**os.environ, session_env.SESSION_ENV_VAR: str(controls)},
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+        output = json.loads(result.stdout)["hookSpecificOutput"]
+        assert "Smart Router Orchestrator is on for this session." in output["additionalContext"]
+    handlers = [group["hooks"][0] for groups in settings["hooks"].values() for group in groups]
+    for handler in handlers:
+        prefix = [sys.executable, "-P", "-m", orchestrator.HOOK_MODULE]
+        assert shlex.split(handler["command"])[:4] == prefix
+        if agent == "codex":
+            assert handler["command_windows"].startswith(subprocess.list2cmdline(prefix))
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
