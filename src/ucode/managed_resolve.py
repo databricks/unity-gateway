@@ -307,7 +307,9 @@ def reject_disabled_agent(managed: dict | None, tool: str) -> None:
 
     enabled = managed_enabled_tools(managed or {})
     if enabled and tool not in enabled:
-        names = ", ".join(TOOL_SPECS[name]["display"] for name in enabled)
+        names = ", ".join(
+            TOOL_SPECS[name]["display"] if name in TOOL_SPECS else name.title() for name in enabled
+        )
         raise RuntimeError(
             f"Your workspace's managed config doesn't enable {TOOL_SPECS[tool]['display']}. "
             f"Enabled: {names}. "
