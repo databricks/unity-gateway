@@ -587,7 +587,17 @@ class WindowsApp:
         # Chromium exposes its web content to UI Automation only when asked.
         self.proc = start(
             [self.executable, "--force-renderer-accessibility"],
-            env=self.session.env,
+            env={
+                **self.session.env,
+                **{
+                    key: os.environ[key]
+                    for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA")
+                    if key in os.environ
+                },
+                "UG_CODEX_DESKTOP_DIAGNOSTICS_PATH": str(
+                    self.session.artifacts / "codex-desktop-routing-handoff.jsonl"
+                ),
+            },
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
