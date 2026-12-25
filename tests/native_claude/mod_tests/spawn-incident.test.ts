@@ -57,26 +57,30 @@ for (const shape of ['fork', 'resume'] as const) {
 }
 
 for (const shape of ['fork', 'resume'] as const) {
-  test(`stream keeps a nested ${shape} input unchanged after a router pick`, async () => {
-    let requests = 0;
-    const { engine } = routingHarness(async (_, init) => {
-      requests++;
-      expect(JSON.parse(init.stdin).agent_id).toBe(incident.agent_id);
-      return { exitCode: 0, stdout: JSON.stringify({ model: 'other-model', rationale: 'picked' }), stderr: '' };
+  for (const nested of [false, true]) {
+    test(`stream keeps a ${nested ? 'nested' : 'root'} ${shape} input and model unchanged`, async () => {
+      let requests = 0;
+      const { engine } = routingHarness(async (_, init) => {
+        requests++;
+        expect(JSON.parse(init.stdin).agent_id).toBe(incident.agent_id);
+        return { exitCode: 0, stdout: JSON.stringify({ model: 'other-model', rationale: 'picked' }), stderr: '' };
+      });
+      const input = { prompt: 'inspect', description: 'Inspect', ...(nested ? {} : { model: 'inherited-model' }),
+        ...(shape === 'fork' ? { subagent_type: 'fork' } : { subagent_type: 'general-purpose', resume: 'prior-child' }) };
+      async function* source() {
+        yield { kind: 'tool', index: 0, id: `stream-${shape}-${nested}`, name: 'Agent' };
+        yield { kind: 'input', index: 0, json: JSON.stringify(input) };
+        yield { kind: 'stop' };
+      }
+      const chunks: any[] = [];
+      for await (const chunk of routeAgentStream({ ...engine, reviewableSpawn: async () => true },
+        nested ? { agentId: incident.agent_id } : {}, source())) chunks.push(chunk);
+      expect(requests).toBe(nested ? 1 : 0);
+      const received = JSON.parse(chunks.find(chunk => chunk.kind === 'input').json);
+      expect(received).toEqual(input);
+      if (!nested) expect(received.model).toBe('inherited-model');
     });
-    const input = { prompt: 'inspect', description: 'Inspect',
-      ...(shape === 'fork' ? { subagent_type: 'fork' } : { subagent_type: 'general-purpose', resume: 'prior-child' }) };
-    async function* source() {
-      yield { kind: 'tool', index: 0, id: `stream-${shape}`, name: 'Agent' };
-      yield { kind: 'input', index: 0, json: JSON.stringify(input) };
-      yield { kind: 'stop' };
-    }
-    const chunks: any[] = [];
-    for await (const chunk of routeAgentStream({ ...engine, reviewableSpawn: async () => true },
-      { agentId: incident.agent_id }, source())) chunks.push(chunk);
-    expect(requests).toBe(1);
-    expect(JSON.parse(chunks.find(chunk => chunk.kind === 'input').json)).toEqual(input);
-  });
+  }
 }
 
 for (const shape of ['fork', 'resume'] as const) {
