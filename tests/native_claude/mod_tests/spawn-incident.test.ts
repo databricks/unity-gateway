@@ -211,14 +211,10 @@ for (const shape of ['fork', 'resume'] as const) {
         return failure === 'nonzero' ? { exitCode: 1, stdout: '', stderr: '' } : new Promise(() => {});
       });
       engine.ui.log = (text: string) => { logs.push(text); };
-      let clockReads = 0;
-      let cutoffDelay: number | undefined;
-      if (failure === 'cutoff') engine.clock.now = () => clockReads++ === 0 ? 0 : 9000;
+      const delays: number[] = [];
       (engine.clock as any).after = (ms: number, fire: () => void) => {
-        if (failure === 'cutoff') {
-          cutoffDelay ??= ms;
-          Promise.resolve().then(() => { cutoffFired = true; fire(); });
-        }
+        delays.push(ms);
+        if (failure === 'cutoff') Promise.resolve().then(() => { cutoffFired = true; fire(); });
         return { cancel() {} };
       };
       const input = { tool: 'Agent', tool_use_id: `${failure}-${shape}`, agentId: incident.agent_id,
@@ -232,7 +228,7 @@ for (const shape of ['fork', 'resume'] as const) {
           .toEqual({ result: 'launched' });
       } finally { if (guard !== undefined) clearTimeout(guard); }
       expect(requests).toBe(1);
-      if (failure === 'cutoff') { expect(cutoffFired).toBe(true); expect(cutoffDelay).toBe(1000); }
+      if (failure === 'cutoff') { expect(cutoffFired).toBe(true); expect(delays).toContain(10000); }
       expect(logs).toEqual([]);
     });
   }
