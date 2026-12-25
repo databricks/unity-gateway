@@ -238,6 +238,11 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
     assert v2._claude_mod_launch_options(env) == {
         **expected,
         SMART_ROUTER_USAGE_BASE_URL_ENV_VAR: env[SMART_ROUTER_USAGE_BASE_URL_ENV_VAR],
+        **(
+            {"routingRevision": version}
+            if version == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V4
+            else {}
+        ),
         "unset": unset,
         "routeCommand": [],
         "logsCommand": [],
@@ -312,3 +317,11 @@ def test_mod_auto_flag_is_derived_only_from_version(version):
     )
     assert "ENABLE_SMART_ROUTER_AUTO_MODE" not in options["unset"]
     assert env == before
+
+
+def test_fail_closed_revision_is_propagated_only_for_opted_in_launch():
+    v3 = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
+    v4 = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V4
+    assert "routingRevision" not in v2._claude_mod_launch_options({}, config_version=v3)
+    assert "routingRevision" not in v2._claude_mod_launch_options({}, config_version="")
+    assert v2._claude_mod_launch_options({}, config_version=v4)["routingRevision"] == v4
