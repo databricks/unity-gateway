@@ -254,13 +254,10 @@ def _sync_user_hook(
 
             write_attempted = False
             try:
-                reconcile = codex_hook_approval.reconcile_pre_tool_use
-                approval = (
-                    reconcile(path, obsolete, shifted_groups, "userPromptSubmit")
-                    if prompt
-                    else reconcile(path, obsolete, shifted_groups)
-                )
-                with approval:
+                event_args = ("userPromptSubmit",) if prompt else ()
+                with codex_hook_approval.reconcile_pre_tool_use(
+                    path, obsolete, shifted_groups, *event_args
+                ):
                     write_attempted = True
                     write_hooks()
             except (OSError, RuntimeError, ValueError) as exc:
@@ -739,7 +736,7 @@ def _usage(
     payload: dict, managed_cli: Path | None, workspace_id: str | None, deadline: float
 ) -> dict:
     from ucode.agents.desktop import codex_usage
-    from ucode.smart_routing import codex_savings, pricing, savings
+    from ucode.smart_routing import codex_savings, pricing, savings, v2
     from ucode.smart_routing.prompt_route import router_hook_token_with_deadline
 
     report = codex_savings.USAGE_UNAVAILABLE
@@ -759,7 +756,7 @@ def _usage(
             raise ValueError("Desktop routing is disabled")
         if managed_cli is not None:
             codex_admin.pin_cli(managed_cli)
-        settings, models, managed = _configuration(state, policy, deadline=deadline)
+        _, models, managed = _configuration(state, policy, deadline=deadline)
         if managed != (managed_cli is not None):
             raise ValueError("Hook scope mismatch")
         document = codex_usage.snapshot(
@@ -796,30 +793,17 @@ def _usage(
                 )
                 if not token:
                     raise ValueError("Authentication unavailable")
-                rates, reason = databricks.fetch_endpoint_rates(
-                    workspace_key, token, missing, timeout=max(0, deadline - time.monotonic())
+                cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                v2._refresh_savings_prices(
+                    workspace_key,
+                    token,
+                    missing,
+                    cache,
+                    request_timeout=max(0, deadline - time.monotonic()),
                 )
-                if reason is None:
-                    pricing.write_price_cache(
-                        cache, pricing.prices_from_endpoint_rates(rates), refreshed_models=missing
-                    )
             report = codex_savings.render_usage_report(
                 savings.usage_summary(document, price_cache=cache)
             )
-        if (
-            not _desktop_session(payload)
-            or state != _desktop_state()
-            or policy
-            != (managed_config.load_managed_state(workspace.state_workspace_key(state)) or {})
-            or _configuration(
-                state,
-                policy,
-                deadline=deadline,
-                resolved_models=models if not settings.get("model_catalog_json") else None,
-            )
-            != (settings, models, managed)
-        ):
-            report = codex_savings.USAGE_UNAVAILABLE
     except Exception as exc:  # noqa: BLE001 -- Usage must not interrupt the Desktop session.
         logging.getLogger(__name__).debug("Desktop usage unavailable (%s)", type(exc).__name__)
     return {
@@ -885,7 +869,8 @@ def main(
         if not isinstance(payload, dict):
             return
         if payload.get("hook_event_name") == "UserPromptSubmit":
-            if payload.get("prompt") != "$smart-router usage":
+            prompt = payload.get("prompt", "")
+            if not isinstance(prompt, str) or prompt.strip() != "$smart-router usage":
                 return
             tls.apply()
             output = _usage(payload, managed_cli, workspace_id, deadline)

@@ -1537,9 +1537,8 @@ still apply. Reconfiguring after the workspace disables routing removes those ho
 you opted in separately. Turning off or reverting removes UG's user hooks and their native trust
 records while preserving other hooks and trust decisions.
 
-In a routed Desktop chat, enter `$smart-router usage` to see the session's estimated costs and
-savings, including observed child responses. The estimate uses current endpoint rates and excludes
-the usage command's own turn. It is based on the usage records Codex saved, not a billing statement.
+In a routed Desktop chat, `$smart-router usage` estimates session costs and savings from saved
+usage records and current rates, excluding the command's own turn.
 
 Desktop uses the Codex CLI router for plaintext subagent assignments that have
 no explicit model. The parent model stays unchanged. If the router is unavailable,

@@ -431,7 +431,8 @@ def _desktop_payload(*, prompt: bool = False) -> dict | None:
             return None
         if prompt and (
             payload.get("hook_event_name") != "UserPromptSubmit"
-            or payload.get("prompt") != "$smart-router usage"
+            or not isinstance(payload.get("prompt"), str)
+            or payload["prompt"].strip() != "$smart-router usage"
         ):
             return None
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()

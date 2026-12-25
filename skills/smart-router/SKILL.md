@@ -21,9 +21,9 @@ that no requests have completed yet. `/usage` keeps Claude's original screen. If
 `usage` reaches this skill fallback in Claude, ask the user to restart with an updated
 Unity Gateway; do not estimate costs or run a toggle command.
 
-In Codex Desktop, when the prompt hook provides the Smart Router usage report, return it
-exactly as instructed without calling any tools. Otherwise, for `$smart-router usage`, call
-the native `ug_smart_router` tool with `{"action":"usage"}`. Reply with ONLY a fenced `text` code block containing the
+In Codex Desktop, return a hook-provided usage report without calling tools. Otherwise,
+for `$smart-router usage`, call `ug_smart_router` with `{"action":"usage"}`. Reply with ONLY
+a fenced `text` code block containing the
 returned `report` exactly, with no text before or after it. Preserve every row and
 amount; do not recalculate, summarize, or run other tools. The report covers completed
 turns and excludes the current command. If the native tool does not offer `usage`,

@@ -17,11 +17,7 @@ def _rows(path: Path) -> list[dict]:
 def _service(model: str, models: list[str]) -> str:
     if model in models:
         return model
-    matches = [
-        candidate
-        for candidate in models
-        if pricing.model_key(candidate) == pricing.model_key(model)
-    ]
+    matches = [name for name in models if pricing.model_key(name) == pricing.model_key(model)]
     if len(matches) > 1:
         raise ValueError("Ambiguous model source")
     return matches[0] if matches else model
@@ -35,61 +31,61 @@ def snapshot(
     root = root_rows[0]["payload"]["id"]
     records = {root: root_rows}
     for path in sessions.rglob("*.jsonl"):
-        if path.resolve() == transcript.resolve():
-            continue
-        if not path.resolve().is_relative_to(sessions.resolve()):
+        if path.resolve() == transcript.resolve() or not path.resolve().is_relative_to(
+            sessions.resolve()
+        ):
             continue
         try:
             with path.open(encoding="utf-8") as stream:
-                meta = json.loads(stream.readline()).get("payload", {})
-        except (OSError, ValueError, AttributeError):
+                meta = json.loads(stream.readline())["payload"]
+        except (OSError, ValueError, KeyError, TypeError):
             continue
         if meta.get("session_id") == root and meta.get("id") != root:
-            if not isinstance(meta.get("id"), str) or meta["id"] in records:
+            child = meta["id"]
+            if not isinstance(child, str) or child in records:
                 raise ValueError("Ambiguous child session")
-            records[meta["id"]] = _rows(path)
+            records[child] = _rows(path)
 
-    decisions_by_call = {}
-    if decisions.exists():
-        for decision in _rows(decisions):
-            if decision.get("session_id") == root and decision.get("tool_use_id"):
-                decisions_by_call[decision["tool_use_id"]] = decision
-
-    contexts: dict[str, dict[str, str]] = {}
-    spawns, requested = {}, {}
+    decisions_by_call = {
+        row["tool_use_id"]: row
+        for row in (_rows(decisions) if decisions.exists() else [])
+        if row.get("session_id") == root and row.get("tool_use_id")
+    }
+    contexts, spawns, requested = {}, {}, {}
     for thread, rows in records.items():
         contexts[thread] = {}
         for row in rows:
             payload = row.get("payload", {})
-            if row.get("type") == "turn_context":
-                turn, model = payload.get("turn_id"), payload.get("model")
-                if isinstance(turn, str) and isinstance(model, str):
-                    model = _service(model, models)
-                    if turn in contexts[thread] and contexts[thread][turn] != model:
-                        raise ValueError("Ambiguous turn model")
-                    contexts[thread][turn] = model
-            if row.get("type") == "response_item" and payload.get("type") == "function_call":
+            if (
+                row.get("type") == "turn_context"
+                and isinstance(payload.get("turn_id"), str)
+                and isinstance(payload.get("model"), str)
+            ):
+                turn, model = payload["turn_id"], _service(payload["model"], models)
+                if turn in contexts[thread] and contexts[thread][turn] != model:
+                    raise ValueError("Ambiguous turn model")
+                contexts[thread][turn] = model
+            elif row.get("type") == "response_item" and payload.get("type") == "function_call":
                 if payload.get("name", "").endswith("spawn_agent"):
-                    arguments = json.loads(payload.get("arguments", "{}"))
-                    requested[payload.get("call_id")] = arguments.get("model")
-            if row.get("type") != "event_msg" or payload.get("type") not in (
+                    requested[payload.get("call_id")] = json.loads(
+                        payload.get("arguments", "{}")
+                    ).get("model")
+            elif row.get("type") == "event_msg" and payload.get("type") in (
                 "item_started",
                 "item_completed",
             ):
-                continue
-            item = payload.get("item", {})
-            if item.get("type") == "CollabAgentToolCall" and item.get("tool") == "spawn_agent":
-                if item.get("sender_thread_id") not in (None, thread):
+                item = payload.get("item", {})
+                if item.get("type") == "CollabAgentToolCall" and item.get("tool") == "spawn_agent":
+                    if item.get("sender_thread_id") not in (None, thread):
+                        continue
+                    children = item.get("receiver_thread_ids", [])
+                elif item.get("type") == "SubAgentActivity" and item.get("kind") == "started":
+                    children = [item.get("agent_thread_id")]
+                else:
                     continue
-                children = item.get("receiver_thread_ids", [])
-            elif item.get("type") == "SubAgentActivity" and item.get("kind") == "started":
-                children = [item.get("agent_thread_id")]
-            else:
-                continue
-            if not isinstance(children, list):
-                raise ValueError("Invalid spawn receipt")
-            for child in children:
-                if child:
+                if not isinstance(children, list):
+                    raise ValueError("Invalid spawn receipt")
+                for child in filter(None, children):
                     spawn = (thread, item.get("id"), item.get("model"))
                     if child in spawns and spawns[child] != spawn:
                         raise ValueError("Ambiguous child spawn")
@@ -97,12 +93,8 @@ def snapshot(
 
     entries, requests, seen = [], [], {}
     for thread, rows in records.items():
-        if thread != root and thread not in spawns:
-            raise ValueError("Missing child spawn receipt")
         if thread != root:
-            parent, call, selected = spawns[thread]
-            if parent not in records:
-                raise ValueError("Missing parent session")
+            _, call, selected = spawns[thread]
         count = 0
         for row in rows:
             if row.get("type") != "token_usage_record":
@@ -114,22 +106,22 @@ def snapshot(
                 raise ValueError("Missing response thread")
             if payload.get("session_id") != root:
                 raise ValueError("Response belongs to another session")
-            turn = payload.get("turn_id")
+            turn = payload["turn_id"]
             if thread == root and turn == current_turn:
                 continue
-            response = payload.get("response_id")
+            response = payload["response_id"]
             if not isinstance(response, str) or not response:
                 raise ValueError("Missing response identity")
             key = (thread, response)
-            observed = (turn, payload.get("root_turn_id"), payload.get("usage"))
+            observed = (turn, payload["root_turn_id"], payload["usage"])
             if key in seen:
                 if seen[key] != observed:
                     raise ValueError("Conflicting response usage")
                 continue
             seen[key] = observed
-            model = contexts[thread].get(turn)
-            baseline = contexts[root].get(payload.get("root_turn_id"))
-            raw = payload.get("usage", {})
+            model = contexts[thread][turn]
+            baseline = contexts[root][payload["root_turn_id"]]
+            raw = payload["usage"]
             usage = codex_savings.message_usage(
                 {
                     "inputTokens": raw.get("input_tokens"),
@@ -139,8 +131,8 @@ def snapshot(
                     "reasoningOutputTokens": raw.get("reasoning_output_tokens"),
                 }
             )
-            if not model or not baseline or usage is None:
-                raise ValueError("Missing response model or usage")
+            if usage is None:
+                raise ValueError("Missing response usage")
             decision = decisions_by_call.get(call) if thread != root else None
             routed = bool(
                 decision
@@ -163,19 +155,17 @@ def snapshot(
                 "native_responses": True,
                 "usage": usage,
             }
-            at = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
             entries.append(entry)
+            at = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
             requests.append({"entry": entry, "at": at})
             count += 1
         if thread != root and not count:
             raise ValueError("Child usage is not available yet")
-    if any(child not in records for child in spawns):
+    if spawns.keys() - records.keys():
         raise ValueError("Child rollout is not available yet")
     return {
         "version": 2,
         "entries": entries,
         "requests": requests,
         "request_history_complete": True,
-        "incomplete_usage": False,
-        "pending_steps": 0,
     }

@@ -8,7 +8,7 @@ import tomllib
 from pathlib import Path
 
 from .agents.codex import completed_task_models
-from .evidence import agent_sessions, is_child_session
+from .evidence import agent_sessions, assistant_answers, is_child_session
 
 MCP_SERVICE = "system.ai.web_search"
 MCP_SERVER = "system-ai-web_search"
@@ -191,30 +191,6 @@ def usage_checkpoint(session, task_value: str) -> tuple[dict[str, int], set[str]
     return {path: len(records) for path, records in sessions.items()}, parents | children
 
 
-def assert_priced_usage(report: str, answer: str, models: set[str]) -> None:
-    assert [line.rstrip() for line in answer.strip().splitlines()] == [
-        "```text",
-        *[line.rstrip() for line in report.splitlines()],
-        "```",
-    ], answer
-    for label in ("Actual estimated cost", "Baseline estimated cost"):
-        assert re.search(rf"{label}:\s+<?\$[\d,]+\.\d{{4,6}}", report), report
-    assert re.search(r"Est\. (?:saved|extra cost): <?\$[\d,]+\.\d{2} \(\d+%\)", report), report
-    assert "Requests (newest last)" in report and "Usage by model" in report
-    usage = report.split("Usage by model", 1)[1]
-    assert all(model.removeprefix("system.ai.") in usage for model in models), report
-    assert not any(
-        warning in report.lower()
-        for warning in (
-            "unavailable",
-            "no completed requests",
-            "undercount",
-            "may be missing",
-            "omitted",
-        )
-    ), report
-
-
 def wait_for_priced_usage(
     session, app, checkpoint: dict[str, int], models: set[str], role: str
 ) -> None:
@@ -236,17 +212,29 @@ def wait_for_priced_usage(
                 for part in payload.get("content", [])
                 if isinstance(part.get("text"), str) and part["text"].startswith(prefix)
             ]
-            answers = [
-                row["payload"].get("last_agent_message")
-                for row in new
-                if row.get("type") == "event_msg"
-                and row.get("payload", {}).get("type") == "task_complete"
-            ]
+            answers = assistant_answers("codex", new)
             if contexts and answers:
                 report = contexts[-1].split("\n\n", 1)[1]
-                answer = answers[-1]
-                assert isinstance(answer, str)
-                assert_priced_usage(report, answer, models)
+                assert [line.rstrip() for line in answers[-1].strip().splitlines()] == [
+                    "```text",
+                    *[line.rstrip() for line in report.splitlines()],
+                    "```",
+                ]
+                for label in ("Actual estimated cost", "Baseline estimated cost"):
+                    assert re.search(rf"{label}:\s+<?\$[\d,]+\.\d{{4,6}}", report), report
+                assert re.search(
+                    r"Est\. (?:saved|extra cost): <?\$[\d,]+\.\d{2} \(\d+%\)", report
+                ), report
+                assert "Requests (newest last)" in report and "Usage by model" in report
+                assert all(
+                    model.removeprefix("system.ai.") in report.split("Usage by model", 1)[1]
+                    for model in models
+                ), report
+                assert not re.search(
+                    r"unavailable|not\s+available|no completed requests|undercount|may be missing|omitted",
+                    report,
+                    re.I,
+                ), report
                 tree = app.read_tree()
                 start = next(
                     (i for i, row in enumerate(tree) if "Conversation" in row[1:]), len(tree)

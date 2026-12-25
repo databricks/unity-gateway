@@ -8,11 +8,8 @@ visible model ID, wildcard policy filtering, cached and discovered uncatalogued 
 and uncatalogued gateway model IDs. Interpreter migration
 checks both platform commands and preserves modified hooks. Legacy hook migration and
 the old hook command's fail-open behavior also have component and subprocess coverage. The macOS and Windows
-Desktop integration jobs also complete a routed subagent task, correlate the native child model
-with the real router decision and unchanged parent model, then require a visible priced usage report
-matching the hook output. `test_codex_desktop_usage.py` checks rollout accounting, active children,
-per-source rates and prompt dispatch. Desktop usage relies on Codex's saved response records; the
-component tests do not establish complete billing coverage.
+Desktop integration jobs also complete a routed subagent task and correlate the native child model
+with the real router decision and unchanged parent model, then check a visible priced usage report.
 
 `test_codex_hook_approval_process.py` runs native hook approval against a stand-in app-server
 subprocess (`fixtures/codex_app_server_fake.py`) over real pipes: JSON-RPC framing with
