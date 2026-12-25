@@ -422,26 +422,6 @@ test('/smart-router usage keeps a full request log inside a bounded scrollable p
   for (const request of requestRows) expect(tree).toContain(JSON.stringify(request.model));
 });
 
-test('resume keeps the saved input-token total and adds the new request', { options }, async ($, on) => {
-  const entry = { agent: 'child', baseline: 'claude-opus-4-8', served: 'claude-sonnet-4-6',
-    before_user_switch: true, routed: true, usage: { input_tokens: 1, output_tokens: 1 } };
-  const { state, clock } = await savingsFixture($, on, {
-    storedUsage: { requests: [], request_history_complete: true,
-      entries: [{ ...entry, usage: { input_tokens: 200, output_tokens: 200 } }] },
-  });
-  const inputTokens = () => state.usage.entries.reduce((sum: number, item: any) => sum + item.usage.input_tokens, 0);
-  await $.turn.step({ turnId: 'new', index: 0, messageCount: 1, model: state.selectedModel }).next();
-  await $.turn.complete({ answer: 'done', isAborted: false });
-  await clock.advance(1);
-  // The stored child total plus the new main request.
-  expect(inputTokens()).toBe(201);
-  await $.session.end({ reason: 'resume', sessionId: state.sessionId });
-  await $.prompt.submit({ text: 'resume' });
-  await $.turn.complete({ answer: 'done', isAborted: false });
-  await clock.advance(1);
-  expect(inputTokens()).toBe(201);
-});
-
 test('request history stays bounded across resume without reducing totals, and clear isolates it', { options }, async ($, on) => {
   const entry = { agent: 'child', baseline: 'claude-opus-4-8', served: 'claude-sonnet-4-6',
     before_user_switch: true, routed: true, usage: { input_tokens: 1, output_tokens: 1 } };
@@ -461,12 +441,22 @@ test('request history stays bounded across resume without reducing totals, and c
   expect(state.usage.requests[199].entry.agent).toBe('main');
   expect(state.usage.request_history_complete).toBe(false);
   expect(state.usage.entries.find((item: any) => item.agent === 'child').usage.output_tokens).toBe(200);
+  const inputTokens = (entries: any[]) => entries.reduce((sum: number, item: any) => sum + item.usage.input_tokens, 0);
+  // The stored child total plus the new main request.
+  expect(inputTokens(state.usage.entries)).toBe(201);
   const saved = files.get(`${options.savings_usage_dir}/session.json`);
   await $.session.end({ reason: 'resume', sessionId: state.sessionId });
   await $.prompt.submit({ text: 'resume' });
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
   expect(state.usage.requests).toEqual(JSON.parse(saved!).requests);
+  expect(inputTokens(JSON.parse(saved!).entries)).toBe(201);
+  // A request after the resume adds to the saved total rather than replacing it.
+  await $.turn.step({ turnId: 'resumed', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(inputTokens(state.usage.entries)).toBe(202);
+  expect(inputTokens(JSON.parse(files.get(`${options.savings_usage_dir}/session.json`)!).entries)).toBe(202);
   await $.session.end({ reason: 'clear', sessionId: state.sessionId });
   state.sessionId = 'new-session';
   await $.prompt.submit({ text: 'new task' });
