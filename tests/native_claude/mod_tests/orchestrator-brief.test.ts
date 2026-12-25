@@ -3,7 +3,6 @@ import { BRIEF_NOT_ATTACHED_DENY, isRoutedTaskNotification, noteSpawnedToolUse, 
 import { carriesInspectionText } from '../hooks/background-wait.ts';
 import { register } from '../hooks/register.ts';
 import { canReviewRewrittenSpawn, hasReviewGate } from '../hooks/routing-state.ts';
-import { incident } from './spawn-incident-fixture.ts';
 
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'worker', model: 'sonnet' };
 let fixtureTask: string | undefined;
@@ -2177,48 +2176,3 @@ test(name, async () => {
   expect(logs).toContain('Smart Router could not route this subagent; using its original settings.');
 });
 }
-
-
-test('a captured nested spawn forwards its agent id and honors the hook denial', async () => {
-  let hook: any;
-  let request: any;
-  let launched = false;
-  registerSubagentRouting(((event: string, ...args: any[]) => {
-    if (event === 'tool.call') hook = args.at(-1);
-  }) as any, { routeCommand: ['/bin/ug'] } as any);
-  const engine = {
-    session: { id: async () => 's1', model: async () => 'root' },
-    settings: { read: async () => ({}) },
-    process: { run: async (_: unknown, init: {stdin: string}) => {
-      request = JSON.parse(init.stdin);
-      return { exitCode: 0, stdout: JSON.stringify({ deny: 'nested spawn denied' }), stderr: '' };
-    } },
-    clock: { now: () => 0, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
-    ui: { invalidate() {}, log() {} },
-  };
-  const result = await hook(engine, { tool: 'Agent', tool_use_id: incident.tool_use_id, agentId: incident.agent_id, ...incident.tool_input },
-    async () => { launched = true; return { result: 'launched' }; });
-  expect(request.agent_id).toBe(incident.agent_id);
-  expect(request.tool_input).toEqual(incident.tool_input);
-  expect(result).toEqual({ deny: 'nested spawn denied' });
-  expect(launched).toBe(false);
-});
-
-test('a nested spawn is untouched while Auto routing is off', async () => {
-  let hook: any;
-  let requests = 0;
-  const auto = { models: [{ autoModel: 'ug-auto-test', model: 'root', label: 'Root' }], model: 'ug-auto-test', mainModel: 'root', storeKey: 'model', description: 'Auto' };
-  registerSubagentRouting(((event: string, ...args: any[]) => {
-    if (event === 'tool.call') hook = args.at(-1);
-  }) as any, { routeCommand: ['/bin/ug'] } as any, auto);
-  const engine = {
-    session: { id: async () => 's1', model: async () => 'ug-auto-test' },
-    env: { get: async () => '0' },
-    process: { run: async () => { requests++; return { exitCode: 0, stdout: '', stderr: '' }; } },
-    clock: { now: () => 0, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
-    ui: { invalidate() {}, log() {} },
-  };
-  const input = { tool: 'Agent', tool_use_id: 'nested-off', agentId: 'child', prompt: 'inspect', subagent_type: 'general-purpose' };
-  expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
-  expect(requests).toBe(0);
-});

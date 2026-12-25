@@ -1274,7 +1274,7 @@ def _remember_user_task(payload: dict, *, agent: str) -> bool:
     if path is None:
         return False
     prompt = payload.get("prompt")
-    if not _orchestrating(agent) or not isinstance(prompt, str) or not prompt.strip():
+    if not orchestrating(agent) or not isinstance(prompt, str) or not prompt.strip():
         _remove_state_file(path)
         return False
     if _prompt_claim_digest(payload) is None or not _prompt_route_claimed(payload):
@@ -1313,7 +1313,7 @@ _SPAWNED_TOOL_USES_MAX_ENTRIES = 256
 
 def note_spawn(payload: object, *, agent: str) -> None:
     """Remember an orchestrated spawn's tool_use_id so its completion notice is recognised."""
-    if not isinstance(payload, dict) or payload.get("agent_id") or not _orchestrating(agent):
+    if not isinstance(payload, dict) or payload.get("agent_id") or not orchestrating(agent):
         return
     tool_input = payload.get("tool_input")
     role = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
@@ -1334,7 +1334,7 @@ def note_spawn(payload: object, *, agent: str) -> None:
 
 def note_subagent_start(payload: object, *, agent: str) -> None:
     """Remember a started subagent's agent_id so its <agent-message> hand-back is recognised."""
-    if isinstance(payload, dict) and _orchestrating(agent):
+    if isinstance(payload, dict) and orchestrating(agent):
         _record_spawn_id(payload, payload.get("agent_id"))
 
 
@@ -1534,7 +1534,7 @@ def record_codex_first_prompt_decision(
     its selection — including a failed one — is that conversation's handoff: the prompt
     hook reuses it instead of selecting the same prompt a second time.
     """
-    if not _orchestrating(AGENT_CODEX):
+    if not orchestrating(AGENT_CODEX):
         return
     path = _session_file({"session_id": session_id}, "first-prompt-decision")
     if path is None:
@@ -1756,7 +1756,7 @@ def prompt_route_output(
     """
     if not feature_enabled(agent=agent):
         return None
-    if not _orchestrating(agent):
+    if not orchestrating(agent):
         return None
     task_recorded = _remember_user_task(payload, agent=agent) if agent == AGENT_CLAUDE else True
     # The caller gated on this exact context; re-reading it could disagree.
@@ -1905,7 +1905,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         environment = effective_environment(agent=agent, strict=True)
         brief_environment = environment
     except (OSError, RuntimeError, UnicodeError, ValueError):
-        # Unreadable controls close the gate, as _orchestrating does, and attach nothing.
+        # Unreadable controls close the gate, as orchestrating does, and attach nothing.
         environment = {}
         brief_environment = None
     # One record read serves both the routing gate and the native verdict's
@@ -2008,21 +2008,17 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
 
 def orchestrating(agent: str) -> bool:
     """Return the live orchestrator state for this session."""
-    return _orchestrating(agent)
-
-
-def _orchestrating(agent: str) -> bool:
     state = _SPAWN_STATE.get()
     key = f"orchestrating:{agent}"
     if state is not None and key in state:
         return state[key]
-    result = _read_orchestrating(agent)
+    result = _read_orchestration_state(agent)
     if state is not None:
         state[key] = result
     return result
 
 
-def _read_orchestrating(agent: str) -> bool:
+def _read_orchestration_state(agent: str) -> bool:
     """The session's current orchestrator setting, including the user's session controls.
 
     Every orchestrated path checks this, so a user who turns the orchestrator off gets
@@ -2057,7 +2053,7 @@ def _delegating_turn(payload: dict, agent: str) -> bool:
 
 def _read_delegating_turn(payload: dict, agent: str) -> bool:
     """This turn was routed to a delegated owner while the orchestrator is on."""
-    if not _orchestrating(agent) or (agent == AGENT_CLAUDE and caller_agents_active(payload)):
+    if not orchestrating(agent) or (agent == AGENT_CLAUDE and caller_agents_active(payload)):
         return False
     marker = _delegation_marker(payload)
     if marker is None:
@@ -2844,7 +2840,7 @@ def _record_acceptance_receipt(payload: dict) -> None:
         or not isinstance(role, str)
         or not role.startswith(_OWN_PLUGIN_PREFIX)
         or marker is None
-        or not _orchestrating(AGENT_CLAUDE)
+        or not orchestrating(AGENT_CLAUDE)
     ):
         return
     transcript = payload.get("agent_transcript_path")
@@ -2946,7 +2942,7 @@ def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> d
     if payload.get("agent_id"):
         return None
     evidence, receipts = "", []
-    if agent == AGENT_CLAUDE and _orchestrating(agent):
+    if agent == AGENT_CLAUDE and orchestrating(agent):
         completion = event == "PostToolUse" and payload.get("tool_name") in (
             "Agent",
             "Task",
@@ -3195,7 +3191,7 @@ def clear_session_root_model(payload: dict, *, agent: str) -> None:
 def record_session_root_model(payload: dict, model: str, *, agent: str) -> bool:
     """Record the session's current root model beside its controls."""
     path = _session_file(payload, "root-model")
-    if not _orchestrating(agent):
+    if not orchestrating(agent):
         # A root recorded while the orchestrator was on must not price turns after it
         # is turned off; clear the record, like the remembered task.
         if path is not None:

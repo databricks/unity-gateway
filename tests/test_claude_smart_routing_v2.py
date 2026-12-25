@@ -5097,7 +5097,7 @@ def test_core_tool_heavy_turn_preserves_brief_and_pin_with_one_transcript_scan(
     from ucode.smart_routing import claude_routing, routing
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     transcript = tmp_path / "transcript.jsonl"
@@ -5491,7 +5491,7 @@ def test_reviewer_without_plaintext_or_model_is_not_declined(monkeypatch, prompt
 
 def test_spawn_history_keeps_only_recent_entries(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     payload = {"session_id": "s1", "tool_input": {"subagent_type": "worker"}}
     for index in range(260):
         orchestrator.note_spawn({**payload, "tool_use_id": f"t{index}"}, agent=AGENT_CLAUDE)
@@ -5515,7 +5515,7 @@ def test_huge_turn_skips_brief_without_reusing_an_unverified_task(
     tmp_path, monkeypatch, newer_request
 ):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     transcript = tmp_path / "transcript.jsonl"
@@ -6074,7 +6074,7 @@ def test_record_owner_pick_records_only_worker_and_unnamed_owners(
 
 def test_claude_reviewer_owner_reuses_the_prompt_pick_without_a_second_route(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
@@ -6113,7 +6113,7 @@ def test_claude_reviewer_pinned_pick_is_declined_only_at_or_above_the_root_cost(
         return pricing.ModelPrice(input=rate, output=rate, cache_read=rate, cache_write_5m=rate)
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
@@ -6497,6 +6497,28 @@ def test_incident_nested_spawn_is_denied_before_routing(monkeypatch, tmp_path, t
     assert v2.installed_skill_refusal(payload, hook_output=True) == orchestrator.deny_output(
         orchestrator.NESTED_SPAWN_DENIAL
     )
+
+
+@pytest.mark.parametrize(
+    "hook_output,registered,marked",
+    [(False, True, True), (False, False, False), (True, True, False)],
+)
+def test_nested_spawn_refusal_marks_native_attempt(
+    monkeypatch, tmp_path, hook_output, registered, marked
+):
+    _enable_hook_session(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
+    payload["_legacy_hook_registered"] = registered
+    result = v2.route_claude_subagent(
+        payload,
+        workspace="https://example.com",
+        token="token",
+        available_models=["model"],
+        hook_output=hook_output,
+    )
+    assert result is not None
+    assert orchestrator.consume_mod_route(payload) is marked
 
 
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])

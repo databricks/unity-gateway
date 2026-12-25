@@ -37,7 +37,7 @@ def _user_transcript(tmp_path, text):
 
 def test_background_completion_does_not_replace_user_prompt(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     payload = {"session_id": "s1", "prompt": "original request"}
     orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
     orchestrator.note_spawn({"session_id": "s1", "tool_use_id": "tool-1"}, agent=AGENT_CLAUDE)
@@ -54,7 +54,7 @@ def test_background_completion_does_not_replace_user_prompt(monkeypatch, tmp_pat
 
 def test_subagent_hand_back_continues_the_turn(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     payload = {"session_id": "s1", "prompt": "original request"}
     orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
     orchestrator.note_spawn({"session_id": "s1", "tool_use_id": "tool-1"}, agent=AGENT_CLAUDE)
@@ -85,7 +85,7 @@ def test_subagent_hand_back_makes_no_prompt_route(monkeypatch, tmp_path):
 
     monkeypatch.delenv(FIRST_PROMPT_SOCKET_ENV, raising=False)
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
 
     def no_route(**_kwargs):
         raise AssertionError("a subagent hand-back must not start a prompt route")
@@ -106,7 +106,7 @@ def test_subagent_hand_back_makes_no_prompt_route(monkeypatch, tmp_path):
 
 def test_only_authenticated_inspection_preserves_user_task(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     payload = {"session_id": "s1", "prompt": "original request"}
     orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
     inspection = "Background work has made no observed progress: inspect the agents"
@@ -456,12 +456,12 @@ def test_record_session_root_model_clears_when_the_orchestrator_is_off(tmp_path,
     monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(tmp_path / "env.json"))
     payload = {"session_id": "s1"}
     record = orchestrator._session_file(payload, "root-model")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     assert orchestrator.record_session_root_model(
         payload, "system.ai.claude-opus-4-8", agent=AGENT_CLAUDE
     )
     assert record.read_text(encoding="utf-8") == "system.ai.claude-opus-4-8"
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: False)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: False)
     assert orchestrator.record_session_root_model(payload, "ignored", agent=AGENT_CLAUDE)
     # A root recorded before the orchestrator turned off must not price later turns.
     assert not record.exists()
@@ -1250,7 +1250,7 @@ def test_corrupt_or_missing_controls_fail_closed(monkeypatch, tmp_path, contents
     monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
 
-    assert orchestrator._orchestrating(AGENT_CLAUDE) is False
+    assert orchestrator.orchestrating(AGENT_CLAUDE) is False
 
 
 def test_permission_denied_controls_fail_closed(monkeypatch, tmp_path):
@@ -1264,12 +1264,12 @@ def test_permission_denied_controls_fail_closed(monkeypatch, tmp_path):
         raise PermissionError("controls unreadable")
 
     monkeypatch.setattr(session_env, "open_text_read_shared", denied)
-    assert orchestrator._orchestrating(AGENT_CLAUDE) is False
+    assert orchestrator.orchestrating(AGENT_CLAUDE) is False
 
 
 def test_caller_agent_takeover_disables_delegation_gates(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: True)
     monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", {}))
@@ -1345,7 +1345,7 @@ def test_missing_native_root_uses_recorded_then_launch_root(monkeypatch, tmp_pat
 )
 def test_current_long_or_reminder_request_retains_verbatim_brief(monkeypatch, tmp_path, task):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     payload = {"session_id": "s1", "transcript_path": _user_transcript(tmp_path, task)}
@@ -1364,7 +1364,7 @@ def test_current_long_or_reminder_request_retains_verbatim_brief(monkeypatch, tm
 )
 def test_codex_forwarded_lf_request_does_not_duplicate_crlf_task(monkeypatch, tmp_path, suffix):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     task = "Review the PR.\r\nDescription:\r\nFix metric names."
@@ -1411,7 +1411,7 @@ def test_explicit_reviewer_family_alias_is_preserved(monkeypatch):
 
 def test_explicit_owner_model_keeps_selection_and_gets_composed_brief(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     payload = {
@@ -1454,7 +1454,7 @@ def test_launch_options_disable_orchestration_without_routing(tmp_path):
 
 def test_codex_prompt_hook_does_not_persist_unused_plaintext(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "enabled", lambda **_kwargs: False)
     payload = {
         "session_id": "s1",
@@ -1568,7 +1568,7 @@ def test_pinned_owner_effort_is_validated(monkeypatch, tmp_path, effort, valid):
 @pytest.fixture
 def core_owner_case(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     payload = {
@@ -1936,7 +1936,7 @@ def test_remembered_prompt_is_private_and_removed_with_session(monkeypatch, tmp_
             controls = launch / "env.json"
             controls.write_text("{}")
             monkeypatch.setattr(orchestrator, "session_env_path", lambda: controls)
-            monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+            monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
             task = orchestrator._session_file(payload, "task")
             orchestrator._remember_user_task(payload, agent=agent)
             assert task.read_text(encoding="utf-8") == "private request"
@@ -1954,7 +1954,7 @@ def test_remembered_prompt_is_private_and_removed_with_session(monkeypatch, tmp_
 
 def test_owner_brief_contains_the_current_user_request(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     prompt = {"session_id": "s1", "prompt": "original request"}
     orchestrator._remember_user_task(prompt, agent=AGENT_CLAUDE)
@@ -1976,7 +1976,7 @@ def test_owner_brief_contains_the_current_user_request(monkeypatch, tmp_path):
 
 def test_disabled_orchestrator_tolerates_prompt_cleanup_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: False)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: False)
     payload = {"session_id": "s1", "prompt": "request"}
     task = orchestrator._session_file(payload, "task")
     task.write_text("previous")
@@ -1995,7 +1995,7 @@ def test_disabled_orchestrator_tolerates_prompt_cleanup_failure(monkeypatch, tmp
 @pytest.mark.parametrize("prompt", [None, "", "   ", 7])
 def test_empty_or_invalid_prompt_clears_previous_task(monkeypatch, tmp_path, prompt):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     payload = {"session_id": "s1", "prompt": "previous"}
     orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
     task = orchestrator._session_file(payload, "task")
@@ -2008,7 +2008,7 @@ def test_empty_or_invalid_prompt_clears_previous_task(monkeypatch, tmp_path, pro
 
 def test_prompt_event_remembers_the_user_task(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "enabled", lambda **_kwargs: False)
     payload = {
         "session_id": "s1",
@@ -2022,14 +2022,14 @@ def test_prompt_event_remembers_the_user_task(monkeypatch, tmp_path):
     assert task.read_text(encoding="utf-8") == "build the thing"
     assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
 
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: False)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: False)
     orchestrator.hook_output({**payload, "prompt": "next request"}, agent=AGENT_CLAUDE)
     assert not task.exists()
 
 
 def test_spawn_event_uses_the_pinned_owner_pick(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     payload = {
         "session_id": "s1",
@@ -2082,7 +2082,7 @@ def test_spawn_event_declines_a_reviewer_at_or_above_root_cost(monkeypatch, tmp_
         return pricing.ModelPrice(input=value, output=value, cache_read=value, cache_write_5m=value)
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     payload = {
         "session_id": "s1",
         "hook_event_name": "PreToolUse",
@@ -2266,7 +2266,7 @@ def test_pinned_pick_validates_route_options(monkeypatch, tmp_path, options, exp
 
 def test_root_record_ignores_disabled_orchestration(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: False)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: False)
     payload = {"session_id": "s1"}
 
     orchestrator.record_session_root_model(payload, "new-model", agent=AGENT_CLAUDE)
@@ -2276,7 +2276,7 @@ def test_root_record_ignores_disabled_orchestration(monkeypatch, tmp_path):
 
 def test_root_record_replaces_complete_model_atomically(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     payload = {"session_id": "s1"}
     record = orchestrator._session_file(payload, "root-model")
     record.write_text("old-model")
@@ -2849,7 +2849,7 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
     from ucode.smart_routing import routing, session_log
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     decisions = tmp_path / "decisions.jsonl"
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions)
@@ -2925,7 +2925,7 @@ def test_composed_brief_live_notice_keeps_the_rationale(monkeypatch, tmp_path):
     from ucode.smart_routing import routing, session_log
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "logs")
@@ -2977,7 +2977,7 @@ def test_failed_reviewer_route_is_declined_when_cheaper_model_is_not_established
     monkeypatch, tmp_path
 ):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     price = pricing.ModelPrice(
@@ -3011,7 +3011,7 @@ def test_ug_owner_spawn_publishes_delegation_and_pinned_model(monkeypatch, tmp_p
     from ucode.smart_routing import routing
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     decisions = []
@@ -3091,7 +3091,7 @@ def test_failed_new_request_write_never_reuses_old_user_task(
     monkeypatch, tmp_path, old_request, new_request
 ):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     transcript = tmp_path / "transcript.jsonl"
@@ -3128,7 +3128,7 @@ def test_failed_root_write_returns_nonzero(monkeypatch, tmp_path):
     import io
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(
         orchestrator, "_write_private_text", lambda *_args: (_ for _ in ()).throw(PermissionError())
     )
@@ -3249,7 +3249,7 @@ def test_parallel_owner_spawns_use_the_first_published_pick(monkeypatch, tmp_pat
     from ucode.smart_routing import routing
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     barrier = threading.Barrier(2)
@@ -3294,7 +3294,7 @@ def test_parallel_owner_spawns_use_the_first_published_pick(monkeypatch, tmp_pat
 )
 def test_failed_new_turn_cleanup_does_not_reuse_old_owner_pick(monkeypatch, tmp_path, write_fails):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     transcript = tmp_path / "transcript.jsonl"
@@ -3364,7 +3364,7 @@ def test_owner_pick_is_not_published_without_a_current_task(monkeypatch, tmp_pat
     from ucode.smart_routing import routing
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     payload = {
@@ -3626,7 +3626,7 @@ def test_orchestration_write_failures_log_only_exception_type(
     controls = tmp_path / "env.json"
     controls.write_text("{}")
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: controls)
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     payload = {
         "session_id": "s1",
@@ -3665,7 +3665,7 @@ def test_orchestration_write_failures_log_only_exception_type(
 @pytest.mark.parametrize("field", ["description", "message"])
 def test_claude_brief_does_not_compose_into_unforwarded_fields(monkeypatch, tmp_path, field):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     prompt = {"session_id": "s1", "prompt": "private request"}
@@ -3683,7 +3683,7 @@ def test_claude_brief_does_not_compose_into_unforwarded_fields(monkeypatch, tmp_
 
 def test_failed_task_cleanup_is_logged_without_private_details(monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: False)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: False)
     payload = {"session_id": "s1", "prompt": "private-task-secret"}
     task = orchestrator._session_file(payload, "task")
     task.write_text("private-task-secret")
@@ -3760,7 +3760,7 @@ def test_legacy_reviewer_without_known_root_keeps_successful_route(monkeypatch, 
 
 def test_corrupt_delegation_marker_is_logged_without_payload(monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     payload = {"session_id": "s1"}
     orchestrator._delegation_marker(payload).write_text('{"private-task-secret":')
@@ -3852,7 +3852,7 @@ def test_owner_pin_preserves_routed_effort_and_explicit_override(monkeypatch, tm
     from ucode.smart_routing import routing
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     calls = []
@@ -3897,7 +3897,7 @@ def test_same_model_parallel_owners_adopt_winning_effort(monkeypatch, tmp_path):
     from ucode.smart_routing import routing
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     barrier = threading.Barrier(2)
@@ -3940,7 +3940,7 @@ def test_explicit_first_owner_effort_does_not_erase_the_pinned_router_effort(mon
     from ucode.smart_routing import routing
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     monkeypatch.setattr(
@@ -4108,7 +4108,7 @@ def test_nested_meta_peer_attachment_keeps_owner_request_for_multiple_spawns(
     monkeypatch, tmp_path, marker
 ):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
     task = "Use opus for this review"

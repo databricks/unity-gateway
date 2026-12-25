@@ -1411,8 +1411,11 @@ def _route_claude_subagent(
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
     notice, for hooks that earlier UG versions persisted in settings files.
     """
+    # The legacy hook reaches this path without the pre-token check.
     refusal = _nested_spawn_refusal(payload, hook_output=hook_output)
     if refusal is not None:
+        if not hook_output:
+            note_mod_attempt(payload)
         return refusal
     started = time.monotonic()
     brief_input = payload.get("tool_input")

@@ -155,7 +155,7 @@ def _spawn_incident_fixture(_tmp_path, test_path, _monkeypatch):
 # the map keeps the shared runner free of per-file branches.
 _NATIVE_TEST_FIXTURES = {
     "explanation-receipt.test.ts": _explanation_receipt_fixture,
-    "orchestrator-brief.test.ts": _spawn_incident_fixture,
+    "spawn-incident.test.ts": _spawn_incident_fixture,
 }
 
 

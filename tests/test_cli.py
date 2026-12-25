@@ -2753,7 +2753,7 @@ class TestSubcommandRouting:
         from ucode.smart_routing import orchestrator
 
         monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-        monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+        monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
         hand_back = {
             "session_id": "s1",
             "prompt": '<agent-message from="agent-1">\n[Subagent hand-back] done\n</agent-message>',
