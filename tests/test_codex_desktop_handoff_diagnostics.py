@@ -23,12 +23,11 @@ def test_desktop_hook_records_a_bounded_handoff_without_copying_the_payload(tmp_
     }
     env.pop(SESSION_ENV_VAR, None)
     env.pop(codex_admin.LAUNCH_ENV, None)
-    # An absent transcript path makes the real hook fail before selecting a model.
     payload = {
         "session_id": "01a2aceb-938a-7220-ae3e-08b5189d4b3f",
         "tool_use_id": "call_Example123",
         "hook_event_name": "PreToolUse",
-        "tool_name": "spawn_agent",
+        "tool_name": "not_a_spawn",
         "tool_input": {"message": "private prompt must not appear"},
     }
     result = subprocess.run(
@@ -46,8 +45,8 @@ def test_desktop_hook_records_a_bounded_handoff_without_copying_the_payload(tmp_
     assert "private prompt" not in text
     assert record["session_id"] == payload["session_id"]
     assert record["tool_use_id"] == payload["tool_use_id"]
-    assert record["stage"] == "checking_spawn"
-    assert record["exception_type"] == "KeyError"
+    assert record["stage"] == "not_desktop_spawn"
+    assert "exception_type" not in record
     assert record["stdout_flushed"] is False
     assert record["github_run_id"] == "12345"
     assert record["github_run_attempt"] == "2"
@@ -55,31 +54,36 @@ def test_desktop_hook_records_a_bounded_handoff_without_copying_the_payload(tmp_
     assert record["github_sha"] == "a" * 40
     assert record["started_at"] <= record["finished_at"]
 
-    nonspawn = {**payload, "tool_name": "not_a_spawn"}
-    subprocess.run(
+    # Invalid JSON exercises the hook's failure path without relying on internal payload handling.
+    invalid_input = '{"private prompt must not appear"'
+    failed = subprocess.run(
         [sys.executable, "-I", "-m", "ucode.agents.desktop.codex_routing"],
-        input=json.dumps(nonspawn),
+        input=invalid_input,
         text=True,
         capture_output=True,
         env=env,
         timeout=30,
         check=True,
     )
-    normal_record = json.loads(artifact.read_text(encoding="utf-8").splitlines()[-1])
-    assert normal_record["stage"] == "not_desktop_spawn"
-    assert "exception_type" not in normal_record
+    failed_text = artifact.read_text(encoding="utf-8").splitlines()[-1]
+    failed_record = json.loads(failed_text)
+    assert "private prompt" not in failed_text
+    assert failed_record["stage"] == "reading_payload"
+    assert failed_record["exception_type"] == "JSONDecodeError"
+    assert failed_record["session_id"] is None and failed_record["tool_use_id"] is None
 
     env["UG_CODEX_DESKTOP_DIAGNOSTICS_PATH"] = str(tmp_path)
     without_artifact = subprocess.run(
         [sys.executable, "-I", "-m", "ucode.agents.desktop.codex_routing"],
-        input=json.dumps(payload),
+        input=invalid_input,
         text=True,
         capture_output=True,
         env=env,
         timeout=30,
         check=True,
     )
-    assert without_artifact.stdout == result.stdout
+    assert without_artifact.stdout == failed.stdout == ""
+    assert without_artifact.stderr == failed.stderr == ""
 
     env["UG_CODEX_DESKTOP_DIAGNOSTICS_PATH"] = str(artifact)
     artifact.write_text("x" * 65536, encoding="utf-8")
