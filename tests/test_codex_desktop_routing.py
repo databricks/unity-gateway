@@ -103,6 +103,18 @@ def personal(home, monkeypatch):
     return approvals
 
 
+def _assert_desktop_approvals(home, approvals):
+    hooks = json.loads((home / "hooks.json").read_text())["hooks"]
+    spawn = next(group for group in hooks["PreToolUse"] if desktop._owned_group(group))
+    [prompt] = hooks["UserPromptSubmit"]
+    assert desktop._owned_group(prompt, prompt=True)
+    key = "command_windows" if sys.platform == "win32" else "command"
+    assert approvals == [
+        (home / "hooks.json", spawn["matcher"], spawn["hooks"][0][key]),
+        (home / "hooks.json", None, prompt["hooks"][0][key], "userPromptSubmit"),
+    ]
+
+
 def _configure_scope(home, monkeypatch, scope):
     def replace(path, text):
         assert path.is_relative_to(home.parent)
@@ -135,7 +147,7 @@ def test_configure_applies_workspace_policy_without_persisting_user_opt_in(
     groups = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"]
     assert len(groups) == 2 and groups[0] == OTHER
     command = groups[1]["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
-    assert personal == [(home / "hooks.json", groups[1]["matcher"], command)]
+    _assert_desktop_approvals(home, personal)
     assert " -I -m ucode.agents.desktop.codex_routing" in command
     assert desktop.ENABLED_STATE_KEY not in state.load_state()
     managed_files.set_config_scope("global")
@@ -199,7 +211,8 @@ def test_manual_off_clears_opt_in_hook_and_trust(home, personal, monkeypatch):
     result = runner.invoke(cli.app, ["chatgpt-desktop-smart-routing", "off"])
     assert result.exit_code == 0, result.output
     assert state.load_state()[desktop.ENABLED_STATE_KEY] is False
-    assert len(revoked) == 1
+    assert len(revoked) == 2
+    assert revoked[1][-1] == "userPromptSubmit"
     assert json.loads((home / "hooks.json").read_text()) == {"hooks": {"PreToolUse": [OTHER]}}
     result = runner.invoke(cli.app, ["chatgpt-desktop-smart-routing", "status"])
     assert result.exit_code == 0 and "off for this workspace" in result.output
@@ -236,7 +249,7 @@ def test_old_interpreter_hook_is_replaced_and_its_trust_removed(home, personal, 
     assert revoked == [
         (home / "hooks.json", [(1, old["matcher"], old["hooks"][0][command_key])], {})
     ]
-    assert personal == [(home / "hooks.json", current["matcher"], current["hooks"][0][command_key])]
+    _assert_desktop_approvals(home, personal)
 
 
 @pytest.mark.parametrize("change", ["mixed_interpreters", "extra_argument", "matcher", "foreign"])
@@ -354,7 +367,7 @@ def test_legacy_hook_is_replaced_without_touching_other_hooks(home, personal, mo
     assert groups == [OTHER, edited, desktop._user_group(None)]
     key = "command_windows" if sys.platform == "win32" else "command"
     assert revoked == [(home / "hooks.json", [(1, old["matcher"], old["hooks"][0][key])], {2: 1})]
-    assert len(personal) == 1
+    _assert_desktop_approvals(home, personal)
 
 
 @pytest.mark.parametrize("managed", [False, True])
@@ -619,7 +632,8 @@ def test_wildcard_policy_configures_and_routes_desktop(
     policy = _publish(True, user=scope == "user", sources=sources)
     codex.write_tool_config(resolve_state(policy, state.load_state(), "codex"))
     groups = json.loads((home / "hooks.json").read_text())["hooks"]["PreToolUse"]
-    assert len(groups) == 2 and len(personal) == 1
+    assert len(groups) == 2
+    _assert_desktop_approvals(home, personal)
     assert _run(_payload(home), monkeypatch, capsys)["model"] == MODEL
     assert gateway[1] == (WS, "Check this", [(MODEL, "codex")])
 
@@ -750,7 +764,7 @@ def test_manual_on_after_global_install_without_routing(home, gateway, monkeypat
     assert not gateway
     result = CliRunner().invoke(cli.app, ON)
     assert result.exit_code == 0, result.output
-    assert len(approvals) == 1
+    _assert_desktop_approvals(home, approvals)
     assert machine_catalog.read_bytes() == original
     catalog = json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_bytes())
     assert catalog["models"][0]["multi_agent_tools_in_code_mode"]
@@ -985,6 +999,7 @@ def _positional_codex_client(
     event_keys = {
         "PreToolUse": ("pre_tool_use", "preToolUse"),
         "PostToolUse": ("post_tool_use", "postToolUse"),
+        "UserPromptSubmit": ("user_prompt_submit", "userPromptSubmit"),
     }
     command_key = "command_windows" if sys.platform == "win32" else "command"
     writes = []
@@ -1350,10 +1365,12 @@ def test_on_replacing_mid_list_owned_group_preserves_later_user_hooks(home, monk
         assert after[ug_cmd]["trustStatus"] == "trusted"
         assert after[ug_cmd]["key"] == f"{home / 'hooks.json'}:pre_tool_use:1:0"
         # Keeping current_ug in place preserves its trust record without re-approving via upsert.
-        assert [write["mergeStrategy"] for write in request.writes] == ["replace"]
+        assert [write["mergeStrategy"] for write in request.writes] == ["replace", "upsert"]
+        assert set(request.writes[-1]["value"]) == {f"{home / 'hooks.json'}:user_prompt_submit:0:0"}
         assert set(read_config()[0]["hooks"]["state"]) == {
             f"{home / 'hooks.json'}:pre_tool_use:0:0",
             f"{home / 'hooks.json'}:pre_tool_use:1:0",
+            f"{home / 'hooks.json'}:user_prompt_submit:0:0",
         }
         return
 
@@ -1368,6 +1385,7 @@ def test_on_replacing_mid_list_owned_group_preserves_later_user_hooks(home, monk
         f"{home / 'hooks.json'}:pre_tool_use:0:0",
         f"{home / 'hooks.json'}:pre_tool_use:1:0",
         f"{home / 'hooks.json'}:pre_tool_use:3:0",
+        f"{home / 'hooks.json'}:user_prompt_submit:0:0",
     }
 
 

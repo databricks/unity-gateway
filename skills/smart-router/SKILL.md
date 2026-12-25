@@ -3,7 +3,7 @@ name: smart-router
 description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in. View opt-in savings with smart-router usage.
 allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
 metadata:
-  version: "1.15.0"
+  version: "1.16.0"
 ---
 
 # Smart Router
@@ -21,8 +21,9 @@ that no requests have completed yet. `/usage` keeps Claude's original screen. If
 `usage` reaches this skill fallback in Claude, ask the user to restart with an updated
 Unity Gateway; do not estimate costs or run a toggle command.
 
-In Codex, for `$smart-router usage`, call the native `ug_smart_router` tool with
-`{"action":"usage"}`. Reply with ONLY a fenced `text` code block containing the
+In Codex Desktop, return a hook-provided usage report without calling tools. Otherwise,
+for `$smart-router usage`, call `ug_smart_router` with `{"action":"usage"}`. Reply with ONLY
+a fenced `text` code block containing the
 returned `report` exactly, with no text before or after it. Preserve every row and
 amount; do not recalculate, summarize, or run other tools. The report covers completed
 turns and excludes the current command. If the native tool does not offer `usage`,

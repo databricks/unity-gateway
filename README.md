@@ -1531,11 +1531,14 @@ Otherwise, after configuring Codex, opt in for the current workspace with
 check the setting. Users cannot turn off routing enabled by workspace policy. Restart Desktop and
 start a new chat after changing the setting.
 
-Without a managed hook, UG asks the local Codex app server to trust only UG's
-`PreToolUse` command in `~/.codex/hooks.json`. Administrator restrictions still
-apply. Reconfiguring after the workspace disables routing removes that hook unless
-you opted in separately. Turning off or reverting removes UG's user hook and its native trust
-record while preserving other hooks and trust decisions.
+Without managed hooks, UG asks the local Codex app server to trust only UG's
+`PreToolUse` and `UserPromptSubmit` commands in `~/.codex/hooks.json`. Administrator restrictions
+still apply. Reconfiguring after the workspace disables routing removes those hooks unless
+you opted in separately. Turning off or reverting removes UG's user hooks and their native trust
+records while preserving other hooks and trust decisions.
+
+In a routed Desktop chat, `$smart-router usage` estimates session costs and savings from saved
+usage records and current rates, excluding the command's own turn.
 
 Desktop uses the Codex CLI router for plaintext subagent assignments that have
 no explicit model. The parent model stays unchanged. If the router is unavailable,

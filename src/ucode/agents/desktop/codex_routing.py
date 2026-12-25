@@ -56,14 +56,22 @@ def _home() -> Path:
     )
 
 
-def _user_group(workspace_id: str | None, *, interpreter: str | None = None) -> dict:
+def _user_group(
+    workspace_id: str | None, *, interpreter: str | None = None, prompt: bool = False
+) -> dict:
     argv = [os.path.abspath(interpreter or sys.executable), "-I", "-m", _MODULE]
     if workspace_id:
         argv.extend(["--workspace-id", workspace.validate_workspace_id(workspace_id)])
-    return codex_hooks.spawn_hook_group(argv)
+    if prompt:
+        argv.append("--prompt")
+    group = codex_hooks.spawn_hook_group(argv)
+    if prompt:
+        group.pop("matcher")
+        group["hooks"][0]["statusMessage"] = "Checking Smart Router usage"
+    return group
 
 
-def _owned_group(group: dict) -> bool:
+def _owned_group(group: dict, *, prompt: bool = False) -> bool:
     try:
         hook = group["hooks"][0]
         command_key = "command_windows" if sys.platform == "win32" else "command"
@@ -76,7 +84,7 @@ def _owned_group(group: dict) -> bool:
             return False
         workspace_index = argv.index("--workspace-id") if "--workspace-id" in argv else None
         workspace_id = argv[workspace_index + 1] if workspace_index is not None else None
-        return group == _user_group(workspace_id, interpreter=interpreter)
+        return group == _user_group(workspace_id, interpreter=interpreter, prompt=prompt)
     except (AttributeError, IndexError, KeyError, RuntimeError, TypeError, ValueError):
         return False
 
@@ -168,7 +176,10 @@ class HookRemoval(Enum):
     MANAGED_SWITCH = "managed-switch"
 
 
-def _sync_user_hook(group: dict | None, *, removal: HookRemoval = HookRemoval.OFF) -> bool:
+def _sync_user_hook(
+    group: dict | None, *, removal: HookRemoval = HookRemoval.OFF, prompt: bool = False
+) -> bool:
+    event = "UserPromptSubmit" if prompt else "PreToolUse"
     path = _home() / "hooks.json"
     if group is None and not path.exists():
         return False
@@ -179,13 +190,13 @@ def _sync_user_hook(group: dict | None, *, removal: HookRemoval = HookRemoval.OF
             before = _read_hooks(path)
             doc = json.loads(before) if before is not None else {}
             hooks = doc.get("hooks", {}) if isinstance(doc, dict) else None
-            if not isinstance(hooks, dict) or not isinstance(hooks.get("PreToolUse", []), list):
+            if not isinstance(hooks, dict) or not isinstance(hooks.get(event, []), list):
                 raise RuntimeError(f"Cannot safely update malformed hooks at {path}.")
-            groups = hooks.get("PreToolUse", [])
+            groups = hooks.get(event, [])
             owned_indices = [
                 index
                 for index, item in enumerate(groups)
-                if _owned_group(item) or _legacy_owned_group(item)
+                if _owned_group(item, prompt=prompt) or (not prompt and _legacy_owned_group(item))
             ]
             owned_set = set(owned_indices)
             kept_indexed = [
@@ -202,9 +213,9 @@ def _sync_user_hook(group: dict | None, *, removal: HookRemoval = HookRemoval.OF
                 return False
 
             if kept:
-                doc.setdefault("hooks", {})["PreToolUse"] = kept
+                doc.setdefault("hooks", {})[event] = kept
             else:
-                hooks.pop("PreToolUse", None)
+                hooks.pop(event, None)
                 if not hooks:
                     doc.pop("hooks", None)
 
@@ -223,7 +234,7 @@ def _sync_user_hook(group: dict | None, *, removal: HookRemoval = HookRemoval.OF
             )
             command_key = "command_windows" if sys.platform == "win32" else "command"
             obsolete = [
-                (index, groups[index]["matcher"], groups[index]["hooks"][0][command_key])
+                (index, groups[index].get("matcher"), groups[index]["hooks"][0][command_key])
                 for index in owned_indices
                 if index != keep_owned_index
             ]
@@ -243,7 +254,10 @@ def _sync_user_hook(group: dict | None, *, removal: HookRemoval = HookRemoval.OF
 
             write_attempted = False
             try:
-                with codex_hook_approval.reconcile_pre_tool_use(path, obsolete, shifted_groups):
+                event_args = ("userPromptSubmit",) if prompt else ()
+                with codex_hook_approval.reconcile_pre_tool_use(
+                    path, obsolete, shifted_groups, *event_args
+                ):
                     write_attempted = True
                     write_hooks()
             except (OSError, RuntimeError, ValueError) as exc:
@@ -298,7 +312,9 @@ def remove_user_hook(*, removal: HookRemoval = HookRemoval.OFF) -> bool:
     """Remove UG's hook group from the user's hooks.json."""
     if config_io.is_dry_run() or managed_files.machine_wide_only():
         return False
-    return _sync_user_hook(None, removal=removal)
+    spawn = _sync_user_hook(None, removal=removal)
+    prompt = _sync_user_hook(None, removal=removal, prompt=True)
+    return spawn or prompt
 
 
 def _desktop_state() -> dict:
@@ -543,6 +559,10 @@ def configure(*, opt_in: bool = False) -> None:
         _sync_user_hook(group)
         command = group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
         codex_hook_approval.approve(_home() / "hooks.json", group["matcher"], command)
+        group = _user_group(state.get("workspace_id"), prompt=True)
+        _sync_user_hook(group, prompt=True)
+        command = group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
+        codex_hook_approval.approve(_home() / "hooks.json", None, command, "userPromptSubmit")
     if opt_in and not enabled(state, policy):
         reference = settings.get("model_catalog_json")
         if (
@@ -569,6 +589,10 @@ def _desktop_spawn(payload: dict) -> bool:
         or not payload.get("session_id")
     ):
         return False
+    return _desktop_session(payload)
+
+
+def _desktop_session(payload: dict) -> bool:
     home = _home()
     path = Path(payload["transcript_path"]).resolve()
     if not path.is_relative_to((home / "sessions").resolve()):
@@ -708,6 +732,91 @@ def _route(
     return result
 
 
+def _usage(
+    payload: dict, managed_cli: Path | None, workspace_id: str | None, deadline: float
+) -> dict:
+    from ucode.agents.desktop import codex_usage
+    from ucode.smart_routing import codex_savings, pricing, savings, v2
+    from ucode.smart_routing.prompt_route import router_hook_token_with_deadline
+
+    report = codex_savings.USAGE_UNAVAILABLE
+    try:
+        if (
+            not _desktop_session(payload)
+            or not isinstance(payload.get("turn_id"), str)
+            or not payload["turn_id"]
+        ):
+            raise ValueError("Invalid Desktop session")
+        managed_files.set_config_scope(load_config_scope())
+        state = _desktop_state()
+        if managed_cli is None and workspace_id != state.get("workspace_id"):
+            raise ValueError("Workspace mismatch")
+        policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
+        if not enabled(state, policy):
+            raise ValueError("Desktop routing is disabled")
+        if managed_cli is not None:
+            codex_admin.pin_cli(managed_cli)
+        _, models, managed = _configuration(state, policy, deadline=deadline)
+        if managed != (managed_cli is not None):
+            raise ValueError("Hook scope mismatch")
+        document = codex_usage.snapshot(
+            Path(payload["transcript_path"]),
+            _home() / "sessions",
+            codex_routing.DECISIONS_PATH,
+            payload["turn_id"],
+            models,
+        )
+        if not document["entries"]:
+            report = (
+                "Smart Routing usage\nCompleted turns; current command excluded.\n"
+                "No completed requests yet. Run a task to see costs and savings."
+            )
+        else:
+            host = state["workspace"]
+            workspace_key = workspace.state_workspace_key(state) or host
+            if selector := state.get("workspace_id"):
+                workspace.pin(host, selector)
+            cache = pricing.price_cache_path(config_io.APP_DIR / "price-cache", workspace_key)
+            sources = {
+                entry[key] for entry in document["entries"] for key in ("served", "baseline")
+            }
+            cached = pricing.read_price_cache_keys(cache)
+            missing = sorted(
+                source for source in sources if pricing.model_key(source) not in cached
+            )
+            if missing:
+                token = routing.run_within(
+                    deadline,
+                    lambda: router_hook_token_with_deadline(
+                        host, state_cli_profile(state), bool(state.get("use_pat")), deadline
+                    ),
+                )
+                if not token:
+                    raise ValueError("Authentication unavailable")
+                cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                v2._refresh_savings_prices(
+                    workspace_key,
+                    token,
+                    missing,
+                    cache,
+                    request_timeout=max(0, deadline - time.monotonic()),
+                )
+            report = codex_savings.render_usage_report(
+                savings.usage_summary(document, price_cache=cache)
+            )
+    except Exception as exc:  # noqa: BLE001 -- Usage must not interrupt the Desktop session.
+        logging.getLogger(__name__).debug("Desktop usage unavailable (%s)", type(exc).__name__)
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": (
+                "The user requested Smart Router usage. Reply with only this report, verbatim, "
+                "in a fenced text code block; do not run any tools or make changes:\n\n" + report
+            ),
+        }
+    }
+
+
 def _write_handoff_diagnostic(payload: object, diagnostic: dict) -> None:
     path = os.environ.get("UG_CODEX_DESKTOP_DIAGNOSTICS_PATH")
     if not path:
@@ -751,14 +860,23 @@ def main(
     capture = bool(os.environ.get("UG_CODEX_DESKTOP_DIAGNOSTICS_PATH"))
     try:
         deadline = time.monotonic() + routing.SPAWN_ROUTE_BUDGET_S
-        tls.apply()
         if payload is None:
             data = sys.stdin.buffer.read(_MAX_INPUT + 1)
             if len(data) > _MAX_INPUT:
                 diagnostic["stage"] = "payload_too_large"
                 return
             payload = json.loads(data)
-        output = _route(payload, managed_cli, workspace_id, deadline, diagnostic)
+        if not isinstance(payload, dict):
+            return
+        if payload.get("hook_event_name") == "UserPromptSubmit":
+            prompt = payload.get("prompt", "")
+            if not isinstance(prompt, str) or prompt.strip() != "$smart-router usage":
+                return
+            tls.apply()
+            output = _usage(payload, managed_cli, workspace_id, deadline)
+        else:
+            tls.apply()
+            output = _route(payload, managed_cli, workspace_id, deadline, diagnostic)
         if output is not None:
             print(json.dumps(output), flush=capture)
             diagnostic["stdout_flushed"] = capture
@@ -773,4 +891,5 @@ def main(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--workspace-id", help=argparse.SUPPRESS)
+    parser.add_argument("--prompt", action="store_true", help=argparse.SUPPRESS)
     main(workspace_id=parser.parse_args().workspace_id)
