@@ -653,6 +653,9 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
                 time.sleep(0.05)
             assert replaced.read_text() == "replaced"
             helper.request("type", "hello", "")
+            assert helper.last_metrics["composer_replacements"] == 1
+            assert helper.last_metrics["composer_visible_edits"] == 2
+            assert helper.last_metrics["composer_matching_edits"] == 1
             assert int(helper.request("wait", "ControlType.Edit", "hello", "30")) >= 1
             image = tmp_path / "screenshot.png"
             helper.request("screenshot", str(image))

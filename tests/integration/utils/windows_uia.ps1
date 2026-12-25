@@ -157,11 +157,15 @@ function Find-UniqueComposer($name) {
         [Windows.Automation.PropertyCondition]::new($automation::IsEnabledProperty, $true)
         [Windows.Automation.PropertyCondition]::new($automation::IsOffscreenProperty, $false)
     ))
+    $visibleEdits = 0
     $candidates = @(foreach ($window in @(Get-Windows)) {
         foreach ($candidate in @($window.FindAll([Windows.Automation.TreeScope]::Subtree, $condition))) {
+            $visibleEdits++
             if ($candidate.Current.Name -ceq $name) { $candidate }
         }
     })
+    $script:metrics.composer_visible_edits = $visibleEdits
+    $script:metrics.composer_matching_edits = $candidates.Count
     if ($candidates.Count -eq 1) { return $candidates[0] }
     return $null
 }
@@ -256,6 +260,7 @@ function Invoke-Action($action, $argsList) {
                 $hasFocus = $false
                 $firstFocusCheck = $true
                 $refocuses = 0
+                $replacements = 0
                 try {
                     while (-not $hasFocus) {
                         if ($script:composer) {
@@ -284,13 +289,16 @@ function Invoke-Action($action, $argsList) {
                                         catch { if (-not (Test-Unavailable $_.Exception)) { throw } }
                                         if ($same) { throw $focusError }
                                         $script:composer = $replacement
+                                        $replacements++
                                     } elseif (-not $scanUnavailable) { throw $focusError }
                                 }
                             }
                         }
                         if (-not $script:composer) {
-                            try { $script:composer = Find-UniqueComposer $script:composerName }
-                            catch { if (-not (Test-Unavailable $_.Exception)) { throw } }
+                            try {
+                                $script:composer = Find-UniqueComposer $script:composerName
+                                if ($script:composer) { $replacements++ }
+                            } catch { if (-not (Test-Unavailable $_.Exception)) { throw } }
                         }
                         if (-not $hasFocus) {
                             $sinceClick = ([Diagnostics.Stopwatch]::GetTimestamp() - $script:composerClickedAt) / [Diagnostics.Stopwatch]::Frequency
@@ -315,6 +323,7 @@ function Invoke-Action($action, $argsList) {
                 } finally {
                     $script:metrics.composer_focus_wait_ms = $focusClock.Elapsed.TotalMilliseconds
                     $script:metrics.composer_refocuses = $refocuses
+                    $script:metrics.composer_replacements = $replacements
                 }
             }
             if ($script:picker) {
