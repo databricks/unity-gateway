@@ -646,6 +646,9 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
                 other.close()
             helper.request("type", "first", "")
             assert int(helper.request("wait", "ControlType.Edit", "first", "30")) >= 1
+            tree = helper.request("tree").splitlines()
+            assert "ControlType.Edit\t\tfirst" in tree
+            assert "ControlType.Edit\tSearch\t" in tree
             helper.request("click", "ControlType.Edit", "", "30")
             replace_request.touch()
             deadline = time.monotonic() + 10
@@ -657,6 +660,9 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
             assert helper.last_metrics["composer_visible_edits"] == 2
             assert helper.last_metrics["composer_matching_edits"] == 1
             assert int(helper.request("wait", "ControlType.Edit", "hello", "30")) >= 1
+            tree = helper.request("tree").splitlines()
+            assert "ControlType.Edit\t\thello" in tree
+            assert "ControlType.Edit\tSearch\t" in tree
             image = tmp_path / "screenshot.png"
             helper.request("screenshot", str(image))
             assert image.stat().st_size > 0
