@@ -139,15 +139,42 @@ def _explanation_receipt_fixture(tmp_path, test_path, monkeypatch):
     )
 
 
-def _spawn_incident_fixture(_tmp_path, test_path, _monkeypatch):
+def _spawn_incident_fixture(tmp_path, test_path, monkeypatch):
     incident = json.loads(
         (Path(__file__).parents[1] / "fixtures" / "claude_nested_spawn_incident.json").read_text()
     )
     row = incident["nested_spawn"]
     tool = next(block for block in row["message"]["content"] if block.get("name") == "Agent")
     spawn = {"agent_id": row["agent_id"], "tool_use_id": tool["id"], "tool_input": tool["input"]}
+    controls = tmp_path / "incident-session.env"
+    controls.write_text("{}")
+    with monkeypatch.context() as patch:
+        patch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+        patch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+        patch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+        from ucode.smart_routing import v2
+
+        payload = {**spawn, "session_id": row["session_id"], "tool_name": tool["name"]}
+        inputs = {
+            "new": tool["input"],
+            "fork": {**tool["input"], "subagent_type": "fork"},
+            "resume": {**tool["input"], "resume": "prior-child"},
+        }
+        refusals = {
+            shape: v2.installed_skill_refusal({**payload, "tool_input": value}, hook_output=False)
+            for shape, value in inputs.items()
+        }
+    assert all(value == {"deny": orchestrator.NESTED_SPAWN_DENIAL} for value in refusals.values())
     (test_path.parent / "spawn-incident-fixture.ts").write_text(
-        "export const incident = " + json.dumps(spawn) + ";\n"
+        "export const incident = "
+        + json.dumps(spawn)
+        + ";\n"
+        + "export const refusals = "
+        + json.dumps(refusals)
+        + ";\n"
+        + "export const nestedSpawnDenial = "
+        + json.dumps(orchestrator.NESTED_SPAWN_DENIAL)
+        + ";\n"
     )
 
 

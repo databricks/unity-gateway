@@ -913,21 +913,20 @@ def _scan_transcript(transcript: Path, start: int, cwd: str) -> tuple[int, bool,
             entry = json.loads(line)
         except ValueError:
             continue
-        if (
-            pending is not None
-            and _is_skill_body(entry)
-            and _installed_skill(pending[0], None, cwd)
+        if not installed and (
+            (
+                pending is not None
+                and _is_skill_body(entry)
+                and _installed_skill(pending[0], None, cwd)
+            )
+            or _activates_installed_skill(entry, cwd)
         ):
             installed = True
-        elif _activates_installed_skill(entry, cwd):
-            installed = True
-        elif not caller_agent and _spawns_caller_agent(entry, cwd):
+        if not caller_agent and _spawns_caller_agent(entry, cwd):
             caller_agent = True
         command = _slash_command(entry)
         slash = (command, line_start) if command else None
-        # The skill answer settles the turn everywhere it is read, and a settled
-        # caller-agent answer never changes it, so the scan can stop at the first skill.
-        if installed:
+        if installed and caller_agent:
             return offset, installed, caller_agent
     return (slash[1] if slash else offset), installed, caller_agent
 
@@ -1037,8 +1036,8 @@ def _delegation_state(payload: Mapping[str, Any]) -> tuple[bool, bool]:
 def _read_delegation_state(payload: Mapping[str, Any]) -> tuple[bool, bool]:
     """(installed skill, caller-defined agent) signals for this session's transcript.
 
-    Only bytes appended since the last call are read; the scan stops once the
-    installed-skill signal is found. A signal found on an earlier scan stays settled: the
+    Only bytes appended since the last call are read; the scan stops once both
+    signals are found. A signal found on an earlier scan stays settled: the
     record's flags are merged in, so a later prompt with no new relevant bytes keeps the
     earlier answer. A record is
     trusted only while its transcript keeps the same identity, is no shorter than the
@@ -1081,9 +1080,8 @@ def _read_delegation_state(payload: Mapping[str, Any]) -> tuple[bool, bool]:
             and isinstance(recorded, int)
             and 0 <= recorded <= status.st_size
         )
-        if same and state.get("installed") is True:
-            # The skill answer is settled; the record keeps the caller-agent answer.
-            return (True, _record_marks_caller_agents(state, session))
+        if same and state.get("installed") is True and state.get("caller_agents") is True:
+            return (True, True)
         offset, installed, caller_agent = _scan_transcript(path, recorded if same else 0, cwd)
         if same:
             installed = installed or state.get("installed") is True

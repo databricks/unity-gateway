@@ -738,7 +738,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     // cannot check arrival, so its pick is kept.
     const late = budgetStart !== undefined && await routeWindowEnded($, budgetStart)
     // An empty response means routing is disabled or no model could be selected.
-    const parsed = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    const parsedValue = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    const parsed = parsedValue && typeof parsedValue === 'object' && !Array.isArray(parsedValue)
+      && Object.keys(parsedValue).length === 0 ? undefined : parsedValue
     const lateRefusal = typeof parsed?.deny === 'string' && parsed.deny
     route = late && !lateRefusal ? undefined : parsed
     // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
@@ -943,7 +945,7 @@ export const registerSubagentRouting = (
   })
 
   on('agent.spawn', async ($, e, next) => {
-    const route = e.resume ? undefined : records.get(e.tool_use_id)
+    const route = (e.resume || e.fork === true || e.subagentType === 'fork' || e.subagent_type === 'fork') ? undefined : records.get(e.tool_use_id)
     // The task shows the spawn description, so the routed label is set here — after the
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.

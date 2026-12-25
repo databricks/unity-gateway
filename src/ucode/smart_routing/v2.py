@@ -1334,9 +1334,21 @@ def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
     """Refuse nested spawns or UG agents directed by an installed skill before token lookup."""
     refusal = _nested_spawn_refusal(payload, hook_output=hook_output)
     if refusal is not None:
+        if not hook_output:
+            note_mod_attempt(payload)
         return refusal
     if _denied_by_installed_skill(payload):
         return _refusal(orchestrator.INSTALLED_SKILL_SPAWN_DENIAL, hook_output)
+    tool_input = payload.get("tool_input")
+    if (
+        payload.get("agent_id")
+        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        and isinstance(tool_input, dict)
+        and (tool_input.get("subagent_type") == "fork" or tool_input.get("resume"))
+    ):
+        if not hook_output:
+            note_mod_attempt(payload)
+        return {}
     return None
 
 
@@ -1412,17 +1424,13 @@ def _route_claude_subagent(
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
     notice, for hooks that earlier UG versions persisted in settings files.
     """
-    # The legacy hook reaches this path without the pre-token check.
-    refusal = _nested_spawn_refusal(payload, hook_output=hook_output)
-    if refusal is not None:
-        if not hook_output:
-            note_mod_attempt(payload)
-        return refusal
     tool_input = payload.get("tool_input")
-    if isinstance(tool_input, dict) and (
-        tool_input.get("subagent_type") == "fork" or tool_input.get("resume")
+    if (
+        payload.get("agent_id")
+        and isinstance(tool_input, dict)
+        and (tool_input.get("subagent_type") == "fork" or tool_input.get("resume"))
     ):
-        # The mod forwards a child's fork or resume only for the refusal above; it is never rerouted.
+        # A child fork or resume that passed the refusal check keeps its inherited model.
         return None
     started = time.monotonic()
     brief_input = payload.get("tool_input")
