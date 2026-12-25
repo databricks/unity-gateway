@@ -8,8 +8,11 @@ visible model ID, wildcard policy filtering, cached and discovered uncatalogued 
 and uncatalogued gateway model IDs. Interpreter migration
 checks both platform commands and preserves modified hooks. Legacy hook migration and
 the old hook command's fail-open behavior also have component and subprocess coverage. The macOS and Windows
-Desktop integration jobs also complete a routed subagent task and correlate the native child model
-with the real router decision and unchanged parent model.
+Desktop integration jobs also complete a routed subagent task, correlate the native child model
+with the real router decision and unchanged parent model, then require a visible priced usage report
+matching the hook output. `test_codex_desktop_usage.py` checks rollout accounting, active children,
+per-source rates and prompt dispatch. Desktop usage relies on Codex's saved response records; the
+component tests do not establish complete billing coverage.
 
 `test_codex_hook_approval_process.py` runs native hook approval against a stand-in app-server
 subprocess (`fixtures/codex_app_server_fake.py`) over real pipes: JSON-RPC framing with
@@ -21,7 +24,7 @@ below.
 
 Personal opt-in (`ug chatgpt-desktop-smart-routing on`/`off`) on a workspace without managed
 routing has live coverage in `integration/test_ug_codex_desktop_personal_hook_trust.py` (Linux
-managed-smart lane, pinned Codex app-server queried directly: only ug's hook becomes trusted,
+managed-smart lane, pinned Codex app-server queried directly: only ug's two hooks become trusted,
 the user's trusted and unreviewed hooks and trust record survive `off`) and in the macOS and
 Windows Desktop routing jobs, which also route a child in Desktop launched after `on`. Not
 covered: a user hook added after ug's group, whose trust Codex keys by hook position, so removing

@@ -14,8 +14,8 @@ from ucode.os_compatibility import subprocess_cross_os
 from ucode.ui import print_warning_err
 
 MANUAL_APPROVAL_GUIDANCE = (
-    "Codex could not confirm automatic hook approval. Check Unity Gateway's PreToolUse "
-    "handler in Desktop Settings > Hooks and retry ug chatgpt-desktop-smart-routing on."
+    "Codex could not confirm automatic hook approval. Check Unity Gateway's handlers "
+    "in Desktop Settings > Hooks and retry ug chatgpt-desktop-smart-routing on."
 )
 _PRE_TOOL_USE_KEY_RE = re.compile(r"^([0-9]+):([0-9]+)$")
 _NATIVE_CLIENT_ERRORS = (
@@ -109,7 +109,7 @@ def _native_client(home):
                 output_stream.close()
 
 
-def _user_pre_tool_use_hooks(request, path) -> list[dict]:
+def _user_pre_tool_use_hooks(request, path, event="preToolUse") -> list[dict]:
     entries = request("hooks/list", {"cwds": [str(path.parent)]})["data"]
     if not isinstance(entries, list):
         raise RuntimeError("Invalid native hook inventory")
@@ -122,7 +122,7 @@ def _user_pre_tool_use_hooks(request, path) -> list[dict]:
         and (
             hook.get("source") == "user"
             and hook.get("sourcePath") == str(path)
-            and hook.get("eventName") == "preToolUse"
+            and hook.get("eventName") == event
             and hook.get("handlerType") == "command"
             and isinstance(hook.get("enabled"), bool)
             and hook.get("isManaged") is False
@@ -135,10 +135,10 @@ def _user_pre_tool_use_hooks(request, path) -> list[dict]:
     ]
 
 
-def _reviewable_hook(request, path, matcher, command):
+def _reviewable_hook(request, path, matcher, command, event="preToolUse"):
     hooks = [
         hook
-        for hook in _user_pre_tool_use_hooks(request, path)
+        for hook in _user_pre_tool_use_hooks(request, path, event)
         if hook.get("matcher") == matcher
         and hook.get("command") == command
         and hook.get("enabled") is True
@@ -148,11 +148,11 @@ def _reviewable_hook(request, path, matcher, command):
     return hooks[0]
 
 
-def approve(path, matcher: str, command: str) -> None:
+def approve(path, matcher: str | None, command: str, event="preToolUse") -> None:
     """Trust only the handler identified by Codex for this installation."""
     try:
         with _native_client(path.parent) as request:
-            hook = _reviewable_hook(request, path, matcher, command)
+            hook = _reviewable_hook(request, path, matcher, command, event)
             if hook["trustStatus"] == "trusted":
                 return
             key, digest = hook["key"], hook["currentHash"]
@@ -165,7 +165,7 @@ def approve(path, matcher: str, command: str) -> None:
                     "filePath": str(path.parent / "config.toml"),
                 },
             )
-            verified = _reviewable_hook(request, path, matcher, command)
+            verified = _reviewable_hook(request, path, matcher, command, event)
             if (
                 result.get("status") != "ok"
                 or verified["key"] != key
@@ -219,9 +219,11 @@ def _parse_pre_tool_use_key(key: str, prefix: str) -> tuple[int, int] | None:
 
 
 def _obsolete_hook_keys(
-    before_hooks: list[dict], obsolete: list[tuple[int, str, str]]
-) -> dict[tuple[int, str, str], str]:
-    matched: dict[tuple[int, str, str], str] = {}
+    before_hooks: list[dict],
+    obsolete: list[tuple[int, str | None, str]],
+    event_key: str = "pre_tool_use",
+) -> dict[tuple[int, str | None, str], str]:
+    matched: dict[tuple[int, str | None, str], str] = {}
     for entry in obsolete:
         group_index, matcher, command = entry
         candidates = [
@@ -230,7 +232,7 @@ def _obsolete_hook_keys(
             if hook.get("matcher") == matcher and hook.get("command") == command
         ]
         # A same-command hook at another index is not UG's and must keep its trust record.
-        suffix = f":pre_tool_use:{group_index}:0"
+        suffix = f":{event_key}:{group_index}:0"
         candidates = [hook for hook in candidates if hook["key"].endswith(suffix)]
         if len(candidates) != 1:
             raise RuntimeError("Native Codex did not identify exactly one obsolete UG handler")
@@ -319,10 +321,11 @@ def _verify_reconciled_hooks(
     request,
     path,
     *,
-    obsolete_keys: dict[tuple[int, str, str], str],
+    obsolete_keys: dict[tuple[int, str | None, str], str],
     expected_shifted: dict[str, tuple[str, str, bool]],
+    event: str = "preToolUse",
 ) -> None:
-    after_hooks = _user_pre_tool_use_hooks(request, path)
+    after_hooks = _user_pre_tool_use_hooks(request, path, event)
     after_by_key = {hook["key"]: hook for hook in after_hooks}
 
     for new_key, (expected_hash, expected_status, expected_enabled) in expected_shifted.items():
@@ -373,17 +376,19 @@ def _version_if_write_applied(request, config_path, old_state, new_state, write_
 @contextmanager
 def reconcile_pre_tool_use(
     path,
-    obsolete: list[tuple[int, str, str]],
+    obsolete: list[tuple[int, str | None, str]],
     shifted_groups: dict[int, int],
+    event: str = "preToolUse",
 ):
-    """Drop obsolete UG trust records and re-key shifted PreToolUse records around a hooks write."""
+    """Drop obsolete UG trust records and re-key shifted records around a hooks write."""
     body_failed = False
     verifying = False
     try:
         with _native_client(path.parent) as request:
-            before_hooks = _user_pre_tool_use_hooks(request, path)
-            prefix = f"{path}:pre_tool_use:"
-            obsolete_keys = _obsolete_hook_keys(before_hooks, obsolete)
+            before_hooks = _user_pre_tool_use_hooks(request, path, event)
+            event_key = "pre_tool_use" if event == "preToolUse" else "user_prompt_submit"
+            prefix = f"{path}:{event_key}:"
+            obsolete_keys = _obsolete_hook_keys(before_hooks, obsolete, event_key)
             obsolete_indices = {group_index for group_index, _, _ in obsolete}
             expected_shifted = _expected_shifted_hooks(before_hooks, prefix, shifted_groups)
             config_path = path.parent / "config.toml"
@@ -440,6 +445,7 @@ def reconcile_pre_tool_use(
                 path,
                 obsolete_keys=obsolete_keys,
                 expected_shifted=expected_shifted,
+                event=event,
             )
     except _NATIVE_CLIENT_ERRORS as exc:
         if body_failed or isinstance(exc, HookTrustStateUnknownError):

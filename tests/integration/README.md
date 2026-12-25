@@ -2,7 +2,8 @@
 
 The macOS and Windows Codex Desktop jobs include a routing-enabled configure journey. Each must
 complete a real child task, correlate the child's model with the router decision, and confirm the
-parent completed on its configured model. Component and CLI-hook tests cover disabled routing,
+parent completed on its configured model. A follow-up `$smart-router usage` must display the hook's
+priced report with both observed models and no incomplete-usage warning. Component and CLI-hook tests cover disabled routing,
 explicit child models, and router failure. Live Desktop coverage does not test those bypass cases,
 legacy hook migration, or manual opt-in with a missing legacy catalog. Component tests cover
 legacy and interpreter hook migration, wildcard catalog filtering and uncatalogued source resolution,
@@ -10,7 +11,7 @@ catalog model IDs, the missing catalog and fallback validation. Wildcard Desktop
 been tested live.
 
 The same routing jobs run a personal opt-in journey: the workspace leaves routing off,
-`ug chatgpt-desktop-smart-routing on` must trust only ug's hook in the pinned Codex's own
+`ug chatgpt-desktop-smart-routing on` must trust only ug's hooks in the pinned Codex's own
 `hooks/list`, a Desktop launched afterwards must route a child, and `off` must leave the user's
 hooks and trust record unchanged. `test_ug_codex_desktop_personal_hook_trust.py` checks the same
 trust contract without Desktop in the Linux managed-smart lane.
@@ -841,7 +842,8 @@ The Windows inference-only journey explicitly completes sandbox setup and the sa
 post-restart readiness check as the skill journey before sending its first prompt.
 Both modules also run `test_ug_codex_desktop_*_routes_a_completed_subagent` with a routing-enabled
 fixture in separate smart-model jobs after the CLI smart-routing shards finish. They require a correlated router decision, a completed native child on that selected
-model, and a completed parent turn on its configured model.
+model, a completed parent turn on its configured model, and a priced usage report reproduced from
+the hook's context and visible in Desktop. The report uses saved native usage records.
 Both inference cases wait for the rendered draft, click Send, and require the user prompt in
 the native rollout before the answer wait. Failed answer waits also retain rollout evidence.
 Each module also runs `test_ug_codex_desktop_*_skill_calls_mcp`. It reuses the same

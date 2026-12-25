@@ -421,13 +421,18 @@ def pin_cli(cli: Path) -> None:
     ]
 
 
-def _desktop_payload() -> dict | None:
+def _desktop_payload(*, prompt: bool = False) -> dict | None:
     try:
         data = sys.stdin.buffer.read(_MAX_DESKTOP_HOOK_INPUT + 1)
         if len(data) > _MAX_DESKTOP_HOOK_INPUT:
             return None
         payload = json.loads(data)
         if not isinstance(payload, dict) or not payload.get("session_id"):
+            return None
+        if prompt and (
+            payload.get("hook_event_name") != "UserPromptSubmit"
+            or payload.get("prompt") != "$smart-router usage"
+        ):
             return None
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
         transcript = Path(payload["transcript_path"]).resolve()
@@ -459,16 +464,20 @@ def main() -> None:
 
     operation = sys.argv[1]
     raw = os.environ.get(LAUNCH_ENV, "")
-    desktop_spawn = (
-        operation == "route-subagent" and not raw and not os.environ.get(SESSION_ENV_VAR)
+    desktop = (
+        operation in {"route-subagent", "orchestrate-prompt"}
+        and not raw
+        and not os.environ.get(SESSION_ENV_VAR)
     )
-    desktop_payload = _desktop_payload() if desktop_spawn else None
-    if desktop_spawn and desktop_payload is None:
+    desktop_payload = (
+        _desktop_payload(prompt=operation == "orchestrate-prompt") if desktop else None
+    )
+    if desktop and desktop_payload is None:
         return
-    if not desktop_spawn and (not raw or len(raw.encode("utf-8")) > 16_384):
+    if not desktop and (not raw or len(raw.encode("utf-8")) > 16_384):
         return
     try:
-        launch = None if desktop_spawn else _validate_launch(json.loads(raw))
+        launch = None if desktop else _validate_launch(json.loads(raw))
         if launch is not None and not _owns_hook(launch["pid"]):
             return
         cli = Path(sys.argv[2])

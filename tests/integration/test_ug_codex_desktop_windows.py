@@ -11,6 +11,8 @@ from utils.codex_desktop import (
     assert_user_hooks_unchanged_without_ug,
     configure_databricks_token_profile,
     finish_windows_readiness_check,
+    usage_checkpoint,
+    wait_for_priced_usage,
     wait_for_skill_answer,
     wait_for_submitted_prompt,
     wait_for_windows_sandbox,
@@ -125,7 +127,8 @@ def test_ug_codex_desktop_windows_routes_a_completed_subagent(live_session, work
 
     Expected: the registered Desktop hook records a real router decision, a native child completes
     the tagged calculation on that selected model, and the parent completes on its configured
-    model. The UI is driven through onboarding and sandbox controls and real keystrokes. Disabled
+    model. A follow-up usage command displays the hook's priced report for both models. The UI is
+    driven through onboarding and sandbox controls and real keystrokes. Disabled
     routing and explicit child-model choices are covered by component and CLI hook tests.
     """
     session = live_session
@@ -163,6 +166,14 @@ def test_ug_codex_desktop_windows_routes_a_completed_subagent(live_session, work
         while not completed_task_models(session, "codex", task.value):
             assert time.monotonic() < deadline, "The parent never recorded the completed turn"
             time.sleep(1)
+        task.assert_completed(session, "codex", child=True)
+        checkpoint, models = usage_checkpoint(session, task.value)
+        app.click("ControlType.Edit", None)
+        app.type_line("$smart-router usage", submit=False)
+        app.wait_for("ControlType.Edit", "$smart-router usage")
+        app.click("ControlType.Button", "Send")
+        wait_for_submitted_prompt(session, "$smart-router usage")
+        wait_for_priced_usage(session, app, checkpoint, models, "ControlType.Text")
 
     task.assert_completed(session, "codex", child=True)
     assert_subagent_routed(session, "codex", task)
@@ -177,7 +188,7 @@ def test_ug_codex_desktop_windows_personal_opt_in_routes_a_completed_subagent(
     Codex hook configures Codex, runs `ug chatgpt-desktop-smart-routing on`, starts Desktop and
     delegates a calculation, then quits Desktop and runs `off`.
 
-    Expected: `on` leaves exactly one newly trusted hook, ug's, in the pinned Codex's own listing.
+    Expected: `on` trusts only ug's spawn and usage hooks in the pinned Codex's own listing.
     The Desktop session started after `on` records a real router decision, a native child
     completes the tagged calculation on that selected model, and the parent completes on the
     workspace default. After `off`, ug's hook and trust record are gone and the user's hooks and
