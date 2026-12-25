@@ -286,6 +286,9 @@ REVIEW_ROUTER_FAILURE_REASON = (
     "Review the task in this session."
 )
 NESTED_SPAWN_DENIAL = "Delegated agents must do their work directly and cannot spawn another agent."
+ROUTER_SPAWN_FAILURE_REASON = (
+    "Smart Router could not select a model for this agent; handle the task directly instead."
+)
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:

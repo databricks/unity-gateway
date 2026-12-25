@@ -6633,3 +6633,181 @@ def test_nested_spawn_hook_is_empty_when_routing_off(monkeypatch, tmp_path, even
     assert result.exit_code == 0
     assert result.stdout == ""
     token_lookup.assert_not_called()
+
+
+def test_nested_spawn_routes_when_session_orchestrator_is_off(monkeypatch, tmp_path):
+    _enable_hook_session(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    (tmp_path / "session.env").write_text(json.dumps({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "0"}))
+    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
+    payload["tool_input"]["subagent_type"] = "general-purpose"
+    resolve = Mock(return_value=None)
+    monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
+    assert v2.installed_skill_refusal(payload, hook_output=False) is None
+    assert (
+        v2.route_claude_subagent(
+            payload, workspace="https://example.com", token="token", available_models=["model"]
+        )
+        is None
+    )
+    resolve.assert_called_once()
+
+
+def test_nested_spawn_denied_when_session_orchestrator_is_on(monkeypatch, tmp_path):
+    _enable_hook_session(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    (tmp_path / "session.env").write_text(json.dumps({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"}))
+    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
+    payload["tool_input"]["subagent_type"] = "general-purpose"
+    result = v2.installed_skill_refusal(payload, hook_output=False)
+    assert result is not None
+    assert result == {"deny": orchestrator.NESTED_SPAWN_DENIAL}
+
+
+_FAIL_CLOSED_REVISION = "subagent_orch_v0_router_policies_v4"
+
+
+def _record_test_revision(monkeypatch, tmp_path, revision):
+    _enable_hook_session(monkeypatch, tmp_path)
+    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    session_env.record_session_revision(revision)
+
+
+@pytest.mark.parametrize(
+    ("role", "nested", "reason_name"),
+    [
+        ("ug-smart-router:reviewer", False, "REVIEW_ROUTER_FAILURE_REASON"),
+        ("general-purpose", False, "ROUTER_SPAWN_FAILURE_REASON"),
+        ("general-purpose", True, "ROUTER_SPAWN_FAILURE_REASON"),
+    ],
+)
+def test_revision_incident_503_denied(monkeypatch, tmp_path, role, nested, reason_name):
+    from urllib.error import HTTPError
+
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    incident = _nested_spawn_incident()
+    payload = _incident_spawn(incident["http_503_spawn"])
+    if not nested:
+        del payload["agent_id"]
+    payload["tool_input"]["subagent_type"] = role
+    captured = incident["http_503_route"]
+    assert captured["request"]["task"]["prompt"] == payload["tool_input"]["prompt"]
+    assert captured["status"] == 503
+    assert json.loads(captured["error"])["error_code"] == "TASK_PROFILING_UNAVAILABLE"
+    assert "HTTP 503" in incident["http_503_log"]["text"]
+
+    def fail(request, **_kwargs):
+        raise HTTPError(
+            request.full_url,
+            captured["status"],
+            "unavailable",
+            {},
+            io.BytesIO(captured["error"].encode()),
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
+    result = v2.route_claude_subagent(
+        payload, workspace="https://example.com", token="token", available_models=["model"]
+    )
+    assert result is not None
+    assert result == {"deny": getattr(orchestrator, reason_name)}
+
+
+@pytest.mark.parametrize("revision", ["", "subagent_orch_v0_router_policies_v3"])
+def test_revision_off_router_503_keeps_main_fallback(monkeypatch, tmp_path, caplog, revision):
+    from urllib.error import HTTPError
+
+    _record_test_revision(monkeypatch, tmp_path, revision)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    payload = _incident_spawn(_nested_spawn_incident()["http_503_spawn"])
+    del payload["agent_id"]
+    payload["tool_input"]["subagent_type"] = "general-purpose"
+
+    def fail(request, **_kwargs):
+        raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b"private detail"))
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
+    caplog.set_level("WARNING", logger="ucode.smart_routing.routing")
+    assert (
+        v2.route_claude_subagent(
+            payload, workspace="https://example.com", token="token", available_models=["model"]
+        )
+        is None
+    )
+    assert [record.getMessage() for record in caplog.records] == [
+        "Smart Router could not route subagent: router returned HTTP 503; using the original model"
+    ]
+
+
+def test_revision_on_successful_pick_with_slow_owner_record_keeps_spawn(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setattr(
+        v2,
+        "request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
+    )
+    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        orchestrator, "record_owner_pick", lambda *_args, **_kwargs: time.sleep(0.1)
+    )
+    assert (
+        v2.route_claude_subagent(
+            {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+            workspace="https://example.com",
+            token="token",
+            available_models=["model"],
+            deadline=time.monotonic() + 0.05,
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("revision", ["", "subagent_orch_v0_router_policies_v3"])
+def test_revision_off_hook_503_matches_main_bytes(monkeypatch, tmp_path, revision):
+    import http.server
+    import subprocess
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(503)
+            self.end_headers()
+            self.wfile.write(b"private detail")
+
+        def log_message(self, _format, *_args):
+            pass
+
+    _record_test_revision(monkeypatch, tmp_path, revision)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setenv("DATABRICKS_BEARER", "test-token")
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ucode.cli",
+                "claude-router-hook",
+                "route-subagent-mod",
+                "--host",
+                f"http://127.0.0.1:{server.server_port}",
+                "--model",
+                "system.ai.claude-sonnet-5-5",
+            ],
+            input=json.dumps({"tool_name": "Agent", "tool_input": {"prompt": "inspect"}}),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert result.returncode == 0
+    assert result.stdout == ""
+    assert (
+        result.stderr
+        == "Smart Router could not route subagent: router returned HTTP 503; using the original model\n"
+    )

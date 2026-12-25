@@ -192,6 +192,9 @@ _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1",
 }
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V4] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+}
 _EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1] = {
     **_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
@@ -925,6 +928,7 @@ def test_only_savings_presets_enable_accounting_over_inherited_flags(version):
         config.SUBAGENT_AUTO_SAVINGS_V0,
         config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V4,
     }
     assert v2.savings_enabled(source) is enabled
 
@@ -1292,6 +1296,7 @@ def test_attachment_context_is_accepted_only_by_the_capable_revisions():
         config.SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V4,
         config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
         config.SUBAGENT_ONLY_V2,
     }
@@ -1340,3 +1345,19 @@ def test_any_set_non_true_attachment_flag_opts_out(flag, expected):
         config.attachment_context_opted_out({config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: flag})
         is expected
     )
+
+
+def test_failure_denial_is_isolated_to_v4_without_changing_v3():
+    v3 = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
+    v4 = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V4
+    assert config.DEFAULT_ENABLED_VERSION == v3
+    assert config._VERSIONS[v4] == config._VERSIONS[v3]
+    assert config.routed_effort_accepted(v4, {})
+    assert config.attachment_context_accepted(v4, {})
+    assert config.spawn_failure_denial_enabled(v4)
+    assert not any(
+        config.spawn_failure_denial_enabled(revision)
+        for revision in config._VERSIONS
+        if revision != v4
+    )
+    assert not config.spawn_failure_denial_enabled("")
