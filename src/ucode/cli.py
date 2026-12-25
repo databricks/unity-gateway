@@ -3655,6 +3655,29 @@ def copilot_seat_runtime_cmd(
     raise typer.Exit(returncode)
 
 
+@app.command("chatgpt-desktop")
+def chatgpt_desktop_cmd(
+    app_path: Annotated[Path, typer.Option("--app", help="Codex Desktop application executable.")],
+    native_cli: Annotated[
+        Path,
+        typer.Option("--native-cli", help="Native Codex executable bundled with this Desktop app."),
+    ],
+) -> None:
+    """Launch Codex Desktop with per-chat $smart-router controls and logs.
+
+    Quit the running app first. Requires a Desktop build honoring CODEX_CLI_PATH
+    and a native runtime supporting turn metadata patches and dynamic tools.
+    """
+    from ucode.agents.desktop.codex_app_server import launch
+
+    print_note("Quit any running Codex Desktop instance before launching session controls.")
+    try:
+        launch(app_path, native_cli)
+    except (OSError, RuntimeError, ValueError) as exc:
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+
+
 @app.command("chatgpt-desktop-smart-routing")
 def chatgpt_desktop_smart_routing_cmd(
     ctx: typer.Context,
@@ -6172,7 +6195,9 @@ def _enable_force_agent_config(ctx: typer.Context, enabled: bool) -> None:
 _PROMPT_SUFFIX_KEY = "ucode_explicit_prompt_suffix"
 
 # Subcommands that launch an agent; a bare `ug` launches one too.
-_AGENT_LAUNCH_COMMANDS = frozenset({*TOOL_ALIASES, "cursor", "cursor-ide", AGENT_GENIE})
+_AGENT_LAUNCH_COMMANDS = frozenset(
+    {*TOOL_ALIASES, "cursor", "cursor-ide", "chatgpt-desktop", AGENT_GENIE}
+)
 
 
 class _PromptAwareCommand(TyperCommand):

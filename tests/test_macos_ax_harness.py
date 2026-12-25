@@ -32,6 +32,7 @@ def mac_app(session, pid=1813, client=None):
     app = macos_app.MacApp.__new__(macos_app.MacApp)
     app.session = session
     app.name = "chatgpt"
+    app.launcher = []
     app.proc = SimpleNamespace(pid=pid)
     app.client = client
     return app
@@ -79,6 +80,68 @@ def test_click_waits_and_clicks_through_one_native_command(tmp_path):
         "60",
     ]
     assert default["timeout"] == 90
+
+
+@pytest.mark.parametrize("scroll_to_bottom", [False, True])
+def test_wait_for_text_uses_visible_scroll_control_only_when_requested(
+    tmp_path, monkeypatch, scroll_to_bottom
+):
+    monkeypatch.setattr(macos_app.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(macos_app.time, "monotonic", lambda: 0)
+    session = RecordingSession(tmp_path / "artifacts")
+    app = mac_app(session, client=tmp_path / "macos-ax")
+    answer = [["AXStaticText", "ug_123abc=76", "", ""]]
+    trees = iter([[["AXButton", "Scroll to bottom", "", ""]], answer])
+    app.read_tree = lambda: next(trees)
+
+    assert (
+        app.wait_for("AXStaticText", "ug_123abc=76", 300, scroll_to_bottom=scroll_to_bottom)
+        == answer
+    )
+
+    assert len(session.runs) == int(scroll_to_bottom)
+    if scroll_to_bottom:
+        assert session.runs[0]["argv"][1:] == [
+            "click",
+            "1813",
+            "AXButton",
+            "Scroll to bottom",
+            "10",
+        ]
+
+
+def test_wait_for_text_does_not_scroll_after_result_is_visible(tmp_path):
+    session = RecordingSession(tmp_path / "artifacts")
+    app = mac_app(session)
+    tree = [["AXButton", "Scroll to bottom", "", ""], ["AXStaticText", "ug_123abc=76", "", ""]]
+    app.read_tree = lambda: tree
+
+    assert app.wait_for("AXStaticText", "ug_123abc=76", 300, scroll_to_bottom=True) == tree
+    assert session.runs == []
+
+
+@pytest.mark.parametrize("button_present", [False, True])
+def test_wait_for_text_still_fails_at_original_deadline_after_scroll(
+    tmp_path, monkeypatch, button_present
+):
+    clock = iter([0, 1, 301])
+    monkeypatch.setattr(macos_app.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(macos_app.time, "sleep", lambda seconds: None)
+    session = RecordingSession(tmp_path / "artifacts")
+    app = mac_app(session)
+    tree = (
+        [["AXButton", "Scroll to bottom", "", ""]]
+        if button_present
+        else [["AXWebArea", "", "", ""]]
+    )
+    app.read_tree = lambda: tree
+
+    with pytest.raises(AssertionError, match="never showed AXStaticText 'ug_123abc=76'"):
+        app.wait_for("AXStaticText", "ug_123abc=76", 300, scroll_to_bottom=True)
+
+    assert len(session.runs) == int(button_present)
+    failure = json.loads((session.artifacts / "chatgpt-tree.json").read_text())
+    assert failure == {"waiting_for": ["AXStaticText", "ug_123abc=76"], "tree": tree}
 
 
 def test_wait_gone_returns_once_the_screen_leaves_the_element(tmp_path, monkeypatch):
@@ -191,6 +254,108 @@ def test_app_environment_turns_off_the_app_sparkle_updater():
     assert env["CODEX_SPARKLE_ENABLED"] == "false"
     assert env["HOME"] == "/session/home"
     assert "CODEX_SPARKLE_ENABLED" not in session_env
+
+
+def test_adapter_startup_diagnostics_survive_log_tail(diagnostic_app):
+    app = diagnostic_app
+    entry = {"event": "entry", "sequence": 1, "argument_count": 7, "known_config_flag": True}
+    with app:
+        app.log.write_text(
+            macos_app.CODEX_ADAPTER_LOG_PREFIX
+            + json.dumps(entry)
+            + "\n"
+            + "normal app log\n" * 2000
+        )
+
+    report = json.loads((app.session.artifacts / "chatgpt-log.json").read_text())
+    assert macos_app.CODEX_ADAPTER_LOG_PREFIX not in report["log"]
+    assert report["adapter_diagnostics"]["records"] == [entry]
+
+
+def test_adapter_file_records_survive_absent_gui_stderr(diagnostic_app, tmp_path):
+    app = diagnostic_app
+    app.session.home = tmp_path / "home"
+    directory = app.session.home / ".ucode/codex-desktop"
+    directory.mkdir(parents=True)
+    entry = {"event": "dispatch", "sequence": 2, "mode": "session"}
+    (directory / "adapter-123.log").write_text(
+        macos_app.CODEX_ADAPTER_LOG_PREFIX + json.dumps(entry)
+    )
+
+    with app:
+        pass
+
+    report = json.loads((app.session.artifacts / "chatgpt-adapter-diagnostics.json").read_text())
+    assert report["processes"][0]["pid"] == 123
+    assert report["processes"][0]["records"] == [entry]
+
+
+def test_adapter_capture_storage_error_preserves_ui_failure(diagnostic_app, tmp_path, monkeypatch):
+    app = diagnostic_app
+    app.session.home = tmp_path / "home"
+    record = app.session.record
+
+    def fail_adapter_record(name, value):
+        if name.endswith("adapter-diagnostics.json"):
+            raise OSError("diagnostic storage unavailable")
+        record(name, value)
+
+    monkeypatch.setattr(app.session, "record", fail_adapter_record)
+
+    with pytest.raises(AssertionError, match="primary UI failure"):
+        with app:
+            raise AssertionError("primary UI failure")
+
+
+def test_adapter_diagnostics_extract_escaped_metadata_without_surrounding_log_text():
+    entry = {"event": "dispatch", "sequence": 2, "mode": "session", "command_index": 2}
+    wrapped = json.dumps(
+        {
+            "message": macos_app.CODEX_ADAPTER_LOG_PREFIX + json.dumps(entry),
+            "private": "private-wrapper-text",
+        }
+    )
+
+    result = macos_app.codex_adapter_diagnostics(wrapped)
+
+    assert result["marker_count"] == 1 and result["invalid_count"] == 0
+    assert result["records"] == [entry]
+    assert "private-wrapper-text" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"argument_count": True},
+        {"argument_count": 257},
+        {"sequence": 65},
+        {"mode": "private-path"},
+        {"action": "off private-reason"},
+        {"success": None},
+        {"metadata": {"secret": "private-token"}},
+        {"method": {"secret": "private-token"}},
+    ],
+)
+def test_adapter_diagnostics_reject_non_schema_data(changes):
+    record = {"event": "entry", "sequence": 1, **changes}
+
+    result = macos_app.codex_adapter_diagnostics(
+        macos_app.CODEX_ADAPTER_LOG_PREFIX + json.dumps(record)
+    )
+
+    assert result["records"] == [] and result["invalid_count"] == 1
+    assert "private" not in json.dumps(result)
+
+
+def test_adapter_diagnostics_are_bounded_and_retain_failed_tool_metadata():
+    record = {"event": "tool_call", "sequence": 64, "action": "status", "success": False}
+    line = macos_app.CODEX_ADAPTER_LOG_PREFIX + json.dumps(record)
+
+    result = macos_app.codex_adapter_diagnostics("\n".join([line] * 300))
+
+    assert result["marker_count"] == 300 and result["truncated"] is True
+    assert len(result["records"]) == 256
+    assert result["records"][0] == record
 
 
 @pytest.mark.parametrize("state", ["dropped", "left", "stuck"])

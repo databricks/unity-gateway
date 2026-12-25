@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import os
 import time
 import tomllib
 from pathlib import Path
@@ -22,6 +23,45 @@ USER_HOOK_GROUPS = [
     {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo trusted"}]},
     {"matcher": "Read", "hooks": [{"type": "command", "command": "echo unknown"}]},
 ]
+
+
+def macos_bundled_codex(bundle: Path) -> Path:
+    resources = (bundle / "Contents/Resources").resolve()
+    assert resources.is_dir(), f"Pinned Desktop has no Resources directory: {resources}"
+    native_headers = {
+        bytes.fromhex(value)
+        for value in (
+            "feedface",
+            "cefaedfe",
+            "feedfacf",
+            "cffaedfe",
+            "cafebabe",
+            "bebafeca",
+            "cafebabf",
+            "bfbafeca",
+        )
+    }
+    candidates = []
+    observed = []
+    for path in resources.rglob("*"):
+        if not path.name.lower().startswith("codex") or not path.is_file():
+            continue
+        observed.append(path.relative_to(resources).as_posix())
+        if (
+            path.name != "codex"
+            or not path.resolve().is_relative_to(resources)
+            or not os.access(path, os.X_OK)
+        ):
+            continue
+        with path.open("rb") as stream:
+            if stream.read(4) in native_headers:
+                candidates.append(path)
+    assert len(candidates) == 1, (
+        "Expected one executable native Codex CLI inside the pinned Desktop bundle; "
+        f"candidates={[path.relative_to(resources).as_posix() for path in candidates]}, "
+        f"matching_resources={sorted(observed)[:100]}"
+    )
+    return candidates[0]
 
 
 def configure_databricks_token_profile(

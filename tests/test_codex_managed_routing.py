@@ -281,3 +281,52 @@ def test_rejects_script_as_databricks_cli(tmp_path, monkeypatch):
     monkeypatch.setattr(codex_admin, "_protected_runtime", lambda *_args, **_kwargs: None)
     with pytest.raises(RuntimeError, match="native executable"):
         codex_admin._protected_cli(script)
+
+
+@pytest.mark.parametrize("failure", ["argv", "missing-launch", "invalid-launch", "owner", "cli"])
+def test_managed_route_guard_diagnostics_keep_protection_returns_and_secrets_private(
+    tmp_path, monkeypatch, capsys, failure
+):
+    from ucode.agents.desktop.codex_diagnostics import AdapterDiagnostics
+
+    secret = "private-admin-hook-sentinel"
+    monkeypatch.setattr(codex_admin.sys, "argv", ["codex_admin", "route-subagent", CLI])
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(tmp_path / "private-controls.json"))
+    monkeypatch.setenv(
+        codex_admin.LAUNCH_ENV,
+        codex_admin.launch_data(
+            {"workspace": WS, "profile": secret}, ["private-model"], prompt_route_launch=False
+        ),
+    )
+    monkeypatch.setattr(codex_admin, "_owns_hook", lambda _: failure != "owner")
+    if failure == "argv":
+        monkeypatch.setattr(codex_admin.sys, "argv", ["codex_admin", "route-subagent"])
+    elif failure == "missing-launch":
+        monkeypatch.delenv(codex_admin.LAUNCH_ENV)
+    elif failure == "invalid-launch":
+        monkeypatch.setenv(codex_admin.LAUNCH_ENV, secret)
+    protected = []
+
+    def protect(path):
+        protected.append(path)
+        raise RuntimeError(secret)
+
+    monkeypatch.setattr(codex_admin, "_protected_cli", protect)
+    stream = io.StringIO()
+    recorder = AdapterDiagnostics(stream)
+    if failure == "argv":
+        with pytest.raises(SystemExit) as caught:
+            codex_admin.main(diagnostics=recorder)
+        assert caught.value.code == 2
+    else:
+        assert codex_admin.main(diagnostics=recorder) is None
+    rows = [
+        json.loads(line.removeprefix("UG_CODEX_DESKTOP_ADAPTER "))
+        for line in stream.getvalue().splitlines()
+    ]
+    assert rows[-1]["hook_reason"] == ("invalid_cli" if failure == "cli" else "invalid_launch")
+    assert bool(protected) is (failure == "cli")
+    for private in (secret, CLI, WS, str(tmp_path), "private-model"):
+        assert private not in stream.getvalue()
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""

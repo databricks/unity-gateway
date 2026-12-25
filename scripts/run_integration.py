@@ -20,6 +20,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -1049,6 +1050,7 @@ def arguments(
         "--default-index", default=environment.get("UV_DEFAULT_INDEX", "https://pypi.org/simple")
     )
     parser.add_argument("--npm-registry", default="https://registry.npmjs.org")
+    parser.add_argument("--package-auth", choices=("none", "jfrog-oidc"), default="none")
     parser.add_argument(
         "--smart-router-name",
         default=environment.get("SMART_ROUTER_NAME"),
@@ -1208,6 +1210,42 @@ def isolated_base_environment(environment: Mapping[str, str]) -> dict[str, str]:
     return {key: environment[key] for key in keep if key in environment}
 
 
+@contextlib.contextmanager
+def package_install_auth(index, registry, mode, environment, *, username="", token=""):
+    if mode == "none":
+        yield index, dict(environment)
+        return
+    if mode != "jfrog-oidc":
+        raise ValueError("Unknown package authentication mode.")
+    if (
+        index.rstrip("/") != "https://databricks.jfrog.io/artifactory/api/pypi/db-pypi/simple"
+        or registry.rstrip("/") != "https://databricks.jfrog.io/artifactory/api/npm/db-npm"
+    ):
+        raise ValueError(
+            "JFrog package authentication requires the approved db-pypi/db-npm indexes."
+        )
+    if not username or not token or any(char in username + token for char in "\r\n"):
+        raise ValueError("JFrog package authentication requires valid short-lived credentials.")
+    with tempfile.TemporaryDirectory(prefix="ug-integration-package-auth-") as directory:
+        npmrc = Path(directory) / ".npmrc"
+        with os.fdopen(os.open(npmrc, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+            stream.write(
+                f"registry={registry}\n"
+                f"//databricks.jfrog.io/artifactory/api/npm/db-npm/:_authToken={token}\n"
+            )
+        named_index = f"databricks-pypi={index}"
+        yield (
+            named_index,
+            {
+                **environment,
+                "UV_DEFAULT_INDEX": named_index,
+                "UV_INDEX_DATABRICKS_PYPI_USERNAME": username,
+                "UV_INDEX_DATABRICKS_PYPI_PASSWORD": token,
+                "NPM_CONFIG_USERCONFIG": str(npmrc),
+            },
+        )
+
+
 def main() -> int:
     args = arguments()
     if os.name not in {"nt", "posix"}:
@@ -1273,6 +1311,10 @@ def main() -> int:
     base_env["UV_HTTP_RETRIES"] = "2"
     base_env["UV_CACHE_DIR"] = str(output / "cache")
     base_env["UV_DEFAULT_INDEX"] = args.default_index
+    install_env = base_env
+    package_auth = contextlib.ExitStack()
+    package_username = os.environ.get("UG_INTEGRATION_PACKAGE_USERNAME", "")
+    package_token = os.environ.get("UG_INTEGRATION_PACKAGE_TOKEN", "")
     bearer = os.environ.get("DATABRICKS_BEARER", "").strip()
     second_bearer = os.environ.get("DATABRICKS_SECOND_BEARER", "").strip()
     oauth_token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
@@ -1293,10 +1335,18 @@ def main() -> int:
                 copilot_app_login,
                 *copilot_app_login_values(copilot_app_login),
                 *client_secrets,
+                package_username,
+                package_token,
+                urllib.parse.quote(package_token, safe=""),
+                base64.b64encode(f"{package_username}:{package_token}".encode()).decode()
+                if package_token
+                else "",
             ),
         )
 
-    def run(command, *, cwd=output, env=base_env, timeout=600, probe=None) -> str:
+    def run(command, *, cwd=output, env=None, timeout=600, probe=None) -> str:
+        if env is None:
+            env = install_env
         if probe is not None:
             for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA"):
                 value = os.environ.get(key, "")
@@ -1321,6 +1371,7 @@ def main() -> int:
         "requested": {
             "ug": str(args.ug_wheel) if args.ug_wheel else args.ug_version,
             "entry_point": args.entry_point,
+            "package_auth": args.package_auth,
             "claude": args.claude_version,
             "codex": args.codex_version,
             "opencode": args.opencode_version,
@@ -1379,6 +1430,16 @@ def main() -> int:
     post_test_started = None
     recovery = bool(args.tests_file or os.environ.get("UG_QUARANTINE_ONLY"))
     try:
+        install_index, install_env = package_auth.enter_context(
+            package_install_auth(
+                args.default_index,
+                args.npm_registry,
+                args.package_auth,
+                base_env,
+                username=package_username,
+                token=package_token,
+            )
+        )
         quarantine_file = quarantine_list_path()
         if recovery and (not quarantine_file or not Path(quarantine_file).is_file()):
             raise RuntimeError("Recovery requires the quarantine list file.")
@@ -1442,7 +1503,7 @@ def main() -> int:
                 "--python",
                 python,
                 "--default-index",
-                args.default_index,
+                install_index,
                 "--constraint",
                 constraints.as_uri(),
                 package,
@@ -1679,13 +1740,15 @@ def main() -> int:
                 "--python",
                 test_python,
                 "--default-index",
-                args.default_index,
+                install_index,
                 *test_dependencies,
             ],
         )
         (output / "test-dependencies.txt").write_text(
             run([uv, "pip", "freeze", "--python", test_python]) + "\n"
         )
+        package_auth.close()
+        install_env = base_env
         runtime_env.update(
             {
                 "UG_INTEGRATION_BIN": str(binary),
@@ -1835,6 +1898,7 @@ def main() -> int:
         print(report["error"], file=sys.stderr)
         exitcode = 1
     finally:
+        package_auth.close()
         if post_test_started is not None:
             report["post_test_seconds"] = time.monotonic() - post_test_started
         report["exitcode"] = exitcode

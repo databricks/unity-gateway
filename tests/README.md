@@ -1,5 +1,106 @@
 # Test suites and user journeys
 
+`test_codex_desktop_controls_recovery.py` covers observer and owned-tool failures
+over real pipes, affected-thread isolation, clean shutdown with slow native exit,
+provisional-file cleanup, actionable capability/startup errors, and native preference
+writes. Provider, hook, catalog, metadata and project-override guards remain asserted.
+These are controlled component checks, without native UI or live inference.
+
+`test_codex_desktop_controls.py` covers per-thread Desktop on/off/on and status,
+unchanged controls, validation failures, exact off authorization, native parent
+binding for descendants, same-launch resume and fork isolation, caller-owned
+dynamic tools, model/permission preservation, static attribution conflicts, and
+macOS/Windows public launcher environment scoping. A real-pipe component test
+drives the stdio adapter and its native control responses through controlled
+app-server messages, including shutdown while GUI input remains open.
+Its logs dispatch case checks per-root overview/detail isolation, retained history after
+off, unchanged controls and log files, and no authentication or route validation during reads.
+`test_codex_desktop_routing.py` also checks explicit-model child stamps and off
+arriving during selection: the current child keeps its snapshot and the next
+spawn is off. These checks use controlled gateway responses and do not establish
+native Desktop UI, real outbound request fields, or live usage attribution.
+
+`test_codex_desktop_evidence.py` checks that macOS runtime discovery stays within
+the pinned bundle, selects one executable native Codex file, and refuses missing,
+ambiguous, text or external candidates. These filesystem checks do not prove the
+bundle contains a compatible runtime or that its UI command journey passes.
+Native command failures retain focused turn/UI diagnostics while preserving the
+original receipt assertion. Evidence-reader tests exclude reasoning, developer
+context and uncorrelated tool output from the diagnostic projection.
+Task UI/completion failures reread the native rollouts at failure time. Bounded
+public parent/child results and delegation status metadata exclude prompts,
+reasoning, developer context, tool arguments and raw tool outputs. Inherited
+parent completions cannot count as completed child turns in that projection.
+Command-journey task waits click the app's visible `Scroll to bottom` control
+before requiring the same exact result text. Scrolling does not satisfy the wait,
+replay a prompt or extend its deadline; other UI waiters retain their behavior.
+Settings-preservation failures retain only fixed file/root-key labels and equality
+flags; byte-for-byte preservation remains required and contents are not exported.
+Labels use 103 roots from the bundled CLI's exact `rust-v0.167.0-alpha.3.2`
+schema plus three published current-schema labels; unknown user keys stay `other`.
+Diagnostic vocabulary does not establish a pinned runtime capability.
+The macOS routing lane separately verifies usage-schema query access in its own CI
+workspace through the public Databricks CLI and the existing runner credential.
+Its metadata-only SELECT returns no rows; actual usage correlation remains required.
+Native report transport retains literal Unicode and the exact decoded report;
+the UI journey still requires an unchanged fenced reply, including box spacing.
+The detail journey selects an ID from the actual native logs table, independently
+of routing-audit IDs. Component checks reject IDs outside the table's ID column.
+MacApp retains validated adapter startup metadata from the complete app log before
+truncating ordinary log text. Schema checks reject arbitrary strings, nested values
+and unknown fields; counts remain bounded across multiple adapter invocations.
+It also captures validated normal adapter log files, bounded by process count and
+bytes, without exporting raw contents or following external symlinks. File capture
+still works when Desktop does not forward child stderr; storage errors preserve
+the original UI failure.
+Preflight failures retain only approved reason codes and known root-setting
+labels, without exception text or configuration values. Baseline failures also
+capture the visible UI while the app remains open.
+Spawn-hook diagnostics accept only fixed stages and reasons, including stale-file
+categories; arbitrary values and exception text are rejected by the reader.
+Binding diagnostics preserve only fixed guard and file-role labels; reader tests
+reject private, nested, null and mistyped labels without exporting their contents.
+Binding regressions cover native notification, MCP and unrelated settings writes,
+while provider, hook, catalog, attribution, permission and policy changes still
+refuse before routing state or pending thread ownership changes.
+Integrated hook regressions verify a private root binding before accepting benign
+post-start user-config writes. They retain legacy stale-config rejection, other
+stale-file guards, exact child mapping, critical settings/catalog/policy checks
+and frozen off/explicit-child attribution without new authentication.
+State bindings compare the full saved workspace state before process-specific
+helper commands are derived. PATH and launcher differences preserve the binding;
+saved state changes still fail validation.
+Pinned executable-selection diagnostics read only app-bundle plaintext references.
+Runtime-override context includes a bounded following code section so selection
+helpers beyond the variable definition remain observable. Process capture runs
+before baseline and after baseline success or failure.
+Process-handoff diagnostics keep descendant identities, executable kinds and
+argument shape; they never export argument values, environment or unrelated
+processes. These observations do not replace native control receipts.
+Adapter dispatch uses the shared Codex option parser for global options before
+app-server, while preserving utility and non-stdio passthrough. Regression cases
+cover the observed config-prefixed shape and configuration values that look like
+commands or utility flags.
+
+Unit CI requests thread stacks after sixty seconds and retains JUnit/lifecycle
+artifacts even when the job is cancelled. Test limits and coverage gates remain
+enforced; diagnostics do not establish a Windows bridge shutdown fix.
+The existing lifecycle artifact also records planned test module/class/function
+names with parameters removed and fixed setup/call/teardown phases. It caps test
+transitions at 4,096, concurrent active entries at 64 and planned names at 8,192;
+hitting a cap marks tracking unavailable. It exports no raw node parameters,
+locals or report text and adds no polling thread. Windows overhead remains unmeasured.
+
+`test_integration_contract.py` evaluates manual Codex Desktop platform selection and
+checks that ordinary PR, reusable, push and scheduled runs retain their full job set.
+The manual staging option preserves existing CI credentials. Only the two routing
+jobs receive OIDC permission for the approved JFrog Python/npm proxies; reusable callers
+forward that permission ceiling while other jobs retain read-only defaults.
+`test_integration_package_auth.py` checks destination restrictions, installation-only
+credential scope, ambient credential rejection, and cleanup on success/failure.
+These checks do not establish runner
+access to staging, a native UI pass, or live usage attribution.
+
 `test_codex_desktop_routing.py` covers bare and user configure, published global
 setup with a fresh employee home, workspace opt-in, hook identity and approval,
 policy withdrawal, opt-out, revert, subagent model selection, and recovery from a missing legacy Desktop catalog with valid user or system fallback. It uses isolated settings
@@ -198,6 +299,8 @@ without the full assignment.
 
 Cowork session controls have on/off/on component journeys checking routing decisions,
 prompt/compaction context, workspace/session isolation and no authentication for off.
+Request-budget coverage freezes the monotonic clock at a rounding boundary and
+keeps outgoing timeouts within the configured limit without relaxing strict checks.
 Cache-eviction coverage uses a two-verdict limit and preserves explicit on/off controls
 after an open task's validation result is evicted, including subsequent child routing.
 Concurrent status initialization cannot undo `ug cowork-smart-routing off`. Invalid
@@ -1156,6 +1259,14 @@ not live agent, Windows, or gateway coverage.
 Record-shape assertions live here; missing/unreadable reader behavior is covered through
 the CLI tests below. Filesystem failure cases cover directory creation, opening, and locking.
 `test_smart_router_logs_cli.py` covers the hidden `ug smart-router-logs` JSON reader.
+Its Codex fallback cases also check retained overview/detail history while off and reject
+another session's detail ID. `test_codex_smart_router_logs.py` exercises the same local
+reader through the native session tool: empty history, exact CLI report parity, recorded
+model/source identities and literal content, saved validation failures, missing or invalid
+controls, malformed/unknown/ambiguous IDs, and root binding. Malformed IDs fail before
+any history read. Blocked local I/O cannot block or undo concurrent on/off controls.
+The existing usage action retains its report contract. These are component checks;
+they do not establish native Desktop UI behavior, skill-turn inference counts, or live usage.
 Python supplies `selected_model_display_name` for overview/detail selections and `display_name`
 for detail candidates and validation options through additive response fields. Component cases cover numeric and
 legacy aliases, context hints, custom names and malformed aliases without changing stored

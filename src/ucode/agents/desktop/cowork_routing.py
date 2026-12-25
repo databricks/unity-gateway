@@ -724,7 +724,7 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
             routing.route_options_for(config["models"], "claude"),
             router_name=config["router_name"],
             provider=_provider(config),
-            timeout=min(request_timeout, remaining),
+            timeout=min(ROUTE_TIMEOUT_SECONDS, request_timeout, remaining),
             attribution_headers=attribution,
             # Cowork hook payloads carry the same session transcript_path as Claude Code.
             policy_version=policy_version,

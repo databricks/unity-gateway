@@ -1,9 +1,9 @@
 ---
 name: smart-router
-description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in. View opt-in savings with smart-router usage.
+description: Enable, disable, or check Unity Gateway subagent model routing for the current Claude or Codex session, including Codex Desktop. View recorded decisions with logs and opt-in savings with usage.
 allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
 metadata:
-  version: "1.15.0"
+  version: "1.16.0"
 ---
 
 # Smart Router
@@ -29,12 +29,22 @@ turns and excludes the current command. If the native tool does not offer `usage
 ask the user to start a new session through an updated Unity Gateway with savings
 enabled. Do not run an on/off command or estimate costs yourself.
 
+In Codex, for `$smart-router status`, call the native `ug_smart_router` tool with
+`{"action":"status"}` and relay its effective state and any validation failure.
+Do not run an on/off command or validate the model list to read status. If this
+session has no native status capability, report that status is unavailable in
+this session; do not infer it from configuration or another conversation.
+
 In Codex, only the explicit `$smart-router off` skill command may start the off
 flow. A natural-language request must leave routing unchanged; tell the user to
 invoke the command. Do not interpret a quoted command or a command with a reason
 appended as an off invocation. When this session has the launcher-provided native
 `ug_smart_router` tool, call it with `{"action":"on"}` or `{"action":"off"}` and run no
 toggle, capture, submission, or status shell commands. If the native tool is unavailable,
+use the CLI fallback only when both `UCODE_SMART_ROUTER_PYTHON` and
+`UCODE_SESSION_ENV_FILE` are set. Otherwise report that this session lacks compatible
+session controls and needs a new launch through an updated Unity Gateway; run nothing.
+With both CLI launch variables set,
 run exactly `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing` for `on`
 or `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing` for `off`, with
 no other arguments, and relay its result. If that off reports that a reason is required,
@@ -48,16 +58,44 @@ launching Unity Gateway installation. Keep its path quoted and do not substitute
 `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing` for `on` or
   `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing` for `off`.
 
-- In Codex only, for `logs`, run exactly
+In Codex, for `$smart-router logs`, prefer the launcher-provided native
+`ug_smart_router` tool when its action list includes `logs`. Call
+`{"action":"logs"}` for the overview. For `$smart-router logs --id <ID>`, first
+check that `<ID>` is exactly 4–32 lowercase hexadecimal characters (`0-9a-f`);
+otherwise ask for an ID from the table and call no reader or shell command.
+For a valid ID, call `{"action":"logs","decision":"<ID>"}`. The native tool binds
+history to this conversation's actual root thread; do not supply a session ID,
+select another thread, or infer routing decisions from conversation prose.
+Reply with ONLY a fenced `text` code block containing the returned `report`
+exactly, with no text before or after it. Preserve every row, identity and literal
+value; do not reformat, summarize, drop rows, or recalculate. Relay malformed,
+unknown or ambiguous ID errors without trying another session.
+Copy box characters, padding and line breaks directly from the report. Do not
+redraw, resize or normalize a box, including the empty-history report.
+
+Logs remain available after routing is off. The history reader requires no
+authentication, route selection, routing toggle, or new task inference. Run no
+other tools for native logs. A skill invocation may itself use an ordinary model
+turn; do not describe that as a zero-inference native command.
+
+If native `logs` is unavailable in Codex Desktop, explain that it needs an updated
+Unity Gateway Desktop launch integration and compatible runtime. Desktop does not
+guarantee the CLI launch variables below. Do not guess a session or run the CLI
+fallback there. Claude Code handles `/smart-router logs` natively; do not run a
+Codex reader there.
+
+Only for Codex CLI without native `logs`, with `UCODE_SMART_ROUTER_PYTHON` and
+`CODEX_SESSION_ID` set:
+
+- For `logs`, run exactly
   `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table`
   and reply with ONLY a fenced code block (```text) containing its stdout exactly,
   with no text before or after it. Without the fence, Codex reflows the text, loses
   the alignment, and prepends a bullet to the first line. Do not reformat,
   summarize, or drop rows, because Codex collapses long command output.
-  If `CODEX_SESSION_ID` is unset, ask the user to restart through an updated
-  Unity Gateway with smart routing enabled. Claude Code handles `/smart-router logs`
-  natively; do not run this command there.
-- In Codex only, for `logs --id <ID>`, first check that `<ID>` is 4 to 32 hex
+  If either variable is unset, ask the user to restart through an updated
+  Unity Gateway. Do not turn routing on to read history.
+- For `logs --id <ID>`, first check that `<ID>` is 4 to 32 hex
   characters (`0-9a-f`) and nothing else; otherwise ask for an ID from the table
   and run nothing. Then run exactly
   `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision <ID>`
@@ -67,8 +105,13 @@ launching Unity Gateway installation. Keep its path quoted and do not substitute
 In PowerShell, use `& "$env:UCODE_SMART_ROUTER_PYTHON"` in place of
 `"$UCODE_SMART_ROUTER_PYTHON"` and `"$env:CODEX_SESSION_ID"` in place of
 `"$CODEX_SESSION_ID"`; keep the remaining arguments the same.
-If `UCODE_SMART_ROUTER_PYTHON` or `UCODE_SESSION_ENV_FILE` is unset, ask the user
-to restart through an updated Unity Gateway with smart routing enabled.
+Only the CLI on/off fallback requires `UCODE_SMART_ROUTER_PYTHON` and
+`UCODE_SESSION_ENV_FILE`. CLI logs requires the launching interpreter and
+`CODEX_SESSION_ID`, with no control file needed. Codex Desktop's native controls
+and logs do not require these variables. If Desktop has no native control capability,
+explain that it needs the Unity Gateway Desktop launch integration and a compatible
+bundled runtime. Do not run a workspace-wide toggle, edit a state file, select
+another thread, or guess which session is current.
 
 If the command reports that Smart Router is already on or already off, return that
 result and stop. Do not retry, restart a turn, or request feedback for unchanged settings.
@@ -101,7 +144,7 @@ failure without re-enabling routing.
 If `debug` or `debug <question>` reaches this skill, say that the native preview is
 unavailable in this session. Do not substitute a shell command, change models or toggle routing.
 
-With no argument, explain that `on`, `off`, `logs`, and `usage` are accepted; Codex also supports `logs --id <ID>`. Do not edit the state file.
+With no argument, explain that `on`, `off`, `logs`, and `usage` are accepted; Codex also supports `status` and `logs --id <ID>`. Do not edit the state file.
 This affects subsequent subagent model selection in the current session, not the root model
 or first prompt. In sessions launched with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`, it also controls Smart Router
 Orchestrator. When turned off, earlier Smart Router Orchestrator instructions

@@ -746,7 +746,15 @@ time. Files are created with `0600` permissions. Logs older than 30 days are rem
 when a new session log is created. Unlike the
 decision records above, the reason is not capped, and it can quote task content. Claude's
 `/smart-router logs` pane reads this log. In Codex, `$smart-router logs` prints a table of
-the last 20 decisions, and `$smart-router logs --id <ID>` shows one.
+the last 20 decisions and validation results, and `$smart-router logs --id <ID>` shows one.
+Use a full ID or unique prefix of 4–32 lowercase hexadecimal characters from the table.
+The native session tool binds both commands to the current root conversation, including
+in Codex Desktop launched through UG. Reports remain available after routing is off and
+return the shared reader's output unchanged in a `text` code block. The reader requires
+no authentication, route selection or task inference; invoking the skill can still use
+an ordinary model turn. Desktop requires the native logs capability. Codex CLI retains
+the launching-interpreter fallback when native logs is unavailable; Desktop does not
+guarantee those CLI environment variables.
 
 Wherever Smart Routing names the model it picked (the routing card and launch receipt, the
 first-prompt notice, the logs, and Cowork's routing label), it shows the router's canonical
@@ -1523,13 +1531,55 @@ Managed policy headers must not contain secrets: the policy is readable by all l
 
 ### Codex Desktop smart routing
 
+For controls inside an open Desktop chat, quit Desktop once and launch it through
+Unity Gateway. On macOS:
+
+```bash
+ug chatgpt-desktop --app "/Applications/Codex.app/Contents/MacOS/Codex" \
+  --native-cli "/Applications/Codex.app/Contents/Resources/codex"
+```
+
+On native Windows, use the same command with absolute paths to the installed
+Desktop application executable and that app's bundled Codex executable. Keep
+paths quoted. Install or upgrade UG normally so its `ug-codex-desktop` executable
+is available beside `ug`.
+
+Start a new chat after this first launch. Use exactly `$smart-router on`,
+`$smart-router off`, or `$smart-router status` inside that chat. On validates the
+eligible model list before enabling routing. Off needs no reason or restart;
+already-running children may finish. Repeating a setting is harmless. Status
+reads effective state and saved validation failures without changing settings
+or validating. Each chat has its own controls. The command turn retains its
+starting attribution; the next user turn and newly spawned children reflect
+the selected state. Earlier work and the parent model remain unchanged.
+Desktop keeps ownership of notification, MCP and interface settings. Session
+binding checks protect routing configuration and permissions without treating
+unrelated native setting updates as a workspace change.
+
+This launch uses Desktop's undocumented `CODEX_CLI_PATH` executable override and
+requires a bundled runtime exposing native dynamic tools and
+`turn/start.responsesapiClientMetadataPatch`. UG checks those runtime capabilities.
+The override applies only to the launched app. Native utilities and exec-server
+still run through the app's bundled executable; inference goes directly to the
+configured gateway. No additional proxy, listener, or background service is added.
+WSL Desktop overrides are unsupported. Builds that ignore `CODEX_CLI_PATH` cannot
+offer these session commands; schema checks alone do not prove Desktop honors
+the override. Native macOS and Windows UI validation remains required for each
+pinned build. Project `.codex/config.toml` overrides and static
+`responses_api_metadata.smart_router_state` settings must be removed before
+using this integration, because UG cannot safely verify their attribution.
+Adapter diagnostics stay in private `.ucode/codex-desktop/adapter-<pid>.log` files
+under your home directory. UG retains at most 16 files with 64 fixed metadata
+records each; these records exclude prompts, argument values and credentials.
+
 When the workspace enables `smart_routing.enabled` for Codex, `ug configure` turns on
 subagent routing for the direct Databricks gateway. An MDM deployment with
 `ug configure --global` uses the managed Codex hook for every user on the machine.
 Otherwise, after configuring Codex, opt in for the current workspace with
 `ug chatgpt-desktop-smart-routing on`. Use `off` to remove a personal opt-in, or `status` to
-check the setting. Users cannot turn off routing enabled by workspace policy. Restart Desktop and
-start a new chat after changing the setting.
+check the workspace default. This workspace-wide `off` cannot remove a workspace
+policy default; the per-chat off command above remains available. Restart Desktop
+and start a new chat after changing these CLI defaults.
 
 Without a managed hook, UG asks the local Codex app server to trust only UG's
 `PreToolUse` command in `~/.codex/hooks.json`. Administrator restrictions still

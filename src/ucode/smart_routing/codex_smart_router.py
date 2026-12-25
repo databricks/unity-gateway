@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -27,6 +28,7 @@ from ucode.smart_routing import codex_savings, feedback, route_validation, routi
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     disable_session_routing,
+    read_validation_result,
     session_routing_enabled,
     set_session_environment,
     validation_dismissed_path,
@@ -52,6 +54,11 @@ TOOL_SPEC = {
     "name": TOOL_NAME,
     "description": (
         "Control Unity Gateway Smart Router for this root session at the user's request. "
+        "Call status to read the effective state and any saved validation failure without changing it. "
+        "For $smart-router logs, call logs with an optional decision ID (4–32 lowercase hex "
+        "characters) and return the report unchanged in a text code block. Logs read only this "
+        "root session's recorded history, including while routing is off, without authentication, "
+        "route selection, or new task inference. "
         "For $smart-router usage, call usage and return the report unchanged in a text code block. "
         "Usage reads completed work from the current session without changing routing. "
         "Use this native tool instead of shell commands. Only call off for the user's explicit "
@@ -63,7 +70,19 @@ TOOL_SPEC = {
     ),
     "inputSchema": {
         "type": "object",
-        "properties": {"action": {"type": "string", "enum": ["on", "off", "cancel", "usage"]}},
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["on", "off", "status", "cancel", "usage", "logs"],
+            },
+            "decision": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{4,32}$",
+                "minLength": 4,
+                "maxLength": 32,
+                "description": "For logs only: a decision or validation ID from this session's table.",
+            },
+        },
         "required": ["action"],
         "additionalProperties": False,
     },
@@ -198,9 +217,16 @@ class _OffRequest:
 
 
 class CodexSmartRouter:
-    def __init__(self, controls: Path, validate: ValidateModelList | None = None):
+    def __init__(
+        self,
+        controls: Path,
+        validate: ValidateModelList | None = None,
+        *,
+        require_selected_skill: bool = True,
+    ):
         self.controls = controls
         self.validate = validate
+        self.require_selected_skill = require_selected_skill
         self.environment = {**os.environ, SESSION_ENV_VAR: str(controls)}
         self.feedback_required = feedback.smart_router_feedback_required()
         self.pending_feedback: dict[str, str | None] = {}
@@ -234,10 +260,15 @@ class CodexSmartRouter:
                     for item in inputs
                 )
                 if (
-                    selected_skill
+                    (selected_skill or not self.require_selected_skill)
                     and len(texts) == 1
                     and isinstance(texts[0], str)
-                    and texts[0].strip() in ("$smart-router off", "/smart-router off")
+                    and texts[0].strip()
+                    in (
+                        ("$smart-router off", "/smart-router off")
+                        if self.require_selected_skill
+                        else ("$smart-router off",)
+                    )
                 ):
                     expected_turn_id = None
                     if method == "turn/steer":
@@ -360,16 +391,18 @@ class CodexSmartRouter:
                     raise ValueError(
                         f"Automatic observations accept no reason. {feedback_hint}Routing is unchanged."
                     )
-            # Reporting can wait on the savings worker without changing router state.
+            # Reports can wait on workers or local I/O without blocking routing controls.
             guard = (
                 contextlib.nullcontext()
-                if isinstance(arguments, dict) and arguments.get("action") == "usage"
+                if isinstance(arguments, dict) and arguments.get("action") in ("usage", "logs")
                 else self.lock
             )
             async with guard:
                 result = await asyncio.to_thread(self.execute, params)
             return {
-                "contentItems": [{"type": "inputText", "text": json.dumps(result)}],
+                "contentItems": [
+                    {"type": "inputText", "text": json.dumps(result, ensure_ascii=False)}
+                ],
                 "success": True,
             }
         except (OSError, RuntimeError, ValueError) as exc:
@@ -404,13 +437,35 @@ class CodexSmartRouter:
         arguments = params.get("arguments")
         if (
             not isinstance(arguments, dict)
-            or set(arguments) - {"action", "reason"}
-            or arguments.get("action") not in ("on", "off", "cancel", "usage")
+            or set(arguments) - {"action", "reason", "decision"}
+            or arguments.get("action") not in ("on", "off", "status", "cancel", "usage", "logs")
             or (arguments.get("reason") is not None and not isinstance(arguments["reason"], str))
             or (arguments.get("reason") is not None and arguments["action"] != "off")
+            or ("decision" in arguments and arguments["action"] != "logs")
         ):
             raise ValueError("Invalid Smart Router action.")
         action = arguments["action"]
+        if action == "logs":
+            decision = arguments.get("decision")
+            if "decision" in arguments and (
+                not isinstance(decision, str) or re.fullmatch(r"[0-9a-f]{4,32}", decision) is None
+            ):
+                raise ValueError(
+                    "Use a decision ID from the table (4–32 lowercase hex characters)."
+                )
+            records = session_log.read_history(AGENT_CODEX, thread_id)
+            if decision is None:
+                return {"report": session_log.render_table(records)}
+            try:
+                record = session_log.find_decision(records, decision)
+            except LookupError as exc:
+                raise ValueError(str(exc)) from exc
+            render = (
+                session_log.render_validation_detail
+                if record.get("type") == session_log.ROUTE_VALIDATION_TYPE
+                else session_log.render_detail
+            )
+            return {"report": render(record)}
         if action == "usage":
             turn_id = params.get("turnId")
             report = codex_savings.USAGE_UNAVAILABLE
@@ -419,6 +474,20 @@ class CodexSmartRouter:
             return {"report": report}
         env = {**self.environment, "CODEX_THREAD_ID": thread_id, "CODEX_SESSION_ID": thread_id}
         enabled = session_routing_enabled(self.controls)
+        if action == "status":
+            validation = read_validation_result(self.controls)
+            enabled = enabled and (validation or {}).get("routing_disabled") is not True
+            result: dict[str, Any] = {
+                "enabled": enabled,
+                "message": f"Smart Router is {'on' if enabled else 'off'} for this session.",
+            }
+            if validation is not None:
+                result["validation"] = {
+                    key: value
+                    for key, value in validation.items()
+                    if key != "validation_diagnostics"
+                }
+            return result
         if action == "cancel":
             self.pending_feedback.pop(thread_id, None)
             return {"message": f"Canceled. Smart Router remains {'on' if enabled else 'off'}."}

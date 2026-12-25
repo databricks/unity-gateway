@@ -3,6 +3,7 @@
 import copy
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -10,21 +11,580 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from tests.integration.utils import codex_desktop, windows_app
+from tests.integration.utils.codex_commands import (
+    command_diagnostics,
+    command_evidence,
+    latest_log_id,
+    record_task_failure,
+    settings_diagnostics,
+    task_diagnostics,
+    wait_for_command,
+)
 from tests.integration.utils.codex_desktop import (
     MCP_SERVER,
     SKILL_NAME,
     assert_skill_mcp_turn,
+    macos_bundled_codex,
     write_search_skill,
 )
 
 QUERY = "Databricks Unity Catalog documentation a13b42"
 MARKER = "b39c21"
 MODEL = "system.ai.gpt-5-6-sol"
+
+
+@pytest.mark.parametrize(
+    "old,new,label,critical",
+    [
+        (b'model="private-old"', b'model="private-new"', "model", False),
+        (b'notify=["private-old"]', b'notify=["private-new"]', "notify", False),
+        (
+            b'[mcp_servers.private-name]\nurl="private-old"',
+            b'[mcp_servers.private-name]\nurl="private-new"',
+            "mcp_servers",
+            False,
+        ),
+        (b'private-root="private-old"', b'private-root="private-new"', "other", False),
+        (b'service_tier="private-old"', b'service_tier="private-new"', "service_tier", False),
+        (b'code_mode="private-old"', b'code_mode="private-new"', "code_mode", False),
+        (
+            b'[desktop]\nprivate_key="private-old"',
+            b'[desktop]\nprivate_key="private-new"',
+            "desktop",
+            False,
+        ),
+        (
+            b'[skills]\nprivate_key="private-old"',
+            b'[skills]\nprivate_key="private-new"',
+            "skills",
+            False,
+        ),
+        (b'model_provider="private-old"', b'model_provider="private-new"', "model_provider", True),
+        (b"[features]\nhooks=true", b"[features]\nhooks=false", "features", True),
+    ],
+)
+def test_settings_failure_reports_only_fixed_changed_root_labels(old, new, label, critical):
+    path = Path("/private-home/.codex/config.toml")
+
+    rows = settings_diagnostics({path: old}, {path: new})
+
+    assert rows[0]["file_role"] == "codex_config"
+    assert rows[0]["bytes_equal"] is False
+    assert rows[0]["changed_root_labels"] == [label]
+    assert rows[0]["critical_roots_equal"] is not critical
+    assert rows[0]["changed_critical_roots"] == ([label] if critical else [])
+    assert "private-" not in json.dumps(rows)
+
+
+def test_settings_failure_distinguishes_formatting_and_hook_values():
+    config = Path("/private-home/.codex/config.toml")
+    hooks = config.with_name("hooks.json")
+    before = {config: b'model="same"\n', hooks: b'{"hooks":{"private-event":[]}}'}
+    after = {
+        config: b'# private-comment\nmodel = "same"\n',
+        hooks: b'{"hooks":{"private-event":["private-command"]}}',
+    }
+
+    config_row, hooks_row = settings_diagnostics(before, after)
+
+    assert config_row["bytes_equal"] is False and config_row["values_equal"] is True
+    assert config_row["changed_root_labels"] == []
+    assert config_row["critical_roots_equal"] is True
+    assert hooks_row["file_role"] == "codex_hooks"
+    assert hooks_row["changed_root_labels"] == ["hooks"]
+    assert "private-" not in json.dumps([config_row, hooks_row])
+
+
+@pytest.mark.parametrize("value", [None, b'private-invalid = "', b"x" * 1_048_577])
+def test_settings_failure_bounds_missing_invalid_and_oversized_files(value):
+    path = Path("/private-home/.codex/config.toml")
+
+    rows = settings_diagnostics(
+        {path: b'model="private-old"'}, {} if value is None else {path: value}
+    )
+
+    assert rows[0]["parsed"] is False
+    assert rows[0]["bytes_equal"] is False
+    assert "private-" not in json.dumps(rows)
+
+
+def task_records(prompt, answer=None, *, turn="task-turn"):
+    records = [
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
+        {"type": "turn_context", "payload": {"turn_id": turn, "model": MODEL}},
+        {"type": "event_msg", "payload": {"type": "user_message", "message": prompt}},
+    ]
+    if answer is not None:
+        records.append(
+            {
+                "type": "event_msg",
+                "payload": {"type": "task_complete", "turn_id": turn, "last_agent_message": answer},
+            }
+        )
+    return records
+
+
+def test_task_failure_reads_fresh_public_parent_and_child_outcomes(tmp_path):
+    prompt, answer = "private-prompt asking for ug_123abc=76", "ug_123abc=76"
+    root = [{"type": "session_meta", "payload": {"id": "root"}}]
+    directory = tmp_path / ".codex/sessions"
+    directory.mkdir(parents=True)
+    path = directory / "private-root.jsonl"
+    path.write_text(json.dumps(root[0]) + "\n")
+    root += task_records(prompt, answer)
+    root += [
+        {"type": "response_item", "payload": {"type": "reasoning", "text": "private-reasoning"}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "channel": "analysis",
+                "content": [{"type": "output_text", "text": "private-analysis"}],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "functions.spawn_agent",
+                "call_id": "spawn-call",
+                "arguments": '{"message":"private-child-instructions"}',
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "spawn-call",
+                "output": '{"agent_id":"child","secret":"private-tool-output"}',
+            },
+        },
+    ]
+    root[2]["payload"]["developer_instructions"] = "private-developer"
+    path.write_text("\n".join(json.dumps(row) for row in root) + "\n")
+    child = [
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "child",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "root"}}},
+            },
+        },
+        *root[1:],
+        *task_records(answer, answer, turn="child-turn"),
+    ]
+    (directory / "private-child.jsonl").write_text(
+        "\n".join(json.dumps(row) for row in child) + "\n"
+    )
+    captured = {}
+    session = SimpleNamespace(home=tmp_path, record=captured.__setitem__)
+
+    record_task_failure(session, "root", prompt, answer, "off")
+
+    evidence = captured["smart-router-task-failure-off.json"]
+    assert evidence["phase"] == "off" and evidence["captured_at"]
+    assert evidence["matching_turn_count"] == 1
+    assert evidence["turns"][0]["completed"] is True
+    assert evidence["turns"][0]["final_answer"] == answer
+    assert evidence["turns"][0]["expected_answer_in_final"] is True
+    assert evidence["turns"][0]["tool_calls"] == [
+        {
+            "tool": "spawn_agent",
+            "call_id": "spawn-call",
+            "output_recorded": True,
+            "error_present": False,
+            "agent_id": "child",
+        }
+    ]
+    assert [turn["turn_id"] for turn in evidence["children"][0]["turns"]] == ["child-turn"]
+    assert evidence["children"][0]["turns"][0]["completed"] is True
+    assert "private-" not in json.dumps(evidence)
+
+
+def test_task_failure_keeps_incomplete_final_and_wait_error_distinct_from_completion():
+    prompt, answer = "private-request ug_123abc=76", "ug_123abc=76"
+    records = [{"type": "session_meta", "payload": {"id": "root"}}, *task_records(prompt)]
+    records += [
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "wait",
+                "call_id": "wait-call",
+                "arguments": "private-arguments",
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "wait-call",
+                "output": json.dumps(
+                    {
+                        "error": "private-error",
+                        "timed_out": False,
+                        "status": {"child": {"errored": "private-child-error"}},
+                    }
+                ),
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "channel": "final",
+                "content": [{"type": "output_text", "text": "Child did not complete."}],
+            },
+        },
+        {"type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": "task-turn"}},
+    ]
+    result = task_diagnostics({"private-path": records}, "root", prompt, answer)
+
+    turn = result["turns"][0]
+    assert turn["completed"] is False and turn["aborted"] is True
+    assert turn["public_final_message"] == "Child did not complete."
+    assert "final_answer" not in turn
+    assert turn["tool_calls"][0]["child_statuses"] == {"child": "errored"}
+    assert turn["tool_calls"][0]["error_present"] is True
+    assert turn["tool_calls"][0]["timed_out"] is False
+    assert "private-" not in json.dumps(result)
+
+
+def test_task_failure_excludes_other_roots_and_inherited_parent_completion():
+    prompt, answer = "private-request ug_123abc=76", "ug_123abc=76"
+    root = [{"type": "session_meta", "payload": {"id": "root"}}, *task_records(prompt, answer)]
+    child = [
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "child",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "root"}}},
+            },
+        },
+        *root[1:],
+        *task_records(answer, turn="child-turn"),
+    ]
+    other = [
+        {"type": "session_meta", "payload": {"id": "other"}},
+        *task_records(prompt, "private-unrelated-answer"),
+    ]
+
+    result = task_diagnostics(
+        {"root": root, "child": child, "other": other}, "root", prompt, answer
+    )
+
+    assert len(result["children"]) == 1
+    assert result["children"][0]["turns"][0]["completed"] is False
+    assert "final_answer" not in result["children"][0]["turns"][0]
+    assert "private-" not in json.dumps(result)
+
+
+def test_task_failure_bounds_answers_calls_children_and_record_window():
+    prompt, answer = "request ug_123abc=76", "ug_123abc=76"
+    root = [{"type": "session_meta", "payload": {"id": "root"}}]
+    root += [{"type": "event_msg", "payload": {"type": "token_count"}}] * 2001
+    root += task_records(prompt)
+    root += [
+        {"type": "response_item", "payload": {"type": "function_call", "name": "private-tool-name"}}
+    ] * 33
+    root += task_records(prompt, "x" * 5000 + answer)
+    sessions = {"root": root}
+    for index in range(9):
+        sessions[str(index)] = [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": f"child-{index}",
+                    "source": {"subagent": {"thread_spawn": {"parent_thread_id": "root"}}},
+                },
+            },
+            *task_records(answer, answer, turn=f"child-turn-{index}"),
+        ]
+
+    result = task_diagnostics(sessions, "root", prompt, answer)
+
+    assert result["records_truncated"] is True
+    assert len(result["turns"][0]["final_answer"]) == 4000
+    assert result["turns"][0]["final_answer_truncated"] is True
+    assert result["turns"][0]["expected_answer_in_final"] is True
+    assert len(result["turns"][0]["tool_calls"]) == 32
+    assert result["turns"][0]["tool_calls_truncated"] is True
+    assert len(result["children"]) == 8 and result["children_truncated"] is True
+    assert "private-" not in json.dumps(result)
+
+
+def test_logs_detail_selects_latest_displayed_history_id():
+    report = (
+        "2 routed subagents this session (showing last 2)\n"
+        "│ ID        WHEN  TASK                              MODEL │\n"
+        "│ a13b42c5  2m    user mentioned deadbeef1234        Luna  │\n"
+        "│ fd02c0f9  now   calculate 31 + 44                  Luna  │\n"
+        "Show one: $smart-router logs --id <ID>"
+    )
+
+    assert latest_log_id(report) == "fd02c0f9"
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "No routed subagents recorded this session yet.",
+        "Use audit ID 9bf5cdb1f79549c28698843cd0f818d8",
+        "│ ID  TASK                       │\n│ ?   user mentioned fd02c0f9     │",
+        "│ abc  invalid short identifier  │",
+    ],
+)
+def test_logs_detail_refuses_ids_outside_the_native_table_id_column(report):
+    with pytest.raises(AssertionError, match="Native logs table contained no decision ID"):
+        latest_log_id(report)
+
+
+def test_macos_runtime_discovery_uses_nested_native_bundle_executable(tmp_path):
+    bundle = tmp_path / "ChatGPT.app"
+    runtime = bundle / "Contents/Resources/native/arm64/codex"
+    runtime.parent.mkdir(parents=True)
+    runtime.write_bytes(bytes.fromhex("cffaedfe") + b"native fixture header")
+    runtime.chmod(0o755)
+    (runtime.parent / "codex.js").write_text("JavaScript resource, not a CLI")
+    for name in ("codex-exec-server", "codex-code-mode-host"):
+        helper = runtime.parent / name
+        helper.write_bytes(bytes.fromhex("cffaedfe"))
+        helper.chmod(0o755)
+
+    assert macos_bundled_codex(bundle) == runtime
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["missing", "text", "ambiguous"] + (["outside", "non-executable"] if os.name != "nt" else []),
+)
+def test_macos_runtime_discovery_refuses_unverified_bundle_runtime(tmp_path, invalid):
+    bundle = tmp_path / "ChatGPT.app"
+    resources = bundle / "Contents/Resources"
+    resources.mkdir(parents=True)
+    runtime = resources / "codex"
+    if invalid != "missing":
+        runtime.write_bytes(bytes.fromhex("cffaedfe"))
+        runtime.chmod(0o755)
+    if invalid == "text":
+        runtime.write_text("#!/bin/sh\nexit 0\n")
+    elif invalid == "outside":
+        external = tmp_path / "external-codex"
+        runtime.rename(external)
+        runtime.symlink_to(external)
+    elif invalid == "ambiguous":
+        other = resources / "other-architecture/codex"
+        other.parent.mkdir()
+        other.write_bytes(bytes.fromhex("cffaedfe"))
+        other.chmod(0o755)
+    elif invalid == "non-executable":
+        runtime.chmod(0o644)
+    with pytest.raises(AssertionError, match="Expected one executable native Codex CLI"):
+        macos_bundled_codex(bundle)
+
+
+def native_command_records(prompt="$smart-router status", action="status", result=None):
+    result = {"enabled": True} if result is None else result
+    return [
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "command-turn"}},
+        {"type": "turn_context", "payload": {"turn_id": "command-turn", "model": MODEL}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": prompt}],
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "turn_id": "command-turn",
+                "item": {
+                    "type": "DynamicToolCall",
+                    "tool": "ug_smart_router",
+                    "arguments": {"action": action},
+                    "status": "completed",
+                    "success": True,
+                    "content_items": [{"type": "inputText", "text": json.dumps(result)}],
+                },
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "command-turn",
+                "last_agent_message": "Smart Router is on.",
+            },
+        },
+    ]
+
+
+def test_desktop_command_evidence_requires_fresh_completed_native_result():
+    records = native_command_records()
+    evidence = command_evidence(records, "$smart-router status", set())
+    assert evidence["turn_id"] == "command-turn"
+    assert evidence["results"] == [{"enabled": True}]
+    assert evidence["models"] == [MODEL]
+    assert command_evidence(records, "$smart-router status", {"command-turn"}) is None
+    assert command_evidence(records[:-1], "$smart-router status", set()) is None
+    assert command_evidence(records, "$smart-router off", set()) is None
+
+
+def test_native_command_failure_retains_focused_turn_evidence(tmp_path):
+    records = [
+        {"type": "session_meta", "payload": {"id": "root-thread"}},
+        *native_command_records(),
+    ]
+    records.pop(4)
+    records.insert(
+        3, {"type": "response_item", "payload": {"type": "reasoning", "text": "private-reasoning"}}
+    )
+    directory = tmp_path / ".codex/sessions"
+    directory.mkdir(parents=True)
+    (directory / "root.jsonl").write_text("\n".join(json.dumps(row) for row in records) + "\n")
+    captured = {}
+    session = SimpleNamespace(home=tmp_path, record=captured.__setitem__)
+
+    with pytest.raises(AssertionError, match="without its native tool result"):
+        wait_for_command(session, "root-thread", "$smart-router status", set())
+
+    evidence = captured["smart-router-command-failure.json"]
+    assert evidence["thread_id"] == "root-thread"
+    assert evidence["prompt"] == "$smart-router status"
+    assert any(
+        row.get("last_agent_message") == "Smart Router is on." for row in evidence["records"]
+    )
+    assert "private-reasoning" not in json.dumps(evidence)
+
+
+def test_native_command_diagnostics_exclude_private_context_and_unrelated_tool_output():
+    records = [
+        {
+            "type": "turn_context",
+            "payload": {
+                "turn_id": "turn",
+                "model": MODEL,
+                "developer_instructions": "private-developer",
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "channel": "analysis",
+                "content": [{"type": "output_text", "text": "private-analysis"}],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "ug_smart_router",
+                "call_id": "router-call",
+                "arguments": '{"action":"status"}',
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "router-call",
+                "output": '{"enabled":true}',
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "unrelated-call",
+                "output": "unrelated-private-output",
+            },
+        },
+        {"type": "response_item", "payload": {"type": "function_call", "name": "ug_smart_router"}},
+        {
+            "type": "response_item",
+            "payload": {"type": "function_call_output", "output": "uncorrelated-private-output"},
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "DynamicToolCall",
+                    "tool": "unrelated",
+                    "arguments": {"secret": "private-tool-argument"},
+                    "contentItems": [{"type": "inputText", "text": "private-tool-result"}],
+                },
+            },
+        },
+    ]
+
+    evidence = command_diagnostics(records)
+    encoded = json.dumps(evidence)
+
+    assert all(
+        value not in encoded
+        for value in (
+            "private-developer",
+            "private-analysis",
+            "unrelated-private-output",
+            "uncorrelated-private-output",
+            "private-tool-argument",
+            "private-tool-result",
+        )
+    )
+    assert any(row.get("output") == '{"enabled":true}' for row in evidence)
+    assert any(row.get("arguments") == '{"action":"status"}' for row in evidence)
+    assert any(row.get("model") == MODEL for row in evidence)
+
+
+@pytest.mark.parametrize("failure", ["no-tool", "wrong-action", "failed-tool", "extra-failed-tool"])
+def test_desktop_command_evidence_rejects_model_claims_and_failed_native_calls(failure):
+    records = native_command_records()
+    item = records[3]["payload"]["item"]
+    if failure == "no-tool":
+        records.pop(3)
+    elif failure == "wrong-action":
+        item["arguments"]["action"] = "on"
+    elif failure == "failed-tool":
+        item.update(status="failed", success=False)
+    else:
+        extra = copy.deepcopy(records[3])
+        extra["payload"]["item"].update(status="failed", success=False)
+        records.insert(4, extra)
+    with pytest.raises(AssertionError):
+        command_evidence(records, "$smart-router status", set())
+
+
+@pytest.mark.parametrize("answer", ["summary", "drop-row", "exact"])
+def test_desktop_log_evidence_requires_literal_native_report(answer):
+    report = "Two rows\nID   MODEL\n1234 model-one\n5678 model-two"
+    records = native_command_records("$smart-router logs", "logs", {"report": report})
+    response = {
+        "summary": "Two routing decisions recorded.",
+        "drop-row": "```text\n" + report.rsplit("\n", 1)[0] + "\n```",
+        "exact": f"```text\n{report}\n```",
+    }[answer]
+    records[-1]["payload"]["last_agent_message"] = response
+    if answer == "exact":
+        assert command_evidence(records, "$smart-router logs", set())["results"] == [
+            {"report": report}
+        ]
+    else:
+        with pytest.raises(AssertionError):
+            command_evidence(records, "$smart-router logs", set())
 
 
 def test_persistent_windows_uia_protocol_preserves_process_and_errors():

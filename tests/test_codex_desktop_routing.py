@@ -1,5 +1,6 @@
 """Desktop configuration, native trust and spawn behavior in isolated Codex homes."""
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -8,9 +9,12 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 import tomllib
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import tomlkit
@@ -476,7 +480,7 @@ def gateway(monkeypatch):
     return calls
 
 
-def _run(payload, monkeypatch, capsys, *, managed=False, workspace_id=None):
+def _run(payload, monkeypatch, capsys, *, managed=False, workspace_id=None, diagnostics=None):
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
     capsys.readouterr()
     if managed:
@@ -487,11 +491,105 @@ def _run(payload, monkeypatch, capsys, *, managed=False, workspace_id=None):
         monkeypatch.setattr(codex_admin, "_protected_cli", lambda _: None)
         monkeypatch.setattr(databricks, "_read_databricks_cli_version", lambda _: (1, 0, 0))
         monkeypatch.setattr(databricks, "_DISCOVERED_DATABRICKS_CLIS_ORDERED", None)
-        codex_admin.main()
+        codex_admin.main(diagnostics=diagnostics)
     else:
-        desktop.main(workspace_id=workspace_id)
+        desktop.main(workspace_id=workspace_id, diagnostics=diagnostics)
     output = capsys.readouterr().out
     return json.loads(output)["hookSpecificOutput"]["updatedInput"] if output else None
+
+
+@pytest.mark.parametrize("failure", ["missing", "malformed"])
+def test_adapter_never_falls_back_to_workspace_routing_without_bound_controls(
+    home, personal, gateway, monkeypatch, capsys, failure
+):
+    from ucode.agents.desktop import codex_app_server
+
+    desktop.configure(opt_in=True)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    root = home.parent / "unavailable-session-controls"
+    root.mkdir()
+    thread_id = "00000000-0000-4000-8000-000000000001"
+    if failure == "malformed":
+        binding = codex_app_server.thread_controls(root, thread_id).with_name("root.json")
+        binding.parent.mkdir()
+        binding.write_text("invalid binding")
+    monkeypatch.setenv(codex_app_server.SESSION_ROOT_ENV, str(root))
+    payload = _payload(home)
+    payload["session_id"] = thread_id
+    transcript = Path(payload["transcript_path"])
+    record = json.loads(transcript.read_text())
+    record["payload"]["id"] = thread_id
+    transcript.write_text(json.dumps(record) + "\n")
+    assert _run(payload, monkeypatch, capsys) is None
+    assert not gateway
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("explicit_model", [None, "gpt-6-sol"])
+@pytest.mark.parametrize("is_child", [False, True])
+@pytest.mark.parametrize("toggle_during_route", [False, True])
+def test_session_control_stamps_every_new_child_without_changing_explicit_models(
+    home,
+    personal,
+    gateway,
+    monkeypatch,
+    capsys,
+    enabled,
+    explicit_model,
+    is_child,
+    toggle_during_route,
+    integrated_desktop,
+):
+    from ucode.agents.desktop import codex_app_server
+    from ucode.smart_routing import session_env
+
+    controller, payload = integrated_desktop
+    root_id = "00000000-0000-4000-8000-000000000001"
+    child_id = "00000000-0000-4000-8000-000000000002"
+    root = controller.root
+    controls = codex_app_server.thread_controls(root, root_id)
+    if not enabled:
+        session_env.disable_session_routing(env={session_env.SESSION_ENV_VAR: str(controls)})
+    thread_id = child_id if is_child else root_id
+    if is_child:
+        asyncio.run(
+            controller.observe(
+                {
+                    "method": "thread/started",
+                    "params": {"thread": {"id": child_id, "parentThreadId": root_id}},
+                }
+            )
+        )
+    payload["session_id"] = thread_id
+    path = Path(payload["transcript_path"])
+    record = json.loads(path.read_text())
+    record["payload"]["id"] = thread_id
+    record["payload"]["originator"] = "codex_exec" if is_child else "Codex Desktop"
+    path.write_text(json.dumps(record) + "\n")
+    if explicit_model:
+        payload["tool_input"]["model"] = explicit_model
+    if toggle_during_route:
+        select = routing.select_route
+
+        def select_then_disable(*args, **kwargs):
+            session_env.disable_session_routing(env={session_env.SESSION_ENV_VAR: str(controls)})
+            return select(*args, **kwargs)
+
+        monkeypatch.setattr(routing, "select_route", select_then_disable)
+    assert desktop._binding_controls(root, thread_id) == controls
+    binding = desktop._verified_binding(payload, root, controls)
+    assert desktop._desktop_spawn(payload, binding)
+    updated = _run(payload, monkeypatch, capsys)
+    assert updated["task_name"] == f"worker__sr_{'on' if enabled else 'off'}"
+    assert updated.get("model") == (explicit_model or (MODEL if enabled else None))
+    assert bool(gateway) == (enabled and explicit_model is None)
+    if toggle_during_route and enabled and explicit_model is None:
+        monkeypatch.delenv(session_env.SESSION_ENV_VAR)
+        gateway.clear()
+        subsequent = _run(payload, monkeypatch, capsys)
+        assert subsequent["task_name"] == "worker__sr_off"
+        assert subsequent.get("model") is None
+        assert not gateway
 
 
 @pytest.mark.parametrize(
@@ -1911,3 +2009,1018 @@ def test_obsolete_hook_key_requires_ug_group_index():
     ug_hook = {**user_copy, "key": f"{prefix}1:0"}
     matched = approval._obsolete_hook_keys([user_copy, ug_hook], [(1, "^spawn_agent$", "ug-hook")])
     assert matched == {(1, "^spawn_agent$", "ug-hook"): f"{prefix}1:0"}
+
+
+@pytest.fixture
+def integrated_desktop(home, personal, gateway, monkeypatch, request):
+    from tests.test_codex_desktop_controls import ROOT, start
+    from ucode.agents.desktop import codex_app_server
+
+    if getattr(request, "param", None) == "catalog":
+        catalog = home / "native-catalog.json"
+        config_io.atomic_write_json(catalog, _catalog())
+        doc = tomllib.loads((home / "config.toml").read_text())
+        doc["model_catalog_json"] = str(catalog)
+        config_io.write_toml_file(home / "config.toml", doc)
+    desktop.configure(opt_in=True)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    state = desktop._desktop_state()
+    policy = managed_config.load_managed_state(state["workspace"]) or {}
+    settings, models, _ = desktop._configuration(state, policy)
+    root = home.parent / "integrated-controls"
+    root.mkdir(mode=0o700)
+    controller = codex_app_server.DesktopControls(root, state, policy, settings, models)
+    monkeypatch.setattr(controller, "validate", Mock(return_value={"routing_disabled": False}))
+    asyncio.run(start(controller, home.parent))
+    monkeypatch.setenv(codex_app_server.SESSION_ROOT_ENV, str(root))
+    payload = _payload(home)
+    payload["session_id"] = ROOT
+    transcript = Path(payload["transcript_path"])
+    record = json.loads(transcript.read_text())
+    record["payload"].update(
+        id=ROOT,
+        cwd=payload["cwd"],
+        timestamp=datetime.fromtimestamp(time.time() + 5, UTC).isoformat(),
+    )
+    transcript.write_text(json.dumps(record) + "\n")
+    return controller, payload
+
+
+def test_integrated_owned_root_routes_after_benign_native_config_write(
+    home, integrated_desktop, monkeypatch, capsys, gateway
+):
+    from ucode.agents.desktop import codex_app_server
+
+    controller, payload = integrated_desktop
+    native = home / "config.toml"
+    doc = tomllib.loads(native.read_text())
+    doc.update(notify=["native-notification"], mcp_servers={"native": {"command": "native-tool"}})
+    config_io.write_toml_file(native, doc)
+    os.utime(native, (time.time() + 10, time.time() + 10))
+    before = native.read_bytes()
+    controls = codex_app_server.thread_controls(controller.root, payload["session_id"])
+    snapshot = controls.read_bytes()
+    updated = _run(payload, monkeypatch, capsys)
+    assert updated is not None
+    assert updated["model"] == MODEL
+    assert updated["task_name"] == "worker__sr_on"
+    assert native.read_bytes() == before
+    assert controls.read_bytes() == snapshot
+    assert "model" not in payload["tool_input"]
+    assert gateway
+
+
+def _rewrite_native_after_start(home, payload, change):
+    path = home / "config.toml"
+    doc = tomllib.loads(path.read_text())
+    doc.update(change)
+    config_io.write_toml_file(path, doc)
+    record = json.loads(Path(payload["transcript_path"]).read_text())
+    after_start = datetime.fromisoformat(record["payload"]["timestamp"]).timestamp() + 1
+    os.utime(path, (after_start, after_start))
+    return path
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"model_provider": "foreign"},
+        {"model_providers": {"Databricks": {"base_url": "https://foreign.example.com"}}},
+        {"profile": "foreign"},
+        {"profiles": {"foreign": {"model_provider": "foreign"}}},
+        {"hooks": {"PreToolUse": []}},
+        {"model_catalog_json": "/private/changed-catalog.json"},
+        {"responses_api_metadata": {"smart_router_state": "off"}},
+        {"features": {"hooks": False}},
+        {"allow_managed_hooks_only": True},
+        {"permissions": {"network": {"enabled": True}}},
+        {"approval_policy": "never"},
+        {"sandbox_mode": "danger-full-access"},
+        {"sandbox_workspace_write": {"network_access": True}},
+    ],
+)
+def test_integrated_proof_never_exempts_critical_configuration_changes(
+    home, integrated_desktop, change, monkeypatch, capsys, gateway
+):
+    controller, payload = integrated_desktop
+    before = {path: path.read_bytes() for path in controller.root.rglob("*") if path.is_file()}
+    native = _rewrite_native_after_start(home, payload, change)
+    native_before = native.read_bytes()
+    assert _run(payload, monkeypatch, capsys) is None
+    assert not gateway
+    assert native.read_bytes() == native_before
+    assert {path: path.read_bytes() for path in before} == before
+
+
+@pytest.mark.parametrize("change", ["state", "policy"])
+def test_integrated_proof_still_binds_full_saved_state_and_managed_policy(
+    home, integrated_desktop, change, monkeypatch, capsys, gateway
+):
+    _, payload = integrated_desktop
+    _rewrite_native_after_start(home, payload, {"notify": ["native-notification"]})
+    if change == "state":
+        state.save_state({**state.load_state(), "profile": "different-profile"})
+    else:
+        _publish(False)
+    assert _run(payload, monkeypatch, capsys) is None
+    assert not gateway
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "missing-proof",
+        "malformed-proof",
+        "oversized-proof",
+        "extra-proof-key",
+        "wrong-version",
+        "invalid-models",
+        "wrong-proof-cwd",
+        "wrong-digest",
+        "copied-proof",
+        "unknown-root",
+        "wrong-payload-cwd",
+        "wrong-transcript-cwd",
+        "wrong-transcript-id",
+        "foreign-provider",
+        "foreign-originator",
+        "project-override",
+        "root-map-chain",
+        "proof-directory",
+    ],
+)
+def test_integrated_config_mtime_exemption_requires_exact_private_binding(
+    home, integrated_desktop, failure, monkeypatch, capsys, gateway
+):
+    from tests.test_codex_desktop_controls import OTHER, start
+    from ucode.agents.desktop import codex_app_server
+    from ucode.smart_routing import session_env
+
+    controller, payload = integrated_desktop
+    native = _rewrite_native_after_start(home, payload, {"notify": ["native-notification"]})
+    controls = codex_app_server.thread_controls(controller.root, payload["session_id"])
+    proof = controls.with_name(desktop.BINDING_PROOF_FILE)
+    doc = json.loads(proof.read_text())
+    transcript = Path(payload["transcript_path"])
+    record = json.loads(transcript.read_text())
+    if failure == "missing-proof":
+        proof.unlink()
+    elif failure == "malformed-proof":
+        config_io.atomic_write_text(proof, "private-invalid-json")
+    elif failure == "oversized-proof":
+        config_io.atomic_write_text(proof, "x" * (1_048_576 + 1))
+    elif failure == "extra-proof-key":
+        config_io.atomic_write_json(proof, {**doc, "private-arbitrary-key": "private-value"})
+    elif failure == "wrong-version":
+        config_io.atomic_write_json(proof, {**doc, "version": 2})
+    elif failure == "invalid-models":
+        config_io.atomic_write_json(proof, {**doc, "models": ["private model\n"]})
+    elif failure == "wrong-proof-cwd":
+        config_io.atomic_write_json(proof, {**doc, "cwd": str(home)})
+    elif failure == "wrong-digest":
+        config_io.atomic_write_json(proof, {**doc, "digest": "0" * 64})
+    elif failure == "copied-proof":
+        asyncio.run(start(controller, home.parent, OTHER))
+        target = codex_app_server.thread_controls(controller.root, OTHER).with_name(
+            desktop.BINDING_PROOF_FILE
+        )
+        config_io.atomic_write_text(target, proof.read_text())
+        payload["session_id"] = OTHER
+        record["payload"]["id"] = OTHER
+    elif failure == "unknown-root":
+        target = codex_app_server.thread_controls(controller.root, OTHER)
+        target.parent.mkdir(mode=0o700)
+        session_env.start_session(env={}, directory=target.parent)
+        payload["session_id"] = OTHER
+        record["payload"]["id"] = OTHER
+    elif failure == "wrong-payload-cwd":
+        payload["cwd"] = str(home)
+    elif failure == "wrong-transcript-cwd":
+        record["payload"]["cwd"] = str(home)
+    elif failure == "wrong-transcript-id":
+        record["payload"]["id"] = OTHER
+    elif failure == "foreign-provider":
+        record["payload"]["model_provider"] = "foreign"
+    elif failure == "foreign-originator":
+        record["payload"]["originator"] = "codex_cli_rs"
+    elif failure == "project-override":
+        project = home.parent / "workspace"
+        project.mkdir()
+        config_io.write_toml_file(project / ".codex/config.toml", {"model_provider": "foreign"})
+        payload["cwd"] = str(project)
+        record["payload"]["cwd"] = str(project)
+    elif failure == "root-map-chain":
+        config_io.atomic_write_json(controls.with_name("root.json"), {"root": OTHER})
+        target = codex_app_server.thread_controls(controller.root, OTHER)
+        target.parent.mkdir(mode=0o700)
+        session_env.start_session(env={}, directory=target.parent)
+        config_io.atomic_write_json(target.with_name("root.json"), {"root": payload["session_id"]})
+    else:
+        proof.unlink()
+        proof.mkdir()
+    transcript.write_text(json.dumps(record) + "\n")
+    before = native.read_bytes()
+    stream = io.StringIO()
+    assert (
+        _run(payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream)) is None
+    )
+    assert not gateway
+    assert native.read_bytes() == before
+    expected = {
+        "missing-proof": ("other", "proof"),
+        "malformed-proof": ("proof_json", "proof"),
+        "oversized-proof": ("proof_size", "proof"),
+        "extra-proof-key": ("proof_schema", "proof"),
+        "wrong-version": ("proof_schema", "proof"),
+        "invalid-models": ("proof_schema", "proof"),
+        "wrong-proof-cwd": ("cwd_changed", None),
+        "wrong-digest": ("digest_mismatch", None),
+        "copied-proof": ("digest_mismatch", None),
+        "unknown-root": ("other", "proof"),
+        "wrong-payload-cwd": ("cwd_changed", None),
+        "project-override": ("project_override", None),
+        "root-map-chain": ("parent_chain", "parent"),
+        "proof-directory": ("path_type", "proof"),
+    }
+    if failure in expected:
+        reason, target = expected[failure]
+        assert any(
+            row.get("binding_reason") == reason and row.get("binding_target") == target
+            for row in _hook_records(stream)
+        )
+    assert str(home) not in stream.getvalue()
+
+
+@pytest.mark.parametrize("changed_path", ["hooks", "system", "managed", "policy"])
+def test_integrated_proof_never_exempts_other_post_start_file_changes(
+    home, integrated_desktop, changed_path, monkeypatch, capsys, gateway
+):
+    _, payload = integrated_desktop
+    native = _rewrite_native_after_start(home, payload, {"notify": ["native-notification"]})
+    if changed_path == "hooks":
+        path = home / "hooks.json"
+    elif changed_path == "system":
+        path = home.parent / "system.toml"
+        path.write_text("")
+        monkeypatch.setattr(codex, "codex_system_config_path", lambda: path)
+    elif changed_path == "managed":
+        path = home.parent / "managed.toml"
+        path.write_text("")
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
+    else:
+        path = codex_admin.policy_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+    changed_at = native.stat().st_mtime + 1
+    os.utime(path, (changed_at, changed_at))
+    assert _run(payload, monkeypatch, capsys) is None
+    assert not gateway
+
+
+@pytest.mark.parametrize("integrated", [False, True])
+def test_config_write_during_route_uses_semantics_only_with_verified_integration(
+    home, personal, integrated_desktop, integrated, gateway, monkeypatch, capsys
+):
+    from ucode.agents.desktop import codex_app_server
+
+    _, payload = integrated_desktop
+    if not integrated:
+        monkeypatch.delenv(codex_app_server.SESSION_ROOT_ENV)
+    select = routing.select_route
+
+    def select_after_native_write(*args, **kwargs):
+        _rewrite_native_after_start(home, payload, {"notify": ["native-notification"]})
+        return select(*args, **kwargs)
+
+    monkeypatch.setattr(routing, "select_route", select_after_native_write)
+    updated = _run(payload, monkeypatch, capsys)
+    if integrated:
+        assert updated["model"] == MODEL
+        assert updated["task_name"] == "worker__sr_on"
+    else:
+        assert updated is None
+    assert gateway
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_integrated_off_and_explicit_children_after_benign_write_do_not_authenticate(
+    home, integrated_desktop, explicit, monkeypatch, capsys, gateway
+):
+    from ucode.agents.desktop import codex_app_server
+    from ucode.smart_routing import session_env
+
+    controller, payload = integrated_desktop
+    controls = codex_app_server.thread_controls(controller.root, payload["session_id"])
+    if explicit:
+        payload["tool_input"]["model"] = "parent-selected-model"
+    else:
+        session_env.disable_session_routing(env={SESSION_ENV_VAR: str(controls)})
+    _rewrite_native_after_start(
+        home, payload, {"mcp_servers": {"native": {"command": "native-tool"}}}
+    )
+    native_before = (home / "config.toml").read_bytes()
+    read_controls = Mock(wraps=desktop.effective_environment)
+    monkeypatch.setattr(desktop, "effective_environment", read_controls)
+    stream = io.StringIO()
+    recorder = desktop.AdapterDiagnostics(stream)
+    updated = _run(payload, monkeypatch, capsys, diagnostics=recorder)
+    assert updated["task_name"] == ("worker__sr_on" if explicit else "worker__sr_off")
+    assert updated.get("model") == ("parent-selected-model" if explicit else None)
+    read_controls.assert_called_once()
+    assert not gateway
+    assert (home / "config.toml").read_bytes() == native_before
+    assert any(
+        row.get("stage") == "preflight"
+        and row.get("hook_reason") == ("explicit_model" if explicit else "disabled")
+        for row in _hook_records(stream)
+    )
+
+
+def test_unwrapped_desktop_keeps_stale_user_config_rejection(
+    home, integrated_desktop, monkeypatch, capsys, gateway
+):
+    from ucode.agents.desktop import codex_app_server
+
+    _, payload = integrated_desktop
+    monkeypatch.delenv(codex_app_server.SESSION_ROOT_ENV)
+    _rewrite_native_after_start(home, payload, {"notify": ["native-notification"]})
+    assert _run(payload, monkeypatch, capsys) is None
+    assert not gateway
+
+
+@pytest.mark.parametrize(
+    "failure", ["proof-removed", "critical-config", "model-inventory", "policy", "state"]
+)
+def test_integrated_route_rechecks_critical_binding_after_selection(
+    home, integrated_desktop, failure, gateway, monkeypatch, capsys
+):
+    from ucode.agents.desktop import codex_app_server
+
+    controller, payload = integrated_desktop
+    select = routing.select_route
+
+    def change_during_selection(*args, **kwargs):
+        if failure == "proof-removed":
+            controls = codex_app_server.thread_controls(controller.root, payload["session_id"])
+            controls.with_name(desktop.BINDING_PROOF_FILE).unlink()
+        elif failure == "critical-config":
+            _rewrite_native_after_start(home, payload, {"sandbox_mode": "danger-full-access"})
+        elif failure == "model-inventory":
+            state.save_state({**state.load_state(), "codex_models": ["different-model"]})
+        elif failure == "policy":
+            _publish(False)
+        else:
+            state.save_state({**state.load_state(), "profile": "different-profile"})
+        return select(*args, **kwargs)
+
+    monkeypatch.setattr(routing, "select_route", change_during_selection)
+    updated = _run(payload, monkeypatch, capsys)
+    assert updated is None or "model" not in updated
+    assert gateway
+
+
+@pytest.mark.parametrize("integrated_desktop", ["catalog"], indirect=True)
+@pytest.mark.parametrize("change_during_route", [False, True])
+def test_integrated_binding_retains_catalog_inventory_validation(
+    home, integrated_desktop, change_during_route, gateway, monkeypatch, capsys
+):
+    controller, payload = integrated_desktop
+    catalog = Path(controller.settings["model_catalog_json"])
+    select = routing.select_route
+
+    def change_inventory():
+        config_io.atomic_write_json(catalog, {"models": []})
+
+    def select_then_change_inventory(*args, **kwargs):
+        change_inventory()
+        return select(*args, **kwargs)
+
+    if change_during_route:
+        monkeypatch.setattr(routing, "select_route", select_then_change_inventory)
+    else:
+        change_inventory()
+    _rewrite_native_after_start(home, payload, {"notify": ["native-notification"]})
+    updated = _run(payload, monkeypatch, capsys)
+    assert updated is None or "model" not in updated
+    assert bool(gateway) is change_during_route
+
+
+def _hook_records(stream):
+    return [
+        json.loads(line.removeprefix("UG_CODEX_DESKTOP_ADAPTER "))
+        for line in stream.getvalue().splitlines()
+    ]
+
+
+def test_hook_stages_preserve_routed_output_and_never_include_request_material(
+    home, personal, gateway, monkeypatch, capsys
+):
+    desktop.configure(opt_in=True)
+    payload = _payload(home)
+    secret = "private-hook-stage-sentinel"
+    payload["tool_input"]["message"] = secret
+    stream = io.StringIO()
+    updated = _run(payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream))
+    assert updated == {**payload["tool_input"], "model": MODEL}
+    rows = _hook_records(stream)
+    assert all(row["event"] == "spawn_hook" for row in rows)
+    assert {row["stage"] for row in rows} >= {
+        "entry",
+        "payload",
+        "preflight",
+        "selection",
+        "return",
+    }
+    assert rows[-1]["hook_reason"] == "accepted" and rows[-1]["success"] is True
+    for private in (secret, MODEL, WS, str(home), "session", "transcript_path", "tool_input"):
+        assert private not in stream.getvalue()
+    assert gateway
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    "failure,reason",
+    [
+        ("payload", "invalid_payload"),
+        ("transcript", "invalid_transcript"),
+        ("project", "project_override"),
+        ("explicit", "explicit_model"),
+        ("disabled", "disabled"),
+        ("workspace", "state_changed"),
+        ("managed", "managed_scope"),
+        ("tool", "unsupported_tool"),
+        ("auth", "missing_auth"),
+        ("candidates", "missing_candidates"),
+        ("decision", "no_decision"),
+    ],
+)
+def test_existing_hook_guard_exits_emit_fixed_reasons(
+    home, personal, gateway, monkeypatch, capsys, failure, reason
+):
+    if failure != "disabled":
+        desktop.configure(opt_in=True)
+    payload = _payload(home)
+    options = {}
+    if failure == "payload":
+        payload["hook_event_name"] = "private-invalid-event"
+    elif failure == "transcript":
+        payload["transcript_path"] = str(home.parent / "private-missing-rollout.jsonl")
+    elif failure == "project":
+        project = home.parent / "project"
+        config_io.write_toml_file(project / ".codex/config.toml", {"model_provider": "foreign"})
+        payload["cwd"] = str(project)
+    elif failure == "explicit":
+        payload["tool_input"]["model"] = "private-explicit-model"
+    elif failure == "workspace":
+        options["workspace_id"] = "12345"
+    elif failure == "managed":
+        configuration = desktop._configuration
+
+        def managed_configuration(*args, **kwargs):
+            settings, models, _ = configuration(*args, **kwargs)
+            return settings, models, True
+
+        monkeypatch.setattr(desktop, "_configuration", managed_configuration)
+    elif failure == "tool":
+        payload["tool_name"] = "foreignspawn_agent"
+    elif failure == "auth":
+        monkeypatch.setattr(prompt_route, "router_hook_token_with_deadline", lambda *args: None)
+    elif failure == "candidates":
+        configuration = desktop._configuration
+
+        def empty_configuration(*args, **kwargs):
+            settings, _, managed = configuration(*args, **kwargs)
+            return settings, [], managed
+
+        monkeypatch.setattr(desktop, "_configuration", empty_configuration)
+        monkeypatch.setattr(desktop, "_discover_models", lambda *args: [])
+    elif failure == "decision":
+        monkeypatch.setattr(
+            desktop.codex_routing, "route_pre_tool_use", lambda *args, **kwargs: None
+        )
+    stream = io.StringIO()
+    assert (
+        _run(
+            payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream), **options
+        )
+        is None
+    )
+    assert any(
+        row.get("hook_reason") == reason and row.get("success") is False
+        for row in _hook_records(stream)
+    )
+    assert "private-" not in stream.getvalue()
+    assert str(home) not in stream.getvalue()
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    "category",
+    [
+        "stale_policy",
+        "stale_managed",
+        "stale_hooks",
+        "stale_system",
+        "stale_user_config",
+        "stale_config",
+    ],
+)
+def test_stale_hook_records_identify_fixed_file_category_without_paths(
+    home, personal, monkeypatch, category
+):
+    desktop.configure(opt_in=True)
+    payload = _payload(home)
+    transcript = Path(payload["transcript_path"])
+    record = json.loads(transcript.read_text())
+    if category == "stale_config":
+        record["payload"]["timestamp"] = "2100-01-01T00:00:00"
+    else:
+        record["payload"]["timestamp"] = "2000-01-01T00:00:00Z"
+    transcript.write_text(json.dumps(record) + "\n")
+    paths = {
+        "stale_policy": home.parent / "private-policy.toml",
+        "stale_managed": home.parent / "private-managed.toml",
+        "stale_hooks": home / "hooks.json",
+        "stale_system": home.parent / "private-system.toml",
+        "stale_user_config": home / "config.toml",
+    }
+    monkeypatch.setattr(codex_admin, "policy_path", lambda: paths["stale_policy"])
+    monkeypatch.setattr(codex, "codex_managed_config_path", lambda: paths["stale_managed"])
+    monkeypatch.setattr(codex, "codex_system_config_path", lambda: paths["stale_system"])
+    active = category == "stale_config"
+    for reason, path in paths.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_text("")
+        if reason == category:
+            active = True
+        stamp = 1_000_000_000 if active else 1
+        os.utime(path, (stamp, stamp))
+    stream = io.StringIO()
+    assert desktop._desktop_spawn(payload, diagnostics=desktop.AdapterDiagnostics(stream)) is False
+    rows = _hook_records(stream)
+    assert rows[-1]["stage"] == "preflight"
+    assert rows[-1]["hook_reason"] == category
+    assert str(home) not in stream.getvalue()
+    assert "private-" not in stream.getvalue()
+
+
+@pytest.mark.parametrize("prefill", [0, 60])
+def test_managed_desktop_handoff_shares_one_bounded_recorder_and_reads_stdin_once(
+    home, gateway, monkeypatch, capsys, prefill
+):
+    _install_machine_policy(home, monkeypatch, True)
+    payload = _payload(home)
+    stream = io.StringIO()
+    recorder = desktop.AdapterDiagnostics(stream)
+    for _ in range(prefill):
+        recorder.emit("spawn_hook", stage="entry", hook_reason="other")
+    monkeypatch.setattr(
+        desktop, "AdapterDiagnostics", Mock(side_effect=AssertionError("recorder reset"))
+    )
+    updated = _run(payload, monkeypatch, capsys, managed=True, diagnostics=recorder)
+    assert updated == {**payload["tool_input"], "model": MODEL}
+    rows = _hook_records(stream)
+    assert [row["sequence"] for row in rows] == list(range(1, len(rows) + 1))
+    assert recorder.count == len(rows) <= 64
+    if prefill:
+        assert rows[-1] == {"event": "limit", "sequence": 64}
+    else:
+        assert sum(row.get("stage") == "entry" for row in rows) == 2
+        assert any(row.get("stage") == "selection" for row in rows)
+    assert gateway
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "state_changed",
+        "policy_changed",
+        "settings_changed",
+        "models_changed",
+        "managed_scope",
+        "budget_expired",
+    ],
+)
+def test_hook_final_guard_tags_do_not_apply_declined_selection(
+    home, personal, gateway, monkeypatch, capsys, failure
+):
+    desktop.configure(opt_in=True)
+    payload = _payload(home)
+    selected = False
+    configuration = desktop._configuration
+
+    def current_configuration(*args, **kwargs):
+        settings, models, managed = configuration(*args, **kwargs)
+        if selected and failure == "models_changed":
+            models = [*models, "different-model"]
+        if selected and failure == "managed_scope":
+            managed = not managed
+        return settings, models, managed
+
+    monkeypatch.setattr(desktop, "_configuration", current_configuration)
+    clock = time.monotonic
+
+    def selection(*args, **kwargs):
+        nonlocal selected
+        selected = True
+        if failure == "state_changed":
+            state.save_state({**state.load_state(), "profile": "private-changed-profile"})
+        elif failure == "policy_changed":
+            _publish(False)
+        elif failure == "settings_changed":
+            _rewrite_native_after_start(home, payload, {"notify": ["private-notify"]})
+        elif failure == "budget_expired":
+            monkeypatch.setattr(desktop.time, "monotonic", lambda: clock() + 10000)
+        return {"hookSpecificOutput": {"updatedInput": {**payload["tool_input"], "model": MODEL}}}
+
+    monkeypatch.setattr(desktop.codex_routing, "route_pre_tool_use", selection)
+    stream = io.StringIO()
+    assert (
+        _run(payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream)) is None
+    )
+    assert selected
+    assert any(
+        row.get("stage") == "selection"
+        and row.get("hook_reason") == failure
+        and row.get("success") is False
+        for row in _hook_records(stream)
+    )
+    assert "private-" not in stream.getvalue()
+    assert str(home) not in stream.getvalue()
+
+
+@pytest.mark.parametrize("remove_during_selection", [False, True])
+def test_binding_failure_hook_tags_leave_root_controls_unchanged(
+    integrated_desktop, home, gateway, monkeypatch, capsys, remove_during_selection
+):
+    from ucode.agents.desktop import codex_app_server
+
+    controller, payload = integrated_desktop
+    controls = codex_app_server.thread_controls(controller.root, payload["session_id"])
+    proof = controls.with_name(desktop.BINDING_PROOF_FILE)
+    before = controls.read_bytes()
+    if remove_during_selection:
+        select = routing.select_route
+
+        def remove_then_select(*args, **kwargs):
+            proof.unlink()
+            return select(*args, **kwargs)
+
+        monkeypatch.setattr(routing, "select_route", remove_then_select)
+    else:
+        proof.unlink()
+    stream = io.StringIO()
+    assert (
+        _run(payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream)) is None
+    )
+    rows = _hook_records(stream)
+    assert any(
+        row.get("hook_reason") == "invalid_binding" and row.get("success") is False for row in rows
+    )
+    assert bool(gateway) is remove_during_selection
+    assert controls.read_bytes() == before
+    assert str(home) not in stream.getvalue()
+
+
+@pytest.mark.parametrize("invalid", ["payload", "transcript"])
+def test_managed_hook_payload_failure_reads_one_bounded_input_and_keeps_output_empty(
+    home, personal, monkeypatch, capsys, invalid
+):
+    class CountedInput(io.BytesIO):
+        reads = 0
+
+        def read(self, size=-1):
+            self.reads += 1
+            return super().read(size)
+
+    payload = _payload(home)
+    payload["transcript_path"] = str(home.parent / "private-transcript.jsonl")
+    raw = b"private-invalid-json" if invalid == "payload" else json.dumps(payload).encode()
+    source = CountedInput(raw)
+    monkeypatch.setattr(codex_admin.sys, "stdin", io.TextIOWrapper(source))
+    monkeypatch.setattr(codex_admin.sys, "argv", ["codex_admin", "route-subagent", "/private/cli"])
+    monkeypatch.delenv(codex_admin.LAUNCH_ENV, raising=False)
+    monkeypatch.delenv(SESSION_ENV_VAR, raising=False)
+    protected = Mock(side_effect=AssertionError("CLI guard must not run after payload failure"))
+    monkeypatch.setattr(codex_admin, "_protected_cli", protected)
+    stream = io.StringIO()
+    codex_admin.main(diagnostics=desktop.AdapterDiagnostics(stream))
+    assert source.reads == 1
+    protected.assert_not_called()
+    assert _hook_records(stream)[-1]["hook_reason"] == (
+        "invalid_payload" if invalid == "payload" else "invalid_transcript"
+    )
+    assert "private-" not in stream.getvalue()
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+
+
+@pytest.mark.parametrize(
+    "failure,reason,target",
+    [
+        ("root-path", "root_path", "root"),
+        ("root-type", "path_type", "root"),
+        ("thread-type", "path_type", "thread"),
+        ("thread-id", "thread_id", None),
+        ("parent-size", "parent_size", "parent"),
+        ("parent-json", "parent_json", "parent"),
+        ("parent-record-schema", "parent_schema", "parent"),
+        ("parent-keys", "parent_schema", "parent"),
+        ("parent-resolution", "parent_changed", "parent"),
+        ("controls-missing", "controls_missing", "controls"),
+        ("controls-environment", "controls_environment", "controls"),
+        ("proof-record-schema", "proof_record_schema", "proof"),
+        ("cwd-missing", "cwd_missing", None),
+        ("configuration", "configuration", None),
+    ],
+)
+def test_binding_value_guard_details_preserve_decline_and_hide_all_private_material(
+    home, integrated_desktop, failure, reason, target, monkeypatch, capsys, gateway
+):
+    from tests.test_codex_desktop_controls import OTHER
+    from ucode.agents.desktop import codex_app_server
+
+    controller, payload = integrated_desktop
+    controls = codex_app_server.thread_controls(controller.root, payload["session_id"])
+    proof = controls.with_name(desktop.BINDING_PROOF_FILE)
+    if failure == "root-path":
+        monkeypatch.setenv(codex_app_server.SESSION_ROOT_ENV, "private-relative-root")
+    elif failure == "root-type":
+        monkeypatch.setenv(codex_app_server.SESSION_ROOT_ENV, str(controls))
+    elif failure == "thread-type":
+        private = codex_app_server.thread_controls(controller.root, OTHER).parent
+        private.write_text("private-thread-path")
+        payload["session_id"] = OTHER
+    elif failure == "thread-id":
+        payload["session_id"] = "private-invalid-thread"
+    elif failure.startswith("parent-") and failure != "parent-resolution":
+        mapping = controls.with_name("root.json")
+        if failure == "parent-size":
+            raw = "x" * 1025
+        elif failure == "parent-json":
+            raw = "private-invalid-parent-json"
+        elif failure == "parent-record-schema":
+            raw = "[]"
+        else:
+            raw = json.dumps({"root": payload["session_id"], "private-key": "private-value"})
+        config_io.atomic_write_text(mapping, raw)
+    elif failure == "parent-resolution":
+        monkeypatch.setattr(
+            codex_app_server,
+            "controls_for_thread",
+            lambda *args: codex_app_server.thread_controls(controller.root, OTHER),
+        )
+    elif failure == "controls-missing":
+        controls.unlink()
+    elif failure == "controls-environment":
+        config_io.atomic_write_text(controls, "private-invalid-controls-json")
+    elif failure == "proof-record-schema":
+        config_io.atomic_write_text(proof, "[]")
+    elif failure == "cwd-missing":
+        payload["cwd"] = None
+    else:
+        config_io.atomic_write_text(home / "config.toml", "private-invalid-toml = [")
+    before = {path: path.read_bytes() for path in controller.root.rglob("*") if path.is_file()}
+    native = (home / "config.toml").read_bytes()
+    stream = io.StringIO()
+    assert (
+        _run(payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream)) is None
+    )
+    rows = _hook_records(stream)
+    assert any(
+        row.get("stage") == "error"
+        and row.get("hook_reason") == "invalid_binding"
+        and row.get("binding_reason") == reason
+        and row.get("binding_target") == target
+        and row.get("success") is False
+        for row in rows
+    )
+    assert not gateway
+    assert {path: path.read_bytes() for path in before} == before
+    assert (home / "config.toml").read_bytes() == native
+    for private in (str(home), str(controller.root), "private-", MODEL, payload["session_id"]):
+        assert private not in stream.getvalue()
+    assert capsys.readouterr().err == ""
+
+
+def test_private_binding_guard_reports_permissions_without_mode_or_owner_values(home, monkeypatch):
+    from types import SimpleNamespace
+
+    from ucode.agents.desktop.codex_diagnostics import record_spawn_hook
+
+    path = home / "private-binding.json"
+    config_io.atomic_write_text(path, "{}")
+    owner = path.lstat().st_uid
+    monkeypatch.setattr(desktop, "os", SimpleNamespace(name="posix", getuid=lambda: owner + 1))
+    with pytest.raises(ValueError) as caught:
+        desktop._private_binding_path(path, target="proof")
+    assert str(caught.value) == "Desktop routing binding is not private."
+    stream = io.StringIO()
+    record_spawn_hook(
+        desktop.AdapterDiagnostics(stream), "error", "invalid_binding", error=caught.value
+    )
+    row = _hook_records(stream)[0]
+    assert row["binding_reason"] == "path_permissions"
+    assert row["binding_target"] == "proof"
+    assert str(path) not in stream.getvalue()
+    assert "owner" not in stream.getvalue()
+    assert "mode" not in stream.getvalue()
+
+
+@pytest.mark.parametrize("target,reason", [("parent", "parent_json"), ("proof", "proof_json")])
+def test_binding_json_diagnostics_preserve_original_decoder_exception(home, target, reason):
+    path = home / "private-record.json"
+    config_io.atomic_write_text(path, "private-invalid-json")
+    stream = io.StringIO()
+    with pytest.raises(json.JSONDecodeError):
+        desktop._read_binding_file(
+            path, target=target, diagnostics=desktop.AdapterDiagnostics(stream)
+        )
+    row = _hook_records(stream)[0]
+    assert row["binding_reason"] == reason
+    assert row["binding_target"] == target
+    assert row["error_kind"] == "value"
+    assert "private-" not in stream.getvalue()
+
+
+@pytest.mark.parametrize("discovery", ["path", "argv"])
+def test_saved_binding_survives_process_specific_auth_command_hydration(
+    home, personal, gateway, monkeypatch, capsys, discovery
+):
+    from tests.test_codex_desktop_controls import ROOT, call, result, start
+    from ucode.agents.desktop import codex_app_server
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    tools = home.parent / "adapter-tools"
+    isolated = home.parent / "isolated-hook-tools"
+    tools.mkdir()
+    isolated.mkdir()
+    launcher = tools / ("ug.exe" if os.name == "nt" else "ug")
+    launcher.touch()
+    launcher.chmod(0o755)
+    monkeypatch.setenv("PATHEXT", ".EXE")
+    monkeypatch.setenv("PATH", str(tools if discovery == "path" else isolated))
+    monkeypatch.setattr(sys, "argv", [str(launcher) if discovery == "argv" else "adapter-entry"])
+    state.save_state({"workspace": WS, "profile": "personal", "codex_models": [MODEL]})
+    config_io.write_toml_file(home / "config.toml", codex.render_overlay(WS))
+    desktop.configure(opt_in=True)
+    adapter_hydrated = state.load_state()
+    adapter_state = desktop._desktop_state()
+    policy = managed_config.load_managed_state(WS) or {}
+    settings, models, _ = desktop._configuration(adapter_state, policy)
+    root = home.parent / "discovery-controls"
+    root.mkdir(mode=0o700)
+    controller = codex_app_server.DesktopControls(root, adapter_state, policy, settings, models)
+    monkeypatch.setattr(controller, "validate", Mock(return_value={"routing_disabled": False}))
+    asyncio.run(start(controller, home.parent))
+    payload = _payload(home)
+    payload["session_id"] = ROOT
+    transcript = Path(payload["transcript_path"])
+    record = json.loads(transcript.read_text())
+    record["payload"].update(id=ROOT, cwd=payload["cwd"])
+    transcript.write_text(json.dumps(record) + "\n")
+    saved_before = state.STATE_PATH.read_bytes()
+    native_before = (home / "config.toml").read_bytes()
+    with monkeypatch.context() as hook:
+        hook.setattr(os, "environ", os.environ.copy())
+        hook.setenv("PATH", str(isolated))
+        hook.setenv(codex_app_server.SESSION_ROOT_ENV, str(root))
+        hook.setattr(sys, "argv", [desktop.__file__])
+        hook_hydrated = state.load_state()
+        hook_state = desktop._desktop_state()
+        hook_policy = managed_config.load_managed_state(WS) or {}
+        hook_settings, hook_models, _ = desktop._configuration(hook_state, hook_policy)
+        observations = {
+            "saved_state_equal": state.STATE_PATH.read_bytes() == saved_before,
+            "hydrated_state_equal": hook_hydrated == adapter_hydrated,
+            "derived_agents_equal": hook_hydrated["agents"] == adapter_hydrated["agents"],
+            "other_state_equal": {k: v for k, v in hook_hydrated.items() if k != "agents"}
+            == {k: v for k, v in adapter_hydrated.items() if k != "agents"},
+            "policy_equal": hook_policy == policy,
+            "critical_settings_equal": desktop.binding_settings(hook_settings)
+            == desktop.binding_settings(settings),
+            "models_equal": hook_models == models,
+        }
+        assert observations == {
+            "saved_state_equal": True,
+            "hydrated_state_equal": False,
+            "derived_agents_equal": False,
+            "other_state_equal": True,
+            "policy_equal": True,
+            "critical_settings_equal": True,
+            "models_equal": True,
+        }
+        stream = io.StringIO()
+        updated = _run(payload, hook, capsys, diagnostics=desktop.AdapterDiagnostics(stream))
+        outcome = {
+            "desktop_state_equal": hook_state == adapter_state,
+            "digest_mismatch": any(
+                row.get("binding_reason") == "digest_mismatch" for row in _hook_records(stream)
+            ),
+            "output_returned": updated is not None,
+        }
+        assert outcome == {
+            "desktop_state_equal": True,
+            "digest_mismatch": False,
+            "output_returned": True,
+        }
+        assert updated is not None
+        assert updated["model"] == MODEL
+        assert updated["task_name"] == "worker__sr_on"
+    assert state.STATE_PATH.read_bytes() == saved_before
+    assert (home / "config.toml").read_bytes() == native_before
+    assert result(asyncio.run(call(controller, "status")))["enabled"] is True
+    assert gateway
+
+
+@pytest.mark.parametrize(
+    "field", ["agents", "base_urls", "managed_configs", "arbitrary_persisted_field"]
+)
+@pytest.mark.parametrize("boundary", ["start", "final"])
+def test_saved_binding_keeps_every_persisted_field_bound_at_start_and_final(
+    home, integrated_desktop, field, boundary, monkeypatch, capsys, gateway
+):
+    from ucode.agents.desktop import codex_app_server
+
+    controller, payload = integrated_desktop
+    controls = codex_app_server.thread_controls(controller.root, payload["session_id"])
+    proof = controls.with_name(desktop.BINDING_PROOF_FILE)
+    before = (controls.read_bytes(), proof.read_bytes())
+
+    def mutate_saved():
+        full = state.load_full_state()
+        full["workspaces"][WS][field] = {"private-persisted-value": "changed"}
+        config_io.atomic_write_json(state.STATE_PATH, full)
+
+    if boundary == "start":
+        mutate_saved()
+    else:
+        select = routing.select_route
+
+        def select_after_change(*args, **kwargs):
+            mutate_saved()
+            return select(*args, **kwargs)
+
+        monkeypatch.setattr(routing, "select_route", select_after_change)
+    stream = io.StringIO()
+    updated = _run(payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream))
+    assert updated is None or "model" not in updated
+    rows = _hook_records(stream)
+    if boundary == "start":
+        assert any(row.get("binding_reason") == "digest_mismatch" for row in rows)
+    else:
+        assert any(
+            row.get("stage") == "selection" and row.get("hook_reason") == "state_changed"
+            for row in rows
+        )
+    assert bool(gateway) is (boundary == "final")
+    assert (controls.read_bytes(), proof.read_bytes()) == before
+    assert "private-persisted-value" not in stream.getvalue()
+    assert str(home) not in stream.getvalue()
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_saved_desktop_state_activates_canonical_workspace_selector_without_overriding_pin(
+    home, pinned
+):
+    from ucode import workspace
+
+    state.save_state({"workspace": WS, "workspace_id": "111", "codex_models": [MODEL]})
+    if pinned:
+        workspace.pin(WS, "222")
+    else:
+        workspace.activate(None, None)
+    before = state.STATE_PATH.read_bytes()
+    selected = desktop._desktop_state()
+    assert selected["workspace"] == WS
+    assert selected["workspace_id"] == "111"
+    assert "alias_of" not in selected
+    assert workspace.workspace_headers(WS) == workspace.selector_headers("222" if pinned else "111")
+    assert state.STATE_PATH.read_bytes() == before
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_saved_desktop_state_preserves_installed_workspace_fallback_and_activation(home, saved):
+    from ucode import workspace
+
+    installed = workspace.workspace_key(WS, "111")
+    if saved:
+        state.save_state(
+            {"workspace": WS, "workspace_id": "111", "private_persisted_field": {"retained": True}}
+        )
+        state.save_state({"workspace": WS, "workspace_id": "222", "codex_models": [MODEL]})
+    config_io.atomic_write_json(
+        managed_config.MANAGED_CONFIG_PATH, {"workspace": installed, "config": {}}
+    )
+    before = state.load_full_state()
+    selected = desktop._desktop_state()
+    assert selected["workspace"] == WS
+    assert selected["workspace_id"] == "111"
+    if saved:
+        assert selected["private_persisted_field"] == {"retained": True}
+        assert workspace.workspace_headers(WS) == workspace.selector_headers("222")
+    else:
+        assert selected == {"workspace": WS, "workspace_id": "111"}
+        assert workspace.workspace_headers(WS) == {}
+    assert state.load_full_state() == before

@@ -15,6 +15,16 @@ The same routing jobs run a personal opt-in journey: the workspace leaves routin
 hooks and trust record unchanged. `test_ug_codex_desktop_personal_hook_trust.py` checks the same
 trust contract without Desktop in the Linux managed-smart lane.
 
+`test_ug_codex_desktop_macos_session_commands` adds the complete in-session command journey
+through the installed `ug chatgpt-desktop` launcher and real Accessibility composer/Send.
+It requires native completed results for status, empty/populated logs and detail, repeated
+on/off toggles, completed routed children before and after off, an explicit-model child
+with no new decision while off, unchanged settings and parent model, and isolation when
+switching between two chats. Logs must reproduce the native report exactly in a text fence.
+It retains UI trees, native rollouts and UTC/thread/turn phase evidence. Local evidence-parser
+and workflow checks do not establish a native pass or usage-table attribution; those need
+the pinned macOS job and correlated usage rows. The Windows command journey is not yet added.
+
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance
 must verify answers and follow-ups, cancellation before capture and during inference,
@@ -2401,6 +2411,71 @@ selection to installation checks, including when additional filters are used.
 selected agent). The two modes are mutually exclusive.
 
 ## Run in GitHub Actions
+
+Manual **Integration** dispatch defaults to every lane. Select
+`desktop_routing_platform=macos` or `windows` to run only that platform's existing
+Codex Desktop routing job; the run name identifies the subset. Pull-request and reusable
+workflow runs retain complete coverage, including callers that supply no selection.
+Use `desktop_routing_workspace=eng-ml-inference-staging` only with a platform selection
+to target that workspace with the existing CI service-principal credentials. The runner
+must authenticate there; this option does not grant access or replace shared secrets.
+The two routing jobs use the approved JFrog `db-pypi` and `db-npm` proxies with GitHub
+OIDC. Only these jobs have `id-token: write`; reusable callers forward the permission
+ceiling without granting it to other jobs. Their short-lived credentials are passed only
+to package installation subprocesses, redacted from diagnostics, and removed before
+native tests. `scripts/run_integration.py --package-auth jfrog-oidc` requires the two
+approved JFrog registry URLs plus `UG_INTEGRATION_PACKAGE_USERNAME` and
+`UG_INTEGRATION_PACKAGE_TOKEN`. Other runs ignore these ambient credentials.
+Platform selection preserves pinned app
+versions, native UI assertions, artifact uploads and required PR coverage. Contract tests
+verify selection and event coverage; they do not prove a native UI pass.
+The macOS command journey discovers its executable native Codex CLI inside the pinned
+bundle's Resources tree and records the bundle-relative path. Missing or ambiguous
+runtime candidates fail; the installed standalone CLI cannot substitute. Version and
+native capability probes still run before the integrated GUI launch.
+Read-only handoff diagnostics retain executable-selection references from the installed
+bundle and descendant process argument shape. They exclude argument values and
+environment, and do not substitute for correlated native command receipts.
+Snapshots run before baseline and after baseline success or failure. Static
+runtime-override context stays bounded to the installed app's plaintext code.
+The macOS harness reads only bounded numeric adapter log files under the isolated
+home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
+per-process results. Raw logs and unrelated files are not archived.
+Preflight diagnostics use fixed reason codes and known root-setting labels only;
+baseline failure captures the visible UI without changing acceptance assertions.
+Task UI/completion failures refresh native parent/child snapshots before recording
+bounded public finals, completion states and delegation status metadata. These
+exclude prompts, reasoning, developer context, tool arguments and raw outputs;
+incomplete turns remain explicitly incomplete. UI result and task assertions remain unchanged.
+Task waits use the observed `Scroll to bottom` button when present to reveal the
+latest reply, then still require the exact expected AX text within the original
+deadline. They do not resend a task or accept native completion as UI evidence.
+The unchanged settings-byte check records fixed file/root-key labels and equality
+flags on failure, excluding settings contents and paths.
+Root labels come from the exact pinned public Codex schema at
+[`c40729e`](https://github.com/openai/codex/blob/c40729ea5cf8e947481b130c59807273eda2f8e9/codex-rs/core/config.schema.json);
+three extra labels come from the immutable current schema at
+[`f70b6e7`](https://github.com/openai/codex/blob/f70b6e7ccc663fff004ce597cfd863d7c40590d1/codex-rs/core/config.schema.json).
+Keys outside that closed public vocabulary stay `other`; labels do not claim
+pinned runtime support. Protection checks are unchanged.
+`test_ug_codex_desktop_macos_usage_schema` reuses the existing CI credential through
+an isolated public CLI profile and resolves the usage fields with `WHERE false`.
+It records the exact workspace/query and structured metadata result, without usage
+rows. This checks access/schema only; both native journeys and correlated usage
+rows remain required for acceptance. It does not use personal credentials or
+change workspace permissions.
+Spawn-hook evidence retains only approved stage/reason enums. Binding failures add
+fixed guard and file-role labels, without paths, IDs, values or exception text.
+Report content is transported as literal Unicode; the reply comparison remains exact.
+Logs detail uses the latest ID displayed by the native logs table; routing-audit
+IDs remain independent evidence and are not passed to the history reader.
+Component coverage verifies private binding proofs for integrated hooks and keeps
+legacy stale-config guards. It also verifies saved-state bindings across different
+helper PATH and launcher contexts without excluding persisted state fields.
+The live journey must still prove completed routed and unrouted children; a proof
+file alone does not establish routing.
+The adapter recognizes app-server after global Codex options; native tests still
+require actual tool calls/results rather than process shape alone.
 
 The **CI** workflow calls **Integration** on ready pull requests and hourly/manual `main` runs,
 starting alongside unit tests and the existing agent e2e shards. Integration has

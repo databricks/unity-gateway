@@ -4,6 +4,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import subprocess
 import time
 from collections import deque
@@ -14,6 +15,7 @@ from .harness import process_group_options, stop_process
 
 AX_CLIENT_SOURCE = Path(__file__).with_name("macos_ax.swift")
 OSASCRIPT = Path("/usr/bin/osascript")
+CODEX_ADAPTER_LOG_PREFIX = "UG_CODEX_DESKTOP_ADAPTER "
 
 
 def app_environment(session_env: dict[str, str]) -> dict[str, str]:
@@ -22,6 +24,233 @@ def app_environment(session_env: dict[str, str]) -> dict[str, str]:
     ChatGPT's Sparkle updater otherwise replaces the SHA-pinned build mid-job; the app reads
     this gate once at startup and leaves its updater uninitialized when it is "false"."""
     return {**session_env, "CODEX_SPARKLE_ENABLED": "false"}
+
+
+def codex_adapter_diagnostics(log: str) -> dict:
+    enums = {
+        "event": {
+            "entry",
+            "dispatch",
+            "client_method",
+            "tool_injection",
+            "registration",
+            "tool_call",
+            "error",
+            "limit",
+            "spawn_hook",
+        },
+        "mode": {"session", "passthrough"},
+        "method": {
+            "initialize",
+            "thread/start",
+            "thread/resume",
+            "thread/fork",
+            "turn/start",
+            "turn/steer",
+            "turn/interrupt",
+            "newConversation",
+            "resumeConversation",
+            "forkConversation",
+            "sendUserMessage",
+            "sendUserTurn",
+            "other",
+        },
+        "ownership": {"adapter", "caller", "unavailable", "child", "unknown"},
+        "registration": {"ready", "unavailable", "caller", "child", "unmatched", "error"},
+        "action": {"on", "off", "status", "logs", "usage", "cancel", "other"},
+        "error_kind": {"io", "value", "runtime", "unexpected"},
+        "error_reason": {
+            "invalid_thread_id",
+            "missing_context",
+            "cwd_missing",
+            "project_override",
+            "workspace_changed",
+            "settings_changed",
+            "unknown_resume",
+            "static_state",
+            "static_recipe",
+            "model_provider",
+            "request_overrides",
+            "metadata_type",
+            "cwd_changed",
+            "other",
+        },
+        "setting": {
+            "model",
+            "model_reasoning_effort",
+            "notice",
+            "projects",
+            "personality",
+            "model_verbosity",
+            "features",
+            "model_provider",
+            "model_providers",
+            "model_catalog_json",
+            "hooks",
+            "responses_api_metadata",
+            "approval_policy",
+            "sandbox_mode",
+            "sandbox_workspace_write",
+            "permissions",
+            "profile",
+            "profiles",
+            "mcp_servers",
+            "history",
+            "tui",
+            "analytics",
+            "check_for_update_on_startup",
+            "notify",
+            "other",
+        },
+        "stage": {"entry", "payload", "binding", "preflight", "selection", "return", "error"},
+        "hook_reason": {
+            "accepted",
+            "invalid_payload",
+            "invalid_launch",
+            "invalid_cli",
+            "invalid_binding",
+            "invalid_transcript",
+            "stale_config",
+            "stale_policy",
+            "stale_managed",
+            "stale_hooks",
+            "stale_system",
+            "stale_user_config",
+            "project_override",
+            "disabled",
+            "explicit_model",
+            "state_changed",
+            "policy_changed",
+            "settings_changed",
+            "models_changed",
+            "managed_scope",
+            "unsupported_tool",
+            "missing_auth",
+            "missing_candidates",
+            "budget_expired",
+            "no_decision",
+            "unexpected",
+            "other",
+        },
+        "binding_reason": {
+            "root_path",
+            "path_type",
+            "path_permissions",
+            "thread_id",
+            "parent_size",
+            "parent_json",
+            "parent_schema",
+            "parent_chain",
+            "parent_changed",
+            "controls_missing",
+            "controls_environment",
+            "proof_size",
+            "proof_json",
+            "proof_record_schema",
+            "proof_schema",
+            "cwd_missing",
+            "cwd_changed",
+            "project_override",
+            "configuration",
+            "digest_mismatch",
+            "other",
+        },
+        "binding_target": {"root", "thread", "parent", "controls", "proof"},
+    }
+    bounds = {
+        "sequence": (1, 64),
+        "argument_count": (0, 256),
+        "app_server_index": (-1, 256),
+        "command_index": (-1, 256),
+        "tool_count_before": (0, 256),
+        "tool_count_after": (0, 256),
+    }
+    booleans = {
+        "known_config_flag",
+        "known_enable_flag",
+        "known_disable_flag",
+        "known_stdio_flag",
+        "known_listen_flag",
+        "known_startup_config_flag",
+        "known_help_flag",
+        "known_version_flag",
+        "experimental_api",
+        "success",
+    }
+
+    def valid(record):
+        if not isinstance(record, dict) or not {"event", "sequence"} <= record.keys():
+            return False
+        for key, value in record.items():
+            if key in enums and type(value) is str and value in enums[key]:
+                continue
+            if key in bounds and type(value) is int and bounds[key][0] <= value <= bounds[key][1]:
+                continue
+            if key in booleans and type(value) is bool:
+                continue
+            return False
+        return True
+
+    records = []
+    markers = invalid = valid_count = 0
+    decoder = json.JSONDecoder()
+    for line in log.splitlines():
+        for suffix in line.split(CODEX_ADAPTER_LOG_PREFIX)[1:]:
+            markers += 1
+            candidate = suffix.lstrip()[:4096]
+            record = None
+            for text in (candidate, candidate.replace('\\"', '"')):
+                try:
+                    record, _ = decoder.raw_decode(text)
+                    break
+                except ValueError:
+                    continue
+            if not valid(record):
+                invalid += 1
+                continue
+            valid_count += 1
+            if len(records) < 256:
+                records.append(record)
+    return {
+        "marker_count": markers,
+        "invalid_count": invalid,
+        "records": records,
+        "truncated": valid_count > len(records),
+    }
+
+
+def codex_adapter_file_diagnostics(home: Path) -> dict:
+    directory = home / ".ucode/codex-desktop"
+    report = {"processes": [], "read_errors": 0, "truncated": False}
+    if not directory.is_dir():
+        return report
+    if not directory.resolve().is_relative_to(home.resolve()):
+        return {**report, "outside_home": True}
+    candidates = []
+    for path in directory.glob("adapter-*.log"):
+        match = re.fullmatch(r"adapter-([0-9]{1,16})\.log", path.name)
+        if match is None or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            candidates.append((path.stat().st_mtime_ns, path, int(match[1])))
+        except OSError:
+            report["read_errors"] += 1
+    report["truncated"] = len(candidates) > 16
+    for _, path, pid in sorted(candidates, reverse=True)[:16]:
+        try:
+            with path.open("rb") as stream:
+                data = stream.read(64 * 2048 + 1)
+        except OSError:
+            report["read_errors"] += 1
+            continue
+        report["processes"].append(
+            {
+                "pid": pid,
+                "file_truncated": len(data) > 64 * 2048,
+                **codex_adapter_diagnostics(data[: 64 * 2048].decode("utf-8", errors="replace")),
+            }
+        )
+    return report
 
 
 def matches(row: list[str], role: str, label: str | None) -> bool:
@@ -35,7 +264,7 @@ class MacApp:
     # The AX calls that failed in the last read_tree traversal, reported by the native client.
     ax_errors: list[str] = []
 
-    def __init__(self, session, bundle: Path, name: str):
+    def __init__(self, session, bundle: Path, name: str, *, launcher: list[str] | None = None):
         assert bundle.is_dir(), f"{bundle} is not installed"
         self.session = session
         self.name = name
@@ -43,6 +272,7 @@ class MacApp:
         self.bundle = bundle
         self.version = info["CFBundleShortVersionString"]
         self.executable = bundle / "Contents/MacOS" / info["CFBundleExecutable"]
+        self.launcher = launcher or []
         self.client = session.home.parent / "macos-ax"
         self.log = session.home.parent / f"{name}.log"
 
@@ -63,7 +293,7 @@ class MacApp:
         with self.log.open("w") as log:
             # The session environment gives the app the same HOME and CODEX_HOME as ug.
             self.proc = subprocess.Popen(
-                [str(self.executable)],
+                [*self.launcher, str(self.executable)],
                 env=app_environment(self.session.env),
                 stdin=subprocess.DEVNULL,
                 stdout=log,
@@ -79,7 +309,16 @@ class MacApp:
             stop_process(self.proc)
         finally:
             log = self.session.redact(self.log.read_text(errors="replace"))
-            self.session.record(f"{self.name}-log.json", {"log": log[-20000:]})
+            self.session.record(
+                f"{self.name}-log.json",
+                {"log": log[-20000:], "adapter_diagnostics": codex_adapter_diagnostics(log)},
+            )
+            if home := getattr(self.session, "home", None):
+                with suppress(OSError, RuntimeError, ValueError):
+                    self.session.record(
+                        f"{self.name}-adapter-diagnostics.json",
+                        codex_adapter_file_diagnostics(home),
+                    )
 
     def _observe(self, event: str, **fields) -> None:
         # Diagnostics must not replace a UI/process failure, even when storage is unavailable.
@@ -199,18 +438,25 @@ class MacApp:
         finally:
             self._observe_tree(started, result, tree, error_type)
 
-    def wait_for(self, role: str, label: str | None, timeout: float) -> list[list[str]]:
+    def wait_for(
+        self, role: str, label: str | None, timeout: float, *, scroll_to_bottom: bool = False
+    ) -> list[list[str]]:
         """Wait for a ``role`` element labelled ``label`` (any label if None)."""
         deadline = time.monotonic() + timeout
         while True:
             tree = self.read_tree()
             if any(matches(row, role, label) for row in tree):
                 return tree
-            if time.monotonic() > deadline:
+            now = time.monotonic()
+            if now > deadline:
                 self.session.record(
                     f"{self.name}-tree.json", {"waiting_for": [role, label], "tree": tree}
                 )
                 raise AssertionError(f"{self.name} never showed {role} {label!r}")
+            if scroll_to_bottom and any(
+                matches(row, "AXButton", "Scroll to bottom") for row in tree
+            ):
+                self.click("AXButton", "Scroll to bottom", timeout=min(10, deadline - now))
             time.sleep(2)
 
     def click(self, role: str, label: str | None, timeout: float = 60) -> None:

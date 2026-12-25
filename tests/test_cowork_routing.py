@@ -2316,6 +2316,23 @@ def test_cowork_spawn_budget_is_ten_seconds(configured, monkeypatch, elapsed):
         assert "timed out" in output["systemMessage"]
 
 
+def test_cowork_request_budget_cannot_grow_through_clock_rounding(configured, monkeypatch):
+    monkeypatch.setattr(time, "monotonic", lambda: 127.3)
+    monkeypatch.setattr(cowork_routing, "_validated", lambda *args: True)
+    request_timeouts = []
+
+    def record_request_budget(*args, **kwargs):
+        request_timeouts.append(kwargs["timeout"])
+        return routing.RoutingDecision(model=SONNET, rationale="pick"), None
+
+    monkeypatch.setattr(routing, "select_route", record_request_budget)
+
+    output = cowork_routing.hook_output(spawn(), configured)
+
+    assert output["model"] == SONNET
+    assert request_timeouts and 0 < request_timeouts[0] <= cowork_routing.ROUTE_TIMEOUT_SECONDS
+
+
 @pytest.mark.parametrize(
     ("lands_late", "expected"),
     [(False, "could not be reached"), (True, "timed out")],
