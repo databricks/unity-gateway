@@ -6874,8 +6874,11 @@ def test_revision_off_hook_503_matches_main_bytes(monkeypatch, tmp_path, revisio
     import http.server
     import subprocess
 
+    requests = []
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             self.send_response(503)
             self.end_headers()
             self.wfile.write(b"private detail")
@@ -6913,6 +6916,7 @@ def test_revision_off_hook_503_matches_main_bytes(monkeypatch, tmp_path, revisio
         thread.join()
     assert result.returncode == 0
     assert result.stdout == ""
+    assert len(requests) == 3 and {r["task"]["prompt"] for r in requests} == {"inspect"}
     assert (
         result.stderr
         == "Smart Router could not route subagent: router returned HTTP 503; using the original model\n"
@@ -6987,12 +6991,11 @@ def test_revision_fork_resume_cli_hook_keeps_spawn(monkeypatch, tmp_path, event,
     from ucode import cli
 
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
     resolve = Mock(return_value=None)
     monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
     payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
-    del payload["agent_id"]
     payload["tool_input"] = {
         "prompt": "inspect",
         "subagent_type": "fork" if shape == "fork" else "general-purpose",
@@ -7000,26 +7003,21 @@ def test_revision_fork_resume_cli_hook_keeps_spawn(monkeypatch, tmp_path, event,
     if shape == "resume":
         payload["tool_input"]["resume"] = "prior-child"
     payload["_legacy_hook_registered"] = False
-    hook_output = event == "route-subagent"
-    assert v2.installed_skill_refusal(payload, hook_output=hook_output) is None
-    direct = _revision_route(payload, hook_output=hook_output)
-    assert direct == (None if hook_output else {"routing_skip": "fork_resume"})
     result = CliRunner().invoke(
         cli.app,
         ["claude-router-hook", event, "--host", "https://example.com", "--model", "model"],
         input=json.dumps(payload),
     )
     assert result.exit_code == 0
-    if event == "route-subagent":
-        assert result.stdout == ""
-    else:
-        assert json.loads(result.stdout) == {"routing_skip": "fork_resume"}
+    assert json.loads(result.stdout) == {}
     resolve.assert_not_called()
 
 
 @pytest.mark.parametrize("hook_output", [False, True])
 @pytest.mark.parametrize("shape", ["fork", "resume"])
 def test_revision_delegated_fork_resume_is_still_denied(monkeypatch, tmp_path, hook_output, shape):
+    from ucode import cli
+
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
@@ -7037,10 +7035,21 @@ def test_revision_delegated_fork_resume_is_still_denied(monkeypatch, tmp_path, h
         else {"deny": orchestrator.NESTED_SPAWN_DENIAL}
     )
     assert refusal == expected
-    assert _revision_route(payload, hook_output=hook_output) == expected
+    token = Mock(return_value=None)
+    monkeypatch.setattr(cli, "_router_hook_token", token)
+    event = "route-subagent" if hook_output else "route-subagent-mod"
+    result = CliRunner().invoke(
+        cli.app,
+        ["claude-router-hook", event, "--host", "https://example.com"],
+        input=json.dumps(payload),
+    )
+    assert result.exit_code == 0 and json.loads(result.stdout) == expected
+    token.assert_not_called()
 
 
 def test_revision_installed_skill_refusal_precedes_resume_skip(monkeypatch, tmp_path):
+    from ucode import cli
+
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     monkeypatch.setattr(v2, "_denied_by_installed_skill", lambda _payload: True)
     monkeypatch.setattr(routing, "resolve_spawn_route", Mock(return_value=None))
@@ -7048,39 +7057,36 @@ def test_revision_installed_skill_refusal_precedes_resume_skip(monkeypatch, tmp_
     assert v2.installed_skill_refusal(payload, hook_output=False) == {
         "deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL
     }
-    assert _revision_route(payload) == {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
+    token = Mock(return_value=None)
+    monkeypatch.setattr(cli, "_router_hook_token", token)
+    result = CliRunner().invoke(
+        cli.app,
+        ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"],
+        input=json.dumps(payload),
+    )
+    assert result.exit_code == 0
+    assert json.loads(result.stdout) == {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
+    token.assert_not_called()
 
 
 @pytest.mark.parametrize(
-    ("payload", "reason"),
+    ("tool", "tool_input", "reason"),
     [
-        ({"tool_name": "Read", "tool_input": {"prompt": "inspect"}}, "not_a_spawn"),
-        ({"tool_name": "Agent", "tool_input": None}, "invalid_input"),
-        ({"tool_name": "Agent", "tool_input": {"prompt": "gAAAAAopaque"}}, "no_assignment"),
-        (
-            {"tool_name": "Agent", "tool_input": {"prompt": "inspect", "model": "model"}},
-            "explicit_model",
-        ),
+        ("Read", {"prompt": "inspect"}, "not_a_spawn"),
+        ("Agent", None, "invalid_input"),
+        ("Agent", {"prompt": "gAAAAAopaque"}, "no_assignment"),
+        ("Agent", {"prompt": "inspect", "model": "model"}, "explicit_model"),
     ],
 )
-def test_revision_intentional_keep_has_explicit_native_skip(monkeypatch, tmp_path, payload, reason):
+def test_revision_intentional_keep_has_explicit_native_skip(
+    monkeypatch, tmp_path, tool, tool_input, reason
+):
+    payload = {"tool_name": tool, "tool_input": tool_input}
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     assert v2.installed_skill_refusal(payload, hook_output=False) is None
     assert _revision_route(payload) == {"routing_skip": reason}
     assert _revision_route(payload, hook_output=True) is None
-
-
-@pytest.mark.parametrize("shape", ["fork", "resume"])
-def test_revision_exempt_nested_fork_resume_skips_before_token(monkeypatch, tmp_path, shape):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    payload = {"agent_id": "child", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
-    payload["tool_input"]["subagent_type" if shape == "fork" else "resume"] = (
-        "fork" if shape == "fork" else "prior"
-    )
-    assert v2.installed_skill_refusal(payload, hook_output=False) == {"routing_skip": "fork_resume"}
-    assert v2.installed_skill_refusal(payload, hook_output=True) is None
 
 
 def test_revision_route_validation_output_is_unchanged(monkeypatch, tmp_path):
@@ -7100,7 +7106,8 @@ def test_revision_route_validation_output_is_unchanged(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("phase", ["attachments", "selection"])
-def test_revision_timeout_is_synchronously_audited(monkeypatch, tmp_path, phase):
+@pytest.mark.parametrize("audit_decision", [False, True])
+def test_revision_timeout_is_synchronously_audited(monkeypatch, tmp_path, phase, audit_decision):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     release = threading.Event()
     method = (
@@ -7112,20 +7119,21 @@ def test_revision_timeout_is_synchronously_audited(monkeypatch, tmp_path, phase)
     try:
         result = _revision_route(
             {"session_id": "timeout", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
-            audit_decision=True,
+            audit_decision=audit_decision,
             deadline=time.monotonic() + 0.05,
         )
         rows = session_log.read_decisions("claude", "timeout")
-        record = json.loads(decisions.read_text().strip())
+        record = json.loads(decisions.read_text().strip()) if decisions.exists() else None
     finally:
         release.set()
     assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
-    assert record["router_model"] is None and record["requested_model"] is None
-    assert len(rows) == 1 and rows[0]["selected_model"] is None
-    assert (
-        "discarded" in rows[0]["rationale"]
-        and "no router answer within the spawn budget" in rows[0]["rationale"]
-    )
+    if audit_decision:
+        assert record["router_model"] is None and record["requested_model"] is None
+        assert len(rows) == 1 and rows[0]["selected_model"] is None
+        assert "discarded" in rows[0]["rationale"]
+        assert "no router answer within the spawn budget" in rows[0]["rationale"]
+    else:
+        assert record is None and rows == []
 
 
 @pytest.mark.parametrize("slow", [False, True])
@@ -7162,8 +7170,8 @@ def test_revision_audit_deadline_controls_pick(monkeypatch, tmp_path, slow):
     rows = session_log.read_decisions("claude", "audit")
     if slow:
         assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
-        assert len(records) == 2 and "past spawn budget after audit" in records[-1]["rationale"]
-        assert len(rows) == 2 and "discarded" in rows[-1]["rationale"]
+        assert len(records) == 1 and "discarded" not in records[0]["rationale"]
+        assert len(rows) == 1 and "discarded" not in rows[0]["rationale"]
     else:
         assert result is not None and result["model"] == "model"
         assert len(records) == 1 and records[0]["requested_model"] == "model"

@@ -14,7 +14,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { endSubagentRoutingTurn, promoteBriefRetry, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel, sessionRoutingEnabled } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, promoteBriefRetry, readRoutingEnvironment, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel, sessionRoutingEnabled } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -823,22 +823,20 @@ function scheduleAutoFallback($: EngineInterface, auto: AutoPicker, state: Routi
 // pass only into functions declared in this file, so this io is declared here and
 // must stay in sync with subagent-routing's `routeIo`.
 export function streamRouteIo($: any) {
+  const environment = () => readRoutingEnvironment({
+    v2: () => $.env.get('ENABLE_SMART_ROUTING_V2'),
+    subagent: () => $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+  });
   return {
     session: {id: () => $.session.id(), model: () => $.session.model()},
     settings: {read: () => $.settings.read()},
     readTask: () => readSessionUserTask({
       sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
     }),
-    routingEnabled: async () => isRoutingEnabled({
-      ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
-      ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
-    }),
+    routingEnabled: async () => isRoutingEnabled(await environment()),
     sessionRoutingEnabled: () => sessionRoutingEnabled({
       controls: () => readSessionControls($),
-      environment: async () => ({
-        ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
-        ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
-      }),
+      environment,
     }),
     process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
     clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick)},

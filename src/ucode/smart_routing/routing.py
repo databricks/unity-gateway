@@ -329,6 +329,17 @@ class RoutingDecision:
 
 
 @dataclass(frozen=True)
+class UnselectedRoutingDecision:
+    """An audit observation where no model was selected."""
+
+    rationale: str
+    model: None = None
+    route_options: tuple[tuple[str, str | None], ...] = ()
+    router_name: str = ""
+    raw_rationale = explanation = reasoning_effort = canonical_model = None
+
+
+@dataclass(frozen=True)
 class SpawnRoute:
     tool_input: dict[str, Any]
     task: str
@@ -1315,8 +1326,8 @@ def write_decision_record(
     decisions_path: Path,
     payload: dict[str, Any],
     task_name: str,
-    decision: RoutingDecision,
-    requested_model: str,
+    decision: RoutingDecision | UnselectedRoutingDecision,
+    requested_model: str | None,
     *,
     include_task_text: bool = True,
 ) -> None:

@@ -619,7 +619,8 @@ const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
 
 // A plaintext field remains classifiable even when another field is Fernet-format ciphertext.
 function failsClosedOnRouteError(input: Record<string, unknown>): boolean {
-  return !(typeof input.model === 'string' && input.model.trim() && input.model.trim().toLowerCase() !== 'inherit')
+  return input.subagent_type !== 'fork' && !input.resume
+    && !(typeof input.model === 'string' && input.model.trim() && input.model.trim().toLowerCase() !== 'inherit')
     && ['prompt', 'description', 'message'].some(key =>
       typeof input[key] === 'string' && input[key].trim() && !/^gAAAAA[A-Za-z0-9_-]+={0,2}$/.test(input[key]))
 }
@@ -628,6 +629,10 @@ function routeFailureReason(input: Record<string, unknown>): string {
   const reviewer = [input.subagent_type, input.agent_type].some(role =>
     typeof role === 'string' && role.trim().toLowerCase().split(':').at(-1) === 'reviewer')
   return reviewer ? REVIEW_ROUTER_FAILURE_REASON : ROUTER_SPAWN_FAILURE_REASON
+}
+
+export async function readRoutingEnvironment(io: { v2: () => Promise<string | undefined>; subagent: () => Promise<string | undefined> }) {
+  return { ENABLE_SMART_ROUTING_V2: await io.v2(), ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await io.subagent() }
 }
 
 export async function sessionRoutingEnabled(io: {
@@ -679,25 +684,26 @@ export function servingRootModel(selected: string, auto?: AutoPicker): string | 
 // The harness surface routeCall needs, narrowed from the runtime's $. `$` stays
 // `any`: Claude Code does not export the runtime handle's type for mods.
 export function routeIo($: any, readControls?: (io: any) => Promise<Record<string, string | undefined>>) {
+  const environment = () => readRoutingEnvironment({
+    v2: () => $.env.get('ENABLE_SMART_ROUTING_V2'),
+    subagent: () => $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+  })
   return {
     session: { id: () => $.session.id(), model: () => $.session.model() },
     settings: { read: () => $.settings.read() },
     readTask: () => readSessionUserTask({
       sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: (path: string) => $.fs.read(path),
     }),
-    routingEnabled: async () => isRoutingEnabled({
-      ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
-      ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
-    }),
+    routingEnabled: async () => isRoutingEnabled(await environment()),
     sessionRoutingEnabled: () => readControls ? sessionRoutingEnabled({
       controls: () => readControls({
-        env: { get: () => $.env.get('UCODE_SESSION_ENV_FILE') },
+        env: { get: (name: string) => {
+          if (name !== 'UCODE_SESSION_ENV_FILE') throw new Error('Unsupported session control environment key')
+          return $.env.get('UCODE_SESSION_ENV_FILE')
+        } },
         fs: { read: (path: string) => $.fs.read(path) },
       }),
-      environment: async () => ({
-        ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
-        ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
-      }),
+      environment,
     }) : Promise.resolve(true),
     process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
     clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },

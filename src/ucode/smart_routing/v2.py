@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, NamedTuple, NoReturn, TextIO, cast
+from typing import Any, NamedTuple, NoReturn, TextIO
 
 import ucode.smart_routing.pricing as pricing
 import ucode.smart_routing.savings as savings
@@ -1594,17 +1594,16 @@ def _route_claude_subagent(
     )
     routing_ms = round((time.monotonic() - started) * 1000)
     if route is None and router_missed():
-        if settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON:
-            no_model = cast(str, None)
-            logged = routing.RoutingDecision(
-                model=no_model, rationale="(discarded: no router answer within the spawn budget)"
+        if audit_decision and settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON:
+            logged = routing.UnselectedRoutingDecision(
+                rationale="(discarded: no router answer within the spawn budget)"
             )
             task = routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
             routing.write_decision_record(
-                claude_routing.DECISIONS_PATH, payload, task or "", logged, no_model
+                claude_routing.DECISIONS_PATH, payload, task or "", logged, None
             )
             session_log.append_decision(
-                AGENT_CLAUDE, payload, task or "", logged, no_model, routing_ms=routing_ms
+                AGENT_CLAUDE, payload, task or "", logged, None, routing_ms=routing_ms
             )
         return complete(None)
     if route is None and routing_attempted and not answered:
@@ -1752,19 +1751,19 @@ def _route_claude_subagent(
         if discarded or decline:
             explanation, decision_id = audit(None)
         elif fail_closed:
-            explanation, decision_id = audit(None)
-            accepted = True
             if time.monotonic() >= deadline:
-                marker = "(discarded: past spawn budget after audit)"
-                logged = replace(logged, rationale=f"{marker} {logged.rationale}")
-                audit(None)
                 discarded = True
+                logged = replace(
+                    logged, rationale=f"(discarded: past spawn budget) {logged.rationale}"
+                )
+            explanation, decision_id = audit(None)
+            accepted = not discarded
+            discarded = discarded or time.monotonic() >= deadline
         else:
             # Accept inside the budget first; the audit row then waits no longer than the budget left.
             audited: list[tuple[dict[str, Any] | None, str | None]] = []
             if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
-                if not accepted:
-                    return complete(None)
+                return complete(None)
             else:
                 accepted = True
                 explanation, decision_id = audited[0]

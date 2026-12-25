@@ -23,6 +23,7 @@ from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_loc
 from ucode.smart_routing.routing import (
     ROUTING_BOX_WIDTH,
     RoutingDecision,
+    UnselectedRoutingDecision,
     draw_box,
     unwrap_anthropic_gateway_model,
 )
@@ -110,8 +111,8 @@ def append_decision(
     harness: str,
     payload: dict[str, Any],
     task_text: str,
-    decision: RoutingDecision,
-    requested_model: str,
+    decision: RoutingDecision | UnselectedRoutingDecision,
+    requested_model: str | None,
     *,
     routing_ms: int,
     display_model: str | None = None,
