@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -271,6 +271,150 @@ class TestBuildRuntimeEnv:
 
         assert env["PI_CODING_AGENT_DIR"] == str(pi.PI_CONFIG_DIR)
         assert env["HOME"] == "/real-user-home"
+
+
+class TestGeminiEnvironment:
+    def test_leaves_the_switches_without_a_gemini_provider(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+        monkeypatch.setenv("GOOGLE_GENAI_USE_ENTERPRISE", "True")
+        monkeypatch.setenv("GEMINI_API_KEY", "key")
+
+        with patch("ucode.agents.pi.print_warning") as warn:
+            env = pi.build_runtime_env("tok", has_gemini=False)
+
+        assert env["GOOGLE_GENAI_USE_VERTEXAI"] == "true"
+        assert env["GOOGLE_GENAI_USE_ENTERPRISE"] == "True"
+        warn.assert_not_called()
+
+    @pytest.mark.parametrize("key_var", ["GEMINI_API_KEY", "GOOGLE_API_KEY", None])
+    def test_warns_whenever_a_switch_is_rewritten(self, monkeypatch, key_var):
+        # ADC users without an API key lose Vertex mode in Pi's shell too.
+        monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+        monkeypatch.delenv("GOOGLE_GENAI_USE_ENTERPRISE", raising=False)
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+        if key_var is not None:
+            monkeypatch.setenv(key_var, "key")
+
+        with patch("ucode.agents.pi.print_warning") as warn:
+            env = pi.build_runtime_env("tok")
+
+        assert env["GOOGLE_GENAI_USE_VERTEXAI"] == "false"
+        # The warning names the variable that changed; its wording is free to change.
+        (message,), _ = warn.call_args
+        assert "GOOGLE_GENAI_USE_VERTEXAI" in message
+
+    @pytest.mark.parametrize(("switch", "api_key"), [("false", "key"), (None, "key"), ("0", "")])
+    def test_no_warning_without_a_rewrite(self, monkeypatch, switch, api_key):
+        monkeypatch.delenv("GOOGLE_GENAI_USE_ENTERPRISE", raising=False)
+        monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+        monkeypatch.setenv("GEMINI_API_KEY", api_key)
+        if switch is None:
+            monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
+        else:
+            monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", switch)
+
+        with patch("ucode.agents.pi.print_warning") as warn:
+            pi.build_runtime_env("tok")
+
+        warn.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("state", "child_switch"),
+        [
+            ({"gemini_models": ["system.ai.gemini-3-1-pro"]}, "false"),
+            ({"codex_models": ["system.ai.gpt-5"]}, "true"),
+            # A managed list without Gemini wins over discovered Gemini models.
+            (
+                {
+                    "pi_models": ["system.ai.gpt-5"],
+                    "gemini_models": ["system.ai.gemini-3-1-pro"],
+                },
+                "true",
+            ),
+        ],
+    )
+    def test_launch_turns_the_switch_off_only_with_a_gemini_provider(
+        self, monkeypatch, state, child_switch
+    ):
+        monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+        monkeypatch.delenv("GOOGLE_GENAI_USE_ENTERPRISE", raising=False)
+        proc = MagicMock()
+        proc.wait.return_value = 0
+        with (
+            patch("ucode.agents.pi._configure_launch", return_value="tok"),
+            patch("ucode.agents.pi.subprocess_cross_os.popen", return_value=proc) as popen,
+            patch("ucode.agents.pi.metrics.agent_handoff"),
+            patch("ucode.agents.pi.print_warning"),
+            pytest.raises(SystemExit),
+        ):
+            pi.launch(state, [], options=MagicMock())
+
+        assert popen.call_args.kwargs["env"]["GOOGLE_GENAI_USE_VERTEXAI"] == child_switch
+
+    def test_pins_the_gemini_sdk_off_vertex(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "my-project")
+        monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "us-central1")
+
+        env = pi.build_runtime_env("tok")
+
+        assert env["GOOGLE_GENAI_USE_VERTEXAI"] == "false"
+        # Pi's shell and subprocesses (gcloud, the user's own Vertex code) keep the project.
+        assert env["GOOGLE_CLOUD_PROJECT"] == "my-project"
+        assert env["GOOGLE_CLOUD_LOCATION"] == "us-central1"
+
+    def test_adds_nothing_when_the_switches_are_unset(self, monkeypatch):
+        # A stock environment reaches Pi's shell unchanged.
+        monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
+        monkeypatch.delenv("GOOGLE_GENAI_USE_ENTERPRISE", raising=False)
+
+        env = pi.build_runtime_env("tok")
+
+        assert "GOOGLE_GENAI_USE_VERTEXAI" not in env
+        assert "GOOGLE_GENAI_USE_ENTERPRISE" not in env
+
+    def test_leaves_switches_that_are_off(self, monkeypatch):
+        monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "0")
+        monkeypatch.setenv("GOOGLE_GENAI_USE_ENTERPRISE", "false")
+
+        env = pi.build_runtime_env("tok")
+
+        assert env["GOOGLE_GENAI_USE_VERTEXAI"] == "0"
+        assert env["GOOGLE_GENAI_USE_ENTERPRISE"] == "false"
+
+    def test_turns_off_the_enterprise_switch_when_on(self, monkeypatch):
+        # The SDK lets GOOGLE_GENAI_USE_ENTERPRISE outrank GOOGLE_GENAI_USE_VERTEXAI.
+        monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
+        monkeypatch.setenv("GOOGLE_GENAI_USE_ENTERPRISE", "TRUE")
+
+        env = pi.build_runtime_env("tok")
+
+        assert env["GOOGLE_GENAI_USE_ENTERPRISE"] == "false"
+        assert "GOOGLE_GENAI_USE_VERTEXAI" not in env
+
+    @pytest.mark.parametrize(
+        "state",
+        [
+            {"gemini_models": ["system.ai.gemini-3-1-pro"]},
+            {"pi_models": ["system.ai.gpt-5"], "gemini_models": ["system.ai.gemini-3-1-pro"]},
+            {"pi_models": ["system.ai.kimi-k2-7-code"], "gemini_models": ["system.ai.gemini-3"]},
+        ],
+    )
+    def test_launch_override_matches_the_written_gemini_provider(
+        self, tmp_path, monkeypatch, state
+    ):
+        # `launch` and `write_tool_config` read the same family split, so they can't drift.
+        TestWriteToolConfig()._setup(tmp_path, monkeypatch)
+        with patch("ucode.agents.pi.save_state"):
+            pi.write_tool_config(
+                {"workspace": WS, "base_urls": {"pi": _base_urls()}, **state},
+                pi.default_model(state),
+                token="tok",
+            )
+
+        providers = json.loads((tmp_path / "models.json").read_text())["providers"]
+        assert pi._has_gemini(state) == ("databricks-gemini" in providers)
 
 
 class TestWriteToolConfig:
