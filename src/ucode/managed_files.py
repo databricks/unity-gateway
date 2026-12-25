@@ -335,11 +335,24 @@ def per_user_paths(paths: list[str]) -> list[str]:
     return found
 
 
+def _trusted_marker_uids() -> frozenset[int]:
+    """POSIX UIDs trusted to own the machine-wide published-config marker (root and ``_ugwriter``)."""
+    uids = {0}
+    if current_os() is not OS.WINDOWS:
+        try:
+            import pwd
+
+            uids.add(pwd.getpwnam("_ugwriter").pw_uid)
+        except (ImportError, KeyError):
+            pass
+    return frozenset(uids)
+
+
 def published_agent_config_marker() -> dict | None:
     """The marker a managed run left on this machine, or None when it left none.
 
-    Only a root-owned (Linux/macOS) or administrator-owned (Windows) regular file counts,
-    so a developer can't create or forge one.
+    Only a root/``_ugwriter``-owned (Linux/macOS) or administrator-owned (Windows) regular
+    file counts, so a developer can't create or forge one.
     """
     os_kind = current_os()
     if os_kind not in MANAGED_FILES_SUPPORTED_OSES:
@@ -355,7 +368,7 @@ def published_agent_config_marker() -> dict | None:
 
         if not windows_machine_paths.is_admin_owned(PUBLISHED_AGENT_CONFIG_MARKER_PATH):
             return None
-    elif info.st_uid != 0 or info.st_mode & 0o022:
+    elif info.st_uid not in _trusted_marker_uids() or info.st_mode & 0o022:
         return None
     try:
         data = json.loads(PUBLISHED_AGENT_CONFIG_MARKER_PATH.read_text(encoding="utf-8"))
