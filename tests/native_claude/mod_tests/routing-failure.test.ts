@@ -8,7 +8,7 @@ test('an on-time route is kept despite a router warning', async () => {
   registerSubagentRouting(((event: string, ...args: any[]) => {
     if (event === 'tool.call') hook = args.at(-1);
     if (event === 'agent.spawn') spawn = args.at(-1);
-  }) as any, { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v4' } as any);
+  }) as any, { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v2_fail_closed' } as any);
   const engine = {
     session: { id: async () => 's1', model: async () => 'root' },
     settings: { read: async () => ({}) },
@@ -31,7 +31,7 @@ for (const roleInput of [{ subagent_type: 'ug-smart-router:reviewer' }, { agent_
     let hook: any;
     registerSubagentRouting(((event: string, ...args: any[]) => {
       if (event === 'tool.call') hook = args.at(-1);
-    }) as any, { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v4' } as any);
+    }) as any, { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v2_fail_closed' } as any);
     const engine = {
       session: { id: async () => 's1', model: async () => 'root' },
       settings: { read: async () => ({}) },
@@ -51,7 +51,7 @@ test('an unguarded call with only marker reserve logs its fallback', async () =>
   const logs: string[] = [];
   registerSubagentRouting(((event: string, ...args: any[]) => {
     if (event === 'tool.call') hook = args.at(-1);
-  }) as any, { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v4' } as any, undefined,
+  }) as any, { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v2_fail_closed' } as any, undefined,
     async () => { now = 8000; });
   const engine = {
     session: { id: async () => 's1', model: async () => 'root' },
@@ -76,7 +76,7 @@ for (const picked of incident.wave_one_routes) {
     const logs: string[] = [];
     registerSubagentRouting(((event: string, ...args: any[]) => {
       if (event === 'tool.call') hook = args.at(-1);
-    }) as any, { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v4' } as any);
+    }) as any, { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v2_fail_closed' } as any);
     const engine = {
       session: { id: async () => 's1', model: async () => 'root' },
       settings: { read: async () => ({}) },
@@ -149,7 +149,7 @@ test('gated 503 preserves the router warning before the denial notice', async ()
   const logs: string[] = [];
   const warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
   registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
-    { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v4' } as any);
+    { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v2_fail_closed' } as any);
   const engine = {
     session: { id: async () => 's1', model: async () => 'root' },
     settings: { read: async () => ({}) },
@@ -165,7 +165,7 @@ test('gated 503 preserves the router warning before the denial notice', async ()
 test('a plaintext description keeps an encrypted prompt eligible for failure denial', async () => {
   let hook: any;
   registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
-    { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v4' } as any);
+    { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v2_fail_closed' } as any);
   const engine = {
     session: { id: async () => 's1', model: async () => 'root' },
     settings: { read: async () => ({}) },
@@ -178,7 +178,7 @@ test('a plaintext description keeps an encrypted prompt eligible for failure den
   expect(typeof result.deny).toBe('string');
 });
 
-for (const [revision, denied] of [['subagent_orch_v0_router_policies_v3', false], ['subagent_orch_v0_router_policies_v4', true]] as const) {
+for (const [revision, denied] of [['subagent_orch_v0_router_policies_v3', false], ['subagent_orch_v0_router_policies_v2_fail_closed', true]] as const) {
   test(`${revision} handles a stalled hook at the cutoff`, async () => {
     let hook: any;
     let release: (() => void) | undefined;
@@ -210,7 +210,7 @@ test('gated late empty output keeps the original spawn', async () => {
   let hook: any;
   let now = 0;
   registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
-    { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v4' } as any);
+    { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v2_fail_closed' } as any);
   const engine = {
     session: { id: async () => 's1', model: async () => 'root' },
     settings: { read: async () => ({}) },
@@ -223,7 +223,7 @@ test('gated late empty output keeps the original spawn', async () => {
 });
 
 test('native launch options enable revision-gated denial', {
-  options: { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v4' },
+  options: { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v2_fail_closed' },
 }, async ($, on) => {
   mock.clock(on);
   let launched = false;
