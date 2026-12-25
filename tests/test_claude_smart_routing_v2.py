@@ -6577,33 +6577,6 @@ def test_caller_agent_after_skill_keeps_nested_spawn(skill_session, monkeypatch,
     resolve.assert_called_once()
 
 
-@pytest.mark.parametrize("nested", [True, False], ids=["nested", "root"])
-@pytest.mark.parametrize("shape", ["fork", "resume"])
-def test_nested_fork_or_resume_is_never_rerouted(monkeypatch, tmp_path, shape, nested):
-    from ucode import cli
-
-    _enable_hook_session(monkeypatch, tmp_path)
-    monkeypatch.delenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", raising=False)
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
-    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
-    if not nested:
-        payload.pop("agent_id")
-    if shape == "fork":
-        payload["tool_input"]["subagent_type"] = "fork"
-    else:
-        payload["tool_input"].update({"subagent_type": "general-purpose", "resume": "prior-child"})
-    resolve = Mock(return_value=None)
-    monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
-    result = CliRunner().invoke(
-        cli.app,
-        ["claude-router-hook", "route-subagent", "--host", "https://routing.invalid"],
-        input=json.dumps(payload),
-    )
-    assert result.exit_code == 0, result.output
-    assert result.stdout == ("{}" if nested else "")
-    assert resolve.call_count == (0 if nested else 1)
-
-
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
 @pytest.mark.parametrize("shape", ["fork", "resume"])
 @pytest.mark.parametrize("tool_name", ["Agent", "Task"])
@@ -6616,7 +6589,9 @@ def test_nested_fork_or_resume_skips_token_lookup(
     _enable_hook_session(monkeypatch, tmp_path)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1" if orchestrator_on else "0")
     token_lookup = Mock(return_value="token")
+    resolve = Mock(return_value=None)
     monkeypatch.setattr(cli, "_router_hook_token", token_lookup)
+    monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
     payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
     payload["tool_name"] = tool_name
     payload["tool_input"] = (
@@ -6632,39 +6607,40 @@ def test_nested_fork_or_resume_skips_token_lookup(
     assert result.exit_code == 0, result.output
     if orchestrator_on and event == "route-subagent-mod":
         expected = {"deny": orchestrator.NESTED_SPAWN_DENIAL}
-    assert json.loads(result.stdout) == expected
+    assert result.stdout == json.dumps(expected)
     token_lookup.assert_not_called()
+    resolve.assert_not_called()
+    if (
+        event == "route-subagent"
+        and shape == "fork"
+        and tool_name == "Agent"
+        and not orchestrator_on
+    ):
+        for tool_input in ({"subagentType": "fork"}, {"fork": True}):
+            alias_payload = {**payload, "tool_input": tool_input}
+            alias_result = CliRunner().invoke(
+                cli.app,
+                ["claude-router-hook", event, "--host", "https://routing.invalid"],
+                input=json.dumps(alias_payload),
+            )
+            assert alias_result.exit_code == 0, alias_result.output
+            assert alias_result.stdout == "{}"
+            token_lookup.assert_not_called()
+            resolve.assert_not_called()
     payload.pop("agent_id")
     assert v2.installed_skill_refusal(payload, hook_output=True) is None
-
-
-@pytest.mark.parametrize(
-    "tool_input",
-    [
-        {"subagent_type": "fork"},
-        {"subagentType": "fork"},
-        {"fork": True},
-        {"resume": "prior-child"},
-    ],
-    ids=["snake-case", "camel-case", "fork-flag", "resume"],
-)
-def test_nested_fork_shapes_skip_token_lookup(monkeypatch, tmp_path, tool_input):
-    from ucode import cli
-
-    _enable_hook_session(monkeypatch, tmp_path)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    token_lookup = Mock(return_value=None)
-    monkeypatch.setattr(cli, "_router_hook_token", token_lookup)
-    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
-    payload["tool_input"] = tool_input
-    result = CliRunner().invoke(
-        cli.app,
-        ["claude-router-hook", "route-subagent", "--host", "https://routing.invalid"],
-        input=json.dumps(payload),
-    )
-    assert result.exit_code == 0, result.output
-    assert result.stdout == "{}"
-    token_lookup.assert_not_called()
+    if event == "route-subagent" and not orchestrator_on:
+        monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
+        resolve = Mock(return_value=None)
+        monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
+        result = CliRunner().invoke(
+            cli.app,
+            ["claude-router-hook", event, "--host", "https://routing.invalid"],
+            input=json.dumps(payload),
+        )
+        assert result.exit_code == 0, result.output
+        assert result.stdout == ""
+        resolve.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -6699,6 +6675,39 @@ def test_route_validation_event_still_validates(monkeypatch, tmp_path):
     assert json.loads(result.stdout) == {"routing_disabled": False}
     token_lookup.assert_called_once()
     validate.assert_called_once()
+
+
+@pytest.mark.parametrize("tool_name", ["Agent", "Task"])
+def test_nested_spawn_repeat_preflight_denial_is_stable(monkeypatch, tmp_path, tool_name):
+    _enable_hook_session(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
+    payload["tool_name"] = tool_name
+    expected = {"deny": orchestrator.NESTED_SPAWN_DENIAL}
+    assert v2.installed_skill_refusal(payload, hook_output=False) == expected
+    assert v2.installed_skill_refusal(payload, hook_output=False) == expected
+
+
+@pytest.mark.parametrize("shape", ["fork", "resume"])
+def test_nested_non_spawn_fork_or_resume_reaches_resolver(monkeypatch, tmp_path, shape):
+    _enable_hook_session(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
+    payload["tool_name"] = "Other"
+    payload["tool_input"] = {
+        "prompt": "inspect",
+        **({"subagent_type": "fork"} if shape == "fork" else {"resume": "prior-child"}),
+    }
+    resolve = Mock(return_value=None)
+    monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
+    assert v2.installed_skill_refusal(payload, hook_output=False) is None
+    assert (
+        v2.route_claude_subagent(
+            payload, workspace="https://example.com", token="token", available_models=["model"]
+        )
+        is None
+    )
+    resolve.assert_called_once()
 
 
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
