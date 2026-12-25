@@ -1,0 +1,23 @@
+{
+  "skill_spawn": {
+    "task_id": "aafe498f5f755a098"
+  },
+  "nested_spawn": {
+    "session_id": "00000000-0000-4000-8000-000000000001",
+    "agent_id": "aafe498f5f755a098",
+    "message": {
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "call_9a4e7e578edc4513951d38486553729c",
+          "name": "Agent",
+          "input": {
+            "description": "Inspect a parser",
+            "subagent_type": "ug-smart-router:reviewer",
+            "prompt": "Inspect the parser."
+          }
+        }
+      ]
+    }
+  }
+}

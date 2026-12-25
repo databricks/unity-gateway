@@ -131,7 +131,7 @@ The root pytest plugin `fixture_isolation.py` checks every environment key and n
 
 `native_claude/mod_tests/background-wait.test.ts` covers the headless wait, native-limit precedence, authenticated inspection bounds, nested work, lookup failures, cleanup, and interactive child-completion notification forwarding without an inspection or wait override.
 `native_claude/mod_tests/register.test.ts` checks that the hint row shows only tool names while helpers work and clears each activity after completion or failure, including parallel calls and helpers stopped before or after a render, on the one-second refresh without per-tool redraws.
-`native_claude/mod_tests/subagent-routing.test.ts` checks that slow router replies and failures keep the routing spinner visible and release the original tool call.
+`native_claude/mod_tests/subagent-routing.test.ts` checks that slow router replies and failures keep the routing spinner visible and release the original tool call, and that the spawn input is kept and the routed model is applied at agent.spawn. `fixtures/claude_nested_spawn_incident.json` is incident-shaped, redacted from the pr_review_30000281 transcript (agent and tool_use IDs kept). `test_claude_smart_routing_v2.py` reads it directly; `spawn-incident.test.ts` receives it via `test_mod.py`'s `_spawn_incident_fixture`. Both tests also use `fixtures/fork_resume_cases.json` to check predicate behavior.
 The savings tests cover complete accounting when an inspection step is stopped before inference.
 `native_claude/mod_tests/turn-timing.test.ts` checks debug-only completion and incomplete records; savings tests cover stalled completion clocks.
 These use controlled native events and provider responses; they do not measure live model quality or latency.

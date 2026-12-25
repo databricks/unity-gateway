@@ -285,6 +285,7 @@ REVIEW_ROUTER_FAILURE_REASON = (
     "Smart Router could not select a reviewer; the fallback would use this session's root model. "
     "Review the task in this session."
 )
+NESTED_SPAWN_DENIAL = "Delegated agents must do their work directly and cannot spawn another agent."
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -912,21 +913,20 @@ def _scan_transcript(transcript: Path, start: int, cwd: str) -> tuple[int, bool,
             entry = json.loads(line)
         except ValueError:
             continue
-        if (
-            pending is not None
-            and _is_skill_body(entry)
-            and _installed_skill(pending[0], None, cwd)
+        if not installed and (
+            (
+                pending is not None
+                and _is_skill_body(entry)
+                and _installed_skill(pending[0], None, cwd)
+            )
+            or _activates_installed_skill(entry, cwd)
         ):
             installed = True
-        elif _activates_installed_skill(entry, cwd):
-            installed = True
-        elif not caller_agent and _spawns_caller_agent(entry, cwd):
+        if not caller_agent and _spawns_caller_agent(entry, cwd):
             caller_agent = True
         command = _slash_command(entry)
         slash = (command, line_start) if command else None
-        # The skill answer settles the turn everywhere it is read, and a settled
-        # caller-agent answer never changes it, so the scan can stop at the first skill.
-        if installed:
+        if installed and caller_agent:
             return offset, installed, caller_agent
     return (slash[1] if slash else offset), installed, caller_agent
 
@@ -1036,8 +1036,8 @@ def _delegation_state(payload: Mapping[str, Any]) -> tuple[bool, bool]:
 def _read_delegation_state(payload: Mapping[str, Any]) -> tuple[bool, bool]:
     """(installed skill, caller-defined agent) signals for this session's transcript.
 
-    Only bytes appended since the last call are read; the scan stops once the
-    installed-skill signal is found. A signal found on an earlier scan stays settled: the
+    Only bytes appended since the last call are read; the scan stops once both
+    signals are found. A signal found on an earlier scan stays settled: the
     record's flags are merged in, so a later prompt with no new relevant bytes keeps the
     earlier answer. A record is
     trusted only while its transcript keeps the same identity, is no shorter than the
@@ -1080,9 +1080,8 @@ def _read_delegation_state(payload: Mapping[str, Any]) -> tuple[bool, bool]:
             and isinstance(recorded, int)
             and 0 <= recorded <= status.st_size
         )
-        if same and state.get("installed") is True:
-            # The skill answer is settled; the record keeps the caller-agent answer.
-            return (True, _record_marks_caller_agents(state, session))
+        if same and state.get("installed") is True and state.get("caller_agents") is True:
+            return (True, True)
         offset, installed, caller_agent = _scan_transcript(path, recorded if same else 0, cwd)
         if same:
             installed = installed or state.get("installed") is True
@@ -1273,7 +1272,7 @@ def _remember_user_task(payload: dict, *, agent: str) -> bool:
     if path is None:
         return False
     prompt = payload.get("prompt")
-    if not _orchestrating(agent) or not isinstance(prompt, str) or not prompt.strip():
+    if not orchestrating(agent) or not isinstance(prompt, str) or not prompt.strip():
         _remove_state_file(path)
         return False
     if _prompt_claim_digest(payload) is None or not _prompt_route_claimed(payload):
@@ -1312,7 +1311,7 @@ _SPAWNED_TOOL_USES_MAX_ENTRIES = 256
 
 def note_spawn(payload: object, *, agent: str) -> None:
     """Remember an orchestrated spawn's tool_use_id so its completion notice is recognised."""
-    if not isinstance(payload, dict) or payload.get("agent_id") or not _orchestrating(agent):
+    if not isinstance(payload, dict) or payload.get("agent_id") or not orchestrating(agent):
         return
     tool_input = payload.get("tool_input")
     role = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
@@ -1333,7 +1332,7 @@ def note_spawn(payload: object, *, agent: str) -> None:
 
 def note_subagent_start(payload: object, *, agent: str) -> None:
     """Remember a started subagent's agent_id so its <agent-message> hand-back is recognised."""
-    if isinstance(payload, dict) and _orchestrating(agent):
+    if isinstance(payload, dict) and orchestrating(agent):
         _record_spawn_id(payload, payload.get("agent_id"))
 
 
@@ -1533,7 +1532,7 @@ def record_codex_first_prompt_decision(
     its selection — including a failed one — is that conversation's handoff: the prompt
     hook reuses it instead of selecting the same prompt a second time.
     """
-    if not _orchestrating(AGENT_CODEX):
+    if not orchestrating(AGENT_CODEX):
         return
     path = _session_file({"session_id": session_id}, "first-prompt-decision")
     if path is None:
@@ -1755,7 +1754,7 @@ def prompt_route_output(
     """
     if not feature_enabled(agent=agent):
         return None
-    if not _orchestrating(agent):
+    if not orchestrating(agent):
         return None
     task_recorded = _remember_user_task(payload, agent=agent) if agent == AGENT_CLAUDE else True
     # The caller gated on this exact context; re-reading it could disagree.
@@ -1904,7 +1903,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         environment = effective_environment(agent=agent, strict=True)
         brief_environment = environment
     except (OSError, RuntimeError, UnicodeError, ValueError):
-        # Unreadable controls close the gate, as _orchestrating does, and attach nothing.
+        # Unreadable controls close the gate, as orchestrating does, and attach nothing.
         environment = {}
         brief_environment = None
     # One record read serves both the routing gate and the native verdict's
@@ -2005,18 +2004,19 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         raise
 
 
-def _orchestrating(agent: str) -> bool:
+def orchestrating(agent: str) -> bool:
+    """Return the live orchestrator state for this session."""
     state = _SPAWN_STATE.get()
     key = f"orchestrating:{agent}"
     if state is not None and key in state:
         return state[key]
-    result = _read_orchestrating(agent)
+    result = _read_orchestration_state(agent)
     if state is not None:
         state[key] = result
     return result
 
 
-def _read_orchestrating(agent: str) -> bool:
+def _read_orchestration_state(agent: str) -> bool:
     """The session's current orchestrator setting, including the user's session controls.
 
     Every orchestrated path checks this, so a user who turns the orchestrator off gets
@@ -2051,7 +2051,7 @@ def _delegating_turn(payload: dict, agent: str) -> bool:
 
 def _read_delegating_turn(payload: dict, agent: str) -> bool:
     """This turn was routed to a delegated owner while the orchestrator is on."""
-    if not _orchestrating(agent) or (agent == AGENT_CLAUDE and caller_agents_active(payload)):
+    if not orchestrating(agent) or (agent == AGENT_CLAUDE and caller_agents_active(payload)):
         return False
     marker = _delegation_marker(payload)
     if marker is None:
@@ -2838,7 +2838,7 @@ def _record_acceptance_receipt(payload: dict) -> None:
         or not isinstance(role, str)
         or not role.startswith(_OWN_PLUGIN_PREFIX)
         or marker is None
-        or not _orchestrating(AGENT_CLAUDE)
+        or not orchestrating(AGENT_CLAUDE)
     ):
         return
     transcript = payload.get("agent_transcript_path")
@@ -2940,7 +2940,7 @@ def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> d
     if payload.get("agent_id"):
         return None
     evidence, receipts = "", []
-    if agent == AGENT_CLAUDE and _orchestrating(agent):
+    if agent == AGENT_CLAUDE and orchestrating(agent):
         completion = event == "PostToolUse" and payload.get("tool_name") in (
             "Agent",
             "Task",
@@ -3189,7 +3189,7 @@ def clear_session_root_model(payload: dict, *, agent: str) -> None:
 def record_session_root_model(payload: dict, model: str, *, agent: str) -> bool:
     """Record the session's current root model beside its controls."""
     path = _session_file(payload, "root-model")
-    if not _orchestrating(agent):
+    if not orchestrating(agent):
         # A root recorded while the orchestrator was on must not price turns after it
         # is turned off; clear the record, like the remembered task.
         if path is not None:

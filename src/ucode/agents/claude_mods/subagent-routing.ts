@@ -566,6 +566,11 @@ export function promoteBriefRetry(agentId: string | undefined): void {
 // Explorer roles match Python's EXPLORER_SPAWN_ROLES in smart_routing/orchestrator.py; a test pins them
 // equal. A spawn is an explorer only when every role it names is one, as in _is_explorer_spawn.
 export const EXPLORER_SPAWN_ROLES: readonly string[] = ['explorer', 'explore']
+export function isForkOrResume(input: { subagent_type?: unknown; subagentType?: unknown; fork?: unknown; resume?: unknown }): boolean {
+  return input.fork === true || input.subagentType === 'fork' || input.subagent_type === 'fork'
+    || (typeof input.resume === 'string' && input.resume.length > 0)
+}
+
 // Explorers, forks and resumed agents bypass the brief path, so they never send the retry.
 function isRoutedOwnerSpawn(input: Record<string, unknown>): boolean {
   const roles = ['subagent_type', 'agent_type'].flatMap(field => {
@@ -573,7 +578,7 @@ function isRoutedOwnerSpawn(input: Record<string, unknown>): boolean {
     return typeof value === 'string' && value.trim() ? [value.split(':').pop()!.trim().toLowerCase()] : []
   })
   const explorer = roles.length > 0 && roles.every(role => EXPLORER_SPAWN_ROLES.includes(role))
-  return !explorer && input.subagent_type !== 'fork' && !input.resume
+  return !explorer && !isForkOrResume(input)
 }
 // The reply each batch is drawn above.
 const anchors = new Map<string, string[]>()
@@ -643,7 +648,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
-  if (!command.length || e.subagent_type === 'fork' || e.resume) return
+  if (!command.length || (!e.agentId && isForkOrResume(e))) return
   const budgetStart = await now($)
   await routing.waitForRoot?.($)
   // Reserve the call before another waiter can resume.
@@ -737,8 +742,13 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     // A pick is applied only if it arrives inside the spawn's budget. A call with no start clock
     // cannot check arrival, so its pick is kept.
     const late = budgetStart !== undefined && await routeWindowEnded($, budgetStart)
+    const nestedForkOrResume = Boolean(agentId) && isForkOrResume(input)
     // An empty response means routing is disabled or no model could be selected.
-    const parsed = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    let parsedValue
+    try { parsedValue = result.stdout.trim() ? JSON.parse(result.stdout) : undefined }
+    catch (error) { if (!nestedForkOrResume) throw error }
+    // A nested fork/resume keeps its inherited model; only a refusal applies to it.
+    const parsed = nestedForkOrResume && typeof parsedValue?.deny !== 'string' ? undefined : parsedValue
     const lateRefusal = typeof parsed?.deny === 'string' && parsed.deny
     route = late && !lateRefusal ? undefined : parsed
     // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
@@ -752,7 +762,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
       if (warning) $.ui.log(warning[0])
       // The hook got no routing time, so it only marked the call.
-      else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS) $.ui.log(FALLBACK_LOG)
+      else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS
+          && !nestedForkOrResume) $.ui.log(FALLBACK_LOG)
     }
     if (route !== undefined && (
         typeof route?.model !== 'string' || !route.model ||
@@ -943,7 +954,7 @@ export const registerSubagentRouting = (
   })
 
   on('agent.spawn', async ($, e, next) => {
-    const route = e.resume ? undefined : records.get(e.tool_use_id)
+    const route = e.resume || isForkOrResume(e) ? undefined : records.get(e.tool_use_id)
     // The task shows the spawn description, so the routed label is set here — after the
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.

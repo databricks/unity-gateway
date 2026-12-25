@@ -1315,22 +1315,50 @@ def validate_claude_model_list(
     )
 
 
-def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
-    """The refusal for a spawn of a UG routed agent that an installed skill directs, or None.
+def _refusal(reason: str, hook_output: bool) -> dict:
+    return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
 
-    The native mod takes a refusal as its deny field; the PreToolUse hook as its decision.
-    """
-    if not _denied_by_installed_skill(payload):
-        return None
-    if not hook_output:
-        return {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL,
-        }
-    }
+
+def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
+    if (
+        payload.get("agent_id")
+        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        and orchestrator.orchestrating(AGENT_CLAUDE)
+        and not orchestrator.caller_agents_active(payload)
+    ):
+        return _refusal(orchestrator.NESTED_SPAWN_DENIAL, hook_output)
+    return None
+
+
+def _nested_fork_or_resume(payload: dict) -> bool:
+    tool_input = payload.get("tool_input")
+    return bool(
+        payload.get("agent_id")
+        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        and isinstance(tool_input, dict)
+        and (
+            tool_input.get("fork") is True
+            or tool_input.get("subagentType") == "fork"
+            or tool_input.get("subagent_type") == "fork"
+            or (isinstance(resume := tool_input.get("resume"), str) and bool(resume))
+        )
+    )
+
+
+def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
+    """Return a refusal or {} for a child fork/resume pass-through before token lookup."""
+    refusal = _nested_spawn_refusal(payload, hook_output=hook_output)
+    if refusal is not None:
+        if not hook_output:
+            note_mod_attempt(payload)
+        return refusal
+    if _denied_by_installed_skill(payload):
+        return _refusal(orchestrator.INSTALLED_SKILL_SPAWN_DENIAL, hook_output)
+    if _nested_fork_or_resume(payload):
+        if not hook_output:
+            note_mod_attempt(payload)
+        return {}
+    return None
 
 
 def _denied_by_installed_skill(payload: dict) -> bool:
@@ -1529,7 +1557,7 @@ def _route_claude_subagent(
                 decline = None
             if decline:
                 return complete(
-                    orchestrator.deny_output(decline) if hook_output else {"deny": decline},
+                    _refusal(decline, hook_output),
                     refusal=True,
                 )
             tool_input = payload.get("tool_input")
@@ -1648,7 +1676,7 @@ def _route_claude_subagent(
             explanation, decision_id = audited[0]
     if decline:
         return complete(
-            orchestrator.deny_output(decline) if hook_output else {"deny": decline},
+            _refusal(decline, hook_output),
             refusal=True,
         )
     if hook_output:
