@@ -644,7 +644,7 @@ export function routeIo($: any) {
 }
 
 function refusalOnly(parsedValue: unknown): Record<string, unknown> | undefined {
-  return isObject(parsedValue) && typeof parsedValue.deny === 'string' ? parsedValue : undefined
+  return isObject(parsedValue) && typeof parsedValue.deny === 'string' ? { deny: parsedValue.deny } : undefined
 }
 
 // Route each call once without altering the input auto mode may have reviewed.
