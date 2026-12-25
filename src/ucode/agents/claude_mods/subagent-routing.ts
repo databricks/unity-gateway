@@ -566,6 +566,10 @@ export function promoteBriefRetry(agentId: string | undefined): void {
 // Explorer roles match Python's EXPLORER_SPAWN_ROLES in smart_routing/orchestrator.py; a test pins them
 // equal. A spawn is an explorer only when every role it names is one, as in _is_explorer_spawn.
 export const EXPLORER_SPAWN_ROLES: readonly string[] = ['explorer', 'explore']
+function isForkOrResume(input: { subagent_type?: unknown; subagentType?: unknown; fork?: unknown; resume?: unknown }): boolean {
+  return input.fork === true || input.subagentType === 'fork' || input.subagent_type === 'fork' || Boolean(input.resume)
+}
+
 // Explorers, forks and resumed agents bypass the brief path, so they never send the retry.
 function isRoutedOwnerSpawn(input: Record<string, unknown>): boolean {
   const roles = ['subagent_type', 'agent_type'].flatMap(field => {
@@ -573,7 +577,7 @@ function isRoutedOwnerSpawn(input: Record<string, unknown>): boolean {
     return typeof value === 'string' && value.trim() ? [value.split(':').pop()!.trim().toLowerCase()] : []
   })
   const explorer = roles.length > 0 && roles.every(role => EXPLORER_SPAWN_ROLES.includes(role))
-  return !explorer && input.subagent_type !== 'fork' && !input.resume
+  return !explorer && !isForkOrResume(input)
 }
 // The reply each batch is drawn above.
 const anchors = new Map<string, string[]>()
@@ -643,7 +647,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
-  if (!command.length || (!e.agentId && (e.subagent_type === 'fork' || e.resume))) return
+  if (!command.length || (!e.agentId && isForkOrResume(e))) return
   const budgetStart = await now($)
   await routing.waitForRoot?.($)
   // Reserve the call before another waiter can resume.
@@ -739,8 +743,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const late = budgetStart !== undefined && await routeWindowEnded($, budgetStart)
     // An empty response means routing is disabled or no model could be selected.
     const parsedValue = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
-    const parsed = parsedValue && typeof parsedValue === 'object' && !Array.isArray(parsedValue)
-      && Object.keys(parsedValue).length === 0 ? undefined : parsedValue
+    const noDecision = agentId && isForkOrResume(input) && parsedValue
+      && typeof parsedValue === 'object' && !Array.isArray(parsedValue) && Object.keys(parsedValue).length === 0
+    const parsed = noDecision ? undefined : parsedValue
     const lateRefusal = typeof parsed?.deny === 'string' && parsed.deny
     route = late && !lateRefusal ? undefined : parsed
     // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
@@ -830,7 +835,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
         const retry = isRoutedOwnerSpawn(input) && briefRetry.has(step.agentId ?? '')
         await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId }, retry)
         const record = records.get(call.id)
-        if (!record) return
+        if (!record || isForkOrResume(input)) return
         const brief = record.prompt
         const label = { ...input, description: heading(record) }
         let changed = label
@@ -945,7 +950,7 @@ export const registerSubagentRouting = (
   })
 
   on('agent.spawn', async ($, e, next) => {
-    const route = (e.resume || e.fork === true || e.subagentType === 'fork' || e.subagent_type === 'fork') ? undefined : records.get(e.tool_use_id)
+    const route = isForkOrResume(e) ? undefined : records.get(e.tool_use_id)
     // The task shows the spawn description, so the routed label is set here — after the
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.

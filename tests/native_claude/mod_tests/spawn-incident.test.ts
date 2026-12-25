@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing';
-import { registerSubagentRouting } from '../hooks/subagent-routing.ts';
+import { registerSubagentRouting, routeAgentStream } from '../hooks/subagent-routing.ts';
 import { incident, nestedSpawnDenial, refusals } from './spawn-incident-fixture.ts';
 
 // Incident-shaped, redacted from the pr_review_30000281 transcript (agent and tool_use IDs kept).
@@ -57,19 +57,27 @@ for (const shape of ['fork', 'resume'] as const) {
 }
 
 for (const shape of ['fork', 'resume'] as const) {
-  test(`tool.call preserves the nested ${shape} input after a router pick`, async () => {
-    const { hook, engine } = routingHarness(async () => ({
-      exitCode: 0, stdout: JSON.stringify({ model: 'other-model', rationale: 'picked' }), stderr: '',
-    }));
-    const input = { tool: 'Agent', tool_use_id: `keep-${shape}`, prompt: 'inspect', agentId: incident.agent_id,
+  test(`stream keeps a nested ${shape} input unchanged after a router pick`, async () => {
+    let requests = 0;
+    const { engine } = routingHarness(async (_, init) => {
+      requests++;
+      expect(JSON.parse(init.stdin).agent_id).toBe(incident.agent_id);
+      return { exitCode: 0, stdout: JSON.stringify({ model: 'other-model', rationale: 'picked' }), stderr: '' };
+    });
+    const input = { prompt: 'inspect', description: 'Inspect',
       ...(shape === 'fork' ? { subagent_type: 'fork' } : { subagent_type: 'general-purpose', resume: 'prior-child' }) };
-    let launched: any;
-    const result = await hook(engine, input, async (next: any) => { launched = next ?? input; return { result: 'launched' }; });
-    expect(result).toEqual({ result: 'launched' });
-    expect(launched).toEqual(input);
+    async function* source() {
+      yield { kind: 'tool', index: 0, id: `stream-${shape}`, name: 'Agent' };
+      yield { kind: 'input', index: 0, json: JSON.stringify(input) };
+      yield { kind: 'stop' };
+    }
+    const chunks: any[] = [];
+    for await (const chunk of routeAgentStream({ ...engine, reviewableSpawn: async () => true },
+      { agentId: incident.agent_id }, source())) chunks.push(chunk);
+    expect(requests).toBe(1);
+    expect(JSON.parse(chunks.find(chunk => chunk.kind === 'input').json)).toEqual(input);
   });
 }
-
 
 for (const shape of ['fork', 'resume'] as const) {
   for (const nested of [false, true]) {
@@ -111,6 +119,15 @@ for (const shape of ['fork', 'resume'] as const) {
     expect(logs).toEqual([]);
   });
 }
+
+test('a root empty object still logs an invalid routing response', async () => {
+  const logs: string[] = [];
+  const { hook, engine } = routingHarness(async () => ({ exitCode: 0, stdout: '{}', stderr: '' }));
+  engine.ui.log = (text: string) => { logs.push(text); };
+  const input = { tool: 'Agent', tool_use_id: 'empty-root', subagent_type: 'general-purpose', prompt: 'inspect' };
+  expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+  expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
+});
 
 test('a non-empty invalid routing response still logs a warning', async () => {
   const logs: string[] = [];

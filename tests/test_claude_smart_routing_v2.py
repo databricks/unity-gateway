@@ -6624,6 +6624,28 @@ def test_nested_fork_or_resume_is_never_rerouted(monkeypatch, tmp_path, shape, n
     assert resolve.call_count == (0 if nested else 1)
 
 
+@pytest.mark.parametrize("shape", ["fork", "resume"])
+def test_non_spawn_child_fork_or_resume_is_not_skipped(monkeypatch, tmp_path, shape):
+    _enable_hook_session(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
+    payload["tool_name"] = "Other"
+    payload["tool_input"] = {
+        "prompt": "inspect",
+        **({"subagent_type": "fork"} if shape == "fork" else {"resume": "prior-child"}),
+    }
+    resolve = Mock(return_value=None)
+    monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
+    assert v2.installed_skill_refusal(payload, hook_output=False) is None
+    assert (
+        v2.route_claude_subagent(
+            payload, workspace="https://example.com", token="token", available_models=["model"]
+        )
+        is None
+    )
+    resolve.assert_called_once()
+
+
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
 @pytest.mark.parametrize("shape", ["fork", "resume"])
 @pytest.mark.parametrize("tool_name", ["Agent", "Task"])

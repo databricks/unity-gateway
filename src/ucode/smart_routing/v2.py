@@ -1330,8 +1330,18 @@ def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
     return None
 
 
+def _nested_fork_or_resume(payload: dict) -> bool:
+    tool_input = payload.get("tool_input")
+    return bool(
+        payload.get("agent_id")
+        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        and isinstance(tool_input, dict)
+        and (tool_input.get("subagent_type") == "fork" or tool_input.get("resume"))
+    )
+
+
 def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
-    """Refuse nested spawns or UG agents directed by an installed skill before token lookup."""
+    """Return a refusal or {} for a child fork/resume pass-through before token lookup."""
     refusal = _nested_spawn_refusal(payload, hook_output=hook_output)
     if refusal is not None:
         if not hook_output:
@@ -1339,13 +1349,7 @@ def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
         return refusal
     if _denied_by_installed_skill(payload):
         return _refusal(orchestrator.INSTALLED_SKILL_SPAWN_DENIAL, hook_output)
-    tool_input = payload.get("tool_input")
-    if (
-        payload.get("agent_id")
-        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
-        and isinstance(tool_input, dict)
-        and (tool_input.get("subagent_type") == "fork" or tool_input.get("resume"))
-    ):
+    if _nested_fork_or_resume(payload):
         if not hook_output:
             note_mod_attempt(payload)
         return {}
@@ -1424,12 +1428,7 @@ def _route_claude_subagent(
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
     notice, for hooks that earlier UG versions persisted in settings files.
     """
-    tool_input = payload.get("tool_input")
-    if (
-        payload.get("agent_id")
-        and isinstance(tool_input, dict)
-        and (tool_input.get("subagent_type") == "fork" or tool_input.get("resume"))
-    ):
+    if _nested_fork_or_resume(payload):
         # A child fork or resume that passed the refusal check keeps its inherited model.
         return None
     started = time.monotonic()
