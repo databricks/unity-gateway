@@ -6521,6 +6521,45 @@ def test_nested_spawn_refusal_marks_native_attempt(
     assert orchestrator.consume_mod_route(payload) is marked
 
 
+def test_nested_spawn_is_preserved_when_caller_agents_are_active(monkeypatch, tmp_path):
+    _enable_hook_session(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    agents = tmp_path / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "custom-reviewer.md").write_text("Review changes.")
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        json.dumps(
+            {
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "name": "Agent",
+                            "input": {"subagent_type": "custom-reviewer"},
+                        }
+                    ]
+                }
+            }
+        )
+        + "\n"
+    )
+    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
+    payload.update({"cwd": str(tmp_path), "transcript_path": str(transcript)})
+    payload["tool_input"]["subagent_type"] = "general-purpose"
+    resolve = Mock(return_value=None)
+    monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
+    assert orchestrator.caller_agents_active(payload)
+    assert v2.installed_skill_refusal(payload, hook_output=False) is None
+    assert (
+        v2.route_claude_subagent(
+            payload, workspace="https://example.com", token="token", available_models=["model"]
+        )
+        is None
+    )
+    resolve.assert_called_once()
+
+
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
 def test_nested_spawn_is_denied_before_token_lookup(monkeypatch, tmp_path, event):
     from ucode import cli
@@ -6546,31 +6585,33 @@ def test_nested_spawn_is_denied_before_token_lookup(monkeypatch, tmp_path, event
     token_lookup.assert_not_called()
 
 
-def test_nested_spawn_routes_when_orchestrator_is_off(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "environment,session,denied",
+    [("1", None, True), ("0", None, False), ("1", "0", False), ("0", "1", True)],
+    ids=["incident", "env-off", "session-off", "session-on"],
+)
+def test_nested_spawn_follows_orchestrator_controls(
+    monkeypatch, tmp_path, environment, session, denied
+):
     _enable_hook_session(monkeypatch, tmp_path)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", environment)
+    if session is not None:
+        (tmp_path / "session.env").write_text(
+            json.dumps({"ENABLE_SMART_ROUTER_ORCHESTRATOR": session})
+        )
     payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
     payload["tool_input"]["subagent_type"] = "general-purpose"
     resolve = Mock(return_value=None)
     monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
-    assert v2.installed_skill_refusal(payload, hook_output=False) is None
+    expected = {"deny": orchestrator.NESTED_SPAWN_DENIAL} if denied else None
+    assert v2.installed_skill_refusal(payload, hook_output=False) == expected
     assert (
         v2.route_claude_subagent(
             payload, workspace="https://example.com", token="token", available_models=["model"]
         )
-        is None
+        == expected
     )
-    resolve.assert_called_once()
-
-
-def test_nested_general_purpose_spawn_denied_when_orchestrator_on(monkeypatch, tmp_path):
-    _enable_hook_session(monkeypatch, tmp_path)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
-    payload["tool_input"]["subagent_type"] = "general-purpose"
-    result = v2.installed_skill_refusal(payload, hook_output=False)
-    assert result is not None
-    assert result == {"deny": orchestrator.NESTED_SPAWN_DENIAL}
+    assert resolve.call_count == (0 if denied else 1)
 
 
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
@@ -6592,32 +6633,3 @@ def test_nested_spawn_hook_is_empty_when_routing_off(monkeypatch, tmp_path, even
     assert result.exit_code == 0
     assert result.stdout == ""
     token_lookup.assert_not_called()
-
-
-def test_nested_spawn_routes_when_session_orchestrator_is_off(monkeypatch, tmp_path):
-    _enable_hook_session(monkeypatch, tmp_path)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-    (tmp_path / "session.env").write_text(json.dumps({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "0"}))
-    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
-    payload["tool_input"]["subagent_type"] = "general-purpose"
-    resolve = Mock(return_value=None)
-    monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
-    assert v2.installed_skill_refusal(payload, hook_output=False) is None
-    assert (
-        v2.route_claude_subagent(
-            payload, workspace="https://example.com", token="token", available_models=["model"]
-        )
-        is None
-    )
-    resolve.assert_called_once()
-
-
-def test_nested_spawn_denied_when_session_orchestrator_is_on(monkeypatch, tmp_path):
-    _enable_hook_session(monkeypatch, tmp_path)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    (tmp_path / "session.env").write_text(json.dumps({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"}))
-    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
-    payload["tool_input"]["subagent_type"] = "general-purpose"
-    result = v2.installed_skill_refusal(payload, hook_output=False)
-    assert result is not None
-    assert result == {"deny": orchestrator.NESTED_SPAWN_DENIAL}

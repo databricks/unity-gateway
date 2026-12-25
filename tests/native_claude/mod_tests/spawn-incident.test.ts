@@ -11,7 +11,11 @@ test('a captured nested spawn honors the hook denial', async () => {
   const engine = {
     session: { id: async () => 's1', model: async () => 'root' },
     settings: { read: async () => ({}) },
-    process: { run: async () => {
+    process: { run: async (_: unknown, init: { stdin: string }) => {
+      const request = JSON.parse(init.stdin);
+      expect(request.agent_id).toBe(incident.agent_id);
+      expect(request.tool_use_id).toBe(incident.tool_use_id);
+      expect(request.tool_input).toEqual(incident.tool_input);
       return { exitCode: 0, stdout: JSON.stringify({ deny: 'nested spawn denied' }), stderr: '' };
     } },
     clock: { now: () => 0, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },

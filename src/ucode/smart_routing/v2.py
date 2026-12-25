@@ -1324,6 +1324,7 @@ def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
         payload.get("agent_id")
         and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
         and orchestrator.orchestrating(AGENT_CLAUDE)
+        and not orchestrator.caller_agents_active(payload)
     ):
         return _refusal(orchestrator.NESTED_SPAWN_DENIAL, hook_output)
     return None
