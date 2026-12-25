@@ -236,14 +236,14 @@ function Invoke-Action($action, $argsList) {
                 try {
                     while (-not $hasFocus) {
                         try {
-                            if (-not $script:composer) {
-                                $windows = @(Get-Windows)
-                                $editCondition = [Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
-                                $editCount = 0
-                                foreach ($window in $windows) { $editCount += $window.FindAll([Windows.Automation.TreeScope]::Subtree, $editCondition).Count }
-                                if ($editCount -eq 1) {
-                                    $script:composer = Find-Target $windows 'ControlType.Edit' $script:composerName $false
-                                }
+                            $windows = @(Get-Windows)
+                            $editCondition = [Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+                            $editCount = 0
+                            foreach ($window in $windows) { $editCount += $window.FindAll([Windows.Automation.TreeScope]::Subtree, $editCondition).Count }
+                            $current = if ($editCount -eq 1) { Find-Target $windows 'ControlType.Edit' $script:composerName $false } else { $null }
+                            if ($current -and (-not $script:composer -or (($current.GetRuntimeId() -join ',') -ne ($script:composer.GetRuntimeId() -join ',')))) {
+                                # Only switch when the clicked edit is no longer the sole matching control.
+                                $script:composer = $current
                             }
                             if ($script:composer) {
                                 $hasFocus = $script:composer.Current.HasKeyboardFocus
