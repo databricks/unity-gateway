@@ -342,6 +342,11 @@ def test_record_root_model_cli_writes_the_readers_record(tmp_path, monkeypatch, 
         assert orchestrator._session_root_model(payload, agent) == "system.ai.claude-opus-4-8"
 
 
+def _env_without_safe_path():
+    # PYTHONSAFEPATH would stop the cwd from shadowing the stdlib, so the without -P cases would pass for the wrong reason.
+    return {key: value for key, value in os.environ.items() if key != "PYTHONSAFEPATH"}
+
+
 def _project_shadowing_stdlib(tmp_path):
     project = tmp_path / "project"
     (project / "types").mkdir(parents=True)
@@ -377,6 +382,7 @@ def test_launcher_python_commands_ignore_project_packages_that_shadow_stdlib(
     result = subprocess.run(
         [*argv, "--help"],
         cwd=_project_shadowing_stdlib(tmp_path),
+        env=_env_without_safe_path(),
         capture_output=True,
         text=True,
         timeout=60,
@@ -411,7 +417,7 @@ def test_claude_mod_python_commands_ignore_project_packages_that_shadow_stdlib(t
             cwd=project,
             input=json.dumps({"session_id": "s1"}),
             env={
-                **os.environ,
+                **_env_without_safe_path(),
                 "SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0",
                 session_env.SESSION_ENV_VAR: str(controls),
             },
