@@ -1,0 +1,82 @@
+# Copy beside azure-pipelines.yml in your skills repository.
+parameters:
+  - name: publisherCommit
+    type: string
+  - name: requirementsFile
+    type: string
+    default: pipelines/publisher-requirements.lock
+  - name: mappingFile
+    type: string
+    default: skills.yaml
+  - name: dryRun
+    type: boolean
+    default: true
+
+steps:
+  - checkout: self
+    persistCredentials: false
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: '3.12'
+  - bash: |
+      set -euo pipefail
+      if [[ ! "$PUBLISHER_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+        echo 'publisherCommit must be a reviewed 40-character commit SHA' >&2
+        exit 1
+      fi
+      git init "$PUBLISHER_ROOT"
+      git -C "$PUBLISHER_ROOT" remote add origin https://github.com/databricks/unity-gateway.git
+      git -C "$PUBLISHER_ROOT" fetch --filter=blob:none --no-tags origin refs/heads/main
+      if ! git -C "$PUBLISHER_ROOT" merge-base --is-ancestor "$PUBLISHER_COMMIT" FETCH_HEAD; then
+        echo "Publisher commit is not reachable from upstream main" >&2
+        exit 1
+      fi
+      git -C "$PUBLISHER_ROOT" checkout --detach "$PUBLISHER_COMMIT"
+      if ! grep -Fxq "# Publisher commit: $PUBLISHER_COMMIT" "$SOURCE_DIRECTORY/$REQUIREMENTS_FILE"; then
+        echo 'Dependency lock does not match publisherCommit; review and update both together' >&2
+        exit 1
+      fi
+      python -m venv "$PUBLISHER_ROOT/venv"
+      "$PUBLISHER_ROOT/venv/bin/python" -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: \
+        -r "$SOURCE_DIRECTORY/$REQUIREMENTS_FILE"
+    displayName: Install pinned skills publisher
+    env:
+      SOURCE_DIRECTORY: $(Build.SourcesDirectory)
+      REQUIREMENTS_FILE: ${{ parameters.requirementsFile }}
+      PUBLISHER_COMMIT: ${{ parameters.publisherCommit }}
+      PUBLISHER_ROOT: $(Agent.TempDirectory)/skills-publisher-$(System.JobId)
+  - bash: |
+      set -euo pipefail
+      if [[ "$DRY_RUN" != true ]]; then
+        for name in DATABRICKS_HOST DATABRICKS_CLIENT_ID DATABRICKS_CLIENT_SECRET; do
+          value="${!name:-}"
+          case "$value" in
+            ""|\$\(*\)) echo "Missing pipeline variable: $name" >&2; exit 1 ;;
+          esac
+        done
+      fi
+      mkdir -p "$REPORT_DIRECTORY"
+      trap 'if [[ -f "$REPORT_DIRECTORY/report.json" ]]; then echo "##vso[task.setvariable variable=PublisherReportReady]true"; fi' EXIT
+      args=(--source-directory "$SOURCE_DIRECTORY" --mapping-file "$MAPPING_FILE"
+        --report "$REPORT_DIRECTORY/report.json")
+      if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
+      "$PUBLISHER_ROOT/venv/bin/python" \
+        "$PUBLISHER_ROOT/actions/publish-skills/publish.py" "${args[@]}"
+    displayName: Validate or publish skills
+    env:
+      SOURCE_DIRECTORY: $(Build.SourcesDirectory)
+      PUBLISHER_ROOT: $(Agent.TempDirectory)/skills-publisher-$(System.JobId)
+      REPORT_DIRECTORY: $(Agent.TempDirectory)/skills-report-$(System.JobId)
+      MAPPING_FILE: ${{ parameters.mappingFile }}
+      DRY_RUN: ${{ convertToJson(parameters.dryRun) }}
+      ${{ if eq(parameters.dryRun, false) }}:
+        DATABRICKS_AUTH_TYPE: oauth-m2m
+        DATABRICKS_HOST: $(DATABRICKS_HOST)
+        DATABRICKS_CLIENT_ID: $(DATABRICKS_CLIENT_ID)
+        DATABRICKS_CLIENT_SECRET: $(DATABRICKS_CLIENT_SECRET)
+  - task: PublishPipelineArtifact@1
+    condition: and(succeededOrFailed(), eq(variables['PublisherReportReady'], 'true'))
+    inputs:
+      targetPath: $(Agent.TempDirectory)/skills-report-$(System.JobId)
+      artifact: skills-report-$(System.JobId)
+    displayName: Save publisher report
