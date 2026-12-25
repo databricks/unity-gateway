@@ -4,6 +4,10 @@ import { incident, nestedSpawnDenial, refusals } from './spawn-incident-fixture.
 
 // Incident-shaped, redacted from the pr_review_30000281 transcript (agent and tool_use IDs kept).
 
+function inputForShape(shape: 'fork' | 'resume') {
+  return shape === 'fork' ? { subagent_type: 'fork' } : { subagent_type: 'general-purpose', resume: 'prior-child' };
+}
+
 function routingHarness(run: (_command: unknown, init: { stdin: string }) => Promise<{ exitCode: number; stdout: string; stderr: string }>) {
   let hook: any;
   const handlers: Record<string, any> = {};
@@ -50,7 +54,7 @@ for (const shape of ['fork', 'resume'] as const) {
       });
       const input = { tool: 'Agent', tool_use_id: `${shape}-${nested}`, prompt: 'inspect',
         ...(nested ? { agentId: incident.agent_id } : {}),
-        ...(shape === 'fork' ? { subagent_type: 'fork' } : { subagent_type: 'general-purpose', resume: 'prior-child' }) };
+        ...inputForShape(shape) };
       const result = await hook(engine, input, async () => ({ result: 'launched' }));
       expect(requests).toBe(nested ? 1 : 0);
       expect(result).toEqual(nested ? { deny: 'nested spawn denied' } : { result: 'launched' });
@@ -69,7 +73,7 @@ for (const shape of ['fork', 'resume'] as const) {
         return { exitCode: 0, stdout: JSON.stringify({ model: 'other-model', rationale: 'picked' }), stderr: '' };
       });
       const input = { prompt: 'inspect', description: 'Inspect', ...(nested ? {} : { model: 'inherited-model' }),
-        ...(shape === 'fork' ? { subagent_type: 'fork' } : { subagent_type: 'general-purpose', resume: 'prior-child' }) };
+        ...inputForShape(shape) };
       async function* source() {
         yield { kind: 'tool', index: 0, id: `stream-${shape}-${nested}`, name: 'Agent' };
         yield { kind: 'input', index: 0, json: JSON.stringify(input) };
@@ -120,7 +124,7 @@ for (const shape of ['fork', 'resume'] as const) {
       stdout: JSON.stringify({ model: 'other-model', rationale: 'picked', prompt: 'Parent task\n\nParent note: inspect' }) }));
     const id = `nested-pick-${shape}`;
     const input = { prompt: 'inspect', description: 'Inspect',
-      ...(shape === 'fork' ? { subagent_type: 'fork' } : { subagent_type: 'general-purpose', resume: 'prior-child' }) };
+      ...inputForShape(shape) };
     async function* source() {
       yield { kind: 'tool', index: 0, id, name: 'Agent' };
       yield { kind: 'input', index: 0, json: JSON.stringify(input) };
@@ -151,30 +155,20 @@ for (const shape of ['fork', 'resume'] as const) {
 }
 
 for (const shape of ['fork', 'resume'] as const) {
-  test(`nested ${shape} treats an empty object as no routing decision`, async () => {
-    const logs: string[] = [];
-    const { hook, engine } = routingHarness(async () => ({ exitCode: 0, stdout: '{}', stderr: '' }));
-    engine.ui.log = (text: string) => { logs.push(text); };
-    const input = { tool: 'Agent', tool_use_id: `empty-${shape}`, agentId: incident.agent_id, prompt: 'inspect',
-      ...(shape === 'fork' ? { subagent_type: 'fork' } : { subagent_type: 'general-purpose', resume: 'prior-child' }) };
-    expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
-    expect(logs).toEqual([]);
-  });
-}
-
-for (const shape of ['fork', 'resume'] as const) {
-  test(`nested ${shape} keeps a timely pass-through silent with only marker budget`, async () => {
-    const logs: string[] = [];
-    const { hook, engine } = routingHarness(async () => ({ exitCode: 0, stdout: '{}', stderr: '' }));
-    let now = 0;
-    engine.clock.now = () => now;
-    engine.settings.read = async () => { now = 8200; return {}; };
-    engine.ui.log = (text: string) => { logs.push(text); };
-    const input = { tool: 'Agent', tool_use_id: `low-budget-${shape}`, agentId: incident.agent_id, prompt: 'inspect',
-      ...(shape === 'fork' ? { subagent_type: 'fork' } : { subagent_type: 'general-purpose', resume: 'prior-child' }) };
-    expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
-    expect(logs).toEqual([]);
-  });
+  for (const lowBudget of [false, true]) {
+    test(`nested ${shape} treats an empty object as a silent pass-through (${lowBudget ? 'marker' : 'normal'} budget)`, async () => {
+      const logs: string[] = [];
+      const { hook, engine } = routingHarness(async () => ({ exitCode: 0, stdout: '{}', stderr: '' }));
+      let now = 0;
+      engine.clock.now = () => now;
+      if (lowBudget) engine.settings.read = async () => { now = 8200; return {}; };
+      engine.ui.log = (text: string) => { logs.push(text); };
+      const input = { tool: 'Agent', tool_use_id: `empty-${shape}-${lowBudget}`, agentId: incident.agent_id,
+        prompt: 'inspect', ...inputForShape(shape) };
+      expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+      expect(logs).toEqual([]);
+    });
+  }
 
   for (const response of ['empty', 'invalid'] as const) {
     test(`nested ${shape} keeps its inherited model on ${response} output`, async () => {
@@ -184,7 +178,7 @@ for (const shape of ['fork', 'resume'] as const) {
       engine.ui.log = (text: string) => { logs.push(text); };
       const id = `${response}-${shape}`;
       const input = { tool: 'Agent', tool_use_id: id, agentId: incident.agent_id, prompt: 'inspect',
-        ...(shape === 'fork' ? { subagent_type: 'fork' } : { subagent_type: 'general-purpose', resume: 'prior-child' }) };
+        ...inputForShape(shape) };
       let spawned: any;
       const result = await hook(engine, input, async () => {
         await handlers.spawn(engine, { tool_use_id: id, parentAgentId: incident.agent_id, parentModel: 'parent-model',

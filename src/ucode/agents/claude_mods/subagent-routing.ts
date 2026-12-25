@@ -744,7 +744,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     // An empty response means routing is disabled or no model could be selected.
     const parsedValue = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
     // A nested fork/resume keeps its inherited model; only a refusal applies to it.
-    const parsed = agentId && isForkOrResume(input) && typeof parsedValue?.deny !== 'string' ? undefined : parsedValue
+    const nestedForkOrResume = Boolean(agentId) && isForkOrResume(input)
+    const parsed = nestedForkOrResume && typeof parsedValue?.deny !== 'string' ? undefined : parsedValue
     const lateRefusal = typeof parsed?.deny === 'string' && parsed.deny
     route = late && !lateRefusal ? undefined : parsed
     // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
@@ -759,7 +760,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       if (warning) $.ui.log(warning[0])
       // The hook got no routing time, so it only marked the call.
       else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS
-          && !(agentId && isForkOrResume(input))) $.ui.log(FALLBACK_LOG)
+          && !nestedForkOrResume) $.ui.log(FALLBACK_LOG)
     }
     if (route !== undefined && (
         typeof route?.model !== 'string' || !route.model ||
@@ -835,7 +836,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
         const retry = isRoutedOwnerSpawn(input) && briefRetry.has(step.agentId ?? '')
         await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId }, retry)
         const record = records.get(call.id)
-        if (!record || isForkOrResume(input)) return
+        if (!record) return
         const brief = record.prompt
         const label = { ...input, description: heading(record) }
         let changed = label

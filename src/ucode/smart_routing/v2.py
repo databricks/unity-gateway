@@ -1336,7 +1336,12 @@ def _nested_fork_or_resume(payload: dict) -> bool:
         payload.get("agent_id")
         and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
         and isinstance(tool_input, dict)
-        and (tool_input.get("subagent_type") == "fork" or tool_input.get("resume"))
+        and (
+            tool_input.get("fork") is True
+            or tool_input.get("subagentType") == "fork"
+            or tool_input.get("subagent_type") == "fork"
+            or tool_input.get("resume")
+        )
     )
 
 

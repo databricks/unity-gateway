@@ -6680,6 +6680,50 @@ def test_nested_fork_or_resume_skips_token_lookup(
     assert v2.installed_skill_refusal(payload, hook_output=True) is None
 
 
+@pytest.mark.parametrize(
+    "tool_input",
+    [
+        {"subagent_type": "fork"},
+        {"subagentType": "fork"},
+        {"fork": True},
+        {"resume": "prior-child"},
+    ],
+    ids=["snake-case", "camel-case", "fork-flag", "resume"],
+)
+def test_nested_fork_shapes_skip_token_lookup(monkeypatch, tmp_path, tool_input):
+    from ucode import cli
+
+    _enable_hook_session(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    token_lookup = Mock(return_value=None)
+    monkeypatch.setattr(cli, "_router_hook_token", token_lookup)
+    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
+    payload["tool_input"] = tool_input
+    result = CliRunner().invoke(
+        cli.app,
+        ["claude-router-hook", "route-subagent", "--host", "https://routing.invalid"],
+        input=json.dumps(payload),
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "{}"
+    token_lookup.assert_not_called()
+
+
+def test_fork_resume_fields_match_native_predicate():
+    import inspect
+
+    mod = (
+        Path(__file__).resolve().parents[1] / "src/ucode/agents/claude_mods/subagent-routing.ts"
+    ).read_text(encoding="utf-8")
+    native = re.search(r"function isForkOrResume\([^\n]+\)\s*:\s*boolean\s*\{([^}]*)\}", mod)
+    assert native
+    native_fields = set(re.findall(r"input\.([A-Za-z_]+)", native.group(1)))
+    python_fields = set(
+        re.findall(r'tool_input\.get\("([^"]+)"\)', inspect.getsource(v2._nested_fork_or_resume))
+    )
+    assert python_fields == native_fields == {"fork", "subagentType", "subagent_type", "resume"}
+
+
 def test_route_validation_event_still_validates(monkeypatch, tmp_path):
     from ucode import cli
 
