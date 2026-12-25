@@ -192,6 +192,9 @@ _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1",
 }
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
+}
 _EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1] = {
     **_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
@@ -1292,6 +1295,7 @@ def test_attachment_context_is_accepted_only_by_the_capable_revisions():
         config.SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED,
         config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
         config.SUBAGENT_ONLY_V2,
     }
@@ -1340,3 +1344,22 @@ def test_any_set_non_true_attachment_flag_opts_out(flag, expected):
         config.attachment_context_opted_out({config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: flag})
         is expected
     )
+
+
+def test_failure_denial_revision_routes_exactly_like_v2():
+    v2 = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2
+    gated = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
+    assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
+    # The campaign cell runs v2; the gated revision must change nothing but the denial.
+    assert config._VERSIONS[gated] == config._VERSIONS[v2]
+    assert config.routed_effort_accepted(gated, {}) == config.routed_effort_accepted(v2, {})
+    assert config.attachment_context_accepted(gated, {}) == config.attachment_context_accepted(
+        v2, {}
+    )
+    assert config.spawn_failure_denial_enabled(gated)
+    assert not any(
+        config.spawn_failure_denial_enabled(revision)
+        for revision in config._VERSIONS
+        if revision != gated
+    )
+    assert not config.spawn_failure_denial_enabled("")

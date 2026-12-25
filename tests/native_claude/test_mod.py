@@ -29,7 +29,7 @@ from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.databricks import AnthropicModelCatalog
-from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env
+from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env, v2
 from ucode.smart_routing.v2 import (
     CLAUDE_SAVINGS_OPTION_DEFAULTS,
     _claude_mod_launch_options,
@@ -151,11 +151,26 @@ def _spawn_incident_fixture(_tmp_path, test_path, _monkeypatch):
     )
 
 
+def _routing_failure_fixture(_tmp_path, test_path, _monkeypatch):
+    incident = json.loads(
+        (Path(__file__).parents[1] / "fixtures" / "claude_nested_spawn_incident.json").read_text()
+    )
+    wave = {key: incident[key] for key in ("wave_one_transcript", "wave_one_routes")}
+    wave["reviewer_reason"] = orchestrator.REVIEW_ROUTER_FAILURE_REASON
+    wave["router_reason"] = orchestrator.ROUTER_SPAWN_FAILURE_REASON
+    wave["empty_catalog_skip"] = v2.EMPTY_CATALOG_SKIP
+    wave["fail_closed_revision"] = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
+    (test_path.parent / "routing-failure-fixture.ts").write_text(
+        "export const incident = " + json.dumps(wave) + ";\n"
+    )
+
+
 # Cross-language fixtures generate real producer output for native tests to replay;
 # the map keeps the shared runner free of per-file branches.
 _NATIVE_TEST_FIXTURES = {
     "explanation-receipt.test.ts": _explanation_receipt_fixture,
     "spawn-incident.test.ts": _spawn_incident_fixture,
+    "routing-failure.test.ts": _routing_failure_fixture,
 }
 
 
@@ -470,6 +485,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
             **_claude_mod_launch_options(env),
             **CLAUDE_SAVINGS_OPTION_DEFAULTS,
             **savings_options,
+            "routingRevision": "",
             "autoPicker": "",
             "validateCommand": [],
             "debugInstructions": debug_instructions,
@@ -480,6 +496,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
         assert b_options == {
             **_claude_mod_launch_options({}),
             **CLAUDE_SAVINGS_OPTION_DEFAULTS,
+            "routingRevision": "",
             "autoPicker": "",
             "validateCommand": [],
             "debugInstructions": debug_instructions,

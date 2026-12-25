@@ -1,0 +1,471 @@
+import { expect, mock, test } from 'claude-code/testing';
+import { registerSubagentRouting, routeAgentStream } from '../hooks/subagent-routing.ts';
+import * as routingModule from '../hooks/subagent-routing.ts';
+import * as registerModule from '../hooks/register.ts';
+import { incident } from './routing-failure-fixture.ts';
+
+const baseEngine = () => ({
+  session: { id: async () => 's1', model: async () => 'root' },
+  env: { get: async (name: string) => name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+  routingEnabled: async () => true,
+  settings: { read: async () => ({}) },
+  process: { run: async () => ({ exitCode: 1, stdout: '', stderr: '' }) },
+  clock: { now: () => 0, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+  ui: { invalidate() {}, log() {} },
+});
+
+function toolHook(revision = incident.fail_closed_revision, controls?: any) {
+  let hook: any;
+  (registerSubagentRouting as any)(((event: string, ...args: any[]) => {
+    if (event === 'tool.call') hook = args.at(-1);
+  }), { routeCommand: ['/bin/ug'], routingRevision: revision }, undefined, undefined, controls);
+  return hook;
+}
+
+test('an on-time route is kept despite a router warning', async () => {
+  let hook: any;
+  let spawn: any;
+  registerSubagentRouting(((event: string, ...args: any[]) => {
+    if (event === 'tool.call') hook = args.at(-1);
+    if (event === 'agent.spawn') spawn = args.at(-1);
+  }) as any, { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision } as any);
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }),
+      stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' }) },
+  };
+  const result = await hook(engine, { tool: 'Agent', tool_use_id: 'warning-pick', prompt: 'inspect' },
+    async () => ({ result: 'launched' }));
+  expect(result).toEqual({ result: 'launched' });
+  let child: any;
+  await spawn(engine, { tool_use_id: 'warning-pick', parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } },
+    async (input: any) => { child = input; return { agentId: 'child-1' }; });
+  expect(child.model).toBe('sonnet');
+});
+
+for (const roleInput of [{ subagent_type: 'ug-smart-router:reviewer' }, { agent_type: 'reviewer' }]) {
+  test(`a failed reviewer route uses the Python reviewer reason ${JSON.stringify(roleInput)}`, async () => {
+    const hook = toolHook();
+    const engine = baseEngine();
+    const result = await hook(engine, { tool: 'Agent', tool_use_id: 'review-failure', prompt: 'inspect', ...roleInput },
+      async () => ({ result: 'launched' }));
+    expect(result.deny).toBe(incident.reviewer_reason);
+  });
+}
+
+test('an unguarded call with only marker reserve logs its fallback', async () => {
+  let hook: any;
+  let now = 0;
+  const logs: string[] = [];
+  registerSubagentRouting(((event: string, ...args: any[]) => {
+    if (event === 'tool.call') hook = args.at(-1);
+  }) as any, { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision } as any, undefined,
+    async () => { now = 8000; });
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
+    clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+  };
+  const result = await hook(engine, { tool: 'Agent', tool_use_id: 'reserve', prompt: 'inspect', model: 'sonnet' },
+    async () => ({ result: 'launched' }));
+  expect(result).toEqual({ result: 'launched' });
+  expect(logs).toContain('Smart Router could not route this subagent; using its original settings.');
+});
+
+for (const picked of incident.wave_one_routes) {
+  test(`revision-gated captured pick ${picked.selected_model} at ${picked.latency_s}s is denied after cutoff`, async () => {
+    expect(picked.status).toBe(200);
+    let now = 0;
+    let launched = false;
+    const logs: string[] = [];
+    const hook = toolHook();
+    const engine = { ...baseEngine(),
+      process: { run: async () => {
+        // Pre-router time is simulated; the incident did not record the budget start.
+        now = 6500 + picked.latency_s * 1000;
+        return { exitCode: 0, stdout: JSON.stringify({ model: picked.selected_model, rationale: '' }), stderr: '' };
+      } },
+      clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+    };
+    const result = await hook(engine, { tool: 'Agent', tool_use_id: `wave-${picked.latency_s}`, prompt: 'inspect' },
+      async () => { launched = true; return { result: 'launched' }; });
+    expect(result.deny).toBe(incident.router_reason);
+    expect(launched).toBe(false);
+    expect(logs.some(text => text.includes('spawn was denied'))).toBe(true);
+  });
+}
+
+for (const revision of ['', 'subagent_orch_v0_router_policies_v3']) {
+  test(`legacy revision ${revision || 'absent'} retains exact 503 fallback`, async () => {
+    const logs: string[] = [];
+    const warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
+    const hook = toolHook(revision);
+    const engine = { ...baseEngine(),
+      process: { run: async () => ({ exitCode: 0, stdout: '', stderr: warning }) },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+    };
+    expect(await hook(engine, { tool: 'Agent', tool_use_id: `legacy-${revision}`, prompt: 'inspect' },
+      async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+    expect(logs).toEqual([warning]);
+  });
+}
+
+for (const kind of ['late', 'exception', 'reserve'] as const) {
+  test(`legacy ${kind} keeps the original spawn and fallback log`, async () => {
+    let hook: any;
+    let now = 0;
+    const logs: string[] = [];
+    registerSubagentRouting(((event: string, ...args: any[]) => {
+      if (event === 'tool.call') hook = args.at(-1);
+    }) as any, { routeCommand: ['/bin/ug'], routingRevision: 'subagent_orch_v0_router_policies_v3' } as any, undefined,
+    async () => { if (kind === 'reserve') now = 8000; });
+    const engine = { ...baseEngine(),
+      process: { run: async () => {
+        if (kind === 'exception') throw new Error('unavailable');
+        if (kind === 'late') { now = 10500; return { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' }; }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      } },
+      clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+    };
+    const result = await hook(engine, { tool: 'Agent', tool_use_id: `legacy-${kind}`, prompt: 'inspect' },
+      async () => ({ result: 'launched' }));
+    expect(result).toEqual({ result: 'launched' });
+    expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
+  });
+}
+
+test('gated 503 reports denial without a contradictory fallback warning', async () => {
+  const logs: string[] = [];
+  const warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
+  const hook = toolHook();
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ deny: incident.reviewer_reason }), stderr: warning }) },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+  };
+  expect(await hook(engine, { tool: 'Agent', tool_use_id: 'gated-503', prompt: 'inspect', subagent_type: 'reviewer' },
+    async () => ({ result: 'launched' }))).toEqual({ deny: incident.reviewer_reason });
+  expect(logs).toEqual(['Smart Router could not route this subagent; the spawn was denied.']);
+});
+
+test('a plaintext description keeps an encrypted prompt eligible for failure denial', async () => {
+  const hook = toolHook();
+  const engine = baseEngine();
+  const result = await hook(engine, { tool: 'Agent', tool_use_id: 'mixed', prompt: 'gAAAAAopaque', description: 'inspect' },
+    async () => ({ result: 'launched' }));
+  expect(typeof result.deny).toBe('string');
+});
+
+for (const [revision, denied] of [['subagent_orch_v0_router_policies_v3', false], [incident.fail_closed_revision, true]] as const) {
+  test(`${revision} handles a stalled hook at the cutoff`, async () => {
+    let release: (() => void) | undefined;
+    const logs: string[] = [];
+    const hook = toolHook(revision);
+    const engine = { ...baseEngine(),
+      process: { run: () => new Promise(() => {}) },
+      clock: { now: () => 0, after: (ms: number, fire: () => void) => { if (ms >= 9000) release = fire; return { cancel() {} }; }, every: () => ({ cancel() {} }) },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+    };
+    const call = hook(engine, { tool: 'Agent', tool_use_id: revision, prompt: 'inspect' }, async () => ({ result: 'launched' }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    release!();
+    const result = await call;
+    if (denied) {
+      expect(typeof result.deny).toBe('string');
+      expect(logs).toEqual(['Smart Router could not route this subagent; the spawn was denied.']);
+    } else {
+      expect(result).toEqual({ result: 'launched' });
+      expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
+    }
+  });
+}
+
+test('gated late empty output denies the spawn', async () => {
+  let now = 0;
+  const hook = toolHook();
+  const engine = { ...baseEngine(),
+    process: { run: async () => { now = 10500; return { exitCode: 0, stdout: '', stderr: '' }; } },
+    clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+  };
+  expect(await hook(engine, { tool: 'Agent', tool_use_id: 'gated-empty', prompt: 'inspect' },
+    async () => ({ result: 'launched' }))).toEqual({ deny: incident.router_reason });
+});
+
+test('native launch options enable revision-gated denial', {
+  options: { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision },
+}, async ($, on) => {
+  mock.clock(on);
+  let launched = false;
+  const warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
+  on('session.id', () => ({ value: 's1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('env.get', (_$, e) => ({ value: e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+  on('settings.read', () => ({ value: {} }));
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: warning } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('tool.call', () => { launched = true; return { result: 'launched' }; });
+  const result = await $.tool.call({ tool: 'Agent', tool_use_id: 'native-revision', prompt: 'inspect', subagent_type: 'reviewer' });
+  expect(result).toEqual({ deny: incident.reviewer_reason });
+  expect(launched).toBe(false);
+});
+
+test('gated marker-reserve empty answer denies the spawn', async () => {
+  let hook: any;
+  let now = 0;
+  registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
+    { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision } as any, undefined,
+    async () => { now = 8000; });
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
+    clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+  };
+  const result = await hook(engine, { tool: 'Agent', tool_use_id: 'reserve-gated', prompt: 'inspect' },
+    async () => ({ result: 'launched' }));
+  expect(result.deny).toBe(incident.router_reason);
+});
+
+test('an on-time pick survives the cutoff while its brief is read', async () => {
+  let hook: any;
+  let spawn: any;
+  let now = 0;
+  registerSubagentRouting(((event: string, ...args: any[]) => {
+    if (event === 'tool.call') hook = args.at(-1);
+    if (event === 'agent.spawn') spawn = args.at(-1);
+  }) as any, { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision } as any);
+  const engine = { ...baseEngine(),
+    env: { get: async (name: string) => name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : name === 'UCODE_SESSION_ENV_FILE' ? '/tmp/session.env' : undefined },
+    fs: { read: async () => { now = 10500; return 'another task'; } },
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '', prompt: 'task\n\nParent note: inspect' }), stderr: '' }) },
+    clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+  };
+  const result = await hook(engine, { tool: 'Agent', tool_use_id: 'slow-brief', prompt: 'inspect' },
+    async () => ({ result: 'launched' }));
+  expect(result).toEqual({ result: 'launched' });
+  let child: any;
+  await spawn(engine, { tool_use_id: 'slow-brief', parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } },
+    async (input: any) => { child = input; return { agentId: 'child-1' }; });
+  expect(child.model).toBe('sonnet');
+});
+
+test('streamed post-pick read failure persists a denial', async () => {
+  let launched = false;
+  const logs: string[] = [];
+  const hook = toolHook();
+  const engine = { ...baseEngine(),
+    readTask: async () => { throw new Error('task read failed'); },
+    reviewableSpawn: async () => true,
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '', prompt: 'task\n\nParent note: inspect' }), stderr: '' }) },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+  };
+  async function* source() {
+    yield { kind: 'tool', index: 0, id: 'stream-read-fail', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: 'inspect' }) };
+    yield { kind: 'stop' };
+  }
+  for await (const _chunk of routeAgentStream(engine, {}, source())) { /* drain */ }
+  const result = await hook(engine, { tool: 'Agent', tool_use_id: 'stream-read-fail', prompt: 'inspect' },
+    async () => { launched = true; return { result: 'launched' }; });
+  expect(result.deny).toBe(incident.router_reason);
+  expect(launched).toBe(false);
+  expect(logs).toContain('Smart Router could not route this subagent; the spawn was denied.');
+});
+
+test('native revision and denial reasons match Python constants', () => {
+  expect(routingModule.FAIL_CLOSED_REVISION).toBe(incident.fail_closed_revision);
+  expect(routingModule.ROUTER_SPAWN_FAILURE_REASON).toBe(incident.router_reason);
+  expect(routingModule.REVIEW_ROUTER_FAILURE_REASON).toBe(incident.reviewer_reason);
+  expect(routingModule.EMPTY_CATALOG_SKIP).toBe(incident.empty_catalog_skip);
+});
+
+test('a gated pick without a tool id is denied rather than lost', async () => {
+  const hook = toolHook();
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' }) },
+  };
+  const result = await hook(engine, { tool: 'Agent', prompt: 'inspect' }, async () => ({ result: 'launched' }));
+  expect(result.deny).toBe(incident.router_reason);
+});
+
+test('gated empty-catalog marker keeps the spawn at marker reserve', async () => {
+  let hook: any;
+  let now = 0;
+  registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
+    { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision } as any, undefined,
+    async () => { now = 8000; });
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ routing_skip: incident.empty_catalog_skip }), stderr: '' }) },
+    clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+  };
+  expect(await hook(engine, { tool: 'Agent', tool_use_id: 'empty-catalog', prompt: 'inspect' },
+    async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+});
+
+for (const kind of ['helper-failure', 'late-pick'] as const) {
+  test(`gated ${kind} keeps the original spawn while routing is off`, async () => {
+    let now = 0;
+    const logs: string[] = [];
+    const hook = toolHook();
+    const engine = { ...baseEngine(),
+      env: { get: async () => '0' },
+      process: { run: async () => {
+        if (kind === 'helper-failure') return { exitCode: 1, stdout: '', stderr: '' };
+        now = 10500;
+        return { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' };
+      } },
+      clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+    };
+    const result = await hook(engine, { tool: 'Agent', tool_use_id: `off-${kind}`, prompt: 'inspect' },
+      async () => ({ result: 'launched' }));
+    expect(result).toEqual({ result: 'launched' });
+    expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
+  });
+}
+
+for (const kind of ['helper-failure', 'late-pick'] as const) {
+  for (const path of ['tool', 'stream'] as const) {
+    test(`session-file OFF keeps the ${path} spawn on ${kind}`, async () => {
+      let now = 0;
+      const logs: string[] = [];
+      const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
+      const engine = { ...baseEngine(),
+        env: { get: async (name: string) => name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : undefined },
+        fs: { read: async (name: string) => name === '/session/env.json' ? JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' }) : '' },
+        process: { run: async () => {
+          if (kind === 'helper-failure') return { exitCode: 1, stdout: '', stderr: '' };
+          now = 10500;
+          return { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' };
+        } },
+        clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+        ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+      };
+      const input = { tool: 'Agent', tool_use_id: `file-off-${path}-${kind}`, prompt: 'inspect' };
+      if (path === 'stream') {
+        const io = { ...registerModule.streamRouteIo(engine), reviewableSpawn: async () => true };
+        async function* source() {
+          yield { kind: 'tool', index: 0, id: input.tool_use_id, name: 'Agent' };
+          yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: input.prompt }) };
+          yield { kind: 'stop' };
+        }
+        for await (const _chunk of routeAgentStream(io, {}, source())) { /* drain */ }
+      }
+      const result = await hook(engine, input, async () => ({ result: 'launched' }));
+      expect(result).toEqual({ result: 'launched' });
+      expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
+    });
+  }
+}
+
+for (const state of ['environment-unreadable', 'file-off-environment-unreadable', 'file-unreadable'] as const) {
+  test(`gated failure respects ${state}`, async () => {
+    const logs: string[] = [];
+    const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
+    const engine = { ...baseEngine(),
+      env: { get: async (name: string) => {
+        if (name === 'UCODE_SESSION_ENV_FILE') return '/session/env.json';
+        if (state !== 'file-unreadable') throw new Error('environment unavailable');
+        return name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : '0';
+      } },
+      fs: { read: async () => {
+        if (state === 'file-unreadable') throw new Error('file unavailable');
+        return state === 'file-off-environment-unreadable'
+          ? JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' }) : '{}';
+      } },
+
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+    };
+    const result = await hook(engine, { tool: 'Agent', tool_use_id: state, prompt: 'inspect' }, async () => ({ result: 'launched' }));
+    if (state === 'file-off-environment-unreadable') {
+      expect(result).toEqual({ result: 'launched' });
+      expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
+    } else {
+      expect(result).toEqual({ deny: incident.router_reason });
+      expect(logs).toEqual(['Smart Router could not route this subagent; the spawn was denied.']);
+    }
+  });
+}
+
+for (const input of [{ prompt: 'gAAAAAopaque' }, { prompt: 'inspect', model: 'sonnet' }]) {
+  test(`an unguarded empty-catalog response keeps the spawn ${JSON.stringify(input)}`, async () => {
+    const logs: string[] = [];
+    const hook = toolHook();
+    const engine = { ...baseEngine(),
+      process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ routing_skip: incident.empty_catalog_skip }), stderr: '' }) },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+    };
+    const result = await hook(engine, { tool: 'Agent', tool_use_id: 'unguarded-skip', ...input },
+      async () => ({ result: 'launched' }));
+    expect(result).toEqual({ result: 'launched' });
+    expect(logs).toEqual([]);
+  });
+}
+
+test('native launch honors session-file OFF while environment stays on', {
+  options: { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision },
+}, async ($, on) => {
+  mock.clock(on);
+  const logs: string[] = [];
+  on('session.id', () => ({ value: 's1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('env.get', (_$, e) => ({ value: e.name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : '0' }));
+  on('fs.read', (_$, e) => e.path === '/session/env.json'
+    ? { value: JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' }) }
+    : { deny: 'not found' });
+  on('settings.read', () => ({ value: {} }));
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '' } }));
+  on('ui.log', (_$, e) => { logs.push(e.text); return { value: undefined }; });
+  on('tool.call', () => ({ result: 'launched' }));
+  expect(await $.tool.call({ tool: 'Agent', tool_use_id: 'native-file-off', prompt: 'inspect' })).toEqual({ result: 'launched' });
+  expect(logs).toContain('Smart Router could not route this subagent; using its original settings.');
+});
+
+for (const state of ['environment', 'session-control']) test(`a stalled ${state} read cannot outlive the spawn cutoff`, async () => {
+  let now = 0;
+  let releaseRead!: (value: string) => void;
+  let timer: (() => void) | undefined;
+  const blocked = new Promise<string>(resolve => { releaseRead = resolve; });
+  const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
+  const engine = { ...baseEngine(),
+    env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : state === 'environment' ? blocked : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : '0' },
+    fs: { read: async () => state === 'session-control' ? blocked : '{}' },
+    clock: { now: () => now, after: (_ms: number, fire: () => void) => { timer = fire; return { cancel() {} }; }, every: () => ({ cancel() {} }) },
+  };
+  const call = hook(engine, { tool: 'Agent', tool_use_id: 'stalled-controls', prompt: 'inspect' }, async () => ({ result: 'launched' }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const controlDeadline = timer;
+  if (!controlDeadline) { releaseRead('{}'); await call; expect(controlDeadline).toBeDefined(); return; }
+  now = 10001;
+  controlDeadline();
+  const result = await call;
+  releaseRead('{}');
+  expect(result).toEqual({ deny: incident.router_reason });
+});
+
+for (const skip of ['', 'no_assignment', 'not_a_spawn', 'explicit_model', 'fork_resume']) {
+  test(`gated native response ${skip || 'empty'} ${skip ? 'keeps' : 'denies'} the spawn`, async () => {
+    const hook = toolHook();
+    const engine = { ...baseEngine(),
+      process: { run: async () => ({ exitCode: 0, stdout: skip ? JSON.stringify({ routing_skip: skip }) : '', stderr: '' }) },
+    };
+    expect(await hook(engine, { tool: 'Agent', tool_use_id: `skip-${skip}`, prompt: 'inspect' },
+      async () => ({ result: 'launched' }))).toEqual(skip ? { result: 'launched' } : { deny: incident.router_reason });
+  });
+}
+
+test('gated routing releases a late pick when its start clock is unavailable', async () => {
+  let timer: (() => void) | undefined;
+  let finish!: (value: any) => void;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const hook = toolHook();
+  const engine = { ...baseEngine(),
+    process: { run: async () => pending },
+    clock: { now: () => { throw new Error('unavailable'); }, after: (_ms: number, fire: () => void) => { timer = fire; return { cancel() {} }; }, every: () => ({ cancel() {} }) },
+  };
+  const call = hook(engine, { tool: 'Agent', tool_use_id: 'no-clock', prompt: 'inspect' }, async () => ({ result: 'launched' }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const cutoff = timer;
+  if (!cutoff) { finish({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' }); await call; expect(cutoff).toBeDefined(); return; }
+  cutoff();
+  expect(await call).toEqual({ deny: incident.router_reason });
+  finish({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' });
+});

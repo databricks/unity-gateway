@@ -54,6 +54,8 @@ SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1 = "subagent_orch_v0_router_policies_v1"
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2 = "subagent_orch_v0_router_policies_v2"
 # subagent_orch_v0_router_policies_v2 plus savings: the default enabled version.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3 = "subagent_orch_v0_router_policies_v3"
+# subagent_orch_v0_router_policies_v2 plus failure denial for Claude spawns; routing is v2's, unchanged.
+SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED = "subagent_orch_v0_router_policies_v2_fail_closed"
 # subagent_orch_v0_router_policies_v1 plus routed effort.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0 = (
     "subagent_orch_v0_router_policies_v1_routed_effort_v0"
@@ -152,6 +154,7 @@ _ROUTED_EFFORT_REVISIONS = frozenset(
         SUBAGENT_ONLY_V2,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED,
         FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
     }
 )
@@ -202,10 +205,16 @@ _ATTACHMENT_CONTEXT_REVISIONS = frozenset(
         SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED,
         FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
         SUBAGENT_ONLY_V2,
     }
 )
+
+
+def spawn_failure_denial_enabled(revision: str) -> bool:
+    """Whether this revision denies Claude spawns after routing fails."""
+    return revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
 
 
 def known_revision(revision: object) -> bool:
@@ -395,6 +404,9 @@ _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1",
 }
+_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
+}
 _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V1] = {
     **_BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
@@ -531,6 +543,10 @@ _VERSIONS = {
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+    },
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED],
     },
     # Both agents keep the blind orch v0 preset and attach the policy layer.
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1: {
