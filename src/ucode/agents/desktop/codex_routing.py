@@ -618,19 +618,24 @@ def _route(
     deadline: float,
     diagnostic: dict,
 ) -> dict | None:
+    diagnostic["stage"] = "checking_spawn"
     if not _desktop_spawn(payload):
+        diagnostic["stage"] = "not_desktop_spawn"
         return None
     managed_files.set_config_scope(load_config_scope())
     state = _desktop_state()
     if managed_cli is None and workspace_id != state.get("workspace_id"):
+        diagnostic["stage"] = "workspace_mismatch"
         return None
     policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
     if not enabled(state, policy):
+        diagnostic["stage"] = "routing_disabled"
         return None
     if managed_cli is not None:
         codex_admin.pin_cli(managed_cli)
     settings, models, managed = _configuration(state, policy, deadline=deadline)
     if managed != (managed_cli is not None):
+        diagnostic["stage"] = "scope_mismatch"
         return None
     v2 = settings.get("features", {}).get("multi_agent_v2")
     namespace = (
@@ -641,6 +646,7 @@ def _route(
         "multi_agent_v1.spawn_agent",
         f"{namespace}spawn_agent",
     ):
+        diagnostic["stage"] = "tool_mismatch"
         return None
     from ucode.smart_routing.prompt_route import router_hook_token_with_deadline
 
@@ -654,10 +660,12 @@ def _route(
         ),
     )
     if not token:
+        diagnostic["stage"] = "token_unavailable"
         return None
     # Fresh MDM users may have neither a published list nor a local discovery cache.
     candidates = models or routing.run_within(deadline, lambda: _discover_models(host, token))
     if not candidates:
+        diagnostic["stage"] = "models_unavailable"
         return None
     diagnostic["stage"] = "selecting"
     result = codex_routing.route_pre_tool_use(
@@ -727,7 +735,9 @@ def _write_handoff_diagnostic(payload: object, diagnostic: dict) -> None:
         ):
             value = os.environ.get(name, "")
             diagnostic[name.lower()] = value if re.fullmatch(pattern, value) else None
-        routing._append_jsonl(target, diagnostic)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(diagnostic) + "\n")
     except Exception:  # noqa: BLE001 -- Diagnostics must not change native delegation.
         return
 
@@ -737,21 +747,21 @@ def main(
 ) -> None:
     if os.environ.get(SESSION_ENV_VAR) or os.environ.get(codex_admin.LAUNCH_ENV):
         return
-    diagnostic = {"stage": "before_selection", "started_at": time.time(), "stdout_flushed": False}
+    diagnostic = {"stage": "reading_payload", "started_at": time.time(), "stdout_flushed": False}
+    capture = bool(os.environ.get("UG_CODEX_DESKTOP_DIAGNOSTICS_PATH"))
     try:
         deadline = time.monotonic() + routing.SPAWN_ROUTE_BUDGET_S
         tls.apply()
         if payload is None:
             data = sys.stdin.buffer.read(_MAX_INPUT + 1)
             if len(data) > _MAX_INPUT:
+                diagnostic["stage"] = "payload_too_large"
                 return
             payload = json.loads(data)
         output = _route(payload, managed_cli, workspace_id, deadline, diagnostic)
         if output is not None:
-            print(
-                json.dumps(output), flush=bool(os.environ.get("UG_CODEX_DESKTOP_DIAGNOSTICS_PATH"))
-            )
-            diagnostic["stdout_flushed"] = bool(os.environ.get("UG_CODEX_DESKTOP_DIAGNOSTICS_PATH"))
+            print(json.dumps(output), flush=capture)
+            diagnostic["stdout_flushed"] = capture
     except Exception as exc:  # noqa: BLE001 -- Native delegation must survive a failed hook.
         diagnostic["exception_type"] = type(exc).__name__
         logging.getLogger(__name__).debug("Desktop routing unavailable (%s)", type(exc).__name__)
