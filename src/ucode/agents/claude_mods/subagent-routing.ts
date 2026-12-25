@@ -643,6 +643,10 @@ export function routeIo($: any) {
   }
 }
 
+function refusalOnly(parsedValue: unknown): Record<string, unknown> | undefined {
+  return isObject(parsedValue) && typeof parsedValue.deny === 'string' ? parsedValue : undefined
+}
+
 // Route each call once without altering the input auto mode may have reviewed.
 async function routeCall($: any, e: any, retry: boolean): Promise<string | undefined> {
   const { options, autoModels } = routing
@@ -654,6 +658,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   // Reserve the call before another waiter can resume.
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   const { tool, tool_use_id, agentId, ...input } = e
+  const nestedForkOrResume = Boolean(agentId) && isForkOrResume(input)
   if (tool_use_id) attempted.add(tool_use_id)
   let selected = ''
   try { selected = await $.session.model() } catch {}
@@ -672,6 +677,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   let route
   let sessionId: string | undefined
   let refusal: string | undefined
+  let expectedRouterFailure = false
   let spinner: { cancel: () => void } | undefined
   if (tool_use_id) {
     if (!names.has(tool_use_id)) {
@@ -728,7 +734,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         releaseTimer = $.clock.after(
           // Released at the cutoff, whatever the hook is still doing; a late hook answer is ignored.
           budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt,
-          () => reject(new Error('Routing released at the cutoff')),
+          () => { expectedRouterFailure = true; reject(new Error('Routing released at the cutoff')) },
         )
       })
       : undefined
@@ -738,17 +744,19 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     } finally {
       releaseTimer?.cancel()
     }
-    if (result.exitCode !== 0) throw new Error('Router command failed')
+    if (result.exitCode !== 0) {
+      expectedRouterFailure = true
+      throw new Error('Router command failed')
+    }
     // A pick is applied only if it arrives inside the spawn's budget. A call with no start clock
     // cannot check arrival, so its pick is kept.
     const late = budgetStart !== undefined && await routeWindowEnded($, budgetStart)
-    const nestedForkOrResume = Boolean(agentId) && isForkOrResume(input)
     // An empty response means routing is disabled or no model could be selected.
     let parsedValue
     try { parsedValue = result.stdout.trim() ? JSON.parse(result.stdout) : undefined }
     catch (error) { if (!nestedForkOrResume) throw error }
     // A nested fork/resume keeps its inherited model; only a refusal applies to it.
-    const parsed = nestedForkOrResume && typeof parsedValue?.deny !== 'string' ? undefined : parsedValue
+    const parsed = nestedForkOrResume ? refusalOnly(parsedValue) : parsedValue
     const lateRefusal = typeof parsed?.deny === 'string' && parsed.deny
     route = late && !lateRefusal ? undefined : parsed
     // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
@@ -772,7 +780,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
   } catch {
     route = undefined
-    $.ui.log(FALLBACK_LOG)
+    if (!nestedForkOrResume || !expectedRouterFailure) $.ui.log(FALLBACK_LOG)
   } finally {
     spinner?.cancel()
   }
@@ -954,7 +962,8 @@ export const registerSubagentRouting = (
   })
 
   on('agent.spawn', async ($, e, next) => {
-    const route = e.resume || isForkOrResume(e) ? undefined : records.get(e.tool_use_id)
+    // Native agent.spawn sends resume as an object, so any truthy resume keeps its model.
+    const route = isForkOrResume(e) || Boolean(e.resume) ? undefined : records.get(e.tool_use_id)
     // The task shows the spawn description, so the routed label is set here — after the
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.

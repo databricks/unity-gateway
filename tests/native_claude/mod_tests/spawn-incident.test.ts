@@ -73,8 +73,16 @@ for (const shape of ['fork', 'resume'] as const) {
   }
 }
 
-for (const shape of ['fork', 'resume'] as const) {
-  for (const nested of [false, true]) {
+const spawnCases = [
+  ['recorded', 'fork', false], ['recorded', 'fork', true],
+  ['recorded', 'resume', false], ['recorded', 'resume', true],
+  ['resume-shape', 'object', false], ['resume-shape', 'string', false], ['resume-shape', 'empty-object', false],
+  ['resume-shape', 'object', true], ['resume-shape', 'string', true], ['resume-shape', 'empty-object', true],
+  ['nested-pick', 'fork', true], ['nested-pick', 'resume', true],
+] as const;
+
+for (const [kind, shape, nested] of spawnCases) {
+  if (kind === 'recorded') {
     test(`agent.spawn keeps a ${nested ? 'nested' : 'root'} ${shape} model despite a recorded route`, async ($, on) => {
       on('session.id', () => ({ value: 's1' }));
       on('session.model', () => ({ value: 'root' }));
@@ -99,11 +107,7 @@ for (const shape of ['fork', 'resume'] as const) {
       expect(received.parentModel).toBe('parent-model');
       if (shape === 'resume') expect(received.resume).toEqual({ agentId: 'prior-child' });
     });
-  }
-}
-
-for (const nested of [false, true]) {
-  for (const shape of ['object', 'string', 'empty-object'] as const) {
+  } else if (kind === 'resume-shape') {
     test(`agent.spawn forwards ${nested ? 'nested' : 'root'} resume ${shape} without a model rewrite`, async () => {
       const { hook, engine, handlers } = routingHarness(async () => ({ exitCode: 0, stderr: '',
         stdout: JSON.stringify({ model: 'other-model', rationale: 'picked' }) }));
@@ -119,43 +123,40 @@ for (const nested of [false, true]) {
       expect(received.model).toBeUndefined();
       expect(received.resume).toEqual(resume);
     });
-  }
-}
-
-for (const shape of ['fork', 'resume'] as const) {
-  test(`nested ${shape} ignores a routed pick and unattached brief`, async () => {
-    const { hook, engine, handlers } = routingHarness(async () => ({ exitCode: 0, stderr: '',
-      stdout: JSON.stringify({ model: 'other-model', rationale: 'picked', prompt: 'Parent task\n\nParent note: inspect' }) }));
-    const id = `nested-pick-${shape}`;
-    const input = { prompt: 'inspect', description: 'Inspect',
-      ...inputForShape(shape) };
-    async function* source() {
-      yield { kind: 'tool', index: 0, id, name: 'Agent' };
-      yield { kind: 'input', index: 0, json: JSON.stringify(input) };
-      yield { kind: 'stop' };
-    }
-    for await (const _chunk of routeAgentStream({ ...engine, readTask: async () => 'Parent task',
-      reviewableSpawn: async () => true }, { agentId: incident.agent_id }, source())) { /* consume */ }
-    const leaf = { type: 'Text', children: ['original'] };
-    const uiEngine = { ...engine, ui: { ...engine.ui, resolve: () => ({
-      Box: (props: any) => ({ type: 'Box', ...props }), Text: (props: any) => ({ type: 'Text', ...props }),
-    }) } };
-    const row = { requestId: id, props: { tool: 'Agent', input } };
-    const view = await handlers.toolUse(uiEngine, row, async () => leaf);
-    let spawned: any;
-    const result = await hook(engine, { tool: 'Agent', tool_use_id: id, agentId: incident.agent_id, ...input }, async () => {
-      await handlers.spawn(engine, { tool_use_id: id, parentAgentId: incident.agent_id, parentModel: 'parent-model',
-        subagentType: shape === 'fork' ? 'fork' : 'general-purpose', fork: shape === 'fork',
-        ...(shape === 'resume' ? { resume: { agentId: 'prior-child' } } : {}) },
-        async (event: any) => { spawned = event; return { agentId: 'child', model: 'parent-model' }; });
-      return { result: 'launched' };
+  } else {
+    test(`nested ${shape} ignores a routed pick and unattached brief`, async () => {
+      const { hook, engine, handlers } = routingHarness(async () => ({ exitCode: 0, stderr: '',
+        stdout: JSON.stringify({ model: 'other-model', rationale: 'picked', prompt: 'Parent task\n\nParent note: inspect' }) }));
+      const id = `nested-pick-${shape}`;
+      const input = { prompt: 'inspect', description: 'Inspect', ...inputForShape(shape) };
+      async function* source() {
+        yield { kind: 'tool', index: 0, id, name: 'Agent' };
+        yield { kind: 'input', index: 0, json: JSON.stringify(input) };
+        yield { kind: 'stop' };
+      }
+      for await (const _chunk of routeAgentStream({ ...engine, readTask: async () => 'Parent task',
+        reviewableSpawn: async () => true }, { agentId: incident.agent_id }, source())) { /* consume */ }
+      const leaf = { type: 'Text', children: ['original'] };
+      const uiEngine = { ...engine, ui: { ...engine.ui, resolve: () => ({
+        Box: (props: any) => ({ type: 'Box', ...props }), Text: (props: any) => ({ type: 'Text', ...props }),
+      }) } };
+      const row = { requestId: id, props: { tool: 'Agent', input } };
+      const view = await handlers.toolUse(uiEngine, row, async () => leaf);
+      let spawned: any;
+      const result = await hook(engine, { tool: 'Agent', tool_use_id: id, agentId: incident.agent_id, ...input }, async () => {
+        await handlers.spawn(engine, { tool_use_id: id, parentAgentId: incident.agent_id, parentModel: 'parent-model',
+          subagentType: shape === 'fork' ? 'fork' : 'general-purpose', fork: shape === 'fork',
+          ...(shape === 'resume' ? { resume: { agentId: 'prior-child' } } : {}) },
+          async (event: any) => { spawned = event; return { agentId: 'child', model: 'parent-model' }; });
+        return { result: 'launched' };
+      });
+      expect(result).toEqual({ result: 'launched' });
+      expect(routedSpawnEffort('s1', id)).toEqual({ kind: 'unknown' });
+      expect(spawned.model).toBeUndefined();
+      expect(spawned.parentModel).toBe('parent-model');
+      expect(view).toEqual(leaf);
     });
-    expect(result).toEqual({ result: 'launched' });
-    expect(routedSpawnEffort('s1', id)).toEqual({ kind: 'unknown' });
-    expect(spawned.model).toBeUndefined();
-    expect(spawned.parentModel).toBe('parent-model');
-    expect(view).toEqual(leaf);
-  });
+  }
 }
 
 for (const shape of ['fork', 'resume'] as const) {
@@ -196,6 +197,64 @@ for (const shape of ['fork', 'resume'] as const) {
       expect(spawned.model).toBeUndefined();
       expect(spawned.parentModel).toBe('parent-model');
       expect(logs).toEqual([]);
+    });
+  }
+}
+
+for (const shape of ['fork', 'resume'] as const) {
+  for (const failure of ['nonzero', 'cutoff'] as const) {
+    test(`nested ${shape} keeps ${failure} fallback silent`, async () => {
+      const logs: string[] = [];
+      let requests = 0;
+      let cutoffFired = false;
+      const { hook, engine } = routingHarness(async () => {
+        requests++;
+        return failure === 'nonzero' ? { exitCode: 1, stdout: '', stderr: '' } : new Promise(() => {});
+      });
+      engine.ui.log = (text: string) => { logs.push(text); };
+      (engine.clock as any).after = (ms: number, fire: () => void) => {
+        if (failure === 'cutoff' && ms === 10000) Promise.resolve().then(() => { cutoffFired = true; fire(); });
+        return { cancel() {} };
+      };
+      const input = { tool: 'Agent', tool_use_id: `${failure}-${shape}`, agentId: incident.agent_id,
+        prompt: 'inspect', ...inputForShape(shape) };
+      expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+      expect(requests).toBe(1);
+      if (failure === 'cutoff') expect(cutoffFired).toBe(true);
+      expect(logs).toEqual([]);
+    });
+  }
+}
+
+for (const shape of ['fork', 'resume'] as const) {
+  test(`nested ${shape} keeps the complete empty-deny routing pick`, async () => {
+    const { hook, engine, handlers } = routingHarness(async () => ({ exitCode: 0, stderr: '',
+      stdout: JSON.stringify({ deny: '', model: 'other-model', rationale: 'picked' }) }));
+    const id = `empty-deny-pick-${shape}`;
+    const input = { tool: 'Agent', tool_use_id: id, agentId: incident.agent_id, prompt: 'inspect', ...inputForShape(shape) };
+    expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+    expect(routedSpawnEffort('s1', id)).toEqual({ kind: 'none' });
+    const uiEngine = { ...engine, ui: { ...engine.ui, resolve: () => ({
+      Box: (props: any) => ({ type: 'Box', ...props }), Text: (props: any) => ({ type: 'Text', ...props }),
+    }) } };
+    const view = await handlers.toolUse(uiEngine, { requestId: id, props: { tool: 'Agent', input } },
+      async () => ({ type: 'Text', children: ['original'] }));
+    expect(JSON.stringify(view)).toContain('other-model');
+    expect(JSON.stringify(view)).toContain('picked');
+  });
+
+  for (const failure of ['invalid-denial', 'rejected-process'] as const) {
+    test(`nested ${shape} still logs ${failure}`, async () => {
+      const logs: string[] = [];
+      const { hook, engine } = routingHarness(async () => {
+        if (failure === 'rejected-process') throw new Error('process rejected');
+        return { exitCode: 0, stdout: JSON.stringify({ deny: '' }), stderr: '' };
+      });
+      engine.ui.log = (text: string) => { logs.push(text); };
+      const input = { tool: 'Agent', tool_use_id: `${failure}-${shape}`, agentId: incident.agent_id,
+        prompt: 'inspect', ...inputForShape(shape) };
+      expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+      expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
     });
   }
 }
