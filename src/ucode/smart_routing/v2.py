@@ -1340,7 +1340,7 @@ def _nested_fork_or_resume(payload: dict) -> bool:
             tool_input.get("fork") is True
             or tool_input.get("subagentType") == "fork"
             or tool_input.get("subagent_type") == "fork"
-            or tool_input.get("resume")
+            or (isinstance(resume := tool_input.get("resume"), str) and bool(resume))
         )
     )
 

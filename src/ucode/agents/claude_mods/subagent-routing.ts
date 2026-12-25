@@ -566,8 +566,9 @@ export function promoteBriefRetry(agentId: string | undefined): void {
 // Explorer roles match Python's EXPLORER_SPAWN_ROLES in smart_routing/orchestrator.py; a test pins them
 // equal. A spawn is an explorer only when every role it names is one, as in _is_explorer_spawn.
 export const EXPLORER_SPAWN_ROLES: readonly string[] = ['explorer', 'explore']
-function isForkOrResume(input: { subagent_type?: unknown; subagentType?: unknown; fork?: unknown; resume?: unknown }): boolean {
-  return input.fork === true || input.subagentType === 'fork' || input.subagent_type === 'fork' || Boolean(input.resume)
+export function isForkOrResume(input: { subagent_type?: unknown; subagentType?: unknown; fork?: unknown; resume?: unknown }): boolean {
+  return input.fork === true || input.subagentType === 'fork' || input.subagent_type === 'fork'
+    || (typeof input.resume === 'string' && input.resume.length > 0)
 }
 
 // Explorers, forks and resumed agents bypass the brief path, so they never send the retry.
@@ -951,7 +952,7 @@ export const registerSubagentRouting = (
   })
 
   on('agent.spawn', async ($, e, next) => {
-    const route = isForkOrResume(e) ? undefined : records.get(e.tool_use_id)
+    const route = isForkOrResume({ ...e, resume: e.resume?.agentId }) ? undefined : records.get(e.tool_use_id)
     // The task shows the spawn description, so the routed label is set here — after the
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.

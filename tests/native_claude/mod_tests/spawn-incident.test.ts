@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing';
-import { registerSubagentRouting, routeAgentStream, routedSpawnEffort } from '../hooks/subagent-routing.ts';
-import { incident, nestedSpawnDenial, refusals } from './spawn-incident-fixture.ts';
+import { isForkOrResume, registerSubagentRouting, routeAgentStream, routedSpawnEffort } from '../hooks/subagent-routing.ts';
+import { forkResumeCases, incident, nestedSpawnDenial, refusals } from './spawn-incident-fixture.ts';
 
 // Incident-shaped, redacted from the pr_review_30000281 transcript (agent and tool_use IDs kept).
 
@@ -24,6 +24,12 @@ function routingHarness(run: (_command: unknown, init: { stdin: string }) => Pro
     ui: { invalidate() {}, log() {} },
   };
   return { hook, engine, handlers };
+}
+
+for (const row of forkResumeCases) {
+  test(`fork/resume predicate handles ${row.name}`, async () => {
+    expect(isForkOrResume(row.input)).toBe(row.expected);
+  });
 }
 
 test('the mod forwards a nested spawn hook denial', async () => {
@@ -114,8 +120,26 @@ for (const shape of ['fork', 'resume'] as const) {
         fork: shape === 'fork', ...(shape === 'resume' ? { resume: { agentId: 'prior-child' } } : {}) });
       expect(received.model).toBeUndefined();
       expect(received.parentModel).toBe('parent-model');
+      if (shape === 'resume') expect(received.resume).toEqual({ agentId: 'prior-child' });
     });
   }
+}
+
+for (const nested of [false, true]) {
+  test(`agent.spawn forwards ${nested ? 'nested' : 'root'} resume object without a model rewrite`, async () => {
+    const { hook, engine, handlers } = routingHarness(async () => ({ exitCode: 0, stderr: '',
+      stdout: JSON.stringify({ model: 'other-model', rationale: 'picked' }) }));
+    const id = `resume-object-${nested}`;
+    await hook(engine, { tool: 'Agent', tool_use_id: id, ...(nested ? { agentId: incident.agent_id } : {}),
+      subagent_type: 'general-purpose', prompt: 'inspect' }, async () => ({ result: 'ready' }));
+    expect(routedSpawnEffort('s1', id)).toEqual({ kind: 'none' });
+    let received: any;
+    await handlers.spawn(engine, { tool_use_id: id, ...(nested ? { parentAgentId: incident.agent_id } : {}),
+      parentModel: 'parent-model', subagentType: 'general-purpose', fork: false, resume: { agentId: 'prior-child' } },
+      async (event: any) => { received = event; return { agentId: 'prior-child', model: 'parent-model' }; });
+    expect(received.model).toBeUndefined();
+    expect(received.resume).toEqual({ agentId: 'prior-child' });
+  });
 }
 
 for (const shape of ['fork', 'resume'] as const) {

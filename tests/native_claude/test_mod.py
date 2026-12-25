@@ -175,6 +175,9 @@ def _spawn_incident_fixture(tmp_path, test_path, monkeypatch):
         + "export const nestedSpawnDenial = "
         + json.dumps(orchestrator.NESTED_SPAWN_DENIAL)
         + ";\n"
+        + "export const forkResumeCases = "
+        + (Path(__file__).parents[1] / "fixtures" / "fork_resume_cases.json").read_text()
+        + ";\n"
     )
 
 

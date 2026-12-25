@@ -6709,19 +6709,14 @@ def test_nested_fork_shapes_skip_token_lookup(monkeypatch, tmp_path, tool_input)
     token_lookup.assert_not_called()
 
 
-def test_fork_resume_fields_match_native_predicate():
-    import inspect
-
-    mod = (
-        Path(__file__).resolve().parents[1] / "src/ucode/agents/claude_mods/subagent-routing.ts"
-    ).read_text(encoding="utf-8")
-    native = re.search(r"function isForkOrResume\([^\n]+\)\s*:\s*boolean\s*\{([^}]*)\}", mod)
-    assert native
-    native_fields = set(re.findall(r"input\.([A-Za-z_]+)", native.group(1)))
-    python_fields = set(
-        re.findall(r'tool_input\.get\("([^"]+)"\)', inspect.getsource(v2._nested_fork_or_resume))
-    )
-    assert python_fields == native_fields == {"fork", "subagentType", "subagent_type", "resume"}
+@pytest.mark.parametrize(
+    "case",
+    json.loads((Path(__file__).parent / "fixtures" / "fork_resume_cases.json").read_text()),
+    ids=lambda case: case["name"],
+)
+def test_fork_resume_predicate_cases(case):
+    payload = {"agent_id": "child", "tool_name": "Agent", "tool_input": case["input"]}
+    assert v2._nested_fork_or_resume(payload) is case["expected"]
 
 
 def test_route_validation_event_still_validates(monkeypatch, tmp_path):
