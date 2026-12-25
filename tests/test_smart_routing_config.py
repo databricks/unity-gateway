@@ -1353,7 +1353,9 @@ def test_failure_denial_revision_routes_exactly_like_v2():
     # The campaign cell runs v2; the gated revision must change nothing but the denial.
     assert config._VERSIONS[gated] == config._VERSIONS[v2]
     assert config.routed_effort_accepted(gated, {}) == config.routed_effort_accepted(v2, {})
-    assert config.attachment_context_accepted(gated, {}) == config.attachment_context_accepted(v2, {})
+    assert config.attachment_context_accepted(gated, {}) == config.attachment_context_accepted(
+        v2, {}
+    )
     assert config.spawn_failure_denial_enabled(gated)
     assert not any(
         config.spawn_failure_denial_enabled(revision)

@@ -1082,6 +1082,7 @@ versions disable routing for Codex:
 | `subagent_orch_v1_blind_subagent_model` | `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off | On | On | On |
 | `subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
 | `subagent_orch_v0_router_policies_v2` | `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
+| `subagent_orch_v0_router_policies_v2_fail_closed` | `subagent_orch_v0_router_policies_v2` | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
 | `subagent_orch_v0_router_policies_v3` | `subagent_orch_v0_router_policies_v2` | Claude, Codex | On | Off | On | Off | Shown | On | On | On | On |
 | `subagent_orch_v0_router_policies_v1_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Shown | Off | On | Off | Off |
 | `subagent_orch_v0_blind_subagent_model_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off | Off |
@@ -1098,6 +1099,11 @@ versions disable routing for Codex:
 | `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | On | On | On | Off |
 | `subagent_auto_savings_v0` |  | Claude, Codex | On | Off | On | On | Hidden | On | Off | Off | Off |
 | `subagent_auto_savings_v0_claude_only` |  | Claude | On | Off | On | On | Hidden | On | Off | Off | Off |
+
+`subagent_orch_v0_router_policies_v2_fail_closed` keeps V2's routing, routed effort, and
+attachment context, but denies Claude spawns when routing fails or a pick is discarded.
+An empty model catalog and fork/resume calls keep their native behavior. Codex ignores the
+denial and behaves as plain V2.
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
@@ -1314,7 +1320,8 @@ Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_aut
 `subagent_orch_v0_router_policies_v1` and its routed-effort revision,
 `subagent_orch_v0_blind_subagent_model_router_policies_v1`,
 `first_prompt_and_subagent_orch_v0_router_policies_v1`, and
-`subagent_orch_v0_router_policies_v2`, `subagent_orch_v0_router_policies_v3`, `subagent_orch_savings_v0_blind_subagent_model` and `subagent_orch_savings_v1_blind_subagent_model`
+`subagent_orch_v0_router_policies_v2`, `subagent_orch_v0_router_policies_v2_fail_closed`,
+`subagent_orch_v0_router_policies_v3`, `subagent_orch_savings_v0_blind_subagent_model` and `subagent_orch_savings_v1_blind_subagent_model`
 versions also activate the bundled `smart-router-orchestrator` skill.
 `--enable-smart-routing` and workspace smart routing
 select `subagent_orch_v0_router_policies_v3`, which installs both skills for Claude and Codex. An explicit
@@ -1329,7 +1336,7 @@ tool input (for example `model: "opus"`) keeps that model. Blank values and `inh
 route.
 
 Claude Code, Codex and Cowork limit each spawn's routing wait to ten seconds, except as noted below. That wait covers authentication, model validation and attachment lookup in all three; in Claude Code it also covers root publication.
-- A pick that arrives late, or no answer by the deadline, leaves the spawn with its original settings.
+- A pick that arrives late, or no answer by the deadline, leaves the spawn with its original settings, except that Claude's `subagent_orch_v0_router_policies_v2_fail_closed` revision denies it.
 - A refusal (the price gate denying a spawn) that lands late is enforced in Claude Code and Codex, which block the spawn. Codex enforces it only when the pick arrived in time and the gate's check lands within one more second; otherwise the spawn keeps its original settings. Cowork has no price gate; the spawn keeps its original settings.
 - The Claude Code mod releases the spawn at the cutoff, even while its hook is still starting.
 - A Claude Code call whose mod cannot read a start time cannot check arrival. It gets a flat five-second routing window after its root wait, and it keeps a late pick.
@@ -1339,7 +1346,8 @@ The `subagent_orch_v0_router_policies_v1` (including its routed-effort revision)
 `first_prompt_and_subagent_orch_v0_router_policies_v1` versions additionally attach the
 server's `router-policies-v1` routing policy layer to `routes:select` requests — subagent
 selects for the first two, and both first-prompt and subagent selects for the third. The
-default `subagent_orch_v0_router_policies_v3` attaches it to subagent selects as well, so the router can honor per-request model preferences (for example, PR
+`subagent_orch_v0_router_policies_v2`, its `subagent_orch_v0_router_policies_v2_fail_closed`
+revision, and the default `subagent_orch_v0_router_policies_v3` attach it to subagent selects as well, so the router can honor per-request model preferences (for example, PR
 reviews to Opus/Sol or a user's explicit model request):
 
 ```bash
