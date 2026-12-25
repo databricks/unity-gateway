@@ -591,6 +591,13 @@ covers Node older than 22, http workspace URLs, non-root runs and missing argume
 architectures, an alias block with no END line, and token parsing that ignores modules in the
 working directory. It does not establish a Linux MDM integration pass.
 
+`test_mdm_uninstall.py` and `test_linux_uninstall.py` exercise standalone uninstall behavior in
+sandboxes with redirected paths, stubbed privilege switching and account lookup. Linux tests stub
+`runuser`, `setsid`, and `getent`, cover user discovery, policy and runtime retention, and skip off
+Linux. The shared path-alignment contract in `test_mdm_uninstall.py` runs on all platforms. These
+checks do not run real privilege switching, `ug revert`, an MDM runner, or an end-to-end uninstall
+on a provisioned device.
+
 `test_security_scan_request.py` verifies the default-branch Security Scan's request
 validation, GitHub-sourced policy metadata, main policy checkout and isolated hosted scan.
 The resolver uses the event's run ID to fetch current CI metadata through the authenticated
