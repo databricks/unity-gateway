@@ -1102,8 +1102,9 @@ versions disable routing for Codex:
 
 `subagent_orch_v0_router_policies_v2_fail_closed` keeps V2's routing, routed effort, and
 attachment context, but denies Claude spawns when routing fails or a pick is discarded.
-An empty model catalog and fork/resume calls keep their native behavior. Codex ignores the
-denial and behaves as plain V2.
+With an empty model catalog, an existing pinned or explorer-root pick is kept; otherwise the
+spawn keeps its original settings. Fork/resume calls keep their native behavior after existing
+refusals. Codex ignores the failure denial and behaves as plain V2.
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
