@@ -1433,9 +1433,6 @@ def _route_claude_subagent(
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
     notice, for hooks that earlier UG versions persisted in settings files.
     """
-    if _nested_fork_or_resume(payload):
-        # A child fork or resume that passed the refusal check keeps its inherited model.
-        return None
     started = time.monotonic()
     brief_input = payload.get("tool_input")
     cache_host, cache_workspace_id = split_workspace_key(workspace)

@@ -32,41 +32,18 @@ for (const row of forkResumeCases) {
   });
 }
 
-test('the mod forwards a nested spawn hook denial', async () => {
-  let launched = false;
-  const { hook, engine } = routingHarness(async (_, init) => {
-    const request = JSON.parse(init.stdin);
-    expect(request.agent_id).toBe(incident.agent_id);
-    expect(request.tool_use_id).toBe(incident.tool_use_id);
-    expect(request.tool_input).toEqual(incident.tool_input);
-    return { exitCode: 0, stdout: JSON.stringify({ deny: 'nested spawn denied' }), stderr: '' };
-  });
-  const result = await hook(engine, { tool: 'Agent', tool_use_id: incident.tool_use_id, agentId: incident.agent_id, ...incident.tool_input },
-    async () => { launched = true; return { result: 'launched' }; });
-  expect(result).toEqual({ deny: 'nested spawn denied' });
-  expect(launched).toBe(false);
-});
-
-
 for (const shape of ['fork', 'resume'] as const) {
-  for (const nested of [false, true]) {
-    test(`tool.call ${nested ? 'forwards nested' : 'skips root'} ${shape} to the router`, async () => {
-      let requests = 0;
-      let agentId: string | undefined;
-      const { hook, engine } = routingHarness(async (_, init) => {
-        requests++;
-        agentId = JSON.parse(init.stdin).agent_id;
-        return { exitCode: 0, stdout: JSON.stringify({ deny: 'nested spawn denied' }), stderr: '' };
-      });
-      const input = { tool: 'Agent', tool_use_id: `${shape}-${nested}`, prompt: 'inspect',
-        ...(nested ? { agentId: incident.agent_id } : {}),
-        ...inputForShape(shape) };
-      const result = await hook(engine, input, async () => ({ result: 'launched' }));
-      expect(requests).toBe(nested ? 1 : 0);
-      expect(result).toEqual(nested ? { deny: 'nested spawn denied' } : { result: 'launched' });
-      if (nested) expect(agentId).toBe(incident.agent_id);
+  test(`tool.call skips root ${shape} at the router`, async () => {
+    let requests = 0;
+    const { hook, engine } = routingHarness(async () => {
+      requests++;
+      return { exitCode: 0, stdout: JSON.stringify({ deny: 'unexpected' }), stderr: '' };
     });
-  }
+    const input = { tool: 'Agent', tool_use_id: `root-${shape}`, prompt: 'inspect', ...inputForShape(shape) };
+    const result = await hook(engine, input, async () => ({ result: 'launched' }));
+    expect(requests).toBe(0);
+    expect(result).toEqual({ result: 'launched' });
+  });
 }
 
 for (const shape of ['fork', 'resume'] as const) {
@@ -126,7 +103,7 @@ for (const shape of ['fork', 'resume'] as const) {
 }
 
 for (const nested of [false, true]) {
-  for (const shape of ['object', 'string'] as const) {
+  for (const shape of ['object', 'string', 'empty-object'] as const) {
     test(`agent.spawn forwards ${nested ? 'nested' : 'root'} resume ${shape} without a model rewrite`, async () => {
       const { hook, engine, handlers } = routingHarness(async () => ({ exitCode: 0, stderr: '',
         stdout: JSON.stringify({ model: 'other-model', rationale: 'picked' }) }));
@@ -134,7 +111,7 @@ for (const nested of [false, true]) {
       await hook(engine, { tool: 'Agent', tool_use_id: id, ...(nested ? { agentId: incident.agent_id } : {}),
         subagent_type: 'general-purpose', prompt: 'inspect' }, async () => ({ result: 'ready' }));
       expect(routedSpawnEffort('s1', id)).toEqual({ kind: 'none' });
-      const resume = shape === 'object' ? { agentId: 'prior-child' } : 'prior-child';
+      const resume = shape === 'object' ? { agentId: 'prior-child' } : shape === 'string' ? 'prior-child' : {};
       let received: any;
       await handlers.spawn(engine, { tool_use_id: id, ...(nested ? { parentAgentId: incident.agent_id } : {}),
         parentModel: 'parent-model', subagentType: 'general-purpose', fork: false, resume },
@@ -218,7 +195,7 @@ for (const shape of ['fork', 'resume'] as const) {
       expect(routedSpawnEffort('s1', id)).toEqual({ kind: 'unknown' });
       expect(spawned.model).toBeUndefined();
       expect(spawned.parentModel).toBe('parent-model');
-      expect(logs).toEqual(response === 'empty' ? [] : ['Smart Router could not route this subagent; using its original settings.']);
+      expect(logs).toEqual([]);
     });
   }
 }
@@ -228,6 +205,15 @@ test('a root empty object still logs an invalid routing response', async () => {
   const { hook, engine } = routingHarness(async () => ({ exitCode: 0, stdout: '{}', stderr: '' }));
   engine.ui.log = (text: string) => { logs.push(text); };
   const input = { tool: 'Agent', tool_use_id: 'empty-root', subagent_type: 'general-purpose', prompt: 'inspect' };
+  expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+  expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
+});
+
+test('invalid JSON for a root spawn still logs a warning', async () => {
+  const logs: string[] = [];
+  const { hook, engine } = routingHarness(async () => ({ exitCode: 0, stdout: '{invalid', stderr: '' }));
+  engine.ui.log = (text: string) => { logs.push(text); };
+  const input = { tool: 'Agent', tool_use_id: 'invalid-json-root', subagent_type: 'general-purpose', prompt: 'inspect' };
   expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
   expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
 });
@@ -254,6 +240,7 @@ for (const shape of ['new', 'fork', 'resume'] as const) {
       const request = JSON.parse(e.init.stdin);
       expect(request.agent_id).toBe(incident.agent_id);
       expect(request.tool_use_id).toBe(incident.tool_use_id);
+      expect(request.tool_input).toEqual(input);
       return { value: { exitCode: 0, stdout: JSON.stringify(refusals[shape]), stderr: '' } };
     });
     let nextCalls = 0;

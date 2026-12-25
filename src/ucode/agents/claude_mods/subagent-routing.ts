@@ -742,10 +742,12 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     // A pick is applied only if it arrives inside the spawn's budget. A call with no start clock
     // cannot check arrival, so its pick is kept.
     const late = budgetStart !== undefined && await routeWindowEnded($, budgetStart)
-    // An empty response means routing is disabled or no model could be selected.
-    const parsedValue = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
-    // A nested fork/resume keeps its inherited model; only a refusal applies to it.
     const nestedForkOrResume = Boolean(agentId) && isForkOrResume(input)
+    // An empty response means routing is disabled or no model could be selected.
+    let parsedValue
+    try { parsedValue = result.stdout.trim() ? JSON.parse(result.stdout) : undefined }
+    catch (error) { if (!nestedForkOrResume) throw error }
+    // A nested fork/resume keeps its inherited model; only a refusal applies to it.
     const parsed = nestedForkOrResume && typeof parsedValue?.deny !== 'string' ? undefined : parsedValue
     const lateRefusal = typeof parsed?.deny === 'string' && parsed.deny
     route = late && !lateRefusal ? undefined : parsed
@@ -952,7 +954,7 @@ export const registerSubagentRouting = (
   })
 
   on('agent.spawn', async ($, e, next) => {
-    const route = isForkOrResume({ ...e, resume: typeof e.resume === 'string' ? e.resume : e.resume?.agentId }) ? undefined : records.get(e.tool_use_id)
+    const route = e.resume || isForkOrResume(e) ? undefined : records.get(e.tool_use_id)
     // The task shows the spawn description, so the routed label is set here — after the
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
