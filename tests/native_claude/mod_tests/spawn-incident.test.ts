@@ -162,6 +162,46 @@ for (const shape of ['fork', 'resume'] as const) {
   });
 }
 
+for (const shape of ['fork', 'resume'] as const) {
+  test(`nested ${shape} keeps a timely pass-through silent with only marker budget`, async () => {
+    const logs: string[] = [];
+    const { hook, engine } = routingHarness(async () => ({ exitCode: 0, stdout: '{}', stderr: '' }));
+    let now = 0;
+    engine.clock.now = () => now;
+    engine.settings.read = async () => { now = 8200; return {}; };
+    engine.ui.log = (text: string) => { logs.push(text); };
+    const input = { tool: 'Agent', tool_use_id: `low-budget-${shape}`, agentId: incident.agent_id, prompt: 'inspect',
+      ...(shape === 'fork' ? { subagent_type: 'fork' } : { subagent_type: 'general-purpose', resume: 'prior-child' }) };
+    expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+    expect(logs).toEqual([]);
+  });
+
+  for (const response of ['empty', 'invalid'] as const) {
+    test(`nested ${shape} keeps its inherited model on ${response} output`, async () => {
+      const logs: string[] = [];
+      const { hook, engine, handlers } = routingHarness(async () => ({ exitCode: 0,
+        stdout: response === 'empty' ? '' : '{invalid', stderr: '' }));
+      engine.ui.log = (text: string) => { logs.push(text); };
+      const id = `${response}-${shape}`;
+      const input = { tool: 'Agent', tool_use_id: id, agentId: incident.agent_id, prompt: 'inspect',
+        ...(shape === 'fork' ? { subagent_type: 'fork' } : { subagent_type: 'general-purpose', resume: 'prior-child' }) };
+      let spawned: any;
+      const result = await hook(engine, input, async () => {
+        await handlers.spawn(engine, { tool_use_id: id, parentAgentId: incident.agent_id, parentModel: 'parent-model',
+          subagentType: shape === 'fork' ? 'fork' : 'general-purpose', fork: shape === 'fork',
+          ...(shape === 'resume' ? { resume: { agentId: 'prior-child' } } : {}) },
+          async (event: any) => { spawned = event; return { agentId: 'child', model: 'parent-model' }; });
+        return { result: 'launched' };
+      });
+      expect(result).toEqual({ result: 'launched' });
+      expect(routedSpawnEffort('s1', id)).toEqual({ kind: 'unknown' });
+      expect(spawned.model).toBeUndefined();
+      expect(spawned.parentModel).toBe('parent-model');
+      expect(logs).toEqual(response === 'empty' ? [] : ['Smart Router could not route this subagent; using its original settings.']);
+    });
+  }
+}
+
 test('a root empty object still logs an invalid routing response', async () => {
   const logs: string[] = [];
   const { hook, engine } = routingHarness(async () => ({ exitCode: 0, stdout: '{}', stderr: '' }));

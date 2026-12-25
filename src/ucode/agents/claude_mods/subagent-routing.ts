@@ -758,7 +758,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
       if (warning) $.ui.log(warning[0])
       // The hook got no routing time, so it only marked the call.
-      else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS) $.ui.log(FALLBACK_LOG)
+      else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS
+          && !(agentId && isForkOrResume(input))) $.ui.log(FALLBACK_LOG)
     }
     if (route !== undefined && (
         typeof route?.model !== 'string' || !route.model ||
