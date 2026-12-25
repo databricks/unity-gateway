@@ -6664,7 +6664,7 @@ def test_nested_spawn_denied_when_session_orchestrator_is_on(monkeypatch, tmp_pa
     assert result == {"deny": orchestrator.NESTED_SPAWN_DENIAL}
 
 
-_FAIL_CLOSED_REVISION = "subagent_orch_v0_router_policies_v4"
+_FAIL_CLOSED_REVISION = "subagent_orch_v0_router_policies_v2_fail_closed"
 
 
 def _record_test_revision(monkeypatch, tmp_path, revision):
