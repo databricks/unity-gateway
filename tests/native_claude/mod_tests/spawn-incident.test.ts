@@ -239,19 +239,19 @@ for (const shape of ['fork', 'resume'] as const) {
 }
 
 for (const shape of ['fork', 'resume'] as const) {
-  test(`nested ${shape} keeps the complete empty-deny routing pick`, async () => {
+  test(`nested ${shape} keeps only the empty deny from a routing pick`, async () => {
     const { hook, engine, handlers } = routingHarness(async () => ({ exitCode: 0, stderr: '',
       stdout: JSON.stringify({ deny: '', model: 'other-model', rationale: 'picked' }) }));
     const id = `empty-deny-pick-${shape}`;
     const input = { tool: 'Agent', tool_use_id: id, agentId: incident.agent_id, prompt: 'inspect', ...inputForShape(shape) };
     expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
-    expect(routedSpawnEffort('s1', id)).toEqual({ kind: 'none' });
     const uiEngine = { ...engine, ui: { ...engine.ui, resolve: () => ({
       Box: (props: any) => ({ type: 'Box', ...props }), Text: (props: any) => ({ type: 'Text', ...props }),
     }) } };
     const leaf = { type: 'Text', children: ['original'] };
     const view = await handlers.toolUse(uiEngine, { requestId: id, props: { tool: 'Agent', input } }, async () => leaf);
-    expect(view.children[0]).toEqual(leaf);
+    expect(view).toEqual(leaf);
+    expect(routedSpawnEffort('s1', id)).toEqual({ kind: 'unknown' });
     let spawned: any;
     await handlers.spawn(engine, { tool_use_id: id, parentAgentId: incident.agent_id, parentModel: 'parent-model',
       subagentType: shape === 'fork' ? 'fork' : 'general-purpose', fork: shape === 'fork',
