@@ -58,3 +58,25 @@ for (const shape of ['fork', 'resume'] as const) {
     });
   }
 }
+
+for (const shape of ['fork', 'resume'] as const) {
+  test(`a nested ${shape} keeps its inherited model when the router returns a pick`, async () => {
+    let hook: any;
+    registerSubagentRouting(((event: string, ...args: any[]) => {
+      if (event === 'tool.call') hook = args.at(-1);
+    }) as any, { routeCommand: ['/bin/ug'] } as any);
+    const engine = {
+      session: { id: async () => 's1', model: async () => 'root' },
+      settings: { read: async () => ({}) },
+      process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'other-model', rationale: 'picked' }), stderr: '' }) },
+      clock: { now: () => 0, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+      ui: { invalidate() {}, log() {} },
+    };
+    const input = { tool: 'Agent', tool_use_id: `keep-${shape}`, prompt: 'inspect', agentId: incident.agent_id,
+      ...(shape === 'fork' ? { subagent_type: 'fork' } : { subagent_type: 'general-purpose', resume: 'prior-child' }) };
+    let launched: any;
+    const result = await hook(engine, input, async (next: any) => { launched = next ?? input; return { result: 'launched' }; });
+    expect(result).toEqual({ result: 'launched' });
+    expect(launched?.model).toBeUndefined();
+  });
+}

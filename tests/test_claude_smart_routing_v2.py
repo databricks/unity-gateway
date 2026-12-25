@@ -6560,6 +6560,26 @@ def test_nested_spawn_is_preserved_when_caller_agents_are_active(monkeypatch, tm
     resolve.assert_called_once()
 
 
+@pytest.mark.parametrize("shape", ["fork", "resume"])
+def test_nested_fork_or_resume_is_never_rerouted(monkeypatch, tmp_path, shape):
+    _enable_hook_session(monkeypatch, tmp_path)
+    monkeypatch.delenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", raising=False)
+    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
+    if shape == "fork":
+        payload["tool_input"]["subagent_type"] = "fork"
+    else:
+        payload["tool_input"].update({"subagent_type": "general-purpose", "resume": "prior-child"})
+    resolve = Mock(return_value=None)
+    monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
+    assert (
+        v2.route_claude_subagent(
+            payload, workspace="https://example.com", token="token", available_models=["model"]
+        )
+        is None
+    )
+    resolve.assert_not_called()
+
+
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
 def test_nested_spawn_is_denied_before_token_lookup(monkeypatch, tmp_path, event):
     from ucode import cli

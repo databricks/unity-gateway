@@ -1418,6 +1418,12 @@ def _route_claude_subagent(
         if not hook_output:
             note_mod_attempt(payload)
         return refusal
+    tool_input = payload.get("tool_input")
+    if isinstance(tool_input, dict) and (
+        tool_input.get("subagent_type") == "fork" or tool_input.get("resume")
+    ):
+        # The mod forwards a child's fork or resume only for the refusal above; it is never rerouted.
+        return None
     started = time.monotonic()
     brief_input = payload.get("tool_input")
     cache_host, cache_workspace_id = split_workspace_key(workspace)
