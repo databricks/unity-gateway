@@ -952,7 +952,7 @@ export const registerSubagentRouting = (
   })
 
   on('agent.spawn', async ($, e, next) => {
-    const route = isForkOrResume({ ...e, resume: e.resume?.agentId }) ? undefined : records.get(e.tool_use_id)
+    const route = isForkOrResume({ ...e, resume: typeof e.resume === 'string' ? e.resume : e.resume?.agentId }) ? undefined : records.get(e.tool_use_id)
     // The task shows the spawn description, so the routed label is set here — after the
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.

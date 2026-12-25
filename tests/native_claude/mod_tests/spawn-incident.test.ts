@@ -126,20 +126,23 @@ for (const shape of ['fork', 'resume'] as const) {
 }
 
 for (const nested of [false, true]) {
-  test(`agent.spawn forwards ${nested ? 'nested' : 'root'} resume object without a model rewrite`, async () => {
-    const { hook, engine, handlers } = routingHarness(async () => ({ exitCode: 0, stderr: '',
-      stdout: JSON.stringify({ model: 'other-model', rationale: 'picked' }) }));
-    const id = `resume-object-${nested}`;
-    await hook(engine, { tool: 'Agent', tool_use_id: id, ...(nested ? { agentId: incident.agent_id } : {}),
-      subagent_type: 'general-purpose', prompt: 'inspect' }, async () => ({ result: 'ready' }));
-    expect(routedSpawnEffort('s1', id)).toEqual({ kind: 'none' });
-    let received: any;
-    await handlers.spawn(engine, { tool_use_id: id, ...(nested ? { parentAgentId: incident.agent_id } : {}),
-      parentModel: 'parent-model', subagentType: 'general-purpose', fork: false, resume: { agentId: 'prior-child' } },
-      async (event: any) => { received = event; return { agentId: 'prior-child', model: 'parent-model' }; });
-    expect(received.model).toBeUndefined();
-    expect(received.resume).toEqual({ agentId: 'prior-child' });
-  });
+  for (const shape of ['object', 'string'] as const) {
+    test(`agent.spawn forwards ${nested ? 'nested' : 'root'} resume ${shape} without a model rewrite`, async () => {
+      const { hook, engine, handlers } = routingHarness(async () => ({ exitCode: 0, stderr: '',
+        stdout: JSON.stringify({ model: 'other-model', rationale: 'picked' }) }));
+      const id = `resume-${shape}-${nested}`;
+      await hook(engine, { tool: 'Agent', tool_use_id: id, ...(nested ? { agentId: incident.agent_id } : {}),
+        subagent_type: 'general-purpose', prompt: 'inspect' }, async () => ({ result: 'ready' }));
+      expect(routedSpawnEffort('s1', id)).toEqual({ kind: 'none' });
+      const resume = shape === 'object' ? { agentId: 'prior-child' } : 'prior-child';
+      let received: any;
+      await handlers.spawn(engine, { tool_use_id: id, ...(nested ? { parentAgentId: incident.agent_id } : {}),
+        parentModel: 'parent-model', subagentType: 'general-purpose', fork: false, resume },
+        async (event: any) => { received = event; return { agentId: 'prior-child', model: 'parent-model' }; });
+      expect(received.model).toBeUndefined();
+      expect(received.resume).toEqual(resume);
+    });
+  }
 }
 
 for (const shape of ['fork', 'resume'] as const) {
