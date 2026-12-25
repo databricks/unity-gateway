@@ -184,11 +184,9 @@ def _routing_failure_fixture(_tmp_path, test_path, _monkeypatch):
     )
     wave = {key: incident[key] for key in ("wave_one_transcript", "wave_one_routes")}
     wave["reviewer_reason"] = orchestrator.REVIEW_ROUTER_FAILURE_REASON
-    wave["router_reason"] = getattr(orchestrator, "ROUTER_SPAWN_FAILURE_REASON", None)
-    wave["empty_catalog_skip"] = getattr(v2, "EMPTY_CATALOG_SKIP", None)
-    wave["fail_closed_revision"] = getattr(
-        config, "SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED", None
-    )
+    wave["router_reason"] = orchestrator.ROUTER_SPAWN_FAILURE_REASON
+    wave["empty_catalog_skip"] = v2.EMPTY_CATALOG_SKIP
+    wave["fail_closed_revision"] = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
     (test_path.parent / "routing-failure-fixture.ts").write_text(
         "export const incident = " + json.dumps(wave) + ";\n"
     )

@@ -630,12 +630,21 @@ function routeFailureReason(input: Record<string, unknown>): string {
   return reviewer ? REVIEW_ROUTER_FAILURE_REASON : ROUTER_SPAWN_FAILURE_REASON
 }
 
-function classifyRoute(parsed: any, late: boolean, warning: boolean, noTime: boolean, guarded: boolean): 'deny' | 'discard' | 'keep' {
+export async function sessionRoutingEnabled(io: {
+  controls: () => Promise<Record<string, string | undefined>>
+  environment: () => Promise<Record<string, string | undefined>>
+}): Promise<boolean> {
+  const controls = await io.controls()
+  if (controls.ENABLE_SMART_ROUTING_V2 === '0' && controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '0') return false
+  return isRoutingEnabled({ ...await io.environment(), ...controls })
+}
+
+function classifyRoute(parsed: any, late: boolean, warning: boolean, guarded: boolean): 'deny' | 'discard' | 'keep' {
   const routerRefusal = typeof parsed?.deny === 'string' && Boolean(parsed.deny)
   const usable = typeof parsed?.model === 'string' && Boolean(parsed.model) && typeof parsed.rationale === 'string'
-  if (guarded && parsed?.routing_skip === EMPTY_CATALOG_SKIP) return 'discard'
+  if (typeof parsed?.routing_skip === 'string' && parsed.routing_skip) return 'discard'
   if (routerRefusal) return 'keep'
-  if (guarded && ((late && parsed !== undefined) || (warning && !usable) || (noTime && parsed === undefined))) return 'deny'
+  if (guarded && (late || parsed === undefined || (warning && !usable))) return 'deny'
   // A late empty answer carries no pick to discard.
   if (late) return 'discard'
   return 'keep'
@@ -669,7 +678,7 @@ export function servingRootModel(selected: string, auto?: AutoPicker): string | 
 
 // The harness surface routeCall needs, narrowed from the runtime's $. `$` stays
 // `any`: Claude Code does not export the runtime handle's type for mods.
-export function routeIo($: any) {
+export function routeIo($: any, readControls?: (io: any) => Promise<Record<string, string | undefined>>) {
   return {
     session: { id: () => $.session.id(), model: () => $.session.model() },
     settings: { read: () => $.settings.read() },
@@ -680,6 +689,16 @@ export function routeIo($: any) {
       ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
       ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
     }),
+    sessionRoutingEnabled: () => readControls ? sessionRoutingEnabled({
+      controls: () => readControls({
+        env: { get: () => $.env.get('UCODE_SESSION_ENV_FILE') },
+        fs: { read: (path: string) => $.fs.read(path) },
+      }),
+      environment: async () => ({
+        ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
+        ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+      }),
+    }) : Promise.resolve(true),
     process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
     clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
     ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
@@ -693,14 +712,33 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   if (!command.length || (!e.agentId && (e.subagent_type === 'fork' || e.resume))) return
   const budgetStart = await now($)
+  const { tool, tool_use_id, agentId, ...input } = e
+  const eligible = options?.routingRevision === FAIL_CLOSED_REVISION && failsClosedOnRouteError(input)
+  const expired = Symbol('routing cutoff')
+  let guardTimer: { cancel: () => void } | undefined
+  const guardDeadline = eligible ? new Promise<typeof expired>(resolve => {
+    guardTimer = $.clock.after(SPAWN_ROUTE_BUDGET_MS, () => resolve(expired))
+  }) : undefined
   await routing.waitForRoot?.($)
   // Reserve the call before another waiter can resume.
-  if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
-  const { tool, tool_use_id, agentId, ...input } = e
+  if (tool_use_id && (records.has(tool_use_id) || attempted.has(tool_use_id))) {
+    guardTimer?.cancel()
+    return
+  }
   if (tool_use_id) attempted.add(tool_use_id)
   let guarded = false
-  if (options?.routingRevision === FAIL_CLOSED_REVISION && failsClosedOnRouteError(input)) {
-    try { guarded = await $.routingEnabled() } catch {}
+  if (guardDeadline) {
+    const readState = async (read: () => Promise<boolean>) => {
+      try {
+        const value = await Promise.race([guardDeadline, read()])
+        return value === expired ? true : value
+      } catch { return true }
+    }
+    const environmentOn = await readState(() => $.routingEnabled())
+    const sessionOn = !environmentOn || typeof $.sessionRoutingEnabled !== 'function'
+      ? true : await readState(() => $.sessionRoutingEnabled())
+    guarded = environmentOn && sessionOn
+    if (!guarded) guardTimer?.cancel()
   }
   let selected = ''
   try { selected = await $.session.model() } catch {}
@@ -708,10 +746,12 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   if (autoModels) {
     try {
       if (!autoModels.some(model => matchesAutoModel(model, selected)) || !await $.routingEnabled()) {
+        guardTimer?.cancel()
         if (tool_use_id) attempted.delete(tool_use_id)
         return
       }
     } catch (error) {
+      guardTimer?.cancel()
       if (tool_use_id) attempted.delete(tool_use_id)
       throw error
     }
@@ -771,7 +811,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     // answer is then ignored.
     run.catch(() => {})
     let releaseTimer: { cancel: () => void } | undefined
-    const released = budgetStart !== undefined && sentAt !== undefined
+    const released = !guarded && budgetStart !== undefined && sentAt !== undefined
       ? new Promise<never>((_resolve, reject) => {
         releaseTimer = $.clock.after(
           // Released at the cutoff, whatever the hook is still doing; a late hook answer is ignored.
@@ -782,9 +822,12 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       : undefined
     let result
     try {
-      result = released ? await Promise.race([run, released]) : await run
+      result = guarded && guardDeadline ? await Promise.race([guardDeadline, run])
+        : released ? await Promise.race([run, released]) : await run
+      if (result === expired) throw new Error('Routing released at the cutoff')
     } finally {
       releaseTimer?.cancel()
+      guardTimer?.cancel()
     }
     if (result.exitCode !== 0) throw new Error('Router command failed')
     // A pick is applied only if it arrives inside the spawn's budget. A call with no start clock
@@ -796,7 +839,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       && Object.keys(parsedValue).length === 0 ? undefined : parsedValue
     const routerRefusal = typeof parsed?.deny === 'string' && Boolean(parsed.deny)
     const routerWarning = ROUTER_WARNING.test(result.stderr)
-    const disposition = classifyRoute(parsed, late, routerWarning, timeoutMs <= ROUTER_MARK_RESERVE_MS, guarded)
+    const disposition = classifyRoute(parsed, late, routerWarning, guarded)
     if (disposition === 'deny') route = { deny: routeFailureReason(input) }
     else if (disposition === 'discard') route = undefined
     else route = parsed
@@ -810,7 +853,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
     if (!route) {
       const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
-      if (warning) $.ui.log(warning[0])
+      if (warning && !failureNotice) $.ui.log(warning[0])
       // The hook got no routing time, so it only marked the call.
       else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS) $.ui.log(FALLBACK_LOG)
     }
@@ -835,6 +878,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       failureNotice = true
     } else $.ui.log(FALLBACK_LOG)
   } finally {
+    guardTimer?.cancel()
     spinner?.cancel()
   }
   const seconds = tool_use_id ? await secondsSince($, pending.get(tool_use_id)) : undefined
@@ -957,6 +1001,7 @@ export const registerSubagentRouting = (
   options: PluginOptions,
   auto?: AutoPicker,
   waitForRoot?: ($: any) => Promise<void> | undefined,
+  readControls?: (io: any) => Promise<Record<string, string | undefined>>,
 ): void => {
   routedModels.reset()
   const showModel = options.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'
@@ -977,7 +1022,7 @@ export const registerSubagentRouting = (
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
     noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
     const retry = isRoutedOwnerSpawn(e) && briefRetry.has(e.agentId ?? '')
-    const refusal = await routeCall(routeIo($), e, retry)
+    const refusal = await routeCall(routeIo($, readControls), e, retry)
     const { tool_use_id } = e
     const record = tool_use_id ? records.get(tool_use_id) : undefined
     // The stream rewrite may have routed this call and recorded the refusal already.

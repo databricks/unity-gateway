@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, NamedTuple, NoReturn, TextIO
+from typing import Any, NamedTuple, NoReturn, TextIO, cast
 
 import ucode.smart_routing.pricing as pricing
 import ucode.smart_routing.savings as savings
@@ -1330,16 +1330,6 @@ def _refusal(reason: str, hook_output: bool) -> dict:
     return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
 
 
-def _revision_skips_native_spawn(payload: dict) -> bool:
-    tool_input = payload.get("tool_input")
-    return bool(
-        claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
-        and isinstance(tool_input, dict)
-        and (tool_input.get("subagent_type") == "fork" or tool_input.get("resume"))
-        and spawn_failure_denial_enabled(session_revision())
-    )
-
-
 def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
     if (
         payload.get("agent_id")
@@ -1353,8 +1343,6 @@ def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
 
 def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
     """Refuse nested spawns or UG agents directed by an installed skill before token lookup."""
-    if _revision_skips_native_spawn(payload):
-        return None
     refusal = _nested_spawn_refusal(payload, hook_output=hook_output)
     if refusal is not None:
         if not hook_output:
@@ -1472,18 +1460,21 @@ def _route_claude_subagent(
     settled: list[str | None] = []
 
     def router_missed() -> bool:
+        # The resolver reports None for a successful pick and a reason for failure or timeout.
         return fail_closed and bool(settled) and settled[-1] is not None
+
+    def failure_reason() -> str:
+        return (
+            orchestrator.REVIEW_ROUTER_FAILURE_REASON
+            if "reviewer" in orchestrator.spawn_roles(payload)
+            else orchestrator.ROUTER_SPAWN_FAILURE_REASON
+        )
 
     def complete(output: dict | None, *, refusal: bool = False) -> dict | None:
         if not hook_output:
             note_mod_attempt(payload)
         if router_missed() and output is None:
-            reason = (
-                orchestrator.REVIEW_ROUTER_FAILURE_REASON
-                if "reviewer" in orchestrator.spawn_roles(payload)
-                else orchestrator.ROUTER_SPAWN_FAILURE_REASON
-            )
-            return _refusal(reason, hook_output)
+            return _refusal(failure_reason(), hook_output)
         # A refusal and an accepted pick are never dropped late; other outcomes need the budget.
         return output if refusal or accepted else commit(deadline, lambda: output)
 
@@ -1602,9 +1593,19 @@ def _route_claude_subagent(
         **({"settled": settled.append} if fail_closed else {}),
     )
     routing_ms = round((time.monotonic() - started) * 1000)
-    if fail_closed and route is not None:
-        accepted = True
     if route is None and router_missed():
+        if settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON:
+            no_model = cast(str, None)
+            logged = routing.RoutingDecision(
+                model=no_model, rationale="(discarded: no router answer within the spawn budget)"
+            )
+            task = routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
+            routing.write_decision_record(
+                claude_routing.DECISIONS_PATH, payload, task or "", logged, no_model
+            )
+            session_log.append_decision(
+                AGENT_CLAUDE, payload, task or "", logged, no_model, routing_ms=routing_ms
+            )
         return complete(None)
     if route is None and routing_attempted and not answered:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
@@ -1643,6 +1644,20 @@ def _route_claude_subagent(
                 return complete(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
+        if fail_closed and not hook_output:
+            tool_input = payload.get("tool_input")
+            if not claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
+                reason = "not_a_spawn"
+            elif not isinstance(tool_input, dict):
+                reason = "invalid_input"
+            elif routing.explicit_spawn_model(tool_input.get("model")):
+                reason = "explicit_model"
+            elif routing.spawn_assignment(tool_input) is None:
+                reason = "no_assignment"
+            else:
+                return complete(_refusal(failure_reason(), hook_output), refusal=True)
+            note_mod_attempt(payload)
+            return {"routing_skip": reason}
         return complete(None)
     decline = (
         None
@@ -1698,6 +1713,8 @@ def _route_claude_subagent(
                 ),
             ),
         )
+    # The mod's cutoff decides lateness; Python keeps its returned verdict consistent.
+    discarded = fail_closed and not decline and time.monotonic() >= deadline
     decision_id = None
     explanation = None
     if audit_decision:
@@ -1705,18 +1722,14 @@ def _route_claude_subagent(
             routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
         )
         # A declined pick is still audited, marked, so the router call it cost is visible.
+        marker = "(discarded: past spawn budget)" if discarded else "(declined)" if decline else ""
         logged = (
-            replace(route.decision, rationale="(declined) " + route.decision.rationale)
-            if decline
+            replace(route.decision, rationale=f"{marker} {route.decision.rationale}")
+            if marker
             else route.decision
         )
         if payload.get("tool_input") is not brief_input:
-            logged = replace(
-                logged,
-                rationale="(declined)" if decline else "",
-                raw_rationale=None,
-                explanation=None,
-            )
+            logged = replace(logged, rationale=marker, raw_rationale=None, explanation=None)
 
         def audit(deadline_s: float | None) -> tuple[dict[str, Any] | None, str | None]:
             routing.write_decision_record(
@@ -1736,8 +1749,16 @@ def _route_claude_subagent(
                 deadline=deadline_s,
             )
 
-        if decline:
+        if discarded or decline:
             explanation, decision_id = audit(None)
+        elif fail_closed:
+            explanation, decision_id = audit(None)
+            accepted = True
+            if time.monotonic() >= deadline:
+                marker = "(discarded: past spawn budget after audit)"
+                logged = replace(logged, rationale=f"{marker} {logged.rationale}")
+                audit(None)
+                discarded = True
         else:
             # Accept inside the budget first; the audit row then waits no longer than the budget left.
             audited: list[tuple[dict[str, Any] | None, str | None]] = []
@@ -1747,6 +1768,8 @@ def _route_claude_subagent(
             else:
                 accepted = True
                 explanation, decision_id = audited[0]
+    if discarded:
+        return complete(_refusal(failure_reason(), hook_output), refusal=True)
     if decline:
         return complete(
             _refusal(decline, hook_output),
