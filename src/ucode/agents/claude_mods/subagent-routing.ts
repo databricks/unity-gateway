@@ -743,9 +743,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const late = budgetStart !== undefined && await routeWindowEnded($, budgetStart)
     // An empty response means routing is disabled or no model could be selected.
     const parsedValue = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
-    const noDecision = agentId && isForkOrResume(input) && parsedValue
-      && typeof parsedValue === 'object' && !Array.isArray(parsedValue) && Object.keys(parsedValue).length === 0
-    const parsed = noDecision ? undefined : parsedValue
+    // A nested fork/resume keeps its inherited model; only a refusal applies to it.
+    const parsed = agentId && isForkOrResume(input) && typeof parsedValue?.deny !== 'string' ? undefined : parsedValue
     const lateRefusal = typeof parsed?.deny === 'string' && parsed.deny
     route = late && !lateRefusal ? undefined : parsed
     // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
