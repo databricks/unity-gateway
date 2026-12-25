@@ -326,6 +326,8 @@ these controlled AX-boundary tests do not establish a native macOS recovery.
 and subagent routing with provider catalogs and managed static lists. Component checks
 verify subscription credential and provider isolation, default user-scope and MCP arguments,
 provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
+The V4 failure-denial revision is checked against legacy fallback bytes; `routing-failure.test.ts`
+replays the captured wave-one picks from `fixtures/claude_nested_spawn_incident.json`.
 The three launch modes share provider-catalog coverage; one subagent case also checks the
 managed static catalog.
 An installed skill loaded mid-turn gets the orchestrator's installed-skill context once per

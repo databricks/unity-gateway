@@ -122,6 +122,7 @@ from ucode.smart_routing.config import (
     resolve_environment,
     routed_effort_accepted,
     selected_version,
+    spawn_failure_denial_enabled,
 )
 from ucode.smart_routing.deadline import commit
 from ucode.smart_routing.session_env import (
@@ -469,6 +470,7 @@ def _claude_mod_launch_options(
     isaac = shutil.which("isaac")
     return {
         **{key: source.get(key, "") for key in SMART_ROUTING_CONFIG_KEYS},
+        **({"routingRevision": version} if spawn_failure_denial_enabled(version) else {}),
         # Native plugin options cannot represent null; preserve absent versus empty values.
         "unset": [key for key in SMART_ROUTING_CONFIG_KEYS if key not in source],
         "routeCommand": [],
@@ -1009,6 +1011,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
             "description": "Launch-scoped agents for Unity Gateway smart routing.",
             "author": {"name": "Databricks"},
             "userConfig": {
+                "routingRevision": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Routing revision",
+                    "description": "Set by ucode at launch; not user configurable.",
+                },
                 "autoPicker": {
                     "type": "string",
                     "default": "",
@@ -1445,10 +1453,20 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     accepted = False
+    fail_closed = spawn_failure_denial_enabled(session_revision())
+    settled: list[str | None] = []
 
     def complete(output: dict | None, *, refusal: bool = False) -> dict | None:
         if not hook_output:
             note_mod_attempt(payload)
+        router_missed = fail_closed and bool(settled) and settled[-1] is not None
+        if router_missed and output is None:
+            reason = (
+                orchestrator.REVIEW_ROUTER_FAILURE_REASON
+                if "reviewer" in orchestrator.spawn_roles(payload)
+                else orchestrator.ROUTER_SPAWN_FAILURE_REASON
+            )
+            return _refusal(reason, hook_output)
         # A refusal and an accepted pick are never dropped late; other outcomes need the budget.
         return output if refusal or accepted else commit(deadline, lambda: output)
 
@@ -1532,8 +1550,11 @@ def _route_claude_subagent(
         decision_fn=select_spawn,
         model_id_mapper=lambda model: model,
         deadline=deadline,
+        **({"settled": settled.append} if fail_closed else {}),
     )
     routing_ms = round((time.monotonic() - started) * 1000)
+    if route is None and fail_closed and settled and settled[-1] is not None:
+        return complete(None)
     if route is None and routing_attempted and not answered:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
         return complete(None)

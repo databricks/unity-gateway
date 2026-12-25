@@ -146,6 +146,10 @@ const SETTINGS_WAIT_CAP_MS = 5000
 const ROUTE_WINDOW_MS = SPAWN_ROUTE_BUDGET_MS / 2
 // Shared log text and warning line for a call that falls back.
 const FALLBACK_LOG = 'Smart Router could not route this subagent; using its original settings.'
+const FAIL_CLOSED_REVISION = 'subagent_orch_v0_router_policies_v4'
+const ROUTER_SPAWN_FAILURE_REASON = 'Smart Router could not select a model for this agent; handle the task directly instead.'
+const REVIEW_ROUTER_FAILURE_REASON = "Smart Router could not select a reviewer; the fallback would use this session's root model. Review the task in this session."
+const DENIED_LOG = 'Smart Router could not route this subagent; the spawn was denied.'
 const ROUTER_WARNING = /^Smart Router could not route subagent:/m
 
 // Without a start clock every call gets five seconds.
@@ -612,6 +616,19 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
 const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
   [input.effort, input.reasoning_effort].some(value => typeof value === 'string' && Boolean(value.trim()))
 
+// A plaintext field remains classifiable even when another field is Fernet-format ciphertext.
+function failsClosedOnRouteError(input: Record<string, unknown>): boolean {
+  return !(typeof input.model === 'string' && input.model.trim() && input.model.trim().toLowerCase() !== 'inherit')
+    && ['prompt', 'description', 'message'].some(key =>
+      typeof input[key] === 'string' && input[key].trim() && !/^gAAAAA[A-Za-z0-9_-]+={0,2}$/.test(input[key]))
+}
+
+function routeFailureReason(input: Record<string, unknown>): string {
+  const reviewer = [input.subagent_type, input.agent_type].some(role =>
+    typeof role === 'string' && role.trim().toLowerCase().split(':').at(-1) === 'reviewer')
+  return reviewer ? REVIEW_ROUTER_FAILURE_REASON : ROUTER_SPAWN_FAILURE_REASON
+}
+
 export function servingRootModel(selected: string, auto?: AutoPicker): string | null {
   if (!selected) return null
   const target = auto ? autoTarget(auto, selected) : undefined
@@ -649,6 +666,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   // Reserve the call before another waiter can resume.
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   const { tool, tool_use_id, agentId, ...input } = e
+  const guarded = options?.routingRevision === FAIL_CLOSED_REVISION && failsClosedOnRouteError(input)
   if (tool_use_id) attempted.add(tool_use_id)
   let selected = ''
   try { selected = await $.session.model() } catch {}
@@ -742,9 +760,17 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const parsed = parsedValue && typeof parsedValue === 'object' && !Array.isArray(parsedValue)
       && Object.keys(parsedValue).length === 0 ? undefined : parsedValue
     const lateRefusal = typeof parsed?.deny === 'string' && parsed.deny
-    route = late && !lateRefusal ? undefined : parsed
+    const usableRoute = typeof parsed?.model === 'string' && Boolean(parsed.model) && typeof parsed.rationale === 'string'
+    const discardLate = late && !lateRefusal
+    const latePick = discardLate && parsed !== undefined
+    const routerWarning = ROUTER_WARNING.test(result.stderr)
+    const failed = guarded && (latePick || (routerWarning && !usableRoute))
+    const denyFailure = failed && !lateRefusal
+    if (denyFailure) route = { deny: routeFailureReason(input) }
+    else if (discardLate) route = undefined
+    else route = parsed
     // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
-    if (late && !lateRefusal && parsed !== undefined && !ROUTER_WARNING.test(result.stderr)) $.ui.log(FALLBACK_LOG)
+    if (latePick && !guarded && !routerWarning) $.ui.log(FALLBACK_LOG)
     if (typeof route?.deny === 'string' && route.deny) {
       refusal = route.deny
       if (tool_use_id) denials.set(tool_use_id, { reason: route.deny, owner: agentId ?? '' })
@@ -756,6 +782,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       // The hook got no routing time, so it only marked the call.
       else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS) $.ui.log(FALLBACK_LOG)
     }
+    if (failed) $.ui.log(DENIED_LOG)
     if (route !== undefined && (
         typeof route?.model !== 'string' || !route.model ||
         typeof route.rationale !== 'string')) {
@@ -763,7 +790,11 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
   } catch {
     route = undefined
-    $.ui.log(FALLBACK_LOG)
+    if (guarded) {
+      refusal = routeFailureReason(input)
+      if (tool_use_id) denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
+      $.ui.log(DENIED_LOG)
+    } else $.ui.log(FALLBACK_LOG)
   } finally {
     spinner?.cancel()
   }

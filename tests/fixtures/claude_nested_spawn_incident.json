@@ -19,5 +19,37 @@
         }
       ]
     }
-  }
+  },
+  "http_503_spawn": {"message":{"content":[{"type":"tool_use","id":"call-example","name":"Agent","input":{"description":"Review the change","subagent_type":"ug-smart-router:reviewer","prompt":"Inspect the candidate change."}}]},"agent_id":"agent-example","session_id":"session-example"},
+  "http_503_route": {"request":{"task":{"prompt":"Inspect the candidate change."}},"status":503,"error":"{\"error_code\":\"TASK_PROFILING_UNAVAILABLE\",\"message\":\"Task profiling unavailable\"}","latency_s":0.6005924839998897,"schema":"agent-router.anthropic-subagent-routing.v1"},
+  "wave_one_transcript": [
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route subagent: routing failed; using the original model","uuid":"event-wave_one_transcript-0","session_id":"session-example"},
+    {"type":"system","subtype":"ui_invalidate","event":"ui.render","prompts_screened":true,"uuid":"event-wave_one_transcript-1","session_id":"session-example"},
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route subagent: routing failed; using the original model","uuid":"event-wave_one_transcript-2","session_id":"session-example"},
+    {"type":"system","subtype":"ui_invalidate","event":"ui.render","prompts_screened":true,"uuid":"event-wave_one_transcript-3","session_id":"session-example"},
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route subagent: routing failed; using the original model","uuid":"event-wave_one_transcript-4","session_id":"session-example"},
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route subagent: routing failed; using the original model","uuid":"event-wave_one_transcript-5","session_id":"session-example"},
+    {"type":"system","subtype":"ui_invalidate","event":"ui.render","prompts_screened":true,"uuid":"event-wave_one_transcript-6","session_id":"session-example"},
+    {"type":"system","subtype":"ui_invalidate","event":"ui.render","prompts_screened":true,"uuid":"event-wave_one_transcript-7","session_id":"session-example"},
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route subagent: routing failed; using the original model","uuid":"event-wave_one_transcript-8","session_id":"session-example"},
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route this subagent; using its original settings.","uuid":"event-wave_one_transcript-9","session_id":"session-example"}
+  ],
+  "wave_one_routes": [
+    {"status":200,"latency_s":3.879978876999985,"selected_model":"databricks-gpt-6-luna"},
+    {"status":200,"latency_s":4.451733154000067,"selected_model":"system.ai.claude-fable-5-2"},
+    {"status":200,"latency_s":4.440138489999981,"selected_model":"system.ai.claude-fable-5-2"},
+    {"status":200,"latency_s":4.173438105000059,"selected_model":"system.ai.claude-fable-5-2"},
+    {"status":200,"latency_s":4.234448240000006,"selected_model":"databricks-gpt-6-luna"},
+    {"status":200,"latency_s":5.187576110000009,"selected_model":"system.ai.claude-fable-5-2"}
+  ],
+  "http_503_logs": [
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route subagent: router returned HTTP 503; using the original model","uuid":"event-http_503_logs-0","session_id":"session-example"},
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route subagent: router returned HTTP 503; using the original model","uuid":"event-http_503_logs-1","session_id":"session-example"},
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route subagent: router returned HTTP 503; using the original model","uuid":"event-http_503_logs-2","session_id":"session-example"},
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route subagent: router returned HTTP 503; using the original model","uuid":"event-http_503_logs-3","session_id":"session-example"},
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route subagent: router returned HTTP 503; using the original model","uuid":"event-http_503_logs-4","session_id":"session-example"},
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route subagent: router returned HTTP 503; using the original model","uuid":"event-http_503_logs-5","session_id":"session-example"},
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route subagent: router returned HTTP 503; using the original model","uuid":"event-http_503_logs-6","session_id":"session-example"},
+    {"type":"system","subtype":"ui_log","plugin":"ug-smart-router","text":"Smart Router could not route subagent: router returned HTTP 503; using the original model","uuid":"event-http_503_logs-7","session_id":"session-example"}
+  ]
 }
