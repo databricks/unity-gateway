@@ -72,7 +72,13 @@ def test_override_server_ignores_project_packages_that_shadow_stdlib(
         "raise ImportError('project types/ shadowed stdlib')\n"
     )
     result = subprocess.run(
-        [*argv, "--capabilities"], cwd=project, capture_output=True, text=True, timeout=60
+        [*argv, "--capabilities"],
+        cwd=project,
+        # PYTHONSAFEPATH would stop the cwd from shadowing the stdlib in the without -P case.
+        env={key: value for key, value in os.environ.items() if key != "PYTHONSAFEPATH"},
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
     assert ("project types/ shadowed stdlib" in result.stderr) is not isolated, result.stderr
     assert (result.returncode == 0) is isolated, result.stderr
