@@ -202,35 +202,39 @@ for (const shape of ['fork', 'resume'] as const) {
 
 for (const shape of ['fork', 'resume'] as const) {
   for (const failure of ['nonzero', 'cutoff'] as const) {
-    test(`nested ${shape} keeps ${failure} fallback silent`, async () => {
-      const logs: string[] = [];
-      let requests = 0;
-      let cutoffFired = false;
-      const { hook, engine } = routingHarness(async () => {
-        requests++;
-        return failure === 'nonzero' ? { exitCode: 1, stdout: '', stderr: '' } : new Promise(() => {});
-      });
-      engine.ui.log = (text: string) => { logs.push(text); };
-      const delays: number[] = [];
-      (engine.clock as any).after = (ms: number, fire: () => void) => {
-        delays.push(ms);
-        if (failure === 'cutoff') Promise.resolve().then(() => { cutoffFired = true; fire(); });
-        return { cancel() {} };
-      };
-      const input = { tool: 'Agent', tool_use_id: `${failure}-${shape}`, agentId: incident.agent_id,
-        prompt: 'inspect', ...inputForShape(shape) };
-      let guard: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const bounded = new Promise<never>((_, reject) => {
-          guard = setTimeout(() => reject(new Error('cutoff callback did not fire')), 1000);
+    for (const elapsed of failure === 'cutoff' ? [0, 9000] : [0]) {
+      test(`nested ${shape} keeps ${failure} fallback silent after ${elapsed} ms`, async () => {
+        const logs: string[] = [];
+        let requests = 0;
+        let cutoffFired = false;
+        const { hook, engine } = routingHarness(async () => {
+          requests++;
+          return failure === 'nonzero' ? { exitCode: 1, stdout: '', stderr: '' } : new Promise(() => {});
         });
-        expect(await Promise.race([hook(engine, input, async () => ({ result: 'launched' })), bounded]))
-          .toEqual({ result: 'launched' });
-      } finally { if (guard !== undefined) clearTimeout(guard); }
-      expect(requests).toBe(1);
-      if (failure === 'cutoff') { expect(cutoffFired).toBe(true); expect(delays).toContain(10000); }
-      expect(logs).toEqual([]);
-    });
+        engine.ui.log = (text: string) => { logs.push(text); };
+        let clockReads = 0;
+        engine.clock.now = () => clockReads++ === 0 ? 0 : elapsed;
+        const delays: number[] = [];
+        (engine.clock as any).after = (ms: number, fire: () => void) => {
+          delays.push(ms);
+          if (failure === 'cutoff') Promise.resolve().then(() => { cutoffFired = true; fire(); });
+          return { cancel() {} };
+        };
+        const input = { tool: 'Agent', tool_use_id: `${failure}-${shape}`, agentId: incident.agent_id,
+          prompt: 'inspect', ...inputForShape(shape) };
+        let guard: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const bounded = new Promise<never>((_, reject) => {
+            guard = setTimeout(() => reject(new Error('cutoff callback did not fire')), 1000);
+          });
+          expect(await Promise.race([hook(engine, input, async () => ({ result: 'launched' })), bounded]))
+            .toEqual({ result: 'launched' });
+        } finally { if (guard !== undefined) clearTimeout(guard); }
+        expect(requests).toBe(1);
+        if (failure === 'cutoff') { expect(cutoffFired).toBe(true); expect(delays).toContain(10000 - elapsed); }
+        expect(logs).toEqual([]);
+      });
+    }
   }
 }
 
