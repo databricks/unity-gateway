@@ -534,6 +534,9 @@ class WindowsUIAProcess:
                 "composer_focus_at_first_key",
                 "composer_focus_wait_ms",
                 "composer_refocuses",
+                "composer_replacements",
+                "composer_visible_edits",
+                "composer_matching_edits",
                 "click_to_first_key_ms",
                 "polls",
             }

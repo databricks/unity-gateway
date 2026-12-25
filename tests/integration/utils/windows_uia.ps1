@@ -46,6 +46,7 @@ $initMetrics = @{
 $script:metrics = @{}
 $script:diagnostics = @{}
 $script:composer = $null
+$script:composerName = ''
 $script:composerClickedAt = 0
 $script:picker = $null
 $script:pickerWindows = @()
@@ -142,6 +143,33 @@ function Find-Target($windows, $role, $name, $matchValue) {
     return $null
 }
 
+function Test-Unavailable($exception) {
+    while ($exception) {
+        if ($exception -is [Windows.Automation.ElementNotAvailableException]) { return $true }
+        $exception = $exception.InnerException
+    }
+    return $false
+}
+
+function Find-UniqueComposer($name) {
+    $condition = [Windows.Automation.AndCondition]::new([Windows.Automation.Condition[]]@(
+        [Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+        [Windows.Automation.PropertyCondition]::new($automation::IsEnabledProperty, $true)
+        [Windows.Automation.PropertyCondition]::new($automation::IsOffscreenProperty, $false)
+    ))
+    $visibleEdits = 0
+    $candidates = @(foreach ($window in @(Get-Windows)) {
+        foreach ($candidate in @($window.FindAll([Windows.Automation.TreeScope]::Subtree, $condition))) {
+            $visibleEdits++
+            if ($candidate.Current.Name -ceq $name) { $candidate }
+        }
+    })
+    $script:metrics.composer_visible_edits = $visibleEdits
+    $script:metrics.composer_matching_edits = $candidates.Count
+    if ($candidates.Count -eq 1) { return $candidates[0] }
+    return $null
+}
+
 function Invoke-Action($action, $argsList) {
     $first = if ($argsList.Count -gt 0) { [string]$argsList[0] } else { '' }
     $second = if ($argsList.Count -gt 1) { [string]$argsList[1] } else { '' }
@@ -192,6 +220,7 @@ function Invoke-Action($action, $argsList) {
                 catch { $script:diagnostics.target_error = $_.Exception.GetType().Name }
                 $script:metrics.target_snapshot_ms = $snapshotClock.Elapsed.TotalMilliseconds
             }
+            if ($action -eq 'click' -and $first -eq 'ControlType.Edit') { $script:composerName = $target.Current.Name }
             $clickClock = [Diagnostics.Stopwatch]::StartNew()
             try {
                 $pattern = $null
@@ -228,20 +257,57 @@ function Invoke-Action($action, $argsList) {
             if ($observePickerType) { Observe-PickerWindows $windows }
             if ($script:composer) {
                 $focusClock = [Diagnostics.Stopwatch]::StartNew()
-                $hasFocus = $script:composer.Current.HasKeyboardFocus
-                $script:metrics.composer_focus_before_wait = [int]$hasFocus
+                $hasFocus = $false
+                $firstFocusCheck = $true
                 $refocuses = 0
+                $replacements = 0
                 try {
                     while (-not $hasFocus) {
-                        $sinceClick = ([Diagnostics.Stopwatch]::GetTimestamp() - $script:composerClickedAt) / [Diagnostics.Stopwatch]::Frequency
-                        # Python stops waiting for type at 60 s; fail first so this error and its metrics reach the report.
-                        if ($sinceClick -ge 45) { throw 'The composer did not receive keyboard focus' }
-                        # The app can keep focus elsewhere while it re-renders after its app-server restart.
-                        $script:composer.SetFocus()
-                        $refocuses++
-                        Start-Sleep -Milliseconds 250
-                        $hasFocus = $script:composer.Current.HasKeyboardFocus
+                        if ($script:composer) {
+                            try {
+                                $hasFocus = $script:composer.Current.HasKeyboardFocus
+                                if ($firstFocusCheck) {
+                                    $script:metrics.composer_focus_before_wait = [int]$hasFocus
+                                    $firstFocusCheck = $false
+                                }
+                                if (-not $hasFocus) { $script:composer.SetFocus(); $refocuses++ }
+                            } catch {
+                                $focusError = $_
+                                if (Test-Unavailable $focusError.Exception) {
+                                    $script:composer = $null
+                                } else {
+                                    $scanUnavailable = $false
+                                    try { $replacement = Find-UniqueComposer $script:composerName }
+                                    catch {
+                                        if (-not (Test-Unavailable $_.Exception)) { throw }
+                                        $scanUnavailable = $true
+                                        $replacement = $null
+                                    }
+                                    if ($replacement) {
+                                        $same = $false
+                                        try { $same = ($replacement.GetRuntimeId() -join ',') -eq ($script:composer.GetRuntimeId() -join ',') }
+                                        catch { if (-not (Test-Unavailable $_.Exception)) { throw } }
+                                        if ($same) { throw $focusError }
+                                        $script:composer = $replacement
+                                        $replacements++
+                                    } elseif (-not $scanUnavailable) { throw $focusError }
+                                }
+                            }
+                        }
+                        if (-not $script:composer) {
+                            try {
+                                $script:composer = Find-UniqueComposer $script:composerName
+                                if ($script:composer) { $replacements++ }
+                            } catch { if (-not (Test-Unavailable $_.Exception)) { throw } }
+                        }
+                        if (-not $hasFocus) {
+                            $sinceClick = ([Diagnostics.Stopwatch]::GetTimestamp() - $script:composerClickedAt) / [Diagnostics.Stopwatch]::Frequency
+                            # Python stops waiting for type at 60 s; fail first so this error and its metrics reach the report.
+                            if ($sinceClick -ge 45) { throw 'The composer did not receive keyboard focus' }
+                            Start-Sleep -Milliseconds 250
+                        }
                     }
+                    $windows = @(Get-Windows)
                 } catch {
                     # Keep the provider's exception type and HRESULT without recording its message.
                     try {
@@ -257,6 +323,7 @@ function Invoke-Action($action, $argsList) {
                 } finally {
                     $script:metrics.composer_focus_wait_ms = $focusClock.Elapsed.TotalMilliseconds
                     $script:metrics.composer_refocuses = $refocuses
+                    $script:metrics.composer_replacements = $replacements
                 }
             }
             if ($script:picker) {
