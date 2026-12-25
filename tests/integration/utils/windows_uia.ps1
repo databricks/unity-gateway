@@ -236,22 +236,28 @@ function Invoke-Action($action, $argsList) {
                 try {
                     while (-not $hasFocus) {
                         try {
-                            $windows = @(Get-Windows)
-                            $editCondition = [Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
-                            $editCount = 0
-                            foreach ($window in $windows) { $editCount += $window.FindAll([Windows.Automation.TreeScope]::Subtree, $editCondition).Count }
-                            $current = if ($editCount -eq 1) { Find-Target $windows 'ControlType.Edit' $script:composerName $false } else { $null }
-                            if ($current -and (-not $script:composer -or (($current.GetRuntimeId() -join ',') -ne ($script:composer.GetRuntimeId() -join ',')))) {
-                                # Only switch when the clicked edit is no longer the sole matching control.
-                                $script:composer = $current
-                            }
                             if ($script:composer) {
                                 $hasFocus = $script:composer.Current.HasKeyboardFocus
                                 if ($firstFocusCheck) {
                                     $script:metrics.composer_focus_before_wait = [int]$hasFocus
                                     $firstFocusCheck = $false
                                 }
-                                if (-not $hasFocus) { $script:composer.SetFocus(); $refocuses++ }
+                            }
+                            if (-not $hasFocus) {
+                                $windows = @(Get-Windows)
+                                $editCondition = [Windows.Automation.AndCondition]::new([Windows.Automation.Condition[]]@(
+                                    [Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+                                    [Windows.Automation.PropertyCondition]::new($automation::IsEnabledProperty, $true)
+                                    [Windows.Automation.PropertyCondition]::new($automation::IsOffscreenProperty, $false)
+                                ))
+                                $editCount = 0
+                                foreach ($window in $windows) { $editCount += $window.FindAll([Windows.Automation.TreeScope]::Subtree, $editCondition).Count }
+                                $current = if ($editCount -eq 1) { Find-Target $windows 'ControlType.Edit' $script:composerName $false } else { $null }
+                                if ($current -and (-not $script:composer -or (($current.GetRuntimeId() -join ',') -ne ($script:composer.GetRuntimeId() -join ',')))) {
+                                    # Switch only when the sole visible enabled edit has a different identity.
+                                    $script:composer = $current
+                                }
+                                if ($current -and $script:composer) { $script:composer.SetFocus(); $refocuses++ }
                             }
                         } catch {
                             $cause = $_.Exception

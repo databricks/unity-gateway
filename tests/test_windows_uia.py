@@ -561,6 +561,9 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
                     $replacementButton.Content = 'Press'
                     [void]$replacementPanel.Children.Add($replacementButton)
                     [void]$replacementPanel.Children.Add([Windows.Controls.TextBox]::new())
+                    $disabledEdit = [Windows.Controls.TextBox]::new()
+                    $disabledEdit.IsEnabled = $false
+                    [void]$replacementPanel.Children.Add($disabledEdit)
                     $replacement.Content = $replacementPanel
                     $replacement.Show()
                     $form.Close()
