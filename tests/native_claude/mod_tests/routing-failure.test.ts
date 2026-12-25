@@ -14,11 +14,11 @@ const baseEngine = () => ({
   ui: { invalidate() {}, log() {} },
 });
 
-function toolHook(revision = incident.fail_closed_revision, controls?: any) {
+function toolHook(revision = incident.fail_closed_revision, controls?: any, wait?: () => Promise<void>) {
   let hook: any;
   (registerSubagentRouting as any)(((event: string, ...args: any[]) => {
     if (event === 'tool.call') hook = args.at(-1);
-  }), { routeCommand: ['/bin/ug'], routingRevision: revision }, undefined, undefined, controls);
+  }), { routeCommand: ['/bin/ug'], routingRevision: revision }, undefined, wait, controls);
   return hook;
 }
 
@@ -42,13 +42,15 @@ test('an on-time route is kept despite a router warning', async () => {
   expect(child.model).toBe('sonnet');
 });
 
-for (const roleInput of [{ subagent_type: 'ug-smart-router:reviewer' }, { agent_type: 'reviewer' }]) {
-  test(`a failed reviewer route uses the Python reviewer reason ${JSON.stringify(roleInput)}`, async () => {
-    const hook = toolHook();
-    const engine = baseEngine();
-    const result = await hook(engine, { tool: 'Agent', tool_use_id: 'review-failure', prompt: 'inspect', ...roleInput },
+for (const [input, reason] of [
+  [{ subagent_type: 'ug-smart-router:reviewer' }, incident.reviewer_reason],
+  [{ agent_type: 'reviewer' }, incident.reviewer_reason],
+  [{ prompt: 'gAAAAAopaque', description: 'inspect' }, incident.router_reason],
+] as const) {
+  test(`a failed route denies eligible input ${JSON.stringify(input)}`, async () => {
+    const result = await toolHook()(baseEngine(), { tool: 'Agent', tool_use_id: 'failure', prompt: 'inspect', ...input },
       async () => ({ result: 'launched' }));
-    expect(result.deny).toBe(incident.reviewer_reason);
+    expect(result.deny).toBe(reason);
   });
 }
 
@@ -148,14 +150,6 @@ test('gated 503 reports denial without a contradictory fallback warning', async 
   expect(logs).toEqual(['Smart Router could not route this subagent; the spawn was denied.']);
 });
 
-test('a plaintext description keeps an encrypted prompt eligible for failure denial', async () => {
-  const hook = toolHook();
-  const engine = baseEngine();
-  const result = await hook(engine, { tool: 'Agent', tool_use_id: 'mixed', prompt: 'gAAAAAopaque', description: 'inspect' },
-    async () => ({ result: 'launched' }));
-  expect(typeof result.deny).toBe('string');
-});
-
 for (const [revision, denied] of [['subagent_orch_v0_router_policies_v3', false], [incident.fail_closed_revision, true]] as const) {
   test(`${revision} handles a stalled hook at the cutoff`, async () => {
     let release: (() => void) | undefined;
@@ -180,14 +174,14 @@ for (const [revision, denied] of [['subagent_orch_v0_router_policies_v3', false]
   });
 }
 
-test('gated late empty output denies the spawn', async () => {
+for (const mode of ['late', 'reserve'] as const) test(`gated ${mode} empty output denies the spawn`, async () => {
   let now = 0;
-  const hook = toolHook();
+  const hook = toolHook(undefined, undefined, async () => { if (mode === 'reserve') now = 8000; });
   const engine = { ...baseEngine(),
-    process: { run: async () => { now = 10500; return { exitCode: 0, stdout: '', stderr: '' }; } },
+    process: { run: async () => { if (mode === 'late') now = 10500; return { exitCode: 0, stdout: '', stderr: '' }; } },
     clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
   };
-  expect(await hook(engine, { tool: 'Agent', tool_use_id: 'gated-empty', prompt: 'inspect' },
+  expect(await hook(engine, { tool: 'Agent', tool_use_id: `gated-empty-${mode}`, prompt: 'inspect' },
     async () => ({ result: 'launched' }))).toEqual({ deny: incident.router_reason });
 });
 
@@ -207,21 +201,6 @@ test('native launch options enable revision-gated denial', {
   const result = await $.tool.call({ tool: 'Agent', tool_use_id: 'native-revision', prompt: 'inspect', subagent_type: 'reviewer' });
   expect(result).toEqual({ deny: incident.reviewer_reason });
   expect(launched).toBe(false);
-});
-
-test('gated marker-reserve empty answer denies the spawn', async () => {
-  let hook: any;
-  let now = 0;
-  registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
-    { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision } as any, undefined,
-    async () => { now = 8000; });
-  const engine = { ...baseEngine(),
-    process: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
-    clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
-  };
-  const result = await hook(engine, { tool: 'Agent', tool_use_id: 'reserve-gated', prompt: 'inspect' },
-    async () => ({ result: 'launched' }));
-  expect(result.deny).toBe(incident.router_reason);
 });
 
 test('an on-time pick survives the cutoff while its brief is read', async () => {
@@ -432,13 +411,12 @@ for (const state of ['environment', 'session-control']) test(`a stalled ${state}
   };
   const call = hook(engine, { tool: 'Agent', tool_use_id: 'stalled-controls', prompt: 'inspect' }, async () => ({ result: 'launched' }));
   await new Promise(resolve => setTimeout(resolve, 0));
-  const controlDeadline = timer;
-  if (!controlDeadline) { releaseRead('{}'); await call; expect(controlDeadline).toBeDefined(); return; }
-  now = 10001;
-  controlDeadline();
-  const result = await call;
-  releaseRead('{}');
-  expect(result).toEqual({ deny: incident.router_reason });
+  try {
+    expect(timer).toBeDefined();
+    now = 10001;
+    timer!();
+    expect(await call).toEqual({ deny: incident.router_reason });
+  } finally { releaseRead('{}'); await call; }
 });
 
 for (const skip of ['', 'no_assignment', 'not_a_spawn', 'explicit_model', 'fork_resume']) {
@@ -463,9 +441,47 @@ test('gated routing releases a late pick when its start clock is unavailable', a
   };
   const call = hook(engine, { tool: 'Agent', tool_use_id: 'no-clock', prompt: 'inspect' }, async () => ({ result: 'launched' }));
   await new Promise(resolve => setTimeout(resolve, 0));
-  const cutoff = timer;
-  if (!cutoff) { finish({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' }); await call; expect(cutoff).toBeDefined(); return; }
-  cutoff();
-  expect(await call).toEqual({ deny: incident.router_reason });
-  finish({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' });
+  try {
+    expect(timer).toBeDefined();
+    timer!();
+    expect(await call).toEqual({ deny: incident.router_reason });
+  } finally {
+    finish({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' });
+    await call;
+  }
+});
+
+for (const shape of ['fork', 'resume'] as const) for (const outcome of ['failure', 'late', 'timeout', 'refusal', 'late-refusal'] as const) {
+  test(`nested ${shape} is not failure-guarded on ${outcome}`, async () => {
+    let now = 0, fire: (() => void) | undefined, finish!: (value: any) => void;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const hook = toolHook();
+    const engine = { ...baseEngine(),
+      process: { run: async () => {
+        if (outcome === 'timeout') return pending;
+        if (outcome === 'failure') return { exitCode: 1, stdout: '', stderr: '' };
+        if (outcome.startsWith('late')) now = 10500;
+        return { exitCode: 0, stdout: JSON.stringify(outcome.endsWith('refusal') ? { deny: 'nested denied' } : { model: 'other-model', rationale: '' }), stderr: '' };
+      } },
+      clock: { now: () => now, after: (ms: number, tick: () => void) => { if (ms >= 9000) fire = tick; return { cancel() {} }; }, every: () => ({ cancel() {} }) },
+    };
+    const input = { tool: 'Agent', tool_use_id: `${shape}-${outcome}`, agentId: 'child', prompt: 'inspect',
+      ...(shape === 'fork' ? { subagent_type: 'fork' } : { resume: 'prior-child' }) };
+    const call = hook(engine, input, async () => ({ result: 'launched' }));
+    try {
+      if (outcome === 'timeout') { await new Promise(resolve => setTimeout(resolve, 0)); expect(fire).toBeDefined(); fire!(); }
+      expect(await call).toEqual(outcome.endsWith('refusal') ? { deny: 'nested denied' } : { result: 'launched' });
+    } finally { finish({ exitCode: 1, stdout: '', stderr: '' }); await call; }
+  });
+}
+
+test('the control adapter rejects unknown environment keys', async () => {
+  let rejected = false;
+  const engine = { ...baseEngine(), env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : '1' } };
+  const io = routingModule.routeIo(engine, async control => {
+    try { await control.env.get('FUTURE_KEY'); } catch { rejected = true; }
+    return {};
+  });
+  await io.sessionRoutingEnabled();
+  expect(rejected).toBe(true);
 });
