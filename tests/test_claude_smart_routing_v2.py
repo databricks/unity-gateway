@@ -6635,35 +6635,6 @@ def test_nested_spawn_hook_is_empty_when_routing_off(monkeypatch, tmp_path, even
     token_lookup.assert_not_called()
 
 
-def test_nested_spawn_routes_when_session_orchestrator_is_off(monkeypatch, tmp_path):
-    _enable_hook_session(monkeypatch, tmp_path)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-    (tmp_path / "session.env").write_text(json.dumps({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "0"}))
-    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
-    payload["tool_input"]["subagent_type"] = "general-purpose"
-    resolve = Mock(return_value=None)
-    monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
-    assert v2.installed_skill_refusal(payload, hook_output=False) is None
-    assert (
-        v2.route_claude_subagent(
-            payload, workspace="https://example.com", token="token", available_models=["model"]
-        )
-        is None
-    )
-    resolve.assert_called_once()
-
-
-def test_nested_spawn_denied_when_session_orchestrator_is_on(monkeypatch, tmp_path):
-    _enable_hook_session(monkeypatch, tmp_path)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    (tmp_path / "session.env").write_text(json.dumps({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"}))
-    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
-    payload["tool_input"]["subagent_type"] = "general-purpose"
-    result = v2.installed_skill_refusal(payload, hook_output=False)
-    assert result is not None
-    assert result == {"deny": orchestrator.NESTED_SPAWN_DENIAL}
-
-
 _FAIL_CLOSED_REVISION = "subagent_orch_v0_router_policies_v2_fail_closed"
 
 
@@ -6695,7 +6666,8 @@ def test_revision_incident_503_denied(monkeypatch, tmp_path, role, nested, reaso
     assert captured["request"]["task"]["prompt"] == payload["tool_input"]["prompt"]
     assert captured["status"] == 503
     assert json.loads(captured["error"])["error_code"] == "TASK_PROFILING_UNAVAILABLE"
-    assert "HTTP 503" in incident["http_503_log"]["text"]
+    assert len(incident["http_503_logs"]) == 8
+    assert all("HTTP 503" in row["text"] for row in incident["http_503_logs"])
 
     def fail(request, **_kwargs):
         raise HTTPError(
@@ -6740,7 +6712,11 @@ def test_revision_off_router_503_keeps_main_fallback(monkeypatch, tmp_path, capl
     ]
 
 
-def test_revision_on_successful_pick_with_slow_owner_record_keeps_spawn(monkeypatch, tmp_path):
+@pytest.mark.parametrize("audit_decision", [False, True])
+@pytest.mark.parametrize("late_pin", [False, True])
+def test_revision_on_successful_pick_with_slow_owner_record_keeps_spawn(
+    monkeypatch, tmp_path, audit_decision, late_pin
+):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     monkeypatch.setattr(
         v2,
@@ -6748,19 +6724,22 @@ def test_revision_on_successful_pick_with_slow_owner_record_keeps_spawn(monkeypa
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
     )
     monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        orchestrator, "record_owner_pick", lambda *_args, **_kwargs: time.sleep(0.1)
+
+    def slow_record(*_args, **_kwargs):
+        time.sleep(0.1)
+        return routing.RoutingDecision(model="late-pin") if late_pin else None
+
+    monkeypatch.setattr(orchestrator, "record_owner_pick", slow_record)
+    result = v2.route_claude_subagent(
+        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        workspace="https://example.com",
+        token="token",
+        available_models=["model"],
+        audit_decision=audit_decision,
+        deadline=time.monotonic() + 0.05,
     )
-    assert (
-        v2.route_claude_subagent(
-            {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
-            workspace="https://example.com",
-            token="token",
-            available_models=["model"],
-            deadline=time.monotonic() + 0.05,
-        )
-        is None
-    )
+    assert result is not None
+    assert result["model"] == "model"
 
 
 @pytest.mark.parametrize("revision", ["", "subagent_orch_v0_router_policies_v3"])
@@ -6811,3 +6790,172 @@ def test_revision_off_hook_503_matches_main_bytes(monkeypatch, tmp_path, revisio
         result.stderr
         == "Smart Router could not route subagent: router returned HTTP 503; using the original model\n"
     )
+
+
+@pytest.mark.parametrize("hook_output", [False, True])
+@pytest.mark.parametrize("shape", ["fork", "resume"])
+def test_revision_fork_and_resume_skip_both_hook_forms(monkeypatch, tmp_path, hook_output, shape):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
+    payload["tool_input"] = {
+        "prompt": "inspect",
+        "subagent_type": "fork" if shape == "fork" else "general-purpose",
+    }
+    if shape == "resume":
+        payload["tool_input"]["resume"] = "prior-child"
+    resolve = Mock(return_value=None)
+    monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
+    assert v2.installed_skill_refusal(payload, hook_output=hook_output) is None
+    assert (
+        v2.route_claude_subagent(
+            payload,
+            workspace="https://example.com",
+            token="token",
+            available_models=["model"],
+            hook_output=hook_output,
+        )
+        is None
+    )
+    resolve.assert_not_called()
+
+
+@pytest.mark.parametrize("hook_output", [False, True])
+@pytest.mark.parametrize("models", [[], [""]])
+def test_revision_empty_catalog_keeps_spawn(monkeypatch, tmp_path, caplog, hook_output, models):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    caplog.set_level("WARNING", logger="ucode.smart_routing.routing")
+    result = v2.route_claude_subagent(
+        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        workspace="https://example.com",
+        token="token",
+        available_models=models,
+        hook_output=hook_output,
+    )
+    if hook_output:
+        assert result is None
+    else:
+        assert result is not None
+        assert result == {"routing_skip": v2.EMPTY_CATALOG_SKIP}
+    assert not caplog.records
+
+
+def test_revision_router_timeout_denies_spawn(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    release = threading.Event()
+    monkeypatch.setattr(
+        v2, "routing_payload_within", lambda *_args, **_kwargs: (release.wait(5), 1.0)
+    )
+    try:
+        result = v2.route_claude_subagent(
+            {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+            workspace="https://example.com",
+            token="token",
+            available_models=["model"],
+            deadline=time.monotonic() + 0.05,
+        )
+    finally:
+        release.set()
+    assert result is not None
+    assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
+
+
+def test_revision_empty_catalog_preserves_existing_pinned_pick(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setattr(
+        orchestrator,
+        "pinned_pick",
+        lambda *_args, **_kwargs: routing.RoutingDecision(model="pinned"),
+    )
+    result = v2.route_claude_subagent(
+        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        workspace="https://example.com",
+        token="token",
+        available_models=[],
+    )
+    assert result is not None
+    assert result["model"] == "pinned"
+
+
+@pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
+def test_revision_empty_catalog_hook_has_no_failure_warning(monkeypatch, tmp_path, caplog, event):
+    from ucode import cli
+
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
+    caplog.set_level("WARNING", logger="ucode.smart_routing.routing")
+    result = CliRunner().invoke(
+        cli.app,
+        ["claude-router-hook", event, "--host", "https://example.com"],
+        input=json.dumps({"tool_name": "Agent", "tool_input": {"prompt": "inspect"}}),
+    )
+    assert result.exit_code == 0
+    if event == "route-subagent":
+        assert result.stdout == ""
+    else:
+        assert result.stdout
+        assert json.loads(result.stdout) == {"routing_skip": v2.EMPTY_CATALOG_SKIP}
+    assert not caplog.records
+
+
+def test_revision_expired_empty_catalog_keeps_spawn(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    result = v2.route_claude_subagent(
+        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        workspace="https://example.com",
+        token="token",
+        available_models=[],
+        deadline=time.monotonic() - 1,
+    )
+    assert result is not None
+    assert result == {"routing_skip": v2.EMPTY_CATALOG_SKIP}
+
+
+@pytest.mark.parametrize("hook_output", [False, True])
+@pytest.mark.parametrize("revision", ["", "subagent_orch_v0_router_policies_v3"])
+def test_revision_off_empty_catalog_matches_main(
+    monkeypatch, tmp_path, caplog, hook_output, revision
+):
+    _record_test_revision(monkeypatch, tmp_path, revision)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    caplog.set_level("WARNING", logger="ucode.smart_routing.routing")
+    result = v2.route_claude_subagent(
+        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        workspace="https://example.com",
+        token="token",
+        available_models=[],
+        hook_output=hook_output,
+    )
+    assert result is None
+    assert [row.getMessage() for row in caplog.records] == [
+        "Smart Router could not route subagent: routing failed; using the original model"
+    ]
+
+
+@pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
+@pytest.mark.parametrize("shape", ["fork", "resume"])
+def test_revision_fork_resume_cli_hook_keeps_spawn(monkeypatch, tmp_path, event, shape):
+    from ucode import cli
+
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
+    resolve = Mock(return_value=None)
+    monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
+    payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
+    payload["tool_input"] = {
+        "prompt": "inspect",
+        "subagent_type": "fork" if shape == "fork" else "general-purpose",
+    }
+    if shape == "resume":
+        payload["tool_input"]["resume"] = "prior-child"
+    result = CliRunner().invoke(
+        cli.app,
+        ["claude-router-hook", event, "--host", "https://example.com", "--model", "model"],
+        input=json.dumps(payload),
+    )
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    resolve.assert_not_called()

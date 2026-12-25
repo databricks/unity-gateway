@@ -1323,8 +1323,21 @@ def validate_claude_model_list(
     )
 
 
+EMPTY_CATALOG_SKIP = "empty_catalog"
+
+
 def _refusal(reason: str, hook_output: bool) -> dict:
     return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
+
+
+def _revision_skips_native_spawn(payload: dict) -> bool:
+    tool_input = payload.get("tool_input")
+    return bool(
+        claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        and isinstance(tool_input, dict)
+        and (tool_input.get("subagent_type") == "fork" or tool_input.get("resume"))
+        and spawn_failure_denial_enabled(session_revision())
+    )
 
 
 def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
@@ -1340,6 +1353,8 @@ def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
 
 def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
     """Refuse nested spawns or UG agents directed by an installed skill before token lookup."""
+    if _revision_skips_native_spawn(payload):
+        return None
     refusal = _nested_spawn_refusal(payload, hook_output=hook_output)
     if refusal is not None:
         return refusal
@@ -1420,6 +1435,8 @@ def _route_claude_subagent(
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
     notice, for hooks that earlier UG versions persisted in settings files.
     """
+    if _revision_skips_native_spawn(payload):
+        return None
     # The legacy hook reaches this path without the pre-token check.
     refusal = _nested_spawn_refusal(payload, hook_output=hook_output)
     if refusal is not None:
@@ -1442,11 +1459,13 @@ def _route_claude_subagent(
     fail_closed = spawn_failure_denial_enabled(session_revision())
     settled: list[str | None] = []
 
+    def router_missed() -> bool:
+        return fail_closed and bool(settled) and settled[-1] is not None
+
     def complete(output: dict | None, *, refusal: bool = False) -> dict | None:
         if not hook_output:
             note_mod_attempt(payload)
-        router_missed = fail_closed and bool(settled) and settled[-1] is not None
-        if router_missed and output is None:
+        if router_missed() and output is None:
             reason = (
                 orchestrator.REVIEW_ROUTER_FAILURE_REASON
                 if "reviewer" in orchestrator.spawn_roles(payload)
@@ -1484,9 +1503,41 @@ def _route_claude_subagent(
     routing_failure: str | None = None
     selected_decision: routing.RoutingDecision | None = None
     explorer_root_fallback = False
+    preselected: routing.RoutingDecision | None = None
+    tool_input = payload.get("tool_input")
+    if (
+        fail_closed
+        and not claude_route_options(available_models)
+        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        and isinstance(tool_input, dict)
+        and routing.explicit_spawn_model(tool_input.get("model")) is None
+        and routing.spawn_assignment(tool_input) is not None
+    ):
+
+        def existing_pick():
+            pinned = orchestrator.pinned_pick(
+                payload, agent=AGENT_CLAUDE, request_cache=request_cache
+            )
+            if pinned is not None:
+                return pinned, False
+            return orchestrator.explorer_root_pick(
+                payload, available_models, agent=AGENT_CLAUDE
+            ), True
+
+        found = routing.run_within(deadline, existing_pick)
+        if found is not None:
+            preselected, explorer_root_fallback = found
+        if preselected is None:
+            if hook_output:
+                return None
+            note_mod_attempt(payload)
+            return {"routing_skip": EMPTY_CATALOG_SKIP}
 
     def select_spawn(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         nonlocal routing_attempted, routing_failure, selected_decision, explorer_root_fallback
+        if preselected is not None:
+            selected_decision = preselected
+            return preselected, None
         pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE, request_cache=request_cache)
         if pinned is None:
             pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
@@ -1539,7 +1590,9 @@ def _route_claude_subagent(
         **({"settled": settled.append} if fail_closed else {}),
     )
     routing_ms = round((time.monotonic() - started) * 1000)
-    if route is None and fail_closed and settled and settled[-1] is not None:
+    if fail_closed and route is not None:
+        accepted = True
+    if route is None and router_missed():
         return complete(None)
     if route is None and routing_attempted and not answered:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
@@ -1606,7 +1659,7 @@ def _route_claude_subagent(
             persist_guarded=payload.get("tool_input") is not brief_input,
             deadline=deadline,
         )
-        if pinned is not None:
+        if pinned is not None and (not fail_closed or time.monotonic() < deadline):
             explicit_effort = any(
                 isinstance(route.tool_input.get(field), str) and route.tool_input[field]
                 for field in ("effort", "reasoning_effort")
@@ -1677,9 +1730,11 @@ def _route_claude_subagent(
             # Accept inside the budget first; the audit row then waits no longer than the budget left.
             audited: list[tuple[dict[str, Any] | None, str | None]] = []
             if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
-                return complete(None)
-            accepted = True
-            explanation, decision_id = audited[0]
+                if not accepted:
+                    return complete(None)
+            else:
+                accepted = True
+                explanation, decision_id = audited[0]
     if decline:
         return complete(
             _refusal(decline, hook_output),
