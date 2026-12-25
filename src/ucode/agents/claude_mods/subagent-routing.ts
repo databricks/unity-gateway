@@ -643,7 +643,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
-  if (!command.length || e.subagent_type === 'fork' || e.resume) return
+  if (!command.length || (!e.agentId && (e.subagent_type === 'fork' || e.resume))) return
   const budgetStart = await now($)
   await routing.waitForRoot?.($)
   // Reserve the call before another waiter can resume.
