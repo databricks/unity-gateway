@@ -617,7 +617,6 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
 const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
   [input.effort, input.reasoning_effort].some(value => typeof value === 'string' && Boolean(value.trim()))
 
-// A plaintext field remains classifiable even when another field is Fernet-format ciphertext.
 function failsClosedOnRouteError(input: Record<string, unknown>): boolean {
   return input.subagent_type !== 'fork' && !input.resume
     && !(typeof input.model === 'string' && input.model.trim() && input.model.trim().toLowerCase() !== 'inherit')
@@ -650,7 +649,6 @@ function classifyRoute(parsed: any, late: boolean, warning: boolean, guarded: bo
   if (typeof parsed?.routing_skip === 'string' && parsed.routing_skip) return 'discard'
   if (routerRefusal) return 'keep'
   if (guarded && (late || parsed === undefined || (warning && !usable))) return 'deny'
-  // A late empty answer carries no pick to discard.
   if (late) return 'discard'
   return 'keep'
 }
@@ -704,7 +702,7 @@ export function routeIo($: any, readControls?: (io: any) => Promise<Record<strin
         fs: { read: (path: string) => $.fs.read(path) },
       }),
       environment,
-    }) : Promise.resolve(true),
+    }) : environment().then(isRoutingEnabled),
     process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
     clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
     ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
@@ -740,10 +738,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         return value === expired ? true : value
       } catch { return true }
     }
-    const environmentOn = await readState(() => $.routingEnabled())
-    const sessionOn = !environmentOn || typeof $.sessionRoutingEnabled !== 'function'
-      ? true : await readState(() => $.sessionRoutingEnabled())
-    guarded = environmentOn && sessionOn
+    guarded = await readState(() => typeof $.sessionRoutingEnabled === 'function'
+      ? $.sessionRoutingEnabled() : $.routingEnabled())
     if (!guarded) guardTimer?.cancel()
   }
   let selected = ''
@@ -792,7 +788,14 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     try {
       spinner = $.clock.every(SPINNER_INTERVAL_MS, () => $.ui.invalidate('ui.render'))
     } catch {}
-    $.ui.invalidate('ui.render')
+    try { $.ui.invalidate('ui.render') } catch (error) {
+      if (!guarded) throw error
+      guardTimer?.cancel(); spinner?.cancel(); pending.delete(tool_use_id)
+      const reason = routeFailureReason(input)
+      denials.set(tool_use_id, { reason, owner: agentId ?? '' })
+      $.ui.log(DENIED_LOG)
+      return reason
+    }
   }
   try {
     const session_id = await $.session.id()
@@ -833,7 +836,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       if (result === expired) throw new Error('Routing released at the cutoff')
     } finally {
       releaseTimer?.cancel()
-      guardTimer?.cancel()
     }
     if (result.exitCode !== 0) throw new Error('Router command failed')
     // A pick is applied only if it arrives inside the spawn's budget. A call with no start clock
@@ -884,7 +886,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       failureNotice = true
     } else $.ui.log(FALLBACK_LOG)
   } finally {
-    guardTimer?.cancel()
+    if (!guarded) guardTimer?.cancel()
     spinner?.cancel()
   }
   const seconds = tool_use_id ? await secondsSince($, pending.get(tool_use_id)) : undefined
@@ -892,7 +894,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     pending.delete(tool_use_id)
     if (route && guarded) {
       try {
-        const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, await $.readTask()) : undefined
+        const task = typeof route.prompt === 'string' ? await Promise.race([guardDeadline!, $.readTask()]) : undefined
+        if (task === expired) throw new Error('Routing released at the cutoff')
+        const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, task) : undefined
         const record = records.get(tool_use_id)
         if (!record) throw new Error('Accepted routing record was lost')
         record.seconds = seconds
@@ -911,6 +915,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
     $.ui.invalidate('ui.render')
   }
+  guardTimer?.cancel()
   if (failureNotice) $.ui.log(DENIED_LOG)
   return refusal
 }

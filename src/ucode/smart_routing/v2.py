@@ -1756,6 +1756,7 @@ def _route_claude_subagent(
                 logged = replace(
                     logged, rationale=f"(discarded: past spawn budget) {logged.rationale}"
                 )
+            # One pre-write row is kept even if a slow audit later forces denial.
             explanation, decision_id = audit(None)
             accepted = not discarded
             discarded = discarded or time.monotonic() >= deadline
