@@ -146,7 +146,7 @@ const SETTINGS_WAIT_CAP_MS = 5000
 const ROUTE_WINDOW_MS = SPAWN_ROUTE_BUDGET_MS / 2
 // Shared log text and warning line for a call that falls back.
 const FALLBACK_LOG = 'Smart Router could not route this subagent; using its original settings.'
-const FAIL_CLOSED_REVISION = 'subagent_orch_v0_router_policies_v4'
+const FAIL_CLOSED_REVISION = 'subagent_orch_v0_router_policies_v2_fail_closed'
 const ROUTER_SPAWN_FAILURE_REASON = 'Smart Router could not select a model for this agent; handle the task directly instead.'
 const REVIEW_ROUTER_FAILURE_REASON = "Smart Router could not select a reviewer; the fallback would use this session's root model. Review the task in this session."
 const DENIED_LOG = 'Smart Router could not route this subagent; the spawn was denied.'
