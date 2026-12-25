@@ -143,6 +143,29 @@ function Find-Target($windows, $role, $name, $matchValue) {
     return $null
 }
 
+function Test-Unavailable($exception) {
+    while ($exception) {
+        if ($exception -is [Windows.Automation.ElementNotAvailableException]) { return $true }
+        $exception = $exception.InnerException
+    }
+    return $false
+}
+
+function Find-UniqueComposer($name) {
+    $condition = [Windows.Automation.AndCondition]::new([Windows.Automation.Condition[]]@(
+        [Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+        [Windows.Automation.PropertyCondition]::new($automation::IsEnabledProperty, $true)
+        [Windows.Automation.PropertyCondition]::new($automation::IsOffscreenProperty, $false)
+    ))
+    $candidates = @(foreach ($window in @(Get-Windows)) {
+        foreach ($candidate in @($window.FindAll([Windows.Automation.TreeScope]::Subtree, $condition))) {
+            if ($candidate.Current.Name -ceq $name) { $candidate }
+        }
+    })
+    if ($candidates.Count -eq 1) { return $candidates[0] }
+    return $null
+}
+
 function Invoke-Action($action, $argsList) {
     $first = if ($argsList.Count -gt 0) { [string]$argsList[0] } else { '' }
     $second = if ($argsList.Count -gt 1) { [string]$argsList[1] } else { '' }
@@ -193,6 +216,7 @@ function Invoke-Action($action, $argsList) {
                 catch { $script:diagnostics.target_error = $_.Exception.GetType().Name }
                 $script:metrics.target_snapshot_ms = $snapshotClock.Elapsed.TotalMilliseconds
             }
+            if ($action -eq 'click' -and $first -eq 'ControlType.Edit') { $script:composerName = $target.Current.Name }
             $clickClock = [Diagnostics.Stopwatch]::StartNew()
             try {
                 $pattern = $null
@@ -219,7 +243,6 @@ function Invoke-Action($action, $argsList) {
             }
             if ($action -eq 'click' -and $first -eq 'ControlType.Edit') {
                 $script:composer = $target
-                $script:composerName = $target.Current.Name
                 $script:composerClickedAt = [Diagnostics.Stopwatch]::GetTimestamp()
             }
             if ($action -eq 'click') { "$polls" }
@@ -235,36 +258,39 @@ function Invoke-Action($action, $argsList) {
                 $refocuses = 0
                 try {
                     while (-not $hasFocus) {
-                        try {
-                            if ($script:composer) {
+                        if ($script:composer) {
+                            try {
                                 $hasFocus = $script:composer.Current.HasKeyboardFocus
                                 if ($firstFocusCheck) {
                                     $script:metrics.composer_focus_before_wait = [int]$hasFocus
                                     $firstFocusCheck = $false
                                 }
-                            }
-                            if (-not $hasFocus) {
-                                $windows = @(Get-Windows)
-                                $editCondition = [Windows.Automation.AndCondition]::new([Windows.Automation.Condition[]]@(
-                                    [Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
-                                    [Windows.Automation.PropertyCondition]::new($automation::IsEnabledProperty, $true)
-                                    [Windows.Automation.PropertyCondition]::new($automation::IsOffscreenProperty, $false)
-                                ))
-                                $editCount = 0
-                                foreach ($window in $windows) { $editCount += $window.FindAll([Windows.Automation.TreeScope]::Subtree, $editCondition).Count }
-                                $current = if ($editCount -eq 1) { Find-Target $windows 'ControlType.Edit' $script:composerName $false } else { $null }
-                                if ($current -and (-not $script:composer -or (($current.GetRuntimeId() -join ',') -ne ($script:composer.GetRuntimeId() -join ',')))) {
-                                    # Switch only when the sole visible enabled edit has a different identity.
-                                    $script:composer = $current
+                                if (-not $hasFocus) { $script:composer.SetFocus(); $refocuses++ }
+                            } catch {
+                                $focusError = $_
+                                if (Test-Unavailable $focusError.Exception) {
+                                    $script:composer = $null
+                                } else {
+                                    $scanUnavailable = $false
+                                    try { $replacement = Find-UniqueComposer $script:composerName }
+                                    catch {
+                                        if (-not (Test-Unavailable $_.Exception)) { throw }
+                                        $scanUnavailable = $true
+                                        $replacement = $null
+                                    }
+                                    if ($replacement) {
+                                        $same = $false
+                                        try { $same = ($replacement.GetRuntimeId() -join ',') -eq ($script:composer.GetRuntimeId() -join ',') }
+                                        catch { if (-not (Test-Unavailable $_.Exception)) { throw } }
+                                        if ($same) { throw $focusError }
+                                        $script:composer = $replacement
+                                    } elseif (-not $scanUnavailable) { throw $focusError }
                                 }
-                                if ($current -and $script:composer) { $script:composer.SetFocus(); $refocuses++ }
                             }
-                        } catch {
-                            $cause = $_.Exception
-                            while ($cause -and $cause -isnot [Windows.Automation.ElementNotAvailableException]) { $cause = $cause.InnerException }
-                            if (-not $cause) { throw }
-                            # A re-render can replace the clicked edit before any text is sent.
-                            $script:composer = $null
+                        }
+                        if (-not $script:composer) {
+                            try { $script:composer = Find-UniqueComposer $script:composerName }
+                            catch { if (-not (Test-Unavailable $_.Exception)) { throw } }
                         }
                         if (-not $hasFocus) {
                             $sinceClick = ([Diagnostics.Stopwatch]::GetTimestamp() - $script:composerClickedAt) / [Diagnostics.Stopwatch]::Frequency

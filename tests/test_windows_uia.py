@@ -543,8 +543,11 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
             $button.Content = 'Press'
             $button.Add_Click({ [IO.File]::WriteAllText($env:UIA_TEST_MARKER, 'clicked') })
             $edit = [Windows.Controls.TextBox]::new()
+            $search = [Windows.Controls.TextBox]::new()
+            [Windows.Automation.AutomationProperties]::SetName($search, 'Search')
             [void]$panel.Children.Add($button)
             [void]$panel.Children.Add($edit)
+            [void]$panel.Children.Add($search)
             $form.Content = $panel
             $timer = [Windows.Threading.DispatcherTimer]::new()
             $timer.Interval = [TimeSpan]::FromMilliseconds(50)
@@ -561,6 +564,9 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
                     $replacementButton.Content = 'Press'
                     [void]$replacementPanel.Children.Add($replacementButton)
                     [void]$replacementPanel.Children.Add([Windows.Controls.TextBox]::new())
+                    $replacementSearch = [Windows.Controls.TextBox]::new()
+                    [Windows.Automation.AutomationProperties]::SetName($replacementSearch, 'Search')
+                    [void]$replacementPanel.Children.Add($replacementSearch)
                     $disabledEdit = [Windows.Controls.TextBox]::new()
                     $disabledEdit.IsEnabled = $false
                     [void]$replacementPanel.Children.Add($disabledEdit)
@@ -621,6 +627,25 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
                 time.sleep(0.05)
             assert marker.read_text() == "clicked"
             helper.request("invoke", "ControlType.Button", "Press")
+            helper.request("click", "ControlType.Edit", "", "30")
+            other = WindowsUIAProcess(
+                [
+                    powershell,
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-STA",
+                    "-File",
+                    str(UIA_CLIENT),
+                    "session",
+                    str(app.pid),
+                ]
+            )
+            try:
+                other.request("click", "ControlType.Edit", "Search", "30")
+            finally:
+                other.close()
+            helper.request("type", "first", "")
+            assert int(helper.request("wait", "ControlType.Edit", "first", "30")) >= 1
             helper.request("click", "ControlType.Edit", "", "30")
             replace_request.touch()
             deadline = time.monotonic() + 10
