@@ -146,6 +146,8 @@ const SETTINGS_WAIT_CAP_MS = 5000
 const ROUTE_WINDOW_MS = SPAWN_ROUTE_BUDGET_MS / 2
 // Shared log text and warning line for a call that falls back.
 const FALLBACK_LOG = 'Smart Router could not route this subagent; using its original settings.'
+const NESTED_SPAWN_DENIAL = 'Delegated agents must do their work directly and cannot spawn another agent.'
+const ROUTER_SPAWN_FAILURE_REASON = 'Smart Router could not select a model for this agent; handle the task directly instead.'
 const ROUTER_WARNING = /^Smart Router could not route subagent:/m
 
 // Without a start clock every call gets five seconds.
@@ -642,6 +644,10 @@ export function routeIo($: any) {
 async function routeCall($: any, e: any, retry: boolean): Promise<string | undefined> {
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
+  if (e.agentId) {
+    if (e.tool_use_id) denials.set(e.tool_use_id, { reason: NESTED_SPAWN_DENIAL, owner: e.agentId })
+    return NESTED_SPAWN_DENIAL
+  }
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   if (!command.length || e.subagent_type === 'fork' || e.resume) return
   const budgetStart = await now($)
@@ -649,6 +655,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   // Reserve the call before another waiter can resume.
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   const { tool, tool_use_id, agentId, ...input } = e
+  const guarded = !(typeof input.model === 'string' && input.model.trim() && input.model.trim().toLowerCase() !== 'inherit')
+    && ['prompt', 'description', 'message'].some(key =>
+      typeof input[key] === 'string' && input[key].trim() && !/^gAAAAA[A-Za-z0-9_-]+={0,2}$/.test(input[key]))
   if (tool_use_id) attempted.add(tool_use_id)
   let selected = ''
   try { selected = await $.session.model() } catch {}
@@ -741,8 +750,12 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const parsed = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
     const lateRefusal = typeof parsed?.deny === 'string' && parsed.deny
     route = late && !lateRefusal ? undefined : parsed
+    if (!route && guarded && (late || timeoutMs <= ROUTER_MARK_RESERVE_MS
+        || ROUTER_WARNING.test(result.stderr))) {
+      route = { deny: ROUTER_SPAWN_FAILURE_REASON }
+    }
     // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
-    if (late && !lateRefusal && parsed !== undefined && !ROUTER_WARNING.test(result.stderr)) $.ui.log(FALLBACK_LOG)
+    if (late && !lateRefusal && !guarded && parsed !== undefined && !ROUTER_WARNING.test(result.stderr)) $.ui.log(FALLBACK_LOG)
     if (typeof route?.deny === 'string' && route.deny) {
       refusal = route.deny
       if (tool_use_id) denials.set(tool_use_id, { reason: route.deny, owner: agentId ?? '' })
@@ -750,7 +763,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
     if (!route) {
       const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
-      if (warning) $.ui.log(warning[0])
+      if (warning && !refusal) $.ui.log(warning[0])
       // The hook got no routing time, so it only marked the call.
       else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS) $.ui.log(FALLBACK_LOG)
     }
@@ -761,7 +774,10 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
   } catch {
     route = undefined
-    $.ui.log(FALLBACK_LOG)
+    if (guarded) {
+      refusal = ROUTER_SPAWN_FAILURE_REASON
+      if (tool_use_id) denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
+    } else $.ui.log(FALLBACK_LOG)
   } finally {
     spinner?.cancel()
   }
@@ -789,6 +805,10 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
         ...(brief ? { prompt: brief } : {}),
       })
+      else if (guarded) {
+        refusal = ROUTER_SPAWN_FAILURE_REASON
+        denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
+      }
     }
     $.ui.invalidate('ui.render')
   }

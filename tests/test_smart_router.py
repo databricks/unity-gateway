@@ -976,7 +976,7 @@ def test_router_hook_reports_http_failure_on_stderr(agent, tmp_path):
     assert "private task" not in result.stderr
     assert "private-bearer" not in result.stderr
     if agent == "claude":
-        assert result.stdout == ""
+        assert json.loads(result.stdout) == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
     else:
         updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
         assert updated["message"] == "private task"
@@ -1769,7 +1769,10 @@ def test_core_legacy_hook_routes_only_when_mod_did_not_attempt(monkeypatch, tmp_
         "available_models": ["system.ai.claude-sonnet-5"],
     }
     first = v2.route_claude_subagent(payload, **kwargs)
-    assert (first is not None) is mod_succeeds
+    if mod_succeeds:
+        assert first and first.get("model")
+    else:
+        assert first == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
     assert v2.route_claude_subagent(payload, hook_output=True, **kwargs) is None
     unrelated = v2.route_claude_subagent(
         {**payload, "tool_use_id": "t2"}, hook_output=True, **kwargs
@@ -2645,7 +2648,7 @@ def test_spawn_route_declines_same_cost_owned_role(
 
 @pytest.mark.parametrize("role", ["worker", "explorer", "researcher", "tester"])
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_router_failure_keeps_every_non_reviewer_spawn(monkeypatch, tmp_path, agent, role):
+def test_router_failure_denies_claude_and_keeps_codex_spawn(monkeypatch, tmp_path, agent, role):
     from ucode.smart_routing import codex_routing
 
     price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
@@ -2669,7 +2672,9 @@ def test_router_failure_keeps_every_non_reviewer_spawn(monkeypatch, tmp_path, ag
             "tool_name": "Agent",
             "tool_input": {"subagent_type": f"ug-smart-router:{role}", "prompt": "implement"},
         }
-        assert v2.route_claude_subagent(payload, **kwargs) is None
+        assert v2.route_claude_subagent(payload, **kwargs) == {
+            "deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON
+        }
     else:
         monkeypatch.setattr(
             codex_routing, "request_routing_decision", lambda *_args, **_kwargs: (None, "failed")
@@ -3444,15 +3449,12 @@ def test_reviewer_is_allowed_while_price_refresh_is_unavailable(
             "urlopen",
             lambda *_args, **_kwargs: (_ for _ in ()).throw(TimeoutError("timed out")),
         )
-        assert (
-            v2.route_claude_subagent(
-                payload,
-                workspace="https://example.com",
-                token="token",
-                available_models=["review-model"],
-            )
-            is None
-        )
+        assert v2.route_claude_subagent(
+            payload,
+            workspace="https://example.com",
+            token="token",
+            available_models=["review-model"],
+        ) == {"deny": orchestrator.REVIEW_ROUTER_FAILURE_REASON}
         price = pricing.ModelPrice(
             input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
         )
@@ -3612,7 +3614,9 @@ def test_failed_mod_decision_does_not_replay_through_legacy_hook(monkeypatch, tm
     }
     kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
 
-    assert v2.route_claude_subagent(payload, **kwargs) is None
+    assert v2.route_claude_subagent(payload, **kwargs) == {
+        "deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON
+    }
     assert v2.route_claude_subagent(payload, hook_output=True, **kwargs) is None
     assert len(calls) == 1
 

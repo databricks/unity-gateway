@@ -1316,21 +1316,17 @@ def validate_claude_model_list(
 
 
 def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
-    """The refusal for a spawn of a UG routed agent that an installed skill directs, or None.
+    """Refuse nested spawns or UG agents directed by an installed skill, before token lookup.
 
     The native mod takes a refusal as its deny field; the PreToolUse hook as its decision.
     """
-    if not _denied_by_installed_skill(payload):
+    if payload.get("agent_id") and claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
+        reason = orchestrator.NESTED_SPAWN_DENIAL
+    elif _denied_by_installed_skill(payload):
+        reason = orchestrator.INSTALLED_SKILL_SPAWN_DENIAL
+    else:
         return None
-    if not hook_output:
-        return {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL,
-        }
-    }
+    return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
 
 
 def _denied_by_installed_skill(payload: dict) -> bool:
@@ -1405,8 +1401,21 @@ def _route_claude_subagent(
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
     notice, for hooks that earlier UG versions persisted in settings files.
     """
+    if payload.get("agent_id") and claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
+        return (
+            orchestrator.deny_output(orchestrator.NESTED_SPAWN_DENIAL)
+            if hook_output
+            else {"deny": orchestrator.NESTED_SPAWN_DENIAL}
+        )
     started = time.monotonic()
     brief_input = payload.get("tool_input")
+    role = brief_input.get("subagent_type") if isinstance(brief_input, dict) else None
+    failure_reason = (
+        orchestrator.REVIEW_ROUTER_FAILURE_REASON
+        if isinstance(role, str) and role.rsplit(":", 1)[-1] == "reviewer"
+        else orchestrator.ROUTER_SPAWN_FAILURE_REASON
+    )
+    settled: list[str | None] = []
     cache_host, cache_workspace_id = split_workspace_key(workspace)
     cache_workspace_id = cache_workspace_id or workspace_headers(cache_host).get(
         SELECTOR_HEADER_NAMES[1]
@@ -1423,7 +1432,14 @@ def _route_claude_subagent(
         if not hook_output:
             note_mod_attempt(payload)
         # A refusal and an accepted pick are never dropped late; other outcomes need the budget.
-        return output if refusal or accepted else commit(deadline, lambda: output)
+        result = output if refusal or accepted else commit(deadline, lambda: output)
+        if result is None and settled and time.monotonic() >= deadline:
+            return (
+                orchestrator.deny_output(failure_reason)
+                if hook_output
+                else {"deny": failure_reason}
+            )
+        return result
 
     request_cache: dict[str, str | None] = {}
     payload = orchestrator.with_verbatim_brief(
@@ -1447,26 +1463,18 @@ def _route_claude_subagent(
         orchestrator._latest_full_claude_request(payload, request_cache) if policy_version else None
     )
     user_instruction = routing.capped_user_instruction(latest_request) if latest_request else None
-    routing_attempted = False
-    # Filled once the router answers, so a timed-out check is told apart from a router failure.
-    answered: list[bool] = []
-    routing_failure: str | None = None
     selected_decision: routing.RoutingDecision | None = None
     explorer_root_fallback = False
 
     def select_spawn(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
-        nonlocal routing_attempted, routing_failure, selected_decision, explorer_root_fallback
+        nonlocal selected_decision, explorer_root_fallback
         pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE, request_cache=request_cache)
         if pinned is None:
             pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
             explorer_root_fallback = pinned is not None
         if pinned is not None:
             selected_decision = pinned
-            # A transcript scan that finishes after the budget is no answer, so it cannot
-            # take the reviewer-refusal branch on a timed-out spawn.
-            commit(deadline, lambda: answered.append(True))
             return pinned, None
-        routing_attempted = True
         # The spawn's own task text drives the attachment payload; the child's
         # session id does not exist yet, so the parent's session supplies the
         # inherited items. The resolver and the selection share what the deadline has left.
@@ -1494,9 +1502,6 @@ def _route_claude_subagent(
             timeout=selection_timeout,
         )
         selected_decision = decision
-        # A selector that finishes after the budget is not an answer, so it cannot
-        # turn a timed-out spawn into a reviewer refusal.
-        commit(deadline, lambda: answered.append(True))
         return decision, routing_failure
 
     route = routing.resolve_spawn_route(
@@ -1505,33 +1510,16 @@ def _route_claude_subagent(
         decision_fn=select_spawn,
         model_id_mapper=lambda model: model,
         deadline=deadline,
+        settled=settled.append,
     )
     routing_ms = round((time.monotonic() - started) * 1000)
-    if route is None and routing_attempted and not answered:
-        # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
-        return complete(None)
+    if route is None and settled:
+        return complete(
+            orchestrator.deny_output(failure_reason) if hook_output else {"deny": failure_reason},
+            refusal=True,
+        )
     if route is None:
         if claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
-            if (
-                answered
-                and "reviewer" in orchestrator.spawn_roles(payload)
-                and orchestrator.selective_decline(
-                    payload,
-                    orchestrator._session_root_model(payload, AGENT_CLAUDE),
-                    agent=AGENT_CLAUDE,
-                )
-            ):
-                # The router is down, so a reviewer falls back to the session's root; deny only
-                # when the price gates would decline that fallback anyway. Every other role keeps
-                # its spawn: a failed optional router call never blocks the delegation.
-                decline = orchestrator.REVIEW_ROUTER_FAILURE_REASON
-            else:
-                decline = None
-            if decline:
-                return complete(
-                    orchestrator.deny_output(decline) if hook_output else {"deny": decline},
-                    refusal=True,
-                )
             tool_input = payload.get("tool_input")
             if (
                 not hook_output
