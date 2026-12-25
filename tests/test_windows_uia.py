@@ -526,6 +526,8 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
     powershell = shutil.which("powershell.exe")
     assert powershell, "Windows PowerShell is required for the UIA helper contract"
     marker = tmp_path / "clicked.txt"
+    replace_request = tmp_path / "replace-request.txt"
+    replaced = tmp_path / "replaced.txt"
     form = tmp_path / "form.ps1"
     form.write_text(
         textwrap.dedent(
@@ -544,12 +546,40 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
             [void]$panel.Children.Add($button)
             [void]$panel.Children.Add($edit)
             $form.Content = $panel
-            [void]$form.ShowDialog()
+            $timer = [Windows.Threading.DispatcherTimer]::new()
+            $timer.Interval = [TimeSpan]::FromMilliseconds(50)
+            $timer.Add_Tick({
+                if ([IO.File]::Exists($env:UIA_TEST_REPLACE_REQUEST)) {
+                    $timer.Stop()
+                    $replacement = [Windows.Window]::new()
+                    $replacement.Title = 'UG UIA replacement'
+                    $replacement.Topmost = $true
+                    $replacement.Width = 400
+                    $replacement.Height = 200
+                    $replacementPanel = [Windows.Controls.StackPanel]::new()
+                    $replacementButton = [Windows.Controls.Button]::new()
+                    $replacementButton.Content = 'Press'
+                    [void]$replacementPanel.Children.Add($replacementButton)
+                    [void]$replacementPanel.Children.Add([Windows.Controls.TextBox]::new())
+                    $replacement.Content = $replacementPanel
+                    $replacement.Show()
+                    $form.Close()
+                    [IO.File]::WriteAllText($env:UIA_TEST_REPLACED, 'replaced')
+                }
+            })
+            $timer.Start()
+            $form.Show()
+            [Windows.Threading.Dispatcher]::Run()
             """
         ),
         encoding="utf-8",
     )
-    env = {**os.environ, "UIA_TEST_MARKER": str(marker)}
+    env = {
+        **os.environ,
+        "UIA_TEST_MARKER": str(marker),
+        "UIA_TEST_REPLACE_REQUEST": str(replace_request),
+        "UIA_TEST_REPLACED": str(replaced),
+    }
     form_stderr = tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace")
     try:
         app = subprocess.Popen(
@@ -589,6 +619,11 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
             assert marker.read_text() == "clicked"
             helper.request("invoke", "ControlType.Button", "Press")
             helper.request("click", "ControlType.Edit", "", "30")
+            replace_request.touch()
+            deadline = time.monotonic() + 10
+            while not replaced.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert replaced.read_text() == "replaced"
             helper.request("type", "hello", "")
             assert int(helper.request("wait", "ControlType.Edit", "hello", "30")) >= 1
             image = tmp_path / "screenshot.png"

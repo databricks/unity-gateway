@@ -46,6 +46,7 @@ $initMetrics = @{
 $script:metrics = @{}
 $script:diagnostics = @{}
 $script:composer = $null
+$script:composerName = ''
 $script:composerClickedAt = 0
 $script:picker = $null
 $script:pickerWindows = @()
@@ -218,6 +219,7 @@ function Invoke-Action($action, $argsList) {
             }
             if ($action -eq 'click' -and $first -eq 'ControlType.Edit') {
                 $script:composer = $target
+                $script:composerName = $target.Current.Name
                 $script:composerClickedAt = [Diagnostics.Stopwatch]::GetTimestamp()
             }
             if ($action -eq 'click') { "$polls" }
@@ -228,20 +230,44 @@ function Invoke-Action($action, $argsList) {
             if ($observePickerType) { Observe-PickerWindows $windows }
             if ($script:composer) {
                 $focusClock = [Diagnostics.Stopwatch]::StartNew()
-                $hasFocus = $script:composer.Current.HasKeyboardFocus
-                $script:metrics.composer_focus_before_wait = [int]$hasFocus
+                $hasFocus = $false
+                $firstFocusCheck = $true
                 $refocuses = 0
                 try {
                     while (-not $hasFocus) {
-                        $sinceClick = ([Diagnostics.Stopwatch]::GetTimestamp() - $script:composerClickedAt) / [Diagnostics.Stopwatch]::Frequency
-                        # Python stops waiting for type at 60 s; fail first so this error and its metrics reach the report.
-                        if ($sinceClick -ge 45) { throw 'The composer did not receive keyboard focus' }
-                        # The app can keep focus elsewhere while it re-renders after its app-server restart.
-                        $script:composer.SetFocus()
-                        $refocuses++
-                        Start-Sleep -Milliseconds 250
-                        $hasFocus = $script:composer.Current.HasKeyboardFocus
+                        try {
+                            if (-not $script:composer) {
+                                $windows = @(Get-Windows)
+                                $editCondition = [Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+                                $editCount = 0
+                                foreach ($window in $windows) { $editCount += $window.FindAll([Windows.Automation.TreeScope]::Subtree, $editCondition).Count }
+                                if ($editCount -eq 1) {
+                                    $script:composer = Find-Target $windows 'ControlType.Edit' $script:composerName $false
+                                }
+                            }
+                            if ($script:composer) {
+                                $hasFocus = $script:composer.Current.HasKeyboardFocus
+                                if ($firstFocusCheck) {
+                                    $script:metrics.composer_focus_before_wait = [int]$hasFocus
+                                    $firstFocusCheck = $false
+                                }
+                                if (-not $hasFocus) { $script:composer.SetFocus(); $refocuses++ }
+                            }
+                        } catch {
+                            $cause = $_.Exception
+                            while ($cause -and $cause -isnot [Windows.Automation.ElementNotAvailableException]) { $cause = $cause.InnerException }
+                            if (-not $cause) { throw }
+                            # A re-render can replace the clicked edit before any text is sent.
+                            $script:composer = $null
+                        }
+                        if (-not $hasFocus) {
+                            $sinceClick = ([Diagnostics.Stopwatch]::GetTimestamp() - $script:composerClickedAt) / [Diagnostics.Stopwatch]::Frequency
+                            # Python stops waiting for type at 60 s; fail first so this error and its metrics reach the report.
+                            if ($sinceClick -ge 45) { throw 'The composer did not receive keyboard focus' }
+                            Start-Sleep -Milliseconds 250
+                        }
                     }
+                    $windows = @(Get-Windows)
                 } catch {
                     # Keep the provider's exception type and HRESULT without recording its message.
                     try {
