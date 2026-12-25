@@ -143,9 +143,11 @@ def _spawn_incident_fixture(_tmp_path, test_path, _monkeypatch):
     incident = json.loads(
         (Path(__file__).parents[1] / "fixtures" / "claude_nested_spawn_incident.json").read_text()
     )
-    wave = {key: incident[key] for key in ("wave_one_transcript", "wave_one_routes")}
+    row = incident["nested_spawn"]
+    tool = next(block for block in row["message"]["content"] if block.get("name") == "Agent")
+    spawn = {"agent_id": row["agent_id"], "tool_use_id": tool["id"], "tool_input": tool["input"]}
     (test_path.parent / "spawn-incident-fixture.ts").write_text(
-        "export const incident = " + json.dumps(wave) + ";\n"
+        "export const incident = " + json.dumps(spawn) + ";\n"
     )
 
 

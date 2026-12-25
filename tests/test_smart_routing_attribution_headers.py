@@ -178,7 +178,7 @@ class TestSelectRouteHeaders:
 
 
 class TestHarnessCallers:
-    def test_claude_root_spawn_routing_sends_session_and_surface(self, monkeypatch):
+    def test_claude_subagent_routing_sends_session_agent_and_surface(self, monkeypatch):
         monkeypatch.setenv(
             "ANTHROPIC_CUSTOM_HEADERS",
             "User-Agent: ucode/9.9 claude/2.1\nDatabricks-Custom-Client-Surfaces: cli\nX-Team: eng",
@@ -188,6 +188,7 @@ class TestHarnessCallers:
         v2.route_claude_subagent(
             {
                 "session_id": "claude-sess",
+                "agent_id": "sub-1",
                 "tool_name": "Agent",
                 "tool_input": {"prompt": "find entry points", "description": "explore"},
             },
@@ -198,7 +199,7 @@ class TestHarnessCallers:
 
         sent = _sent(captured)
         assert sent["x-claude-code-session-id"] == "claude-sess"
-        assert "x-claude-code-agent-id" not in sent
+        assert sent["x-claude-code-agent-id"] == "sub-1"
         assert sent["user-agent"] == "ucode/9.9 claude/2.1"
         assert sent["databricks-custom-client-surfaces"] == "cli"
         assert sent["x-team"] == "eng"

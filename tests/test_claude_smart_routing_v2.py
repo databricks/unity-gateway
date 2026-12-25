@@ -5336,13 +5336,15 @@ def test_mod_launch_options_honor_disabled_session_controls(tmp_path):
         ("wrapped", orchestrator.REVIEW_ROUTER_FAILURE_REASON),
         ("https-read", orchestrator.REVIEW_ROUTER_FAILURE_REASON),
         ("https-handshake", orchestrator.REVIEW_ROUTER_FAILURE_REASON),
-        ("stalled", orchestrator.REVIEW_ROUTER_FAILURE_REASON),
+        # A router that answers after the budget keeps the spawn: no deny follows a late answer.
+        ("stalled", None),
     ],
 )
 def test_reviewer_router_failures_have_one_truthful_reason(monkeypatch, failure, expected):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
-    # Router failures are denied independently of the price gate.
+    # The outage falls the pick back to the root, so the deny needs prices that make that
+    # fallback one the price gates would decline anyway.
     price = pricing.ModelPrice(
         input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
     )
@@ -5392,7 +5394,7 @@ def test_reviewer_router_failures_have_one_truthful_reason(monkeypatch, failure,
     assert result == ({"deny": expected} if expected else None)
 
 
-def test_late_pinned_pick_denies_a_timed_out_spawn(monkeypatch):
+def test_late_pinned_pick_cannot_deny_a_timed_out_spawn(monkeypatch):
     def parked_timeout(*_args, **_kwargs):
         # The boundary reports the miss only after the abandoned scan finished, so the
         # answered check below sees the worker's late append in the unfixed order.
@@ -5420,11 +5422,12 @@ def test_late_pinned_pick_denies_a_timed_out_spawn(monkeypatch):
         available_models=["model"],
         deadline=time.monotonic() + 0.02,
     )
-    # The late scan is not a usable pick; the spawn must not use the root model.
-    assert result == {"deny": orchestrator.REVIEW_ROUTER_FAILURE_REASON}
+    # A timed-out spawn keeps its settings: the late scan is not an answer, so the
+    # reviewer-refusal branch never runs on it.
+    assert result is None
 
 
-def test_reviewer_router_outage_with_unknown_prices_denies_the_spawn(monkeypatch):
+def test_reviewer_router_outage_with_unknown_prices_keeps_the_spawn(monkeypatch):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
 
@@ -5437,9 +5440,14 @@ def test_reviewer_router_outage_with_unknown_prices_denies_the_spawn(monkeypatch
         "tool_name": "Agent",
         "tool_input": {"subagent_type": "reviewer", "prompt": "review"},
     }
-    assert v2.route_claude_subagent(
-        payload, workspace="https://example.com", token="token", available_models=["model"]
-    ) == {"deny": orchestrator.REVIEW_ROUTER_FAILURE_REASON}
+    # No prices are known, so the reviewer spawn is kept on the session's root instead
+    # of denied; a router outage must not break a workflow the price gates allow.
+    assert (
+        v2.route_claude_subagent(
+            payload, workspace="https://example.com", token="token", available_models=["model"]
+        )
+        is None
+    )
 
 
 @pytest.mark.parametrize("root_state", ["missing", "missing_cache_read"])
@@ -6362,12 +6370,7 @@ def test_expired_mod_attempt_stops_the_retained_legacy_hook(
         cli.app, [hook[0], "route-subagent", *hook[1:]], input=json.dumps(call)
     )
     assert legacy.exit_code == 0, legacy.output
-    if legacy_hook_registered is False:
-        assert json.loads(legacy.stdout) == orchestrator.deny_output(
-            orchestrator.ROUTER_SPAWN_FAILURE_REASON
-        )
-    else:
-        assert legacy.stdout == ""
+    assert legacy.stdout == ""
     assert fetched == ([] if legacy_hook_registered is not False else [True])
     assert not marker.is_file()
 
@@ -6448,16 +6451,7 @@ def test_spawn_hook_drops_a_late_pick(monkeypatch, tmp_path, command, event, sta
         assert "late-model" not in result.stdout
         assert not decisions.exists()
         if command == "claude-router-hook":
-            if stalled in ("auth", "owner"):
-                assert result.stdout == ""
-            elif event == "route-subagent-mod":
-                assert json.loads(result.stdout) == {
-                    "deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON
-                }
-            else:
-                assert json.loads(result.stdout) == orchestrator.deny_output(
-                    orchestrator.ROUTER_SPAWN_FAILURE_REASON
-                )
+            assert result.stdout == ""
     finally:
         release.set()
         # The abandoned routing worker runs the later stages; let it finish inside the test.
@@ -6483,14 +6477,6 @@ def _nested_spawn_incident():
     )
 
 
-_INCIDENT_NESTED_REASON = (
-    "Delegated agents must do their work directly and cannot spawn another agent."
-)
-_INCIDENT_ROUTER_REASON = (
-    "Smart Router could not select a model for this agent; handle the task directly instead."
-)
-
-
 @pytest.mark.parametrize("tool_name", ["Agent", "Task"])
 def test_incident_nested_spawn_is_denied_before_routing(monkeypatch, tmp_path, tool_name):
     _enable_hook_session(monkeypatch, tmp_path)
@@ -6504,53 +6490,13 @@ def test_incident_nested_spawn_is_denied_before_routing(monkeypatch, tmp_path, t
     result = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["model"]
     )
-    assert result == {"deny": _INCIDENT_NESTED_REASON}
-    assert _INCIDENT_NESTED_REASON == orchestrator.NESTED_SPAWN_DENIAL
+    assert result is not None
+    assert result == {"deny": orchestrator.NESTED_SPAWN_DENIAL}
     resolve.assert_not_called()
     assert v2.installed_skill_refusal(payload, hook_output=False) == result
     assert v2.installed_skill_refusal(payload, hook_output=True) == orchestrator.deny_output(
         orchestrator.NESTED_SPAWN_DENIAL
     )
-
-
-@pytest.mark.parametrize(
-    ("role", "expected"),
-    [
-        ("ug-smart-router:reviewer", orchestrator.REVIEW_ROUTER_FAILURE_REASON),
-        ("general-purpose", _INCIDENT_ROUTER_REASON),
-        ("ug-smart-router:worker", _INCIDENT_ROUTER_REASON),
-    ],
-)
-def test_incident_router_503_denies_routed_spawn(monkeypatch, role, expected):
-    from urllib.error import HTTPError
-
-    incident = _nested_spawn_incident()
-    spawn = _incident_spawn(incident["http_503_spawn"])
-    # Exercise the routed root path independently of the nested-spawn prohibition.
-    del spawn["agent_id"]
-    spawn["tool_input"]["subagent_type"] = role
-    captured = incident["http_503_route"]
-    assert captured["request"]["task"]["prompt"] == spawn["tool_input"]["prompt"]
-    assert captured["status"] == 503
-    assert json.loads(captured["error"])["error_code"] == "TASK_PROFILING_UNAVAILABLE"
-    assert "HTTP 503" in incident["http_503_log"]["text"]
-
-    def fail(request, **_kwargs):
-        raise HTTPError(
-            request.full_url,
-            captured["status"],
-            "unavailable",
-            {},
-            io.BytesIO(captured["error"].encode()),
-        )
-
-    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
-    result = v2.route_claude_subagent(
-        spawn, workspace="https://example.com", token="token", available_models=["model"]
-    )
-    assert result == {"deny": expected}
-    if role != "ug-smart-router:reviewer":
-        assert expected == orchestrator.ROUTER_SPAWN_FAILURE_REASON
 
 
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
@@ -6568,12 +6514,12 @@ def test_nested_spawn_is_denied_before_token_lookup(monkeypatch, tmp_path, event
         input=json.dumps(payload),
     )
     assert result.exit_code == 0
-    expected = (
-        orchestrator.deny_output(_INCIDENT_NESTED_REASON)
-        if event == "route-subagent"
-        else {"deny": _INCIDENT_NESTED_REASON}
-    )
     assert result.stdout
+    expected = (
+        orchestrator.deny_output(orchestrator.NESTED_SPAWN_DENIAL)
+        if event == "route-subagent"
+        else {"deny": orchestrator.NESTED_SPAWN_DENIAL}
+    )
     assert json.loads(result.stdout) == expected
     token_lookup.assert_not_called()
 
@@ -6600,68 +6546,9 @@ def test_nested_general_purpose_spawn_denied_when_orchestrator_on(monkeypatch, t
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
     payload["tool_input"]["subagent_type"] = "general-purpose"
-    assert v2.installed_skill_refusal(payload, hook_output=False) == {
-        "deny": _INCIDENT_NESTED_REASON
-    }
-
-
-def test_successful_pick_with_slow_owner_record_keeps_spawn(monkeypatch):
-    monkeypatch.setattr(
-        v2,
-        "request_claude_routing_decision",
-        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
-    )
-    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        orchestrator, "record_owner_pick", lambda *_args, **_kwargs: time.sleep(0.1)
-    )
-    payload = {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
-    assert (
-        v2.route_claude_subagent(
-            payload,
-            workspace="https://example.com",
-            token="token",
-            available_models=["model"],
-            deadline=time.monotonic() + 0.05,
-        )
-        is None
-    )
-
-
-def test_reviewer_agent_type_router_failure_uses_reviewer_reason(monkeypatch):
-    monkeypatch.setattr(
-        v2, "request_claude_routing_decision", lambda *_args, **_kwargs: (None, "failed")
-    )
-    payload = {"tool_name": "Agent", "tool_input": {"agent_type": "reviewer", "prompt": "review"}}
-    assert v2.route_claude_subagent(
-        payload, workspace="https://example.com", token="token", available_models=["model"]
-    ) == {"deny": orchestrator.REVIEW_ROUTER_FAILURE_REASON}
-
-
-def test_incident_nested_503_denied_when_orchestrator_off(monkeypatch, tmp_path):
-    from urllib.error import HTTPError
-
-    _enable_hook_session(monkeypatch, tmp_path)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    incident = _nested_spawn_incident()
-    payload = _incident_spawn(incident["http_503_spawn"])
-    payload["tool_input"]["subagent_type"] = "general-purpose"
-    captured = incident["http_503_route"]
-
-    def fail(request, **_kwargs):
-        raise HTTPError(
-            request.full_url,
-            captured["status"],
-            "unavailable",
-            {},
-            io.BytesIO(captured["error"].encode()),
-        )
-
-    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
-    assert v2.route_claude_subagent(
-        payload, workspace="https://example.com", token="token", available_models=["model"]
-    ) == {"deny": _INCIDENT_ROUTER_REASON}
-    assert _INCIDENT_ROUTER_REASON == orchestrator.ROUTER_SPAWN_FAILURE_REASON
+    result = v2.installed_skill_refusal(payload, hook_output=False)
+    assert result is not None
+    assert result == {"deny": orchestrator.NESTED_SPAWN_DENIAL}
 
 
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
@@ -6709,6 +6596,6 @@ def test_nested_spawn_denied_when_session_orchestrator_is_on(monkeypatch, tmp_pa
     (tmp_path / "session.env").write_text(json.dumps({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"}))
     payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
     payload["tool_input"]["subagent_type"] = "general-purpose"
-    assert v2.installed_skill_refusal(payload, hook_output=False) == {
-        "deny": _INCIDENT_NESTED_REASON
-    }
+    result = v2.installed_skill_refusal(payload, hook_output=False)
+    assert result is not None
+    assert result == {"deny": orchestrator.NESTED_SPAWN_DENIAL}

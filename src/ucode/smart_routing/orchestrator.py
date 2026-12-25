@@ -286,9 +286,6 @@ REVIEW_ROUTER_FAILURE_REASON = (
     "Review the task in this session."
 )
 NESTED_SPAWN_DENIAL = "Delegated agents must do their work directly and cannot spawn another agent."
-ROUTER_SPAWN_FAILURE_REASON = (
-    "Smart Router could not select a model for this agent; handle the task directly instead."
-)
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -2007,6 +2004,11 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         # or the publication — this turn is left clean.
         reset_turn(payload)
         raise
+
+
+def orchestrating(agent: str) -> bool:
+    """Return the live orchestrator state for this session."""
+    return _orchestrating(agent)
 
 
 def _orchestrating(agent: str) -> bool:

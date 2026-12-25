@@ -650,7 +650,7 @@ test('a turn that ends while the reply waits on a background agent keeps its car
   await final.unmount();
 });
 
-test('the root routes normally while a child cannot spawn another agent', async ($, on) => {
+test('the router hears which subagent made the call, and nothing for the main loop', async ($, on) => {
   const payloads: any[] = [];
   const calls: any[] = [];
   const spawns: any[] = [];
@@ -658,24 +658,25 @@ test('the root routes normally while a child cannot spawn another agent', async 
   on('process.run', ($, e) => {
     const payload = JSON.parse(e.init.stdin);
     payloads.push(payload);
-    return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify(payload.agent_id
-      ? { deny: 'Delegated agents cannot spawn another agent.' }
-      : { model: 'system.ai.claude-sonnet-5', canonical_model: 'claude-sonnet-5', rationale: 'Small task' }) } };
+    return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', canonical_model: 'claude-sonnet-5', rationale: 'Small task',
+    }) } };
   });
   on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
   on('agent.spawn', ($, e) => { spawns.push(e); return { model: 'claude-sonnet-5', agentId: `child-${e.tool_use_id}` }; });
   on('fs.write', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
   await $.tool.call({ tool: 'Agent', tool_use_id: 'call-main', ...originalInput });
-  const nested = await $.tool.call({ tool: 'Agent', tool_use_id: 'call-nested', agentId: 'agent-parent', ...originalInput });
-  expect(typeof nested.deny).toBe('string');
-  expect(payloads.length).toBe(2);
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'call-nested', agentId: 'agent-parent', ...originalInput });
   expect('agent_id' in payloads[0]).toBe(false);
   expect(payloads[0].tool_input).toEqual(originalInput);
   expect(payloads[1].agent_id).toBe('agent-parent');
   expect(payloads[1].tool_input).toEqual(originalInput);
-  // The root call is forwarded untouched; the model is applied at agent.spawn.
-  expect(calls).toEqual([{ tool: 'Agent', tool_use_id: 'call-main', ...originalInput }]);
+  // The reviewed call is forwarded untouched; the model is applied at agent.spawn.
+  expect(calls).toEqual([
+    { tool: 'Agent', tool_use_id: 'call-main', ...originalInput },
+    { tool: 'Agent', tool_use_id: 'call-nested', agentId: 'agent-parent', ...originalInput },
+  ]);
   const spawn = (tool_use_id: string, parentAgentId: string) => ({
     tool_use_id, prompt: originalInput.prompt, description: originalInput.description,
     subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
@@ -684,11 +685,15 @@ test('the root routes normally while a child cannot spawn another agent', async 
     parentAgentId, cwd: '/workspace',
   });
   await $.agent.spawn(spawn('call-main', 'main'));
-  // The root spawn carries the routed model and the task's label.
-  const [{ description: label, ...mainRest }] = spawns;
+  await $.agent.spawn(spawn('call-nested', 'agent-parent'));
+  // The reviewed call is untouched; the spawn carries the model and the task's label.
+  const [{ description: _mainLabel, ...mainRest }, { description: _nestedLabel, ...nestedRest }] = spawns;
   const { description: _mainWritten, ...mainExpected } = spawn('call-main', 'main');
+  const { description: _nestedWritten, ...nestedExpected } = spawn('call-nested', 'agent-parent');
   expect(mainRest).toEqual({ ...mainExpected, model: 'system.ai.claude-sonnet-5' });
-  expect(label).toMatch(/^[A-Z][a-z]+(?: 2)? · claude-sonnet-5 · inspect the parser$/);
+  expect(nestedRest).toEqual({ ...nestedExpected, model: 'system.ai.claude-sonnet-5' });
+  for (const spawnEvent of spawns) expect(spawnEvent.description)
+    .toMatch(/^[A-Z][a-z]+(?: 2)? · claude-sonnet-5 · inspect the parser$/);
 });
 
 for (const [name, result, warningCount] of [
@@ -1565,9 +1570,8 @@ test('a routing error keeps the reply, and a denied spawn that names an agent sa
   const turn = await collectParentTurn($, 'route-error', 0);
   expect(turn.chunks.map(chunk => chunk.kind)).toEqual(['tool', 'input', 'stop']);
   expect(JSON.parse(turn.chunks[1].json)).toEqual(call);
-  const result = await $.tool.call({ tool: 'Agent', tool_use_id: 'err-0', ...call });
-  expect(typeof result.deny).toBe('string');
-  expect(logs).not.toContain('Smart Router could not route this subagent; using its original settings.');
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'err-0', ...call });
+  expect(logs).toContain('Smart Router could not route this subagent; using its original settings.');
   expect(writes).toHaveLength(0);
 });
 
