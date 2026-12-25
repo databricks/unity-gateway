@@ -256,6 +256,41 @@ def test_absent_cli_fails_before_starting_a_process(monkeypatch, interactive):
     run.assert_not_called()
 
 
+def test_contended_refresh_lock_leaves_the_cli_a_timeout(monkeypatch, tmp_path):
+    monkeypatch.setattr(databricks, "APP_DIR", tmp_path)
+    timeouts = []
+
+    def run(*args, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        return subprocess.CompletedProcess(args[0], 0, stdout='{"access_token": "t"}', stderr="")
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def holder() -> None:
+        with databricks.token_refresh_lock("https://ws.example.com", "p"):
+            entered.set()
+            release.wait(5)
+
+    thread = threading.Thread(target=holder)
+    thread.start()
+    entered.wait(5)
+    try:
+        desktop_auth._fetch_token(
+            "/usr/bin/databricks",
+            "https://ws.example.com",
+            "p",
+            force_refresh=False,
+            timeout=0.4,
+        )
+    finally:
+        release.set()
+        thread.join()
+    assert len(timeouts) == 1
+    assert timeouts[0] > 0.1
+
+
 def test_gui_path_finds_user_local_cli_and_fetches_token(monkeypatch, tmp_path):
     monkeypatch.setattr(databricks.sys, "platform", "darwin")
     monkeypatch.setenv("HOME", str(tmp_path))
