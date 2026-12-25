@@ -338,5 +338,119 @@
     "response": null,
     "schema": "agent-router.anthropic-subagent-routing.v1",
     "status": 503
-  }
+  },
+  "wave_one_transcript": [
+    {
+      "type": "system",
+      "subtype": "ui_log",
+      "plugin": "ug-smart-router",
+      "text": "Smart Router could not route subagent: routing failed; using the original model",
+      "uuid": "c73594fa-8614-4c9a-9f8b-d74791b92179",
+      "session_id": "d9b027c0-010a-40e4-9633-7a91f71ac8cb"
+    },
+    {
+      "type": "system",
+      "subtype": "ui_invalidate",
+      "event": "ui.render",
+      "prompts_screened": true,
+      "uuid": "f242a9bf-a3ec-4780-ba65-2413012ba085",
+      "session_id": "d9b027c0-010a-40e4-9633-7a91f71ac8cb"
+    },
+    {
+      "type": "system",
+      "subtype": "ui_log",
+      "plugin": "ug-smart-router",
+      "text": "Smart Router could not route subagent: routing failed; using the original model",
+      "uuid": "9cc01afc-bfd3-4368-84e0-ad6cca50dd18",
+      "session_id": "d9b027c0-010a-40e4-9633-7a91f71ac8cb"
+    },
+    {
+      "type": "system",
+      "subtype": "ui_invalidate",
+      "event": "ui.render",
+      "prompts_screened": true,
+      "uuid": "ea407a5d-b326-4f24-8a8e-f0933ae4764d",
+      "session_id": "d9b027c0-010a-40e4-9633-7a91f71ac8cb"
+    },
+    {
+      "type": "system",
+      "subtype": "ui_log",
+      "plugin": "ug-smart-router",
+      "text": "Smart Router could not route subagent: routing failed; using the original model",
+      "uuid": "56980192-cc26-41e5-9c02-51b174776bfc",
+      "session_id": "d9b027c0-010a-40e4-9633-7a91f71ac8cb"
+    },
+    {
+      "type": "system",
+      "subtype": "ui_log",
+      "plugin": "ug-smart-router",
+      "text": "Smart Router could not route subagent: routing failed; using the original model",
+      "uuid": "b23b0158-5ac1-4373-93ad-afa0f44b1d98",
+      "session_id": "d9b027c0-010a-40e4-9633-7a91f71ac8cb"
+    },
+    {
+      "type": "system",
+      "subtype": "ui_invalidate",
+      "event": "ui.render",
+      "prompts_screened": true,
+      "uuid": "41c83cd6-e222-48a5-9dd9-3195c82e330d",
+      "session_id": "d9b027c0-010a-40e4-9633-7a91f71ac8cb"
+    },
+    {
+      "type": "system",
+      "subtype": "ui_invalidate",
+      "event": "ui.render",
+      "prompts_screened": true,
+      "uuid": "6362604b-be01-4aea-9334-8347f555d5c6",
+      "session_id": "d9b027c0-010a-40e4-9633-7a91f71ac8cb"
+    },
+    {
+      "type": "system",
+      "subtype": "ui_log",
+      "plugin": "ug-smart-router",
+      "text": "Smart Router could not route subagent: routing failed; using the original model",
+      "uuid": "8902a0c9-9a86-4b58-94ab-4ce88a4c3556",
+      "session_id": "d9b027c0-010a-40e4-9633-7a91f71ac8cb"
+    },
+    {
+      "type": "system",
+      "subtype": "ui_log",
+      "plugin": "ug-smart-router",
+      "text": "Smart Router could not route this subagent; using its original settings.",
+      "uuid": "718a3f83-3cdd-4999-8bf4-e423b9cacdfc",
+      "session_id": "d9b027c0-010a-40e4-9633-7a91f71ac8cb"
+    }
+  ],
+  "wave_one_routes": [
+    {
+      "status": 200,
+      "latency_s": 3.879978876999985,
+      "selected_model": "databricks-gpt-6-luna"
+    },
+    {
+      "status": 200,
+      "latency_s": 4.451733154000067,
+      "selected_model": "system.ai.claude-fable-5-2"
+    },
+    {
+      "status": 200,
+      "latency_s": 4.440138489999981,
+      "selected_model": "system.ai.claude-fable-5-2"
+    },
+    {
+      "status": 200,
+      "latency_s": 4.173438105000059,
+      "selected_model": "system.ai.claude-fable-5-2"
+    },
+    {
+      "status": 200,
+      "latency_s": 4.234448240000006,
+      "selected_model": "databricks-gpt-6-luna"
+    },
+    {
+      "status": 200,
+      "latency_s": 5.187576110000009,
+      "selected_model": "system.ai.claude-fable-5-2"
+    }
+  ]
 }

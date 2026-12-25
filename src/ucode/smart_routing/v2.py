@@ -1315,17 +1315,28 @@ def validate_claude_model_list(
     )
 
 
+def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
+    if not (
+        payload.get("agent_id")
+        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        and orchestrator._orchestrating(AGENT_CLAUDE)
+    ):
+        return None
+    reason = orchestrator.NESTED_SPAWN_DENIAL
+    return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
+
+
 def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
     """Refuse nested spawns or UG agents directed by an installed skill, before token lookup.
 
     The native mod takes a refusal as its deny field; the PreToolUse hook as its decision.
     """
-    if payload.get("agent_id") and claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
-        reason = orchestrator.NESTED_SPAWN_DENIAL
-    elif _denied_by_installed_skill(payload):
-        reason = orchestrator.INSTALLED_SKILL_SPAWN_DENIAL
-    else:
+    refusal = _nested_spawn_refusal(payload, hook_output=hook_output)
+    if refusal is not None:
+        return refusal
+    if not _denied_by_installed_skill(payload):
         return None
+    reason = orchestrator.INSTALLED_SKILL_SPAWN_DENIAL
     return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
 
 
@@ -1401,18 +1412,14 @@ def _route_claude_subagent(
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
     notice, for hooks that earlier UG versions persisted in settings files.
     """
-    if payload.get("agent_id") and claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
-        return (
-            orchestrator.deny_output(orchestrator.NESTED_SPAWN_DENIAL)
-            if hook_output
-            else {"deny": orchestrator.NESTED_SPAWN_DENIAL}
-        )
+    refusal = _nested_spawn_refusal(payload, hook_output=hook_output)
+    if refusal is not None:
+        return refusal
     started = time.monotonic()
     brief_input = payload.get("tool_input")
-    role = brief_input.get("subagent_type") if isinstance(brief_input, dict) else None
     failure_reason = (
         orchestrator.REVIEW_ROUTER_FAILURE_REASON
-        if isinstance(role, str) and role.rsplit(":", 1)[-1] == "reviewer"
+        if "reviewer" in orchestrator.spawn_roles(payload)
         else orchestrator.ROUTER_SPAWN_FAILURE_REASON
     )
     settled: list[str | None] = []
@@ -1433,7 +1440,7 @@ def _route_claude_subagent(
             note_mod_attempt(payload)
         # A refusal and an accepted pick are never dropped late; other outcomes need the budget.
         result = output if refusal or accepted else commit(deadline, lambda: output)
-        if result is None and settled and time.monotonic() >= deadline:
+        if result is None and settled and settled[-1] is not None and time.monotonic() >= deadline:
             return (
                 orchestrator.deny_output(failure_reason)
                 if hook_output
@@ -1513,7 +1520,7 @@ def _route_claude_subagent(
         settled=settled.append,
     )
     routing_ms = round((time.monotonic() - started) * 1000)
-    if route is None and settled:
+    if route is None and settled and settled[-1] is not None:
         return complete(
             orchestrator.deny_output(failure_reason) if hook_output else {"deny": failure_reason},
             refusal=True,

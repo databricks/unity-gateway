@@ -3,6 +3,7 @@ import { BRIEF_NOT_ATTACHED_DENY, isRoutedTaskNotification, noteSpawnedToolUse, 
 import { carriesInspectionText } from '../hooks/background-wait.ts';
 import { register } from '../hooks/register.ts';
 import { canReviewRewrittenSpawn, hasReviewGate } from '../hooks/routing-state.ts';
+import { incident } from './spawn-incident-fixture.ts';
 
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'worker', model: 'sonnet' };
 let fixtureTask: string | undefined;
@@ -1214,8 +1215,7 @@ for (const stage of ['root', 'settings', 'clock']) {
       expect([requests[0].tool_use_id, requests[0]._routing_timeout_ms, requests[0]._legacy_hook_registered]).toEqual(['tool-1', 2000, false]);
       expect(requests[0].tool_input.prompt).toBe('inspect');
     }
-    if (stage === 'clock') expect(result).toEqual({ result: 'original spawn' });
-    else expect(typeof result.deny).toBe('string');
+    expect(result).toEqual({ result: 'original spawn' });
     const spinner = { props: { message: 'Working' } };
     expect(await render(engine, spinner, async (e: any) => e)).toEqual(spinner);
   });
@@ -2062,7 +2062,7 @@ test('a clock lost mid-call still starts the hook with the marker reserve', asyn
   expect(timeouts).toEqual([5000]);
   expect(requests[0]._routing_timeout_ms).toBe(2000);
   expect(requests[0]._legacy_hook_registered).toBe(true);
-  expect(typeof result.deny).toBe('string');
+  expect(result).toEqual({ result: 'original spawn' });
 });
 
 test('parallel spawns that wait on one root publication each keep five seconds to route', async () => {
@@ -2216,7 +2216,7 @@ for (const [kind, role] of [['late', 'ug-smart-router:reviewer'], ['stalled', 'u
 }
 
 for (const input of [{ subagent_type: 'fork' }, { subagent_type: 'worker', resume: 'prior-child' }]) {
-  test(`a nested ${input.resume ? 'resume' : 'fork'} spawn is denied`, async () => {
+  test(`a nested ${input.resume ? 'resume' : 'fork'} preserves the native path`, async () => {
     let hook: any;
     let launched = false;
     registerSubagentRouting(((event: string, ...args: any[]) => {
@@ -2229,8 +2229,8 @@ for (const input of [{ subagent_type: 'fork' }, { subagent_type: 'worker', resum
     };
     const result = await hook(engine, { tool: 'Agent', tool_use_id: 'nested', agentId: 'aafe498f5f755a098', prompt: 'inspect', ...input },
       async () => { launched = true; return { result: 'launched' }; });
-    expect(typeof result.deny).toBe('string');
-    expect(launched).toBe(false);
+    expect(result).toEqual({ result: 'launched' });
+    expect(launched).toBe(true);
   });
 }
 
@@ -2255,6 +2255,7 @@ for (const kind of ['http-503', 'process-error'] as const) {
   test(`a ${kind} routed root spawn is denied`, async () => {
     let hook: any;
     let launched = false;
+    const logs: string[] = [];
     registerSubagentRouting(((event: string, ...args: any[]) => {
       if (event === 'tool.call') hook = args.at(-1);
     }) as any, { routeCommand: ['/bin/ug'] } as any);
@@ -2268,11 +2269,80 @@ for (const kind of ['http-503', 'process-error'] as const) {
         stderr: kind === 'http-503' ? 'Smart Router could not route subagent: router returned HTTP 503; using the original model' : '',
       }) },
       clock: { now: () => 0, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
-      ui: { invalidate() {}, log() {} },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
     };
     const result = await hook(engine, { tool: 'Agent', tool_use_id: kind, prompt: 'inspect', subagent_type: 'general-purpose' },
       async () => { launched = true; return { result: 'launched' }; });
     expect(typeof result.deny).toBe('string');
     expect(launched).toBe(false);
+    expect(logs.at(-1)).toBe('Smart Router could not route this subagent; the spawn was denied.');
+    if (kind === 'http-503') expect(logs[0]).toContain('router returned HTTP 503');
   });
 }
+
+test('a late empty hook answer keeps the spawn', async () => {
+  let hook: any;
+  let now = 0;
+  registerSubagentRouting(((event: string, ...args: any[]) => {
+    if (event === 'tool.call') hook = args.at(-1);
+  }) as any, { routeCommand: ['/bin/ug'] } as any);
+  const engine = {
+    session: { id: async () => 's1', model: async () => 'root' },
+    settings: { read: async () => ({}) },
+    process: { run: async () => { now = 10500; return { exitCode: 0, stdout: '', stderr: '' }; } },
+    clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+    ui: { invalidate() {}, log() {} },
+  };
+  expect(await hook(engine, { tool: 'Agent', tool_use_id: 'late-empty', prompt: 'inspect' },
+    async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+});
+
+test('a nested spawn is untouched while Auto routing is off', async () => {
+  let hook: any;
+  let requests = 0;
+  const auto = { models: [{ autoModel: 'ug-auto-test', model: 'root', label: 'Root' }], model: 'ug-auto-test', mainModel: 'root', storeKey: 'model', description: 'Auto' };
+  registerSubagentRouting(((event: string, ...args: any[]) => {
+    if (event === 'tool.call') hook = args.at(-1);
+  }) as any, { routeCommand: ['/bin/ug'] } as any, auto);
+  const engine = {
+    session: { id: async () => 's1', model: async () => 'ug-auto-test' },
+    env: { get: async () => '0' },
+    process: { run: async () => { requests++; return { exitCode: 0, stdout: '', stderr: '' }; } },
+    clock: { now: () => 0, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+    ui: { invalidate() {}, log() {} },
+  };
+  const input = { tool: 'Agent', tool_use_id: 'nested-off', agentId: 'child', prompt: 'inspect', subagent_type: 'general-purpose' };
+  expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+  expect(requests).toBe(0);
+});
+
+test('the six captured wave-one picks are denied when they arrive after budget', async () => {
+  expect(incident.wave_one_transcript.filter(row => row.text?.includes('using the original') || row.text?.includes('using its original')).length).toBe(6);
+  expect(incident.wave_one_routes.length).toBe(6);
+  for (const [index, picked] of incident.wave_one_routes.entries()) {
+    expect(picked.status).toBe(200);
+    let hook: any;
+    let now = 0;
+    let launched = false;
+    const logs: string[] = [];
+    registerSubagentRouting(((event: string, ...args: any[]) => {
+      if (event === 'tool.call') hook = args.at(-1);
+    }) as any, { routeCommand: ['/bin/ug'] } as any);
+    const engine = {
+      session: { id: async () => 's1', model: async () => 'root' },
+      settings: { read: async () => ({}) },
+      process: { run: async () => {
+        // Pre-router time is simulated; the incident did not record the budget start.
+        now = 6500 + picked.latency_s * 1000;
+        return { exitCode: 0, stdout: JSON.stringify({ model: picked.selected_model, rationale: '' }), stderr: '' };
+      } },
+      clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+    };
+    const result = await hook(engine, { tool: 'Agent', tool_use_id: `wave-${index}`, prompt: 'inspect' },
+      async () => { launched = true; return { result: 'launched' }; });
+    expect(typeof result.deny).toBe('string');
+    expect(launched).toBe(false);
+    expect(logs.some(text => text.includes('spawn was denied'))).toBe(true);
+  }
+});

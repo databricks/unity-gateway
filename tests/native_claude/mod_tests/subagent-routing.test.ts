@@ -658,9 +658,9 @@ test('the root routes normally while a child cannot spawn another agent', async 
   on('process.run', ($, e) => {
     const payload = JSON.parse(e.init.stdin);
     payloads.push(payload);
-    return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: 'system.ai.claude-sonnet-5', canonical_model: 'claude-sonnet-5', rationale: 'Small task',
-    }) } };
+    return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify(payload.agent_id
+      ? { deny: 'Delegated agents cannot spawn another agent.' }
+      : { model: 'system.ai.claude-sonnet-5', canonical_model: 'claude-sonnet-5', rationale: 'Small task' }) } };
   });
   on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
   on('agent.spawn', ($, e) => { spawns.push(e); return { model: 'claude-sonnet-5', agentId: `child-${e.tool_use_id}` }; });
@@ -669,9 +669,11 @@ test('the root routes normally while a child cannot spawn another agent', async 
   await $.tool.call({ tool: 'Agent', tool_use_id: 'call-main', ...originalInput });
   const nested = await $.tool.call({ tool: 'Agent', tool_use_id: 'call-nested', agentId: 'agent-parent', ...originalInput });
   expect(typeof nested.deny).toBe('string');
-  expect(payloads.length).toBe(1);
+  expect(payloads.length).toBe(2);
   expect('agent_id' in payloads[0]).toBe(false);
   expect(payloads[0].tool_input).toEqual(originalInput);
+  expect(payloads[1].agent_id).toBe('agent-parent');
+  expect(payloads[1].tool_input).toEqual(originalInput);
   // The root call is forwarded untouched; the model is applied at agent.spawn.
   expect(calls).toEqual([{ tool: 'Agent', tool_use_id: 'call-main', ...originalInput }]);
   const spawn = (tool_use_id: string, parentAgentId: string) => ({

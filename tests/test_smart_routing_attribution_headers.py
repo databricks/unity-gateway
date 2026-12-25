@@ -221,14 +221,10 @@ class TestHarnessCallers:
             payload, workspace=WS, token="tok", available_models=CLAUDE_MODELS
         )
 
-        if agent_id is not None:
-            assert output and output.get("deny")
-            assert not captured
-        else:
-            assert output == {"model": CLAUDE_MODELS[0], "rationale": ""}
-            sent = _sent(captured)
-            assert sent["x-claude-code-session-id"] == "claude-sess"
-            assert "x-claude-code-agent-id" not in sent
+        assert output == {"model": CLAUDE_MODELS[0], "rationale": ""}
+        sent = _sent(captured)
+        assert sent["x-claude-code-session-id"] == "claude-sess"
+        assert sent.get("x-claude-code-agent-id") == agent_id
 
     def test_claude_first_prompt_routing_has_no_session_header(self, monkeypatch):
         captured = _capture_select(monkeypatch)
