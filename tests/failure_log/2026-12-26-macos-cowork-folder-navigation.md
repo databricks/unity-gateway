@@ -1,7 +1,7 @@
 - date: 2026-12-26
 - test: Cowork desktop tasks · macOS · Anthropic relay MPS / file read
 - kind: pending investigation
-- PR: pending
+- PR: https://github.com/databricks/unity-gateway/pull/2701
 
 [CI attempt 1](https://github.com/databricks/unity-gateway/actions/runs/51888948549/attempts/1)
 failed `Assert Cowork file read` at commit `a84ddedb943db8b335f75763a54aafcdd193fff7`.
