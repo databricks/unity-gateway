@@ -97,14 +97,15 @@ if operation == "folder-state" && arguments.count == 2 {
     let pathFields = activeControls.filter {
         field($0, "AXRole") == "AXTextField" && field($0, "AXValue") == arguments[1]
     }
+    let focused = pathFields.first.flatMap { attribute($0, "AXFocused") as? Bool }
     let state: [String: Any] = [
         "appActive": app.isActive,
         "goToSheet": activeControls.contains {
             field($0, "AXRole") == "AXStaticText" && field($0, "AXValue") == "Go to:"
         },
         "pathFieldPresent": !pathFields.isEmpty,
-        "pathFieldFocused": pathFields.contains { (attribute($0, "AXFocused") as? Bool) == true },
-        "pickerReady": activeControls.contains { element in
+        "pathFieldFocused": focused.map { $0 as Any } ?? NSNull(),
+        "pickerReady": !sheets.isEmpty && activeControls.contains { element in
             field(element, "AXRole") == "AXButton" &&
                 (attribute(element, "AXEnabled") as? Bool) == true &&
                 labelAttributes.contains { ["Select Folder", "Choose", "Open"].contains(field(element, $0)) }

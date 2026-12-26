@@ -1,7 +1,7 @@
 - date: 2026-12-26
 - test: Cowork desktop tasks · macOS · Anthropic relay MPS / file read
 - kind: pending investigation
-- PR: https://github.com/databricks/unity-gateway/pull/2701
+- PR: #2701
 
 [CI attempt 1](https://github.com/databricks/unity-gateway/actions/runs/51888948549/attempts/1)
 failed `Assert Cowork file read` at commit `a84ddedb943db8b335f75763a54aafcdd193fff7`.
@@ -13,10 +13,11 @@ observations. Subsequent skill/MCP checks and a later unchanged-main run passed;
 that does not establish the missed UI event or a fix.
 
 Diagnostics only: retain `folder-before-confirm.json`, `folder-after-confirm.json`,
-and `folder-picker-finished.json` beside the existing `phase-timing.jsonl` in every
+and `folder-picker-wait-finished.json` beside the existing `phase-timing.jsonl` in every
 macOS provider's Cowork artifact. The snapshots contain path-match/focus, active-app,
-Go to sheet, and outer-picker booleans, bounded counts, timestamps and CI identifiers;
-no path, prompt, native error text or credential is emitted. Compare the before/after
+Go to sheet, and outer-picker booleans, bounded counts, timestamps and CI identifiers.
+Unreadable focus is null, and the final sample precedes the picker button click.
+No path, prompt, native error text or credential is emitted. Compare the before/after
 states to distinguish an unfocused path field, incomplete suggestion selection, and
 an accepted keyboard command that leaves native navigation unfinished. These are
 observations, not proof of AppKit key-event delivery.

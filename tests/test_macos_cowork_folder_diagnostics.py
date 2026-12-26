@@ -18,10 +18,10 @@ class FolderEvidenceDesktop:
     def __init__(self, evidence, response):
         self.evidence = evidence
         self.response = response
+        self.calls = []
 
     def ui(self, *args, timeout):
-        assert args == ("folder-state", "/private/fixture-folder")
-        assert timeout == 3
+        self.calls.append((args, timeout))
         if isinstance(self.response, BaseException):
             raise self.response
         return self.response
@@ -30,7 +30,7 @@ class FolderEvidenceDesktop:
         (self.evidence / name).write_text(text)
 
 
-@pytest.mark.parametrize("focused", [True, False])
+@pytest.mark.parametrize("focused", [True, False, None])
 def test_folder_navigation_artifact_keeps_only_bounded_state(tmp_path, focused):
     response = {
         "appActive": True,
@@ -45,6 +45,7 @@ def test_folder_navigation_artifact_keeps_only_bounded_state(tmp_path, focused):
     }
     desktop = FolderEvidenceDesktop(tmp_path, json.dumps(response))
     DIAGNOSTICS["capture_folder_navigation"](desktop, "/private/fixture-folder", "before-confirm")
+    assert desktop.calls == [(("folder-state", "/private/fixture-folder"), 3)]
     artifact = (tmp_path / "folder-before-confirm.json").read_text()
     state = json.loads(artifact)
     assert state["captureStatus"] == "available"
@@ -67,14 +68,13 @@ def test_folder_navigation_artifact_keeps_only_bounded_state(tmp_path, focused):
         '{"pathFieldFocused": "private value", "sheetCount": true}',
     ],
 )
-def test_unavailable_folder_capture_does_not_replace_original_failure(tmp_path, response):
+def test_unavailable_folder_capture_does_not_interrupt_caller(tmp_path, response):
     desktop = FolderEvidenceDesktop(tmp_path, response)
-    with pytest.raises(RuntimeError, match="original picker timeout"):
-        DIAGNOSTICS["capture_folder_navigation"](
-            desktop, "/private/fixture-folder", "picker-finished"
-        )
-        raise RuntimeError("original picker timeout")
-    artifact = (tmp_path / "folder-picker-finished.json").read_text()
+    DIAGNOSTICS["capture_folder_navigation"](
+        desktop, "/private/fixture-folder", "picker-wait-finished"
+    )
+    assert desktop.calls == [(("folder-state", "/private/fixture-folder"), 3)]
+    artifact = (tmp_path / "folder-picker-wait-finished.json").read_text()
     assert json.loads(artifact)["captureStatus"] == "unavailable"
     assert "private" not in artifact
 
@@ -85,8 +85,10 @@ def test_folder_capture_preserves_probe_stop(tmp_path):
         DIAGNOSTICS["capture_folder_navigation"](
             desktop, "/private/fixture-folder", "before-confirm"
         )
+    assert desktop.calls == [(("folder-state", "/private/fixture-folder"), 3)]
 
 
 def test_folder_evidence_write_failure_is_nonfatal(tmp_path):
     desktop = FolderEvidenceDesktop(tmp_path / "missing-directory", "{}")
     DIAGNOSTICS["capture_folder_navigation"](desktop, "/private/fixture-folder", "after-confirm")
+    assert desktop.calls == [(("folder-state", "/private/fixture-folder"), 3)]

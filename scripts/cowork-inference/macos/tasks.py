@@ -394,10 +394,13 @@ def select_folder(desktop, task):
         capture_folder_navigation(desktop, task["folder"], "before-confirm")
         keyboard(desktop, "return")
         capture_folder_navigation(desktop, task["folder"], "after-confirm")
+        labels = ("Select Folder", "Choose", "Open")
         try:
-            click_first(desktop, ("Select Folder", "Choose", "Open"))
+            picker = desktop.wait_for(labels, enabled=True)
         finally:
-            capture_folder_navigation(desktop, task["folder"], "picker-finished")
+            capture_folder_navigation(desktop, task["folder"], "picker-wait-finished")
+        label = next(label for label in labels if matches_labels(picker, label, enabled=True))
+        desktop.ui("click", label)
     desktop.save("folder-permission.json", desktop.ui("snapshot"))
     desktop.wait_for(
         (

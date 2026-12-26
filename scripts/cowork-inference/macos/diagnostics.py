@@ -91,10 +91,15 @@ def capture_folder_navigation(desktop, folder, stage):
     }
     try:
         state = json.loads(desktop.ui("folder-state", folder, timeout=3))
-        booleans = ("appActive", "goToSheet", "pathFieldPresent", "pathFieldFocused", "pickerReady")
+        booleans = ("appActive", "goToSheet", "pathFieldPresent", "pickerReady")
         counts = ("selectedRows", "sheetCount")
-        if isinstance(state, dict) and all(type(state.get(key)) is bool for key in booleans):
+        if (
+            isinstance(state, dict)
+            and all(type(state.get(key)) is bool for key in booleans)
+            and (state.get("pathFieldFocused") is None or type(state["pathFieldFocused"]) is bool)
+        ):
             report.update({key: state[key] for key in booleans})
+            report["pathFieldFocused"] = state.get("pathFieldFocused")
             report.update(
                 {key: min(100, max(0, state[key])) for key in counts if type(state.get(key)) is int}
             )
