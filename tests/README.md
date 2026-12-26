@@ -136,6 +136,8 @@ The savings tests cover complete accounting when an inspection step is stopped b
 `native_claude/mod_tests/turn-timing.test.ts` checks debug-only completion and incomplete records; savings tests cover stalled completion clocks.
 These use controlled native events and provider responses; they do not measure live model quality or latency.
 
+`tests/test_databricks_cli_cache.py` exercises POSIX `dbexec` wrapper resolution and on-disk `databricks-cli-cache.json` caching using synthetic executable scripts on `PATH`: cross-process wrapper bypass across `mtime` touches, TTL expiry and wrapper/target stat invalidation, warm in-memory TTL expiry and wrapper replacement, resolver failure fallback and backoff retry, runtime `OSError` and unparseable-version fallbacks to the wrapper, strict non-`dbexec` script rejection (against real executables), root/euid and cache-file permission safety checks, corrupt-cache recovery, and dry-run write suppression. It does not exercise a live `dbexec` binary or Windows launchers.
+
 Pi launch CI uploads `pi-launch-diagnostics-<runner OS>` on failure or success. Its bounded
 process events include the case tag, run metadata, timestamps, byte counts and whether the
 immediate process was alive at timeout; they contain no output, prompt or credential text.
