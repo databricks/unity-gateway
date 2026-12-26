@@ -200,6 +200,83 @@ for (const shape of ['fork', 'resume'] as const) {
   }
 }
 
+for (const shape of ['fork', 'resume'] as const) {
+  for (const failure of ['nonzero', 'cutoff'] as const) {
+    for (const elapsed of failure === 'cutoff' ? [0, 9000] : [0]) {
+      test(`nested ${shape} keeps ${failure} fallback silent after ${elapsed} ms`, async () => {
+        const logs: string[] = [];
+        let requests = 0;
+        let cutoffFired = false;
+        const { hook, engine } = routingHarness(async () => {
+          requests++;
+          return failure === 'nonzero' ? { exitCode: 1, stdout: '', stderr: '' } : new Promise(() => {});
+        });
+        engine.ui.log = (text: string) => { logs.push(text); };
+        let clockReads = 0;
+        engine.clock.now = () => clockReads++ === 0 ? 0 : elapsed;
+        const delays: number[] = [];
+        (engine.clock as any).after = (ms: number, fire: () => void) => {
+          delays.push(ms);
+          if (failure === 'cutoff') Promise.resolve().then(() => { cutoffFired = true; fire(); });
+          return { cancel() {} };
+        };
+        const input = { tool: 'Agent', tool_use_id: `${failure}-${shape}`, agentId: incident.agent_id,
+          prompt: 'inspect', ...inputForShape(shape) };
+        let guard: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const bounded = new Promise<never>((_, reject) => {
+            guard = setTimeout(() => reject(new Error('cutoff callback did not fire')), 1000);
+          });
+          expect(await Promise.race([hook(engine, input, async () => ({ result: 'launched' })), bounded]))
+            .toEqual({ result: 'launched' });
+        } finally { if (guard !== undefined) clearTimeout(guard); }
+        expect(requests).toBe(1);
+        if (failure === 'cutoff') { expect(cutoffFired).toBe(true); expect(delays).toContain(10000 - elapsed); }
+        expect(logs).toEqual([]);
+      });
+    }
+  }
+}
+
+for (const shape of ['fork', 'resume'] as const) {
+  test(`nested ${shape} keeps only the empty deny from a routing pick`, async () => {
+    const { hook, engine, handlers } = routingHarness(async () => ({ exitCode: 0, stderr: '',
+      stdout: JSON.stringify({ deny: '', model: 'other-model', rationale: 'picked' }) }));
+    const id = `empty-deny-pick-${shape}`;
+    const input = { tool: 'Agent', tool_use_id: id, agentId: incident.agent_id, prompt: 'inspect', ...inputForShape(shape) };
+    expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+    const uiEngine = { ...engine, ui: { ...engine.ui, resolve: () => ({
+      Box: (props: any) => ({ type: 'Box', ...props }), Text: (props: any) => ({ type: 'Text', ...props }),
+    }) } };
+    const leaf = { type: 'Text', children: ['original'] };
+    const view = await handlers.toolUse(uiEngine, { requestId: id, props: { tool: 'Agent', input } }, async () => leaf);
+    expect(view).toEqual(leaf);
+    expect(routedSpawnEffort('s1', id)).toEqual({ kind: 'unknown' });
+    let spawned: any;
+    await handlers.spawn(engine, { tool_use_id: id, parentAgentId: incident.agent_id, parentModel: 'parent-model',
+      subagentType: shape === 'fork' ? 'fork' : 'general-purpose', fork: shape === 'fork',
+      ...(shape === 'resume' ? { resume: { agentId: 'prior-child' } } : {}) },
+      async (event: any) => { spawned = event; return { agentId: 'child', model: 'parent-model' }; });
+    expect(spawned.model).toBeUndefined();
+    expect(spawned.parentModel).toBe('parent-model');
+  });
+
+  for (const failure of ['invalid-denial', 'rejected-process'] as const) {
+    test(`nested ${shape} still logs ${failure}`, async () => {
+      const logs: string[] = [];
+      const { hook, engine } = routingHarness(async () => {
+        if (failure === 'rejected-process') throw new Error('process rejected');
+        return { exitCode: 0, stdout: JSON.stringify({ deny: '' }), stderr: '' };
+      });
+      engine.ui.log = (text: string) => { logs.push(text); };
+      const input = { tool: 'Agent', tool_use_id: `${failure}-${shape}`, agentId: incident.agent_id,
+        prompt: 'inspect', ...inputForShape(shape) };
+      expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+      expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
+    });
+  }
+}
+
 test('a root empty object still logs an invalid routing response', async () => {
   const logs: string[] = [];
   const { hook, engine } = routingHarness(async () => ({ exitCode: 0, stdout: '{}', stderr: '' }));
