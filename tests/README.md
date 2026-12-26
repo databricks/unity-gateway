@@ -1652,6 +1652,7 @@ CUJ6 compares parsed Claude user settings across repeated configure calls. Its
 preservation check requires the exact UG Code plugin and marketplace entries
 alongside every seeded user setting; unexpected additions or changes still fail.
 
+The component fixture keeps both Desktop profiles and Cowork account discovery in its temporary directory.
 `test_cowork_plugin.py` covers active Cowork-root discovery, ambiguous-profile refusal,
 generated marketplace/plugin manifests and native profile MCP registrations, the generated connector skill naming Claude-only
 MCP servers with discovery and retry-later guidance, bounded descriptions and full connector lists for
