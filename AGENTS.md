@@ -235,7 +235,9 @@ may delegate the session-control write to UG's CLI, which validates and replaces
 atomically; the mod itself still writes no file.
 Outside Auto, native `/smart-router off` remembers the accepted OFF choice in Claude's
 plugin store by native conversation ID. Relaunching that conversation restores its controls
-without collecting feedback again; `/smart-router on` removes the saved OFF choice.
+without collecting feedback again; `/smart-router on` removes the saved OFF choice. Saved
+OFF entries are timestamped and pruned after 30 days at session start. A launch with
+`--enable-smart-routing` sets the `explicitEnable` plugin option, which skips the restore.
 New conversations retain their launch default. Startup and validation results must not
 be saved as explicit choices, and Auto continues to derive routing from its selected model.
 

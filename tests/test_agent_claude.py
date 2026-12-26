@@ -5291,6 +5291,24 @@ class TestClaudeLaunch:
 
         assert launch_v2.call_args.kwargs["binary"] == str(native_binary)
 
+    @pytest.mark.parametrize("explicit", [False, True])
+    def test_explicit_routing_enable_reaches_the_routed_launch(
+        self, monkeypatch, tmp_path, explicit
+    ):
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        monkeypatch.setattr(claude, "settings_default_model", lambda _state: None)
+        monkeypatch.setattr(claude.shutil, "which", lambda _binary: str(tmp_path / "claude"))
+        launch_v2 = Mock()
+        monkeypatch.setattr(claude.smart_routing_v2, "launch_claude", launch_v2)
+
+        claude.launch(
+            {"workspace": WS, "profile": "test"},
+            ["--debug"],
+            options=LaunchOptions(launch_smart_routing=True, explicit_routing_enable=explicit),
+        )
+
+        assert launch_v2.call_args.kwargs["explicit_enable"] is explicit
+
     def test_default_launch_keeps_existing_auth_path(self, monkeypatch, tmp_path):
         calls: list[list[str]] = []
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
@@ -6032,6 +6050,7 @@ class TestClaudeLaunch:
             model_name=claude._maybe_add_1m_suffix,
             relayed=False,
             discovery_catalog=ANY,
+            explicit_enable=False,
         )
         compose = launch_v2.call_args.kwargs["compose_settings"]
         assert compose.func is claude._compose_v2_settings

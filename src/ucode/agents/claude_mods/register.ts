@@ -28,10 +28,12 @@ import {
   SMART_ROUTER_OFF_REPLY,
   SMART_ROUTER_ON_REPLY,
   OMNI_LAUNCH_MODE,
+  SAVED_OFF_CLOCK_SKEW_MS,
   SAVED_OFF_KEY_PREFIX,
   SAVED_OFF_READ_WARNING,
   SAVED_OFF_RESTORE_WARNING,
   SAVED_OFF_SAVE_WARNING,
+  SAVED_OFF_TTL_MS,
   UNSUPPORTED_MODEL_LIST_WARNING,
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
@@ -554,21 +556,70 @@ async function rememberRoutingChoice($: EngineInterface, enabled: boolean): Prom
   try {
     const key = await savedOffKey($);
     if (enabled) await $.store.delete(key);
-    else await $.store.set(key, true);
+    else await $.store.set(key, Date.now());
   } catch {
     $.ui.log(SAVED_OFF_SAVE_WARNING);
   }
 }
 
-// Whether session.start restores this conversation's saved OFF. A start of the conversation this
-// register() instance last started is a /compact, which must not re-apply it; a plugin reload
-// creates a new instance, so it re-applies a saved OFF once.
-async function savedOffDecision(
-  $: EngineInterface, lastStartedSession: string | undefined,
-): Promise<{ key: string; decision: 'restore' | 'keep' }> {
-  const key = await savedOffKey($);
-  const saved = key !== lastStartedSession && await $.store.get(key) === true;
-  return { key, decision: saved ? 'restore' : 'keep' };
+// A saved OFF is a timestamp; a bare `true` is an entry saved before timestamps existed and stays active
+// until its conversation is resumed and refreshes it. A timestamp within a day of the clock is skew and
+// stays active; a later one is a bad write and is expired, so no entry outlives the TTL by more than the
+// skew. An older mod reads only `=== true`, so after this version saves a timestamp it cannot see the entry.
+const savedOffIsActive = (saved: unknown, now: number): boolean =>
+  saved === true || (typeof saved === 'number'
+    && saved <= now + SAVED_OFF_CLOCK_SKEW_MS && now - saved <= SAVED_OFF_TTL_MS);
+
+// Drops expired saved OFF entries, reading each right before its delete so a stamp refreshed after the
+// key listing survives. Legacy `true` entries are left alone. Best-effort housekeeping: a store that
+// lacks or denies a call just keeps its entries, and nothing here can fail routing or the restore.
+async function pruneSavedOff($: EngineInterface): Promise<void> {
+  try {
+    const now = Date.now();
+    for (const key of await $.store.keys()) {
+      if (key.startsWith(SAVED_OFF_KEY_PREFIX) && !savedOffIsActive(await $.store.get(key), now)) {
+        await $.store.delete(key);
+      }
+    }
+  } catch {}
+}
+
+// Restores this conversation's saved OFF when session.start begins a conversation other than
+// `lastStartedSession`. A repeat start of that conversation is a /compact, which must not re-apply
+// it; a plugin reload creates a new register() instance, so it re-applies a saved OFF once.
+// Returns the conversation to remember as last started; it stays unset when the read or restore
+// failed, so the next start of any conversation tries again.
+async function restoreSavedOff(
+  $: EngineInterface, options: PluginOptions, lastStartedSession: string | undefined,
+): Promise<{ lastStartedSession: string | undefined; restored: boolean }> {
+  let key: string;
+  let saved = false;
+  try {
+    key = await savedOffKey($);
+    if (key !== lastStartedSession) {
+      saved = savedOffIsActive(await $.store.get(key), Date.now());
+    }
+  } catch {
+    $.ui.log(SAVED_OFF_READ_WARNING);
+    return { lastStartedSession: undefined, restored: false };
+  }
+  if (!saved) return { lastStartedSession: key, restored: false };
+  try {
+    // Resuming an accepted OFF choice is not another user disable or feedback submission.
+    await setRouting($, options, false, 'automatic');
+  } catch {
+    $.ui.log(SAVED_OFF_RESTORE_WARNING);
+    return { lastStartedSession: undefined, restored: false };
+  }
+  // A conversation still being resumed must not expire. The entry is read again first, so a native ON
+  // that landed while the controls were written is not undone; any age counts, since a stamp can cross
+  // the TTL during that wait and the prune would then delete the OFF just restored. A failed refresh
+  // keeps the old stamp.
+  try {
+    const saved = await $.store.get(key);
+    if (saved === true || typeof saved === 'number') await $.store.set(key, Date.now());
+  } catch {}
+  return { lastStartedSession: key, restored: true };
 }
 
 async function setRouting(
@@ -843,6 +894,8 @@ export function register(on: On, options: PluginOptions): void {
   // The conversation whose saved OFF this instance last read: session.start also fires on /compact
   // and plugin reload with the same id, while /resume A, B, A starts A again.
   let lastStartedSession: string | undefined;
+  // Saved choices are pruned once per instance; /compact and repeated starts do not rescan the store.
+  let pruned = false;
   const backgroundWait = new WaitState();
   registerBackgroundWait(on, backgroundWait);
   const auto: AutoPicker | undefined = options.ENABLE_SMART_ROUTER_AUTO_MODE === '1' && options.autoPicker ? JSON.parse(options.autoPicker as string) : undefined;
@@ -942,33 +995,11 @@ export function register(on: On, options: PluginOptions): void {
         await syncAutoRouting($, options, auto, routingSync);
       }
       if (launchedEnabled) {
-        // Auto restores routing from its selected model. Only native on/off commands
-        // in ordinary routing mode keep a separate conversation preference.
-        let decision: 'restore' | 'keep' = 'keep';
-        let key: string | undefined;
-        if (!auto) {
-          try {
-            ({ key, decision } = await savedOffDecision($, lastStartedSession));
-            // A saved OFF waits for its restore below; anything else has nothing left to apply.
-            if (decision === 'keep') lastStartedSession = key;
-          } catch {
-            // Forget the previous conversation so a later start of it is not mistaken for a /compact.
-            lastStartedSession = undefined;
-            $.ui.log(SAVED_OFF_READ_WARNING);
-          }
-        }
+        // Auto restores routing from its selected model, and an explicit enable launch overrides any
+        // saved OFF. Only native on/off commands in ordinary routing mode keep a conversation preference.
         let restored = false;
-        if (decision === 'restore') {
-          try {
-            // Resuming an accepted OFF choice is not another user disable or feedback submission.
-            await setRouting($, options, false, 'automatic');
-            restored = true;
-            // A failed restore clears this below, so the next start of any conversation reads its choice.
-            lastStartedSession = key;
-          } catch {
-            lastStartedSession = undefined;
-            $.ui.log(SAVED_OFF_RESTORE_WARNING);
-          }
+        if (!auto && options.explicitEnable !== '1') {
+          ({ lastStartedSession, restored } = await restoreSavedOff($, options, lastStartedSession));
         }
         if (!restored) {
           const current = await readEnvironment($);
@@ -978,6 +1009,13 @@ export function register(on: On, options: PluginOptions): void {
     } finally {
       // After the launch write, so a disabling result cannot be overwritten by it.
       await watchStartupValidation($, options, auto, routingSync);
+    }
+    // Housekeeping on the first start of a routed launch (Auto and explicit enable included), after
+    // routing is set and not awaited: it reads one entry per conversation ever turned off, and start
+    // must not wait on that. A launch without routing never saves or restores a choice.
+    if (launchedEnabled && !pruned) {
+      pruned = true;
+      void pruneSavedOff($);
     }
     await savingsSessionStart($, auto);
     return next(e);
