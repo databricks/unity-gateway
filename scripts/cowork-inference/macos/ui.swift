@@ -93,6 +93,34 @@ if operation == "snapshot" {
     }
     exit(0)
 }
+if operation == "folder-state" && arguments.count == 2 {
+    let pathFields = activeControls.filter {
+        field($0, "AXRole") == "AXTextField" && field($0, "AXValue") == arguments[1]
+    }
+    let state: [String: Any] = [
+        "appActive": app.isActive,
+        "goToSheet": activeControls.contains {
+            field($0, "AXRole") == "AXStaticText" && field($0, "AXValue") == "Go to:"
+        },
+        "pathFieldPresent": !pathFields.isEmpty,
+        "pathFieldFocused": pathFields.contains { (attribute($0, "AXFocused") as? Bool) == true },
+        "pickerReady": activeControls.contains { element in
+            field(element, "AXRole") == "AXButton" &&
+                (attribute(element, "AXEnabled") as? Bool) == true &&
+                labelAttributes.contains { ["Select Folder", "Choose", "Open"].contains(field(element, $0)) }
+        },
+        "selectedRows": min(100, activeControls.filter {
+            field($0, "AXRole") == "AXRow" && (attribute($0, "AXSelected") as? Bool) == true
+        }.count),
+        "sheetCount": min(100, sheets.count),
+    ]
+    guard let data = try? JSONSerialization.data(withJSONObject: state) else {
+        fail("Could not encode folder navigation state")
+    }
+    FileHandle.standardOutput.write(data)
+    exit(0)
+}
+
 guard arguments.count >= 2 else { fail("Expected a control label") }
 let label = arguments[1]
 let occurrence = operation == "click-last" ? -1 : 0

@@ -78,6 +78,39 @@ def ci_identifier(name, pattern):
     return value if re.fullmatch(pattern, value) else None
 
 
+def capture_folder_navigation(desktop, folder, stage):
+    report = {
+        "at": datetime.now(UTC).isoformat(),
+        "stage": stage,
+        "runId": ci_identifier("GITHUB_RUN_ID", r"[0-9]{1,20}"),
+        "runAttempt": ci_identifier("GITHUB_RUN_ATTEMPT", r"[0-9]{1,10}"),
+        "commit": ci_identifier("GITHUB_SHA", r"[0-9a-fA-F]{40}"),
+        "sessionId": None,
+        "requestId": None,
+        "captureStatus": "unavailable",
+    }
+    try:
+        state = json.loads(desktop.ui("folder-state", folder, timeout=3))
+        booleans = ("appActive", "goToSheet", "pathFieldPresent", "pathFieldFocused", "pickerReady")
+        counts = ("selectedRows", "sheetCount")
+        if isinstance(state, dict) and all(type(state.get(key)) is bool for key in booleans):
+            report.update({key: state[key] for key in booleans})
+            report.update(
+                {key: min(100, max(0, state[key])) for key in counts if type(state.get(key)) is int}
+            )
+            report["captureStatus"] = "available"
+    except ProbeStopped:
+        raise
+    except Exception:
+        pass  # Diagnostics cannot replace the original picker failure.
+    try:
+        desktop.save(f"folder-{stage}.json", json.dumps(report))
+    except ProbeStopped:
+        raise
+    except Exception:
+        pass
+
+
 def _trace_mtime(path):
     try:
         return path.stat().st_mtime_ns
