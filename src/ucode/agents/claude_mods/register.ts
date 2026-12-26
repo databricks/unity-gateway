@@ -230,6 +230,10 @@ const MODEL_SWITCH_RETRY = /^The model changed while you were confirming; pick a
 const MODEL_SWITCH_CANCELLED = /^(?:Model switch cancelled(?:$|<)|Model switch to .+ was blocked by a PreModelSwitch hook)/;
 // Two instruction lines, eight visible options and the overflow count.
 const AUTO_MODELS_PANE = {id:'auto-models', title:AUTO_MAIN_TITLE, rows:11, closeOnEscape:true} as const;
+// Native refuses a pane's focus request while the /model command that opened the
+// chooser is still settling; without the keyboard its Select draws no option rows.
+const CHOOSER_FOCUS_INTERVAL_MS = 250;
+const CHOOSER_FOCUS_ATTEMPTS = 20;
 const MODEL_COMMAND_ECHO = /^(<command-name>\/model<\/command-name>\s*<command-message>model<\/command-message>\s*<command-args>)([^<]+)(<\/command-args>)$/;
 
 function sameOrigin(a: PromptOrigin, b: PromptOrigin): boolean {
@@ -1423,8 +1427,29 @@ export function register(on: On, options: PluginOptions): void {
             if (!pane.isPlaced) throw new Error('Claude could not place the chooser pane');
           };
           await focusPane();
-          // Native dismisses /model after this callback and then accepts keyboard focus.
-          if (pendingChooser === request) pendingSelection = $.clock.after(0, () => focusPane().catch(recover));
+          // The first ask is unconditional: native dismisses /model only after this callback.
+          const holdKeyboard = (attempt: number, panesSeen: boolean): void => {
+            if (pendingChooser !== request) return;
+            pendingSelection = $.clock.after(attempt === 1 ? 0 : CHOOSER_FOCUS_INTERVAL_MS, () => {
+              if (pendingChooser !== request) return;
+              void (async () => {
+                const panes = await $.ui.panes().catch(() => undefined);
+                if (pendingChooser !== request) return;
+                const observed = panes !== undefined;
+                const focused = panes?.some(row => row.id === AUTO_MODELS_PANE.id && row.isFocused) ?? false;
+                if (focused && attempt > 1) return;
+                if (attempt >= CHOOSER_FOCUS_ATTEMPTS) {
+                  if (panesSeen || observed) {
+                    await recover(new Error('Claude never gave the chooser the keyboard'));
+                  }
+                  return;
+                }
+                await focusPane();
+                holdKeyboard(attempt + 1, panesSeen || observed);
+              })().catch(recover);
+            });
+          };
+          holdKeyboard(1, false);
         } catch (error) {
           await recover(error);
         }
