@@ -1158,6 +1158,8 @@ def delegated_evidence(evidence):
     parent[-1]["message"]["model"] = task["expectedModel"]
     for row in child:
         row["agentId"] = "child"
+        if row["message"].get("role") == "assistant":
+            row["message"]["model"] = task["expectedModel"]
     return parent, {"child": child}, task
 
 
@@ -1203,6 +1205,7 @@ def test_completed_delegated_tool_evidence_is_scoped_to_the_native_child(
         "wrong_id",
         "wrong_answer",
         "wrong_model",
+        "child_wrong_model",
         "child_api_error",
         "cross_transcript_result",
     ],
@@ -1235,6 +1238,8 @@ def test_delegated_handbacks_cannot_replace_correlated_native_tool_evidence(
         parent[-1]["message"]["content"][0]["text"] = "other answer"
     elif invalid == "wrong_model":
         parent[-1]["message"]["model"] = "claude-haiku-4-5"
+    elif invalid == "child_wrong_model":
+        child[1]["message"]["model"] = "claude-haiku-4-5"
     elif invalid == "child_api_error":
         child.append({"type": "assistant", "isApiErrorMessage": True, "apiErrorStatus": 500})
     elif invalid == "cross_transcript_result":

@@ -396,6 +396,24 @@ def evaluate(records, task, children=None):
         child = (children or {}).get(agent_id, [])
         if first_api_error(child):
             continue
+        if expected_model:
+            child_models = [
+                row["message"].get("model")
+                for row in child
+                if isinstance(row.get("message"), dict)
+                and row["message"].get("role") == "assistant"
+                and row["message"].get("model") != SYNTHETIC_MODEL
+            ]
+            assistant_models.extend(child_models)
+            if any(
+                not response_matches_model(model, expected_model, task.get("candidates", []))
+                for model in child_models
+            ):
+                return {
+                    "status": "failed",
+                    "error": "Delegated assistant response does not match the pinned model",
+                    "assistantModels": assistant_models,
+                }
         child_blocks = [
             block
             for row in child
