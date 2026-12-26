@@ -20,10 +20,9 @@ def _copilot_schema_models(workspace: str, token: str, schema: str) -> tuple[lis
     return [model.id for model in build_copilot_catalog(entries)], reason
 
 
-def _opencode_schema_models(
-    workspace: str, token: str, schema: str
-) -> tuple[list[str], str | None]:
-    # Every model the schema lists, as discovery does; the provider buckets drop what they can't route.
+def _schema_model_ids(workspace: str, token: str, schema: str) -> tuple[list[str], str | None]:
+    # Every model the schema lists, as discovery does; each writer keeps only the models it can
+    # route (provider buckets for OpenCode and Kilo, families for the rest).
     entries, reason = list_model_service_entries(workspace, token, parent_schema=schema)
     return [entry.id for entry in entries], reason
 
@@ -32,8 +31,11 @@ SCHEMA_MODEL_CATALOGS: dict[str, Callable[[str, str, str], tuple[list[str], str 
     "claude": list_anthropic_schema_models,
     "codex": list_codex_schema_models,
     "copilot": _copilot_schema_models,
-    "opencode": _opencode_schema_models,
-    "kilo": _opencode_schema_models,
+    "opencode": _schema_model_ids,
+    "kilo": _schema_model_ids,
+    "gemini": _schema_model_ids,
+    "pi": _schema_model_ids,
+    "antigravity": _schema_model_ids,
 }
 
 

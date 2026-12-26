@@ -117,12 +117,19 @@ OpenCode and Kilo offer the Claude, Gemini, open-weight (Kimi, GLM, DeepSeek) an
 models that `ug configure` discovers, except gpt-oss. When the workspace's managed config lists
 models (`sources` or `model_services`, including `catalog.schema.*` wildcards), they offer exactly
 that list, and `default_model` is the starting model. The legacy `models` key is the fallback for
-OpenCode and Kilo when neither static key is set, and also writes their machine-wide allow-list.
-Gemini CLI and Pi still read only the legacy `models` key, so they ignore a static list. A list
-that names only models OpenCode or Kilo can't serve (for example gpt-oss) leaves Kilo and OpenCode
-v1 with no Databricks models when ug installs that allow-list, and the launch says so (OpenCode v2
-ignores `provider.*.whitelist`). Under `--user` or `UG_SKIP_OS_SETTINGS` ug installs no allow-list,
-so the developer's own models remain available.
+OpenCode and Kilo when neither static key is set, and also writes their machine-wide allow-list. A
+list that names only models OpenCode or Kilo can't serve (for example gpt-oss) leaves Kilo and
+OpenCode v1 with no Databricks models when ug installs that allow-list, and the launch says so
+(OpenCode v2 ignores `provider.*.whitelist`). Under `--user` or `UG_SKIP_OS_SETTINGS` ug installs no
+allow-list, so the developer's own models remain available.
+
+Gemini CLI, Pi and Antigravity apply the managed static list too, keeping only the models each can
+serve: Gemini CLI takes Gemini models, Antigravity takes agent-capable Gemini models (excluding
+non-agent endpoints such as image models), and Pi takes Claude, GPT (excluding gpt-oss) and Gemini
+models (no open-weight models); custom UC model services with unrecognized names are dropped from
+static lists. When none of the listed models is servable, the developer's discovered models stay in
+use. `default_model` starts the session on those agents as well (on Antigravity, a default outside
+its catalog falls back to the newest servable catalog model).
 
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.
