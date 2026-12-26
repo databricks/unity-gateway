@@ -8,6 +8,7 @@ import shutil
 import sys
 from dataclasses import replace
 from decimal import Decimal
+from importlib import metadata
 from pathlib import Path
 
 import pytest
@@ -103,6 +104,7 @@ def test_source_local_has_no_implicit_copy(tmp_path):
 
 def test_unreleased_installed_source_is_actionable(tmp_path, monkeypatch):
     monkeypatch.setattr(content, "development_source", lambda: None)
+    monkeypatch.setattr(content, "installed_git_commit", lambda: None)
     monkeypatch.setattr(content, "installed_version", lambda: "1.2.3+4.gabcdef")
     with pytest.raises(ValueError, match="unreleased"):
         DemoSource.open(tmp_path / "unused")
@@ -208,10 +210,78 @@ def test_git_source_defers_all_verifiers_and_never_fetches_solution_blob(bare_re
     assert secret not in _object_ids(source.root)
 
 
+def git_install(tmp_path, monkeypatch, url, commit):
+    dist = tmp_path / "unity_gateway.dist-info"
+    dist.mkdir()
+    (dist / "direct_url.json").write_text(
+        json.dumps(
+            {
+                "url": url,
+                "vcs_info": {"vcs": "git", "requested_revision": "main", "commit_id": commit},
+            }
+        )
+    )
+    distribution = metadata.distribution
+
+    def installed(name):
+        return metadata.PathDistribution(dist) if name == "unity-gateway" else distribution(name)
+
+    monkeypatch.setattr(metadata, "distribution", installed)
+    monkeypatch.setattr(content, "development_source", lambda: None)
+    monkeypatch.setattr(content, "installed_version", lambda: "0.2.7+12.g73e0d197")
+
+
+def test_git_install_pins_content_to_installed_commit(bare_repo, tmp_path, monkeypatch):
+    url, commit, secret = bare_repo
+    git_install(tmp_path, monkeypatch, "https://github.com/databricks/unity-gateway.git", commit)
+    monkeypatch.setattr(content, "DEMO_REPO_URL", url)
+    # The branch now points at a different tree without demo content.
+    repo = tmp_path / "repository"
+    git(repo, "rm", "-qr", "demo")
+    git(
+        repo,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "Remove demo",
+    )
+    git(tmp_path / "bare.git", "fetch", "--quiet", str(repo), "HEAD:refs/heads/main")
+    source = DemoSource.open(tmp_path / "checkout")
+    assert source.commit == source.ref == commit
+    assert load_manifest(source.root).name == "fixture-demo"
+    assert not (source.root / "verifiers").exists()
+    source.fetch_verifiers()
+    assert (source.root / "verifiers" / "fix" / "verify.py").is_file()
+    assert secret not in _object_ids(source.root)
+
+
+@pytest.mark.parametrize(
+    "url,commit",
+    [
+        ("https://github.com/other/unity-gateway.git", "a" * 40),
+        ("https://github.com/databricks/unity-gateway.git", "abcdef0"),
+        ("https://github.com/databricks/unity-gateway.git", "main"),
+    ],
+)
+def test_unreleased_git_install_requires_official_repo_and_full_sha(
+    tmp_path, monkeypatch, url, commit
+):
+    git_install(tmp_path, monkeypatch, url, commit)
+    with pytest.raises(ValueError, match="unreleased"):
+        DemoSource.open(tmp_path / "unused")
+    assert not (tmp_path / "unused").exists()
+
+
 def test_installed_source_verifies_release_tag_commit(bare_repo, tmp_path, monkeypatch):
     url, commit, _ = bare_repo
     monkeypatch.setattr(content, "development_source", lambda: None)
     monkeypatch.setattr(content, "DEMO_REPO_URL", url)
+    monkeypatch.setattr(content, "installed_git_commit", lambda: None)
     monkeypatch.setattr(content, "installed_version", lambda: "1.2.3")
     source = DemoSource.open(tmp_path / "checkout")
     assert source.commit == commit
@@ -224,6 +294,7 @@ def test_missing_release_tag_fails_preflight(bare_repo, tmp_path, monkeypatch):
     url, _, _ = bare_repo
     monkeypatch.setattr(content, "development_source", lambda: None)
     monkeypatch.setattr(content, "DEMO_REPO_URL", url)
+    monkeypatch.setattr(content, "installed_git_commit", lambda: None)
     monkeypatch.setattr(content, "installed_version", lambda: "9.9.9")
     with pytest.raises(ValueError, match="v9.9.9.*does not exist"):
         DemoSource.open(tmp_path / "checkout")

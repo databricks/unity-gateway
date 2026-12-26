@@ -8,12 +8,14 @@ import re
 import shutil
 import sys
 from dataclasses import dataclass, field
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+from ucode.install_source import DIST_NAME, FULL_COMMIT, direct_url, official_git_commit
+from ucode.install_source import GIT_URL as DEMO_REPO_URL
 from ucode.os_compatibility.subprocess_cross_os import run
 
-DEMO_REPO_URL = "https://github.com/databricks/unity-gateway"
 DEMO_CONTENT_PATH = "demo/smart-router"
 SAFE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}\Z")
 
@@ -205,6 +207,14 @@ def installed_version() -> str:
     return ug_version()
 
 
+def installed_git_commit() -> str | None:
+    try:
+        direct = direct_url(metadata.distribution(DIST_NAME))
+    except metadata.PackageNotFoundError:
+        return None
+    return official_git_commit(direct) if direct else None
+
+
 def release_tag(version: str) -> str:
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?", version):
         raise ValueError(
@@ -231,7 +241,7 @@ class DemoSource:
             local = development_source()
             if local is not None:
                 return cls(local, None, False, development=True)
-            ref = release_tag(installed_version())
+            ref = installed_git_commit() or release_tag(installed_version())
         elif Path(source).is_dir() and (Path(source) / "manifest.toml").is_file():
             if ref:
                 raise ValueError("A local content directory cannot select a git ref.")
@@ -255,7 +265,9 @@ class DemoSource:
         )
         # Check capability before a fetch: git otherwise silently ignores unsupported filters
         # and downloads every blob, including verifier and reference-solution contents.
-        lookup = [f"refs/tags/{revision}", f"refs/tags/{revision}^{{}}"] if source is None else []
+        expected = revision.lower() if FULL_COMMIT.fullmatch(revision.lower()) else None
+        release = source is None and expected is None
+        lookup = [f"refs/tags/{revision}", f"refs/tags/{revision}^{{}}"] if release else ["HEAD"]
         capability = run(
             [
                 executable("git"),
@@ -275,19 +287,18 @@ class DemoSource:
         )
         if capability.returncode:
             raise ValueError(
-                f"Demo preflight failed: cannot reach the public unity-gateway repository for {revision}. Check GitHub connectivity and that this ug release is published."
+                f"Demo preflight failed: cannot reach the public unity-gateway repository for {revision}. Check GitHub connectivity and retry."
             )
         if not re.search(r"fetch=[^\n]*\bfilter\b", capability.stderr):
             raise ValueError(
                 "Demo preflight failed: the git server does not support partial clone (protocol v2 blob filtering). No content was fetched."
             )
-        advertised = {
-            line.split()[1]: line.split()[0]
-            for line in capability.stdout.splitlines()
-            if len(line.split()) == 2
-        }
-        expected = None
-        if source is None:
+        if release:
+            advertised = {
+                line.split()[1]: line.split()[0]
+                for line in capability.stdout.splitlines()
+                if len(line.split()) == 2
+            }
             expected = advertised.get(f"refs/tags/{revision}^{{}}") or advertised.get(
                 f"refs/tags/{revision}"
             )
@@ -295,8 +306,6 @@ class DemoSource:
                 raise ValueError(
                     f"Demo preflight failed: release tag {revision} does not exist in unity-gateway. This build may be unreleased; install a published ug release."
                 )
-        elif re.fullmatch(r"[0-9a-fA-F]{40}", revision):
-            expected = revision.lower()
         try:
             git(
                 destination,
@@ -304,22 +313,22 @@ class DemoSource:
                 "--filter=blob:none",
                 "--depth=1",
                 "origin",
-                f"refs/tags/{revision}" if source is None else revision,
+                f"refs/tags/{revision}" if release else revision,
             )
             git(destination, "checkout", "--quiet", "--detach", "FETCH_HEAD")
         except RuntimeError as exc:
             raise ValueError(
-                f"Demo preflight failed: cannot fetch {revision}; check that the ug release is published and GitHub is reachable."
+                f"Demo preflight failed: cannot fetch {revision}; check that the revision exists and GitHub is reachable."
             ) from exc
         commit = git(destination, "rev-parse", "HEAD")
         if expected is not None and commit != expected:
             raise ValueError(
-                "Demo repository HEAD does not match the commit advertised for its release tag."
+                f"Demo repository HEAD does not match the expected commit for {revision}."
             )
         content = destination / DEMO_CONTENT_PATH
         if not (content / "manifest.toml").is_file():
             raise ValueError(
-                f"Demo preflight failed: release {revision} has no demo/smart-router content. Upgrade to a release that includes the demo."
+                f"Demo preflight failed: revision {revision} has no demo/smart-router content. Upgrade to a release that includes the demo."
             )
         return cls(content, commit, True, checkout=destination, ref=revision)
 

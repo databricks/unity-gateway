@@ -176,6 +176,7 @@ def test_cli_registered_on_ug_root_without_network():
 def test_cli_default_is_actionable_after_workspace_step(monkeypatch):
     monkeypatch.setattr("ucode.smart_routing.demo.preflight.WorkspaceGateway", FakeGateway)
     monkeypatch.setattr(content, "development_source", lambda: None)
+    monkeypatch.setattr(content, "installed_git_commit", lambda: None)
     monkeypatch.setattr(content, "installed_version", lambda: "unknown")
     result = CliRunner().invoke(demo_cli.app, ["demo", "--json"])
     assert result.exit_code == 1
