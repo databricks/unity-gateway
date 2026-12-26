@@ -1129,6 +1129,12 @@ unit checks mock the sudo write. `integration/test_ug_configure_scope.py` covers
 finding an existing config, creating one with `--agents`, and reporting status
 from the file. They also check malformed config errors and stale client choices.
 They use temporary files; real desktop apps remain untested.
+`TestAddMcpCommand` covers re-running `ug mcp add --names`/`--location` (or a typed selector)
+for a server ug state already lists: the selected names are re-registered on the selected agents (a Codex entry deleted from
+`config.toml` comes back, a Claude entry with a removed ug path is rewritten), unselected
+servers, other agents and managed entries are left alone, a registration failure propagates,
+and `ug configure` still skips unchanged servers. The Codex and Claude repair cases use the real
+config writers with discovery and auth stubbed; live agent CLIs are not run.
 
 `test_integration_contract.py` checks that isolated test sessions set Antigravity's
 `AGY_CLI_DISABLE_AUTO_UPDATE` to the required literal `true` and the desktop app's

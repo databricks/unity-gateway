@@ -2136,6 +2136,7 @@ def apply_mcp_server_changes(
     oauth_clients: Mapping[str, str | None] | None = None,
     login_required: Mapping[str, bool] | None = None,
     force_reapply: bool = False,
+    reapply_names: frozenset[str] = frozenset(),
 ) -> bool:
     original_by_name = _servers_by_name(original_servers)
     working_by_name = _servers_by_name(working_servers)
@@ -2189,7 +2190,9 @@ def apply_mcp_server_changes(
         url = server.get("url")
         if not isinstance(url, str) or not url:
             continue
-        if original == server and not force_reapply:
+        # Saved state can match while the agent's own entry is missing or stale, so names the
+        # user explicitly re-adds are re-registered rather than trusted from state.
+        if original == server and not force_reapply and name not in reapply_names:
             # The selection is unchanged, but an older ug may have left a proxy
             # or an unpinned Claude HTTP entry. Reapply only when the native CIMD
             # entry is usable and the on-disk entry differs.
@@ -2896,6 +2899,7 @@ def _configure_v2_mcp_selectors(
         workspace,
         profile,
         use_pat=bool(state.get("use_pat")),
+        reapply_names=frozenset(working_names) if append else frozenset(),
     )
     if changed or original_mcp_servers != working_mcp_servers:
         state["mcp_servers"] = working_mcp_servers
@@ -2977,7 +2981,13 @@ def configure_mcp_command(
             workspace, profile, clients, location, original_mcp_servers_for_location, services
         )
         working_mcp_servers = _drop_managed_servers(working_mcp_servers, managed_names)
+        reapply_names: frozenset[str] = frozenset()
         if append:
+            reapply_names = frozenset(
+                name
+                for server in working_mcp_servers
+                if server.get("kind") != SKILLS_MCP_KIND and (name := _server_name(server))
+            )
             working_mcp_servers = _union_missing(
                 original_mcp_servers_for_location, working_mcp_servers
             )
@@ -2995,6 +3005,7 @@ def configure_mcp_command(
             and "claude" in clients
             and claude.can_batch_initial_mcp_registration()
             else frozenset(),
+            reapply_names=reapply_names,
         )
         if changed or original_mcp_servers_for_location != working_mcp_servers:
             state["mcp_servers"] = working_mcp_servers
