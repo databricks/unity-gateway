@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from controls import NEW_TASK_PAGE, claude_unavailable_details, matches_labels
-from diagnostics import ProbeStopped
+from diagnostics import ProbeStopped, capture_folder_navigation
 
 from ucode.os_compatibility import subprocess_cross_os as process
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
@@ -391,8 +391,16 @@ def select_folder(desktop, task):
         desktop.wait_for(("Go to the folder:", "Go to Folder", "Go to folder:"))
         keyboard(desktop, "path", task["folder"])
         desktop.wait_for((task["folder"], "Go to:"), require_all=True)
+        capture_folder_navigation(desktop, task["folder"], "before-confirm")
         keyboard(desktop, "return")
-        click_first(desktop, ("Select Folder", "Choose", "Open"))
+        capture_folder_navigation(desktop, task["folder"], "after-confirm")
+        labels = ("Select Folder", "Choose", "Open")
+        try:
+            picker = desktop.wait_for(labels, enabled=True)
+        finally:
+            capture_folder_navigation(desktop, task["folder"], "picker-wait-finished")
+        label = next(label for label in labels if matches_labels(picker, label, enabled=True))
+        desktop.ui("click", label)
     desktop.save("folder-permission.json", desktop.ui("snapshot"))
     desktop.wait_for(
         (
