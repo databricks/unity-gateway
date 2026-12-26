@@ -303,7 +303,26 @@ def response_matches_model(response, expected, candidates):
     )
 
 
-def evaluate(records, task):
+def successful_tool_calls(blocks):
+    results = {
+        block["tool_use_id"]: block
+        for block in blocks
+        if block.get("type") == "tool_result"
+        and isinstance(block.get("tool_use_id"), str)
+        and block["tool_use_id"]
+    }
+    return [
+        (block, results[block["id"]])
+        for block in blocks
+        if block.get("type") == "tool_use"
+        and isinstance(block.get("id"), str)
+        and block["id"] in results
+        and isinstance(block.get("input"), dict)
+        and not results[block["id"]].get("is_error")
+    ]
+
+
+def evaluate(records, task, children=None):
     paths = posixpath if task.get("platform") == "macos" else ntpath
     messages = [
         record["message"]
@@ -344,23 +363,10 @@ def evaluate(records, task):
                 "assistantModels": assistant_models,
             }
     blocks = [block for message in messages for block in content_blocks(message.get("content"))]
-    results = {
-        block["tool_use_id"]: block
-        for block in blocks
-        if block.get("type") == "tool_result"
-        and isinstance(block.get("tool_use_id"), str)
-        and block["tool_use_id"]
-    }
-    calls = [
-        block
-        for block in blocks
-        if block.get("type") == "tool_use"
-        and isinstance(block.get("id"), str)
-        and block["id"] in results
-        and isinstance(block.get("input"), dict)
-        and not results[block["id"]].get("is_error")
-    ]
+    tool_calls = successful_tool_calls(blocks)
     if task["capability"] == "mcp":
+        calls = [call for call, _ in tool_calls]
+        results = {call["id"]: result for call, result in tool_calls}
         result = evaluate_mcp(answer, calls, results, task, blocks, records)
         if expected_model:
             result["assistantModels"] = assistant_models
@@ -371,15 +377,41 @@ def evaluate(records, task):
             "error": "Completed answer does not match the file",
             "answer": answer,
         }
+    # A completed delegation can own the Read; its handback alone is not tool evidence.
+    delegations = {call["id"] for call, _ in tool_calls if call.get("name") in {"Agent", "Task"}}
+    for record in records:
+        if not isinstance(record, dict) or not isinstance(record.get("toolUseResult"), dict):
+            continue
+        receipt = record["toolUseResult"]
+        agent_id = receipt.get("agentId")
+        if receipt.get("status") != "completed" or not isinstance(agent_id, str):
+            continue
+        if not any(
+            block.get("type") == "tool_result"
+            and isinstance(block.get("tool_use_id"), str)
+            and block["tool_use_id"] in delegations
+            for block in content_blocks((record.get("message") or {}).get("content"))
+        ):
+            continue
+        child = (children or {}).get(agent_id, [])
+        if first_api_error(child):
+            continue
+        child_blocks = [
+            block
+            for row in child
+            if isinstance(row.get("message"), dict)
+            for block in content_blocks(row["message"].get("content"))
+        ]
+        tool_calls.extend(successful_tool_calls(child_blocks))
     read = next(
         (
             call
-            for call in calls
+            for call, result in tool_calls
             if call.get("name") == "Read"
             and isinstance(call["input"].get("file_path"), str)
             and paths.normcase(paths.normpath(call["input"]["file_path"]))
             == paths.normcase(paths.normpath(task["expectedFile"]))
-            and task["expected"] in content_text(results[call["id"]].get("content", []))
+            and task["expected"] in content_text(result.get("content", []))
         ),
         None,
     )
@@ -388,7 +420,7 @@ def evaluate(records, task):
     skill = next(
         (
             call
-            for call in calls
+            for call, _ in tool_calls
             if call.get("name") == "Skill" and call["input"].get("skill") == task.get("skill")
         ),
         None,
@@ -655,9 +687,9 @@ def inspect_sessions(root, task):
                     "transcript": str(path),
                 }
             records = records[index + 1 :]
-        if task["capability"] == "routing" and matches_task_prompt(records, task):
-            children = {}
-            child_paths = []
+        children = {}
+        child_paths = []
+        if matches_task_prompt(records, task):
             for child_path in (path.parent / path.stem).glob("subagents/*.jsonl"):
                 try:
                     child = read_records(child_path)
@@ -668,6 +700,7 @@ def inspect_sessions(root, task):
                         children[row["agentId"]] = child
                         child_paths.append(str(child_path))
                         break
+        if task["capability"] == "routing" and matches_task_prompt(records, task):
             log = Path(task["routerLogDirectory"]) / f"cowork-{path.stem}.jsonl"
             history = read_records(log) if log.exists() else []
             history = history[task.get("routingHistoryOffset", 0) :]
@@ -676,7 +709,9 @@ def inspect_sessions(root, task):
             result["childTranscripts"] = child_paths
             result["routingHistory"] = history
         else:
-            result = evaluate(records, task)
+            result = evaluate(records, task, children)
+            if child_paths:
+                result["childTranscripts"] = child_paths
         if result["status"] != "pending":
             return {
                 **result,

@@ -854,12 +854,12 @@ def _capture_sessions(desktop, task):
             continue
         if task["prompt"] in text:
             desktop.save(f"native-session-{index}.jsonl", text)
+            for child in (path.parent / path.stem).glob("subagents/*.jsonl"):
+                desktop.save(
+                    f"{path.stem}-{child.name}",
+                    child.read_text(encoding="utf-8", errors="replace"),
+                )
             if task["capability"] == "routing":
-                for child in (path.parent / path.stem).glob("subagents/*.jsonl"):
-                    desktop.save(
-                        f"{path.stem}-{child.name}",
-                        child.read_text(encoding="utf-8", errors="replace"),
-                    )
                 history = Path(task["routerLogDirectory"]) / f"cowork-{path.stem}.jsonl"
                 if history.exists():
                     desktop.save(history.name, history.read_text(encoding="utf-8"))
