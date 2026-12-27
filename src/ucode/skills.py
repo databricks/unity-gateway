@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import re
 import shutil
-from importlib.metadata import distribution
 from pathlib import Path
 
 from ucode.managed_files import preserve_sessions, record_preserve_sessions_skip
@@ -19,6 +18,8 @@ SMART_ROUTER_ORCHESTRATOR_SKILL = "smart-router-orchestrator"
 
 
 def _skills_source() -> Path:
+    from importlib.metadata import distribution
+
     installed = Path(str(distribution("unity-gateway").locate_file("skills")))
     if installed.is_dir():
         return installed
