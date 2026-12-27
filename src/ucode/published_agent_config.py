@@ -922,6 +922,28 @@ def opencode_family_allow_list_installed(agent: str) -> bool:
     )
 
 
+def opencode_family_allow_list_denies_all(agent: str) -> bool:
+    """True when ``agent``'s machine-wide config denies every Databricks model.
+
+    Distinct from :func:`opencode_family_allow_list_installed`: an older non-empty whitelist left
+    behind after a ``--user`` run still allows those models, whereas deny-all requires an empty
+    ``whitelist`` on every Databricks provider.
+    """
+    path = opencode_family_system_config_path(agent)
+    try:
+        text = read_managed_file(path) if path is not None else None
+        doc = _parse_kilo_managed_config(text) if text is not None else {}
+    except RuntimeError:
+        return False
+    providers = doc.get("provider")
+    return isinstance(providers, dict) and all(
+        isinstance(providers.get(pid), dict)
+        and isinstance(providers[pid].get("whitelist"), list)
+        and not providers[pid]["whitelist"]
+        for pid in opencode_family.PROVIDER_IDS
+    )
+
+
 _opencode_family_allow_list_installed = opencode_family_allow_list_installed
 
 

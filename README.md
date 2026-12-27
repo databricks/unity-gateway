@@ -120,9 +120,10 @@ that list, and `default_model` is the starting model. The legacy `models` key is
 OpenCode and Kilo when neither static key is set, and also writes their machine-wide allow-list.
 Gemini CLI and Pi still read only the legacy `models` key, so they ignore a static list. A list
 that names only models OpenCode or Kilo can't serve (for example gpt-oss) leaves Kilo and OpenCode
-v1 with no Databricks models when ug installs that allow-list, and the launch says so (OpenCode v2
-ignores `provider.*.whitelist`). Under `--user` or `UG_SKIP_OS_SETTINGS` ug installs no allow-list,
-so the developer's own models remain available.
+v1 with no Databricks models while the agent's machine-wide file holds that empty allow-list, and
+the launch says so (OpenCode v2 ignores `provider.*.whitelist`). Under `--user` or
+`UG_SKIP_OS_SETTINGS` ug writes no allow-list (so if no deny-all allow-list is already in the
+machine-wide file, the developer's own models remain available).
 
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.
@@ -315,8 +316,9 @@ models, ug also writes each `provider.databricks-*` entry's `whitelist` there (t
 for that provider, or an empty list when none is listed; when the list names only models the agent
 can't serve, every provider gets an empty list), so developers can't use other Databricks models
 through ug's Databricks providers (note: OpenCode v2 ignores `provider.*.whitelist`, while OpenCode
-v1 and Kilo enforce it). ug removes these keys once the workspace stops enabling the agent or drops
-the list. `ug configure --global` writes those files too. Reconfigure refreshes
+v1 and Kilo enforce it; a developer-defined provider with another id isn't filtered). ug removes
+these keys once the workspace stops enabling the agent or drops the list. `ug configure --global`
+writes those files too. Reconfigure refreshes
 these settings, preserves unrelated settings, and drops values the admin removed; `ug revert`
 removes them. Machines already provisioned with `--global` continue to use their installed policy;
 an administrator updates those machines with `--global`.

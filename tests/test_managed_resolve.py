@@ -11,8 +11,10 @@ import ucode.agents.opencode as opencode
 import ucode.config_io as config_io
 import ucode.databricks as db_mod
 import ucode.state as state_mod
+from ucode.agents import opencode_family
 from ucode.managed_config import normalize_managed_config
 from ucode.managed_resolve import (
+    _BUCKET_PROVIDER_IDS,
     kilo_provider_allow_lists,
     managed_default_model,
     managed_enabled_tools,
@@ -1032,6 +1034,39 @@ class TestKiloOpenCodeStaticModelList:
         unservable = {"enabled_agents": {"kilo": {"model_config": {"sources": ["mystery-model"]}}}}
         assert managed_supplies_models(unservable, "kilo") is False
 
+    def test_sources_win_over_model_services_and_models(self):
+        managed = {
+            "enabled_agents": {
+                "kilo": {
+                    "model_config": {
+                        "sources": ["system.ai.claude-sonnet-5-5"],
+                        "model_services": ["system.ai.gpt-5-5"],
+                        "models": ["system.ai.gemini-3-1-pro"],
+                    }
+                }
+            }
+        }
+        assert managed_static_models(managed, "kilo") == ["system.ai.claude-sonnet-5-5"]
+        assert managed_state_overrides(managed, "kilo")["opencode_models"] == {
+            "anthropic": ["system.ai.claude-sonnet-5-5"]
+        }
+        assert kilo_provider_allow_lists(managed)["databricks-google"] == []
+
+    def test_model_services_win_over_models(self):
+        managed = {
+            "enabled_agents": {
+                "opencode": {
+                    "model_config": {
+                        "model_services": ["system.ai.gpt-5-5"],
+                        "models": ["system.ai.gemini-3-1-pro"],
+                    }
+                }
+            }
+        }
+        assert managed_state_overrides(managed, "opencode")["opencode_models"] == {
+            "openai": ["system.ai.gpt-5-5"]
+        }
+
     def test_static_list_is_still_not_read_for_gemini(self):
         # Gemini and Pi read only the legacy `models` key; the static list covers Kilo and OpenCode.
         managed = {
@@ -1043,6 +1078,10 @@ class TestKiloOpenCodeStaticModelList:
 
 
 class TestKiloProviderAllowLists:
+    def test_bucket_provider_ids_are_the_ids_ug_writes(self):
+        # A drifted id would whitelist a provider the Kilo and OpenCode configs never define.
+        assert set(_BUCKET_PROVIDER_IDS.values()) == set(opencode_family.PROVIDER_IDS)
+
     def test_every_databricks_provider_gets_its_bucket_or_an_empty_list(self):
         assert kilo_provider_allow_lists(_static_kilo(KILO_STATIC_LIST)) == {
             "databricks-anthropic": ["system.ai.claude-sonnet-5-5", "system.ai.claude-haiku-5-5"],

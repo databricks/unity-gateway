@@ -186,6 +186,7 @@ from ucode.managed_files import (
 from ucode.managed_resolve import (
     OTEL_TRACING_TOOLS,
     PROVIDER_BUCKET_TOOLS,
+    apply_saved_managed_model_expansions,
     expand_managed_model_sources,
     managed_claude_family_models,
     managed_default_model,
@@ -2169,13 +2170,25 @@ def _warn_unservable_managed_models(tool: str, unservable: list[str]) -> None:
             f"models ({listed}); using your discovered models instead."
         )
         return
-    from ucode.published_agent_config import _AGENT_DISPLAY, opencode_family_allow_list_installed
+    from ucode.published_agent_config import (
+        _AGENT_DISPLAY,
+        opencode_family_allow_list_denies_all,
+        opencode_family_allow_list_installed,
+    )
 
     display = _AGENT_DISPLAY[tool]
-    if opencode_family_allow_list_installed(tool):
+    if opencode_family_allow_list_denies_all(tool):
+        # Every Databricks provider has an empty whitelist, so nothing falls back to developer models.
         print_warning(
             f"Your workspace's managed config lists no {display}-servable models "
             f"({listed}); {display} offers no Databricks models until your admin changes the list."
+        )
+    elif opencode_family_allow_list_installed(tool):
+        # An older non-empty whitelist (e.g. left after `--user`) still allows its earlier models.
+        print_warning(
+            f"Your workspace's managed config lists no {display}-servable models "
+            f"({listed}); {display}'s machine-wide file still holds an earlier allow-list, so "
+            "those models stay available."
         )
     else:
         print_warning(
@@ -2353,8 +2366,26 @@ def status() -> int:
     for tool in TOOL_SPECS:
         if tool not in configured_tools:
             continue
-        effective_state = resolve_state(managed, model_state, tool) if managed else model_state
-        agent_managed = tool in ((managed or {}).get("enabled_agents") or {})
+        tool_managed = managed
+        if tool_managed is not None:
+            saved_expansions = get_managed_model_source_expansions(state, tool)
+            if workspace and (state.get("profile") or external_bearer_configured()):
+                try:
+                    tool_managed, _ = _expand_managed_model_sources(
+                        tool_managed, state, tool, fallbacks=saved_expansions
+                    )
+                except RuntimeError:
+                    tool_managed = apply_saved_managed_model_expansions(
+                        tool_managed, tool, saved_expansions
+                    )
+            else:
+                tool_managed = apply_saved_managed_model_expansions(
+                    tool_managed, tool, saved_expansions
+                )
+        effective_state = (
+            resolve_state(tool_managed, model_state, tool) if tool_managed else model_state
+        )
+        agent_managed = tool in ((tool_managed or {}).get("enabled_agents") or {})
         provider_service = get_provider_service(effective_state, tool)
         rows = [
             (
@@ -2376,13 +2407,14 @@ def status() -> int:
             if provider_service and not effective_state.get(f"{tool}_static_models")
             else _status_models(tool, effective_state)
         )
-        if tool in PROVIDER_BUCKET_TOOLS and managed and managed_unservable_models(managed, tool):
-            from ucode.published_agent_config import opencode_family_allow_list_installed
+        unservable = bool(tool_managed and managed_unservable_models(tool_managed, tool))
+        if unservable and tool in PROVIDER_BUCKET_TOOLS:
+            from ucode.published_agent_config import opencode_family_allow_list_denies_all
 
-            if opencode_family_allow_list_installed(tool):
+            if opencode_family_allow_list_denies_all(tool):
                 # The machine-wide allow-list denies every Databricks model, the developer's too.
                 models = []
-        model_source = "managed" if agent_managed and models else model_freshness
+        model_source = "managed" if agent_managed and models and not unservable else model_freshness
         if models:
             rows.append((f"Models ({len(models)}, {model_source})", ", ".join(models)))
         elif provider_service:

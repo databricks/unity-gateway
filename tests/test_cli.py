@@ -4609,10 +4609,12 @@ class TestStatus:
         assert "Default model: system.ai.claude-opus-4-8" in output
         assert "Tracing: enabled" in output
 
-    def test_status_shows_opencode_models_as_provider_buckets(self):
+    @pytest.mark.parametrize("tool", ["kilo", "opencode"])
+    def test_status_shows_opencode_family_models_as_provider_buckets(self, tool):
+        # The raw list holds a wildcard and a gpt-oss model neither provider serves; neither shows.
         managed = {
             "enabled_agents": {
-                "opencode": {
+                tool: {
                     "model_config": {
                         "sources": [
                             "system.ai.claude-sonnet-5-5",
@@ -4623,8 +4625,9 @@ class TestStatus:
                 }
             }
         }
+        state = {**MINIMAL_STATE, "available_tools": [tool]}
         with (
-            patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+            patch("ucode.cli.load_state", return_value=state),
             patch("ucode.cli.load_managed_state", return_value=managed),
         ):
             result = runner.invoke(app, ["status"])
@@ -4635,30 +4638,49 @@ class TestStatus:
         assert "gpt-oss" not in output
         assert "main.default.*" not in output
 
+    def test_status_expands_wildcard_only_managed_list_from_saved_expansions(self):
+        managed = {"enabled_agents": {"kilo": {"model_config": {"sources": ["main.default.*"]}}}}
+        state = {
+            **MINIMAL_STATE,
+            "available_tools": ["kilo"],
+            "managed_model_source_expansions": {
+                "kilo": {"main.default.*": ["main.default.claude-sonnet-5-5"]}
+            },
+        }
+        with (
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.load_managed_state", return_value=managed),
+        ):
+            result = runner.invoke(app, ["status"])
+
+        output = re.sub(r"\s+", " ", _strip_ansi(result.output))
+        assert result.exit_code == 0, result.output
+        assert "Models (1, managed): main.default.claude-sonnet-5-5" in output
+
+    @pytest.mark.parametrize("tool", ["kilo", "opencode"])
     @pytest.mark.parametrize(
-        ("installed", "expected"),
+        ("denies_all", "expected"),
         [
             (True, "Models (live): none available"),
-            (False, "Models (1, managed): system.ai.claude-fable-5-2"),
+            (False, "Models (1, live): system.ai.claude-fable-5-2"),
         ],
-        ids=["allow-list-installed", "no-allow-list"],
+        ids=["deny-all-installed", "not-denied"],
     )
-    def test_status_hides_opencode_models_only_when_allow_list_is_installed(
-        self, monkeypatch, installed, expected
+    def test_status_hides_opencode_family_models_only_when_allow_list_denies_all(
+        self, monkeypatch, tool, denies_all, expected
     ):
+        # Fallback developer models stay labeled with discovery freshness (`live`), not `managed`.
         managed = {
-            "enabled_agents": {
-                "opencode": {"model_config": {"sources": ["system.ai.gpt-oss-120b"]}}
-            }
+            "enabled_agents": {tool: {"model_config": {"sources": ["system.ai.gpt-oss-120b"]}}}
         }
         state = {
             **MINIMAL_STATE,
-            "available_tools": ["opencode"],
+            "available_tools": [tool],
             "opencode_models": {"anthropic": ["system.ai.claude-fable-5-2"]},
         }
         monkeypatch.setattr(
-            "ucode.published_agent_config.opencode_family_allow_list_installed",
-            lambda tool: installed if tool == "opencode" else False,
+            "ucode.published_agent_config.opencode_family_allow_list_denies_all",
+            lambda candidate: denies_all if candidate == tool else False,
         )
         with (
             patch("ucode.cli.load_state", return_value=state),
@@ -4669,7 +4691,7 @@ class TestStatus:
         output = re.sub(r"\s+", " ", _strip_ansi(result.output))
         assert result.exit_code == 0, result.output
         assert expected in output
-        assert ("claude-fable-5-2" in output) is not installed
+        assert ("claude-fable-5-2" in output) is not denies_all
 
     def test_status_shows_copilot_vscode_turned_off_by_managed_config(self, monkeypatch):
         state = {
