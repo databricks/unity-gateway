@@ -6695,6 +6695,7 @@ def pi_cmd(
 )
 def antigravity_cmd(
     ctx: typer.Context,
+    workspace: WorkspaceOption = None,
     provider: Annotated[
         str | None,
         typer.Option(
@@ -6718,7 +6719,14 @@ def antigravity_cmd(
 ) -> None:
     """Launch Google Antigravity CLI (agy) via Databricks."""
     _enable_force_agent_config(ctx, force_agent_config)
-    _launch_tool("antigravity", ctx, provider=provider, model=model, skip_preflight=skip_preflight)
+    _launch_tool(
+        "antigravity",
+        ctx,
+        workspace_url=workspace,
+        provider=provider,
+        model=model,
+        skip_preflight=skip_preflight,
+    )
 
 
 # `ug agy` matches the agent's own binary name; it is the same command, kept out of help.
