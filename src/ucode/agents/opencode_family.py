@@ -466,7 +466,8 @@ def write_tool_config(
         for stale in PROVIDER_IDS:
             providers.pop(stale, None)
     merged = deep_merge_dict(existing, overlay)
-    write_json_file(config_path, merged)
+    # The config carries the workspace token (options.apiKey and the Authorization header).
+    write_json_file(config_path, merged, private=True)
     state = mark_tool_managed(state, settings.tool, managed_keys)
     save_state(state)
     return state, token

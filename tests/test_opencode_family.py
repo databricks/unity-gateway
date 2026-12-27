@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import stat
+import sys
 
 import pytest
 
@@ -196,3 +198,51 @@ class TestSharedRenderOverlay:
         assert all(
             "limit" not in entry for p in providers.values() for entry in p["models"].values()
         )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+class TestConfigFileHoldsTheToken:
+    """The config file carries a live workspace token, so only its owner may read it."""
+
+    AGENTS = [
+        pytest.param(opencode, "OPENCODE_CONFIG_PATH", "OPENCODE_BACKUP_PATH", id="opencode"),
+        pytest.param(kilo, "KILO_CONFIG_PATH", "KILO_BACKUP_PATH", id="kilo"),
+    ]
+
+    @staticmethod
+    def _write(monkeypatch, tmp_path, module, config_attr, backup_attr):
+        monkeypatch.setattr("ucode.config_io.APP_DIR", tmp_path)
+        config = tmp_path / "agent" / "config.json"
+        monkeypatch.setattr(module, config_attr, config)
+        monkeypatch.setattr(module, backup_attr, tmp_path / "backup.json")
+        monkeypatch.setattr(module, "agent_version", lambda _binary: "1.0.0")
+        monkeypatch.setattr(module, "save_state", lambda _state: None)
+        state = {
+            "workspace": WS,
+            "base_urls": {"opencode": {"anthropic": f"{WS}/ai-gateway/anthropic/v1"}},
+            "opencode_models": {"anthropic": ["claude-sonnet"]},
+            "managed_configs": {},
+        }
+        module.write_tool_config(state, "claude-sonnet", token="secret-token")
+        assert "secret-token" in config.read_text()
+        return config
+
+    @pytest.mark.parametrize(("module", "config_attr", "backup_attr"), AGENTS)
+    def test_a_new_config_is_private(self, monkeypatch, tmp_path, module, config_attr, backup_attr):
+        config = self._write(monkeypatch, tmp_path, module, config_attr, backup_attr)
+
+        assert stat.S_IMODE(config.stat().st_mode) & 0o077 == 0
+
+    @pytest.mark.parametrize(("module", "config_attr", "backup_attr"), AGENTS)
+    def test_a_readable_config_becomes_private(
+        self, monkeypatch, tmp_path, module, config_attr, backup_attr
+    ):
+        existing = tmp_path / "agent" / "config.json"
+        existing.parent.mkdir()
+        existing.write_text(json.dumps({"theme": "dark"}))
+        existing.chmod(0o644)
+
+        config = self._write(monkeypatch, tmp_path, module, config_attr, backup_attr)
+
+        assert stat.S_IMODE(config.stat().st_mode) & 0o077 == 0
+        assert json.loads(config.read_text())["theme"] == "dark"
