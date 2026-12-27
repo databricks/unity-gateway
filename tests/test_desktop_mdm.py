@@ -29,6 +29,7 @@ from ucode import (
 )
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, mdm, setup
+from ucode.constants import UG_DATABRICKS_CLI_ENV_VAR
 from ucode.databricks import AnthropicModelCatalog
 from ucode.skills_api import SkillRef
 
@@ -664,7 +665,8 @@ def test_runtime_probe_reads_installed_package_path(monkeypatch):
     assert mdm._runtime() == {**expected, "python": os.path.abspath(sys.executable)}
 
 
-def test_runtime_rejects_untrusted_cli_before_version_discovery(monkeypatch, tmp_path):
+@pytest.mark.parametrize("source", ["path", "setting"])
+def test_runtime_rejects_untrusted_cli_before_version_discovery(monkeypatch, tmp_path, source):
     monkeypatch.setattr(mdm, "sys", SimpleNamespace(platform="darwin"))
     candidate = tmp_path / "databricks"
     candidate.write_text("untrusted test file")
@@ -677,7 +679,10 @@ def test_runtime_rejects_untrusted_cli_before_version_discovery(monkeypatch, tmp
         return Path(value)
 
     monkeypatch.setattr(mdm, "_shared_path", validate)
-    monkeypatch.setattr(mdm.databricks, "_iter_databricks_executables", lambda: [str(candidate)])
+    on_path = [str(candidate)] if source == "path" else []
+    monkeypatch.setattr(mdm.databricks, "_iter_databricks_executables", lambda: list(on_path))
+    if source == "setting":
+        monkeypatch.setenv(UG_DATABRICKS_CLI_ENV_VAR, str(candidate))
     discover = Mock(side_effect=AssertionError("Untrusted CLI must not be probed"))
     subprocess_run = Mock(side_effect=AssertionError("Untrusted CLI must not be executed"))
     monkeypatch.setattr(mdm.databricks, "databricks_cli_path", discover)
