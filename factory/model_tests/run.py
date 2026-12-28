@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime
+import importlib
 import json
 import os
 import re
@@ -29,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HARNESSES = ("claude", "codex")
+HARNESSES = tuple(sorted(path.stem for path in HERE.glob("*.json")))
 CHECKS = ("prompt", "tool_call", "right_model", "multi_turn", "streaming")
 QUESTION = "What is the capital of Australia? Reply with the city name."
 TASK = "Read `input.txt`, fix the bug in `calc.py`, run the test."
@@ -248,7 +249,7 @@ def scrub(
     return text
 
 
-def classify(code: int, output: str) -> str:
+def classify(code: int, output: str, rules: list[dict]) -> str:
     """Why an attempt didn't pass, from its exit code and error lines."""
     if code == 124:
         return "timeout"
@@ -256,7 +257,7 @@ def classify(code: int, output: str) -> str:
         return "wrong result"
     if BUDGET_ERROR.search(output):
         return "budget"
-    errors = error_text(output)
+    errors = error_text(output, rules)
     statuses = HTTP_STATUS.findall(errors)
     status = int(statuses[-1]) if statuses else 0
     if status == 429 or RATE_LIMIT.search(errors):
@@ -271,30 +272,53 @@ def classify(code: int, output: str) -> str:
     return "network" if NETWORK_ERROR.search(errors) else "wrong result"
 
 
-def error_text(output: str) -> str:
-    """The error messages in an agent's output: plain error lines, and JSON events' own text."""
-    messages = []
+def event_value(event: object, path: str) -> object:
+    """The value at a dotted path in a JSON event, or None."""
+    for key in path.split("."):
+        event = event.get(key) if isinstance(event, dict) else None
+    return event
+
+
+def event_text(value: object) -> str:
+    """Plain text, or the joined text parts of a message's content list."""
+    if isinstance(value, list):
+        parts = [part.get("text") for part in value if isinstance(part, dict)]
+        return "".join(part for part in parts if isinstance(part, str))
+    return value if isinstance(value, str) else ""
+
+
+def read_events(output: str, rules: list[dict]) -> list[str]:
+    """The text each rule selects from an agent's JSON lines, in order.
+
+    A rule is `{"where": {path: value, ...}, "text": path}`; see README.md.
+    """
+    texts = []
     for line in output.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
-            event = None
-        if not isinstance(event, dict):
-            if ERROR_LINE.search(line):
-                messages.append(line.strip())
             continue
-        if event.get("type") == "result" and event.get("is_error"):
-            messages.append(event.get("result") or event.get("errors"))
-        elif event.get("type") == "error":
-            messages.append(event.get("message"))
-        elif event.get("type") == "turn.failed":
-            error = event.get("error")
-            messages.append(error.get("message") if isinstance(error, dict) else error)
-    return "\n".join(dict.fromkeys(str(message) for message in messages if message))
+        if not isinstance(event, dict):
+            continue
+        for rule in rules:
+            if all(event_value(event, path) == want for path, want in rule["where"].items()):
+                texts.append(event_text(event_value(event, rule["text"])))
+    return texts
 
 
-def excerpt(output: str) -> str:
-    return error_text(output) or "The agent printed no error."
+def error_text(output: str, rules: list[dict]) -> str:
+    """The error messages in an agent's output: plain error lines, and JSON events' own text."""
+    plain = [
+        line.strip()
+        for line in output.splitlines()
+        if not line.lstrip().startswith("{") and ERROR_LINE.search(line)
+    ]
+    messages = [*plain, *read_events(output, rules)]
+    return "\n".join(dict.fromkeys(message for message in messages if message))
+
+
+def excerpt(output: str, rules: list[dict]) -> str:
+    return error_text(output, rules) or "The agent printed no error."
 
 
 class Gateway:
@@ -367,22 +391,10 @@ def run_command(
     return code, texts[0], texts[1]
 
 
-def answered(output: str) -> bool:
+def answered(output: str, rules: list[dict]) -> bool:
     """Whether the agent's final message, not an earlier one or an error, names the city."""
-    final = ""
-    for line in output.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict):
-            continue
-        item = event.get("item")
-        if event.get("type") == "result":
-            final = "" if event.get("is_error") else str(event.get("result") or "")
-        elif isinstance(item, dict) and item.get("type") == "agent_message":
-            final = str(item.get("text") or "")
-    return "canberra" in final.lower()
+    messages = read_events(output, rules)
+    return bool(messages) and "canberra" in messages[-1].lower()
 
 
 def fixed(work: Path) -> bool:
@@ -435,6 +447,7 @@ class Runner:
 
     def environment(self, home: Path, case_id: str, check: str) -> dict[str, str]:
         """Built from scratch so an agent sees neither the job's secrets nor its settings."""
+        registry = os.environ.get("NPM_CONFIG_REGISTRY")
         return {
             "PATH": os.environ["PATH"],
             "HOME": str(home),
@@ -442,7 +455,10 @@ class Runner:
             "TERM": "dumb",
             "SHELL": "/bin/bash",
             "UG_SKIP_OS_SETTINGS": "1",
-            "DISABLE_AUTOUPDATER": "1",
+            # Some agents install npm plugins on first launch; share one cache between homes.
+            "NPM_CONFIG_CACHE": str(self.base / "npm-cache"),
+            **({"NPM_CONFIG_REGISTRY": registry} if registry else {}),
+            **self.spec.get("env", {}),
             "DATABRICKS_BEARER_COMMAND": f"/bin/cat {self.gateway.token_file}",
             "AI_GATEWAY_REQUEST_TAGS": json.dumps({"ug_factory_case": case_id, "check": check}),
         }
@@ -489,12 +505,14 @@ class Runner:
         return not answer.get("error") and answer.get("status") not in ("failed", "cancelled")
 
     def model_argument(self, model: str) -> str:
+        """The name the harness needs, from ug's own naming rules where they differ."""
         name = f"system.ai.{model}"
-        if self.harness == "codex":
+        rule = self.spec.get("model_name", "{model}")
+        if rule == "codex":
             from ucode.smart_routing.codex_routing import codex_model_id
 
             return codex_model_id(name)
-        return name
+        return rule.replace("{model}", name)
 
     def case(self, model: str) -> dict:
         case_id = f"{self.harness}-{uuid.uuid4().hex}"
@@ -620,7 +638,7 @@ class Runner:
             attempt["outcome"] = "untested" if kind in UNTESTED else "fail"
             attempt["kind"] = kind
             # Scrub before cutting, so no secret is split. The last message is usually the cause.
-            attempt["error"] = self.clean(excerpt(output))[-900:]
+            attempt["error"] = self.clean(excerpt(output, self.spec["errors"]))[-900:]
         return attempt
 
     def _launch(
@@ -632,7 +650,7 @@ class Runner:
             setup, self.environment(home, row["case_id"], "setup"), work, 240
         )
         if code:
-            kind = classify(code, err + "\n" + out)
+            kind = classify(code, err + "\n" + out, self.spec["errors"])
             if kind in ("wrong result", "rejection"):
                 kind = "install"
         else:
@@ -640,13 +658,16 @@ class Runner:
                 "{workspace}": self.gateway.workspace,
                 "{model}": self.model_argument(model),
                 "{prompt}": prompt,
+                "{uuid}": str(uuid.uuid4()),
             }
             argv = [values.get(argument, argument) for argument in self.spec["command"]]
             timeout = self.task_timeout if check == "tool_call" else self.prompt_timeout
             environment = self.environment(home, row["case_id"], check)
             code, out, err = run_command(argv, environment, work, timeout)
-            passed = code == 0 and (fixed(work) if check == "tool_call" else answered(out))
-            kind = "" if passed else classify(code, err + "\n" + out)
+            passed = code == 0 and (
+                fixed(work) if check == "tool_call" else answered(out, self.spec["answers"])
+            )
+            kind = "" if passed else classify(code, err + "\n" + out, self.spec["errors"])
         output = err + "\n" + out
         if kind and kind != "budget" and code not in (0, 124):
             if error := self.gateway.login_error():
@@ -655,10 +676,19 @@ class Runner:
 
 
 def installed_version(harness: str) -> str:
-    result = subprocess.run([harness, "--version"], capture_output=True, text=True, timeout=60)
-    match = re.search(r"\d+\.\d+\.\d+", result.stdout)
+    """The agent's version, after checking it against ug's own limits."""
+    from ucode.agents import TOOL_SPECS
+
+    result = subprocess.run(
+        [TOOL_SPECS[harness]["binary"], "--version"], capture_output=True, text=True, timeout=60
+    )
+    match = re.search(r"\d+\.\d+\.\d+", result.stdout + result.stderr)
     if match is None:
-        raise SystemExit(f"Could not read the {harness} version.")
+        raise SetupError(f"Could not read the {harness} version.")
+    module = importlib.import_module(f"ucode.agents.{harness}")
+    check = getattr(module, "minimum_version_error", None)
+    if check and check():
+        raise SetupError(f"{harness} {match.group(0)} is older than ug supports.")
     return match.group(0)
 
 

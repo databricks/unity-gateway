@@ -119,6 +119,13 @@ def launch(monkeypatch, tmp_path, capsys):
     return start
 
 
+SPECS = {
+    harness: json.loads((ROOT / f"factory/model_tests/{harness}.json").read_text())
+    for harness in run.HARNESSES
+}
+# Claude Code and Codex event shapes, for tests that don't depend on one agent.
+ANSWERS = SPECS["claude"]["answers"] + SPECS["codex"]["answers"]
+ERRORS = SPECS["claude"]["errors"] + SPECS["codex"]["errors"]
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the job runs on Linux")
 
 
@@ -197,7 +204,7 @@ def test_a_pair_that_is_always_rate_limited_is_not_reported_as_failing(launch):
 @posix_only
 def test_a_mix_of_failures_and_outside_causes_is_untested(launch, monkeypatch):
     kinds = iter(["wrong result", "timeout", "wrong result"])
-    monkeypatch.setattr(run, "classify", lambda code, output: next(kinds))
+    monkeypatch.setattr(run, "classify", lambda *_: next(kinds))
     _, [row], _, _ = launch("busy")
 
     assert [a["outcome"] for a in row["tries"]["prompt"]] == ["fail", "untested", "fail"]
@@ -263,7 +270,7 @@ def test_a_refused_login_stops_before_any_agent_starts(launch):
     ],
 )
 def test_classify(code, output, expected):
-    assert run.classify(code, output) == expected
+    assert run.classify(code, output, ERRORS) == expected
 
 
 @pytest.mark.parametrize(
@@ -278,8 +285,8 @@ def test_the_excerpt_is_the_agents_error_message(event):
     noise = json.dumps({"type": "item.completed", "item": {"text": "error " * 400}})
     output = f"Workspace\n{WORKSPACE}\n{json.dumps(event)}\n{noise}"
 
-    assert run.excerpt(output) == "API Error: 400 bad field"
-    assert run.classify(1, output) == "rejection"
+    assert run.excerpt(output, ERRORS) == "API Error: 400 bad field"
+    assert run.classify(1, output, ERRORS) == "rejection"
 
 
 def test_summary_keeps_a_multi_line_error_in_one_table_cell():
@@ -292,7 +299,7 @@ def test_summary_keeps_a_multi_line_error_in_one_table_cell():
 
 
 def test_an_agent_failure_without_a_message_says_so():
-    assert run.excerpt("Launching") == "The agent printed no error."
+    assert run.excerpt("Launching", ERRORS) == "The agent printed no error."
 
 
 @posix_only
@@ -427,7 +434,46 @@ def test_scrub(text, expected):
     ],
 )
 def test_answered(output, expected):
-    assert run.answered("not json\n" + json.dumps(output)) is expected
+    assert run.answered("not json\n" + json.dumps(output), ANSWERS) is expected
+
+
+@pytest.mark.parametrize("harness", run.HARNESSES)
+def test_every_harness_file_is_complete(harness):
+    spec = SPECS[harness]
+    command = " ".join(spec["command"])
+
+    assert spec["command"][:2] == ["ug", harness]
+    assert "{model}" in command and "{prompt}" in command
+    assert spec["answers"] and spec["errors"]
+    for rule in spec["answers"] + spec["errors"]:
+        assert set(rule) == {"where", "text"} and rule["where"]
+    assert spec["direct"]["path"].startswith("/ai-gateway/")
+    # No model list belongs here: names come from discovery and ug's naming rules.
+    assert "system.ai." not in json.dumps(spec)
+
+
+def test_events_are_read_by_nested_path_and_content_lists():
+    rules = [
+        {"where": {"type": "message_end", "message.role": "assistant"}, "text": "message.content"}
+    ]
+    parts = [{"type": "thinking", "thinking": "?"}, {"type": "text", "text": "Canberra"}]
+    lines = [
+        json.dumps({"type": "message_end", "message": {"role": role, "content": content}})
+        for role, content in (("user", [{"type": "text", "text": "Sydney?"}]), ("assistant", parts))
+    ]
+
+    assert run.read_events("\n".join([*lines, "[1]", "noise"]), rules) == ["Canberra"]
+
+
+def test_an_agent_older_than_ug_supports_is_a_setup_error(monkeypatch):
+    from ucode.agents import claude
+
+    result = run.subprocess.CompletedProcess([], 0, "1.0.0 (Claude Code)", "")
+    monkeypatch.setattr(run.subprocess, "run", lambda *args, **kwargs: result)
+    monkeypatch.setattr(claude, "minimum_version_error", lambda: "too old")
+
+    with pytest.raises(run.SetupError, match="claude 1.0.0 is older than ug supports"):
+        run.installed_version("claude")
 
 
 def test_only_the_final_message_is_graded():
@@ -437,8 +483,8 @@ def test_only_the_final_message_is_graded():
     ]
     lines = [json.dumps(message) for message in messages]
 
-    assert not run.answered("\n".join(lines))
-    assert run.answered("\n".join(reversed(lines)))
+    assert not run.answered("\n".join(lines), ANSWERS)
+    assert run.answered("\n".join(reversed(lines)), ANSWERS)
 
 
 def test_an_unknown_response_model_is_never_published():

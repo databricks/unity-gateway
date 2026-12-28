@@ -1,13 +1,30 @@
 {
   "command": ["ug", "claude", "--workspace", "{workspace}", "--model", "{model}", "--", "-p", "{prompt}", "--allowedTools", "Read,Edit,Write,Bash", "--output-format", "json"],
+  "env": {"DISABLE_AUTOUPDATER": "1"},
+  "answers": [{"where": {"type": "result", "is_error": false}, "text": "result"}],
+  "errors": [{"where": {"type": "result", "is_error": true}, "text": "result"}],
   "direct": {
     "path": "/ai-gateway/anthropic/v1/messages",
     "body": {
       "model": "{model}",
       "max_tokens": 2000,
       "system": "Be brief.",
-      "tools": [{"name": "noop", "description": "Do nothing.", "input_schema": {"type": "object", "properties": {}}}],
-      "messages": [{"role": "user", "content": "{prompt}"}]
+      "tools": [
+        {
+          "name": "noop",
+          "description": "Do nothing.",
+          "input_schema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "{prompt}"
+        }
+      ]
     }
   }
 }

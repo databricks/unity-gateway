@@ -82,5 +82,21 @@ Anyone signed in to GitHub can read the logs and artifacts.
 - `claude.json`, `codex.json`: how to launch each agent.
 - `.github/workflows/model-compatibility.yml`: the job every harness shares.
 
-To add an agent, add its `<harness>.json`, its name in `HARNESSES` in `run.py`, and a small
-`<harness>-model-compatibility.yml`.
+## Adding an agent
+
+Add `<harness>.json` and a small `<harness>-model-compatibility.yml`. The JSON file describes how to
+run the agent and read its output:
+
+- `command`: the arguments, starting with `ug <harness>`. `{workspace}`, `{model}` and `{prompt}` are
+  filled in, and `{uuid}` is new for each launch. It must allow file edits and shell commands without
+  asking. A placeholder must be a whole argument.
+- `answers`: which JSON events hold the agent's messages. The last match is graded. Each rule is
+  `{"where": {path: value}, "text": path}`; paths are dotted, and a content list's text parts are
+  joined.
+- `errors`: the same kind of rules, for error messages.
+- `direct`: a small request shaped like the agent's own, sent straight to the gateway after a failure.
+- `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex` for
+  ug's Codex naming rule. The default is `{model}`, the full `system.ai.<name>`.
+- `env` and `home_files` (optional): settings the agent needs, such as turning off self-updates.
+
+Don't list models in it.
