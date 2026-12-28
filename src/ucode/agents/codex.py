@@ -577,6 +577,12 @@ def configured_paths(state: dict) -> list[str]:
     return paths
 
 
+def prepare_config_revert() -> None:
+    """Drop a backup of ug's own profile, which an earlier ug saved after a workspace switch."""
+    if read_toml_safe(CODEX_BACKUP_PATH).get("model_provider") == CODEX_MODEL_PROVIDER_NAME:
+        CODEX_BACKUP_PATH.unlink()
+
+
 def write_tool_config(
     state: dict,
     model: str | None = None,

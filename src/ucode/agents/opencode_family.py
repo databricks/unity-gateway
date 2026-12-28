@@ -10,6 +10,7 @@ The auth prelude is built once at import from `PROVIDER_IDS`."""
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -20,6 +21,7 @@ from ucode.config_io import (
     apply_json_mcp_diff,
     backup_existing_file,
     deep_merge_dict,
+    prepare_revert,
     read_json_safe,
     write_json_file,
 )
@@ -488,7 +490,7 @@ def write_tool_config(
     The callables and paths are the wrapper module's own names, looked up when the wrapper
     calls this, so a test that patches them on `opencode.py` or `kilo.py` still reaches them.
     """
-    backup_existing_file(config_path, backup_path)
+    backup_existing_file(config_path, backup_path, has_ug_entries=has_ug_entries)
     if token is None:
         token = get_token(state["workspace"], state_cli_profile(state))
     opencode_base_urls = state.get("base_urls", {}).get("opencode") or build_base_urls(
@@ -508,7 +510,7 @@ def write_tool_config(
         for stale in PROVIDER_IDS:
             providers.pop(stale, None)
     merged = deep_merge_dict(existing, overlay)
-    write_json_file(config_path, merged)
+    write_json_file(config_path, merged, private=True)
     state = mark_tool_managed(state, settings.tool, managed_keys)
     save_state(state)
     return state, token
@@ -529,7 +531,7 @@ def write_mcp_server_config(
     name: str, argv: list[str], *, config_path: Path, backup_path: Path
 ) -> bool:
     """Add or replace one `mcp` entry. Returns True when the name was already there."""
-    backup_existing_file(config_path, backup_path)
+    backup_existing_file(config_path, backup_path, has_ug_entries=has_ug_entries)
     existing = read_json_safe(config_path)
     mcp_servers = existing.get("mcp")
     if not isinstance(mcp_servers, dict):
@@ -557,4 +559,46 @@ def write_user_mcp_servers(
 ) -> set[str]:
     """Apply ``add``/``remove`` to the agent's `mcp` table in a single read-modify-write.
     Returns the names actually removed."""
-    return apply_json_mcp_diff(config_path, "mcp", add, remove, backup_path=backup_path)
+    return apply_json_mcp_diff(
+        config_path, "mcp", add, remove, backup_path=backup_path, has_ug_entries=has_ug_entries
+    )
+
+
+def without_ug_entries(config: dict) -> dict:
+    """``config`` without what ug writes: its providers, a model that uses one, its MCP servers."""
+    providers = config.get("provider")
+    if isinstance(providers, dict):
+        for name in PROVIDER_IDS:
+            providers.pop(name, None)
+    model = config.get("model")
+    if isinstance(model, str) and model.startswith(
+        (*(f"{p}/" for p in PROVIDER_IDS), "system.ai.")
+    ):
+        del config["model"]
+    servers = config.get("mcp")
+    if isinstance(servers, dict):
+        for name, server in list(servers.items()):
+            command = server.get("command") if isinstance(server, dict) else None
+            if isinstance(command, list) and "mcp-proxy" in command:
+                del servers[name]
+    for key in ("provider", "mcp"):
+        if config.get(key) == {}:
+            del config[key]
+    # The agent adds `$schema` to a config ug created, so alone it isn't the user's.
+    return {} if set(config) == {"$schema"} else config
+
+
+def has_ug_entries(path: Path) -> bool:
+    config = read_json_safe(path)
+    return without_ug_entries(copy.deepcopy(config)) != config
+
+
+def prepare_config_revert(config_path: Path, backup_path: Path, auth_plugin_path: Path) -> None:
+    prepare_revert(
+        config_path,
+        backup_path,
+        read=read_json_safe,
+        write=lambda path, config: write_json_file(path, config, private=True),
+        without_ug_entries=without_ug_entries,
+    )
+    auth_plugin_path.unlink(missing_ok=True)

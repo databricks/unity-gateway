@@ -2074,6 +2074,13 @@ def _relay_blocking_managed_settings(state: dict) -> list[str]:
         return []
 
 
+def prepare_config_revert() -> None:
+    """Drop a backup of ug's own settings, which an earlier ug saved after a workspace switch."""
+    env = read_json_safe(CLAUDE_BACKUP_PATH).get("env")
+    if isinstance(env, dict) and env.get("CLAUDE_CODE_USE_GATEWAY"):
+        CLAUDE_BACKUP_PATH.unlink()
+
+
 def write_tool_config(
     state: dict,
     model: str | None,

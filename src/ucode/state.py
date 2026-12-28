@@ -546,9 +546,15 @@ def is_tool_managed(state: dict, tool: str) -> bool:
 
     Used to distinguish a config file the user owned before ucode ran from one
     ucode itself generated: only the former is backup-worthy, because revert
-    restores a backup in place instead of deleting ucode's generated file.
+    restores a backup in place instead of deleting ucode's generated file. The file is shared by
+    every workspace, so one configured for another workspace counts too.
     """
-    return bool((state.get("managed_configs") or {}).get(tool))
+    blocks = load_full_state().get("workspaces", {}).values()
+    return any(
+        bool((block.get("managed_configs") or {}).get(tool))
+        for block in (state, *blocks)
+        if isinstance(block, dict)
+    )
 
 
 def mark_tool_managed(state: dict, tool: str, managed_keys: list) -> dict:

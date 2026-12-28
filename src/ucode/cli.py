@@ -49,6 +49,7 @@ from ucode.agents import (
     normalize_tool,
     note_user_scope_over_managed_config,
     opencode_family,
+    prepare_config_reverts,
     refuse_user_scope_over_managed_files,
     request_skip_agent_installs,
     request_vscode_code,
@@ -2531,6 +2532,7 @@ def revert() -> int:
         genie_revert_failed = True
     # Before restoring backups: one written by an earlier ug may hold a token.
     copilot_agent.scrub_stored_credentials()
+    configs_prepared = prepare_config_reverts()
     try:
         copilot_agent.sweep_session_registries()
     except OSError as exc:
@@ -2627,6 +2629,9 @@ def revert() -> int:
         return 1
     if genie_revert_failed:
         print_warning("ug state retained. Fix the Genie configuration and run `ug revert` again.")
+        return 1
+    if not configs_prepared:
+        print_warning("ug state retained. Fix the configuration error and run `ug revert` again.")
         return 1
     if mcp_results.cleanup_failed:
         print_warning("ug state retained. Fix the MCP config error and run `ug revert` again.")

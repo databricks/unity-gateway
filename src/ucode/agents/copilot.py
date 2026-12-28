@@ -1221,6 +1221,12 @@ def scrub_stored_credentials() -> None:
         write_dotenv(COPILOT_ENV_PATH, existing)
 
 
+def prepare_config_revert() -> None:
+    """Drop a backup of ug's own env file, which an earlier ug saved after a workspace switch."""
+    if parse_dotenv(COPILOT_BACKUP_PATH).get("COPILOT_OFFLINE") == "true":
+        COPILOT_BACKUP_PATH.unlink()
+
+
 def write_tool_config(state: dict, model: str | None) -> dict:
     scrub_stored_credentials()
     if not is_tool_managed(state, "copilot"):
