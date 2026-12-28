@@ -37,12 +37,12 @@ class TestSpec:
         assert antigravity.SPEC["display"] == "Antigravity CLI"
 
     def test_requires_a_version_every_gemini_model_works_with(self, monkeypatch):
-        monkeypatch.setattr(antigravity, "agent_version", lambda _binary: "1.5.11")
+        monkeypatch.setattr(antigravity, "agent_version", lambda _binary: "1.6.1")
 
         message = antigravity.minimum_version_error()
 
         assert message is not None
-        assert "1.5.12 or newer" in message
+        assert "1.6.2 or newer" in message
         assert "agy update" in message
 
     def test_version_gate_checks_the_installed_binary_off_path(self, monkeypatch):
@@ -55,7 +55,7 @@ class TestSpec:
         assert "too old" in (antigravity.minimum_version_error() or "")
         assert seen == ["/home/u/.local/bin/agy"]
 
-    @pytest.mark.parametrize("version", ["1.5.12", "1.6.4", "unknown"])
+    @pytest.mark.parametrize("version", ["1.6.2", "1.6.4", "unknown"])
     def test_supported_or_unknown_version_passes(self, monkeypatch, version):
         monkeypatch.setattr(antigravity, "agent_version", lambda _binary: version)
 
@@ -786,15 +786,6 @@ class TestLaunchOnChatCompletions:
 
         assert "gemini-3.8-flash" in str(exc.value)
         assert CLAUDE in str(exc.value)
-
-    def test_old_antigravity_is_refused_only_for_these_models(self, monkeypatch):
-        monkeypatch.setattr(antigravity, "agent_version", lambda _binary: "1.5.32")
-
-        with pytest.raises(RuntimeError, match="1.6.0 or newer"):
-            antigravity.launch(
-                self._state_with_chat(), ["--model", CLAUDE], options=LaunchOptions()
-            )
-        _launch(monkeypatch, self._state_with_chat(), [])
 
     def test_provider_launch_offers_only_the_service(self):
         state = self._state_with_chat(

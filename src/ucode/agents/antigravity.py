@@ -76,11 +76,10 @@ AGY_PROXY_LOG_PATH = APP_DIR / "logs" / "antigravity-proxy.log"
 # Where ug downloads skills for every non-Claude agent (see skills_download). Antigravity
 # discovers `.agents/skills` only inside a project, so the home copy is declared in skills.json.
 UG_AGENTS_SKILLS_DIR = Path.home() / ".agents" / "skills"
-# Older versions send a thinking budget that some Gemini models reject on every request.
-MINIMUM_AGY_VERSION = (1, 5, 12)
-# Before 1.6.0, Antigravity resent a Chat Completions request that got no headers within about
-# 60 s, which some models take while thinking.
-MINIMUM_CHAT_AGY_VERSION = (1, 6, 0)
+# Before 1.6.2, Antigravity sent a thinking budget that some Gemini models reject on every request.
+# Before 1.6.0, it also resent a Chat Completions request that got no headers within about 60 s,
+# which some models take while thinking.
+MINIMUM_AGY_VERSION = (1, 6, 2)
 # State key for the non-Gemini models discovery listed: ``{model: [api types]}``.
 LISTED_MODELS_STATE_KEY = "antigravity_listed_models"
 # State key for the provider-service target a provider launch pins (see `persisted_provider_model`).
@@ -173,19 +172,16 @@ def _version() -> str:
     return agent_version(resolve_binary() or SPEC["binary"])
 
 
-def _version_error(minimum: tuple[int, int, int], purpose: str) -> str | None:
+def minimum_version_error() -> str | None:
     installed = _version()
     parsed = _parse_version(installed)
-    if parsed is None or parsed >= minimum:
+    if parsed is None or parsed >= MINIMUM_AGY_VERSION:
         return None
     return (
         f"Antigravity CLI {installed} is too old. ug requires Antigravity CLI "
-        f"{'.'.join(map(str, minimum))} or newer for {purpose}. Update it with `agy update`."
+        f"{'.'.join(map(str, MINIMUM_AGY_VERSION))} or newer for Enterprise Gateway mode. "
+        "Update it with `agy update`."
     )
-
-
-def minimum_version_error() -> str | None:
-    return _version_error(MINIMUM_AGY_VERSION, "Gemini models")
 
 
 def install_binary() -> None:
@@ -612,8 +608,6 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     chat_model = _resolve_chat_model(requested, state) if requested and not provider else None
     others = [] if provider else chat_models(state)
     if chat_model:
-        if error := _version_error(MINIMUM_CHAT_AGY_VERSION, "models other than Gemini"):
-            raise RuntimeError(error)
         catalog = {model: model for model in others}
     else:
         catalog = model_catalog(state, provider)
