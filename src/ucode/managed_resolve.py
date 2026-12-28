@@ -511,6 +511,14 @@ def resolve_state(managed: dict, state: dict, tool: str) -> dict:
         if value != state.get(key):
             overlay[key] = state.get(key)
             resolved[key] = value
+    if tool in PROVIDER_BUCKET_TOOLS and managed_unservable_models(managed, tool):
+        # The developer's own models stay in state here, and only the machine-wide allow-list hides
+        # them. One installed before `databricks-chat` existed doesn't cover that provider, so drop
+        # its models rather than let them through.
+        own = _as_dict(resolved.get("opencode_models"))
+        if "chat" in own:
+            overlay["opencode_models"] = state.get("opencode_models")
+            resolved["opencode_models"] = {k: v for k, v in own.items() if k != "chat"}
     provider = managed_provider_service(managed, tool)
     if provider:
         providers = dict(_as_dict(state.get("provider_services")))

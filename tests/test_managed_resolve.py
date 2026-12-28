@@ -708,6 +708,21 @@ class TestManagedStateOverrides:
             "opencode_native_config_manifest": managed,
         }
 
+    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
+    def test_an_unservable_list_hides_chat_models_an_older_allow_list_misses(self, tool):
+        # Only the machine-wide allow-list hides the developer's models for such a list, and one
+        # written before `databricks-chat` existed has no entry for that provider.
+        own = {"anthropic": ["local-opus"], "chat": ["system.ai.grok-4-7"]}
+        managed = {
+            "enabled_agents": {tool: {"model_config": {"sources": ["system.ai.gpt-oss-120b"]}}}
+        }
+
+        resolved = resolve_state(managed, _state(opencode_models=own), tool)
+
+        assert resolved["opencode_models"] == {"anthropic": ["local-opus"]}
+        # The developer's saved list is untouched, so it comes back if the admin drops the list.
+        assert resolved[MANAGED_OVERLAY_KEY]["opencode_models"] == own
+
     def test_no_override_when_nothing_is_servable(self):
         # An all-unservable list must not replace the developer's buckets with an empty dict —
         # the machine-wide allow-list is what hides those models, carried via the manifest.
