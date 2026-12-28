@@ -745,14 +745,14 @@ def _usage(
 
     report = codex_savings.USAGE_UNAVAILABLE
     diagnostic = diagnostic if diagnostic is not None else {}
-    diagnostic["stage"] = "usage_configuration"
+    diagnostic["stage"] = "usage_session"
     try:
-        if (
-            not _desktop_session(payload)
-            or not isinstance(payload.get("turn_id"), str)
-            or not payload["turn_id"]
-        ):
+        if not _desktop_session(payload):
             raise ValueError("Invalid Desktop session")
+        diagnostic["stage"] = "usage_turn"
+        if not isinstance(payload.get("turn_id"), str) or not payload["turn_id"]:
+            raise ValueError("Invalid Desktop turn")
+        diagnostic["stage"] = "usage_state"
         managed_files.set_config_scope(load_config_scope())
         state = _desktop_state()
         if managed_cli is None and workspace_id != state.get("workspace_id"):
@@ -762,7 +762,9 @@ def _usage(
             raise ValueError("Desktop routing is disabled")
         if managed_cli is not None:
             codex_admin.pin_cli(managed_cli)
+        diagnostic["stage"] = "usage_configuration"
         _, models, managed = _configuration(state, policy, deadline=deadline)
+        diagnostic["stage"] = "usage_scope"
         if managed != (managed_cli is not None):
             raise ValueError("Hook scope mismatch")
         diagnostic["stage"] = "usage_snapshot"
