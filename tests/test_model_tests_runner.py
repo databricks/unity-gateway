@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import re
@@ -328,6 +329,39 @@ def test_summary_keeps_a_multi_line_error_in_one_table_cell():
 
 def test_an_agent_failure_without_a_message_says_so():
     assert run.excerpt("Launching", ERRORS) == "The agent printed no error."
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("manifest", "newest", "warning"),
+    [
+        ('{"version": "2.1.358"}', "2.1.358", ""),
+        (
+            '{"version": "2.2.0"}',
+            "2.2.0",
+            "claude 2.2.0 is out; this run tested the pinned 2.1.358.",
+        ),
+        ('{"version": "::error::x"}', None, "Couldn't check for a newer claude release."),
+        ("<html>", None, "Couldn't check for a newer claude release."),
+    ],
+)
+def test_a_pinned_agent_reports_a_newer_release(
+    launch, monkeypatch, tmp_path, manifest, newest, warning
+):
+    spec = {**SPECS["claude"], "release_manifest": "https://releases.example/latest.json"}
+    (tmp_path / "claude.json").write_text(json.dumps(spec))
+    monkeypatch.setattr(run, "SPECS", tmp_path)
+    monkeypatch.setattr(
+        run.urllib.request, "urlopen", lambda url, timeout: io.BytesIO(manifest.encode())
+    )
+    code, [row], public, _ = launch("works")
+
+    assert (code, row["status"]) == (0, "PASS")
+    summary = json.loads((tmp_path / "out/claude-summary.json").read_text())
+    assert summary.get("newest_version") == newest
+    assert [line for line in public.splitlines() if line.startswith("::warning::")] == (
+        [f"::warning::{warning}"] if warning else []
+    )
 
 
 @posix_only

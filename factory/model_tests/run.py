@@ -764,6 +764,16 @@ def installed_version(harness: str) -> str:
     return match.group(0)
 
 
+def newest_version(url: str) -> str:
+    """The newest version in a release manifest, or an empty string if it can't be read."""
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            version = json.load(response)["version"]
+    except (OSError, ValueError, TypeError, KeyError):
+        return ""
+    return version if re.fullmatch(r"\d+\.\d+\.\d+", str(version)) else ""
+
+
 def untestable(row: dict) -> bool:
     tries = row["tries"]["prompt"]
     return row["status"] == "NOT RUN" and all(one.get("kind") == "install" for one in tries)
@@ -845,6 +855,16 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
+    newest = ""
+    if manifest := runner.spec.get("release_manifest"):
+        newest = newest_version(manifest)
+        if not newest:
+            print(f"::warning::Couldn't check for a newer {args.harness} release.")
+        elif newest != version:
+            note = f"{args.harness} {newest} is out; this run tested the pinned {version}."
+            print(f"::warning::{note}")
+            counts += f" {note}"
+
     summary_file = {
         "discovered": found.chat,
         "tested": sum(bool(row["tries"]["prompt"]) for row in rows),
@@ -852,6 +872,7 @@ def main(argv: list[str] | None = None) -> int:
         "request_id": event_input("request_id"),
         "selected": len(models),
         "not_chat": found.not_chat,
+        **({"newest_version": newest} if newest else {}),
     }
     path = args.output / f"{args.harness}-summary.json"
     path.write_text(json.dumps(summary_file, indent=1) + "\n", encoding="utf-8")
