@@ -25,7 +25,7 @@ from ucode import (
     ui,
 )
 from ucode.agents import LaunchOptions, codex, codex_catalog, launch
-from ucode.config_io import read_toml_safe
+from ucode.config_io import read_toml_safe, write_toml_file
 from ucode.smart_routing import codex_routing
 from ucode.telemetry import client_platform
 
@@ -1948,25 +1948,21 @@ class TestCodexLaunch:
         assert 'Databricks-Model-Provider-Service = "main.default.openai"' in provider_arg
 
     def _launch_model(
-        self, tmp_path, monkeypatch, tool_args, *, state=None, locked=False, api_types=()
+        self, tmp_path, monkeypatch, tool_args, *, locked=False, api_types=(), profile=None
     ):
         """Launch with fake Claude discovery; return the ``-c`` overrides and forwarded args."""
         launches = self._patch(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", tmp_path / "catalog.json")
         monkeypatch.setattr(codex, "_requirements_locks_provider", lambda: locked)
-        monkeypatch.setattr(
-            codex.databricks,
-            "discover_claude_models_unbucketed",
-            lambda workspace, token: (
-                ["system.ai.claude-opus-9", "system.ai.claude-haiku-9"],
-                None,
-            ),
-        )
-        entry = codex.databricks.ModelServiceEntry("system.ai.claude-opus-9", api_types)
+        entries = [
+            codex.databricks.ModelServiceEntry("system.ai.claude-opus-9", api_types),
+            codex.databricks.ModelServiceEntry("system.ai.claude-haiku-9"),
+            codex.databricks.ModelServiceEntry("system.ai.gpt-9"),
+        ]
         monkeypatch.setattr(
             codex.databricks,
             "list_model_service_entries",
-            lambda workspace, token: ([entry], None),
+            lambda workspace, token: (entries, None),
         )
         monkeypatch.setattr(
             codex,
@@ -1977,7 +1973,11 @@ class TestCodexLaunch:
                 ]
             },
         )
-        codex.launch({"workspace": WS, **(state or {})}, tool_args, options=LaunchOptions())
+        if profile:
+            write_toml_file(
+                codex.CODEX_CONFIG_PATH, {**read_toml_safe(codex.CODEX_CONFIG_PATH), **profile}
+            )
+        codex.launch({"workspace": WS}, tool_args, options=LaunchOptions())
         return launches[0]
 
     @pytest.mark.parametrize(
@@ -2032,24 +2032,42 @@ class TestCodexLaunch:
         assert "model_catalog_json" not in read_toml_safe(codex.CODEX_CONFIG_PATH)
 
     @pytest.mark.parametrize(
-        ("tool_args", "state"),
+        "tool_args",
         [
-            ([], None),
-            (["--model", "gpt-5.5"], None),
-            (["--model", "system.ai.glm-5-4"], None),
-            (["--model", "main.default.claude"], None),
-            (["exec", "--", "--model=system.ai.claude-opus-9"], None),
+            [],
+            ["--model", "gpt-5.5"],
+            ["--model", "system.ai.glm-5-4"],
+            ["--model", "main.default.claude"],
+            ["exec", "--", "--model=system.ai.claude-opus-9"],
         ],
         ids=["default", "gpt", "oss", "custom-service", "prompt-text"],
     )
-    def test_other_models_keep_the_codex_route(self, tmp_path, monkeypatch, tool_args, state):
+    def test_other_models_keep_the_codex_route(self, tmp_path, monkeypatch, tool_args):
         monkeypatch.setattr(
             codex, "_use_claude_route", lambda *args: pytest.fail("Claude setup ran")
         )
-        args = self._launch_model(tmp_path, monkeypatch, tool_args, state=state)
+        args = self._launch_model(tmp_path, monkeypatch, tool_args)
 
         assert any(f'base_url = "{WS}/ai-gateway/codex/v1"' in a for a in args)
         assert not any(a.startswith(("web_search=", "model_catalog_json=")) for a in args)
+
+    @pytest.mark.parametrize("model", ["system.ai.claude-opus-9", "system.ai.claude-haiku-9"])
+    def test_claude_session_keeps_a_managed_static_list(self, tmp_path, monkeypatch, model):
+        """The admin's list isn't widened to every Claude model on the workspace."""
+        static = tmp_path / "static.json"
+        slugs = ["gpt-9", "system.ai.claude-sonnet-9", "system.ai.claude-opus-9"]
+        static.write_text(json.dumps({"models": [{"slug": slug} for slug in slugs]}))
+
+        args = self._launch_model(
+            tmp_path,
+            monkeypatch,
+            ["--model", model],
+            profile={"model_catalog_json": str(static)},
+        )
+
+        value = [a for a in args if a.startswith("model_catalog_json=")][-1].partition("=")[2]
+        listed = [m["slug"] for m in json.loads(Path(json.loads(value)).read_text())["models"]]
+        assert set(listed) == {"system.ai.claude-sonnet-9", "system.ai.claude-opus-9", model}
 
     @pytest.mark.parametrize(
         ("api_types", "warns"),

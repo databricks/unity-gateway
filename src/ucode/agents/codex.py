@@ -2281,19 +2281,32 @@ def _launch_model(tool_args: list[str], profile_doc: dict) -> str | None:
 
 
 def _claude_catalog(profile_doc: dict, workspace: str, token: str, model: str) -> dict:
-    """A Codex model list holding only Claude models, so ``/model`` can't leave the route."""
+    """A Codex model list holding only Claude models, so ``/model`` can't leave the route.
+
+    A managed static list keeps its own Claude entries; ``model`` is added if it isn't there.
+    Otherwise the workspace's listing supplies the models, and says whether ``model`` advertises
+    the API this route needs."""
     static_list = profile_doc.get("model_catalog_json")
-    entries = []
+    models: list[dict] = []
+    names = [model]
     if isinstance(static_list, str):
-        entries = read_json_safe(Path(static_list)).get("models") or []
-        entries = [m for m in entries if str(m.get("slug")).startswith(_CLAUDE_MODEL_PREFIX)]
-    if not any(m.get("slug") == model for m in entries):
-        names, _ = databricks.discover_claude_models_unbucketed(workspace, token)
-        names = [name for name in names if name.startswith(_CLAUDE_MODEL_PREFIX)]
-        entries = prepare_codex_catalog(SPEC["binary"], [model, *names])["models"]
+        models = read_json_safe(Path(static_list)).get("models") or []
+        models = [m for m in models if str(m.get("slug")).startswith(_CLAUDE_MODEL_PREFIX)]
+    else:
+        entries, _ = databricks.list_model_service_entries(workspace, token)
+        names += [e.id for e in entries if e.id.startswith(_CLAUDE_MODEL_PREFIX)]
+        api_types = next((e.api_types for e in entries if e.id == model), ())
+        # Advisory: the gateway serves some models on routes they don't list, so don't block.
+        if api_types and API_MLFLOW_RESPONSES not in api_types:
+            print_warning_err(
+                f"This workspace doesn't list {model} for the API Codex needs, so its requests "
+                "may fail. If they do, choose another Claude model."
+            )
+    if not any(m.get("slug") == model for m in models):
+        models = [*prepare_codex_catalog(SPEC["binary"], names)["models"], *models]
     # The gateway returns Claude's `apply_patch` calls as plain function calls, which Codex aborts.
     # Without the tool, Claude edits files through the shell.
-    return {"models": [{**entry, "apply_patch_tool_type": None} for entry in entries]}
+    return {"models": [{**m, "apply_patch_tool_type": None} for m in models]}
 
 
 def _use_claude_route(
@@ -2315,14 +2328,6 @@ def _use_claude_route(
     print_important(
         "Codex's built-in web search is off for this session: it isn't available with Claude models."
     )
-    entries, _ = databricks.list_model_service_entries(workspace, token)
-    api_types = next((entry.api_types for entry in entries if entry.id == model), ())
-    # Advisory: the gateway serves some models on routes they don't list, so warn, don't block.
-    if api_types and API_MLFLOW_RESPONSES not in api_types:
-        print_warning_err(
-            f"This workspace doesn't list {model} for the API Codex needs, so its requests may "
-            "fail. If they do, choose another Claude model."
-        )
     if _catalog_supplied_below_launch(tool_args):
         return
     try:
@@ -3378,14 +3383,11 @@ def launch(
             managed_hooks=options.codex_managed_hooks,
         )
         return
-    launch_model = _launch_model(tool_args, profile_doc)
-    if (
-        workspace
-        and token
-        and launch_model
-        and launch_model.startswith(_CLAUDE_MODEL_PREFIX)
-        and not (provider or parent_schema or relayed or updating)
-    ):
+    # A provider, model location or subscription relay brings its own route and models, and
+    # `codex update` starts no session.
+    uses_hosted_models = not (provider or parent_schema or relayed or updating)
+    launch_model = _launch_model(tool_args, profile_doc) if uses_hosted_models else None
+    if workspace and token and launch_model and launch_model.startswith(_CLAUDE_MODEL_PREFIX):
         _use_claude_route(profile_doc, workspace, token, tool_args, launch_model)
     relay = None
     if relayed and workspace and not updating:

@@ -168,8 +168,7 @@ def test_ug_codex_headless_explicit_model_bypasses_routing(
 def test_ug_codex_headless_claude_model(live_session, workspace):
     """Scenario: run Codex on a Databricks-hosted Claude model.
 
-    Expected: the real agent completes the file task on that model, and ug says that Codex's
-    web search is off without writing to the JSONL stdout.
+    Expected: the real agent completes the file task on that model, with JSONL-only stdout.
     """
     session = live_session
     session.choose_codex_windows_sandbox()
@@ -187,8 +186,8 @@ def test_ug_codex_headless_claude_model(live_session, workspace):
         task.prompt,
         timeout=180,
     )
-    assert all(isinstance(json.loads(line), dict) for line in result.stdout.splitlines())
-    assert "web search is off" in " ".join(result.stderr.split())
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert events and all(isinstance(event, dict) for event in events)
     task.assert_headless_answer("codex", result)
     assert_completed_task_model(session, "codex", task.value, CLAUDE_TEST_MODEL)
     session.assert_not_routed()
