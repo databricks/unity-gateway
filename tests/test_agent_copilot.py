@@ -293,12 +293,17 @@ class TestCatalogFromListings:
 
     def test_an_anthropic_route_listing_of_only_gemini_adds_to_the_fallback(self):
         gemini = "system.ai.gemini-4-argon"
-        gateway = AnthropicModelCatalog(model_ids=[gemini], model_id_to_display_name={})
+        gateway = AnthropicModelCatalog(
+            model_ids=[gemini],
+            model_id_to_display_name={},
+            model_id_to_limits={gemini: (1_000_000, 64_000)},
+        )
 
         listed = copilot.catalog_from_listings([ModelServiceEntry(GPT)], [SONNET], gateway)
         unlisted = copilot.catalog_from_listings(None, [SONNET, GPT], gateway)
 
         assert listed == unlisted == catalog(SONNET, gemini, GPT)
+        assert [m.listed_limits for m in listed] == [None, (1_000_000, 64_000), None]
 
     def test_open_models_come_from_the_model_services_listing(self):
         gateway = AnthropicModelCatalog(

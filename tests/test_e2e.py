@@ -619,9 +619,6 @@ E2E_MODEL_SKIP_HARNESSES: dict[str, frozenset[str]] = {
     # These Gemini endpoints hang OpenCode well past its E2E timeout.
     "gemini-3-1-flash-lite": frozenset({"opencode"}),
     "gemini-3-7-flash": frozenset({"opencode"}),
-    # These Gemini models don't serve the Anthropic API, which Copilot uses for Gemini.
-    "gemini-4-hydrogen": frozenset({"copilot"}),
-    "gemini-helium": frozenset({"copilot"}),
     # Not yet tried in Copilot on the Responses API.
     "-codex": frozenset({"copilot"}),
     # Pi fails against the Luna and Sol variants.
@@ -1236,14 +1233,14 @@ class TestCopilotLaunch:
             if _model_is_skipped(model, "copilot"):
                 continue
             out.append(("codex", model))
-        for model in e2e_state.get("gemini_models") or []:
+        for model in e2e_state.get("copilot_gemini_models") or []:
             if not _model_is_skipped(model, "copilot"):
                 out.append(("gemini", model))
         return out
 
     def test_incompatible_models_are_skipped(self):
         state = {
-            "gemini_models": ["system.ai.gemini-4-argon", "system.ai.gemini-4-hydrogen"],
+            "copilot_gemini_models": ["system.ai.gemini-4-argon"],
             "codex_models": [
                 "databricks-gpt-5-6-sol",
                 "databricks-gpt-5-5",

@@ -147,7 +147,9 @@ class TestDesiredProviders:
         assert "Skipping" not in capsys.readouterr().out
 
     def test_keeps_a_provider_service_gemini_model_on_chat_completions(self):
-        [provider] = _app_providers([CopilotModel("gemini-3-flash", WIRE_COMPLETIONS)])
+        [provider] = _app_providers(
+            [CopilotModel("gemini-3-flash", WIRE_COMPLETIONS)], provider_service="main.default.svc"
+        )
 
         assert [row["wireModel"] for row in provider.models] == ["gemini-3-flash"]
 
