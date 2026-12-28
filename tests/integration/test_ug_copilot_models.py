@@ -145,7 +145,8 @@ def test_ug_copilot_one_setup_runs_models_offered_by_their_listing(live_session,
             "--model",
             model,
             "-p",
-            task.prompt,
+            # On Windows, Qwen looks for a bare file name in the home folder.
+            task.prompt_with_path,
             *COPILOT_HEADLESS_FLAGS,
             timeout=180,
         )

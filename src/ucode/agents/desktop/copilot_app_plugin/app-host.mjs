@@ -8,9 +8,13 @@ import { windowsTool } from "./app-windows.mjs";
 // The Copilot CLI and VS Code's Copilot runtime read the same settings file as the desktop app,
 // so with Copilot's experimental features on they start this extension too. Only the app's own
 // sessions get ug's rows, restart and redirect: in a CLI session they would replace the session's
-// models. The app is the ancestor process whose pid it writes to run/app-owner.pid; the app's
-// runtime also marks its extensions with COPILOT_EXTENSION_SANDBOXED, which covers a sandboxed
-// session whose process tree is hidden.
+// models. The app names itself to its runtime in COPILOT_MCP_CIMD_CLIENT_ID_URL, which its
+// extensions inherit and the CLI doesn't set. Without it, the app is the ancestor process whose
+// pid it writes to run/app-owner.pid. The runtime sets COPILOT_EXTENSION_SANDBOXED in the app and,
+// from 1.0.106, in the CLI too: "0" says nothing about the host, and "1" means the process tree is
+// hidden.
+export const CLIENT_ID_ENV = "COPILOT_MCP_CIMD_CLIENT_ID_URL";
+const APP_CLIENT_ID_PREFIX = "https://github.com/copilot/desktop/";
 export const SANDBOX_MARKER_ENV = "COPILOT_EXTENSION_SANDBOXED";
 export const MAX_ANCESTORS = 12;
 // A cold PowerShell with endpoint security can take several seconds to list the processes.
@@ -91,10 +95,18 @@ export function ancestorsOf(pid, parentOf, limit = MAX_ANCESTORS) {
   return ancestors;
 }
 
+// What the environment alone settles, or null.
+function environmentDecision(env) {
+  if (env[CLIENT_ID_ENV]?.startsWith(APP_CLIENT_ID_PREFIX)) return { app: true, via: "client id" };
+  if (env[SANDBOX_MARKER_ENV] === "1") return { app: true, via: "sandbox marker" };
+  return null;
+}
+
 // `ancestors` null means the process tree couldn't be read.
 export function hostDecision({ appPid, ancestors, env = {} }) {
   if (appPid && ancestors?.includes(appPid)) return { app: true, via: "ancestry" };
-  if (SANDBOX_MARKER_ENV in env) return { app: true, via: "sandbox marker" };
+  const settled = environmentDecision(env);
+  if (settled) return settled;
   return { app: false, via: ancestors === null ? "no process tree" : "ancestry" };
 }
 
@@ -109,10 +121,14 @@ export async function runningUnderApp({
   const started = Date.now();
   const appPid = readAppPid(home);
   const details = {};
-  // The marker settles it, and the app's sessions must not wait for a process listing: on Windows
-  // that can outlast the first turn, which then goes out without the session's Databricks token.
-  const parentOf = SANDBOX_MARKER_ENV in env ? null : await parentLookup(platform, run, details);
-  const ancestors = parentOf ? ancestorsOf(pid, parentOf) : null;
+  // The app's sessions must not wait for a process listing: on Windows that can outlast the first
+  // turn, which then goes out without the session's Databricks token. With no app pid to look for,
+  // a listing can't find the app either.
+  let ancestors = null;
+  if (!environmentDecision(env)) {
+    const parentOf = appPid ? await parentLookup(platform, run, details) : () => null;
+    ancestors = parentOf ? ancestorsOf(pid, parentOf) : null;
+  }
   const decision = hostDecision({ appPid, ancestors, env });
   debug("host.check", {
     platform,
@@ -121,6 +137,7 @@ export async function runningUnderApp({
     appPidSource: readAppPidSource(home),
     home,
     ancestors,
+    clientId: env[CLIENT_ID_ENV] ?? null,
     sandboxMarker: env[SANDBOX_MARKER_ENV] ?? null,
     ...details,
     ...decision,

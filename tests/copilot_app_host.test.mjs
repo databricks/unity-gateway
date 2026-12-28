@@ -5,12 +5,15 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import {
+  CLIENT_ID_ENV,
   SANDBOX_MARKER_ENV,
   ancestorsOf,
   hostDecision,
   parsePidTable,
   runningUnderApp,
 } from "../src/ucode/agents/desktop/copilot_app_plugin/app-host.mjs";
+
+const APP_CLIENT_ID = "https://github.com/copilot/desktop/client-metadata.json";
 
 function homeWithAppPid(pid) {
   const home = mkdtempSync(join(tmpdir(), "ug-copilot-host-"));
@@ -35,12 +38,23 @@ test("ancestorsOf walks up to init, stops on cycles and at the limit", () => {
   assert.deepEqual(ancestorsOf(9, () => null), [9]);
 });
 
-test("hostDecision: the app's pid among the ancestors, else the app runtime's marker, else not the app", () => {
+test("hostDecision: the app's pid among the ancestors, else its client id or a sandbox, else not the app", () => {
   assert.deepEqual(hostDecision({ appPid: 42, ancestors: [7, 42, 10] }), { app: true, via: "ancestry" });
-  assert.deepEqual(hostDecision({ appPid: 42, ancestors: [7, 8, 10], env: { [SANDBOX_MARKER_ENV]: "0" } }), {
+  assert.deepEqual(hostDecision({ appPid: 42, ancestors: [7, 8, 10], env: { [CLIENT_ID_ENV]: APP_CLIENT_ID } }), {
     app: true,
-    via: "sandbox marker",
+    via: "client id",
   });
+  // The CLI sets "0" too, from 1.0.106.
+  assert.deepEqual(hostDecision({ appPid: 42, ancestors: [7, 8, 10], env: { [SANDBOX_MARKER_ENV]: "0" } }), {
+    app: false,
+    via: "ancestry",
+  });
+  for (const clientId of ["https://github.com/copilot/cli/client-metadata.json", "https://vscode.dev/oauth/client-metadata.json"]) {
+    assert.deepEqual(hostDecision({ appPid: 42, ancestors: [7, 8, 10], env: { [CLIENT_ID_ENV]: clientId } }), {
+      app: false,
+      via: "ancestry",
+    });
+  }
   assert.deepEqual(hostDecision({ appPid: null, ancestors: null, env: { [SANDBOX_MARKER_ENV]: "1" } }), {
     app: true,
     via: "sandbox marker",
@@ -83,15 +97,35 @@ test("runningUnderApp uses one process listing on macOS and Windows, and the mar
   );
 });
 
-test("runningUnderApp takes the app runtime's marker without listing the processes", async () => {
+test("runningUnderApp knows the app's sessions without listing the processes", async () => {
   const unused = async () => assert.fail("listed the processes");
+  const cases = [
+    [{ [CLIENT_ID_ENV]: APP_CLIENT_ID, [SANDBOX_MARKER_ENV]: "0" }, "client id"],
+    [{ [CLIENT_ID_ENV]: APP_CLIENT_ID, [SANDBOX_MARKER_ENV]: "1" }, "client id"],
+    [{ [SANDBOX_MARKER_ENV]: "1" }, "sandbox marker"],
+  ];
   for (const platform of ["darwin", "win32"]) {
-    for (const marker of ["0", "1"]) {
-      const env = { [SANDBOX_MARKER_ENV]: marker };
+    for (const [env, via] of cases) {
       assert.deepEqual(await runningUnderApp({ home: homeWithAppPid(300), env, platform, pid: 302, run: unused }), {
         app: true,
-        via: "sandbox marker",
+        via,
       });
     }
+  }
+});
+
+test("a CLI session whose runtime sets the marker to 0 isn't the app, whether or not the app is open", async () => {
+  const env = { [SANDBOX_MARKER_ENV]: "0" };
+  const table = async () => "1 0\n300 1\n400 1\n401 400\n402 401\n";
+  const unused = async () => assert.fail("listed the processes");
+  for (const platform of ["darwin", "win32"]) {
+    assert.deepEqual(await runningUnderApp({ home: homeWithAppPid(300), env, platform, pid: 402, run: table }), {
+      app: false,
+      via: "ancestry",
+    });
+    assert.deepEqual(await runningUnderApp({ home: homeWithAppPid(null), env, platform, pid: 402, run: unused }), {
+      app: false,
+      via: "ancestry",
+    });
   }
 });
