@@ -2212,10 +2212,9 @@ def _status_models(tool: str, state: dict) -> list[str]:
     elif tool in ("claude", "codex", "gemini"):
         models = _model_values(state.get(f"{tool}_models"))
     elif tool == "antigravity":
-        models = [
-            *antigravity_agent.model_catalog(state).values(),
-            *antigravity_agent.chat_models(state),
-        ]
+        # `--provider` launches offer only the service's Gemini models.
+        chat = [] if get_provider_service(state, tool) else antigravity_agent.chat_models(state)
+        models = [*antigravity_agent.model_catalog(state).values(), *chat]
     elif tool == "pi":
         models = _model_values(state.get("pi_models")) or (
             _model_values(state.get("claude_models"))

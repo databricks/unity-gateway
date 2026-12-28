@@ -12295,6 +12295,17 @@ class TestConfigureSharedStateAntigravityListing:
 
         assert cli_mod._status_default_model("antigravity", state, []) == "gemini-3.1-pro-preview"
 
+    @pytest.mark.parametrize("provider", [None, "cat.sch.svc"])
+    def test_status_lists_only_models_a_launch_accepts(self, provider):
+        state = {
+            "gemini_models": ["system.ai.gemini-3-8-flash"],
+            self.KEY: {self.CLAUDE: [self.CHAT]},
+            "provider_services": {"antigravity": provider} if provider else {},
+        }
+
+        expected = ["system.ai.gemini-3-8-flash", *([] if provider else [self.CLAUDE])]
+        assert cli_mod._status_models("antigravity", state) == expected
+
     def test_failed_listing_keeps_the_saved_models_and_warns(self, monkeypatch, capsys):
         saved = {self.CLAUDE: [self.CHAT]}
         self._stub(monkeypatch, listed=None, previous={self.KEY: saved})
