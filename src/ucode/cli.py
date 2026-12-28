@@ -2189,7 +2189,7 @@ def _warn_unservable_managed_models(tool: str, unservable: list[str]) -> None:
         print_warning(
             f"Your workspace's managed config lists no {display}-servable models "
             f"({listed}); {display}'s machine-wide allow-list isn't installed on this machine, so "
-            "your discovered models stay available."
+            "your discovered models stay available, except Grok."
         )
 
 

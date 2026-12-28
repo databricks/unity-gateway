@@ -325,7 +325,7 @@ Check the tables for the `ug` version that your fleet runs.
 | `provider.databricks-google` | Reserved |  | Yes |  | The AI Gateway provider for Gemini models. Unity Gateway writes only its `whitelist`, from the managed model list. |
 | `provider.databricks-oss` | Reserved |  | Yes |  | The AI Gateway provider for open-weight models. Unity Gateway writes only its `whitelist`, from the managed model list. |
 | `provider.databricks-openai` | Reserved |  | Yes |  | The AI Gateway provider for GPT models. Unity Gateway writes only its `whitelist`, from the managed model list. |
-| `provider.databricks-chat` | Reserved |  | Yes |  | The AI Gateway provider for other hosted chat models, such as Grok and Amazon Ergo. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-grok` | Reserved |  | Yes |  | The AI Gateway provider for Grok models. Unity Gateway writes only its `whitelist`, from the managed model list. |
 
 ### OpenCode: `opencode.managed_config`
 
@@ -336,11 +336,11 @@ Check the tables for the `ug` version that your fleet runs.
 | `provider.databricks-google` | Reserved |  | Yes |  | The AI Gateway provider for Gemini models. Unity Gateway writes only its `whitelist`, from the managed model list. |
 | `provider.databricks-oss` | Reserved |  | Yes |  | The AI Gateway provider for open-weight models. Unity Gateway writes only its `whitelist`, from the managed model list. |
 | `provider.databricks-openai` | Reserved |  | Yes |  | The AI Gateway provider for GPT models. Unity Gateway writes only its `whitelist`, from the managed model list. |
-| `provider.databricks-chat` | Reserved |  | Yes |  | The AI Gateway provider for other hosted chat models, such as Grok and Amazon Ergo. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-grok` | Reserved |  | Yes |  | The AI Gateway provider for Grok models. Unity Gateway writes only its `whitelist`, from the managed model list. |
 | `providers.databricks-anthropic` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for Claude models. |
 | `providers.databricks-google` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for Gemini models. |
 | `providers.databricks-oss` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for open-weight models. |
 | `providers.databricks-openai` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for GPT models. |
-| `providers.databricks-chat` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for other hosted chat models, such as Grok and Amazon Ergo. |
+| `providers.databricks-grok` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for Grok models. |
 
 <!-- END GENERATED OWNERSHIP TABLES -->

@@ -682,15 +682,19 @@ class TestManagedStateOverrides:
         assert managed_state_overrides({}, "claude") == {}
 
     @pytest.mark.parametrize("tool", ["opencode", "kilo"])
-    def test_an_admin_can_list_the_other_chat_families(self, tool):
-        models = ["system.ai.grok-4-7", "system.ai.kimi-k3"]
+    def test_an_admin_can_list_grok_and_amazon_ergo(self, tool):
+        models = ["system.ai.grok-4-7", "system.ai.amazon-ergo-1-0", "system.ai.kimi-k3"]
         managed = {"enabled_agents": {tool: {"model_config": {"models": models}}}}
 
         overrides = managed_state_overrides(managed, tool)
 
-        buckets = {"oss": ["system.ai.kimi-k3"], "chat": ["system.ai.grok-4-7"]}
+        # Amazon Ergo follows the models already offered, so an existing default doesn't change.
+        buckets = {
+            "oss": ["system.ai.kimi-k3", "system.ai.amazon-ergo-1-0"],
+            "grok": ["system.ai.grok-4-7"],
+        }
         assert overrides["opencode_models"] == buckets
-        assert list(overrides["opencode_models"]) == ["oss", "chat"]
+        assert list(overrides["opencode_models"]) == ["oss", "grok"]
 
     def test_unclassifiable_models_are_dropped_from_buckets(self):
         # A model whose family can't be identified has no provider to route through, so guessing a
@@ -709,10 +713,10 @@ class TestManagedStateOverrides:
         }
 
     @pytest.mark.parametrize("tool", ["opencode", "kilo"])
-    def test_an_unservable_list_hides_chat_models_an_older_allow_list_misses(self, tool):
+    def test_an_unservable_list_hides_grok_which_an_older_allow_list_misses(self, tool):
         # Only the machine-wide allow-list hides the developer's models for such a list, and one
-        # written before `databricks-chat` existed has no entry for that provider.
-        own = {"anthropic": ["local-opus"], "chat": ["system.ai.grok-4-7"]}
+        # written before `databricks-grok` existed has no entry for that provider.
+        own = {"anthropic": ["local-opus"], "grok": ["system.ai.grok-4-7"]}
         managed = {
             "enabled_agents": {tool: {"model_config": {"sources": ["system.ai.gpt-oss-120b"]}}}
         }
@@ -1075,7 +1079,7 @@ class TestKiloProviderAllowLists:
             "databricks-google": ["system.ai.gemini-3-1-pro"],
             "databricks-oss": ["system.ai.kimi-k3-1-pro"],
             "databricks-openai": ["system.ai.gpt-5-5"],
-            "databricks-chat": [],
+            "databricks-grok": [],
         }
 
     def test_a_provider_the_admin_left_out_gets_an_empty_list(self):
@@ -1085,15 +1089,15 @@ class TestKiloProviderAllowLists:
             "databricks-google": [],
             "databricks-oss": [],
             "databricks-openai": ["system.ai.gpt-5-5"],
-            "databricks-chat": [],
+            "databricks-grok": [],
         }
 
-    def test_grok_and_amazon_ergo_are_allowed_through_their_own_provider(self):
+    def test_grok_has_its_own_allow_list_and_amazon_ergo_is_open_weight(self):
         listed = ["system.ai.grok-4-7", "system.ai.amazon-ergo-1-0", "system.ai.kimi-k3"]
         allow_lists = kilo_provider_allow_lists(_static_kilo(listed))
         assert allow_lists is not None
-        assert allow_lists["databricks-chat"] == listed[:2]
-        assert allow_lists["databricks-oss"] == ["system.ai.kimi-k3"]
+        assert allow_lists["databricks-grok"] == ["system.ai.grok-4-7"]
+        assert allow_lists["databricks-oss"] == ["system.ai.kimi-k3", "system.ai.amazon-ergo-1-0"]
 
     def test_no_list_means_no_allow_list(self):
         assert kilo_provider_allow_lists({}) is None
@@ -1108,7 +1112,7 @@ class TestKiloProviderAllowLists:
             "databricks-google": [],
             "databricks-oss": [],
             "databricks-openai": [],
-            "databricks-chat": [],
+            "databricks-grok": [],
         }
 
     def test_opencode_entry_does_not_leak_into_kilo_allow_list(self):
@@ -1122,7 +1126,7 @@ class TestKiloProviderAllowLists:
             "databricks-google": ["system.ai.gemini-3-1-pro"],
             "databricks-oss": ["system.ai.kimi-k3-1-pro"],
             "databricks-openai": ["system.ai.gpt-5-5"],
-            "databricks-chat": [],
+            "databricks-grok": [],
         }
         assert opencode_provider_allow_lists(_static_kilo(KILO_STATIC_LIST)) is None
         assert opencode_provider_allow_lists(
@@ -1136,5 +1140,5 @@ class TestKiloProviderAllowLists:
             "databricks-google": [],
             "databricks-oss": [],
             "databricks-openai": [],
-            "databricks-chat": [],
+            "databricks-grok": [],
         }

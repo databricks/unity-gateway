@@ -37,7 +37,7 @@ PROVIDER_IDS = (
     "databricks-google",
     "databricks-oss",
     "databricks-openai",
-    "databricks-chat",
+    "databricks-grok",
 )
 
 
@@ -240,9 +240,9 @@ def resolve_model_selector(model: str, opencode_models: dict[str, list[str]]) ->
     if model in gpt_models:
         return f"databricks-openai/{model}"
 
-    chat_models = opencode_models.get("chat") or []
-    if model in chat_models:
-        return f"databricks-chat/{model}"
+    grok_models = opencode_models.get("grok") or []
+    if model in grok_models:
+        return f"databricks-grok/{model}"
 
     return model
 
@@ -292,14 +292,15 @@ def openai_models(codex_models: list[str]) -> list[str]:
     return [model for model in codex_models if "gpt-oss" not in bare_model_name(model)]
 
 
-# Hosted families that are neither open-weight nor served by another provider here. They get their
-# own `databricks-chat` provider, on the gateway route `databricks-oss` uses. Only OpenCode and Kilo
-# offer them. Add one only after it reliably completes a tool-using task in both agents.
-CHAT_FAMILIES = ("amazon-ergo-", "grok-")
+def is_extra_oss_model(model: str) -> bool:
+    """Amazon Ergo: open-weight, but only OpenCode and Kilo offer it. `_OSS_MODEL_FAMILIES` in
+    `databricks.py` also feeds Codex routing and Pi, so it isn't listed there."""
+    return bare_model_name(model).startswith("amazon-ergo-")
 
 
-def is_chat_model(model: str) -> bool:
-    return bare_model_name(model).startswith(CHAT_FAMILIES)
+def is_grok_model(model: str) -> bool:
+    """Grok is xAI's proprietary model, so it has its own provider, on the `databricks-oss` route."""
+    return bare_model_name(model).startswith("grok-")
 
 
 def discovered_models(
@@ -312,14 +313,14 @@ def discovered_models(
     """Return `opencode_models` built from the discovered family lists, without empty buckets.
 
     The buckets follow `default_model`'s order, since `ug status` shows the first model listed
-    as the default. `chat` is last, so offering those models never changes a default. `listed` is
-    the whole model listing, which `chat` is picked from."""
+    as the default. `grok` is last, so offering it never changes a default. `listed` is the whole
+    model listing, which Grok and the extra open-weight models are picked from."""
     buckets = {
         "anthropic": list(claude.values()),
         "gemini": gemini,
-        "oss": oss,
+        "oss": [*oss, *(model for model in listed if is_extra_oss_model(model))],
         "openai": openai_models(codex),
-        "chat": [model for model in listed if is_chat_model(model)],
+        "grok": [model for model in listed if is_grok_model(model)],
     }
     return {bucket: models for bucket, models in buckets.items() if models}
 
@@ -341,8 +342,8 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     openai = opencode_models.get("openai") or []
     if openai:
         return openai[0]
-    chat = opencode_models.get("chat") or []
-    return chat[0] if chat else None
+    grok = opencode_models.get("grok") or []
+    return grok[0] if grok else None
 
 
 # Looks up the `limit` entry (context and output) for a model id, or None when there is none.
@@ -373,7 +374,7 @@ def render_overlay(
     """Return (overlay, managed_key_paths) for the agent's config file.
 
     `user_agent` is the full header value. `limits` maps a provider bucket (`anthropic`,
-    `gemini`, `oss`, `openai` or `chat`) to the lookup that supplies its models' `limit`; a bucket
+    `gemini`, `oss`, `openai` or `grok`) to the lookup that supplies its models' `limit`; a bucket
     that is not in the mapping gets none."""
     auth_headers = {"Authorization": f"Bearer {token}"}
     # OpenCode sets its own `User-Agent` for every provider after the AI SDK merges headers,
@@ -392,7 +393,7 @@ def render_overlay(
     gemini_models = opencode_models.get("gemini") or []
     oss_models = opencode_models.get("oss") or []
     gpt_models = opencode_models.get("openai") or []
-    chat_models = opencode_models.get("chat") or []
+    grok_models = opencode_models.get("grok") or []
 
     providers: dict = {}
     keys: list[list[str]] = [["model"]]
@@ -450,17 +451,17 @@ def render_overlay(
             "models": {m: model_overlay(m, ua_header, limits.get("openai")) for m in gpt_models},
         }
         keys.append(["provider", "databricks-openai"])
-    if chat_models:
-        providers["databricks-chat"] = {
+    if grok_models:
+        providers["databricks-grok"] = {
             "npm": "@ai-sdk/openai",
             "options": {
                 "baseURL": opencode_base_urls["oss"],
                 "apiKey": token,
                 "headers": auth_headers,
             },
-            "models": {m: model_overlay(m, ua_header, limits.get("chat")) for m in chat_models},
+            "models": {m: model_overlay(m, ua_header, limits.get("grok")) for m in grok_models},
         }
-        keys.append(["provider", "databricks-chat"])
+        keys.append(["provider", "databricks-grok"])
 
     overlay: dict = {"model": resolve_model_selector(model, opencode_models)}
     if providers:

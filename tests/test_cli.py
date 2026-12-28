@@ -4768,6 +4768,13 @@ class TestStatusLiveModels:
                     None,
                 ),
             ),
+            patch(
+                "ucode.cli.cached_model_service_entries",
+                return_value=[
+                    db_mod.ModelServiceEntry(f"system.ai.{name}")
+                    for name in ("grok-4-7", "grok-image-1", "amazon-ergo-1-0")
+                ],
+            ),
             patch("ucode.cli.discover_claude_models") as legacy_claude,
             patch("ucode.cli.discover_codex_models") as legacy_codex,
             patch("ucode.cli.discover_gemini_models") as legacy_gemini,
@@ -4778,10 +4785,11 @@ class TestStatusLiveModels:
         assert freshness == "live"
         assert live["claude_models"] == {"opus": "live-claude"}
         assert live["codex_models"] == ["live-codex"]
-        assert live["opencode_models"]["oss"] == ["live-oss"]
+        assert live["opencode_models"]["oss"] == ["live-oss", "system.ai.amazon-ergo-1-0"]
+        assert live["opencode_models"]["grok"] == ["system.ai.grok-4-7"]
         assert live["opencode_models"]["openai"] == ["live-codex"]
         # `ug status` shows the first model listed as the default, so the order matters.
-        assert list(live["opencode_models"]) == ["anthropic", "gemini", "oss", "openai"]
+        assert list(live["opencode_models"]) == ["anthropic", "gemini", "oss", "openai", "grok"]
         assert state["codex_models"] == ["cached-codex"]
         get_token.assert_called_once_with("https://example.databricks.com", "explicit-profile")
         legacy_claude.assert_not_called()
@@ -10784,7 +10792,7 @@ class TestConfigureSharedStateUsePat:
         assert state["codex_models"] == codex_models
 
     @pytest.mark.parametrize("tool", ["opencode", "kilo"])
-    def test_configure_offers_grok_and_amazon_ergo_apart_from_open_models(self, monkeypatch, tool):
+    def test_configure_offers_grok_and_amazon_ergo_to_these_agents_only(self, monkeypatch, tool):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         names = ("amazon-ergo-1-0", "gemma-3-12b", "grok-4-7", "grok-image-1")
         monkeypatch.setattr(
@@ -10801,10 +10809,10 @@ class TestConfigureSharedStateUsePat:
         state = cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=[tool])
 
         assert state["opencode_models"] == {
-            "oss": ["system.ai.kimi-k3"],
-            "chat": ["system.ai.amazon-ergo-1-0", "system.ai.grok-4-7"],
+            "oss": ["system.ai.kimi-k3", "system.ai.amazon-ergo-1-0"],
+            "grok": ["system.ai.grok-4-7"],
         }
-        # Codex routing reads this list, so these families stay out of it.
+        # Codex routing reads this list, so neither model is in it.
         assert state["oss_models"] == ["system.ai.kimi-k3"]
 
     def _stub_with_fable(self, monkeypatch):

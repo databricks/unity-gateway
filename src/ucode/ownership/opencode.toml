@@ -45,9 +45,9 @@ class = "reserved"
 note = "The AI Gateway provider for GPT models. Unity Gateway writes only its `whitelist`, from the managed model list."
 
 [[managed_config]]
-path = "provider.databricks-chat"
+path = "provider.databricks-grok"
 class = "reserved"
-note = "The AI Gateway provider for other hosted chat models, such as Grok and Amazon Ergo. Unity Gateway writes only its `whitelist`, from the managed model list."
+note = "The AI Gateway provider for Grok models. Unity Gateway writes only its `whitelist`, from the managed model list."
 
 [[managed_config]]
 path = "providers.databricks-anthropic"
@@ -74,7 +74,7 @@ in_managed_file = false
 note = "OpenCode v2 plural key for the AI Gateway provider for GPT models."
 
 [[managed_config]]
-path = "providers.databricks-chat"
+path = "providers.databricks-grok"
 class = "reserved"
 in_managed_file = false
-note = "OpenCode v2 plural key for the AI Gateway provider for other hosted chat models, such as Grok and Amazon Ergo."
+note = "OpenCode v2 plural key for the AI Gateway provider for Grok models."

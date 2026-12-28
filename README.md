@@ -130,7 +130,7 @@ Unknown Databricks models produce an error; this option does not add models
 to discovery or change ug's saved default. `ug kilo --model` works the same way.
 
 OpenCode and Kilo list the newest Claude model of each family, plus GPT, Gemini, GLM, Kimi, DeepSeek,
-Grok and Amazon Ergo models.
+Amazon Ergo and Grok models.
 
 `ug antigravity` (or `ug agy`) runs Google's Antigravity CLI 1.2.15 or later in its
 Enterprise Gateway mode, so it never asks for Google sign-in. It offers the workspace's

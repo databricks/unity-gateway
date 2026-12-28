@@ -3,8 +3,8 @@
 - kind: change detector
 - PR: #2722
 
-The test lists every provider ug manages for OpenCode and Kilo. Grok and Amazon Ergo now have their own
-`databricks-chat` provider, so the expected list gained it; `[v2]` and `[kilo]` failed the same way.
+The test lists every provider ug manages for OpenCode and Kilo. Grok now has its own `databricks-grok`
+provider, so the expected list gained it; `[v2]` and `[kilo]` failed the same way.
 So did the admin allow-list tests that name every provider: `TestKiloProviderAllowLists` in
 `tests/test_managed_resolve.py`, and the whitelist tests in `tests/test_published_agent_config.py`. They
 still check that sign-in refresh and the allow-list cover every managed provider.

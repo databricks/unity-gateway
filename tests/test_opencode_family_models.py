@@ -12,7 +12,7 @@ MODELS = {
     "gemini": ["gemini-2"],
     "oss": ["kimi-k2"],
     "openai": ["gpt-5-6-sol"],
-    "chat": ["grok-4-7"],
+    "grok": ["grok-4-7"],
 }
 CHOOSE = "Choose a discovered model id or pass a provider/model selector."
 KILO_HINT = (
@@ -86,8 +86,8 @@ class TestExplicitModel:
             (" gemini-2 ", "databricks-google/gemini-2"),
             ("kimi-k2", "databricks-oss/kimi-k2"),
             ("gpt-5-6-sol", "databricks-openai/gpt-5-6-sol"),
-            ("grok-4-7", "databricks-chat/grok-4-7"),
-            ("databricks-chat/grok-4-7", "databricks-chat/grok-4-7"),
+            ("grok-4-7", "databricks-grok/grok-4-7"),
+            ("databricks-grok/grok-4-7", "databricks-grok/grok-4-7"),
         ],
     )
     def test_bare_id_gets_its_managed_provider(self, module, model, resolved):
@@ -203,10 +203,10 @@ class TestDefaultModel:
     @pytest.mark.parametrize(("module", "display"), AGENTS)
     def test_grok_is_the_default_only_without_any_other_model(self, module, display):
         grok = ["system.ai.grok-4-7"]
-        with_gpt = {"openai": ["system.ai.gpt-5-6-sol"], "chat": grok}
+        with_gpt = {"openai": ["system.ai.gpt-5-6-sol"], "grok": grok}
 
         assert module.default_model({"opencode_models": with_gpt}) == "system.ai.gpt-5-6-sol"
-        assert module.default_model({"opencode_models": {"chat": grok}}) == grok[0]
+        assert module.default_model({"opencode_models": {"grok": grok}}) == grok[0]
 
     @pytest.mark.parametrize(("module", "display"), AGENTS)
     def test_launch_without_any_model_names_the_agent(self, module, display):
@@ -230,7 +230,7 @@ class TestOpenaiBucket:
         assert list(buckets) == ["anthropic", "gemini", "oss"]
 
 
-def test_discovery_gives_grok_and_amazon_ergo_their_own_last_bucket():
+def test_discovery_adds_amazon_ergo_to_oss_and_lists_grok_last():
     listed = [
         "system.ai.amazon-ergo-1-0",
         "system.ai.claude-opus-5-5",
@@ -248,7 +248,7 @@ def test_discovery_gives_grok_and_amazon_ergo_their_own_last_bucket():
 
     # `ug status` shows the first model as the default, so the order matters.
     assert list(buckets.items()) == [
-        ("oss", ["system.ai.kimi-k3"]),
+        ("oss", ["system.ai.kimi-k3", "system.ai.amazon-ergo-1-0"]),
         ("openai", ["system.ai.gpt-5-5"]),
-        ("chat", ["system.ai.amazon-ergo-1-0", "system.ai.grok-4-7"]),
+        ("grok", ["system.ai.grok-4-7"]),
     ]
