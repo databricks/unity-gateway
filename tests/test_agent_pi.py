@@ -12,7 +12,7 @@ import pytest
 from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import pi
 from ucode.agents.args import LaunchOptions
-from ucode.databricks import ModelServiceEntry, model_token_limits
+from ucode.databricks import ModelServiceEntry, build_pi_base_urls, model_token_limits
 from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
@@ -300,6 +300,9 @@ class TestPiDefaultModel:
         state = {"claude_models": {}, "codex_models": [], "gemini_models": ["gemini-2"]}
         assert pi.default_model(state) == "gemini-2"
 
+    def test_falls_back_to_open_source(self):
+        assert pi.default_model({"oss_models": ["system.ai.glm-5-4"]}) == "system.ai.glm-5-4"
+
     def test_returns_none_when_empty(self):
         assert pi.default_model({}) is None
         assert (
@@ -521,6 +524,7 @@ class TestNamedModel:
         monkeypatch.setattr(pi, "PI_SETTINGS_BACKUP_PATH", tmp_path / "settings.backup.json")
         monkeypatch.setattr(pi, "save_state", lambda _state: None)
         monkeypatch.setattr(pi, "get_databricks_token", lambda *_args: "tok")
+        monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: None)
         monkeypatch.setattr(pi, "list_model_service_entries", lambda *_args: (self.LIVE, None))
         command = [sys.executable, "-c", ""]
         real = pi.subprocess_cross_os.popen
@@ -559,12 +563,35 @@ class TestNamedModel:
             ("meta-llama-3-3-70b-instruct", "databricks-chat"),
         ],
     )
-    @pytest.mark.parametrize("suffix", ["", ":high"])
-    def test_a_live_model_is_added_for_that_launch_only(self, configured, name, provider, suffix):
+    def test_a_live_model_is_added_for_that_launch_only(self, configured, name, provider):
         model = f"system.ai.{name}"
 
-        assert model in configured("--model", model + suffix)[provider]
+        assert model in configured("--model", model)[provider]
         assert model not in sum(configured().values(), [])
+
+    def test_a_thinking_level_after_the_name_is_ignored(self, configured):
+        models = configured("--model", "system.ai.grok-4-7:high")
+
+        assert "system.ai.grok-4-7" in models["databricks-openai"]
+
+    def test_an_unreadable_model_list_is_explained(self, configured, monkeypatch, capfd):
+        monkeypatch.setattr(pi, "list_model_service_entries", lambda *_args: ([], "HTTP 403"))
+
+        configured("--model", "system.ai.grok-4-7")
+
+        output = capfd.readouterr()
+        assert "system.ai.grok-4-7" in output.err and "HTTP 403" in output.err
+        assert output.out == ""
+
+    def test_models_already_fetched_at_launch_are_not_listed_again(self, configured, monkeypatch):
+        monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: self.LIVE)
+        monkeypatch.setattr(
+            pi, "list_model_service_entries", lambda *_args: pytest.fail("listed again")
+        )
+
+        assert (
+            "system.ai.grok-4-7" in configured("--model", "system.ai.grok-4-7")["databricks-openai"]
+        )
 
     def test_an_unknown_or_prefixed_name_is_left_to_pi(self, configured):
         listed = configured()
@@ -579,6 +606,19 @@ class TestNamedModel:
         models = configured("--model", named, pi_models=[allowed])
 
         assert named not in sum(models.values(), [])
+
+
+def test_the_chat_provider_uses_chat_completions_without_the_store_field():
+    # The server behind Llama 3.3 rejects `store` as an unknown field.
+    urls = build_pi_base_urls(WS)
+
+    overlay, keys = pi.render_overlay("m", "key", urls, {}, [], [], ["system.ai.chat-only"])
+
+    provider = overlay["providers"]["databricks-chat"]
+    assert provider["api"] == "openai-completions"
+    assert provider["baseUrl"] == f"{WS}/ai-gateway/mlflow/v1"
+    assert provider["compat"] == {"supportsStore": False}
+    assert ["providers", "databricks-chat"] in keys
 
 
 class TestModelLimits:

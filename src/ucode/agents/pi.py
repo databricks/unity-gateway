@@ -55,6 +55,7 @@ from ucode.databricks import (
     ANTHROPIC_FAMILIES,
     build_auth_token_argv,
     build_pi_base_urls,
+    cached_model_service_entries,
     classify_model_family,
     get_databricks_token,
     list_model_service_entries,
@@ -255,7 +256,11 @@ def build_pi_api_key(state: dict) -> str:
 
 def _named_model_provider(model: str, workspace: str, token: str) -> str | None:
     """The provider that serves a live model Pi doesn't list, or None if it isn't live."""
-    entries, _ = list_model_service_entries(workspace, token)
+    entries = cached_model_service_entries(workspace, token)
+    if entries is None:
+        entries, reason = list_model_service_entries(workspace, token)
+        if reason:
+            print_warning_err(f"Couldn't check whether {model} is available: {reason}")
     entry = next((entry for entry in entries if entry.id == model), None)
     if entry is None:
         return None
@@ -281,10 +286,7 @@ def write_tool_config(
     backup_existing_file(PI_CONFIG_PATH, PI_BACKUP_PATH)
     if token is None:
         token = get_databricks_token(state["workspace"], state_cli_profile(state))
-    # State saved by an older ug lacks the newer providers' URLs.
-    pi_base_urls = build_pi_base_urls(state["workspace"]) | (
-        state.get("base_urls", {}).get("pi") or {}
-    )
+    pi_base_urls = state.get("base_urls", {}).get("pi") or build_pi_base_urls(state["workspace"])
     managed_families = _managed_model_families(state)
     claude_models, codex_models, gemini_models = managed_families or (
         state.get("claude_models") or {},
