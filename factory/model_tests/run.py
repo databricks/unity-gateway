@@ -2,7 +2,7 @@
 
 Run by `.github/workflows/<harness>-model-compatibility.yml`; see README.md. The job's logs
 and artifacts are public, so nothing an agent or the gateway says is printed or saved unscrubbed,
-and a model that isn't listed in models.txt is never named.
+and a model whose name isn't in Databricks' public docs is never named.
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -41,6 +43,21 @@ CALC_TEST = (
     "assert add(-4, 1) == -3, add(-4, 1)\n"
     'print("calc test ok")\n'
 )
+DOCS_URL = (
+    "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models.md"
+)
+# The page names over 80 models; far fewer means its format changed, so nothing in it is trusted.
+MINIMUM_PUBLIC_NAMES = 30
+CHAT_API_TYPES = {
+    "mlflow/v1/chat/completions",
+    "mlflow/v1/responses",
+    "openai/v1/responses",
+    "codex/v1/responses",
+    "anthropic/v1/messages",
+    "gemini/v1/generateContent",
+}
+# Live chat models that must not be called, each with its reason. Keep this nearly empty.
+EXCLUDED = {"claude-sonnet-4-5": "A shared usage budget blocks calls to it."}
 ATTEMPTS = 3
 # Causes outside the harness/model pair, so the pair counts as untested rather than failing. The
 # report script reads these names, and `rejection` and `wrong result`, from each try's `kind`.
@@ -81,39 +98,121 @@ MODEL_NAME = re.compile(
 )
 
 
+class SetupError(Exception):
+    """The run can't start. The message is public."""
+
+
 class StopRun(Exception):
     """A login or budget failure: every remaining model would fail the same way."""
 
 
-def load_models(path: Path = HERE / "models.txt") -> dict[str, list[str]]:
+@dataclass
+class Discovery:
+    """The live chat models this run may name, and counts of the ones it may not."""
+
+    models: list[str]
+    chat: int
+    public: set[str]
+    not_public: int
+    not_chat: int
+
+
+def public_names(markdown: str) -> set[str]:
+    """Model names in the public docs, without their `system.ai.` or `databricks-` prefix."""
+    pattern = r"`(?:system\.ai\.|databricks-)([a-z0-9][a-z0-9.-]*[a-z0-9])`"
+    return set(re.findall(pattern, markdown))
+
+
+def fetch_docs() -> str:
+    request = urllib.request.Request(DOCS_URL, headers={"User-Agent": "model-tests"})
+    for wait in (5, 20, None):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                if urllib.parse.urlsplit(response.url).netloc != "docs.databricks.com":
+                    raise SetupError("The public model docs redirected to another site.")
+                return response.read().decode("utf-8")
+        except (OSError, ValueError) as exc:
+            if wait is None:
+                kind = type(exc).__name__
+                raise SetupError(f"Couldn't read the public model docs ({kind}).") from None
+            time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
+def list_live_models(workspace: str, token: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Every live `system.ai` model with its API types, through ug's own discovery."""
+    from ucode.databricks import list_model_service_entries
+
+    # ug can print warnings while listing; nothing it says may reach the public log.
+    with open(os.devnull, "w") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
+        entries, reason = list_model_service_entries(workspace, token)
+    if not entries:
+        status = re.match(r"HTTP \d+", reason or "")
+        detail = status.group(0) if status else "no models"
+        raise SetupError(f"Couldn't list the workspace's models ({detail}).")
+    return [(entry.id.removeprefix("system.ai."), entry.api_types) for entry in entries]
+
+
+def discover(workspace: str, token: str) -> Discovery:
+    """Find the models to test. Only names in the public docs may appear in logs and results."""
+    public = public_names(fetch_docs())
+    if len(public) < MINIMUM_PUBLIC_NAMES:
+        raise SetupError("The public model docs changed format: too few model names found.")
+    live = list_live_models(workspace, token)
+    chat = [name for name, api_types in live if CHAT_API_TYPES.intersection(api_types)]
+    models = sorted(name for name in chat if name in public and name not in EXCLUDED)
+    if not models:
+        raise SetupError("No live chat model is in the public model docs.")
+    return Discovery(
+        models=models,
+        chat=len(chat),
+        public=public,
+        not_public=sum(name not in public for name in chat),
+        not_chat=len(live) - len(chat),
+    )
+
+
+def family(model: str) -> str:
+    """The words before the first number: `gpt-oss-120b` is `gpt-oss`, `qwen35-122b` is `qwen`."""
+    match = re.search(r"\d", model)
+    if match is None:
+        return model
+    words = model[: match.start()]
+    # A letter glued to the number is a version, as in `kimi-k3` and `deepseek-v4`.
+    return re.sub(r"-[a-z]?$", "", words)
+
+
+def newest_per_family(models: list[str]) -> list[str]:
+    def newest_first(model: str) -> tuple:
+        # Ties go to the plainest name, so a `-fast` variant loses to its base model.
+        numbers = [-int(number) for number in re.findall(r"\d+", model)]
+        return (*numbers, 1), len(model), model
+
     families: dict[str, list[str]] = {}
-    current: list[str] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line.startswith("["):
-            current = families.setdefault(line.strip("[]"), [])
-        elif line and not line.startswith("#"):
-            current.append(line)
-    return families
+    for model in models:
+        families.setdefault(family(model), []).append(model)
+    return sorted(min(group, key=newest_first) for group in families.values())
 
 
-def select_models(requested: str, families: dict[str, list[str]]) -> list[str]:
+def select_models(requested: str, models: list[str]) -> list[str]:
     """Resolve ``families``, ``all`` or a comma-separated list, without echoing a refused name."""
     requested = requested.strip() or "families"
     if requested == "families":
-        return [models[0] for models in families.values()]
-    listed = [model for models in families.values() for model in models]
+        return newest_per_family(models)
     if requested == "all":
-        return listed
+        return models
     names = [name.strip().removeprefix("system.ai.") for name in requested.split(",")]
     names = list(dict.fromkeys(name for name in names if name))
-    refused = sum(name not in listed for name in names)
+    refused = sum(name not in models for name in names)
     if refused or not names:
-        raise SystemExit(f"{refused} requested model(s) are not in models.txt; nothing was run.")
+        raise SetupError(
+            f"{refused} requested model(s) aren't live chat models with a public name, or are "
+            "excluded; nothing was run."
+        )
     return names
 
 
-def scrub(text: str, workspace: str, token: str, listed: set[str]) -> str:
+def scrub(text: str, workspace: str, token: str, public: set[str]) -> str:
     """Remove everything that must not be public from an error."""
     text = text.replace(token, "<token>")
     host = urllib.parse.urlsplit(workspace).netloc
@@ -130,7 +229,7 @@ def scrub(text: str, workspace: str, token: str, listed: set[str]) -> str:
 
     def model(match: re.Match[str]) -> str:
         name = re.sub(r"^(?:system\.ai\.|databricks-)", "", match.group(0).lower())
-        return match.group(0) if name.replace(".", "-") in listed else "<model>"
+        return match.group(0) if name.replace(".", "-") in public else "<model>"
 
     text = MODEL_NAME.sub(model, text)
     # Unity Catalog names and long identifiers can name internal objects.
@@ -177,7 +276,7 @@ class Gateway:
         workspace = environ.get("UCODE_TEST_WORKSPACE", "").strip()
         self.token = environ.get("DATABRICKS_BEARER", "").strip()
         if not workspace or not self.token:
-            raise SystemExit("Set the UCODE_TEST_WORKSPACE and DATABRICKS_BEARER secrets.")
+            raise SetupError("Set the UCODE_TEST_WORKSPACE and DATABRICKS_BEARER secrets.")
         workspace = workspace if "://" in workspace else f"https://{workspace}"
         self.workspace = workspace.rstrip("/")
         self.token_file = token_file
@@ -288,14 +387,14 @@ class Runner:
         harness: str,
         gateway: Gateway,
         base: Path,
-        listed: set[str],
+        public: set[str],
         versions: dict,
         minutes: float = 200,
     ):
         self.harness = harness
         self.gateway = gateway
         self.base = base
-        self.listed = listed
+        self.public = public
         self.versions = versions
         self.spec = json.loads((HERE / f"{harness}.json").read_text(encoding="utf-8"))
         self.stopped = ""
@@ -305,7 +404,7 @@ class Runner:
         self.deadline = time.time() + minutes * 60
 
     def clean(self, text: str) -> str:
-        return scrub(text, self.gateway.workspace, self.gateway.token, self.listed)
+        return scrub(text, self.gateway.workspace, self.gateway.token, self.public)
 
     def environment(self, home: Path, case_id: str, check: str) -> dict[str, str]:
         """Built from scratch so an agent sees neither the job's secrets nor its settings."""
@@ -527,13 +626,13 @@ def summary(rows: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def requested_models(environ: dict[str, str]) -> str:
-    """Read the input from the event file: Actions prints step environment variables."""
-    event = environ.get("GITHUB_EVENT_PATH")
+def event_input(name: str) -> str:
+    """Read a workflow input from the event file: Actions prints step environment variables."""
+    event = os.environ.get("GITHUB_EVENT_PATH")
     if not event:
         return ""
     inputs = json.loads(Path(event).read_text(encoding="utf-8")).get("inputs") or {}
-    return str(inputs.get("models") or "")
+    return str(inputs.get(name) or "")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -544,17 +643,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--minutes", type=float, default=200, help="start nothing after this")
     args = parser.parse_args(argv)
 
-    families = load_models()
-    models = select_models(requested_models(dict(os.environ)), families)
     args.output.mkdir(parents=True, exist_ok=True)
     # Codex refuses to create its helpers under /tmp, so stay beside the output.
     base = Path(tempfile.mkdtemp(prefix="model-tests-", dir=args.output.resolve().parent))
     try:
         gateway = Gateway(dict(os.environ), base / "token")
-        listed = {model for group in families.values() for model in group}
         if error := gateway.login_error():
-            print(f"::error::login error: {scrub(error, gateway.workspace, gateway.token, listed)}")
-            return 3
+            # No public names are known yet, so every model-like word is removed.
+            raise SetupError(
+                f"login error: {scrub(error, gateway.workspace, gateway.token, set())}"
+            )
+        found = discover(gateway.workspace, gateway.token)
+        models = select_models(event_input("models"), found.models)
+        counts = (
+            f"{len(models)} of {len(found.models)} live chat models with a public name selected. "
+            f"Not tested: {found.not_public} whose names aren't in the public docs, "
+            f"{len(EXCLUDED)} excluded, {found.not_chat} that aren't chat models."
+        )
+        print(counts, flush=True)
         version = installed_version(args.harness)
         commit = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=HERE, capture_output=True, text=True, check=True
@@ -563,7 +669,7 @@ def main(argv: list[str] | None = None) -> int:
             args.harness,
             gateway,
             base,
-            listed,
+            found.public,
             {"harness_version": version, "ug_commit": commit},
             args.minutes,
         )
@@ -578,15 +684,29 @@ def main(argv: list[str] | None = None) -> int:
         rows.sort(key=lambda row: row["model"])
         if installed_version(args.harness) != version:
             print(f"::warning::{args.harness} changed version during the run.")
+    except SetupError as exc:
+        print(f"::error::{exc}")
+        return 3
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
+    summary_file = {
+        "discovered": found.chat,
+        "tested": sum(bool(row["tries"]["prompt"]) for row in rows),
+        "skipped_not_public": found.not_public,
+        "request_id": event_input("request_id"),
+        "selected": len(models),
+        "not_chat": found.not_chat,
+        "excluded": EXCLUDED,
+    }
+    path = args.output / f"{args.harness}-summary.json"
+    path.write_text(json.dumps(summary_file, indent=1) + "\n", encoding="utf-8")
     date = datetime.datetime.now(datetime.UTC).date().isoformat()
     path = args.output / f"{args.harness}-{date}.json"
     path.write_text(json.dumps(rows, indent=1) + "\n", encoding="utf-8")
     if step_summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(step_summary, "a", encoding="utf-8") as file:
-            file.write(f"## {args.harness} {version}\n\n{summary(rows)}")
+            file.write(f"## {args.harness} {version}\n\n{counts}\n\n{summary(rows)}")
     if runner.stopped:
         print(f"::error::{runner.stopped}")
         return 3

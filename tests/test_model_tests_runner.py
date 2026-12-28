@@ -21,7 +21,19 @@ _spec.loader.exec_module(run)
 
 WORKSPACE = "https://my-test-workspace.cloud.databricks.com"
 TOKEN = "secret-token-value"
-LISTED = {"claude-haiku-5-5", "gpt-6-1-sol"}
+PUBLIC = {"claude-haiku-5-5", "gpt-6-1-sol"}
+# Enough made-up names for the docs to look intact.
+DOCS = "\n".join(
+    [f"`databricks-filler-{n}`" for n in range(40)]
+    + ["`databricks-claude-haiku-5-5`", "`system.ai.gpt-6-1-sol`", "`system.ai.brandnew-9`"]
+)
+CHAT = ("mlflow/v1/chat/completions",)
+LIVE = [
+    ("claude-haiku-5-5", CHAT),
+    ("gpt-6-1-sol", CHAT),
+    ("secretmodel-7", CHAT),
+    ("some-embedder-2", ("mlflow/v1/embeddings",)),
+]
 
 STUB = """#!{python}
 import json, os, pathlib, sys
@@ -61,7 +73,13 @@ def launch(monkeypatch, tmp_path, capsys):
 
     waits: list[float] = []
 
-    def start(mode: str, models: str = "claude-haiku-5-5", login: tuple[int, str] = (200, "{}")):
+    def start(
+        mode: str,
+        models: str = "claude-haiku-5-5",
+        login: tuple[int, str] = (200, "{}"),
+        docs: str = DOCS,
+        live=LIVE,
+    ):
         binaries = tmp_path / f"bin-{mode}"
         binaries.mkdir()
         for name in ("ug", "claude"):
@@ -69,7 +87,7 @@ def launch(monkeypatch, tmp_path, capsys):
             path.write_text(STUB.format(python=sys.executable, workspace=WORKSPACE, token=TOKEN))
             path.chmod(0o755)
         event = tmp_path / "event.json"
-        event.write_text(json.dumps({"inputs": {"models": models}}))
+        event.write_text(json.dumps({"inputs": {"models": models, "request_id": "req-1"}}))
         monkeypatch.setenv("PATH", f"{binaries}{os.pathsep}{os.environ['PATH']}")
         monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
         monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
@@ -77,10 +95,13 @@ def launch(monkeypatch, tmp_path, capsys):
         monkeypatch.setenv("DATABRICKS_BEARER", TOKEN)
         monkeypatch.setattr(run.time, "sleep", waits.append)
         monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: login)
+        monkeypatch.setattr(run, "fetch_docs", lambda: docs)
+        monkeypatch.setattr(run, "list_live_models", lambda workspace, token: list(live))
         output = tmp_path / "out"
         code = run.main(["--harness", "claude", "--output", str(output), "--jobs", "1"])
         files = list(output.glob("*.json"))
-        rows = json.loads(files[0].read_text()) if files else []
+        results = [path for path in files if not path.name.endswith("-summary.json")]
+        rows = json.loads(results[0].read_text()) if results else []
         public = capsys.readouterr().out + "".join(p.read_text() for p in files)
         if (tmp_path / "summary.md").exists():
             public += (tmp_path / "summary.md").read_text()
@@ -218,15 +239,97 @@ def test_setup_failures_are_not_blamed_on_the_model(launch, monkeypatch):
     assert {a["kind"] for a in row["tries"]["prompt"]} == {"install"}
 
 
-def test_model_selection_never_repeats_a_refused_name(capsys):
-    families = {"claude": ["a-1", "a-2"], "gpt": ["b-1"]}
+@posix_only
+def test_a_new_model_is_tested_as_soon_as_it_is_live_and_documented(launch, tmp_path):
+    live = [*LIVE, ("brandnew-9", CHAT)]
+    code, rows, public, _ = launch("works", "all", live=live)
 
-    assert run.select_models("", families) == ["a-1", "b-1"]
-    assert run.select_models("all", families) == ["a-1", "a-2", "b-1"]
-    assert run.select_models("system.ai.a-2, b-1,a-2", families) == ["a-2", "b-1"]
-    with pytest.raises(SystemExit) as error:
-        run.select_models("a-1,unreleased-model", families)
-    assert "unreleased-model" not in str(error.value) + capsys.readouterr().out
+    assert code == 0
+    assert [row["model"] for row in rows] == [
+        "system.ai.brandnew-9",
+        "system.ai.claude-haiku-5-5",
+        "system.ai.gpt-6-1-sol",
+    ]
+    summary = json.loads((tmp_path / "out/claude-summary.json").read_text())
+    assert (summary["discovered"], summary["tested"]) == (4, 3)
+    assert summary["skipped_not_public"] == 1 and summary["request_id"] == "req-1"
+    # The live model that isn't in the docs is only counted.
+    assert "secretmodel" not in public and "some-embedder" not in public
+
+
+@posix_only
+@pytest.mark.parametrize("docs", ["", "<html>redesigned</html>", "`databricks-claude-haiku-5-5`"])
+def test_unreadable_docs_stop_the_run_without_naming_models(launch, docs):
+    code, rows, public, binaries = launch("works", "all", docs=docs)
+
+    assert code == 3 and rows == []
+    assert "public model docs" in public
+    assert not any(name in public for name, _ in LIVE)
+    assert not (binaries / "env.json").exists()
+
+
+@posix_only
+@pytest.mark.parametrize("name", ["secretmodel-7", "never-heard-of-it-1", "some-embedder-2"])
+def test_a_requested_model_that_cannot_be_named_is_refused_unprinted(launch, name):
+    code, rows, public, _ = launch("works", f"claude-haiku-5-5,{name}")
+
+    assert code == 3 and rows == []
+    assert "1 requested model(s)" in public and name not in public
+
+
+def test_excluded_models_are_never_selected(monkeypatch):
+    excluded = next(iter(run.EXCLUDED))
+    monkeypatch.setattr(run, "fetch_docs", lambda: DOCS + f"`databricks-{excluded}`")
+    monkeypatch.setattr(run, "list_live_models", lambda *_: [*LIVE, (excluded, CHAT)])
+
+    assert excluded not in run.discover(WORKSPACE, TOKEN).models
+
+
+def test_docs_failure_is_a_setup_error(monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError("offline")
+
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.urllib.request, "urlopen", fail)
+    with pytest.raises(run.SetupError):
+        run.fetch_docs()
+
+
+def test_families_run_picks_the_newest_model_of_each_family():
+    models = """gpt-5-6-sol gpt-6-3-astra gpt-6-luna gpt-oss-120b gpt-oss-20b kimi-k3 kimi-k3-1-pro
+        kimi-k3-1-pro-fast deepseek-v4-1-flash-1017 deepseek-v4-1-flash-1214 claude-opus-5
+        claude-opus-5-6 claude-haiku-5-5 qwen3-next-80b qwen35-122b glm-5-4 glm-10""".split()
+
+    assert run.select_models("", models) == [
+        "claude-haiku-5-5",
+        "claude-opus-5-6",
+        "deepseek-v4-1-flash-1214",
+        "glm-10",
+        "gpt-6-3-astra",
+        "gpt-oss-120b",
+        "kimi-k3-1-pro",
+        "qwen35-122b",
+    ]
+
+
+def test_live_models_come_from_ugs_discovery(monkeypatch, capsys):
+    from ucode import databricks
+
+    entries = [databricks.ModelServiceEntry("system.ai.brandnew-9", CHAT)]
+
+    def listing(workspace, token):
+        print("system.ai.secretmodel-7")
+        return entries, None
+
+    monkeypatch.setattr(databricks, "list_model_service_entries", listing)
+    assert run.list_live_models(WORKSPACE, TOKEN) == [("brandnew-9", CHAT)]
+    assert capsys.readouterr().out == ""
+
+    monkeypatch.setattr(
+        databricks, "list_model_service_entries", lambda *_: ([], "HTTP 403 Forbidden: secret")
+    )
+    with pytest.raises(run.SetupError, match=r"\(HTTP 403\)"):
+        run.list_live_models(WORKSPACE, TOKEN)
 
 
 @pytest.mark.parametrize(
@@ -246,7 +349,7 @@ def test_model_selection_never_repeats_a_refused_name(capsys):
     ],
 )
 def test_scrub(text, expected):
-    assert run.scrub(text, WORKSPACE, TOKEN, LISTED) == expected
+    assert run.scrub(text, WORKSPACE, TOKEN, PUBLIC) == expected
 
 
 @pytest.mark.parametrize(
@@ -265,19 +368,10 @@ def test_answered(output, expected):
 
 def test_codex_gets_the_name_its_catalog_uses():
     gateway = run.Gateway.__new__(run.Gateway)
-    runner = run.Runner("codex", gateway, ROOT, LISTED, {})
+    runner = run.Runner("codex", gateway, ROOT, PUBLIC, {})
 
     assert runner.model_argument("gpt-6-1-sol") == "gpt-6.1-sol"
     assert runner.model_argument("glm-5-4") == "system.ai.glm-5-4"
-
-
-def test_model_list_is_unique_and_every_family_has_a_model():
-    families = run.load_models()
-    models = [model for group in families.values() for model in group]
-
-    assert families and all(families.values())
-    assert len(models) == len(set(models))
-    assert not any(model.startswith("system.ai.") for model in models)
 
 
 @pytest.mark.parametrize("harness", run.HARNESSES)

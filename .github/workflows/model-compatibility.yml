@@ -56,7 +56,7 @@ jobs:
         if: ${{ inputs.harness == 'codex' }}
         run: unshare --user --map-root-user true
       # The runner reads the `models` input from the event file, because Actions prints step
-      # environment variables and reusable-workflow inputs. It refuses unlisted names unprinted.
+      # environment variables and reusable-workflow inputs. It refuses other names unprinted.
       - name: Test the models
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}

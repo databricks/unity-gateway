@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       models:
-        description: "`families` (one model per family), `all`, or names from factory/model_tests/models.txt. Public: never type an unreleased name"
+        description: "`families` (the newest model per family), `all`, or live model names, comma-separated. Public: never type an unreleased name"
         default: families
       request_id:
         description: Your own ID for this run, shown in its name (public)

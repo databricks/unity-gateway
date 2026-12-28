@@ -6,13 +6,25 @@ its own workflow, started by hand:
     gh workflow run claude-model-compatibility.yml -f models=families -f request_id=my-run-1
     gh workflow run codex-model-compatibility.yml -f models=families -f request_id=my-run-1
 
-- `models`: `families` (the first model of each family, the default), `all`, or a comma-separated
-  list of names from `models.txt`.
+- `models`: `families` (the newest model of each family, the default), `all`, or a comma-separated
+  list of live model names.
 - `request_id`: any ID you choose. It appears in the run's name, so you can find the run again.
 
 Then download the results:
 
     gh run download <run> -n claude-model-compatibility
+
+## Which models
+
+There is no list to maintain. Each run reads the workspace's live `system.ai` models through ug's own
+discovery and keeps the chat models, judged by the API types the listing gives.
+
+It then reads the names in Databricks'
+[public model docs](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models)
+and tests only models found there. The others are reported as a count, never by name. If the docs
+can't be read, or name far fewer models than expected, the run stops with a setup error.
+
+`EXCLUDED` in `run.py` holds the few models that must not be called, each with a reason.
 
 ## Checks
 
@@ -45,24 +57,27 @@ stops working, or when setup breaks for every model. Results collected before th
 
 ## Results
 
-The `<harness>-model-compatibility` artifact holds `<harness>-<date>.json`, one row per model. Every request
-carries the tag `ug_factory_case`, equal to the row's `case_id`. `workspace` is always
-`CI workspace`: don't merge these results with another workspace's without saying so.
+The `<harness>-model-compatibility` artifact holds:
+
+- `<harness>-<date>.json`, one row per model. Every request carries the tag `ug_factory_case`, equal
+  to the row's `case_id`. `workspace` is always `CI workspace`: don't merge these results with
+  another workspace's without saying so.
+- `<harness>-summary.json`: how many chat models were discovered, tested, and skipped because their
+  names aren't public, plus the `request_id`.
 
 ## Everything here is public
 
 Anyone signed in to GitHub can read the logs and artifacts.
 
-- List a model in `models.txt` only if its name is already public, for example in the Databricks
-  model docs. The runner refuses other names without printing them.
+- A model is named only if its name is in the public docs. The runner refuses other requested names
+  without printing them.
 - Raw agent output is never printed or uploaded. Error excerpts have tokens, addresses, paths, IDs
-  and unlisted model names removed.
+  and other model names removed.
 
 ## Files
 
 - `run.py`: the runner. Tests: `tests/test_model_tests_runner.py`.
 - `claude.json`, `codex.json`: how to launch each agent.
-- `models.txt`: the models the job may test.
 - `.github/workflows/model-compatibility.yml`: the job every harness shares.
 
 To add an agent, add its `<harness>.json`, its name in `HARNESSES` in `run.py`, and a small
