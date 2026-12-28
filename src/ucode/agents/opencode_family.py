@@ -22,7 +22,7 @@ from ucode.config_io import (
     backup_existing_file,
     deep_merge_dict,
     prepare_revert,
-    read_json_safe,
+    read_jsonc_safe,
     write_json_file,
 )
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
@@ -502,7 +502,7 @@ def write_tool_config(
         opencode_base_urls,
         state.get("opencode_models") or {},
     )
-    existing = read_json_safe(config_path)
+    existing = read_jsonc_safe(config_path)
     write_auth_plugin(state)
     providers = existing.get("provider")
     if isinstance(providers, dict):
@@ -532,7 +532,7 @@ def write_mcp_server_config(
 ) -> bool:
     """Add or replace one `mcp` entry. Returns True when the name was already there."""
     backup_existing_file(config_path, backup_path, has_ug_entries=has_ug_entries)
-    existing = read_json_safe(config_path)
+    existing = read_jsonc_safe(config_path)
     mcp_servers = existing.get("mcp")
     if not isinstance(mcp_servers, dict):
         mcp_servers = {}
@@ -544,7 +544,7 @@ def write_mcp_server_config(
 
 
 def remove_mcp_server_config(name: str, *, config_path: Path) -> bool:
-    existing = read_json_safe(config_path)
+    existing = read_jsonc_safe(config_path)
     mcp_servers = existing.get("mcp")
     if not isinstance(mcp_servers, dict) or name not in mcp_servers:
         return False
@@ -560,7 +560,13 @@ def write_user_mcp_servers(
     """Apply ``add``/``remove`` to the agent's `mcp` table in a single read-modify-write.
     Returns the names actually removed."""
     return apply_json_mcp_diff(
-        config_path, "mcp", add, remove, backup_path=backup_path, has_ug_entries=has_ug_entries
+        config_path,
+        "mcp",
+        add,
+        remove,
+        backup_path=backup_path,
+        has_ug_entries=has_ug_entries,
+        read=read_jsonc_safe,
     )
 
 
@@ -588,7 +594,7 @@ def without_ug_entries(config: dict) -> dict:
 
 
 def has_ug_entries(path: Path) -> bool:
-    config = read_json_safe(path)
+    config = read_jsonc_safe(path)
     return without_ug_entries(copy.deepcopy(config)) != config
 
 
@@ -596,7 +602,7 @@ def prepare_config_revert(config_path: Path, backup_path: Path, auth_plugin_path
     prepare_revert(
         config_path,
         backup_path,
-        read=read_json_safe,
+        read=read_jsonc_safe,
         write=lambda path, config: write_json_file(path, config, private=True),
         without_ug_entries=without_ug_entries,
     )

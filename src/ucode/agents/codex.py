@@ -578,8 +578,15 @@ def configured_paths(state: dict) -> list[str]:
 
 
 def _is_ugs_file(path: Path) -> bool:
-    ours = (CODEX_MODEL_PROVIDER_NAME, CODEX_APP_RELAY_PROVIDER_NAME)
-    return read_toml_safe(path).get("model_provider") in ours
+    doc = read_toml_safe(path)
+    if doc.get("model_provider") in (CODEX_MODEL_PROVIDER_NAME, CODEX_APP_RELAY_PROVIDER_NAME):
+        return True
+    # Written by ug before September 2026. With anything else in it, some of it is the user's.
+    return (
+        doc.get("model_provider") == LEGACY_CODEX_MODEL_PROVIDER_NAME
+        and set(doc) <= {"model_provider", "model", "model_providers"}
+        and set(doc.get("model_providers") or {}) <= {LEGACY_CODEX_MODEL_PROVIDER_NAME}
+    )
 
 
 def prepare_config_revert() -> None:

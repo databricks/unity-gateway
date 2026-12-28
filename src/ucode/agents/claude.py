@@ -2074,9 +2074,35 @@ def _relay_blocking_managed_settings(state: dict) -> list[str]:
         return []
 
 
+# All that ug wrote to its settings file before July 2026, when it began to set
+# CLAUDE_CODE_USE_GATEWAY.
+_LEGACY_SETTINGS = {
+    "disabledTools": ["WebSearch"],
+    "permissions": {"deny": ["WebSearch"]},
+}
+_LEGACY_ENV_KEYS = {
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
+    *CLAUDE_MANAGED_MODEL_ENV_KEYS,
+}
+
+
 def _is_ugs_file(path: Path) -> bool:
-    env = read_json_safe(path).get("env")
-    return isinstance(env, dict) and bool(env.get("CLAUDE_CODE_USE_GATEWAY"))
+    settings = read_json_safe(path)
+    env = settings.pop("env", None)
+    if not isinstance(env, dict):
+        return False
+    if env.get("CLAUDE_CODE_USE_GATEWAY"):
+        return True
+    # With anything else in an older file, some of it is the user's.
+    settings.pop("apiKeyHelper", None)
+    return (
+        "\nUser-Agent: ucode/" in str(env.get("ANTHROPIC_CUSTOM_HEADERS"))
+        and set(env) <= _LEGACY_ENV_KEYS
+        and all(_LEGACY_SETTINGS.get(key) == value for key, value in settings.items())
+    )
 
 
 def prepare_config_revert() -> None:

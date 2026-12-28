@@ -1,5 +1,5 @@
-"""Edit one top-level member of a JSON-with-comments object (such as VS Code's settings.json) in
-place, keeping the rest of the text, comments and trailing commas included, as it was."""
+"""Read JSON with comments, or edit one top-level member of such an object (VS Code's settings.json)
+in place, keeping the rest of the text, comments and trailing commas included, as it was."""
 
 from __future__ import annotations
 
@@ -37,16 +37,38 @@ def _skip_comment(text: str, index: int) -> int | None:
     return None
 
 
-def _comma_after(text: str, index: int) -> int | None:
-    """The index of the comma that follows ``index``, past whitespace and comments, or None."""
+def _skip_blank(text: str, index: int) -> int:
+    """The index of the first character at or after ``index`` past whitespace and comments."""
     while index < len(text):
         if (after := _skip_comment(text, index)) is not None:
             index = after
         elif text[index].isspace():
             index += 1
         else:
-            return index if text[index] == "," else None
-    return None
+            break
+    return index
+
+
+def _comma_after(text: str, index: int) -> int | None:
+    """The index of the comma that follows ``index``, past whitespace and comments, or None."""
+    index = _skip_blank(text, index)
+    return index if text[index : index + 1] == "," else None
+
+
+def loads(text: str) -> object:
+    """``json.loads`` for text that can have comments and trailing commas. Raises ValueError."""
+    kept: list[str] = []
+    index = 0
+    while (index := _skip_blank(text, index)) < len(text):
+        end = _string_end(text, index) if text[index] == '"' else index + 1
+        trailing_comma = text[index] == "," and text[_skip_blank(text, end) :][:1] in ("}", "]")
+        if not trailing_comma:
+            kept.append(text[index:end])
+        # Whitespace and comments still separate two values, so `1 2` stays an error.
+        if _skip_blank(text, end) > end:
+            kept.append(" ")
+        index = end
+    return json.loads("".join(kept))
 
 
 def _members(text: str) -> tuple[list[_Member], int, int]:

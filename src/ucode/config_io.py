@@ -13,6 +13,7 @@ from typing import TypedDict, cast
 import tomlkit
 import tomlkit.exceptions
 
+from ucode import jsonc
 from ucode.os_compatibility.file_io_cross_os import replace_file
 
 
@@ -174,7 +175,7 @@ def prepare_revert(
             and not original
             and backup_path.read_text(encoding="utf-8").strip()
         ):
-            return  # Not something ug could have written, such as JSON with comments.
+            return  # It can't be read, so what is in it is unknown.
         base = without_ug_entries(copy.deepcopy(original))
         users = deep_merge_dict(copy.deepcopy(base), without_ug_entries(copy.deepcopy(current)))
         if users and users == original:
@@ -298,17 +299,25 @@ def _prune_one(node: object, path: list[str]) -> bool:
     return removed
 
 
-def read_json_safe(path: Path) -> dict:
+def read_json_safe(path: Path, *, loads: Callable[[str], object] = json.loads) -> dict:
     # `path.exists()` is inside the try: stat-ing a file under a root-locked dir (e.g. a
     # root-owned /etc/codex) raises PermissionError, which must read as "absent/unreadable → {}"
     # rather than crash a launch that only wanted to merge into it.
     try:
         if not path.exists():
             return {}
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+        data = loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # ValueError: not UTF-8, or not JSON.
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def read_jsonc_safe(path: Path) -> dict:
+    """``read_json_safe`` for agents that accept comments and trailing commas in their config.
+
+    Read as plain JSON, such a file looks empty: ug would drop the user's settings from it, and miss
+    its own entries when it backs the file up and reverts it."""
+    return read_json_safe(path, loads=jsonc.loads)
 
 
 def apply_json_mcp_diff(
@@ -319,6 +328,7 @@ def apply_json_mcp_diff(
     *,
     backup_path: Path | None = None,
     has_ug_entries: Callable[[Path], bool] | None = None,
+    read: Callable[[Path], dict] = read_json_safe,
 ) -> set[str]:
     """Apply an ``add``/``remove`` MCP-server diff to the ``key`` map in a JSON config, in one
     read-modify-write. Shared by the agents whose MCP servers live in a JSON object keyed by name
@@ -327,7 +337,7 @@ def apply_json_mcp_diff(
     of ``remove`` names that were actually present (so callers can report only real removals)."""
     if backup_path is not None:
         backup_existing_file(path, backup_path, has_ug_entries=has_ug_entries)
-    existing = read_json_safe(path)
+    existing = read(path)
     servers = existing.get(key)
     if not isinstance(servers, dict):
         servers = {}
