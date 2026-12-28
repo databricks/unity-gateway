@@ -2807,6 +2807,18 @@ _GATEWAY_MODEL_LISTING_FALLBACK = "model_services_forbidden_gateway_listing_used
 # support a new family.
 _OSS_MODEL_FAMILIES = ("kimi-", "glm-", "deepseek-")
 
+# Image-generation and embedding models can share a chat family's name (`gemini-3-pro-image`,
+# `gemini-embedding-001`), so family bucketing alone lets them in. They can't drive an agent's
+# tool-calling session. Matched by name, like the families: advertised API types are advisory.
+_NON_AGENT_MODEL_MARKERS = ("-image", "nano-banana", "embedding")
+
+
+def is_agent_model(model_id: str) -> bool:
+    """False for models discovery must not offer to a coding agent: image generation, embeddings."""
+    name = model_id.rsplit(".", 1)[-1].lower()
+    return not any(marker in name for marker in _NON_AGENT_MODEL_MARKERS)
+
+
 # Claude model families ucode buckets, newest tier first. Each maps to a
 # Claude Code family alias (ANTHROPIC_DEFAULT_<FAMILY>_MODEL). Add an entry to
 # support a new family in both discovery paths (`claude-<family>-*` via the
@@ -3384,6 +3396,8 @@ def discover_model_services(
     - ``gemini_models`` is the list of ``system.ai.*gemini-*`` ids, newest first.
     - ``oss_models`` is the list of OSS-model ``system.ai.*`` ids.
 
+    Image-generation and embedding models are left out (see :func:`is_agent_model`).
+
     ``reason`` is None on success, else explains why nothing was found. Family
     bucketing is by name substring because the model-services API does not
     expose per-model API dialects.
@@ -3393,6 +3407,7 @@ def discover_model_services(
     if not ids:
         return {}, [], [], [], reason
 
+    ids = [m for m in ids if is_agent_model(m)]
     claude_models = _newest_claude_model_per_family(ids)
 
     codex_models = sorted([m for m in ids if "gpt-" in m], key=model_version_sort_key)
@@ -3401,7 +3416,7 @@ def discover_model_services(
     oss_models = [m for m in ids if any(family in m for family in _OSS_MODEL_FAMILIES)]
 
     if not (claude_models or codex_models or gemini_models or oss_models):
-        sample = ", ".join(ids[:5])
+        sample = ", ".join(ids[:5]) or "only image or embedding models"
         return (
             {},
             [],
@@ -5355,9 +5370,13 @@ def _fetch_endpoints_with_api_type(workspace: str, token: str, api_type: str) ->
 def discover_gemini_models(workspace: str, token: str) -> tuple[list[str], str | None]:
     # Order newest model version first so `default_model()` (which picks the
     # first entry) launches e.g. gemini-3.5-flash rather than gemini-2.5-flash.
-    return discover_endpoints_with_api_type(
+    listed, reason = discover_endpoints_with_api_type(
         workspace, token, API_GEMINI_GENERATE_CONTENT, sort_key=model_version_sort_key
     )
+    models = [m for m in listed if is_agent_model(m)]
+    if listed and not models:
+        return [], "the workspace's Gemini endpoints are all image or embedding models"
+    return models, reason
 
 
 def discover_codex_models(workspace: str, token: str) -> tuple[list[str], str | None]:
