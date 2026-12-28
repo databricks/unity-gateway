@@ -51,7 +51,7 @@ E2E_CLASSES: dict[str, tuple[str, str]] = {
     "TestGeminiFreshInstall": ("gemini", "@google/gemini-cli"),
     "TestGeminiAuthRecovery": ("gemini", "@google/gemini-cli"),
     "TestOpencodeLaunch": ("opencode", "opencode-ai@1"),
-    "TestCopilotLaunch": ("copilot", "@github/copilot@1.0.91"),
+    "TestCopilotLaunch": ("copilot", "@github/copilot@1.0.106"),
     "TestPiLaunch": ("pi", "@earendil-works/pi-coding-agent"),
 }
 E2E_OS = ["ubuntu-latest", "windows-latest"]

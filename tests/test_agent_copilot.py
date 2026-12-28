@@ -89,7 +89,6 @@ class TestClassifyCopilotModel:
             ("system.ai.gpt-oss-20b", "tool calls get lost"),
             ("system.ai.gemma-3-12b", "fails coding tasks"),
             ("system.ai.llama-4-maverick", "writes its tool calls as text"),
-            ("system.ai.amazon-ergo-1-0", "temperature"),
             ("system.ai.meta-llama-3-1-8b-instruct", "tool calling"),
             ("system.ai.meta-llama-3-3-70b-instruct", "Claude, GPT"),
             ("system.ai.gte-large-en", "Claude, GPT"),
@@ -276,6 +275,7 @@ class TestCatalogFromListings:
             ModelServiceEntry(SONNET, ("anthropic/v1/messages",), True),
             ModelServiceEntry("system.ai.glm-5-2", chat, True),
             ModelServiceEntry("system.ai.grok-4-7", chat, True),
+            ModelServiceEntry("system.ai.amazon-ergo-1-0", chat, True),
             ModelServiceEntry("system.ai.no-tools-1", chat, False),
             ModelServiceEntry("system.ai.unknown-tools-1", chat),
             ModelServiceEntry("system.ai.other-route-1", ("openai/v1/responses",), True),
@@ -290,6 +290,7 @@ class TestCatalogFromListings:
             assert [(m.id, m.wire) for m in models] == [
                 (SONNET, "anthropic"),
                 ("system.ai.glm-5-2", "completions"),
+                ("system.ai.amazon-ergo-1-0", "completions"),
                 ("system.ai.grok-4-7", "completions"),
             ]
 
@@ -1694,12 +1695,12 @@ class TestScrubStoredCredentials:
 
 class TestProxyHeaders:
     def test_identifies_ucode_and_copilot(self, monkeypatch):
-        monkeypatch.setattr(copilot, "agent_version", lambda binary: "1.0.91")
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "1.0.106")
         monkeypatch.setattr(copilot, "ug_version", lambda: "0.9.0")
 
         headers = copilot.proxy_headers({})
 
-        assert headers["User-Agent"] == f"ucode/0.9.0 copilot/1.0.91 {client_platform()}"
+        assert headers["User-Agent"] == f"ucode/0.9.0 copilot/1.0.106 {client_platform()}"
 
     def test_asks_the_gateway_for_coding_agent_mode(self, monkeypatch):
         monkeypatch.setattr(copilot, "agent_version", lambda binary: "1")
@@ -2107,19 +2108,20 @@ class TestMinimumVersion:
     @pytest.mark.parametrize(
         ("version", "blocked"),
         [
-            ("GitHub Copilot CLI 1.0.90.", True),
-            ("1.0.91", False),
+            ("GitHub Copilot CLI 1.0.105.", True),
+            ("1.0.106", False),
             ("1.1.0", False),
             ("unknown", False),
         ],
     )
-    def test_requires_1_0_91(self, monkeypatch, version, blocked):
+    def test_requires_1_0_106(self, monkeypatch, version, blocked):
         monkeypatch.setattr(copilot, "agent_version", lambda binary: version)
 
         error = copilot.minimum_version_error()
 
         assert (error is not None) == blocked
         if blocked:
+            assert "CLI 1.0.105 is too old. ug requires 1.0.106 or newer" in error
             assert "npm install -g @github/copilot" in error
 
     @pytest.mark.parametrize(
@@ -2128,7 +2130,7 @@ class TestMinimumVersion:
             (0, "GitHub Copilot CLI 1.0.45.\n", r"1\.0\.45 is too old"),
             (1, "GitHub Copilot CLI 1.0.129.\n", "Could not read"),
             (0, "", "Could not read"),
-            (0, "GitHub Copilot CLI 1.0.91.\n", None),
+            (0, "GitHub Copilot CLI 1.0.106.\n", None),
         ],
     )
     def test_live_tests_require_a_supported_copilot(self, monkeypatch, returncode, stdout, problem):

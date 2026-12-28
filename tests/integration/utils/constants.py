@@ -28,7 +28,12 @@ PUBLIC_MODEL_FAMILIES = (
 )
 
 # Models Copilot is offered because of what the listing says, not their names.
-COPILOT_LISTED_TEST_MODELS = ("system.ai.grok-4-7", "system.ai.qwen35-122b-a10b")
+# Amazon Ergo rejects the `temperature: 0` that Copilot sent before 1.0.106, ug's minimum version.
+COPILOT_LISTED_TEST_MODELS = (
+    "system.ai.grok-4-7",
+    "system.ai.qwen35-122b-a10b",
+    "system.ai.amazon-ergo-1-0",
+)
 
 # A ChatGPT-supported model for the relay inference check.
 CODEX_RELAYED_MODEL = "gpt-6-luna"

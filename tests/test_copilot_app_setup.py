@@ -40,7 +40,7 @@ def _app_home(tmp_path, monkeypatch):
     monkeypatch.setattr(desktop_setup, "copilot_app_installed", lambda: True)
     monkeypatch.setattr("ucode.agents.vscode.copilot_models", lambda *args, **kwargs: CATALOG)
     monkeypatch.setattr("ucode.agents.copilot.uses_seat_relay", lambda *args, **kwargs: False)
-    monkeypatch.setattr("ucode.agents.copilot.agent_version", lambda binary: "1.0.91")
+    monkeypatch.setattr("ucode.agents.copilot.agent_version", lambda binary: "1.0.106")
     ug = tmp_path / "opt" / "ug" / "bin" / ("ug.exe" if os.name == "nt" else "ug")
     ug.parent.mkdir(parents=True)
     ug.write_text("")

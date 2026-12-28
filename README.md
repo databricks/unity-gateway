@@ -184,7 +184,7 @@ available ones. ug passes Copilot a per-session model registry, so your own
 `~/.copilot/providers.json` and `COPILOT_PROVIDER_*` settings apply only to plain
 `copilot`. Use plain `/model`, not `/model --global`, inside `ug copilot`: a
 global choice is saved for plain `copilot` too, where the Databricks models don't
-exist. Requires Copilot CLI 1.0.91 or newer.
+exist. Requires Copilot CLI 1.0.106 or newer.
 
 `ug copilot` runs Copilot against a loopback proxy for the session. Copilot holds only
 a random session secret, kept in the session's `~/.copilot/ug-providers-<id>.json`
