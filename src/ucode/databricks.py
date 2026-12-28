@@ -2890,7 +2890,8 @@ class ModelServiceEntry:
     """One Unity Catalog model service and the API types it advertises.
 
     ``api_types`` is advisory: the gateway serves some models on routes they don't list, so callers
-    use it to exclude non-chat models, never to pick a route."""
+    use it to exclude non-chat models. It picks a route only for a model of no known family that the
+    user named (Pi)."""
 
     id: str
     api_types: tuple[str, ...] = ()
@@ -5767,12 +5768,12 @@ def build_pi_base_urls(workspace: str) -> dict[str, str]:
     # - openai-completions       appends `/chat/completions`
     #
     # So the baseUrls below stop just before the suffix Pi will tack on.
-    # Compat flags applied per-provider in agents/pi.py; required for `oss`
-    # only (MLflow rejects `store` and `tools[].function.strict`).
+    # Compat flags are applied per provider in agents/pi.py.
     return {
         "claude": build_tool_base_url("claude", workspace),
         "openai": build_tool_base_url("codex", workspace),
         "gemini": build_tool_base_url("gemini", workspace) + "/v1beta",
+        "chat": f"{workspace}/ai-gateway/mlflow/v1",
     }
 
 
