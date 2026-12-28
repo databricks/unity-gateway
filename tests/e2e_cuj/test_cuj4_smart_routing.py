@@ -64,6 +64,8 @@ CUJ_NAME = "CUJ 4 · Smart routing"
 pytestmark = pytest.mark.harness_latest
 
 AGENTS = (CLAUDE, CODEX)
+USAGE_BASE_URL = "https://usage-e2e.example.com"
+USAGE_LINK_PREFIX = f"Full session breakdown (updates within 5m): {USAGE_BASE_URL}/sessions/"
 ORCHESTRATOR_CONTEXT = "Smart Router Orchestrator is on for this session."
 SMART_ROUTER_CONFIG_VERSIONS = (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
@@ -287,6 +289,20 @@ def _codex_savings_matches_selection(screen, *, model_changed):
     )
 
 
+def _claude_usage_link_is_visible(screen, session_id=None):
+    docked = [line.partition("│")[2] for line in screen.splitlines() if "│" in line]
+    if any("Open Claude's Usage screen" in line for line in docked):
+        screen = "\n".join(docked)
+    compact = "".join(screen.split())
+    prefix = "".join(USAGE_LINK_PREFIX.split())
+    identifier = (
+        re.escape(session_id) if session_id else r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    )
+    match = re.search(re.escape(prefix) + identifier, compact)
+    requests = compact.find("Requests(completedresponses;newestlast)")
+    return match is not None and (requests == -1 or match.end() <= requests)
+
+
 def _claude_usage_report_is_visible(screen, *, model_changed, routed_models):
     """Require usage and request rows consistent with the observed routing decisions."""
     docked = [line.partition("│")[2] for line in screen.splitlines() if "│" in line]
@@ -491,6 +507,13 @@ def run_smart_routing_journeys(cuj) -> SmartRoutingSessionResults:
         no_model_override=no_model_override,
         with_model_override=with_model_override,
     )
+
+
+@pytest.fixture(scope="class")
+def cuj(cuj):
+    session, _, _ = cuj
+    with temporary_session_environment(session, {"SMART_ROUTER_USAGE_BASE_URL": USAGE_BASE_URL}):
+        yield cuj
 
 
 @pytest.fixture(scope="class")
@@ -842,6 +865,7 @@ class TestCujSmartRouting(BaseCujTest):
                         lambda screen: (
                             "No completed requests yet." in " ".join(screen.split())
                             and "Open Claude's Usage screen" in screen
+                            and _claude_usage_link_is_visible(screen)
                         ),
                         "Smart Router usage before the first task",
                         stable_for=0.5,
@@ -880,6 +904,11 @@ class TestCujSmartRouting(BaseCujTest):
                     for report in reports:
                         assert "No completed requests yet." in report
                         assert "current command excluded" in report
+                        assert re.search(
+                            re.escape(USAGE_LINK_PREFIX)
+                            + r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
+                            report,
+                        ), report
                         assert "$" not in report
                     tui.wait_for(
                         lambda screen: "No completed requests yet." in " ".join(screen.split()),
@@ -1084,11 +1113,15 @@ class TestCujSmartRouting(BaseCujTest):
                         model != baseline
                         for model in {canonical_model(expected_model), *routed_models}
                     )
+                    session_id = evidence.completed(task).session_id
                     if agent == CLAUDE:
                         tui.submit("/smart-router usage")
                         tui.wait_for(
-                            lambda screen: _claude_usage_report_is_visible(
-                                screen, model_changed=model_changed, routed_models=routed_models
+                            lambda screen: (
+                                _claude_usage_report_is_visible(
+                                    screen, model_changed=model_changed, routed_models=routed_models
+                                )
+                                and _claude_usage_link_is_visible(screen, session_id)
                             ),
                             "Smart Router usage matching the routed models and unchanged cost",
                             stable_for=0.5,
@@ -1119,7 +1152,11 @@ class TestCujSmartRouting(BaseCujTest):
                             assert re.search(
                                 r"Est\. (?:saved|extra cost): <?\$[\d,]+\.\d{2} \(\d+%\)", report
                             )
+                            assert f"{USAGE_LINK_PREFIX}{session_id}" in report
                             assert "Requests (newest last)" in report
+                            assert report.index(USAGE_LINK_PREFIX) < report.index(
+                                "Requests (newest last)"
+                            )
                             model_usage = report.split("Usage by model\n", 1)[1]
                             assert all(
                                 model.removeprefix("system.ai.") in model_usage

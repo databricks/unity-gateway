@@ -28,6 +28,8 @@ from tests.e2e_cuj.helpers.evidence import (
 )
 from tests.e2e_cuj.helpers.tui_request_recorder import RecordedRequest, RecordedResponse
 from tests.e2e_cuj.test_cuj4_smart_routing import (
+    USAGE_LINK_PREFIX,
+    _claude_usage_link_is_visible,
     _claude_usage_report_is_visible,
     _codex_savings_matches_selection,
     _smart_router_band_hidden,
@@ -270,6 +272,27 @@ def test_cuj4_codex_usage_requires_a_fresh_root_result_and_its_completed_answer(
         [{"type": "session_meta", "payload": {"source": {"subagent": {}}}}, result, answer],
     )
     assert completed_codex_usage_reports(session, {}) == []
+
+
+def test_cuj4_claude_usage_link_handles_wrapping_and_docked_panes():
+    session_id = "12345678-abcd-1234-abcd-123456789abc"
+    link = f"{USAGE_LINK_PREFIX}{session_id}"
+    wrapped = link[:55] + "\n    " + link[55:85] + "\n    " + link[85:]
+    pane = f"Open Claude's Usage screen\n{wrapped}\nRequests (completed responses; newest last)"
+    docked = "\n".join(f"conversation │{line}" for line in pane.splitlines())
+    for screen in (pane, docked):
+        assert _claude_usage_link_is_visible(screen)
+        assert _claude_usage_link_is_visible(screen, session_id)
+        assert not _claude_usage_link_is_visible(screen, "other-session")
+    assert not _claude_usage_link_is_visible(f"Open Claude's Usage screen\n{USAGE_LINK_PREFIX}")
+    assert not _claude_usage_link_is_visible(pane.replace(link[:55], "wrong"))
+    assert not _claude_usage_link_is_visible(
+        f"{link}\n"
+        + "\n".join(f"conversation │{line}" for line in pane.replace(wrapped, "").splitlines())
+    )
+    assert not _claude_usage_link_is_visible(
+        f"Requests (completed responses; newest last)\n{link}", session_id
+    )
 
 
 def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():
