@@ -77,7 +77,7 @@ NOT_OFFERED = "not offered"
 BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
 RATE_LIMIT = re.compile(r"REQUEST_LIMIT_EXCEEDED|rate.?limit|too many requests", re.I)
 SERVER_ERROR = re.compile(
-    r"INTERNAL_ERROR|TEMPORARILY_UNAVAILABLE|overloaded|internal server error"
+    r"INTERNAL_ERROR|temporarily[_ ]unavailable|capacity_exceeded|overloaded|internal server error"
     r"|service unavailable|bad gateway",
     re.I,
 )

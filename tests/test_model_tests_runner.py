@@ -262,6 +262,11 @@ def test_a_refused_login_stops_before_any_agent_starts(launch):
         (1, "Error: something broke", "wrong result"),
         (1, "API Error: 429 slow down", "rate limit"),
         (1, "error: unexpected status 503 Service Unavailable", "server error"),
+        (
+            1,
+            'Error: {"code":"capacity_exceeded","message":"The service is temporarily unavailable."}',
+            "server error",
+        ),
         (1, "API Error: 400 unknown field", "rejection"),
         (1, "error: unexpected status 403 no access to this model", "rejection"),
         (1, "Error: read ECONNRESET", "network"),
