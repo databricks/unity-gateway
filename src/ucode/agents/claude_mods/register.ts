@@ -37,7 +37,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, discardFeedbackTargetUnlessManualReportActive, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult, SESSION_CHANGED_MESSAGE } from './isaac-feedback.ts';
-import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled, readControlsText } from './routing-state.ts';
+import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled, readControls } from './routing-state.ts';
 import { registerSmartRouterDebug } from './smart-router-debug.ts';
 import {
   AUTO_RETRY_HINT,
@@ -413,12 +413,12 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (sessionFile) {
     try {
-      const overrides = JSON.parse(await readControlsText({
+      const overrides = await readControls({
         launchFile: sessionFile,
         directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
         sessionId: () => $.session.id(),
         read: (path: string) => $.fs.read(path),
-      }));
+      });
       for (const key of ROUTING_CONTROL_KEYS) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }

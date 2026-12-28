@@ -1,5 +1,5 @@
 import type { EngineInterface, On } from 'claude-code';
-import { readControlsText } from './routing-state.ts';
+import { isRoutingEnabled, readControls } from './routing-state.ts';
 
 // Adds the launch's `UG_HEADERS` lines (`ug --header`) to `ANTHROPIC_CUSTOM_HEADERS` for this
 // process only. ug installs it as the organization's mod, the one tier allowed to change a variable
@@ -48,12 +48,12 @@ async function routingEnabled($: EngineInterface): Promise<boolean> {
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (sessionFile) {
     try {
-      const controls = JSON.parse(await readControlsText({
+      const controls = await readControls({
         launchFile: sessionFile,
         directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
         sessionId: () => $.session.id(),
         read: (path: string) => $.fs.read(path),
-      }));
+      });
       for (const key of Object.keys(environment)) {
         if (typeof controls?.[key] === 'string') environment[key] = controls[key];
       }
@@ -61,7 +61,7 @@ async function routingEnabled($: EngineInterface): Promise<boolean> {
       // Match the routing hooks' inherited-environment fallback for unreadable controls.
     }
   }
-  return environment.ENABLE_SMART_ROUTING_V2 === '1' || environment.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '1';
+  return isRoutingEnabled(environment);
 }
 
 async function responseLanguage($: EngineInterface): Promise<string> {

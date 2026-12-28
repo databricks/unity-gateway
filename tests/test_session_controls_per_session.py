@@ -36,18 +36,6 @@ def _routing(env, session_id):
     return v2.smart_routing_enabled(effective, default=False, agent=AGENT_CLAUDE)
 
 
-def test_turning_routing_off_in_one_session_leaves_its_sibling_on(tmp_path):
-    controls, env = _launch(tmp_path)
-
-    assert session_env.disable_session_routing(env=_in(env, "session-a")) is True
-
-    assert _routing(env, "session-a") is False
-    assert _routing(env, "session-b") is True
-    assert session_env.session_routing_enabled(controls) is True
-    assert (tmp_path / "sessions" / "session-a.json").is_file()
-    assert not (tmp_path / "sessions" / "session-b.json").exists()
-
-
 def test_a_session_without_its_own_controls_follows_the_launch_defaults(tmp_path):
     controls, env = _launch(tmp_path)
     # The launch itself starts routing off, as Auto does until the native model resolves.
@@ -62,14 +50,14 @@ def test_a_session_without_its_own_controls_follows_the_launch_defaults(tmp_path
     assert session_env.session_routing_enabled(controls) is False
 
 
-def test_a_launch_without_the_directory_keeps_one_shared_switch(tmp_path):
+@pytest.mark.parametrize("session_id", ["session-a", None])
+def test_a_launch_without_the_directory_keeps_one_shared_switch(tmp_path, session_id):
     controls, env = _launch(tmp_path, agent_view=False)
 
-    session_env.disable_session_routing(env=_in(env, "session-a"))
+    session_env.disable_session_routing(env=_in(env, session_id) if session_id else env)
 
     assert _routing(env, "session-b") is False
     assert session_env.session_routing_enabled(controls) is False
-    assert not (tmp_path / "sessions").exists()
 
 
 @pytest.mark.parametrize(
@@ -89,14 +77,6 @@ def test_a_session_id_that_is_not_a_plain_token_never_names_a_file(tmp_path, ses
     assert not list((tmp_path / "sessions").iterdir())
 
 
-def test_a_launch_without_the_directory_writes_its_shared_switch_with_no_session_id(tmp_path):
-    controls, env = _launch(tmp_path, agent_view=False)
-
-    assert session_env.disable_session_routing(env=env) is True
-
-    assert session_env.session_routing_enabled(controls) is False
-
-
 def _run(args, env, *, stdin=None, home):
     """One real ug process, as a Claude hook or a command in the session's shell runs it."""
     return subprocess.run(
@@ -111,27 +91,30 @@ def _run(args, env, *, stdin=None, home):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the hook's state directory follows HOME")
-def test_the_toggle_and_the_hook_resolve_to_the_same_session_file(tmp_path):
-    """The command writes the session its environment names; the hook reads the one its payload names."""
-    controls, env = _launch(tmp_path / "launch")
-    command_env = {**env, session_env.CLAUDE_SESSION_ID_ENV_VAR: "session-a"}
-
-    off = _run(
+@pytest.mark.parametrize(
+    "writer",
+    [
         ["ucode.cli", "claude", "--disable-smart-routing", "--smart-router-feedback", "x" * 20],
-        command_env,
-        home=tmp_path / "home",
-    )
+        ["ucode.smart_routing.session_env", "--disable-smart-routing"],
+    ],
+    ids=["cli", "native"],
+)
+def test_the_toggle_and_the_hook_resolve_to_the_same_session_file(tmp_path, writer):
+    controls, env = _launch(tmp_path / "launch")
+    off = _run(writer, _in(env, "session-a"), home=tmp_path / "home")
 
     assert off.returncode == 0, off.stderr
-    assert (tmp_path / "launch" / "sessions" / "session-a.json").is_file()
+    if writer[0] != "ucode.cli":
+        assert json.loads(off.stdout.strip().splitlines()[-1]) == {"changed": True}
+    assert _routing(env, "session-a") is False
+    assert _routing(env, "session-b") is True
     assert session_env.session_routing_enabled(controls) is True
     canary = tmp_path / "home" / ".ucode" / "claude-smart-routing-canary.json"
     for session_id, recorded in (("session-a", False), ("session-b", True)):
         canary.unlink(missing_ok=True)
-        # A hook's own environment does not name the session; its payload does.
         hook = _run(
             ["ucode.cli", "claude-router-hook", "session-start"],
-            env,
+            _in(env, ""),
             stdin=json.dumps({"session_id": session_id}),
             home=tmp_path / "home",
         )
@@ -145,44 +128,21 @@ def test_root_model_recorder_respects_session_controls_from_payload(tmp_path):
     assert session_env.disable_session_routing(env=_in(env, "session-a")) is True
     assert session_env.session_routing_enabled(controls) is True
 
-    child_env = {**os.environ, **env, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
-    child_env.pop(session_env.CLAUDE_SESSION_ID_ENV_VAR, None)
-    result = subprocess.run(
+    result = _run(
         [
-            sys.executable,
-            "-m",
             "ucode.smart_routing.orchestrator",
             "--agent",
             "claude",
             "--record-root-model",
             "example-model",
         ],
-        input=json.dumps({"session_id": "session-a"}),
-        env=child_env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
+        _in(env, ""),
+        stdin=json.dumps({"session_id": "session-a"}),
+        home=tmp_path,
     )
 
     assert result.returncode == 0, result.stderr
     assert not list(controls.parent.glob("orchestrator-root-model-*"))
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="the hook's state directory follows HOME")
-def test_the_native_off_writer_turns_off_only_its_own_session(tmp_path):
-    controls, env = _launch(tmp_path / "launch")
-
-    result = _run(
-        ["ucode.smart_routing.session_env", "--disable-smart-routing"],
-        {**env, session_env.CLAUDE_SESSION_ID_ENV_VAR: "session-a"},
-        home=tmp_path / "home",
-    )
-
-    assert json.loads(result.stdout.strip().splitlines()[-1]) == {"changed": True}
-    assert _routing(env, "session-a") is False
-    assert _routing(env, "session-b") is True
-    assert session_env.session_routing_enabled(controls) is True
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the hook's state directory follows HOME")

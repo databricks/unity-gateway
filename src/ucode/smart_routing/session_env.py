@@ -501,7 +501,7 @@ def _replace_session_environment(
 
     def read_current() -> dict[str, str]:
         try:
-            return _read_with_retry(readable_controls(launch, session_id))
+            return _read_with_retry(path if path.is_file() else launch)
         except PermissionError as exc:
             raise RuntimeError(
                 f"Permission denied reading Smart Router session controls at {path}. {permission_help}"

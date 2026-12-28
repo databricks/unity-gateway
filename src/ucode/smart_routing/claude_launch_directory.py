@@ -20,41 +20,26 @@ _OWNER_LOCK = ".owner.lock"
 _PUBLISHED = ".published"
 
 
-def _job_states() -> list[str]:
-    """The text of every Claude background job's state.
-
-    Raises OSError when a state exists but cannot be read, since a job that cannot be read may
-    still name a directory.
-    """
-    jobs = _claude_config_dir() / "jobs"
-    try:
-        entries = list(jobs.iterdir())
-    except FileNotFoundError:
-        return []
-    texts = []
-    for entry in entries:
-        if not entry.is_dir():  # a file such as pins.json beside the job directories
-            continue
-        try:
-            texts.append((entry / "state.json").read_text(encoding="utf-8", errors="replace"))
-        except FileNotFoundError:
-            continue  # the job was removed since the listing
-    return texts
-
-
 def _possibly_named_by_background_job(directory: Path) -> bool:
-    """Whether a Claude background job records this directory in its respawn flags.
-
-    The job state holds the ``--settings`` and ``--plugin-dir`` paths as JSON strings, so a
-    substring match on the escaped path avoids depending on the rest of its layout. A scan
-    that cannot read every job cannot rule a reference out, so it counts as one.
-    """
+    """Keep the directory if a job names it or its state cannot be read."""
+    needles = [json.dumps(str(directory), ensure_ascii=escaped)[1:-1] for escaped in (True, False)]
     try:
-        job_states = _job_states()
+        try:
+            entries = list((_claude_config_dir() / "jobs").iterdir())
+        except FileNotFoundError:
+            return False
+        for entry in entries:
+            if not entry.is_dir():
+                continue
+            try:
+                text = (entry / "state.json").read_text(encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                continue
+            if any(needle in text for needle in needles):
+                return True
     except OSError:
         return True
-    needles = [json.dumps(str(directory), ensure_ascii=escaped)[1:-1] for escaped in (True, False)]
-    return any(needle in text for text in job_states for needle in needles)
+    return False
 
 
 def prune_stale_launch_directories(parent: Path) -> None:
@@ -94,13 +79,13 @@ def persistent_launch_directory(parent: Path) -> Iterator[Path]:
     directory = Path(tempfile.mkdtemp(prefix=LAUNCH_DIRECTORY_PREFIX, dir=parent))
     lock = open(directory / _OWNER_LOCK, "a", encoding="utf-8")
     try:
-        acquire_exclusive_file_lock(lock)
-        (directory / _PUBLISHED).touch()
-        try:
-            yield directory
-        finally:
-            release_file_lock(lock)
+        with lock:
+            acquire_exclusive_file_lock(lock)
+            (directory / _PUBLISHED).touch()
+            try:
+                yield directory
+            finally:
+                release_file_lock(lock)
     finally:
-        lock.close()
         if not _possibly_named_by_background_job(directory):
             shutil.rmtree(directory, ignore_errors=True)

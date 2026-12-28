@@ -34,18 +34,18 @@ export function sessionControlsPath(directory: unknown, sessionId: unknown): str
   return `${directory.replace(/[\\/]+$/, '')}/${sessionId}.json`;
 }
 
-// The controls text this session reads: its own file once written, else the launch's.
-export async function readControlsText(io: {
+// The controls this session reads: its own file once written, else the launch's.
+export async function readControls(io: {
   launchFile: string;
   directory: unknown;
   sessionId: () => Promise<unknown>;
   read: (path: string) => Promise<string>;
-}): Promise<string> {
+}): Promise<any> {
   let own: string | undefined;
-  // Only an agent-view launch names a directory, so other launches never ask for the session.
   if (typeof io.directory === 'string' && io.directory) {
     try { own = sessionControlsPath(io.directory, await io.sessionId()); } catch {}
   }
-  if (own) { try { return await io.read(own); } catch {} }
-  return io.read(io.launchFile);
+  let text: string | undefined;
+  if (own) { try { text = await io.read(own); } catch { own = undefined; } }
+  return JSON.parse(own ? text! : await io.read(io.launchFile));
 }
