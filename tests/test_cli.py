@@ -12150,7 +12150,7 @@ class TestConfigureSharedStateCopilotCatalog:
     def test_saves_the_classified_catalog(self, monkeypatch):
         state = self._configure(
             monkeypatch,
-            listed=["system.ai.claude-sonnet-4-6", "system.ai.gpt-5-4", "system.ai.gemini-3-flash"],
+            listed=["system.ai.claude-sonnet-4-6", "system.ai.gpt-5-4", "system.ai.grok-4-7"],
         )
 
         assert state["copilot_catalog"]["models"] == [

@@ -368,7 +368,7 @@ def copilot_models(
     if not catalog:
         reason = (state.get("_discovery_reasons") or {}).get("copilot")
         raise RuntimeError(
-            f"No Claude, GPT, GLM, Kimi or DeepSeek models for {agent} "
+            f"No Claude, GPT, Gemini, GLM, Kimi or DeepSeek models for {agent} "
             f"({reason or 'the workspace has none'})."
         )
     return catalog

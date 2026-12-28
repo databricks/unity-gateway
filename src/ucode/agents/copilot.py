@@ -7,9 +7,9 @@ so `/model` switches between them mid-session, across wire APIs. Each family kee
 wire: Claude on the gateway's Anthropic endpoint (with Copilot's catalog id as `modelId`, so
 Copilot sends Claude request settings), GPT 5+ on Responses (Copilot sends `temperature: 0` on Chat
 Completions, which those models reject), older GPT on Chat Completions. GLM, Kimi and DeepSeek
-models use Chat Completions, the one chat API all of them serve. Gemini and other open models are
-excluded: Databricks' Gemini translation rejects the `stream_options` field Copilot sends, and the
-others aren't validated with Copilot yet.
+models use Chat Completions, the one chat API all of them serve. Gemini models use the Anthropic
+endpoint, because Databricks' Gemini translation of Chat Completions rejects the `stream_options`
+field Copilot sends. Other open models are excluded: they aren't validated with Copilot yet.
 
 `ug copilot --provider` registers a Model Provider Service's models instead: its Claude models on
 the Anthropic endpoint, its other chat models on the gateway's native OpenAI route, with every
@@ -245,11 +245,12 @@ def classify_model(
             return wire, None
         return (WIRE_RESPONSES if wire == WIRE_RESPONSES else WIRE_COMPLETIONS), None
     if wire is None:
-        if "gemini-" in tail:
-            return None, "the gateway rejects the requests Copilot sends to Gemini models"
-        if not _OPEN_MODEL_PATTERN.match(tail):
-            return None, "ug copilot supports Claude, GPT, GLM, Kimi and DeepSeek models"
-        wire = WIRE_COMPLETIONS
+        if is_gemini_model(model):
+            wire = WIRE_ANTHROPIC
+        elif _OPEN_MODEL_PATTERN.match(tail):
+            wire = WIRE_COMPLETIONS
+        else:
+            return None, "ug copilot supports Claude, GPT, Gemini, GLM, Kimi and DeepSeek models"
     if declared and not set(declared) & set(_WIRE_ROUTES[wire]):
         return None, f"it isn't served on {_WIRE_ROUTES[wire][0]}"
     return wire, None
@@ -268,6 +269,11 @@ def _wire_from_name(name: str) -> str | None:
 def is_open_model(model: str) -> bool:
     """Whether ``model`` is named like a GLM, Kimi or DeepSeek model."""
     return bool(_OPEN_MODEL_PATTERN.match(bare_model_name(model)))
+
+
+def is_gemini_model(model: str) -> bool:
+    """Whether ``model`` is named like a Gemini model."""
+    return "gemini-" in bare_model_name(model)
 
 
 def uses_responses_api(model: str) -> bool:
@@ -696,9 +702,9 @@ def catalog_from_listings(
     """The Copilot catalog from this run's model listings.
 
     ``gateway`` is Unity Gateway's Anthropic-route listing, which also reports the models' limits; it
-    wins whenever it lists a Claude or GPT model Copilot can use. It leaves out GPT models that
-    don't serve the Anthropic API (before 5.6), so those come from ``entries`` without limits and
-    keep Copilot's default budget. ``entries`` is the UC
+    wins whenever it lists a Claude or GPT model Copilot can use, and gives the Gemini models too.
+    It leaves out GPT models that don't serve the Anthropic API (before 5.6), so those come from
+    ``entries`` without limits and keep Copilot's default budget. ``entries`` is the UC
     model-services listing, or the caller's gateway model listing if UC refused it; ``fallback``
     holds ids found by the per-family listings. Open models come only from ``entries`` because the
     Anthropic route doesn't list every open model (not DeepSeek).
@@ -707,19 +713,29 @@ def catalog_from_listings(
     listed = list(entries or ())
     catalog = build_copilot_catalog(listed)
     open_models = [model for model in catalog if is_open_model(model.id)]
-    if gateway is not None and (
-        gateway_models := [m for m in gateway_catalog(gateway) if not is_open_model(m.id)]
-    ):
+    gateway_models = [
+        model
+        for model in (gateway_catalog(gateway) if gateway is not None else [])
+        if not is_open_model(model.id)
+    ]
+    if any(not is_gemini_model(model.id) for model in gateway_models):
         known = {model.id for model in gateway_models}
         other_gpt = [m for m in catalog if m.wire == WIRE_RESPONSES and m.id not in known]
         return sorted([*gateway_models, *other_gpt, *open_models], key=_catalog_sort_key)
     fallback_catalog = [
         model for model in build_copilot_catalog(list(fallback)) if not is_open_model(model.id)
     ]
+    # Only Gemini models are left in the gateway's listing here; they add to the others.
+    gemini_ids = {model.id for model in gateway_models}
+    catalog = [*(model for model in catalog if model.id not in gemini_ids), *gateway_models]
     if not listed:
-        return fallback_catalog or None
+        return sorted([*fallback_catalog, *catalog], key=_catalog_sort_key) or None
     # A family the UC listing lacks keeps the models its gateway listing found.
-    families = {model.wire == WIRE_ANTHROPIC for model in catalog if not is_open_model(model.id)}
+    families = {
+        model.wire == WIRE_ANTHROPIC
+        for model in catalog
+        if not (is_open_model(model.id) or is_gemini_model(model.id))
+    }
     missing = [
         model for model in fallback_catalog if (model.wire == WIRE_ANTHROPIC) not in families
     ]
@@ -1504,7 +1520,7 @@ def _session_catalog(
     if not catalog:
         raise RuntimeError(
             "No Copilot model is available on this workspace: ug copilot supports its Claude, "
-            "GPT, GLM, Kimi and DeepSeek models. Run `ug configure --agents copilot` to "
+            "GPT, Gemini, GLM, Kimi and DeepSeek models. Run `ug configure --agents copilot` to "
             "rediscover them."
         )
     for model, reason in unservable_static_models(state):

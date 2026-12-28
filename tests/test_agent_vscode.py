@@ -351,7 +351,7 @@ class TestConfigure:
         assert code.calls == []
         assert code.config == installed
         assert (
-            "No Claude, GPT, GLM, Kimi or DeepSeek models for VS Code "
+            "No Claude, GPT, Gemini, GLM, Kimi or DeepSeek models for VS Code "
             f"({reason or 'the workspace has none'})"
         ) in (_printed(capsys))
 
@@ -869,13 +869,13 @@ class TestCopilotModels:
         assert "headers" not in code.config
 
     def test_uses_only_the_managed_list_and_says_what_it_skips(self, code, capsys):
-        state = self._state(copilot_static_models=[self.GPT, "system.ai.gemini-4-argon"])
+        state = self._state(copilot_static_models=[self.GPT, "system.ai.grok-4-7"])
 
         assert vscode.configure(state)
 
         assert [model["id"] for model in code.config["models"]] == [self.GPT]
         assert code.config["models"][0]["maxInputTokens"] == 794_000
-        assert "Skipping system.ai.gemini-4-argon from your workspace's managed config" in (
+        assert "Skipping system.ai.grok-4-7 from your workspace's managed config" in (
             _printed(capsys)
         )
 

@@ -140,6 +140,17 @@ def _by_name(app):
 
 
 class TestDesiredProviders:
+    def test_leaves_gemini_out_of_the_claude_provider_without_a_warning(self, capsys):
+        gemini = CopilotModel("system.ai.gemini-4-argon", WIRE_ANTHROPIC)
+
+        assert _app_providers([*CATALOG, gemini]) == _app_providers()
+        assert "Skipping" not in capsys.readouterr().out
+
+    def test_keeps_a_provider_service_gemini_model_on_chat_completions(self):
+        [provider] = _app_providers([CopilotModel("gemini-3-flash", WIRE_COMPLETIONS)])
+
+        assert [row["wireModel"] for row in provider.models] == ["gemini-3-flash"]
+
     def test_the_plugin_gets_the_app_rows_ids(self):
         desired = copilot_app.desired_providers(WORKSPACE, CATALOG)
 

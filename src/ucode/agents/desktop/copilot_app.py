@@ -27,6 +27,7 @@ from ucode.agents.copilot import (
     CopilotModel,
     catalog_model_limits,
     copilot_catalog_model_id,
+    is_gemini_model,
     model_labels,
     reasoning_efforts,
 )
@@ -166,8 +167,13 @@ def _model_rows(
     A Claude row's id is Copilot's catalog id for the model behind it, which is what makes the app
     apply Claude's request settings, and its wire model is the gateway's id. Other rows get an id
     no Copilot catalog model has (see :func:`_own_model_id`). Ids the app would see twice keep the
-    first, with a warning."""
-    models = [model for model in catalog if model.wire == wire]
+    first, with a warning. Gemini models are left out of the Anthropic provider, which is set up
+    for Claude: they aren't validated in the app yet."""
+    models = [
+        model
+        for model in catalog
+        if model.wire == wire and not (wire == WIRE_ANTHROPIC and is_gemini_model(model.id))
+    ]
     labels = model_labels(models, provider_service=provider_service)
     rows: dict[str, dict[str, Any]] = {}
     for model in models:

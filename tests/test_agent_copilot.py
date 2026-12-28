@@ -76,16 +76,24 @@ class TestClassifyCopilotModel:
             ("databricks-glm-5-3-flash-scale", "completions"),
             ("system.ai.kimi-k3-neo", "completions"),
             ("system.ai.glm-9", "completions"),
+            ("system.ai.gemini-4-argon", "anthropic"),
         ],
     )
     def test_names_decide_the_wire(self, model, wire):
         assert copilot.classify_copilot_model(model) == wire
 
+    def test_gemini_needs_the_anthropic_api(self):
+        chat = "mlflow/v1/chat/completions"
+
+        both = [chat, "anthropic/v1/messages"]
+        assert copilot.classify_model("system.ai.gemini-4-argon", both)[0] == "anthropic"
+        wire, reason = copilot.classify_model("system.ai.gemini-4-hydrogen", [chat])
+        assert wire is None and "anthropic/v1/messages" in (reason or "")
+
     @pytest.mark.parametrize(
         ("model", "reason"),
         [
-            ("system.ai.gemini-3-flash", "Gemini"),
-            ("system.ai.gpt-oss-120b", "Claude, GPT, GLM, Kimi and DeepSeek"),
+            ("system.ai.gpt-oss-120b", "Claude, GPT, Gemini, GLM, Kimi and DeepSeek"),
             ("system.ai.meta-llama-3-3-70b-instruct", "Claude, GPT"),
             ("system.ai.gte-large-en", "Claude, GPT"),
             ("system.ai.claude-opus-4-1", "thinking"),
@@ -170,6 +178,7 @@ class TestBuildCopilotCatalog:
             "system.ai.claude-sonnet-5-5",
             "system.ai.claude-sonnet-4-6",
             "system.ai.claude-haiku-4-5",
+            "system.ai.gemini-3-flash",
             "system.ai.gpt-6-1-sol",
             "system.ai.gpt-5-4",
         ]
@@ -206,13 +215,13 @@ class TestBuildCopilotCatalog:
 
 class TestCatalogFromListings:
     def test_prefers_the_model_services_listing_per_family(self):
-        entries = [ModelServiceEntry(GPT), ModelServiceEntry("system.ai.gemini-3-flash")]
+        entries = [ModelServiceEntry(GPT), ModelServiceEntry("system.ai.grok-4-7")]
         fallback = [SONNET, "databricks-gpt-5-5"]
 
         assert copilot.catalog_from_listings(entries, fallback) == catalog(SONNET, GPT)
 
     def test_a_listing_with_only_unusable_models_keeps_the_gateway_families(self):
-        entries = [ModelServiceEntry("system.ai.gemini-3-flash")]
+        entries = [ModelServiceEntry("system.ai.grok-4-7")]
 
         assert copilot.catalog_from_listings(entries, [SONNET, GPT]) == catalog(SONNET, GPT)
 
@@ -263,6 +272,33 @@ class TestCatalogFromListings:
             ("system.ai.gpt-6-luna", "responses", None),
             ("system.ai.gpt-5-5", "responses", None),
         ]
+
+    def test_gemini_is_offered_only_where_it_serves_the_anthropic_api(self):
+        entries = [
+            ModelServiceEntry(GPT),
+            ModelServiceEntry(
+                "system.ai.gemini-4-argon", ("mlflow/v1/chat/completions", "anthropic/v1/messages")
+            ),
+            ModelServiceEntry("system.ai.gemini-4-hydrogen", ("mlflow/v1/chat/completions",)),
+        ]
+
+        models = copilot.catalog_from_listings(entries, [SONNET])
+
+        # Gemini shares Claude's API but doesn't stand in for a missing Claude family.
+        assert [(m.id, m.wire) for m in models] == [
+            (SONNET, "anthropic"),
+            ("system.ai.gemini-4-argon", "anthropic"),
+            (GPT, "responses"),
+        ]
+
+    def test_an_anthropic_route_listing_of_only_gemini_adds_to_the_fallback(self):
+        gemini = "system.ai.gemini-4-argon"
+        gateway = AnthropicModelCatalog(model_ids=[gemini], model_id_to_display_name={})
+
+        listed = copilot.catalog_from_listings([ModelServiceEntry(GPT)], [SONNET], gateway)
+        unlisted = copilot.catalog_from_listings(None, [SONNET, GPT], gateway)
+
+        assert listed == unlisted == catalog(SONNET, gemini, GPT)
 
     def test_open_models_come_from_the_model_services_listing(self):
         gateway = AnthropicModelCatalog(
@@ -319,23 +355,21 @@ class TestCatalogFromListings:
         assert copilot.catalog_from_listings(None, []) is None
 
     def test_an_answer_with_nothing_usable_is_an_empty_catalog(self):
-        assert (
-            copilot.catalog_from_listings([ModelServiceEntry("system.ai.gemini-3-flash")], []) == []
-        )
+        assert copilot.catalog_from_listings([ModelServiceEntry("system.ai.grok-4-7")], []) == []
 
 
 class TestCopilotCatalog:
     def test_managed_list_wins_and_skips_what_copilot_cannot_use(self):
         state = {
-            "copilot_static_models": [GPT, "system.ai.gemini-3-flash"],
+            "copilot_static_models": [GPT, "system.ai.grok-4-7"],
             "copilot_catalog": copilot.catalog_state(catalog(SONNET)),
         }
 
         assert copilot.copilot_catalog(state) == catalog(GPT)
         assert copilot.unservable_static_models(state) == [
             (
-                "system.ai.gemini-3-flash",
-                copilot.copilot_exclusion_reason("system.ai.gemini-3-flash"),
+                "system.ai.grok-4-7",
+                copilot.copilot_exclusion_reason("system.ai.grok-4-7"),
             )
         ]
 
@@ -366,7 +400,7 @@ class TestCopilotCatalog:
 
     def test_an_unusable_managed_list_falls_back_to_discovery(self):
         state = {
-            "copilot_static_models": ["system.ai.gemini-3-flash"],
+            "copilot_static_models": ["system.ai.grok-4-7"],
             "copilot_catalog": copilot.catalog_state(catalog(SONNET)),
         }
 
@@ -439,7 +473,7 @@ class TestResolveCopilotModel:
 
     def test_unknown_model_lists_what_is_available(self):
         with pytest.raises(RuntimeError) as error:
-            copilot.resolve_copilot_model("system.ai.gemini-3-flash", self.MODELS)
+            copilot.resolve_copilot_model("system.ai.grok-4-7", self.MODELS)
 
         message = str(error.value)
         assert "Gemini" in message
@@ -481,10 +515,10 @@ class TestLaunchModel:
         assert copilot.launch_model({}, models, managed_list=False).id == "gpt-4o"
 
     def test_an_unavailable_requested_model_warns_and_falls_through(self, capsys):
-        model = copilot.launch_model({}, self.MODELS, requested="system.ai.gemini-3-flash")
+        model = copilot.launch_model({}, self.MODELS, requested="system.ai.grok-4-7")
 
         assert model.id == SONNET
-        assert "gemini-3-flash isn't available in ug copilot" in capsys.readouterr().out
+        assert "grok-4-7 isn't available in ug copilot" in capsys.readouterr().out
 
     def test_default_model_is_quiet(self, capsys):
         assert copilot.default_model({"copilot_default_model": "missing"}) is None
@@ -493,7 +527,7 @@ class TestLaunchModel:
         assert copilot.launch_model({"copilot_models": [GPT]}, self.MODELS).id == GPT
 
     def test_an_unservable_managed_entry_is_skipped_without_a_second_warning(self, capsys):
-        state = {"copilot_static_models": ["system.ai.gemini-3-flash", GPT]}
+        state = {"copilot_static_models": ["system.ai.grok-4-7", GPT]}
 
         assert copilot.launch_model(state, catalog(GPT)).id == GPT
         assert "isn't available" not in capsys.readouterr().out
@@ -1928,12 +1962,12 @@ class TestLaunch:
     def test_warns_about_managed_models_copilot_cannot_use(self, tmp_path, monkeypatch, capsys):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         _stub_launch(monkeypatch)
-        state = {"workspace": WS, "copilot_static_models": [GPT, "system.ai.gemini-3-flash"]}
+        state = {"workspace": WS, "copilot_static_models": [GPT, "system.ai.grok-4-7"]}
 
         with pytest.raises(SystemExit):
             copilot.launch(state, [], options=copilot.LaunchOptions())
 
-        assert "Skipping system.ai.gemini-3-flash" in capsys.readouterr().out
+        assert "Skipping system.ai.grok-4-7" in capsys.readouterr().out
 
     def test_launch_persists_no_state_and_no_token(self, tmp_path, monkeypatch):
         env_path = isolate_copilot_config_paths(monkeypatch, tmp_path)
