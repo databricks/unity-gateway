@@ -35,6 +35,11 @@ mode = os.environ["PATH"].split(os.pathsep)[0].rsplit("-", 1)[1]
 pathlib.Path(sys.argv[0]).with_name("env.json").write_text(json.dumps(dict(os.environ)))
 if mode == "budget":
     sys.exit("Budget 'x' has reached its limit for {workspace}")
+counter = pathlib.Path(sys.argv[0]).with_name("launches")
+launches = int(counter.read_text()) + 1 if counter.exists() else 1
+counter.write_text(str(launches))
+if mode == "busy" or (mode == "flaky" and launches < 3):
+    sys.exit("API Error: 429 REQUEST_LIMIT_EXCEEDED")
 if mode == "broken":
     sys.exit("Error: secret-model failed: system.ai.unreleased-model at {workspace}/x {token}")
 if "calc.py" in " ".join(args):
@@ -54,6 +59,8 @@ print(json.dumps({{"type": "result", "is_error": False, "result": "Canberra"}}))
 def launch(monkeypatch, tmp_path, capsys):
     """Run ``main`` for one or more models with stub executables in the given mode."""
 
+    waits: list[float] = []
+
     def start(mode: str, models: str = "claude-haiku-5-5", login: tuple[int, str] = (200, "{}")):
         binaries = tmp_path / f"bin-{mode}"
         binaries.mkdir()
@@ -68,6 +75,7 @@ def launch(monkeypatch, tmp_path, capsys):
         monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
         monkeypatch.setenv("UCODE_TEST_WORKSPACE", WORKSPACE)
         monkeypatch.setenv("DATABRICKS_BEARER", TOKEN)
+        monkeypatch.setattr(run.time, "sleep", waits.append)
         monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: login)
         output = tmp_path / "out"
         code = run.main(["--harness", "claude", "--output", str(output), "--jobs", "1"])
@@ -78,6 +86,7 @@ def launch(monkeypatch, tmp_path, capsys):
             public += (tmp_path / "summary.md").read_text()
         return code, rows, public, binaries
 
+    start.waits = waits
     return start
 
 
@@ -117,10 +126,31 @@ def test_a_failing_model_is_reported_without_private_details(launch):
 
     assert code == 0
     assert row["status"] == row["checks"]["prompt"] == "FAIL"
-    assert row["attempts"]["prompt"] == 2
+    assert [a["error_class"] for a in row["attempts"]] == ["wrong_result"] * 3
     assert "failed" in row["error_excerpt"]
     for private in (TOKEN, "my-test-workspace", "unreleased"):
         assert private not in public
+
+
+@posix_only
+def test_a_check_is_retried_with_growing_waits_until_it_passes(launch):
+    _, [row], _, _ = launch("flaky")
+
+    prompt = [a for a in row["attempts"] if a["check"] == "prompt"]
+    assert [a["result"] for a in prompt] == ["FAIL", "FAIL", "PASS"]
+    assert [a["error_class"] for a in prompt] == ["rate_limit", "rate_limit", ""]
+    assert row["checks"]["prompt"] == row["checks"]["tool_call"] == "PASS"
+    assert 0 < launch.waits[0] < launch.waits[1]
+
+
+@posix_only
+def test_a_pair_that_is_always_rate_limited_is_not_reported_as_failing(launch):
+    code, [row], _, _ = launch("busy")
+
+    assert row["status"] == row["checks"]["prompt"] == "NOT RUN"
+    assert len(row["attempts"]) == 3
+    assert "Couldn't be tested" in row["reason"]
+    assert code == 1
 
 
 @posix_only
@@ -140,6 +170,39 @@ def test_a_refused_login_stops_before_any_agent_starts(launch):
     assert code == 3 and rows == []
     assert "HTTP 400: Invalid Token" in public and TOKEN not in public
     assert not (binaries / "env.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("code", "output", "expected"),
+    [
+        (124, "", "timeout"),
+        (0, "Sydney", "wrong_result"),
+        (1, "Error: something broke", "wrong_result"),
+        (1, "API Error: 429 slow down", "rate_limit"),
+        (1, "error: unexpected status 503 Service Unavailable", "server_error"),
+        (1, "API Error: 400 unknown field", "rejected"),
+        (1, "error: unexpected status 403 no access to this model", "rejected"),
+        (1, "Error: read ECONNRESET", "network"),
+        (1, "Budget 'x' has reached its limit", "budget"),
+        (1, "wrote 500 lines\nError: crashed", "wrong_result"),
+    ],
+)
+def test_classify(code, output, expected):
+    assert run.classify(code, output) == expected
+
+
+@posix_only
+def test_setup_failures_are_not_blamed_on_the_model(launch, monkeypatch):
+    real = run.run_command
+
+    def fail_setup(argv, *args):
+        return (1, "", "Error: no config") if argv[1] == "configure" else real(argv, *args)
+
+    monkeypatch.setattr(run, "run_command", fail_setup)
+    _, [row], _, _ = launch("works")
+
+    assert row["status"] == "NOT RUN"
+    assert {a["error_class"] for a in row["attempts"]} == {"setup"}
 
 
 def test_model_selection_never_repeats_a_refused_name(capsys):

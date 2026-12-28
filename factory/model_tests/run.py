@@ -41,9 +41,21 @@ CALC_TEST = (
     "assert add(-4, 1) == -3, add(-4, 1)\n"
     'print("calc test ok")\n'
 )
+ATTEMPTS = 3
+# These classes mean the pair couldn't be tested; `rejected` and `wrong_result` mean it failed.
+UNTESTED = {"rate_limit", "server_error", "timeout", "network", "auth", "budget", "setup"}
 BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
-RATE_LIMIT = re.compile(r"\b429\b|REQUEST_LIMIT_EXCEEDED|rate limit", re.I)
-ERROR_LINE = re.compile(r"error|fail|denied|invalid|not found|unknown|unsupported|exceed", re.I)
+RATE_LIMIT = re.compile(r"REQUEST_LIMIT_EXCEEDED|rate.?limit|too many requests", re.I)
+SERVER_ERROR = re.compile(r"overloaded|internal server error|service unavailable|bad gateway", re.I)
+NETWORK_ERROR = re.compile(
+    r"ECONN\w+|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket hang up|fetch failed|network error"
+    r"|connection (?:reset|refused|closed|error)|stream disconnected|name resolution",
+    re.I,
+)
+HTTP_STATUS = re.compile(r"(?:\bHTTP|\bstatus|\bAPI Error)\b[^\d\n]{0,20}([45]\d\d)\b", re.I)
+ERROR_LINE = re.compile(
+    r"error|fail|denied|invalid|not found|unknown|unsupported|exceed|limit|http|status", re.I
+)
 MODEL_NAME = re.compile(
     r"(?:system\.ai\.|databricks-)[\w.-]*\w"
     r"|\b(?:claude|gpt|gemini|glm|kimi|deepseek|llama|meta-llama|qwen|gemma|grok)[\w.]*-[\w.-]*\w",
@@ -110,6 +122,27 @@ def scrub(text: str, workspace: str, token: str, listed: set[str]) -> str:
     )
     text = re.sub(r"(?:/[\w.@+-]+){2,}", "<path>", text)
     return text
+
+
+def classify(code: int, output: str) -> str:
+    """The error class of a failed attempt, from its exit code and output."""
+    if code == 124:
+        return "timeout"
+    if code == 0:
+        return "wrong_result"
+    if BUDGET_ERROR.search(output):
+        return "budget"
+    errors = "\n".join(line for line in output.splitlines() if ERROR_LINE.search(line))
+    statuses = HTTP_STATUS.findall(errors)
+    status = int(statuses[-1]) if statuses else 0
+    if status == 429 or RATE_LIMIT.search(errors):
+        return "rate_limit"
+    if status >= 500 or (not status and SERVER_ERROR.search(errors)):
+        return "server_error"
+    if status:
+        # A 401 or 403 becomes `auth` only if the login itself has stopped working.
+        return "rejected"
+    return "network" if NETWORK_ERROR.search(errors) else "wrong_result"
 
 
 def excerpt(output: str) -> str:
@@ -231,7 +264,13 @@ def fixed(work: Path) -> bool:
 
 class Runner:
     def __init__(
-        self, harness: str, gateway: Gateway, base: Path, listed: set[str], versions: dict
+        self,
+        harness: str,
+        gateway: Gateway,
+        base: Path,
+        listed: set[str],
+        versions: dict,
+        minutes: float = 200,
     ):
         self.harness = harness
         self.gateway = gateway
@@ -242,7 +281,8 @@ class Runner:
         self.stopped = ""
         self.prompt_timeout = 240
         self.task_timeout = 360
-        self.backoff = 60
+        self.waits = (20, 60)
+        self.deadline = time.time() + minutes * 60
 
     def clean(self, text: str) -> str:
         return scrub(text, self.gateway.workspace, self.gateway.token, self.listed)
@@ -260,14 +300,6 @@ class Runner:
             "DATABRICKS_BEARER_COMMAND": f"/bin/cat {self.gateway.token_file}",
             "AI_GATEWAY_REQUEST_TAGS": json.dumps({"ug_factory_case": case_id, "check": check}),
         }
-
-    def check_fatal(self, output: str) -> None:
-        """Stop the run when a failure comes from the login or its budget, not from the model."""
-        if match := BUDGET_ERROR.search(output):
-            line = output[output.rfind("\n", 0, match.start()) + 1 : match.end() + 200]
-            raise StopRun(f"budget error: {self.clean(line.splitlines()[0])[:500]}")
-        if error := self.gateway.login_error():
-            raise StopRun(f"login error: {self.clean(error)}")
 
     def reported_models(self, home: Path) -> list[str]:
         """Model names from the gateway's responses, as Claude Code saved them.
@@ -323,123 +355,131 @@ class Runner:
             "case_id": case_id,
             "started": time.time(),
             "seconds": {},
-            "attempts": {},
+            "attempts": [],
+            "reported_models": [],
         }
-        if self.stopped:
+        try:
+            self._run(model, row)
+        except StopRun as exc:
+            self.stopped = str(exc)
             row["reason"] = self.stopped
-        else:
-            root = Path(tempfile.mkdtemp(prefix="case-", dir=self.base))
-            try:
-                self._run(model, row, root)
-            except StopRun as exc:
-                self.stopped = f"Run stopped: {exc}"
-                row["reason"] = self.stopped
-                if row["checks"]["prompt"] == "PASS":
-                    row["status"] = "PARTIAL"
-            except Exception as exc:  # noqa: BLE001 - one broken case must not lose the others.
-                row.update(
-                    status="NOT RUN",
-                    reason=f"The runner failed ({type(exc).__name__}).",
-                    suspected_layer="test-setup",
-                )
-            finally:
-                row["reported_models"] = self.reported_models(root / "home")
-                shutil.rmtree(root, ignore_errors=True)  # Agent configs can hold a token.
+        except Exception as exc:  # noqa: BLE001 - one broken case must not lose the others.
+            row["reason"] = f"The runner failed ({type(exc).__name__})."
+            row["suspected_layer"] = "test-setup"
+        if row["checks"]["prompt"] == "PASS":
+            row["status"] = "PARTIAL"
         row["ended"] = time.time()
         return row
 
-    def _run(self, model: str, row: dict, root: Path) -> None:
-        home, work = root / "home", root / "work"
-        home.mkdir()
-        work.mkdir()
-        for name, content in self.spec.get("home_files", {}).items():
-            path = home / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
-        (work / "input.txt").write_text(INSTRUCTIONS, encoding="utf-8")
+    def _run(self, model: str, row: dict) -> None:
+        problem = self._check("prompt", QUESTION, model, row)
+        if row["checks"]["prompt"] != "PASS":
+            row["reason"] = problem
+            if row["checks"]["prompt"] == "FAIL":
+                row["status"] = "FAIL"
+                direct = self.direct_call(model)
+                row["suspected_layer"] = "" if direct else "gateway"
+                row["reason"] += (
+                    " A direct call to the gateway worked, so suspect the harness or ug."
+                    if direct
+                    else " A direct call to the gateway failed too."
+                )
+            return
+        problem = self._check("tool_call", TASK, model, row)
+        unverified = "right_model is unverified: CI has no gateway usage records."
+        row["reason"] = f"{problem} {unverified}".strip()
 
+    def _check(self, check: str, prompt: str, model: str, row: dict) -> str:
+        """Try up to three times and stop at the first pass; return what went wrong, if anything."""
+        classes = []
+        for number in range(1, ATTEMPTS + 1):
+            if self.stopped:
+                raise StopRun(self.stopped)
+            if time.time() > self.deadline:
+                if classes:
+                    break
+                return f"{check}: the run's time limit was reached first."
+            attempt = self._attempt(check, prompt, model, row)
+            attempt = {"check": check, "attempt": number, **attempt}
+            row["attempts"].append(attempt)
+            row["seconds"][check] = round(row["seconds"].get(check, 0) + attempt["seconds"], 1)
+            if attempt["result"] == "PASS":
+                row["checks"][check] = "PASS"
+                return ""
+            row["error_excerpt"] = attempt["error_excerpt"]
+            classes.append(attempt["error_class"])
+            if classes[-1] in ("auth", "budget"):
+                raise StopRun(f"Run stopped, {classes[-1]} error: {attempt['error_excerpt']}")
+            if number < ATTEMPTS:
+                wait = self.waits[number - 1]
+                time.sleep(wait * 2 if classes[-1] == "rate_limit" else wait)
+        tried = f"{check}: {len(classes)} attempts, {', '.join(classes)}."
+        if UNTESTED.issuperset(classes):
+            return f"{tried} Couldn't be tested."
+        row["checks"][check] = "FAIL"
+        return tried
+
+    def _attempt(self, check: str, prompt: str, model: str, row: dict) -> dict:
+        """One launch in a fresh home and folder."""
+        root = Path(tempfile.mkdtemp(prefix="case-", dir=self.base))
+        started = time.time()
+        try:
+            home, work = root / "home", root / "work"
+            for name, content in self.spec.get("home_files", {}).items():
+                path = home / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            home.mkdir(exist_ok=True)
+            work.mkdir()
+            for name, content in (
+                ("input.txt", INSTRUCTIONS),
+                ("calc.py", BROKEN),
+                ("test_calc.py", CALC_TEST),
+            ):
+                (work / name).write_text(content, encoding="utf-8")
+            code, output, error_class = self._launch(check, prompt, model, row, home, work)
+            names = {*row["reported_models"], *self.reported_models(home)}
+            row["reported_models"] = sorted(names)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)  # Agent configs can hold a token.
+        return {
+            "result": "FAIL" if error_class else "PASS",
+            "error_class": error_class,
+            "exit_code": code,
+            "started": started,
+            "seconds": round(time.time() - started, 1),
+            "error_excerpt": self.clean(excerpt(output))[:500] if error_class else "",
+        }
+
+    def _launch(
+        self, check: str, prompt: str, model: str, row: dict, home: Path, work: Path
+    ) -> tuple[int, str, str]:
         setup = ["ug", "configure", "--agents", self.harness, "--workspace", self.gateway.workspace]
         setup += ["--skip-validate", "--skip-upgrade", "--disable-databricks-ai-tools"]
-        started = time.time()
         code, out, err = run_command(
             setup, self.environment(home, row["case_id"], "setup"), work, 240
         )
-        row["seconds"]["setup"] = round(time.time() - started, 1)
         if code:
-            self.check_fatal(out + err)
-            row.update(
-                reason=f"`ug configure` failed (exit {code}).",
-                error_excerpt=self.clean(excerpt(err + "\n" + out))[:900],
-                suspected_layer="test-setup",
-            )
-            return
-
-        good, code, output = self._attempt("prompt", QUESTION, model, row, home, work)
-        if not good:
-            why = "timed out" if code == 124 else f"exit {code}" if code else "no correct answer"
-            row["error_excerpt"] = self.clean(excerpt(output))[:900]
-            if code and RATE_LIMIT.search(output):
-                row.update(reason="Rate limited twice.", suspected_layer="gateway")
-                return
-            direct = self.direct_call(model)
-            row["checks"]["prompt"] = row["status"] = "FAIL"
-            row["suspected_layer"] = "" if direct else "gateway"
-            row["reason"] = f"The prompt failed twice through ug ({why}). " + (
-                "A direct call to the gateway worked, so suspect the harness or ug."
-                if direct
-                else "A direct call to the gateway failed too."
-            )
-            return
-        row["checks"]["prompt"] = "PASS"
-
-        good, code, output = self._attempt("tool_call", TASK, model, row, home, work)
-        row["status"] = "PARTIAL"
-        reasons = []
-        if good:
-            row["checks"]["tool_call"] = "PASS"
+            error_class = classify(code, err + "\n" + out)
+            if error_class in ("wrong_result", "rejected"):
+                error_class = "setup"
         else:
-            row["error_excerpt"] = self.clean(excerpt(output))[:900]
-            if code and RATE_LIMIT.search(output):
-                reasons.append("tool_call was rate limited twice")
-            else:
-                row["checks"]["tool_call"] = "FAIL"
-                state = (
-                    "calc.py was fixed but the harness failed"
-                    if fixed(work)
-                    else "calc.py was not fixed"
-                )
-                reasons.append(f"tool_call: {state} (exit {code})")
-        reasons.append("right_model is unverified: CI has no gateway usage records")
-        row["reason"] = "; ".join(reasons) + "."
-
-    def _attempt(
-        self, check: str, prompt: str, model: str, row: dict, home: Path, work: Path
-    ) -> tuple[bool, int, str]:
-        values = {
-            "{workspace}": self.gateway.workspace,
-            "{model}": self.model_argument(model),
-            "{prompt}": prompt,
-        }
-        argv = [values.get(argument, argument) for argument in self.spec["command"]]
-        timeout = self.task_timeout if check == "tool_call" else self.prompt_timeout
-        code, output = 0, ""
-        for attempt in (1, 2):
-            (work / "calc.py").write_text(BROKEN, encoding="utf-8")
-            (work / "test_calc.py").write_text(CALC_TEST, encoding="utf-8")
-            started = time.time()
-            code, out, err = run_command(
-                argv, self.environment(home, row["case_id"], check), work, timeout
-            )
-            row["seconds"][check] = round(row["seconds"].get(check, 0) + time.time() - started, 1)
-            row["attempts"][check] = attempt
-            output = err + "\n" + out
-            if code == 0 and (fixed(work) if check == "tool_call" else answered(out)):
-                return True, code, output
-            if code:
-                self.check_fatal(output)
-            if attempt == 1 and RATE_LIMIT.search(output):
-                time.sleep(self.backoff)
-        return False, code, output
+            values = {
+                "{workspace}": self.gateway.workspace,
+                "{model}": self.model_argument(model),
+                "{prompt}": prompt,
+            }
+            argv = [values.get(argument, argument) for argument in self.spec["command"]]
+            timeout = self.task_timeout if check == "tool_call" else self.prompt_timeout
+            environment = self.environment(home, row["case_id"], check)
+            code, out, err = run_command(argv, environment, work, timeout)
+            passed = code == 0 and (fixed(work) if check == "tool_call" else answered(out))
+            error_class = "" if passed else classify(code, err + "\n" + out)
+        output = err + "\n" + out
+        if error_class and error_class != "budget" and code not in (0, 124):
+            if error := self.gateway.login_error():
+                return code, error, "auth"
+        return code, output, error_class
 
 
 def installed_version(harness: str) -> str:
@@ -472,7 +512,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--harness", required=True, choices=HARNESSES)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--minutes", type=float, default=200, help="start nothing after this")
     args = parser.parse_args(argv)
 
     families = load_models()
@@ -491,7 +532,12 @@ def main(argv: list[str] | None = None) -> int:
             ["git", "rev-parse", "HEAD"], cwd=HERE, capture_output=True, text=True, check=True
         ).stdout.strip()
         runner = Runner(
-            args.harness, gateway, base, listed, {"harness_version": version, "ug_commit": commit}
+            args.harness,
+            gateway,
+            base,
+            listed,
+            {"harness_version": version, "ug_commit": commit},
+            args.minutes,
         )
         rows = []
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:

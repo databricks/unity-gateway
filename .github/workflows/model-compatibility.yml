@@ -27,7 +27,8 @@ jobs:
     name: Models
     # Codex's sandbox needs user namespaces, which newer Ubuntu images restrict.
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    # The runner starts nothing after 200 minutes, so a run ends well before the next one 6 hours on.
+    timeout-minutes: 240
     env:
       UV_INDEX_URL: https://pypi.org/simple
       HARNESS: ${{ inputs.harness }}

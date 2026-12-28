@@ -16,7 +16,8 @@ Then download the results:
 
 ## Checks
 
-Each model runs in a fresh home and folder, and a failed check is retried once.
+Each check gets up to three attempts, with a growing wait between them, and stops at the first pass.
+Every attempt starts from a fresh home and folder.
 
 - `prompt`: a short question gets the right answer.
 - `tool_call`: the agent reads `input.txt`, fixes `calc.py` and runs its test. The runner judges the
@@ -25,6 +26,20 @@ Each model runs in a fresh home and folder, and a failed check is retried once.
   in a response may only repeat the requested one. Claude Code's saved response names are recorded in
   `reported_models` as a hint. A pair that works is therefore `PARTIAL`, never `PASS`.
 - `multi_turn` and `streaming` aren't covered yet.
+
+### Failed attempts
+
+Each row lists its `attempts`: `check`, `attempt`, `result`, `error_class`, `exit_code`, `started`,
+`seconds` and `error_excerpt`.
+
+- The pair couldn't be tested: `rate_limit`, `server_error`, `timeout`, `network`, `auth`, `budget`,
+  `setup`.
+- The pair failed: `rejected` (the gateway refused the request itself) and `wrong_result` (a wrong
+  answer, an unfixed bug, or an agent that failed without a recognized error).
+
+A check is `FAIL` if no attempt passed and at least one was `rejected` or `wrong_result`. If every
+attempt was in the first group it stays `NOT RUN`. An `auth` or `budget` error isn't retried and
+stops the run.
 
 A failing model is a result, so it doesn't fail the job. The job fails when the login or its budget
 stops working, or when nothing could be tested.
