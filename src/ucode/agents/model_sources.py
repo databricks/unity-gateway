@@ -5,6 +5,7 @@ from collections.abc import Callable
 from ucode.agents.copilot import build_copilot_catalog
 from ucode.databricks import (
     get_model_provider_service,
+    is_agent_model,
     list_anthropic_provider_models,
     list_anthropic_schema_models,
     list_codex_provider_models,
@@ -23,9 +24,10 @@ def _copilot_schema_models(workspace: str, token: str, schema: str) -> tuple[lis
 def _opencode_schema_models(
     workspace: str, token: str, schema: str
 ) -> tuple[list[str], str | None]:
-    # Every model the schema lists, as discovery does; the provider buckets drop what they can't route.
+    # Every agent model the schema lists, as discovery does; the provider buckets drop what they
+    # can't route.
     entries, reason = list_model_service_entries(workspace, token, parent_schema=schema)
-    return [entry.id for entry in entries], reason
+    return [entry.id for entry in entries if is_agent_model(entry.id)], reason
 
 
 SCHEMA_MODEL_CATALOGS: dict[str, Callable[[str, str, str], tuple[list[str], str | None]]] = {

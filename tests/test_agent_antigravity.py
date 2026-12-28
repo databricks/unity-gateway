@@ -22,6 +22,7 @@ GEMINI_MODELS = [
     "system.ai.gemini-3-1-pro",
     "system.ai.gemini-3-flash",
     "system.ai.gemini-3-pro-image",
+    "system.ai.gemini-nano-banana-2-1",
 ]
 
 

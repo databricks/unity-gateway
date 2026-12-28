@@ -50,7 +50,7 @@ from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
 )
 from ucode.custom_oauth import launch_token
-from ucode.databricks import bare_model_name
+from ucode.databricks import bare_model_name, is_agent_model
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import get_provider_service, mark_tool_managed, save_state, set_provider_service
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
@@ -132,8 +132,6 @@ _PREVIEW_NAMES = {
     "gemini-3.1-flash-lite": "gemini-3.1-flash-lite-preview",
     "gemini-3.1-pro": "gemini-3.1-pro-preview",
 }
-# Image-generation endpoints can't drive an agent session.
-_NON_AGENT_MODEL_MARKERS = ("-image",)
 _DOTTED_VERSION = re.compile(r"(?<=\d)-(?=\d)")
 _MODEL_PATH = re.compile(r"^(?P<prefix>/ai-gateway/gemini/v1beta/models/)(?P<model>[^/:?]+)")
 
@@ -203,7 +201,8 @@ def agy_model_name(model: str) -> str:
 
 
 def _is_agent_model(model: str) -> bool:
-    return "gemini-" in model and not any(m in model for m in _NON_AGENT_MODEL_MARKERS)
+    # Discovery leaves these out too, but state saved by an earlier ug may still list them.
+    return "gemini-" in model and is_agent_model(model)
 
 
 def model_catalog(state: dict, provider: str | None = None) -> dict[str, str]:

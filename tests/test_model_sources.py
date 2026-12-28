@@ -141,6 +141,8 @@ class TestOpenCodeFamilySchemaWildcards:
         entries = [
             db_mod.ModelServiceEntry("main.default.claude-sonnet-5-5"),
             db_mod.ModelServiceEntry("main.default.gpt-5-5"),
+            db_mod.ModelServiceEntry("main.default.gemini-3-1-flash-image"),
+            db_mod.ModelServiceEntry("main.default.gemini-embedding-001"),
         ]
         seen = []
 

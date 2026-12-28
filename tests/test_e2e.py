@@ -619,8 +619,6 @@ E2E_MODEL_SKIP_HARNESSES: dict[str, frozenset[str]] = {
     # These Gemini endpoints hang OpenCode well past its E2E timeout.
     "gemini-3-1-flash-lite": frozenset({"opencode"}),
     "gemini-3-7-flash": frozenset({"opencode"}),
-    # Image-only Gemini endpoints reject function calling, which Pi's launch smoke requires.
-    "flash-lite-image": frozenset({"pi"}),
     # These endpoints do not support Copilot's MLflow chat route.
     "-codex": frozenset({"copilot"}),
     "gpt-5-5": frozenset({"copilot"}),
@@ -671,11 +669,7 @@ def _claude_launch_models(state: dict) -> list[tuple[str, str]]:
 
 
 def _gemini_launch_models(state: dict) -> list[str]:
-    models: list = state.get("gemini_models") or []
-    # Image-only models can't serve Gemini CLI's tool calls.
-    if os.name == "nt":
-        models = [m for m in models if not m.endswith("-image")]
-    return models
+    return state.get("gemini_models") or []
 
 
 def _opencode_launch_models(state: dict) -> list[tuple[str, str]]:
