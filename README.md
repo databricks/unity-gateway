@@ -204,6 +204,11 @@ built-in `web_search` for that launch, because Bedrock's Responses API rejects i
 `system.ai.web_search` MCP service instead. Nothing is added if that service is already configured
 for Codex. Bedrock Mantle and other providers keep the built-in tool.
 
+`ug codex --model system.ai.claude-...` runs Codex on a Databricks-hosted Claude model. For that session,
+ug uses the gateway's unified Responses route, turns off Codex's built-in `web_search` (that route rejects
+it for Claude) and limits `/model` to Claude models. To change to a GPT or other model, start a new session.
+Pass the same `--model` when you resume a Claude session.
+
 Without a managed workspace config, `ug claude` automatically discovers gateway
 models for Claude Code's `/model` picker. Discovery defaults to `system.ai` when
 no provider or model location is selected. Use `--provider` or `--model-location`

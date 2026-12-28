@@ -144,7 +144,13 @@ from ucode.state import (
 )
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import published_agent_config_headers_warning, ug_headers
-from ucode.ui import print_note, print_success, print_warning, print_warning_err
+from ucode.ui import (
+    print_important,
+    print_note,
+    print_success,
+    print_warning,
+    print_warning_err,
+)
 from ucode.workspace import (
     mcp_entry_matches_workspace,
     pin,
@@ -153,7 +159,7 @@ from ucode.workspace import (
 )
 from ucode.workspace_key import workspace_key
 
-from .args import CodexConfigCatalog, LaunchOptions
+from .args import CodexConfigCatalog, LaunchOptions, explicit_model_arg_value
 from .codex_catalog import (
     CodexNotInstalledError,
     enable_desktop_collaboration,
@@ -2211,6 +2217,9 @@ def managed_mcp_entries_present() -> bool:
     return present
 
 
+# The gateway serves Databricks-hosted Claude through its unified Responses route, not Codex's own.
+_CLAUDE_MODEL_PREFIX = "system.ai.claude-"
+
 WEB_SEARCH_MCP_SERVICE = "system.ai.web_search"
 WEB_SEARCH_MCP_NAME = WEB_SEARCH_MCP_SERVICE.replace(".", "-")  # same name `ug mcp add` registers
 # Bedrock's runtime Responses API rejects Codex's built-in web_search tool and the stream dies before
@@ -2256,6 +2265,65 @@ def _bedrock_runtime_web_search_overlay(
         )
         overlay[MANAGED_MCP_CONFIG_KEY] = {WEB_SEARCH_MCP_NAME: managed_mcp_entry(argv)}
     return overlay
+
+
+def _launch_model(tool_args: list[str], profile_doc: dict) -> str | None:
+    """The model this launch starts on: ``--model``, ``-c model=``, ug's profile, then Codex's own
+    config, where choosing a default in ``/model`` saves it."""
+    if model := explicit_model_arg_value(tool_args):
+        return model
+    found, value = _codex_config_override(tool_args, "model", stop_at_separator=True)
+    if found and value:
+        return value.strip().strip("\"'")
+    model = profile_doc.get("model") or read_toml_safe(user_mcp_config_path()).get("model")
+    return model if isinstance(model, str) else None
+
+
+def _claude_catalog(profile_doc: dict, workspace: str, token: str, model: str) -> dict:
+    """A Codex model list holding only Claude models, so ``/model`` can't leave the route."""
+    static_list = profile_doc.get("model_catalog_json")
+    entries = []
+    if isinstance(static_list, str):
+        entries = read_json_safe(Path(static_list)).get("models") or []
+        entries = [m for m in entries if str(m.get("slug")).startswith(_CLAUDE_MODEL_PREFIX)]
+    if not any(m.get("slug") == model for m in entries):
+        names, _ = databricks.discover_claude_models_unbucketed(workspace, token)
+        names = [name for name in names if name.startswith(_CLAUDE_MODEL_PREFIX)]
+        entries = prepare_codex_catalog(SPEC["binary"], [model, *names])["models"]
+    # The gateway returns Claude's `apply_patch` calls as plain function calls, which Codex aborts.
+    # Without the tool, Claude edits files through the shell.
+    return {"models": [{**entry, "apply_patch_tool_type": None} for entry in entries]}
+
+
+def _use_claude_route(
+    profile_doc: dict, workspace: str, token: str, tool_args: list[str], model: str
+) -> None:
+    """Point this launch at the gateway route that serves Claude. Nothing is saved.
+
+    The route covers the whole session and doesn't resolve Codex's GPT names, so the session's
+    model list holds only Claude models."""
+    if _requirements_locks_provider():
+        print_warning_err(
+            f"This machine's managed Codex settings fix the gateway route, so {model} can't be "
+            "used in Codex here. Choose another model or contact your administrator."
+        )
+        return
+    provider_block = profile_doc["model_providers"][profile_doc["model_provider"]]
+    provider_block["base_url"] = f"{workspace.rstrip('/')}/ai-gateway/mlflow/v1"
+    profile_doc["web_search"] = "disabled"  # The gateway's Claude translation rejects this tool.
+    print_important(
+        "Codex's built-in web search is off for this session: it isn't available with Claude models."
+    )
+    if _catalog_supplied_below_launch(tool_args):
+        return
+    try:
+        catalog = _claude_catalog(profile_doc, workspace, token, model)
+        path = _model_catalog_path(workspace, "claude")
+        _write_model_catalog(path, catalog)
+    except RuntimeError as exc:
+        print_warning_err(f"Could not list Claude models in Codex's /model menu: {exc}")
+        return
+    profile_doc["model_catalog_json"] = str(path)
 
 
 def default_model(state: dict) -> str | None:
@@ -3301,6 +3369,15 @@ def launch(
             managed_hooks=options.codex_managed_hooks,
         )
         return
+    launch_model = _launch_model(tool_args, profile_doc)
+    if (
+        workspace
+        and token
+        and launch_model
+        and launch_model.startswith(_CLAUDE_MODEL_PREFIX)
+        and not (provider or parent_schema or relayed or updating)
+    ):
+        _use_claude_route(profile_doc, workspace, token, tool_args, launch_model)
     relay = None
     if relayed and workspace and not updating:
         if not state.get("_codex_launch_login_checked"):

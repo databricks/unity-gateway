@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from utils.constants import CODEX_TEST_MODEL
+from utils.constants import CLAUDE_TEST_MODEL, CODEX_TEST_MODEL
 from utils.evidence import FileTask, assert_completed_task_model
 
 pytestmark = [pytest.mark.live, pytest.mark.codex]
@@ -162,6 +162,35 @@ def test_ug_codex_headless_explicit_model_bypasses_routing(
     )
     task.assert_headless_answer("codex", result)
     assert_completed_task_model(session, "codex", task.value, model)
+    session.assert_not_routed()
+
+
+def test_ug_codex_headless_claude_model(live_session, workspace):
+    """Scenario: run Codex on a Databricks-hosted Claude model.
+
+    Expected: the real agent completes the file task on that model, and ug says that Codex's
+    web search is off without writing to the JSONL stdout.
+    """
+    session = live_session
+    session.choose_codex_windows_sandbox()
+    task = FileTask(session)
+    result = session.run(
+        "codex",
+        "--workspace",
+        workspace,
+        "--",
+        "exec",
+        "--skip-git-repo-check",
+        "--json",
+        "--model",
+        CLAUDE_TEST_MODEL,
+        task.prompt,
+        timeout=180,
+    )
+    assert all(isinstance(json.loads(line), dict) for line in result.stdout.splitlines())
+    assert "web search is off" in " ".join(result.stderr.split())
+    task.assert_headless_answer("codex", result)
+    assert_completed_task_model(session, "codex", task.value, CLAUDE_TEST_MODEL)
     session.assert_not_routed()
 
 

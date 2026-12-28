@@ -1947,6 +1947,109 @@ class TestCodexLaunch:
         )
         assert 'Databricks-Model-Provider-Service = "main.default.openai"' in provider_arg
 
+    def _launch_model(self, tmp_path, monkeypatch, tool_args, *, state=None, locked=False):
+        """Launch with fake Claude discovery; return the ``-c`` overrides and forwarded args."""
+        launches = self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", tmp_path / "catalog.json")
+        monkeypatch.setattr(codex, "_requirements_locks_provider", lambda: locked)
+        monkeypatch.setattr(
+            codex.databricks,
+            "discover_claude_models_unbucketed",
+            lambda workspace, token: (
+                ["system.ai.claude-opus-9", "system.ai.claude-haiku-9"],
+                None,
+            ),
+        )
+        monkeypatch.setattr(
+            codex,
+            "prepare_codex_catalog",
+            lambda binary, names: {
+                "models": [
+                    {"slug": n, "apply_patch_tool_type": "freeform"} for n in dict.fromkeys(names)
+                ]
+            },
+        )
+        codex.launch({"workspace": WS, **(state or {})}, tool_args, options=LaunchOptions())
+        return launches[0]
+
+    @pytest.mark.parametrize(
+        "tool_args",
+        [
+            ["--model", "system.ai.claude-opus-9"],
+            ["exec", "--model=system.ai.claude-opus-9", "hi"],
+            ["exec", "-c", 'model="system.ai.claude-opus-9"', "hi"],
+        ],
+        ids=["tui", "exec", "config-override"],
+    )
+    def test_claude_model_uses_the_unified_responses_route(
+        self, tmp_path, monkeypatch, capsys, tool_args
+    ):
+        args = self._launch_model(tmp_path, monkeypatch, tool_args)
+
+        provider = next(a for a in args if a.startswith("model_providers.Databricks="))
+        assert f'base_url = "{WS}/ai-gateway/mlflow/v1"' in provider
+        assert 'web_search="disabled"' in args
+        output = capsys.readouterr()
+        assert "web search is off" in " ".join((output.out + output.err).split())
+        assert args[-len(tool_args) :] == tool_args
+        # Launch-only: the saved profile keeps Codex's own route.
+        saved = read_toml_safe(codex.CODEX_CONFIG_PATH)
+        assert "web_search" not in saved
+        assert "/ai-gateway/mlflow/v1" not in codex.CODEX_CONFIG_PATH.read_text()
+
+    def test_claude_default_saved_by_codex_uses_the_unified_responses_route(
+        self, tmp_path, monkeypatch
+    ):
+        (tmp_path / "user.config.toml").write_text('model = "system.ai.claude-opus-9"\n')
+
+        args = self._launch_model(tmp_path, monkeypatch, [])
+
+        assert any(f'base_url = "{WS}/ai-gateway/mlflow/v1"' in a for a in args)
+        assert not any(
+            "/ai-gateway/mlflow/v1" in a
+            for a in self._launch_model(tmp_path, monkeypatch, ["--model", "gpt-5.5"])
+        )
+
+    def test_claude_session_lists_only_claude_models(self, tmp_path, monkeypatch):
+        args = self._launch_model(tmp_path, monkeypatch, ["--model", "system.ai.claude-haiku-9"])
+
+        value = next(a for a in args if a.startswith("model_catalog_json=")).partition("=")[2]
+        models = json.loads(Path(json.loads(value)).read_text())["models"]
+        assert [m["slug"] for m in models] == [
+            "system.ai.claude-haiku-9",
+            "system.ai.claude-opus-9",
+        ]
+        # Codex aborts the `apply_patch` calls the gateway returns for Claude.
+        assert all(m["apply_patch_tool_type"] is None for m in models)
+        assert "model_catalog_json" not in read_toml_safe(codex.CODEX_CONFIG_PATH)
+
+    @pytest.mark.parametrize(
+        ("tool_args", "state"),
+        [
+            ([], None),
+            (["--model", "gpt-5.5"], None),
+            (["--model", "system.ai.glm-5-4"], None),
+            (["--model", "main.default.claude"], None),
+            (["exec", "--", "--model=system.ai.claude-opus-9"], None),
+        ],
+        ids=["default", "gpt", "oss", "custom-service", "prompt-text"],
+    )
+    def test_other_models_keep_the_codex_route(self, tmp_path, monkeypatch, tool_args, state):
+        args = self._launch_model(tmp_path, monkeypatch, tool_args, state=state)
+
+        assert not any("/ai-gateway/mlflow/v1" in a for a in args)
+        assert not any(a.startswith(("web_search=", "model_catalog_json=")) for a in args)
+
+    def test_claude_model_warns_when_managed_settings_lock_the_route(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        args = self._launch_model(
+            tmp_path, monkeypatch, ["--model", "system.ai.claude-opus-9"], locked=True
+        )
+
+        assert not any("/ai-gateway/mlflow/v1" in a for a in args)
+        assert "can't be used in Codex here" in " ".join(capsys.readouterr().err.split())
+
     def _launch_with_provider_type(self, tmp_path, monkeypatch, provider_type, state=None):
         launches = self._patch(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", tmp_path / "app-catalog.json")

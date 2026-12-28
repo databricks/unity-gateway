@@ -1149,6 +1149,10 @@ entry across repeated bootstrap. It does not establish a live Windows launch.
 The live Claude/Codex headless prompt-argument and stdin journeys require raw stdout to parse
 as JSON/JSONL, without discarding non-JSON lines before checking the completed file task.
 
+`test_ug_codex_headless_claude_model` runs a Codex file task on a Databricks-hosted Claude model and
+requires the completed turn to use it. Interactive use, `/model`, MCP tools and parallel tool calls on
+Claude models have no automated live coverage.
+
 The Claude explicit-model journey covers both `--model VALUE` and `--model=VALUE`
 before and after ug's separator, with no workspace policy. It requires a completed
 file task, the requested model with output tokens in JSON `modelUsage`, and no routing
