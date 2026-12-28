@@ -1091,14 +1091,14 @@ def configure_shared_state(
             )
         elif want_antigravity and state.get(antigravity_agent.LISTED_MODELS_STATE_KEY):
             print_warning(
-                f"Antigravity model discovery failed ({ms_reason}); "
+                f"Antigravity model discovery failed ({escape(str(ms_reason))}); "
                 "using the non-Gemini models found last time."
             )
         if want_copilot and copilot_models is not None:
             state[copilot_agent.CATALOG_STATE_KEY] = copilot_agent.catalog_state(copilot_models)
         elif want_copilot and state.get(copilot_agent.CATALOG_STATE_KEY):
             print_warning(
-                f"Copilot model discovery failed ({copilot_reason}); "
+                f"Copilot model discovery failed ({escape(str(copilot_reason))}); "
                 "using the models found last time."
             )
         if fetch_all or "opencode" in tools or "kilo" in tools:
