@@ -101,6 +101,34 @@ class TestSpinner:
         assert output.getvalue() == "operation output"
 
 
+class TestMessagesWithStrayMarkup:
+    @pytest.mark.parametrize(
+        "show",
+        [
+            ui_mod.print_err,
+            ui_mod.print_heading,
+            ui_mod.print_note,
+            ui_mod.print_section,
+            ui_mod.print_success,
+            ui_mod.print_warning,
+            ui_mod.print_warning_err,
+            ui_mod.print_warning_panel,
+            lambda text: ui_mod.print_kv("Reason", text),
+            lambda text: ui_mod.print_panel("Title", [text]),
+        ],
+    )
+    def test_error_text_rich_cannot_parse_is_printed_as_it_is(self, capsys, show):
+        show("HTTP 500 [/x]")
+
+        captured = capsys.readouterr()
+        assert "HTTP 500 [/x]" in captured.out + captured.err
+
+    def test_valid_markup_still_renders(self, capsys):
+        ui_mod.print_warning("run [bold]ug configure[/bold]")
+
+        assert capsys.readouterr().out == "! run ug configure\n"
+
+
 class TestPrintSuccess:
     @pytest.mark.parametrize(
         ("encoding", "expected_marker"),

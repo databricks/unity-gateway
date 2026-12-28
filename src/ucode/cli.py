@@ -2335,16 +2335,14 @@ def _live_status_managed_state(state: dict, cached: dict | None) -> tuple[dict |
             token = get_databricks_token(workspace, profile)
             raw, reason = get_managed_config(workspace, token)
     except RuntimeError as exc:
-        print_warning(
-            f"Live managed configuration failed ({escape(str(exc))}); showing cached configuration."
-        )
+        print_warning(f"Live managed configuration failed ({exc}); showing cached configuration.")
         return cached, "cached"
 
     if reason is not None:
         if "feature_disabled" in reason.lower():
             return None, "live"
         print_warning(
-            f"Live managed configuration failed ({escape(reason)}); showing cached configuration."
+            f"Live managed configuration failed ({reason}); showing cached configuration."
         )
         return cached, "cached"
     return (normalize_managed_config(raw) if raw is not None else None), "live"
@@ -5025,7 +5023,7 @@ def _fetch_budget_recommendation(state: dict, managed: dict | None) -> dict | No
             reason = str(exc)
     if reason is not None and not reason.startswith("HTTP 404"):
         print_warning(
-            f"Could not check your budget ({escape(reason)}); "
+            f"Could not check your budget ({reason}); "
             "using the default model from your workspace's config."
         )
     return recommendation
