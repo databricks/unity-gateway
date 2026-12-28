@@ -129,6 +129,14 @@ model for one launch. OpenCode's `provider/model` form is also accepted.
 Unknown Databricks models produce an error; this option does not add models
 to discovery or change ug's saved default. `ug kilo --model` works the same way.
 
+Pi offers GPT (including gpt-oss), Gemini, Kimi, GLM and DeepSeek models, and the newest Claude model
+of each family. `ug pi --model system.ai.<name>` also accepts any other live chat model, such as an
+older Claude, for that launch only. An accepted model can still refuse Pi's requests, for example if
+it allows fewer output tokens than Pi asks for. When the managed config sets Pi's legacy `models`
+key, Pi offers only those models, including several Claude models of one family, and `--model` can't
+add another: Pi reports it as not found. If Pi can't use any model in that list, it falls back to the
+models ug discovers, and `--model` works as usual.
+
 OpenCode and Kilo list the newest Claude model of each family, plus GPT, Gemini, GLM, Kimi, DeepSeek,
 Amazon Ergo and Grok models.
 
