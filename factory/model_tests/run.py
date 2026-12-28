@@ -42,19 +42,37 @@ CALC_TEST = (
     'print("calc test ok")\n'
 )
 ATTEMPTS = 3
-# These classes mean the pair couldn't be tested; `rejected` and `wrong_result` mean it failed.
-UNTESTED = {"rate_limit", "server_error", "timeout", "network", "auth", "budget", "setup"}
+# Causes outside the harness/model pair, so the pair counts as untested rather than failing. The
+# report script reads these names, and `rejection` and `wrong result`, from each try's `kind`.
+UNTESTED = {
+    "rate limit",
+    "server error",
+    "timeout",
+    "network",
+    "login",
+    "budget",
+    "install",
+}
 BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
 RATE_LIMIT = re.compile(r"REQUEST_LIMIT_EXCEEDED|rate.?limit|too many requests", re.I)
-SERVER_ERROR = re.compile(r"overloaded|internal server error|service unavailable|bad gateway", re.I)
+SERVER_ERROR = re.compile(
+    r"INTERNAL_ERROR|TEMPORARILY_UNAVAILABLE|overloaded|internal server error"
+    r"|service unavailable|bad gateway",
+    re.I,
+)
+TIMEOUT = re.compile(r"timed? ?out|DEADLINE_EXCEEDED", re.I)
 NETWORK_ERROR = re.compile(
-    r"ECONN\w+|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket hang up|fetch failed|network error"
+    r"ECONN\w+|ENOTFOUND|EAI_AGAIN|getaddrinfo|socket hang up|fetch failed|network error"
     r"|connection (?:reset|refused|closed|error)|stream disconnected|name resolution",
     re.I,
 )
-HTTP_STATUS = re.compile(r"(?:\bHTTP|\bstatus|\bAPI Error)\b[^\d\n]{0,20}([45]\d\d)\b", re.I)
+REJECTION = re.compile(r"BAD_REQUEST|INVALID_PARAMETER_VALUE", re.I)
+HTTP_STATUS = re.compile(
+    r"(?:\bHTTP|\bstatus|\bAPI Error|\\?\"code\\?\")[^\d\n]{0,20}([45]\d\d)\b", re.I
+)
 ERROR_LINE = re.compile(
-    r"error|fail|denied|invalid|not found|unknown|unsupported|exceed|limit|http|status", re.I
+    r"error|fail|denied|invalid|not found|unknown|unsupported|exceed|limit|http|status|time.?out|unavailable",
+    re.I,
 )
 MODEL_NAME = re.compile(
     r"(?:system\.ai\.|databricks-)[\w.-]*\w"
@@ -125,24 +143,26 @@ def scrub(text: str, workspace: str, token: str, listed: set[str]) -> str:
 
 
 def classify(code: int, output: str) -> str:
-    """The error class of a failed attempt, from its exit code and output."""
+    """Why an attempt didn't pass, from its exit code and error lines."""
     if code == 124:
         return "timeout"
     if code == 0:
-        return "wrong_result"
+        return "wrong result"
     if BUDGET_ERROR.search(output):
         return "budget"
     errors = "\n".join(line for line in output.splitlines() if ERROR_LINE.search(line))
     statuses = HTTP_STATUS.findall(errors)
     status = int(statuses[-1]) if statuses else 0
     if status == 429 or RATE_LIMIT.search(errors):
-        return "rate_limit"
+        return "rate limit"
     if status >= 500 or (not status and SERVER_ERROR.search(errors)):
-        return "server_error"
-    if status:
-        # A 401 or 403 becomes `auth` only if the login itself has stopped working.
-        return "rejected"
-    return "network" if NETWORK_ERROR.search(errors) else "wrong_result"
+        return "server error"
+    if status or REJECTION.search(errors):
+        # A 401 or 403 becomes `login` only if the login itself has stopped working.
+        return "rejection"
+    if TIMEOUT.search(errors):
+        return "timeout"
+    return "network" if NETWORK_ERROR.search(errors) else "wrong result"
 
 
 def excerpt(output: str) -> str:
@@ -355,7 +375,7 @@ class Runner:
             "case_id": case_id,
             "started": time.time(),
             "seconds": {},
-            "attempts": [],
+            "tries": {"prompt": [], "tool_call": []},
             "reported_models": [],
         }
         try:
@@ -391,30 +411,30 @@ class Runner:
 
     def _check(self, check: str, prompt: str, model: str, row: dict) -> str:
         """Try up to three times and stop at the first pass; return what went wrong, if anything."""
-        classes = []
-        for number in range(1, ATTEMPTS + 1):
+        kinds: list[str] = []
+        for number in range(ATTEMPTS):
             if self.stopped:
                 raise StopRun(self.stopped)
             if time.time() > self.deadline:
-                if classes:
+                if kinds:
                     break
                 return f"{check}: the run's time limit was reached first."
             attempt = self._attempt(check, prompt, model, row)
-            attempt = {"check": check, "attempt": number, **attempt}
-            row["attempts"].append(attempt)
+            row["tries"][check].append(attempt)
             row["seconds"][check] = round(row["seconds"].get(check, 0) + attempt["seconds"], 1)
-            if attempt["result"] == "PASS":
+            if attempt["outcome"] == "pass":
                 row["checks"][check] = "PASS"
                 return ""
-            row["error_excerpt"] = attempt["error_excerpt"]
-            classes.append(attempt["error_class"])
-            if classes[-1] in ("auth", "budget"):
-                raise StopRun(f"Run stopped, {classes[-1]} error: {attempt['error_excerpt']}")
-            if number < ATTEMPTS:
-                wait = self.waits[number - 1]
-                time.sleep(wait * 2 if classes[-1] == "rate_limit" else wait)
-        tried = f"{check}: {len(classes)} attempts, {', '.join(classes)}."
-        if UNTESTED.issuperset(classes):
+            row["error_excerpt"] = attempt["error"]
+            kinds.append(attempt["kind"])
+            if kinds[-1] in ("login", "budget"):
+                raise StopRun(f"Run stopped, {kinds[-1]} error: {attempt['error']}")
+            if number < ATTEMPTS - 1:
+                wait = self.waits[number]
+                time.sleep(wait * 2 if kinds[-1] == "rate limit" else wait)
+        tried = f"{check}: {len(kinds)} tries, {', '.join(kinds)}."
+        # A mix of real failures and outside causes proves nothing either way.
+        if UNTESTED.intersection(kinds):
             return f"{tried} Couldn't be tested."
         row["checks"][check] = "FAIL"
         return tried
@@ -437,19 +457,22 @@ class Runner:
                 ("test_calc.py", CALC_TEST),
             ):
                 (work / name).write_text(content, encoding="utf-8")
-            code, output, error_class = self._launch(check, prompt, model, row, home, work)
+            code, output, kind = self._launch(check, prompt, model, row, home, work)
             names = {*row["reported_models"], *self.reported_models(home)}
             row["reported_models"] = sorted(names)
         finally:
             shutil.rmtree(root, ignore_errors=True)  # Agent configs can hold a token.
-        return {
-            "result": "FAIL" if error_class else "PASS",
-            "error_class": error_class,
-            "exit_code": code,
+        attempt = {
+            "outcome": "pass",
             "started": started,
             "seconds": round(time.time() - started, 1),
-            "error_excerpt": self.clean(excerpt(output))[:500] if error_class else "",
+            "exit_code": code,
         }
+        if kind:
+            attempt["outcome"] = "untested" if kind in UNTESTED else "fail"
+            attempt["kind"] = kind
+            attempt["error"] = self.clean(excerpt(output))[:900]
+        return attempt
 
     def _launch(
         self, check: str, prompt: str, model: str, row: dict, home: Path, work: Path
@@ -460,9 +483,9 @@ class Runner:
             setup, self.environment(home, row["case_id"], "setup"), work, 240
         )
         if code:
-            error_class = classify(code, err + "\n" + out)
-            if error_class in ("wrong_result", "rejected"):
-                error_class = "setup"
+            kind = classify(code, err + "\n" + out)
+            if kind in ("wrong result", "rejection"):
+                kind = "install"
         else:
             values = {
                 "{workspace}": self.gateway.workspace,
@@ -474,12 +497,12 @@ class Runner:
             environment = self.environment(home, row["case_id"], check)
             code, out, err = run_command(argv, environment, work, timeout)
             passed = code == 0 and (fixed(work) if check == "tool_call" else answered(out))
-            error_class = "" if passed else classify(code, err + "\n" + out)
+            kind = "" if passed else classify(code, err + "\n" + out)
         output = err + "\n" + out
-        if error_class and error_class != "budget" and code not in (0, 124):
+        if kind and kind != "budget" and code not in (0, 124):
             if error := self.gateway.login_error():
-                return code, error, "auth"
-        return code, output, error_class
+                return code, error, "login"
+        return code, output, kind
 
 
 def installed_version(harness: str) -> str:
@@ -488,6 +511,11 @@ def installed_version(harness: str) -> str:
     if match is None:
         raise SystemExit(f"Could not read the {harness} version.")
     return match.group(0)
+
+
+def untestable(row: dict) -> bool:
+    tries = row["tries"]["prompt"]
+    return row["status"] == "NOT RUN" and all(one.get("kind") == "install" for one in tries)
 
 
 def summary(rows: list[dict]) -> str:
@@ -562,8 +590,8 @@ def main(argv: list[str] | None = None) -> int:
     if runner.stopped:
         print(f"::error::{runner.stopped}")
         return 3
-    if all(row["status"] == "NOT RUN" for row in rows):
-        print("::error::No model could be tested.")
+    if all(untestable(row) for row in rows):
+        print("::error::The test setup is broken: no model got as far as a launch.")
         return 1
     # A model that fails is a result, not a broken job.
     return 0

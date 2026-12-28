@@ -126,7 +126,7 @@ def test_a_failing_model_is_reported_without_private_details(launch):
 
     assert code == 0
     assert row["status"] == row["checks"]["prompt"] == "FAIL"
-    assert [a["error_class"] for a in row["attempts"]] == ["wrong_result"] * 3
+    assert [a["kind"] for a in row["tries"]["prompt"]] == ["wrong result"] * 3
     assert "failed" in row["error_excerpt"]
     for private in (TOKEN, "my-test-workspace", "unreleased"):
         assert private not in public
@@ -136,9 +136,9 @@ def test_a_failing_model_is_reported_without_private_details(launch):
 def test_a_check_is_retried_with_growing_waits_until_it_passes(launch):
     _, [row], _, _ = launch("flaky")
 
-    prompt = [a for a in row["attempts"] if a["check"] == "prompt"]
-    assert [a["result"] for a in prompt] == ["FAIL", "FAIL", "PASS"]
-    assert [a["error_class"] for a in prompt] == ["rate_limit", "rate_limit", ""]
+    prompt = row["tries"]["prompt"]
+    assert [a["outcome"] for a in prompt] == ["untested", "untested", "pass"]
+    assert [a.get("kind") for a in prompt] == ["rate limit", "rate limit", None]
     assert row["checks"]["prompt"] == row["checks"]["tool_call"] == "PASS"
     assert 0 < launch.waits[0] < launch.waits[1]
 
@@ -148,9 +148,19 @@ def test_a_pair_that_is_always_rate_limited_is_not_reported_as_failing(launch):
     code, [row], _, _ = launch("busy")
 
     assert row["status"] == row["checks"]["prompt"] == "NOT RUN"
-    assert len(row["attempts"]) == 3
+    assert len(row["tries"]["prompt"]) == 3 and row["tries"]["tool_call"] == []
     assert "Couldn't be tested" in row["reason"]
-    assert code == 1
+    assert code == 0
+
+
+@posix_only
+def test_a_mix_of_failures_and_outside_causes_is_untested(launch, monkeypatch):
+    kinds = iter(["wrong result", "timeout", "wrong result"])
+    monkeypatch.setattr(run, "classify", lambda code, output: next(kinds))
+    _, [row], _, _ = launch("busy")
+
+    assert [a["outcome"] for a in row["tries"]["prompt"]] == ["fail", "untested", "fail"]
+    assert row["checks"]["prompt"] == "NOT RUN"
 
 
 @posix_only
@@ -176,15 +186,17 @@ def test_a_refused_login_stops_before_any_agent_starts(launch):
     ("code", "output", "expected"),
     [
         (124, "", "timeout"),
-        (0, "Sydney", "wrong_result"),
-        (1, "Error: something broke", "wrong_result"),
-        (1, "API Error: 429 slow down", "rate_limit"),
-        (1, "error: unexpected status 503 Service Unavailable", "server_error"),
-        (1, "API Error: 400 unknown field", "rejected"),
-        (1, "error: unexpected status 403 no access to this model", "rejected"),
+        (0, "Sydney", "wrong result"),
+        (1, "Error: something broke", "wrong result"),
+        (1, "API Error: 429 slow down", "rate limit"),
+        (1, "error: unexpected status 503 Service Unavailable", "server error"),
+        (1, "API Error: 400 unknown field", "rejection"),
+        (1, "error: unexpected status 403 no access to this model", "rejection"),
         (1, "Error: read ECONNRESET", "network"),
+        (1, "error: request timed out", "timeout"),
+        (1, 'error: {"code": 400, "message": "API is not enabled for x"}', "rejection"),
         (1, "Budget 'x' has reached its limit", "budget"),
-        (1, "wrote 500 lines\nError: crashed", "wrong_result"),
+        (1, "wrote 500 lines\nError: crashed", "wrong result"),
     ],
 )
 def test_classify(code, output, expected):
@@ -199,10 +211,11 @@ def test_setup_failures_are_not_blamed_on_the_model(launch, monkeypatch):
         return (1, "", "Error: no config") if argv[1] == "configure" else real(argv, *args)
 
     monkeypatch.setattr(run, "run_command", fail_setup)
-    _, [row], _, _ = launch("works")
+    code, [row], _, _ = launch("works")
 
+    assert code == 1
     assert row["status"] == "NOT RUN"
-    assert {a["error_class"] for a in row["attempts"]} == {"setup"}
+    assert {a["kind"] for a in row["tries"]["prompt"]} == {"install"}
 
 
 def test_model_selection_never_repeats_a_refused_name(capsys):
@@ -275,7 +288,7 @@ def test_harness_workflow_is_manual_and_names_its_run(harness):
     assert "workflow_dispatch:" in trigger
     for event in ("pull_request", "issue_comment", "workflow_run", "schedule"):
         assert not re.search(rf"(?m)^  {event}", trigger)
-    assert "inputs.run_id" in workflow.split("\non:\n", 1)[0]
+    assert "inputs.request_id" in workflow.split("\non:\n", 1)[0]
     assert "uses: ./.github/workflows/model-compatibility.yml" in workflow
     assert f"harness: {harness}\n" in workflow
 

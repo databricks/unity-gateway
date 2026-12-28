@@ -3,12 +3,12 @@
 Tests `ug claude` and `ug codex` against `system.ai` models on a clean GitHub runner. Each agent has
 its own workflow, started by hand:
 
-    gh workflow run claude-model-compatibility.yml -f models=families -f run_id=my-run-1
-    gh workflow run codex-model-compatibility.yml -f models=families -f run_id=my-run-1
+    gh workflow run claude-model-compatibility.yml -f models=families -f request_id=my-run-1
+    gh workflow run codex-model-compatibility.yml -f models=families -f request_id=my-run-1
 
 - `models`: `families` (the first model of each family, the default), `all`, or a comma-separated
   list of names from `models.txt`.
-- `run_id`: any ID you choose. It appears in the run's name, so you can find the run again.
+- `request_id`: any ID you choose. It appears in the run's name, so you can find the run again.
 
 Then download the results:
 
@@ -27,22 +27,21 @@ Every attempt starts from a fresh home and folder.
   `reported_models` as a hint. A pair that works is therefore `PARTIAL`, never `PASS`.
 - `multi_turn` and `streaming` aren't covered yet.
 
-### Failed attempts
+### Tries
 
-Each row lists its `attempts`: `check`, `attempt`, `result`, `error_class`, `exit_code`, `started`,
-`seconds` and `error_excerpt`.
+`tries` lists every attempt per check: `outcome` (`pass`, `fail` or `untested`), `started`,
+`seconds`, `exit_code` and, unless it passed, `kind` and `error`.
 
-- The pair couldn't be tested: `rate_limit`, `server_error`, `timeout`, `network`, `auth`, `budget`,
-  `setup`.
-- The pair failed: `rejected` (the gateway refused the request itself) and `wrong_result` (a wrong
-  answer, an unfixed bug, or an agent that failed without a recognized error).
+- `untested`, because the cause is outside the pair: `rate limit`, `server error`, `timeout`,
+  `network`, `login`, `budget`, `install`.
+- `fail`: `rejection` (the gateway refused the request itself) or `wrong result` (a wrong answer, an
+  unfixed bug, or an agent that failed without a recognized error).
 
-A check is `FAIL` if no attempt passed and at least one was `rejected` or `wrong_result`. If every
-attempt was in the first group it stays `NOT RUN`. An `auth` or `budget` error isn't retried and
-stops the run.
+A check is `FAIL` only if every try was a `fail`; a mix stays `NOT RUN`. A `login` or `budget` error
+isn't retried and stops the run.
 
 A failing model is a result, so it doesn't fail the job. The job fails when the login or its budget
-stops working, or when nothing could be tested.
+stops working, or when setup breaks for every model. Results collected before that are still uploaded.
 
 ## Results
 

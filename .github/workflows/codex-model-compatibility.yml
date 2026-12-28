@@ -1,5 +1,5 @@
 name: codex-model-compatibility
-run-name: Codex model compatibility · ${{ inputs.run_id || github.run_id }}
+run-name: Codex model compatibility · ${{ inputs.request_id || github.run_id }}
 
 # Tests `ug codex` against `system.ai` models; see factory/model_tests/README.md.
 # Only people with write access can start it.
@@ -9,7 +9,7 @@ on:
       models:
         description: "`families` (one model per family), `all`, or names from factory/model_tests/models.txt. Public: never type an unreleased name"
         default: families
-      run_id:
+      request_id:
         description: Your own ID for this run, shown in its name (public)
         default: ''
   # TEMPORARY: lets this branch run before the workflow is on main. Remove before merging.
