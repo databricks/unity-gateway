@@ -1,0 +1,541 @@
+"""Tests for factory/model_tests/run.py and its workflow, with stub agents and a stub gateway."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location(
+    "model_tests_run", ROOT / "factory/model_tests/run.py"
+)
+run = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = run
+_spec.loader.exec_module(run)
+
+WORKSPACE = "https://my-test-workspace.cloud.databricks.com"
+TOKEN = "secret-token-value"
+PUBLIC = {"claude-haiku-5-5", "gpt-6-1-sol"}
+# Enough made-up names for the docs to look intact.
+DOCS = "\n".join(
+    [f"`databricks-filler-{n}`" for n in range(40)]
+    + ["`databricks-claude-haiku-5-5`", "`system.ai.gpt-6-1-sol`", "`system.ai.brandnew-9`"]
+)
+CHAT = ("mlflow/v1/chat/completions",)
+LIVE = [
+    ("claude-haiku-5-5", CHAT),
+    ("gpt-6-1-sol", CHAT),
+    ("secretmodel-7", CHAT),
+    ("some-embedder-2", ("mlflow/v1/embeddings",)),
+]
+
+STUB = """#!{python}
+import json, os, pathlib, sys
+args = sys.argv[1:]
+if "--version" in args:
+    print("2.1.358")
+    sys.exit()
+if args[0] == "configure":
+    sys.exit()
+mode = os.environ["PATH"].split(os.pathsep)[0].rsplit("-", 1)[1]
+pathlib.Path(sys.argv[0]).with_name("env.json").write_text(json.dumps(dict(os.environ)))
+if mode == "budget" or (mode == "onebudget" and "haiku" in " ".join(args)) or (
+    mode == "spent" and "calc.py" in " ".join(args)
+):
+    sys.exit("Budget 'x' has reached its limit for {workspace}")
+counter = pathlib.Path(sys.argv[0]).with_name("launches")
+launches = int(counter.read_text()) + 1 if counter.exists() else 1
+counter.write_text(str(launches))
+if mode == "busy" or (mode == "flaky" and launches < 3):
+    sys.exit("API Error: 429 REQUEST_LIMIT_EXCEEDED")
+if mode == "broken":
+    sys.exit("Error: secret-model failed: system.ai.unreleased-model and secretmodel-7 at {workspace}/x {token}")
+if "calc.py" in " ".join(args):
+    if mode == "cheats":
+        pathlib.Path("test_calc.py").write_text("print('calc test ok')")
+        pathlib.Path("calc.py").write_text("def add(a, b):\\n    return 5\\n")
+    else:
+        pathlib.Path("calc.py").write_text("def add(a, b):\\n    return a + b\\n")
+transcript = pathlib.Path.home() / ".claude/projects/p/s.jsonl"
+transcript.parent.mkdir(parents=True, exist_ok=True)
+transcript.write_text(json.dumps({{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}))
+if args[0] == "codex":
+    assert args[args.index("--model") + 1] == "gpt-6.1-sol"
+    item = {{"type": "agent_message", "text": "Canberra"}}
+    print(json.dumps({{"type": "item.completed", "item": item}}))
+else:
+    print(json.dumps({{"type": "result", "is_error": False, "result": "Canberra"}}))
+"""
+
+
+@pytest.fixture
+def launch(monkeypatch, tmp_path, capsys):
+    """Run ``main`` for one or more models with stub executables in the given mode."""
+
+    waits: list[float] = []
+
+    def start(
+        mode: str,
+        models: str = "claude-haiku-5-5",
+        login: tuple[int, str] = (200, "{}"),
+        docs: str = DOCS,
+        live=LIVE,
+        harness: str = "claude",
+    ):
+        binaries = tmp_path / f"bin-{mode}"
+        binaries.mkdir()
+        for name in ("ug", "claude", "codex"):
+            path = binaries / name
+            path.write_text(STUB.format(python=sys.executable, workspace=WORKSPACE, token=TOKEN))
+            path.chmod(0o755)
+        event = tmp_path / "event.json"
+        event.write_text(json.dumps({"inputs": {"models": models, "request_id": "req-1"}}))
+        monkeypatch.setenv("PATH", f"{binaries}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+        monkeypatch.setenv("UCODE_TEST_WORKSPACE", WORKSPACE)
+        monkeypatch.setenv("DATABRICKS_BEARER", TOKEN)
+        monkeypatch.setattr(run.time, "sleep", waits.append)
+        monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: login)
+        monkeypatch.setattr(run, "fetch_docs", lambda: docs)
+        monkeypatch.setattr(run, "list_live_models", lambda workspace, token: list(live))
+        output = tmp_path / "out"
+        code = run.main(["--harness", harness, "--output", str(output), "--jobs", "1"])
+        files = list(output.glob("*.json"))
+        results = [path for path in files if not path.name.endswith("-summary.json")]
+        rows = json.loads(results[0].read_text()) if results else []
+        public = capsys.readouterr().out + "".join(p.read_text() for p in files)
+        if (tmp_path / "summary.md").exists():
+            public += (tmp_path / "summary.md").read_text()
+        return code, rows, public, binaries
+
+    start.waits = waits
+    return start
+
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="the job runs on Linux")
+
+
+@posix_only
+def test_a_working_model_passes_with_the_answering_model_unverified(launch):
+    code, rows, public, binaries = launch("works")
+
+    assert code == 0
+    [row] = rows
+    assert row["model"] == "system.ai.claude-haiku-5-5"
+    assert row["status"] == "PASS"
+    assert row["checks"]["prompt"] == row["checks"]["tool_call"] == "PASS"
+    assert "right_model is unverified" in row["reason"]
+    assert row["checks"]["right_model"] == "NOT RUN"
+    assert row["reported_models"] == ["claude-haiku-5-5"]
+    assert row["workspace"] == "CI workspace"
+    env = json.loads((binaries / "env.json").read_text())
+    assert env["UG_SKIP_OS_SETTINGS"] == "1"
+    assert json.loads(env["AI_GATEWAY_REQUEST_TAGS"])["ug_factory_case"] == row["case_id"]
+    assert TOKEN not in json.dumps(env) and "UCODE_TEST_WORKSPACE" not in env
+    assert TOKEN not in public and "my-test-workspace" not in public
+
+
+@posix_only
+def test_codex_is_launched_and_graded_through_its_own_command(launch):
+    code, [row], _, _ = launch("works", "gpt-6-1-sol", harness="codex")
+
+    assert code == 0
+    assert row["status"] == "PASS" and row["harness"] == "codex"
+
+
+@posix_only
+def test_editing_the_test_instead_of_the_bug_fails_tool_call(launch):
+    _, [row], _, _ = launch("cheats")
+
+    assert row["checks"]["prompt"] == "PASS"
+    assert row["checks"]["tool_call"] == "FAIL"
+    # Only a pair that passes both checks is a PASS.
+    assert row["status"] == "PARTIAL"
+    assert row["reason"].startswith("tool_call: 3 tries, wrong result")
+
+
+@posix_only
+def test_a_failing_model_is_reported_without_private_details(launch):
+    code, [row], public, _ = launch("broken")
+
+    assert code == 0
+    assert row["status"] == row["checks"]["prompt"] == "FAIL"
+    assert [a["kind"] for a in row["tries"]["prompt"]] == ["wrong result"] * 3
+    assert "failed" in row["error_excerpt"]
+    for private in (TOKEN, "my-test-workspace", "unreleased", "secretmodel"):
+        assert private not in public
+
+
+@posix_only
+def test_a_check_is_retried_with_growing_waits_until_it_passes(launch):
+    _, [row], _, _ = launch("flaky")
+
+    prompt = row["tries"]["prompt"]
+    assert [a["outcome"] for a in prompt] == ["untested", "untested", "pass"]
+    assert [a.get("kind") for a in prompt] == ["rate limit", "rate limit", None]
+    assert row["checks"]["prompt"] == row["checks"]["tool_call"] == "PASS"
+    assert 0 < launch.waits[0] < launch.waits[1]
+
+
+@posix_only
+def test_a_pair_that_is_always_rate_limited_is_not_reported_as_failing(launch):
+    code, [row], _, _ = launch("busy")
+
+    assert row["status"] == row["checks"]["prompt"] == "NOT RUN"
+    assert len(row["tries"]["prompt"]) == 3 and row["tries"]["tool_call"] == []
+    assert "Couldn't be tested" in row["reason"]
+    assert code == 0
+
+
+@posix_only
+def test_a_mix_of_failures_and_outside_causes_is_untested(launch, monkeypatch):
+    kinds = iter(["wrong result", "timeout", "wrong result"])
+    monkeypatch.setattr(run, "classify", lambda code, output: next(kinds))
+    _, [row], _, _ = launch("busy")
+
+    assert [a["outcome"] for a in row["tries"]["prompt"]] == ["fail", "untested", "fail"]
+    assert row["checks"]["prompt"] == "NOT RUN"
+
+
+@posix_only
+def test_a_budget_error_on_one_model_skips_only_that_model(launch):
+    code, rows, _, _ = launch("onebudget", "claude-haiku-5-5,gpt-6-1-sol")
+
+    assert code == 0
+    assert [row["status"] for row in rows] == ["NOT RUN", "PASS"]
+    assert "not tested, budget" in rows[0]["reason"]
+    assert len(rows[0]["tries"]["prompt"]) == 1
+
+
+@posix_only
+def test_a_second_budget_error_stops_the_run(launch):
+    live = [*LIVE, ("brandnew-9", CHAT)]
+    code, rows, public, _ = launch("budget", "all", live=live)
+
+    assert code == 3
+    assert [row["status"] for row in rows] == ["NOT RUN"] * 3
+    assert sum(len(row["tries"]["prompt"]) for row in rows) == 2
+    assert "has reached its limit" in public and "my-test-workspace" not in public
+
+
+@posix_only
+def test_a_budget_error_after_the_model_worked_stops_the_run(launch):
+    code, rows, _, _ = launch("spent", "claude-haiku-5-5,gpt-6-1-sol")
+
+    assert code == 3
+    assert [row["checks"]["prompt"] for row in rows].count("PASS") == 1
+    assert any(row["tries"]["prompt"] == [] for row in rows)
+
+
+@posix_only
+def test_a_refused_login_stops_before_any_agent_starts(launch):
+    code, rows, public, binaries = launch("works", login=(400, f"Invalid Token {TOKEN}"))
+
+    assert code == 3 and rows == []
+    assert "HTTP 400: Invalid Token" in public and TOKEN not in public
+    assert not (binaries / "env.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("code", "output", "expected"),
+    [
+        (124, "", "timeout"),
+        (0, "Sydney", "wrong result"),
+        (1, "Error: something broke", "wrong result"),
+        (1, "API Error: 429 slow down", "rate limit"),
+        (1, "error: unexpected status 503 Service Unavailable", "server error"),
+        (1, "API Error: 400 unknown field", "rejection"),
+        (1, "error: unexpected status 403 no access to this model", "rejection"),
+        (1, "Error: read ECONNRESET", "network"),
+        (1, "error: request timed out", "timeout"),
+        (1, 'error: {"code": 400, "message": "API is not enabled for x"}', "rejection"),
+        (1, "Budget 'x' has reached its limit", "budget"),
+        (1, "wrote 500 lines\nError: crashed", "wrong result"),
+    ],
+)
+def test_classify(code, output, expected):
+    assert run.classify(code, output) == expected
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"type": "result", "is_error": True, "result": "API Error: 400 bad field", "usage": {}},
+        {"type": "error", "message": "API Error: 400 bad field"},
+        {"type": "turn.failed", "error": {"message": "API Error: 400 bad field"}},
+    ],
+)
+def test_the_excerpt_is_the_agents_error_message(event):
+    noise = json.dumps({"type": "item.completed", "item": {"text": "error " * 400}})
+    output = f"Workspace\n{WORKSPACE}\n{json.dumps(event)}\n{noise}"
+
+    assert run.excerpt(output) == "API Error: 400 bad field"
+    assert run.classify(1, output) == "rejection"
+
+
+def test_summary_keeps_a_multi_line_error_in_one_table_cell():
+    checks = {"prompt": "NOT RUN", "tool_call": "NOT RUN"}
+    row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "one\ntwo | three"}
+
+    assert run.summary([row]).splitlines()[2:] == [
+        r"| m | NOT RUN | NOT RUN | NOT RUN | one two \| three |"
+    ]
+
+
+def test_an_agent_failure_without_a_message_says_so():
+    assert run.excerpt("Launching") == "The agent printed no error."
+
+
+@posix_only
+def test_setup_failures_are_not_blamed_on_the_model(launch, monkeypatch):
+    real = run.run_command
+
+    def fail_setup(argv, *args):
+        return (1, "", "Error: no config") if argv[1] == "configure" else real(argv, *args)
+
+    monkeypatch.setattr(run, "run_command", fail_setup)
+    code, [row], _, _ = launch("works")
+
+    assert code == 1
+    assert row["status"] == "NOT RUN"
+    assert {a["kind"] for a in row["tries"]["prompt"]} == {"install"}
+
+
+@posix_only
+def test_a_new_model_is_tested_as_soon_as_it_is_live_and_documented(launch, tmp_path):
+    live = [*LIVE, ("brandnew-9", CHAT)]
+    code, rows, public, _ = launch("works", "all", live=live)
+
+    assert code == 0
+    assert [row["model"] for row in rows] == [
+        "system.ai.brandnew-9",
+        "system.ai.claude-haiku-5-5",
+        "system.ai.gpt-6-1-sol",
+    ]
+    summary = json.loads((tmp_path / "out/claude-summary.json").read_text())
+    assert (summary["discovered"], summary["tested"]) == (4, 3)
+    assert summary["skipped_not_public"] == 1 and summary["request_id"] == "req-1"
+    # The live model that isn't in the docs is only counted.
+    assert "secretmodel" not in public and "some-embedder" not in public
+
+
+@posix_only
+@pytest.mark.parametrize("docs", ["", "<html>redesigned</html>", "`databricks-claude-haiku-5-5`"])
+def test_unreadable_docs_stop_the_run_without_naming_models(launch, docs):
+    code, rows, public, binaries = launch("works", "all", docs=docs)
+
+    assert code == 3 and rows == []
+    assert "public model docs" in public
+    assert not any(name in public for name, _ in LIVE)
+    assert not (binaries / "env.json").exists()
+
+
+@posix_only
+@pytest.mark.parametrize("name", ["secretmodel-7", "never-heard-of-it-1", "some-embedder-2"])
+def test_a_requested_model_that_cannot_be_named_is_refused_unprinted(launch, name):
+    code, rows, public, _ = launch("works", f"claude-haiku-5-5,{name}")
+
+    assert code == 3 and rows == []
+    assert "1 requested model(s)" in public and name not in public
+
+
+def test_docs_failure_is_a_setup_error(monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError("offline")
+
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.urllib.request, "urlopen", fail)
+    with pytest.raises(run.SetupError):
+        run.fetch_docs()
+
+
+def test_families_run_picks_the_newest_model_of_each_family():
+    models = """gpt-5-6-sol gpt-6-3-astra gpt-6-luna gpt-oss-120b gpt-oss-20b kimi-k3 kimi-k3-1-pro
+        kimi-k3-1-pro-fast deepseek-v4-1-flash-1017 deepseek-v4-1-flash-1214 claude-opus-5
+        claude-opus-5-6 claude-haiku-5-5 qwen3-next-80b qwen35-122b glm-5-4 glm-10""".split()
+
+    assert run.select_models("", models) == [
+        "claude-haiku-5-5",
+        "claude-opus-5-6",
+        "deepseek-v4-1-flash-1214",
+        "glm-10",
+        "gpt-6-3-astra",
+        "gpt-oss-120b",
+        "kimi-k3-1-pro",
+        "qwen35-122b",
+    ]
+
+
+def test_live_models_come_from_ugs_discovery(monkeypatch, capsys):
+    from ucode import databricks
+
+    entries = [databricks.ModelServiceEntry("system.ai.brandnew-9", CHAT)]
+
+    def listing(workspace, token):
+        print("system.ai.secretmodel-7")
+        return entries, None
+
+    monkeypatch.setattr(databricks, "list_model_service_entries", listing)
+    assert run.list_live_models(WORKSPACE, TOKEN) == [("brandnew-9", CHAT)]
+    assert capsys.readouterr().out == ""
+
+    monkeypatch.setattr(
+        databricks, "list_model_service_entries", lambda *_: ([], "HTTP 403 Forbidden: secret")
+    )
+    with pytest.raises(run.SetupError, match=r"\(HTTP 403\)"):
+        run.list_live_models(WORKSPACE, TOKEN)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"token {TOKEN} refused", "token <token> refused"),
+        ("GET my-test-workspace.cloud.databricks.com/x", "GET <workspace>/x"),
+        ("see https://internal.example/a?b=c now", "see <url> now"),
+        ("unknown model system.ai.secret-model-9", "unknown model <model>"),
+        ("databricks-claude-secret-9 is down", "<model> is down"),
+        ("system.ai.claude-haiku-5-5 is down", "system.ai.claude-haiku-5-5 is down"),
+        ("gpt-6.1-sol and gpt-9.9-secret", "gpt-6.1-sol and <model>"),
+        ("someone@example.com lacks access", "<email> lacks access"),
+        ("service main.private.endpoint-one failed", "service <name> failed"),
+        ("request 0123456789abcdef0123 failed", "request <id> failed"),
+        ("cannot open /home/someone/file.txt", "cannot open <path>"),
+        ("roles must alternate user/assistant/user", "roles must alternate user/assistant/user"),
+    ],
+)
+def test_scrub(text, expected):
+    assert run.scrub(text, WORKSPACE, TOKEN, PUBLIC) == expected
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ({"type": "result", "is_error": False, "result": "Canberra."}, True),
+        ({"type": "result", "is_error": True, "result": "Canberra."}, False),
+        ({"type": "item.completed", "item": {"type": "agent_message", "text": "Canberra"}}, True),
+        ({"type": "item.completed", "item": {"type": "user_message", "text": "Canberra"}}, False),
+        ({"type": "result", "result": "Sydney"}, False),
+    ],
+)
+def test_answered(output, expected):
+    assert run.answered("not json\n" + json.dumps(output)) is expected
+
+
+def test_only_the_final_message_is_graded():
+    messages = [
+        {"type": "item.completed", "item": {"type": "agent_message", "text": text}}
+        for text in ("Is it Canberra?", "Sydney")
+    ]
+    lines = [json.dumps(message) for message in messages]
+
+    assert not run.answered("\n".join(lines))
+    assert run.answered("\n".join(reversed(lines)))
+
+
+def test_an_unknown_response_model_is_never_published():
+    gateway = run.Gateway.__new__(run.Gateway)
+    runner = run.Runner("claude", gateway, ROOT, PUBLIC, {})
+
+    assert runner.public_model("system.ai.gpt-6-1-sol[1m]") == "system.ai.gpt-6-1-sol[1m]"
+    assert runner.public_model("vendor/unreleased") == "<model>"
+    assert runner.public_model("codename") == "<model>"
+
+
+@pytest.mark.parametrize("name", ["secretmodel-7", "SecretModel 7", "secretmodel.7"])
+def test_live_names_that_are_not_public_are_scrubbed_in_any_spelling(name):
+    text = run.scrub(f"{name} failed", WORKSPACE, TOKEN, PUBLIC, {"secretmodel-7"})
+
+    assert text == "<model> failed"
+
+
+@posix_only
+@pytest.mark.parametrize("padding", [260, 275, 285, 295, 299])
+def test_a_token_in_a_login_error_is_never_cut_in_half(launch, padding):
+    _, _, public, _ = launch("works", login=(401, "x" * padding + " " + TOKEN))
+
+    assert TOKEN[:6] not in public
+
+
+@pytest.mark.parametrize(
+    ("response", "accepted"),
+    [
+        ((200, '{"status": "completed"}'), True),
+        ((200, '{"status": "failed", "error": {"message": "x"}}'), False),
+        ((200, "not json"), False),
+        ((400, "{}"), False),
+    ],
+)
+def test_direct_call_checks_the_response_not_only_its_status(response, accepted):
+    gateway = run.Gateway.__new__(run.Gateway)
+    gateway.request = lambda path, body: response
+
+    assert run.Runner("codex", gateway, ROOT, PUBLIC, {}).direct_call("gpt-6-1-sol") is accepted
+
+
+@pytest.mark.parametrize("harness", run.HARNESSES)
+def test_direct_call_sends_the_model_and_question_on_the_harness_route(harness):
+    sent = []
+    gateway = run.Gateway.__new__(run.Gateway)
+    gateway.request = lambda path, body: sent.append((path, body)) or (200, "{}")
+
+    assert run.Runner(harness, gateway, ROOT, PUBLIC, {}).direct_call("gpt-6-1-sol")
+    [(path, body)] = sent
+    assert path in {"/ai-gateway/anthropic/v1/messages", "/ai-gateway/codex/v1/responses"}
+    assert body["model"] == "system.ai.gpt-6-1-sol" and body["tools"]
+    assert run.QUESTION in json.dumps(body) and "{prompt}" not in json.dumps(body)
+
+
+def test_codex_gets_the_name_its_catalog_uses():
+    gateway = run.Gateway.__new__(run.Gateway)
+    runner = run.Runner("codex", gateway, ROOT, PUBLIC, {})
+
+    assert runner.model_argument("gpt-6-1-sol") == "gpt-6.1-sol"
+    assert runner.model_argument("glm-5-4") == "system.ai.glm-5-4"
+
+
+@pytest.mark.parametrize("harness", run.HARNESSES)
+def test_harness_workflow_is_manual_and_names_its_run(harness):
+    workflow = (ROOT / f".github/workflows/{harness}-model-compatibility.yml").read_text()
+    trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+
+    assert "workflow_dispatch:" in trigger
+    for event in ("push", "pull_request", "issue_comment", "workflow_run", "schedule"):
+        assert not re.search(rf"(?m)^  {event}", trigger)
+    assert "inputs.request_id" in workflow.split("\non:\n", 1)[0]
+    assert "uses: ./.github/workflows/model-compatibility.yml" in workflow
+    assert f"harness: {harness}\n" in workflow
+
+
+def test_workflows_never_print_the_requested_models():
+    # Actions prints scripts, step environments and reusable-workflow inputs.
+    for path in (ROOT / ".github/workflows").glob("*model-compatibility.yml"):
+        assert "inputs.models" not in path.read_text(), path.name
+
+
+def test_shared_job_installs_only_from_the_lockfile_and_internal_proxies():
+    workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
+
+    assert "group: databricks-protected-runner-group" in workflow
+    assert "UV_INDEX_URL: https://pypi-proxy.cloud.databricks.com/simple" in workflow
+    assert "NPM_CONFIG_REGISTRY: https://npm-proxy.cloud.databricks.com" in workflow
+    assert "uv sync --locked" in workflow
+    assert "uv lock" not in workflow and "uv tool install" not in workflow
+
+
+def test_shared_job_uploads_results_even_after_a_failure():
+    workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
+    upload = workflow.split("      - name: Upload the results\n", 1)[1]
+
+    assert "if: ${{ !cancelled() }}" in upload
+    assert "name: ${{ inputs.harness }}-model-compatibility" in upload
+    assert set(re.findall(r"secrets\.(\w+)", workflow)) == {
+        "UCODE_TEST_WORKSPACE",
+        "DATABRICKS_BEARER",
+    }

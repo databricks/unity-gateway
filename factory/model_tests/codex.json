@@ -1,0 +1,17 @@
+{
+  "command": ["ug", "codex", "--workspace", "{workspace}", "--", "exec", "--json", "--skip-git-repo-check", "-c", "approval_policy=\"never\"", "--sandbox", "workspace-write", "--model", "{model}", "{prompt}"],
+  "home_files": {".codex/config.toml": "check_for_update_on_startup = false\n"},
+  "direct": {
+    "path": "/ai-gateway/codex/v1/responses",
+    "body": {
+      "model": "{model}",
+      "max_output_tokens": 2000,
+      "parallel_tool_calls": true,
+      "tools": [{"type": "function", "name": "noop", "description": "Do nothing.", "parameters": {"type": "object", "properties": {}}}],
+      "input": [
+        {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "Be brief."}]},
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "{prompt}"}]}
+      ]
+    }
+  }
+}

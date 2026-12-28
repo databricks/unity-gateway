@@ -1,0 +1,86 @@
+# Model tests
+
+Tests `ug claude` and `ug codex` against `system.ai` models on a clean CI runner. Each agent has
+its own workflow, started by hand:
+
+    gh workflow run claude-model-compatibility.yml -f models=families -f request_id=my-run-1
+    gh workflow run codex-model-compatibility.yml -f models=families -f request_id=my-run-1
+
+- `models`: `families` (the newest model of each family, the default), `all`, or a comma-separated
+  list of live model names.
+- `request_id`: any ID you choose. It appears in the run's name, so you can find the run again.
+
+Then download the results:
+
+    gh run download <run> -n claude-model-compatibility
+
+## Which models
+
+There is no list to maintain. Each run reads the workspace's live `system.ai` models through ug's own
+discovery and keeps the chat models, judged by the API types the listing gives.
+
+It then reads the names in Databricks'
+[public model docs](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models)
+and tests only models found there. The others are reported as a count, never by name. If the docs
+can't be read, or name far fewer models than expected, the run stops with a setup error.
+
+## Checks
+
+Each check gets up to three attempts, with a growing wait between them, and stops at the first pass.
+Every attempt starts from a fresh home and folder.
+
+- `prompt`: a short question gets the right answer.
+- `tool_call`: the agent reads `input.txt`, fixes `calc.py` and runs its test. The runner judges the
+  fix with its own copy of the test.
+- `right_model` stays `NOT RUN`. The job can't read the gateway's usage records, and the model name
+  in a response may only repeat the requested one. Claude Code's saved response names are recorded in
+  `reported_models` as a hint.
+- `multi_turn` and `streaming` aren't covered yet.
+
+`status` is `PASS` when both checks pass, `PARTIAL` when only the prompt does, `FAIL` when the prompt
+fails, and `NOT RUN` when the prompt couldn't be tested.
+
+### Tries
+
+`tries` lists every attempt per check: `outcome` (`pass`, `fail` or `untested`), `started`,
+`seconds`, `exit_code` and, unless it passed, `kind` and `error`.
+
+- `untested`, because the cause is outside the pair: `rate limit`, `server error`, `timeout`,
+  `network`, `login`, `budget`, `install`.
+- `fail`: `rejection` (the gateway refused the request itself) or `wrong result` (a wrong answer, an
+  unfixed bug, or an agent that failed without a recognized error).
+
+A check is `FAIL` only if every try was a `fail`; a mix stays `NOT RUN`. A `login` or `budget` error
+isn't retried. A `login` error stops the run. A `budget` error skips that model; it stops the run if a
+second model hits one, or the same model worked just before.
+
+A failing model is a result, so it doesn't fail the job. The job fails when the login or its budget
+stops working, or when setup breaks for every model. Results collected before that are still uploaded.
+
+## Results
+
+The `<harness>-model-compatibility` artifact holds:
+
+- `<harness>-<date>.json`, one row per model. Every request carries the tag `ug_factory_case`, equal
+  to the row's `case_id`. `workspace` is always `CI workspace`: don't merge these results with
+  another workspace's without saying so.
+- `<harness>-summary.json`: how many chat models were discovered, tested, and skipped because their
+  names aren't public, plus the `request_id`.
+
+## Everything here is public
+
+Anyone signed in to GitHub can read the logs and artifacts.
+
+- A model is named only if its name is in the public docs. The runner refuses other requested names
+  without printing them.
+- Raw agent output is never printed or uploaded. Error excerpts have tokens, addresses, paths, IDs
+  and other model names removed.
+
+## Files
+
+- `run.py`: the runner. Tests: `tests/test_model_tests_runner.py`.
+- `claude.json`, `codex.json`: how to launch each agent.
+- `.github/workflows/model-compatibility.yml`: the job every harness shares.
+
+To add an agent, add its `<harness>.json`, its name in `HARNESSES` in `run.py`, and a small
+`<harness>-model-compatibility.yml`.

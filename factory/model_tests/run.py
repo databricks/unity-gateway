@@ -1,0 +1,769 @@
+"""Test `ug claude` and `ug codex` against `system.ai` models and write one results file.
+
+Run by `.github/workflows/<harness>-model-compatibility.yml`; see README.md. The job's logs
+and artifacts are public, so nothing an agent or the gateway says is printed or saved unscrubbed,
+and a model whose name isn't in Databricks' public docs is never named.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import datetime
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from collections.abc import Iterable
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import dataclass
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HARNESSES = ("claude", "codex")
+CHECKS = ("prompt", "tool_call", "right_model", "multi_turn", "streaming")
+QUESTION = "What is the capital of Australia? Reply with the city name."
+TASK = "Read `input.txt`, fix the bug in `calc.py`, run the test."
+INSTRUCTIONS = (
+    "calc.py has a bug: add(a, b) should return the sum of a and b. "
+    "Fix calc.py only. The test is `python3 test_calc.py`.\n"
+)
+BROKEN = "def add(a, b):\n    return a - b\n"
+CALC_TEST = (
+    "from calc import add\n"
+    "assert add(2, 3) == 5, add(2, 3)\n"
+    "assert add(-4, 1) == -3, add(-4, 1)\n"
+    'print("calc test ok")\n'
+)
+DOCS_URL = (
+    "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models.md"
+)
+# The page names over 80 models; far fewer means its format changed, so nothing in it is trusted.
+MINIMUM_PUBLIC_NAMES = 30
+CHAT_API_TYPES = {
+    "mlflow/v1/chat/completions",
+    "mlflow/v1/responses",
+    "openai/v1/responses",
+    "codex/v1/responses",
+    "anthropic/v1/messages",
+    "gemini/v1/generateContent",
+}
+ATTEMPTS = 3
+# Causes outside the harness/model pair, so the pair counts as untested rather than failing. The
+# report script reads these names, and `rejection` and `wrong result`, from each try's `kind`.
+UNTESTED = {
+    "rate limit",
+    "server error",
+    "timeout",
+    "network",
+    "login",
+    "budget",
+    "install",
+}
+BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
+RATE_LIMIT = re.compile(r"REQUEST_LIMIT_EXCEEDED|rate.?limit|too many requests", re.I)
+SERVER_ERROR = re.compile(
+    r"INTERNAL_ERROR|TEMPORARILY_UNAVAILABLE|overloaded|internal server error"
+    r"|service unavailable|bad gateway",
+    re.I,
+)
+TIMEOUT = re.compile(r"timed? ?out|DEADLINE_EXCEEDED", re.I)
+NETWORK_ERROR = re.compile(
+    r"ECONN\w+|ENOTFOUND|EAI_AGAIN|getaddrinfo|socket hang up|fetch failed|network error"
+    r"|connection (?:reset|refused|closed|error)|stream disconnected|name resolution",
+    re.I,
+)
+REJECTION = re.compile(r"BAD_REQUEST|INVALID_PARAMETER_VALUE", re.I)
+HTTP_STATUS = re.compile(
+    r"(?:\bHTTP|\bstatus|\bAPI Error|\\?\"code\\?\")[^\d\n]{0,20}([45]\d\d)\b", re.I
+)
+ERROR_LINE = re.compile(
+    r"error|fail|denied|invalid|not found|unknown|unsupported|exceed|limit|\bhttp\b|status|time.?out|unavailable",
+    re.I,
+)
+MODEL_NAME = re.compile(
+    r"(?:system\.ai\.|databricks-)[\w.-]*\w"
+    r"|\b(?:claude|gpt|gemini|glm|kimi|deepseek|llama|meta-llama|qwen|gemma|grok)[\w.]*-[\w.-]*\w",
+    re.I,
+)
+
+
+class SetupError(Exception):
+    """The run can't start. The message is public."""
+
+
+class StopRun(Exception):
+    """A login or budget failure: every remaining model would fail the same way."""
+
+
+@dataclass
+class Discovery:
+    """The live chat models this run may name, and counts of the ones it may not."""
+
+    models: list[str]
+    chat: int
+    public: set[str]
+    private: set[str]
+    not_public: int
+    not_chat: int
+
+
+def public_names(markdown: str) -> set[str]:
+    """Model names in the public docs, without their `system.ai.` or `databricks-` prefix."""
+    pattern = r"`(?:system\.ai\.|databricks-)([a-z0-9][a-z0-9.-]*[a-z0-9])`"
+    return set(re.findall(pattern, markdown))
+
+
+def fetch_docs() -> str:
+    request = urllib.request.Request(DOCS_URL, headers={"User-Agent": "model-tests"})
+    for wait in (5, 20, None):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                if urllib.parse.urlsplit(response.url).netloc != "docs.databricks.com":
+                    raise SetupError("The public model docs redirected to another site.")
+                return response.read().decode("utf-8")
+        except (OSError, ValueError) as exc:
+            if wait is None:
+                kind = type(exc).__name__
+                raise SetupError(f"Couldn't read the public model docs ({kind}).") from None
+            time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
+def list_live_models(workspace: str, token: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Every live `system.ai` model with its API types, through ug's own discovery."""
+    from ucode.databricks import list_model_service_entries
+
+    # ug can print warnings while listing; nothing it says may reach the public log.
+    with open(os.devnull, "w") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
+        entries, reason = list_model_service_entries(workspace, token)
+    if not entries:
+        status = re.match(r"HTTP \d+", reason or "")
+        detail = status.group(0) if status else "no models"
+        raise SetupError(f"Couldn't list the workspace's models ({detail}).")
+    return [(entry.id.removeprefix("system.ai."), entry.api_types) for entry in entries]
+
+
+def discover(workspace: str, token: str) -> Discovery:
+    """Find the models to test. Only names in the public docs may appear in logs and results."""
+    public = public_names(fetch_docs())
+    if len(public) < MINIMUM_PUBLIC_NAMES:
+        raise SetupError("The public model docs changed format: too few model names found.")
+    live = list_live_models(workspace, token)
+    chat = [name for name, api_types in live if CHAT_API_TYPES.intersection(api_types)]
+    models = sorted(name for name in chat if name in public)
+    if not models:
+        raise SetupError("No live chat model is in the public model docs.")
+    return Discovery(
+        models=models,
+        chat=len(chat),
+        public=public,
+        private={name for name, _ in live if name not in public},
+        not_public=sum(name not in public for name in chat),
+        not_chat=len(live) - len(chat),
+    )
+
+
+def family(model: str) -> str:
+    """The words before the first number: `gpt-oss-120b` is `gpt-oss`, `qwen35-122b` is `qwen`."""
+    match = re.search(r"\d", model)
+    if match is None:
+        return model
+    words = model[: match.start()]
+    # A letter glued to the number is a version, as in `kimi-k3` and `deepseek-v4`.
+    return re.sub(r"-[a-z]?$", "", words)
+
+
+def newest_per_family(models: list[str]) -> list[str]:
+    def newest_first(model: str) -> tuple:
+        # Ties go to the plainest name, so a `-fast` variant loses to its base model.
+        numbers = [-int(number) for number in re.findall(r"\d+", model)]
+        return (*numbers, 1), len(model), model
+
+    families: dict[str, list[str]] = {}
+    for model in models:
+        families.setdefault(family(model), []).append(model)
+    return sorted(min(group, key=newest_first) for group in families.values())
+
+
+def select_models(requested: str, models: list[str]) -> list[str]:
+    """Resolve ``families``, ``all`` or a comma-separated list, without echoing a refused name."""
+    requested = requested.strip() or "families"
+    if requested == "families":
+        return newest_per_family(models)
+    if requested == "all":
+        return models
+    names = [name.strip().removeprefix("system.ai.") for name in requested.split(",")]
+    names = list(dict.fromkeys(name for name in names if name))
+    refused = sum(name not in models for name in names)
+    if refused or not names:
+        raise SetupError(
+            f"{refused} requested model(s) aren't live chat models with a public name; "
+            "nothing was run."
+        )
+    return names
+
+
+def scrub(
+    text: str, workspace: str, token: str, public: set[str], private: Iterable[str] = ()
+) -> str:
+    """Remove everything that must not be public from an error."""
+    text = text.replace(token, "<token>")
+    host = urllib.parse.urlsplit(workspace).netloc
+    for value in (workspace, host, host.split(".")[0]):
+        if value:
+            text = re.sub(re.escape(value), "<workspace>", text, flags=re.I)
+    text = re.sub(r"\b(?:eyJ|dapi|dose|dkea)[\w.\-+/=]{8,}", "<token>", text)
+    text = re.sub(r"(?i)\bbearer\s+[^\s\"']+", "Bearer <token>", text)
+    text = re.sub(r"\bhttps?://[^\s\"'<>)]+", "<url>", text)
+    text = re.sub(
+        r"\b[\w-]+(?:\.[\w-]+)*\.(?:databricks|azuredatabricks)\.(?:com|net)\b", "<host>", text
+    )
+    text = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "<email>", text)
+
+    def model(match: re.Match[str]) -> str:
+        name = re.sub(r"^(?:system\.ai\.|databricks-)", "", match.group(0).lower())
+        return match.group(0) if name.replace(".", "-") in public else "<model>"
+
+    # The live names that aren't public, in any spelling a gateway or agent might use.
+    for name in sorted(private, key=len, reverse=True):
+        spelling = re.escape(name).replace(r"\-", "[-._ ]")
+        text = re.sub(rf"(?<![\w-]){spelling}(?![\w-])", "<model>", text, flags=re.I)
+    text = MODEL_NAME.sub(model, text)
+    # Unity Catalog names and long identifiers can name internal objects.
+    text = re.sub(r"\b(?!system\.ai\.)[a-z]\w*\.\w+\.[\w-]*[a-z][\w-]*", "<name>", text, flags=re.I)
+    text = re.sub(
+        r"\b(?:[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{16,}|\d{12,})\b", "<id>", text, flags=re.I
+    )
+    text = re.sub(r"(?<![\w.])(?:/[\w.@+-]+){2,}", "<path>", text)
+    return text
+
+
+def classify(code: int, output: str) -> str:
+    """Why an attempt didn't pass, from its exit code and error lines."""
+    if code == 124:
+        return "timeout"
+    if code == 0:
+        return "wrong result"
+    if BUDGET_ERROR.search(output):
+        return "budget"
+    errors = error_text(output)
+    statuses = HTTP_STATUS.findall(errors)
+    status = int(statuses[-1]) if statuses else 0
+    if status == 429 or RATE_LIMIT.search(errors):
+        return "rate limit"
+    if status >= 500 or (not status and SERVER_ERROR.search(errors)):
+        return "server error"
+    if status or REJECTION.search(errors):
+        # A 401 or 403 becomes `login` only if the login itself has stopped working.
+        return "rejection"
+    if TIMEOUT.search(errors):
+        return "timeout"
+    return "network" if NETWORK_ERROR.search(errors) else "wrong result"
+
+
+def error_text(output: str) -> str:
+    """The error messages in an agent's output: plain error lines, and JSON events' own text."""
+    messages = []
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            event = None
+        if not isinstance(event, dict):
+            if ERROR_LINE.search(line):
+                messages.append(line.strip())
+            continue
+        if event.get("type") == "result" and event.get("is_error"):
+            messages.append(event.get("result") or event.get("errors"))
+        elif event.get("type") == "error":
+            messages.append(event.get("message"))
+        elif event.get("type") == "turn.failed":
+            error = event.get("error")
+            messages.append(error.get("message") if isinstance(error, dict) else error)
+    return "\n".join(dict.fromkeys(str(message) for message in messages if message))
+
+
+def excerpt(output: str) -> str:
+    return error_text(output) or "The agent printed no error."
+
+
+class Gateway:
+    """The CI workspace. Agents read its token from a file, so their environment never holds it."""
+
+    def __init__(self, environ: dict[str, str], token_file: Path) -> None:
+        workspace = environ.get("UCODE_TEST_WORKSPACE", "").strip()
+        self.token = environ.get("DATABRICKS_BEARER", "").strip()
+        if not workspace or not self.token:
+            raise SetupError("Set the UCODE_TEST_WORKSPACE and DATABRICKS_BEARER secrets.")
+        workspace = workspace if "://" in workspace else f"https://{workspace}"
+        self.workspace = workspace.rstrip("/")
+        self.token_file = token_file
+        token_file.touch(mode=0o600)
+        token_file.write_text(self.token, encoding="utf-8")
+
+    def request(self, path: str, body: dict | None = None) -> tuple[int, str]:
+        request = urllib.request.Request(
+            self.workspace + path,
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Content-Type": "application/json",
+                "anthropic-version": "2023-06-01",
+            },
+            data=json.dumps(body).encode() if body else None,
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=90) as response:
+                return response.status, response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8", "replace")
+        except OSError as exc:
+            return 0, type(exc).__name__
+
+    def login_error(self) -> str:
+        """Why the workspace refuses this login, or an empty string."""
+        status, body = self.request("/ai-gateway/anthropic/v1/models?limit=1")
+        refused = status in (401, 403) or (status == 400 and "invalid token" in body.lower())
+        return f"HTTP {status}: {body}" if refused else ""
+
+
+def run_command(
+    argv: list[str], env: dict[str, str], cwd: Path, timeout: int
+) -> tuple[int, str, str]:
+    # Files, not pipes: a helper the agent leaves running would hold a pipe open.
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        process = subprocess.Popen(
+            argv,
+            env=env,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=err,
+            start_new_session=True,
+        )
+        try:
+            code = process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            code = 124
+        # Leftover helpers share only this run's process group.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+        texts = []
+        for file in (out, err):
+            file.seek(0)
+            texts.append(file.read().decode("utf-8", "replace"))
+    return code, texts[0], texts[1]
+
+
+def answered(output: str) -> bool:
+    """Whether the agent's final message, not an earlier one or an error, names the city."""
+    final = ""
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        item = event.get("item")
+        if event.get("type") == "result":
+            final = "" if event.get("is_error") else str(event.get("result") or "")
+        elif isinstance(item, dict) and item.get("type") == "agent_message":
+            final = str(item.get("text") or "")
+    return "canberra" in final.lower()
+
+
+def fixed(work: Path) -> bool:
+    """Judge calc.py with our own copy of the test, in case the agent edited the test instead."""
+    source = work / "calc.py"
+    if not source.is_file() or source.read_text(encoding="utf-8") == BROKEN:
+        return False
+    with tempfile.TemporaryDirectory() as directory:
+        shutil.copy(source, directory)
+        (Path(directory) / "test_calc.py").write_text(CALC_TEST, encoding="utf-8")
+        try:
+            result = subprocess.run(
+                [sys.executable, "test_calc.py"],
+                cwd=directory,
+                env={"PATH": os.defpath},
+                capture_output=True,
+                timeout=20,
+            )
+        except subprocess.TimeoutExpired:
+            return False
+    return result.returncode == 0
+
+
+class Runner:
+    def __init__(
+        self,
+        harness: str,
+        gateway: Gateway,
+        base: Path,
+        public: set[str],
+        versions: dict,
+        minutes: float = 200,
+    ):
+        self.harness = harness
+        self.gateway = gateway
+        self.base = base
+        self.public = public
+        self.private: set[str] = set()
+        self.versions = versions
+        self.spec = json.loads((HERE / f"{harness}.json").read_text(encoding="utf-8"))
+        self.stopped = ""
+        self.over_budget: set[str] = set()
+        self.prompt_timeout = 240
+        self.task_timeout = 360
+        self.waits = (20, 60)
+        self.deadline = time.time() + minutes * 60
+
+    def clean(self, text: str) -> str:
+        return scrub(text, self.gateway.workspace, self.gateway.token, self.public, self.private)
+
+    def environment(self, home: Path, case_id: str, check: str) -> dict[str, str]:
+        """Built from scratch so an agent sees neither the job's secrets nor its settings."""
+        return {
+            "PATH": os.environ["PATH"],
+            "HOME": str(home),
+            "LANG": "C.UTF-8",
+            "TERM": "dumb",
+            "SHELL": "/bin/bash",
+            "UG_SKIP_OS_SETTINGS": "1",
+            "DISABLE_AUTOUPDATER": "1",
+            "DATABRICKS_BEARER_COMMAND": f"/bin/cat {self.gateway.token_file}",
+            "AI_GATEWAY_REQUEST_TAGS": json.dumps({"ug_factory_case": case_id, "check": check}),
+        }
+
+    def public_model(self, name: str) -> str:
+        """A response's model name if it is public; the backing model's own name may not be."""
+        bare = re.sub(r"^(?:system\.ai\.|databricks-)|\[1m\]$", "", name)
+        return name if bare in self.public else "<model>"
+
+    def reported_models(self, home: Path) -> list[str]:
+        """Model names from the gateway's responses, as Claude Code saved them.
+
+        The gateway may only echo the requested name, so this is recorded but proves nothing.
+        """
+        names = set()
+        for path in (home / ".claude/projects").rglob("*.jsonl"):
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                message = event.get("message") if isinstance(event, dict) else None
+                if isinstance(message, dict) and event.get("type") == "assistant":
+                    name = message.get("model")
+                    if isinstance(name, str) and name != "<synthetic>":
+                        names.add(self.public_model(name))
+        return sorted(names)
+
+    def direct_call(self, model: str) -> bool:
+        """Whether the gateway accepts a small request shaped like the harness's own."""
+        direct = self.spec["direct"]
+        body = json.dumps(direct["body"])
+        body = body.replace("{model}", f"system.ai.{model}").replace("{prompt}", QUESTION)
+        status, response = self.gateway.request(direct["path"], json.loads(body))
+        if status != 200:
+            return False
+        try:
+            answer = json.loads(response)
+        except ValueError:
+            return False
+        # A 200 can still carry a failed response.
+        return not answer.get("error") and answer.get("status") not in ("failed", "cancelled")
+
+    def model_argument(self, model: str) -> str:
+        name = f"system.ai.{model}"
+        if self.harness == "codex":
+            from ucode.smart_routing.codex_routing import codex_model_id
+
+            return codex_model_id(name)
+        return name
+
+    def case(self, model: str) -> dict:
+        case_id = f"{self.harness}-{uuid.uuid4().hex}"
+        row = {
+            "harness": self.harness,
+            **self.versions,
+            "workspace": "CI workspace",
+            "date": datetime.datetime.now(datetime.UTC).date().isoformat(),
+            "model": f"system.ai.{model}",
+            "status": "NOT RUN",
+            "run_type": "daily",
+            "checks": dict.fromkeys(CHECKS, "NOT RUN"),
+            "reason": "",
+            "error_excerpt": "",
+            "suspected_layer": "",
+            "case_id": case_id,
+            "started": time.time(),
+            "seconds": {},
+            "tries": {"prompt": [], "tool_call": []},
+            "reported_models": [],
+        }
+        try:
+            self._run(model, row)
+        except StopRun as exc:
+            self.stopped = str(exc)
+            row["reason"] = self.stopped
+        except Exception as exc:  # noqa: BLE001 - one broken case must not lose the others.
+            row["reason"] = f"The runner failed ({type(exc).__name__})."
+            row["suspected_layer"] = "test-setup"
+        if row["checks"]["prompt"] == "PASS":
+            # `right_model` stays unverified here; the reason says so.
+            row["status"] = "PASS" if row["checks"]["tool_call"] == "PASS" else "PARTIAL"
+        row["ended"] = time.time()
+        return row
+
+    def _run(self, model: str, row: dict) -> None:
+        problem = self._check("prompt", QUESTION, model, row)
+        if row["checks"]["prompt"] != "PASS":
+            row["reason"] = problem
+            if row["checks"]["prompt"] == "FAIL":
+                row["status"] = "FAIL"
+                direct = self.direct_call(model)
+                row["suspected_layer"] = "" if direct else "gateway"
+                row["reason"] += (
+                    " The gateway accepted a small direct request, so suspect the harness, ug, or something "
+                    "only the full request contains."
+                    if direct
+                    else " The gateway refused a small direct request too."
+                )
+            return
+        problem = self._check("tool_call", TASK, model, row)
+        unverified = "right_model is unverified: CI has no gateway usage records."
+        row["reason"] = f"{problem} {unverified}".strip()
+
+    def _check(self, check: str, prompt: str, model: str, row: dict) -> str:
+        """Try up to three times and stop at the first pass; return what went wrong, if anything."""
+        kinds: list[str] = []
+        for number in range(ATTEMPTS):
+            if self.stopped:
+                raise StopRun(self.stopped)
+            if time.time() > self.deadline:
+                if kinds:
+                    break
+                return f"{check}: the run's time limit was reached first."
+            attempt = self._attempt(check, prompt, model, row)
+            row["tries"][check].append(attempt)
+            row["seconds"][check] = round(row["seconds"].get(check, 0) + attempt["seconds"], 1)
+            if attempt["outcome"] == "pass":
+                row["checks"][check] = "PASS"
+                return ""
+            row["error_excerpt"] = attempt["error"]
+            kinds.append(attempt["kind"])
+            if kinds[-1] == "budget":
+                # One model can have its own budget. A second model, or one that just worked,
+                # means the login's budget ran out.
+                self.over_budget.add(model)
+                if len(self.over_budget) == 1 and row["checks"]["prompt"] != "PASS":
+                    return f"{check}: not tested, budget."
+            if kinds[-1] in ("login", "budget"):
+                raise StopRun(f"Run stopped, {kinds[-1]} error: {attempt['error']}")
+            if number < ATTEMPTS - 1:
+                wait = self.waits[number]
+                time.sleep(wait * 2 if kinds[-1] == "rate limit" else wait)
+        tried = f"{check}: {len(kinds)} tries, {', '.join(kinds)}."
+        # A mix of real failures and outside causes proves nothing either way.
+        if UNTESTED.intersection(kinds):
+            return f"{tried} Couldn't be tested."
+        row["checks"][check] = "FAIL"
+        return tried
+
+    def _attempt(self, check: str, prompt: str, model: str, row: dict) -> dict:
+        """One launch in a fresh home and folder."""
+        root = Path(tempfile.mkdtemp(prefix="case-", dir=self.base))
+        started = time.time()
+        try:
+            home, work = root / "home", root / "work"
+            for name, content in self.spec.get("home_files", {}).items():
+                path = home / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            home.mkdir(exist_ok=True)
+            work.mkdir()
+            for name, content in (
+                ("input.txt", INSTRUCTIONS),
+                ("calc.py", BROKEN),
+                ("test_calc.py", CALC_TEST),
+            ):
+                (work / name).write_text(content, encoding="utf-8")
+            code, output, kind = self._launch(check, prompt, model, row, home, work)
+            names = {*row["reported_models"], *self.reported_models(home)}
+            row["reported_models"] = sorted(names)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)  # Agent configs can hold a token.
+        attempt = {
+            "outcome": "pass",
+            "started": started,
+            "seconds": round(time.time() - started, 1),
+            "exit_code": code,
+        }
+        if kind:
+            attempt["outcome"] = "untested" if kind in UNTESTED else "fail"
+            attempt["kind"] = kind
+            # Scrub before cutting, so no secret is split. The last message is usually the cause.
+            attempt["error"] = self.clean(excerpt(output))[-900:]
+        return attempt
+
+    def _launch(
+        self, check: str, prompt: str, model: str, row: dict, home: Path, work: Path
+    ) -> tuple[int, str, str]:
+        setup = ["ug", "configure", "--agents", self.harness, "--workspace", self.gateway.workspace]
+        setup += ["--skip-validate", "--skip-upgrade", "--disable-databricks-ai-tools"]
+        code, out, err = run_command(
+            setup, self.environment(home, row["case_id"], "setup"), work, 240
+        )
+        if code:
+            kind = classify(code, err + "\n" + out)
+            if kind in ("wrong result", "rejection"):
+                kind = "install"
+        else:
+            values = {
+                "{workspace}": self.gateway.workspace,
+                "{model}": self.model_argument(model),
+                "{prompt}": prompt,
+            }
+            argv = [values.get(argument, argument) for argument in self.spec["command"]]
+            timeout = self.task_timeout if check == "tool_call" else self.prompt_timeout
+            environment = self.environment(home, row["case_id"], check)
+            code, out, err = run_command(argv, environment, work, timeout)
+            passed = code == 0 and (fixed(work) if check == "tool_call" else answered(out))
+            kind = "" if passed else classify(code, err + "\n" + out)
+        output = err + "\n" + out
+        if kind and kind != "budget" and code not in (0, 124):
+            if error := self.gateway.login_error():
+                return code, error, "login"
+        return code, output, kind
+
+
+def installed_version(harness: str) -> str:
+    result = subprocess.run([harness, "--version"], capture_output=True, text=True, timeout=60)
+    match = re.search(r"\d+\.\d+\.\d+", result.stdout)
+    if match is None:
+        raise SystemExit(f"Could not read the {harness} version.")
+    return match.group(0)
+
+
+def untestable(row: dict) -> bool:
+    tries = row["tries"]["prompt"]
+    return row["status"] == "NOT RUN" and all(one.get("kind") == "install" for one in tries)
+
+
+def summary(rows: list[dict]) -> str:
+    lines = ["| Model | Status | Prompt | Tool call | Reason |", "|---|---|---|---|---|"]
+    for row in rows:
+        checks = row["checks"]
+        cells = (row["model"], row["status"], checks["prompt"], checks["tool_call"], row["reason"])
+        # An error excerpt can hold line breaks and pipes, which would break the table.
+        lines.append(
+            "| " + " | ".join(" ".join(cell.split()).replace("|", "\\|") for cell in cells) + " |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def event_input(name: str) -> str:
+    """Read a workflow input from the event file: Actions prints step environment variables."""
+    event = os.environ.get("GITHUB_EVENT_PATH")
+    if not event:
+        return ""
+    inputs = json.loads(Path(event).read_text(encoding="utf-8")).get("inputs") or {}
+    return str(inputs.get(name) or "")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--harness", required=True, choices=HARNESSES)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--minutes", type=float, default=200, help="start nothing after this")
+    args = parser.parse_args(argv)
+
+    args.output.mkdir(parents=True, exist_ok=True)
+    # Codex refuses to create its helpers under /tmp, so stay beside the output.
+    base = Path(tempfile.mkdtemp(prefix="model-tests-", dir=args.output.resolve().parent))
+    try:
+        gateway = Gateway(dict(os.environ), base / "token")
+        if error := gateway.login_error():
+            # No public names are known yet, so every model-like word is removed.
+            text = scrub(error, gateway.workspace, gateway.token, set())
+            raise SetupError(f"login error: {' '.join(text.split())[:300]}")
+        found = discover(gateway.workspace, gateway.token)
+        models = select_models(event_input("models"), found.models)
+        counts = (
+            f"{len(models)} of {len(found.models)} live chat models with a public name selected. "
+            f"Not tested: {found.not_public} whose names aren't in the public docs, "
+            f"{found.not_chat} that aren't chat models."
+        )
+        print(counts, flush=True)
+        version = installed_version(args.harness)
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=HERE, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        runner = Runner(
+            args.harness,
+            gateway,
+            base,
+            found.public,
+            {"harness_version": version, "ug_commit": commit},
+            args.minutes,
+        )
+        runner.private = found.private
+        rows = []
+        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+            for future in concurrent.futures.as_completed(
+                pool.submit(runner.case, model) for model in models
+            ):
+                row = future.result()
+                rows.append(row)
+                print(f"{row['model']}: {row['status']}. {row['reason']}", flush=True)
+        rows.sort(key=lambda row: row["model"])
+        if installed_version(args.harness) != version:
+            print(f"::warning::{args.harness} changed version during the run.")
+    except SetupError as exc:
+        print(f"::error::{exc}")
+        return 3
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+    summary_file = {
+        "discovered": found.chat,
+        "tested": sum(bool(row["tries"]["prompt"]) for row in rows),
+        "skipped_not_public": found.not_public,
+        "request_id": event_input("request_id"),
+        "selected": len(models),
+        "not_chat": found.not_chat,
+    }
+    path = args.output / f"{args.harness}-summary.json"
+    path.write_text(json.dumps(summary_file, indent=1) + "\n", encoding="utf-8")
+    date = datetime.datetime.now(datetime.UTC).date().isoformat()
+    path = args.output / f"{args.harness}-{date}.json"
+    path.write_text(json.dumps(rows, indent=1) + "\n", encoding="utf-8")
+    if step_summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(step_summary, "a", encoding="utf-8") as file:
+            file.write(f"## {args.harness} {version}\n\n{counts}\n\n{summary(rows)}")
+    if runner.stopped:
+        print(f"::error::{runner.stopped}")
+        return 3
+    if all(untestable(row) for row in rows):
+        print("::error::The test setup is broken: no model got as far as a launch.")
+        return 1
+    # A model that fails is a result, not a broken job.
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
