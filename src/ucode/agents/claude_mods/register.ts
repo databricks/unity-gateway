@@ -2716,9 +2716,11 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
             await $.command.run({ command: 'usage' });
           },
         }),
+        // Print the URL itself: many terminals render OSC 8 links as plain, unclickable text.
         ...(link ? [Text({ children: [
-          Link({ href: link, children: [USAGE_LINK_LABEL] }),
-          Text({ dimColor: true, children: [` ${USAGE_LINK_NOTE}`] }),
+          `${USAGE_LINK_LABEL} `,
+          Text({ dimColor: true, children: [`${USAGE_LINK_NOTE}: `] }),
+          Link({ href: link, children: [Text({ color: 'cyan', children: [link] })] }),
         ] })] : []),
       ] }),
       ...(usage ? [renderUsageRequests(ui, usage, columns, now), renderUsageModels(ui, usage)] : []),
