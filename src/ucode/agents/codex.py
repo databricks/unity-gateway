@@ -43,6 +43,7 @@ from ucode.config_io import (
     backup_existing_file,
     deep_merge_dict,
     is_dry_run,
+    prepare_own_file_revert,
     prune_key_paths,
     read_json_safe,
     read_toml_safe,
@@ -137,7 +138,6 @@ from ucode.smart_routing.session_env import SESSION_DIRECTORY_PREFIX
 from ucode.state import (
     get_model_location,
     get_provider_service,
-    is_tool_managed,
     load_full_state,
     mark_tool_managed,
     save_state,
@@ -577,6 +577,15 @@ def configured_paths(state: dict) -> list[str]:
     return paths
 
 
+def _is_ugs_file(path: Path) -> bool:
+    ours = (CODEX_MODEL_PROVIDER_NAME, CODEX_APP_RELAY_PROVIDER_NAME)
+    return read_toml_safe(path).get("model_provider") in ours
+
+
+def prepare_config_revert() -> None:
+    prepare_own_file_revert(CODEX_CONFIG_PATH, CODEX_BACKUP_PATH, _is_ugs_file)
+
+
 def write_tool_config(
     state: dict,
     model: str | None = None,
@@ -767,12 +776,10 @@ def write_tool_config(
 
     if not machine_wide_only():
         _remove_legacy_ucode_profile()
-    # Back up only a file that predates ucode's management of the tool. A
-    # re-configure would otherwise snapshot ucode's own generated file, and
-    # revert would restore that snapshot instead of deleting the file.
+    # Back up only the user's own file. Judge by its content: the file is shared by every workspace,
+    # and a saved record for one of them can be older than the last revert.
     # The backup goes under ~/.ucode, so `--global` keeps it: revert deletes an unbacked file.
-    if not is_tool_managed(state, "codex"):
-        backup_existing_file(CODEX_CONFIG_PATH, CODEX_BACKUP_PATH)
+    backup_existing_file(CODEX_CONFIG_PATH, CODEX_BACKUP_PATH, has_ug_entries=_is_ugs_file)
     overlay = render_overlay(
         workspace,
         chosen_model,
@@ -2291,8 +2298,7 @@ def clear_model_preferences(state: dict) -> bool:
     if changed:
         # Never snapshot ucode's own generated file here; revert would restore
         # the snapshot instead of deleting the file.
-        if not is_tool_managed(state, "codex"):
-            backup_existing_file(CODEX_CONFIG_PATH, CODEX_BACKUP_PATH)
+        backup_existing_file(CODEX_CONFIG_PATH, CODEX_BACKUP_PATH, has_ug_entries=_is_ugs_file)
         write_toml_file(CODEX_CONFIG_PATH, doc)
     return changed
 
