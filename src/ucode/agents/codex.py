@@ -2269,15 +2269,35 @@ def _bedrock_runtime_web_search_overlay(
 
 
 def _launch_model(tool_args: list[str], profile_doc: dict) -> str | None:
-    """The model this launch starts on: ``--model``, ``-c model=``, ug's profile, then Codex's own
-    config, where choosing a default in ``/model`` saves it."""
+    """The model this launch starts on: ``--model``, ``-c model=``, ug's profile, a ``-p`` profile,
+    then Codex's own config, where choosing a default in ``/model`` saves it."""
     if model := explicit_model_arg_value(tool_args):
         return model
     found, value = _codex_config_override(tool_args, "model", stop_at_separator=True)
     if found and value:
         return value.strip().strip("\"'")
-    model = profile_doc.get("model") or read_toml_safe(user_mcp_config_path()).get("model")
-    return model if isinstance(model, str) else None
+    config = user_mcp_config_path()
+    paths = [config]
+    if profile := _selected_profile(tool_args):
+        paths.insert(0, config.with_name(f"{profile}.config.toml"))
+    models = [profile_doc.get("model"), *(read_toml_safe(path).get("model") for path in paths)]
+    return next((model for model in models if isinstance(model, str) and model), None)
+
+
+def _selected_profile(tool_args: list[str]) -> str | None:
+    """The config profile Codex's own ``-p``/``--profile`` selects."""
+    profile = None
+    args = iter(tool_args)
+    for arg in args:
+        if arg == "--":
+            break
+        if arg in ("-p", "--profile"):
+            profile = next(args, None)
+        elif arg.startswith("--profile="):
+            profile = arg.partition("=")[2]
+        elif arg.startswith("-p") and not arg.startswith("--"):
+            profile = arg[2:].removeprefix("=")
+    return profile or None
 
 
 def _claude_catalog(profile_doc: dict, workspace: str, token: str, model: str) -> dict:
@@ -2317,16 +2337,16 @@ def _use_claude_route(
     The route covers the whole session and doesn't resolve Codex's GPT names, so the session's
     model list holds only Claude models."""
     if _requirements_locks_provider():
-        print_warning_err(
-            f"This machine's managed Codex settings fix the gateway route, so {model} can't be "
-            "used in Codex here. Choose another model or contact your administrator."
+        raise RuntimeError(
+            f"{model} can't be used in Codex on this machine: its managed Codex settings fix the "
+            "gateway route. Choose another model with `--model`."
         )
-        return
     provider_block = profile_doc["model_providers"][profile_doc["model_provider"]]
-    provider_block["base_url"] = f"{workspace.rstrip('/')}/ai-gateway/mlflow/v1"
+    provider_block["base_url"] = build_tool_base_url("codex-claude", workspace)
     profile_doc["web_search"] = "disabled"  # The gateway's Claude translation rejects this tool.
     print_important(
-        "Codex's built-in web search is off for this session: it isn't available with Claude models."
+        "Codex's built-in web search is off for this session: it isn't available with Claude models.",
+        stderr=True,
     )
     if _catalog_supplied_below_launch(tool_args):
         return

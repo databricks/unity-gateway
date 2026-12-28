@@ -5612,6 +5612,8 @@ def build_otel_traces_endpoint(workspace: str) -> str:
 def build_tool_base_url(tool: str, workspace: str) -> str:
     if tool == "codex":
         return f"{workspace}/ai-gateway/codex/v1"
+    if tool == "codex-claude":  # Codex on a Databricks-hosted Claude model.
+        return f"{workspace}/ai-gateway/mlflow/v1"
     if tool == "claude":
         return f"{workspace}/ai-gateway/anthropic"
     if tool in ("gemini", "antigravity"):

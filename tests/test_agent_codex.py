@@ -2089,15 +2089,29 @@ class TestCodexLaunch:
         stderr = " ".join(capsys.readouterr().err.split())
         assert ("its requests may fail" in stderr) is warns
 
-    def test_claude_model_warns_when_managed_settings_lock_the_route(
-        self, tmp_path, monkeypatch, capsys
-    ):
-        args = self._launch_model(
-            tmp_path, monkeypatch, ["--model", "system.ai.claude-opus-9"], locked=True
-        )
+    def test_claude_model_stops_when_managed_settings_lock_the_route(self, tmp_path, monkeypatch):
+        with pytest.raises(RuntimeError, match="can't be used in Codex on this machine"):
+            self._launch_model(
+                tmp_path, monkeypatch, ["--model", "system.ai.claude-opus-9"], locked=True
+            )
 
-        assert not any("/ai-gateway/mlflow/v1" in a for a in args)
-        assert "can't be used in Codex here" in " ".join(capsys.readouterr().err.split())
+    @pytest.mark.parametrize("flag", [["-p", "work"], ["--profile=work"], ["-pwork"]])
+    @pytest.mark.parametrize(
+        ("profile_model", "saved_model", "claude"),
+        [
+            ("system.ai.claude-opus-9", "gpt-5.5", True),
+            ("gpt-5.5", "system.ai.claude-opus-9", False),
+        ],
+    )
+    def test_codex_profile_model_decides_the_route(
+        self, tmp_path, monkeypatch, flag, profile_model, saved_model, claude
+    ):
+        (tmp_path / "user.config.toml").write_text(f'model = "{saved_model}"\n')
+        (tmp_path / "work.config.toml").write_text(f'model = "{profile_model}"\n')
+
+        args = self._launch_model(tmp_path, monkeypatch, flag)
+
+        assert any("/ai-gateway/mlflow/v1" in a for a in args) is claude
 
     def _launch_with_provider_type(self, tmp_path, monkeypatch, provider_type, state=None):
         launches = self._patch(tmp_path, monkeypatch)

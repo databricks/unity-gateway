@@ -210,7 +210,9 @@ the Claude model comes from `-c model=`, the workspace's default model, or a def
 turns off Codex's built-in `web_search` (that route rejects it for Claude) and limits `/model` to Claude models.
 To change to a GPT or other model, start a new session. Pass the same `--model` when you resume a Claude session.
 Launches with `--provider`, `--model-location` or a ChatGPT subscription relay keep their own route. When managed
-Codex settings lock the provider, ug can't change the route and warns that the model can't be used there.
+Codex settings lock the provider, ug can't change the route and stops the launch. On Windows, an elevated
+`ug configure` writes such settings. Codex's `apply_patch` tool is off too, so Claude edits files through the
+shell. ug leaves `/model` alone when you set your own `model_catalog_json`, or when it can't build the list.
 
 Without a managed workspace config, `ug claude` automatically discovers gateway
 models for Claude Code's `/model` picker. Discovery defaults to `system.ai` when

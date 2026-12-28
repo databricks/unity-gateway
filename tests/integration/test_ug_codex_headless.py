@@ -1,6 +1,7 @@
 """CUJs for using codex from scripts through installed ug."""
 
 import json
+import os
 
 import pytest
 from utils.constants import CLAUDE_TEST_MODEL, CODEX_TEST_MODEL
@@ -169,6 +170,8 @@ def test_ug_codex_headless_claude_model(live_session, workspace):
     """Scenario: run Codex on a Databricks-hosted Claude model.
 
     Expected: the real agent completes the file task on that model, with JSONL-only stdout.
+    On the elevated Windows runner, ug's own machine-wide Codex settings lock the gateway route,
+    so ug refuses the launch before any request.
     """
     session = live_session
     session.choose_codex_windows_sandbox()
@@ -185,7 +188,12 @@ def test_ug_codex_headless_claude_model(live_session, workspace):
         CLAUDE_TEST_MODEL,
         task.prompt,
         timeout=180,
+        ok=os.name != "nt",
     )
+    if os.name == "nt":
+        assert result.returncode != 0 and not result.stdout.strip()
+        assert "can't be used in Codex on this machine" in " ".join(result.stderr.split())
+        return
     events = [json.loads(line) for line in result.stdout.splitlines()]
     assert events and all(isinstance(event, dict) for event in events)
     task.assert_headless_answer("codex", result)
