@@ -3,7 +3,7 @@
   "env": {"COPILOT_AUTO_UPDATE": "false"},
   "not_offered": "Model '{model}' isn't available in ug copilot",
   "answers": [{"where": {"type": "assistant.message"}, "text": "data.content"}],
-  "errors": [{"where": {"type": "model.call_final_result"}, "text": "data.result"}, {"where": {"type": "session.error"}, "text": "data.message"}],
+  "errors": [{"where": {"type": "session.error"}, "text": "data.message"}],
   "direct": {
     "anthropic": {
       "path": "/ai-gateway/anthropic/v1/messages",

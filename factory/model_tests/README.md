@@ -97,7 +97,8 @@ run the agent and read its output:
 - `answers`: which JSON events hold the agent's messages. The last match is graded. Each rule is
   `{"where": {path: value}, "text": path}`; paths are dotted, and a content list's text parts are
   joined.
-- `errors`: the same kind of rules, for error messages.
+- `errors`: the same kind of rules, for error messages only. If the last match is an error, the launch
+  failed, even if the agent exits 0.
 - `direct`: a small request shaped like the agent's own, sent straight to the gateway after a failure.
   An agent that uses several APIs has one request per API; ug's own rules pick the one for a model.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
@@ -107,3 +108,5 @@ run the agent and read its output:
 - `env` and `home_files` (optional): settings the agent needs, such as turning off self-updates.
 
 Don't list models in it.
+
+Don't run OpenCode by hand in this folder: it would read `opencode.json` as its own settings.

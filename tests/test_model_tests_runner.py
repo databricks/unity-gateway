@@ -542,6 +542,29 @@ def test_an_error_the_agent_recovered_from_does_not_count(monkeypatch, tmp_path)
     assert row["checks"]["prompt"] == "PASS"
 
 
+COPILOT_ANSWER = {"type": "assistant.message", "data": {"content": "Canberra"}}
+
+
+def test_copilot_status_events_after_the_answer_are_not_errors(monkeypatch, tmp_path):
+    events = [
+        COPILOT_ANSWER,
+        {"type": "model.call_final_result", "data": {"result": "success"}},
+        {"type": "result", "data": {}},
+    ]
+    output = "\n".join(json.dumps(event) for event in events)
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (0, output, ""))
+
+    assert row["checks"]["prompt"] == "PASS"
+
+
+def test_a_copilot_gateway_error_is_classified_from_its_bare_status(monkeypatch, tmp_path):
+    error = {"type": "session.error", "data": {"message": '400 {"message": "bad field"}'}}
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, json.dumps(error), ""))
+
+    assert row["status"] == "FAIL"
+    assert {one["kind"] for one in row["tries"]["prompt"]} == {"rejection"}
+
+
 def test_antigravity_build_comes_from_googles_manifest():
     spec = importlib.util.spec_from_file_location(
         "install_antigravity", ROOT / "factory/model_tests/install_antigravity.py"
