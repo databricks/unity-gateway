@@ -3348,14 +3348,16 @@ class TestManagedClaudeModelDiscovery:
     }
 
     @staticmethod
-    def _invoke(monkeypatch, managed, *, relayed=False, catalog_error=None):
+    def _invoke(monkeypatch, managed, *, relayed=False, catalog_error=None, configure_error=None):
         state = {
             **MINIMAL_STATE,
             "claude_models": {},
             "provider_services": {"claude": "main.developer.provider"},
         }
         shared = MagicMock(return_value=state)
-        configure = MagicMock(side_effect=lambda _tool, configured, *_args, **_kwargs: configured)
+        configure = MagicMock(
+            side_effect=configure_error or (lambda _tool, configured, *_args, **_kwargs: configured)
+        )
         launch = MagicMock()
         monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod, "load_state", lambda: state)
@@ -3389,6 +3391,29 @@ class TestManagedClaudeModelDiscovery:
             "list_anthropic_model_catalog": list_anthropic_model_catalog,
             "resolve_model": resolve_model,
         }
+
+    def test_applied_config_counts_one_managed_config_applied(self, monkeypatch):
+        record = MagicMock()
+        monkeypatch.setattr(cli_mod, "_record_managed_config_applied", record)
+        calls = self._invoke(monkeypatch, self.UC_CONFIG)
+        assert calls["result"].exit_code == 0, calls["result"].output
+        record.assert_called_once_with("claude")
+
+    def test_failed_apply_counts_nothing(self, monkeypatch):
+        record = MagicMock()
+        monkeypatch.setattr(cli_mod, "_record_managed_config_applied", record)
+        calls = self._invoke(
+            monkeypatch, self.UC_CONFIG, configure_error=RuntimeError("write failed")
+        )
+        assert calls["result"].exit_code != 0
+        record.assert_not_called()
+
+    def test_no_config_counts_nothing(self, monkeypatch):
+        record = MagicMock()
+        monkeypatch.setattr(cli_mod, "_record_managed_config_applied", record)
+        calls = self._invoke(monkeypatch, None)
+        calls["configure"].assert_called_once()  # the launch got as far as writing the config
+        record.assert_not_called()
 
     @pytest.mark.parametrize(
         ("managed", "expected_provider", "expected_parent", "expected_picker"),
