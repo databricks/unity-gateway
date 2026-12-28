@@ -12268,6 +12268,8 @@ class TestConfigureSharedStateAntigravityListing:
         monkeypatch.setattr(published_agent_config, "fetch_published", lambda *a, **kw: None)
         monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **kw: None)
         monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **kw: True)
+        # The policy read would run the `databricks` CLI, which unit-test runners don't have.
+        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda *a: (None, False))
         configured = {}
 
         def configure_selected(state, tools, **kwargs):

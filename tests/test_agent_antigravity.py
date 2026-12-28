@@ -768,10 +768,11 @@ class TestLaunchOnChatCompletions:
                 options=LaunchOptions(),
             )
 
-    def test_without_gemini_a_bare_launch_names_the_other_models(self):
+    @pytest.mark.parametrize("args", [[], ["--model", "system.ai.nope"]])
+    def test_without_gemini_the_error_names_the_other_models(self, args):
         with pytest.raises(RuntimeError, match="with `--model`: ") as exc:
             antigravity.launch(
-                {**self._state_with_chat(), "gemini_models": []}, [], options=LaunchOptions()
+                {**self._state_with_chat(), "gemini_models": []}, args, options=LaunchOptions()
             )
 
         assert CLAUDE in str(exc.value)

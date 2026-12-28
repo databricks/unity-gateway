@@ -612,7 +612,7 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
         catalog = {model: model for model in others}
     else:
         catalog = model_catalog(state, provider)
-    if not catalog and others and not requested:
+    if not catalog and others:
         raise RuntimeError(
             "No Gemini model is available for Antigravity CLI to start on. "
             f"Pick another model with `--model`: {', '.join(others)}."
