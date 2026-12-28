@@ -483,6 +483,8 @@ class Runner:
             answer = json.loads(response)
         except ValueError:
             return False
+        if not isinstance(answer, dict):
+            return False
         # A 200 can still carry a failed response.
         return not answer.get("error") and answer.get("status") not in ("failed", "cancelled")
 
@@ -523,8 +525,10 @@ class Runner:
             row["reason"] = f"The runner failed ({type(exc).__name__})."
             row["suspected_layer"] = "test-setup"
         if row["checks"]["prompt"] == "PASS":
-            # `right_model` stays unverified here; the reason says so.
-            row["status"] = "PASS" if row["checks"]["tool_call"] == "PASS" else "PARTIAL"
+            # `right_model` stays unverified here; the reason says so. An untested tool call leaves
+            # the pair `NOT RUN`, so `PARTIAL` always means a tool call that failed.
+            tool_call = row["checks"]["tool_call"]
+            row["status"] = {"PASS": "PASS", "FAIL": "PARTIAL"}.get(tool_call, "NOT RUN")
         row["ended"] = time.time()
         return row
 
