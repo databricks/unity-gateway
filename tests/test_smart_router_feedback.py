@@ -380,28 +380,22 @@ def test_native_usage_without_accounting_does_not_toggle(native_router, inline_f
     popen.assert_not_called()
 
 
-def test_native_usage_returns_the_session_url_when_a_base_url_is_configured(
-    native_router, inline_feedback
-):
-    native_router.environment[SMART_ROUTER_USAGE_BASE_URL_ENV_VAR] = "https://savings.example/"
-
-    def report(thread, turn):
-        raise AssertionError("a configured usage URL must not run accounting")
-
-    native_router.usage_report = report
-    assert native_call(native_router, "usage") == {
-        "report": f"https://savings.example/sessions/{SESSION_ID}"
-    }
-
-
-@pytest.mark.parametrize("base_url", [None, "", "0", "http://savings.example"])
-def test_native_usage_keeps_accounting_without_an_http_base_url(
-    native_router, inline_feedback, base_url
+@pytest.mark.parametrize(
+    ("base_url", "expected"),
+    [
+        ("https://savings.example/", f"https://savings.example/sessions/{SESSION_ID}"),
+        (None, "accounting"),
+        ("0", "accounting"),
+        ("http://savings.example", "accounting"),
+    ],
+)
+def test_native_usage_returns_the_session_url_only_for_an_https_base(
+    native_router, inline_feedback, base_url, expected
 ):
     if base_url is not None:
         native_router.environment[SMART_ROUTER_USAGE_BASE_URL_ENV_VAR] = base_url
-    native_router.usage_report = lambda thread, turn: "Completed-turn usage report"
-    assert native_call(native_router, "usage") == {"report": "Completed-turn usage report"}
+    native_router.usage_report = lambda thread, turn: "accounting"
+    assert native_call(native_router, "usage") == {"report": expected}
 
 
 @pytest.mark.parametrize("action", ["on", "off"])

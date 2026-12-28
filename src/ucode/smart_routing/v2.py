@@ -331,11 +331,12 @@ def override_smart_routing(
     if enabled:
         return apply_enabled_version(env, agent=agent)
     target = os.environ if env is None else env
-    disabled_keys = (*SMART_ROUTING_CONFIG_KEYS, SMART_ROUTER_USAGE_BASE_URL_ENV_VAR)
-    previous = {var: target.get(var) for var in disabled_keys}
+    previous = {var: target.get(var) for var in SMART_ROUTING_CONFIG_KEYS}
     previous.update(apply_config(target, agent=agent))
-    # Explicit launch-off clears every routing flag and the optional URL value.
-    target.update(dict.fromkeys(disabled_keys, "0"))
+    # The launch environment clears the config-key set, matching the mod's own
+    # off write: the revision flag goes to "0" here too, while the session
+    # controls' wholesale clear stays the eight session-visible keys.
+    target.update(dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"))
     return previous
 
 
@@ -356,8 +357,7 @@ def disable_smart_routing(
 ) -> dict[str, str | None]:
     """Temporarily remove the smart-routing env vars and return their prior values."""
     target = os.environ if env is None else env
-    disabled_keys = (*SMART_ROUTING_CONFIG_KEYS, SMART_ROUTER_USAGE_BASE_URL_ENV_VAR)
-    previous = {var: target.pop(var, None) for var in disabled_keys}
+    previous = {var: target.pop(var, None) for var in SMART_ROUTING_CONFIG_KEYS}
     if SMART_ROUTER_CONFIG_VERSION_ENV_VAR in target:
         previous[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = target.pop(
             SMART_ROUTER_CONFIG_VERSION_ENV_VAR

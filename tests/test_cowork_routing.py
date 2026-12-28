@@ -2273,10 +2273,9 @@ def test_desktop_usage_returns_the_session_url_from_the_configured_base(
         config_path,
         WORKSPACE,
     )
-    if expected is None:
-        assert "/sessions/" not in output.get("text", "")
-    else:
-        assert output == {"text": expected}
+    assert (
+        (output == {"text": expected}) if expected else "/sessions/" not in output.get("text", "")
+    )
 
 
 @pytest.mark.parametrize(

@@ -93,11 +93,7 @@ def configuration(
     # Desktop hooks have no launch record or session file; resolve the revision here.
     revision = selected_version(with_default_version())
     launch = resolve_environment(agent=AGENT_CLAUDE)
-    usage_fields = (
-        {"usage_base_url": launch[SMART_ROUTER_USAGE_BASE_URL_ENV_VAR]}
-        if launch.get(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR)
-        else {}
-    )
+    usage_base_url = launch.get(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR)
     return {
         "version": 1,
         "workspace": state["workspace"],
@@ -112,15 +108,13 @@ def configuration(
         # preset the configure flow never expanded, so resolve it here; a preset
         # change needs a reconfigure to reach Desktop, as with router_name.
         # Without a selector, the shell's own resolution applies.
-        "policy_version": routing.configured_policy_version(
-            resolve_environment(agent=AGENT_CLAUDE)
-        ),
+        "policy_version": routing.configured_policy_version(launch),
         # Named for its only use: the policy above keeps the shell resolution a CLI launch shipped.
         "attachment_revision": revision,
         # Desktop hooks inherit no shell env; reconfigure to change.
         "attachment_opt_out": attachment_opt_out,
         # Only a configured URL is stored, so existing plugins keep their fingerprint.
-        **usage_fields,
+        **({"usage_base_url": usage_base_url} if usage_base_url else {}),
     }
 
 
@@ -832,6 +826,8 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
             or config.get("workspace") != workspace
         ):
             return fallback
+        # Display-only, so keep it out of the routing fingerprint that names validation and controls files.
+        usage_base_url = config.pop("usage_base_url", None)
         selected = config.get("workspace_id")
         if usage:
             pinned = workspace_headers(workspace).get("X-Databricks-Workspace-Id")
@@ -847,9 +843,7 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
             session, action = data.get("session_id"), data.get("action")
             if not isinstance(session, str) or not session or not isinstance(action, str):
                 return fallback
-            if action == "report" and (
-                url := savings.session_usage_url(config.get("usage_base_url"), session)
-            ):
+            if action == "report" and (url := savings.session_usage_url(usage_base_url, session)):
                 return {"text": url}
             return _usage_output(
                 {**config, "workspace_id": selected}, session, action, data.get("snapshot")

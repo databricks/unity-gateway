@@ -227,22 +227,14 @@ Restore the inherited environment on every exit.
 `DEFAULT_ENABLED_VERSION` (an unknown selector is replaced for that launch). Neither may rewrite
 already-resolved version flags.
 
-Every new `smart_routing` or `smart_router` environment variable must be registered in
+Every new `smart_routing` or `smart_router` routing-control environment variable must be registered in
 `SMART_ROUTING_ENV_KEYS` in the same change, including orchestration controls.
-Every `/smart-router usage` variant must receive `SMART_ROUTER_USAGE_BASE_URL`
-(`SMART_ROUTER_USAGE_BASE_URL_ENV_VAR` in `src/ucode/constants.py`) and return
-`<base>/sessions/<session-id>` when it starts with `https://`, with trailing slashes removed from the base.
-The value is a full origin including the scheme and no path, for example
-`SMART_ROUTER_USAGE_BASE_URL=https://smart-router-savings-1965859176160743.aws.databricksapps.com`,
-which yields `https://smart-router-savings-1965859176160743.aws.databricksapps.com/sessions/<session-id>`.
-Only `https://` is accepted; any other value, such as `http://`, a bare host or the `"0"` that
-routing-off launches write, is ignored and usage falls back to its normal output.
-Today that is Claude Code (`claude_mods/register.ts`, fed by `_claude_mod_launch_options` in
-`smart_routing/v2.py`), Claude Desktop Cowork (`cowork_display.ts` calls the `NativeUsage` hook in
-`agents/desktop/cowork_routing.py`, which reads `usage_base_url` captured at configure time), and
-Codex (the `ug_smart_router` `usage` action in `smart_routing/codex_smart_router.py`). Python
-paths use `savings.session_usage_url`; `register.ts` mirrors it. A new harness or surface that adds
-a usage variant must pipe the variable through its launch or configuration path and reuse that helper.
+`SMART_ROUTER_USAGE_BASE_URL` is launch-only and stays out of it. Every current and future smart-router
+usage variant (Claude Code `register.ts`, Claude Desktop `cowork_routing.py`, Codex `codex_smart_router.py`)
+must receive it. When it starts with `https://`, for example
+`https://smart-router-savings-1965859176160743.aws.databricksapps.com`, usage returns
+`<base>/sessions/<session-id>` (trailing slashes removed). Any other value keeps the normal usage output.
+Python variants use `savings.session_usage_url`.
 Pass Claude's resolved launch baseline through native `pluginConfigs` options in the existing
 launch settings. Keep the TypeScript static; toggles must not write configuration files. An explicit toggle
 may delegate the session-control write to UG's CLI, which validates and replaces that file

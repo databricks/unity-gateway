@@ -2555,9 +2555,8 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
   // Claude's native /usage command remains unchanged.
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
     if (e.args.trim().toLowerCase() !== 'usage') return next(e);
-    const baseUrl = options.SMART_ROUTER_USAGE_BASE_URL as string | undefined;
-    // Routing-off launches write "0" to this key; accept only real URLs.
-    if (baseUrl && baseUrl.startsWith('https://')) {
+    const baseUrl = str(options.SMART_ROUTER_USAGE_BASE_URL);
+    if (baseUrl?.startsWith('https://')) {
       try {
         const sessionId = await $.session.id();
         if (sessionId) return { text: `${baseUrl.replace(/\/+$/, '')}/sessions/${sessionId}` };
