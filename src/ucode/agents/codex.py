@@ -52,6 +52,7 @@ from ucode.config_io import (
 from ucode.constants import (
     AGENT_CODEX,
     AI_GATEWAY_REQUEST_TAGS_HEADER,
+    API_MLFLOW_RESPONSES,
     LOOPBACK_HOST,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
@@ -2314,6 +2315,14 @@ def _use_claude_route(
     print_important(
         "Codex's built-in web search is off for this session: it isn't available with Claude models."
     )
+    entries, _ = databricks.list_model_service_entries(workspace, token)
+    api_types = next((entry.api_types for entry in entries if entry.id == model), ())
+    # Advisory: the gateway serves some models on routes they don't list, so warn, don't block.
+    if api_types and API_MLFLOW_RESPONSES not in api_types:
+        print_warning_err(
+            f"This workspace doesn't list {model} for the API Codex needs, so its requests may "
+            "fail. If they do, choose another Claude model."
+        )
     if _catalog_supplied_below_launch(tool_args):
         return
     try:

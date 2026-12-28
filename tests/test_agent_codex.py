@@ -1947,7 +1947,9 @@ class TestCodexLaunch:
         )
         assert 'Databricks-Model-Provider-Service = "main.default.openai"' in provider_arg
 
-    def _launch_model(self, tmp_path, monkeypatch, tool_args, *, state=None, locked=False):
+    def _launch_model(
+        self, tmp_path, monkeypatch, tool_args, *, state=None, locked=False, api_types=()
+    ):
         """Launch with fake Claude discovery; return the ``-c`` overrides and forwarded args."""
         launches = self._patch(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", tmp_path / "catalog.json")
@@ -1959,6 +1961,12 @@ class TestCodexLaunch:
                 ["system.ai.claude-opus-9", "system.ai.claude-haiku-9"],
                 None,
             ),
+        )
+        entry = codex.databricks.ModelServiceEntry("system.ai.claude-opus-9", api_types)
+        monkeypatch.setattr(
+            codex.databricks,
+            "list_model_service_entries",
+            lambda workspace, token: ([entry], None),
         )
         monkeypatch.setattr(
             codex,
@@ -2035,10 +2043,33 @@ class TestCodexLaunch:
         ids=["default", "gpt", "oss", "custom-service", "prompt-text"],
     )
     def test_other_models_keep_the_codex_route(self, tmp_path, monkeypatch, tool_args, state):
+        monkeypatch.setattr(
+            codex, "_use_claude_route", lambda *args: pytest.fail("Claude setup ran")
+        )
         args = self._launch_model(tmp_path, monkeypatch, tool_args, state=state)
 
-        assert not any("/ai-gateway/mlflow/v1" in a for a in args)
+        assert any(f'base_url = "{WS}/ai-gateway/codex/v1"' in a for a in args)
         assert not any(a.startswith(("web_search=", "model_catalog_json=")) for a in args)
+
+    @pytest.mark.parametrize(
+        ("api_types", "warns"),
+        [
+            (("mlflow/v1/chat/completions",), True),
+            (("mlflow/v1/chat/completions", "mlflow/v1/responses"), False),
+            ((), False),
+        ],
+        ids=["not-listed", "listed", "unknown"],
+    )
+    def test_claude_model_warns_when_the_workspace_does_not_list_the_api(
+        self, tmp_path, monkeypatch, capsys, api_types, warns
+    ):
+        args = self._launch_model(
+            tmp_path, monkeypatch, ["--model", "system.ai.claude-opus-9"], api_types=api_types
+        )
+
+        assert any("/ai-gateway/mlflow/v1" in a for a in args)
+        stderr = " ".join(capsys.readouterr().err.split())
+        assert ("its requests may fail" in stderr) is warns
 
     def test_claude_model_warns_when_managed_settings_lock_the_route(
         self, tmp_path, monkeypatch, capsys
