@@ -52,10 +52,9 @@ jobs:
           uv: 'true'
           uv-version: 0.13.5
           databricks-cli-version: 1.17.0
-      - name: Install ug and the latest agent
+      - name: Install ug and the agent
         env:
           AGENT_PACKAGE: ${{ inputs.package }}
-          HARNESS: ${{ inputs.harness }}
         run: |
           uv sync --locked --no-dev
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"

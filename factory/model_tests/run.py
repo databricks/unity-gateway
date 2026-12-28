@@ -531,13 +531,15 @@ class Runner:
 
             return classify_copilot_model(f"system.ai.{model}") or "completions"
         if self.harness in ("opencode", "kilo"):
-            from ucode.databricks import ANTHROPIC_FAMILIES, classify_model_family
+            from ucode.agents.opencode_family import resolve_model_selector
+            from ucode.managed_resolve import _bucket_by_provider
 
-            family = classify_model_family(f"system.ai.{model}")
-            if family in ANTHROPIC_FAMILIES:
-                return "databricks-anthropic"
-            providers = {"gemini": "databricks-google", "codex": "databricks-openai"}
-            return providers.get(family or "", "databricks-oss")
+            name = f"system.ai.{model}"
+            provider, slash, _ = resolve_model_selector(
+                name, _bucket_by_provider([name])
+            ).partition("/")
+            # ug offers no model it can't place, so the route only matters for the ones it can.
+            return provider if slash else "databricks-oss"
         return self.model_argument(model).split("/")[0]
 
     def model_argument(self, model: str) -> str:
@@ -751,8 +753,8 @@ def installed_version(harness: str) -> str:
         raise SetupError(f"Could not read the {harness} version.")
     module = importlib.import_module(f"ucode.agents.{harness}")
     check = getattr(module, "minimum_version_error", None)
-    if check and check():
-        raise SetupError(f"{harness} {match.group(0)} is older than ug supports.")
+    if check and (reason := check()):
+        raise SetupError(reason)
     return match.group(0)
 
 

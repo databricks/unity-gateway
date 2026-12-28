@@ -279,6 +279,7 @@ def test_classify(code, output, expected):
         {"type": "result", "is_error": True, "result": "API Error: 400 bad field", "usage": {}},
         {"type": "error", "message": "API Error: 400 bad field"},
         {"type": "turn.failed", "error": {"message": "API Error: 400 bad field"}},
+        {"type": "turn.failed", "error": "API Error: 400 bad field"},
     ],
 )
 def test_the_excerpt_is_the_agents_error_message(event):
@@ -621,7 +622,7 @@ def test_an_agent_older_than_ug_supports_is_a_setup_error(monkeypatch):
     monkeypatch.setattr(run.subprocess, "run", lambda *args, **kwargs: result)
     monkeypatch.setattr(claude, "minimum_version_error", lambda: "too old")
 
-    with pytest.raises(run.SetupError, match="claude 1.0.0 is older than ug supports"):
+    with pytest.raises(run.SetupError, match="^too old$"):
         run.installed_version("claude")
 
 
