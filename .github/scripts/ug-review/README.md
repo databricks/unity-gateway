@@ -54,12 +54,9 @@ no longer used.
 
 The workflow is adapted from Omnigent's `open-code-review.yml`. It uses the
 unmodified action at a pinned commit and the pinned `1.12.0` CLI. The action
-installs the CLI with `npm install -g`; npm uses the existing `db-npm` proxy at
-Databricks' JFrog, authenticated through the same GitHub OIDC setup used by the
-repository's terminal-bench workflow. No registry secret is stored in GitHub. The
-owner-only `.npmrc` remains available during the composite action because the
-action installs the CLI itself. Cleanup removes the temporary home, npm config
-and JFrog state as soon as the action finishes, including on failure.
+installs the CLI with `npm install -g` through the internal npm proxy, which needs no
+sign-in from the protected runner. The review runs in a temporary empty home, removed as
+soon as the action finishes, including on failure.
 
 `.github/open-code-review/rules.json` adds workflow and Python test files, which
 OCR excludes by default, to the reviewed set. The trusted repository `AGENTS.md`
@@ -106,11 +103,11 @@ head commit that already has a Polly review. The runner, service principal, and 
 token are the same as above; Omnigent's providers point at the gateway's
 `/ai-gateway/anthropic` and `/ai-gateway/codex/v1` routes. Omnigent's Python
 dependencies and the `@anthropic-ai/claude-code` and `@openai/codex` CLIs (pinned to the
-`integration.yml` versions) install through the Databricks JFrog proxies, authenticated with
-GitHub OIDC. Polly reads the trusted default-branch `AGENTS.md` and UG rubric as policy.
+`integration.yml` versions) install through the internal package proxies, which need no
+sign-in from the protected runner. Polly reads the trusted default-branch `AGENTS.md` and UG rubric as policy.
 
 Polly has shell access and a gateway token during review. The workflow checks
-the head repository ID before package or gateway authentication, even for
+the head repository ID before gateway authentication, even for
 member comments. Forks and missing head repositories get no Polly review.
 The gateway profile exists only during generation. Output scanning and
 diagnostic redaction still receive the token explicitly.
@@ -121,4 +118,4 @@ Set the repository variables `UG_POLLY_HARNESS` and
 `.github/scripts/polly-review/summary.py` is adapted from Omnigent (Apache-2.0).
 `tests/test_polly_review.py` covers the workflow contract and the summary helper, not live
 inference. Disposable smoke runs on the protected runner verified the apt tmux install,
-the frozen-lockfile Omnigent install through JFrog, and a posted review.
+the frozen-lockfile Omnigent install, and a posted review.
