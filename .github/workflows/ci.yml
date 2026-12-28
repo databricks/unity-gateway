@@ -472,13 +472,16 @@ jobs:
       - *budget-check
 
   claude-mod:
-    name: Claude mod · ${{ matrix.claude-version }}
+    name: Claude mod · ${{ matrix.claude-version }} · ${{ matrix.half }}/2
     runs-on: ${{ matrix.os }}
     needs: [security-gate, quarantine-list]
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
+        # These tests keep every CPU busy, so each version's tests are split between two runners.
+        claude-version: ['2.1.323', '2.1.325']
+        half: [1, 2]
         include:
           - claude-version: '2.1.323'
             os: ubuntu-22.04
@@ -491,7 +494,7 @@ jobs:
             run-diagnostics: false
     env:
       BUDGET_WORKFLOW: ci
-      BUDGET_JOB_NAME: Claude mod · ${{ matrix.claude-version }}
+      BUDGET_JOB_NAME: Claude mod · ${{ matrix.claude-version }} · ${{ matrix.half }}/2
       UV_INDEX_URL: https://pypi.org/simple
       UCODE_TEST_CLAUDE_VERSION: ${{ matrix.claude-version }}
     steps:
@@ -529,6 +532,7 @@ jobs:
           # diagnostics directory on the step that reads it.
           UCODE_NATIVE_MOD_DIAGNOSTICS: ${{ runner.temp }}/native-mod-diagnostics
           MANAGED_POLICY: ${{ matrix.managed-policy }}
+          UG_NATIVE_SHARD: ${{ matrix.half }}/2
         run: |
           export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
           cowork_tests=()
@@ -539,8 +543,8 @@ jobs:
           # same run as the path-based native_claude modules drops their conftest
           # fixtures on some xdist workers. Run both and fail on either.
           status=0
-          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py tests/native_claude/test_poll_hold.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml" || status=$?
-          if [ "${{ matrix.run-diagnostics }}" = true ]; then
+          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py tests/native_claude/test_poll_hold.py "${cowork_tests[@]}" -q --dist worksteal --junitxml="$RUNNER_TEMP/junit.xml" || status=$?
+          if [ "${{ matrix.run-diagnostics }}" = true ] && [ "${{ matrix.half }}" = 2 ]; then
             uv run pytest tests/test_native_mod_diagnostics.py -q --junitxml="$RUNNER_TEMP/diagnostics-junit.xml" || status=$?
           fi
           exit "$status"
@@ -551,7 +555,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
-          name: native-mod-timeouts-${{ matrix.claude-version }}-${{ github.run_attempt }}
+          name: native-mod-timeouts-${{ matrix.claude-version }}-${{ matrix.half }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-mod-diagnostics/
           if-no-files-found: ignore
       - *budget-check
