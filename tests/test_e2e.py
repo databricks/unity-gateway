@@ -613,7 +613,7 @@ E2E_MODEL_SKIP_HARNESSES: dict[str, frozenset[str]] = {
     # The CI OpenAI project cannot serve this snapshot in its geography.
     "gpt-5-3-codex": frozenset({"codex", "pi"}),
     # Bedrock Grok rejects request/tool shapes from these harnesses.
-    "grok": frozenset({"codex", "copilot", "pi"}),
+    "grok": frozenset({"codex", "pi"}),
     # gpt-oss rejects Codex's `parallel_tool_calls` on the Responses API.
     "gpt-oss": frozenset({"codex"}),
     # These Gemini endpoints hang OpenCode well past its E2E timeout.
@@ -694,7 +694,7 @@ def _copilot_launch_models(state: dict) -> list[tuple[str, str]]:
     return [
         (family, model)
         for family, model in TestCopilotLaunch()._all_models(state)
-        if copilot.build_copilot_catalog([model])
+        if copilot.build_copilot_catalog([model], listed=state.get("copilot_listed_models") or [])
     ]
 
 
@@ -1230,6 +1230,7 @@ class TestCopilotLaunch:
             if _model_is_skipped(model, "copilot"):
                 continue
             out.append(("codex", model))
+        out.extend(("listed", model) for model in e2e_state.get("copilot_listed_models") or [])
         return out
 
     def test_incompatible_models_are_skipped(self):
@@ -1238,12 +1239,13 @@ class TestCopilotLaunch:
                 "databricks-gpt-5-6-sol",
                 "databricks-gpt-5-5",
                 "databricks-gpt-5-3-codex",
-                "databricks-grok-4-7",
-            ]
+            ],
+            "copilot_listed_models": ["system.ai.grok-4-7"],
         }
         assert self._all_models(state) == [
             ("codex", "databricks-gpt-5-6-sol"),
             ("codex", "databricks-gpt-5-5"),
+            ("listed", "system.ai.grok-4-7"),
         ]
 
     def test_launch_copilot_per_model(
@@ -1258,7 +1260,9 @@ class TestCopilotLaunch:
 
         monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
         monkeypatch.setattr(copilot, "COPILOT_CONFIG_DIR", tmp_path / ".copilot")
-        catalog = copilot.build_copilot_catalog([model_id])
+        catalog = copilot.build_copilot_catalog(
+            [model_id], listed=e2e_state.get("copilot_listed_models") or []
+        )
         model = catalog[0]
 
         from ucode import gateway_proxy

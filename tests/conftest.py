@@ -19,9 +19,11 @@ import pytest
 from ucode import metrics
 from ucode.constants import ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR
 from ucode.databricks import (
+    bare_model_name,
     build_shared_base_urls,
     discover_model_services,
     get_databricks_token,
+    list_model_service_entries,
 )
 from ucode.ui import normalize_workspace_url
 
@@ -736,6 +738,8 @@ def e2e_state_for(workspace: str) -> dict:
     ``e2e_state`` fixture query the live catalogs once. Keyed on the workspace only: a bearer
     command mints a fresh token per call, so a token key would miss and fetch a second snapshot.
     A failed fetch raises and is not cached."""
+    from ucode.agents.copilot import build_copilot_catalog
+
     token = get_databricks_token(workspace)
     # UC model services, like `ug configure`: new models answer only to their `system.ai.*` names.
     claude_models, codex_models, gemini_models, _, _ = discover_model_services(workspace, token)
@@ -746,8 +750,21 @@ def e2e_state_for(workspace: str) -> dict:
     if gemini_models:
         opencode_models["gemini"] = gemini_models
 
+    # The models Copilot offers because of their listing, not their name. Test ids are public in CI
+    # logs, so keep to publicly named families: a listing can hold models that aren't announced.
+    entries, _ = list_model_service_entries(workspace, token)
+    copilot_listed_models = [
+        model.id
+        for model in build_copilot_catalog(entries or [])
+        if model.from_listing
+        and bare_model_name(model.id).startswith(
+            ("amazon-", "grok-", "llama-", "meta-llama-", "qwen")
+        )
+    ]
+
     return {
         "workspace": workspace,
+        "copilot_listed_models": copilot_listed_models,
         "claude_models": claude_models,
         "gemini_models": gemini_models,
         "codex_models": codex_models,

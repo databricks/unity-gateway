@@ -20,7 +20,7 @@ and handing the resolved state to the agent config writers, live in :mod:`ucode.
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import cast
 
 from ucode.agents import opencode_family
@@ -209,21 +209,23 @@ def opencode_provider_allow_lists(managed: dict) -> dict[str, list[str]] | None:
     return opencode_family_provider_allow_lists(managed, "opencode")
 
 
-def managed_unservable_models(managed: dict, tool: str) -> list[str]:
+def managed_unservable_models(
+    managed: dict, tool: str, *, discovered: Collection[str] = ()
+) -> list[str]:
     """The models the manifest names for ``tool`` when it has no provider to serve any of them.
 
     Only non-empty when *every* named model is unservable, which is when the translation yields
     nothing, so the caller can say why the admin's list had no effect. opencode and kilo leave out
     gpt-oss and pi takes only the families ug recognizes, so each can be handed a valid model FQN it
-    cannot route,
-    and copilot serves only Claude and GPT. For Kilo and OpenCode the developer's own Databricks
+    cannot route, and copilot leaves some models out; ``discovered`` has the ids discovery found
+    usable there. For Kilo and OpenCode the developer's own Databricks
     models are then denied by the machine-wide allow-list when installed, not left usable.
     """
     if tool == "copilot":
-        from ucode.agents.copilot import classify_copilot_model
+        from ucode.agents.copilot import build_copilot_catalog
 
         listed = managed_static_models(managed, tool) or []
-        return [] if any(classify_copilot_model(m) for m in listed) else listed
+        return [] if build_copilot_catalog(listed, listed=discovered) else listed
     if tool not in ("opencode", "kilo", "pi"):
         return []
     models = _manifest_models(managed, tool)
