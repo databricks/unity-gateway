@@ -82,13 +82,12 @@ Anyone signed in to GitHub can read the logs and artifacts.
 ## Files
 
 - `run.py`: the runner. Tests: `tests/test_model_tests_runner.py`.
-- `<harness>.json`: how to launch each agent and read its output.
-- `install_antigravity.py`: installs Antigravity, which isn't on npm.
+- `harnesses/<harness>.json`: how to launch each agent and read its output.
 - `.github/workflows/model-compatibility.yml`: the job every harness shares.
 
 ## Adding an agent
 
-Add `<harness>.json` and a small `<harness>-model-compatibility.yml`. The JSON file describes how to
+Add `harnesses/<harness>.json` and a small `<harness>-model-compatibility.yml`. The JSON file describes how to
 run the agent and read its output:
 
 - `command`: the arguments, starting with `ug <harness>`. `{workspace}`, `{model}` and `{prompt}` are
@@ -106,7 +105,13 @@ run the agent and read its output:
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex` or
   `pi` for ug's own naming rule. The default is `{model}`, the full `system.ai.<name>`.
 - `env` and `home_files` (optional): settings the agent needs, such as turning off self-updates.
+  OpenCode's `home_files` mark its plugin package as already installed. Otherwise its first launch
+  downloads that package, and every try has a new home folder. So this job doesn't cover that
+  download.
+
+Agents come from npm at their newest version. Antigravity isn't on npm, so its workflow names a build
+whose checksum is stored in `scripts/run_integration.py`. To test a newer build, add its checksum there.
 
 Don't list models in it.
 
-Don't run OpenCode by hand in this folder: it would read `opencode.json` as its own settings.
+Don't run OpenCode by hand in `harnesses/`: it would read `opencode.json` as its own settings.

@@ -6,13 +6,13 @@ on:
   workflow_call:
     inputs:
       harness:
-        description: Agent command, with a matching factory/model_tests/<harness>.json
+        description: Agent command, with a matching factory/model_tests/harnesses/<harness>.json
         type: string
         required: true
       package:
-        description: The agent's npm package and version; empty for Antigravity, which isn't on npm
+        description: The agent's npm package and version, or Antigravity's build, which isn't on npm
         type: string
-        default: ''
+        required: true
     secrets:
       UCODE_TEST_WORKSPACE:
         required: true
@@ -60,10 +60,11 @@ jobs:
           uv sync --locked --no-dev
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
           if [ "$HARNESS" = antigravity ]; then
-            .venv/bin/python factory/model_tests/install_antigravity.py "$RUNNER_TEMP/antigravity"
+            # Checks the download against the SHA-512 stored in scripts/run_integration.py.
+            .venv/bin/python -c 'import pathlib, sys; from scripts.run_integration import install_native_agent; install_native_agent("antigravity", sys.argv[1], pathlib.Path(sys.argv[2]))' "$AGENT_PACKAGE" "$RUNNER_TEMP/antigravity"
             echo "$RUNNER_TEMP/antigravity" >> "$GITHUB_PATH"
           else
-            npm install -g "${AGENT_PACKAGE:?This harness needs an npm package.}"
+            npm install -g "$AGENT_PACKAGE"
           fi
       - name: Check that the Codex sandbox can start
         if: ${{ inputs.harness == 'codex' }}

@@ -30,7 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HARNESSES = tuple(sorted(path.stem for path in HERE.glob("*.json")))
+SPECS = HERE / "harnesses"
+HARNESSES = tuple(sorted(path.stem for path in SPECS.glob("*.json")))
 CHECKS = ("prompt", "tool_call", "right_model", "multi_turn", "streaming")
 QUESTION = "What is the capital of Australia? Reply with the city name."
 TASK = "Read `input.txt`, fix the bug in `calc.py`, run the test."
@@ -450,7 +451,7 @@ class Runner:
         self.public = public
         self.private: set[str] = set()
         self.versions = versions
-        self.spec = json.loads((HERE / f"{harness}.json").read_text(encoding="utf-8"))
+        self.spec = json.loads((SPECS / f"{harness}.json").read_text(encoding="utf-8"))
         self.stopped = ""
         self.over_budget: set[str] = set()
         self.prompt_timeout = 240

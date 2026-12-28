@@ -120,7 +120,7 @@ def launch(monkeypatch, tmp_path, capsys):
 
 
 SPECS = {
-    harness: json.loads((ROOT / f"factory/model_tests/{harness}.json").read_text())
+    harness: json.loads((ROOT / f"factory/model_tests/harnesses/{harness}.json").read_text())
     for harness in run.HARNESSES
 }
 # Claude Code and Codex event shapes, for tests that don't depend on one agent.
@@ -592,25 +592,13 @@ def test_a_copilot_gateway_error_is_classified_from_its_bare_status(monkeypatch,
     assert {one["kind"] for one in row["tries"]["prompt"]} == {"rejection"}
 
 
-def test_antigravity_build_comes_from_googles_manifest():
-    spec = importlib.util.spec_from_file_location(
-        "install_antigravity", ROOT / "factory/model_tests/install_antigravity.py"
-    )
-    installer = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(installer)
-    url = "https://storage.googleapis.com/x/antigravity-cli/1.6.4-4620199824064512/linux-x64/a.tgz"
+def test_antigravitys_build_has_a_checksum_in_the_repository():
+    from scripts.run_integration import antigravity_expected_sha512
 
-    assert installer.current_build({"url": url, "sha512": "a" * 128}) == (
-        "1.6.4-4620199824064512",
-        "a" * 128,
-    )
-    for broken in (
-        {},
-        {"url": url, "sha512": "short"},
-        {"url": "https://x/y", "sha512": "a" * 128},
-    ):
-        with pytest.raises(SystemExit):
-            installer.current_build(broken)
+    text = (ROOT / ".github/workflows/antigravity-model-compatibility.yml").read_text()
+    build = re.search(r"package: (\S+)", text).group(1)
+
+    assert len(antigravity_expected_sha512(build, "linux", "x86_64", None)) == 128
 
 
 def test_events_are_read_by_nested_path_and_content_lists():
