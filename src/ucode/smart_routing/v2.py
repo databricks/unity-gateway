@@ -1657,12 +1657,22 @@ def _route_claude_subagent(
         if audit_decision and settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON:
             logged = routing.UnselectedRoutingDecision(rationale=_NO_ANSWER_MARKER)
             task = routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
-            routing.write_decision_record(
-                claude_routing.DECISIONS_PATH, payload, task or "", logged, None
-            )
-            session_log.append_decision(
-                AGENT_CLAUDE, payload, task or "", logged, None, routing_ms=routing_ms
-            )
+
+            def audit_timeout() -> None:
+                routing.write_decision_record(
+                    claude_routing.DECISIONS_PATH, payload, task or "", logged, None
+                )
+                session_log.append_decision(
+                    AGENT_CLAUDE,
+                    payload,
+                    task or "",
+                    logged,
+                    None,
+                    routing_ms=routing_ms,
+                    deadline=deadline,
+                )
+
+            routing.run_within(deadline, audit_timeout)
         if gate_enabled():
             return complete(None)
     if route is None and routing_attempted and not answered:
