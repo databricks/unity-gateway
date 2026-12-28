@@ -46,6 +46,7 @@ def test_writes():
     env = {**os.environ, "HOME": str(real), "USERPROFILE": str(real), "PYTHONPATH": str(ROOT)}
     env.update(CLAUDE_CONFIG_DIR=str(real / ".claude"), CODEX_HOME=str(real / ".codex"))
     env.pop("UCODE_TEST_WORKSPACE", None)
+    env.pop("UG_TEST_KEEP_HOME", None)
 
     result = subprocess.run(
         [
@@ -139,6 +140,32 @@ def test_writes(tmp_path):
     assert not profile.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="ug uses sudo and /etc only on macOS and Linux")
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ("subprocess.run(['sudo', '-n', 'true'])", "tried to run sudo"),
+        ("subprocess.run(['/usr/bin/sudo', '-n', 'true'])", "tried to run sudo"),
+        ("Path('/etc/ug-test/settings.json').write_text('test')", "tried to write to /etc/ug-test"),
+        ("subprocess.run(['sh', '-c', 'sudo -n true'], check=True)", "sudo is off in ug tests"),
+    ],
+)
+def test_a_machine_wide_change_fails(tmp_path, change, error):
+    result, _ = _run_suite(
+        tmp_path,
+        f"""
+import subprocess
+from pathlib import Path
+
+def test_changes():
+    {change}
+""",
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert error in result.stdout + result.stderr
+
+
 @pytest.mark.parametrize(
     ("live", "argv"),
     [
@@ -153,6 +180,14 @@ def test_a_live_run_keeps_its_home(live, argv):
     # A pytest-xdist worker gets the same environment, but not the arguments.
     assert home_isolation.use_temporary_home(environ, ["-c"]) is None
     assert environ["HOME"] == "/home/me"
+
+
+def test_leaving_out_the_live_suite_keeps_the_protection():
+    environ = {}
+    argv = ["pytest", "tests", "--ignore=tests/connector_behavior"]
+
+    assert home_isolation.use_temporary_home(environ, argv) is not None
+    assert "UG_TEST_KEEP_HOME" not in environ
 
 
 def test_uv_and_npm_keep_the_developers_downloads_and_registry(tmp_path, monkeypatch):
