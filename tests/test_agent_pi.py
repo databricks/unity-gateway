@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shlex
 import sys
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
@@ -585,6 +586,29 @@ class TestNamedModel:
         assert "system.ai.grok-4-7" in output.err and "HTTP 403" in output.err
         assert output.out == ""
 
+    def test_a_launch_without_a_model_list_shows_progress_while_fetching_it(
+        self, configured, monkeypatch
+    ):
+        # `--skip-preflight` skips discovery, and the listing can take a while.
+        showing: list[str] = []
+
+        @contextmanager
+        def spinner(message):
+            showing.append(message)
+            yield
+            showing.clear()
+
+        def listing(*_args):
+            assert showing
+            return self.LIVE, None
+
+        monkeypatch.setattr(pi, "spinner", spinner)
+        monkeypatch.setattr(pi, "list_model_service_entries", listing)
+
+        models = configured("--model", "system.ai.grok-4-7")
+
+        assert "system.ai.grok-4-7" in models["databricks-openai"]
+
     def test_models_already_fetched_at_launch_are_not_listed_again(self, configured, monkeypatch):
         monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: self.LIVE)
         monkeypatch.setattr(
@@ -610,12 +634,14 @@ class TestNamedModel:
 
         assert models == {"databricks-openai": ["system.ai.gpt-6-luna"]}
 
-    def test_an_admins_list_pi_cannot_serve_is_not_extended(self, configured):
-        unservable = ["system.ai.llama-4-maverick"]
+    def test_an_admins_list_pi_cannot_serve_does_not_block_a_named_model(self, configured):
+        # Pi falls back to the discovered models then, so naming one works as without a list.
+        named = ("--model", "system.ai.claude-opus-4-8")
 
-        models = configured("--model", "system.ai.claude-opus-4-8", pi_models=unservable)
+        models = configured(*named, pi_models=["system.ai.grok-4-7"])
 
-        assert models == configured(pi_models=unservable)
+        assert models == configured(*named)
+        assert "system.ai.claude-opus-4-8" in models["databricks-claude"]
 
 
 def test_the_chat_provider_uses_chat_completions_without_the_store_field():

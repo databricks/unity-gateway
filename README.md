@@ -131,12 +131,11 @@ to discovery or change ug's saved default. `ug kilo --model` works the same way.
 
 Pi offers GPT (including gpt-oss), Gemini, Kimi, GLM and DeepSeek models, and the newest Claude model
 of each family. `ug pi --model system.ai.<name>` also accepts any other live chat model, such as an
-older Claude, for that launch only. A few of those still fail, because they allow fewer output tokens
-than Pi asks for: Gemma 3, Llama 3.3, Llama 4 and Qwen3-Next. When the managed config sets Pi's
-legacy `models` key, Pi offers only those models, including several Claude models of one family.
-Families ug doesn't recognize for Pi, such as Grok, are left out of that list; if it names nothing
-else, Pi falls back to the models ug discovers. Either way, `--model` can't add another model while
-the key is set: Pi reports it as not found.
+older Claude, for that launch only. An accepted model can still refuse Pi's requests, for example if
+it allows fewer output tokens than Pi asks for. When the managed config sets Pi's legacy `models`
+key, Pi offers only those models, including several Claude models of one family, and `--model` can't
+add another: Pi reports it as not found. If Pi can't use any model in that list, it falls back to the
+models ug discovers, and `--model` works as usual.
 
 OpenCode and Kilo list the newest Claude model of each family, plus GPT, Gemini, GLM, Kimi, DeepSeek,
 Amazon Ergo and Grok models.
