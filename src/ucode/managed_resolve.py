@@ -52,6 +52,7 @@ _BUCKET_PROVIDER_IDS = {
     "gemini": "databricks-google",
     "oss": "databricks-oss",
     "openai": "databricks-openai",
+    "grok": "databricks-grok",
 }
 
 # Agents whose writers support the per-agent managed OTLP tracing flag.
@@ -269,11 +270,13 @@ def bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
 
     Discovery derives these from the per-family lists (claude -> anthropic, gemini/oss as-is, and
     codex -> openai through `opencode_family.openai_models`), so the same family classification
-    recovers them from a flat manifest list. `openai` goes last, as in discovery. Models whose
+    recovers them from a flat manifest list. `openai` then `grok` go last, as in discovery. Models whose
     family can't be identified are dropped.
     """
     buckets: dict[str, list[str]] = {}
     codex: list[str] = []
+    extra_oss: list[str] = []
+    grok: list[str] = []
     for model in models:
         family = classify_model_family(model)
         if family in ANTHROPIC_FAMILIES:
@@ -282,8 +285,17 @@ def bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
             buckets.setdefault(family, []).append(model)
         elif family == "codex":
             codex.append(model)
+        elif opencode_family.is_extra_oss_model(model):
+            extra_oss.append(model)
+        elif opencode_family.is_grok_model(model):
+            grok.append(model)
+    if extra_oss:
+        # After the others, as in discovery, so an admin's existing default doesn't change.
+        buckets.setdefault("oss", []).extend(extra_oss)
     if openai := opencode_family.openai_models(codex):
         buckets["openai"] = openai
+    if grok:
+        buckets["grok"] = grok
     return buckets
 
 
@@ -506,6 +518,14 @@ def resolve_state(managed: dict, state: dict, tool: str) -> dict:
         if value != state.get(key):
             overlay[key] = state.get(key)
             resolved[key] = value
+    if tool in PROVIDER_BUCKET_TOOLS and managed_unservable_models(managed, tool):
+        # The developer's own models stay in state here, and only the machine-wide allow-list hides
+        # them. One installed before `databricks-grok` existed doesn't cover that provider, so drop
+        # its models rather than let them through.
+        own = _as_dict(resolved.get("opencode_models"))
+        if "grok" in own:
+            overlay["opencode_models"] = state.get("opencode_models")
+            resolved["opencode_models"] = {k: v for k, v in own.items() if k != "grok"}
     provider = managed_provider_service(managed, tool)
     if provider:
         providers = dict(_as_dict(state.get("provider_services")))
