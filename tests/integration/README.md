@@ -1343,8 +1343,8 @@ covered by the hermetic proxy tests in `tests/test_gateway_proxy_integration.py`
 `test_ug_copilot_models.py` covers the per-session model registry: one setup runs a
 Claude task on a model older than its family's newest (only the full catalog registers it)
 and then a GPT task chosen with Copilot's `databricks-responses/<model>` form, another setup runs a
-GLM, a Kimi and a DeepSeek task on `databricks-completions`, an unknown model fails before Copilot
-starts,
+GLM, a Kimi and a DeepSeek task on `databricks-completions`, another runs a Gemini task on
+`databricks` (the Anthropic route), an unknown model fails before Copilot starts,
 and the TUI switches from Claude to GPT with `/model` mid-session. Model evidence comes
 from Copilot's own `~/.copilot/session-state/*/events.jsonl` (`utils/agents/copilot.py`).
 `test_ug_copilot_model_location.py` launches Copilot from fresh state with `--model-location` on the
@@ -1812,7 +1812,7 @@ test_ug_codex_headless.py               # script prompts and model arguments
 test_ug_codex_relayed.py                # access-token login and simple ChatGPT-relay inference
 test_ug_copilot_headless.py             # Copilot via the session proxy: Claude + GPT tasks, no token on disk
 test_ug_copilot_lifecycle.py            # Copilot refresh after revocation, sign-in expired, configure/revert, upgrade
-test_ug_copilot_models.py               # Copilot model registry: Claude then GPT, GLM/Kimi/DeepSeek, unknown model, TUI /model switch
+test_ug_copilot_models.py               # Copilot model registry: Claude then GPT, GLM/Kimi/DeepSeek, Gemini, unknown model, TUI /model switch
 test_ug_copilot_providers.py            # Copilot via Model Provider Services: Anthropic, OpenAI, Azure OpenAI, Foundry, Bedrock allow-all; relayed refused
 test_ug_copilot_model_location.py       # Copilot on a Unity Catalog model location: fresh --model-location file task
 test_ug_copilot_mcp.py                  # Copilot MCP: ug mcp add, tool call, ug mcp list, revert keeps the user's server

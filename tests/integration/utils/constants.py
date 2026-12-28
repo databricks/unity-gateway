@@ -10,6 +10,8 @@ COPILOT_GPT_TEST_MODEL = "system.ai.gpt-6-luna"
 COPILOT_GLM_TEST_MODEL = "system.ai.glm-5-2"
 COPILOT_KIMI_TEST_MODEL = "system.ai.kimi-k3"
 COPILOT_DEEPSEEK_TEST_MODEL = "system.ai.deepseek-v4-1-flash-1017"
+# Copilot calls Gemini on the Anthropic Messages API.
+COPILOT_GEMINI_TEST_MODEL = "system.ai.gemini-3-8-flash"
 
 # A ChatGPT-supported model for the relay inference check.
 CODEX_RELAYED_MODEL = "gpt-6-luna"

@@ -5,6 +5,7 @@ from utils.constants import (
     CLAUDE_TEST_MODEL,
     CLAUDE_TEST_MODEL_LABEL,
     COPILOT_DEEPSEEK_TEST_MODEL,
+    COPILOT_GEMINI_TEST_MODEL,
     COPILOT_GLM_TEST_MODEL,
     COPILOT_GPT_TEST_MODEL,
     COPILOT_HEADLESS_FLAGS,
@@ -121,6 +122,37 @@ def test_ug_copilot_one_setup_runs_glm_kimi_and_deepseek_on_chat_completions(
     selected = copilot_selected_models(session)
     for model in models:
         assert copilot_ref("databricks-completions", model) in selected
+    assert_no_session_registry_left(session)
+
+
+def test_ug_copilot_one_setup_runs_gemini_on_the_anthropic_route(live_session, workspace):
+    """Scenario: configure Copilot once, with no model option, then run a headless task on a Gemini
+    model named by its catalog id.
+
+    Expected: the saved catalog lists the model, the completed answer contains the fixture value
+    and was sent as that model, the session started on `databricks` (the Anthropic route), and no
+    session registry is left afterwards. This doesn't cover Gemini models that serve only Chat
+    Completions, which ug doesn't offer in Copilot.
+    """
+    session = live_session
+    task = FileTask(session)
+    _configure(session, workspace)
+    session.record("copilot-models.json", {"models": [COPILOT_GEMINI_TEST_MODEL]})
+    assert COPILOT_GEMINI_TEST_MODEL in session.workspace_state()["copilot_catalog"]["models"]
+
+    result = session.run(
+        "copilot",
+        "--model",
+        COPILOT_GEMINI_TEST_MODEL,
+        "-p",
+        task.prompt,
+        *COPILOT_HEADLESS_FLAGS,
+        timeout=180,
+    )
+
+    task.assert_headless_answer("copilot", result)
+    assert_completed_task_model(session, "copilot", task.value, COPILOT_GEMINI_TEST_MODEL)
+    assert copilot_ref("databricks", COPILOT_GEMINI_TEST_MODEL) in copilot_selected_models(session)
     assert_no_session_registry_left(session)
 
 
