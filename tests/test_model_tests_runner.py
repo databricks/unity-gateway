@@ -625,6 +625,26 @@ def test_a_gateway_error_is_judged_even_when_the_agent_exits_0(
     assert row["tries"]["prompt"][0]["exit_code"] == 0
 
 
+def test_pi_is_launched_with_the_plain_name_and_a_failure_is_diagnosed(monkeypatch, tmp_path):
+    output = pi_event(stopReason="error", errorMessage='400 {"message": "bad field"}')
+    row, launches = launch_result(monkeypatch, tmp_path, "pi", (0, output, ""))
+
+    assert launches
+    for argv in launches:
+        assert argv[argv.index("--model") + 1] == "system.ai.gpt-6-1-sol"
+    assert row["status"] == "FAIL"
+    assert "The gateway accepted a small direct request" in row["reason"]
+
+
+def test_a_plain_name_pi_does_not_know_is_a_failure(monkeypatch, tmp_path):
+    error = (
+        'Error: Model "system.ai.gpt-6-1-sol" not found. Use --list-models to see available models.'
+    )
+    row, _ = launch_result(monkeypatch, tmp_path, "pi", (1, "", error))
+
+    assert row["status"] == "FAIL"
+
+
 def test_an_error_the_agent_recovered_from_does_not_count(monkeypatch, tmp_path):
     answer = pi_event(stopReason="stop", content=[{"type": "text", "text": "Canberra"}])
     output = "\n".join([pi_event(stopReason="error", errorMessage='429 {"a": 1}'), answer])
