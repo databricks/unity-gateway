@@ -696,7 +696,9 @@ def catalog_from_listings(
     """The Copilot catalog from this run's model listings.
 
     ``gateway`` is Unity Gateway's Anthropic-route listing, which also reports the models' limits; it
-    wins whenever it lists a Claude or GPT model Copilot can use. ``entries`` is the UC
+    wins whenever it lists a Claude or GPT model Copilot can use. It leaves out GPT models that
+    don't serve the Anthropic API (before 5.6), so those come from ``entries`` without limits and
+    keep Copilot's default budget. ``entries`` is the UC
     model-services listing, or the caller's gateway model listing if UC refused it; ``fallback``
     holds ids found by the per-family listings. Open models come only from ``entries`` because the
     Anthropic route doesn't list every open model (not DeepSeek).
@@ -708,7 +710,9 @@ def catalog_from_listings(
     if gateway is not None and (
         gateway_models := [m for m in gateway_catalog(gateway) if not is_open_model(m.id)]
     ):
-        return sorted([*gateway_models, *open_models], key=_catalog_sort_key)
+        known = {model.id for model in gateway_models}
+        other_gpt = [m for m in catalog if m.wire == WIRE_RESPONSES and m.id not in known]
+        return sorted([*gateway_models, *other_gpt, *open_models], key=_catalog_sort_key)
     fallback_catalog = [
         model for model in build_copilot_catalog(list(fallback)) if not is_open_model(model.id)
     ]

@@ -12184,6 +12184,7 @@ class TestConfigureSharedStateCopilotCatalog:
         assert state["copilot_catalog"]["models"] == [
             "system.ai.claude-sonnet-4-6",
             "system.ai.gpt-6-luna",
+            "system.ai.gpt-5-4",
         ]
         assert state["copilot_catalog"]["limits"] == {"system.ai.gpt-6-luna": [922_000, 128_000]}
 
