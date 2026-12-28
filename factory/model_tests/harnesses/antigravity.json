@@ -4,13 +4,25 @@
   "not_offered": "Antigravity model '{model}' is not configured",
   "answers": [{"where": {"status": "SUCCESS"}, "text": "response"}],
   "errors": [{"where": {"status": "ERROR"}, "text": "error"}],
+  "direct_route": "antigravity",
   "direct": {
-    "path": "/ai-gateway/gemini/v1beta/models/{model}:generateContent",
-    "body": {
-      "systemInstruction": {"parts": [{"text": "Be brief."}]},
-      "generationConfig": {"maxOutputTokens": 2000},
-      "tools": [{"functionDeclarations": [{"name": "noop", "description": "Do nothing.", "parameters": {"type": "OBJECT", "properties": {}}}]}],
-      "contents": [{"role": "user", "parts": [{"text": "{prompt}"}]}]
+    "gemini": {
+      "path": "/ai-gateway/gemini/v1beta/models/{model}:generateContent",
+      "body": {
+        "systemInstruction": {"parts": [{"text": "Be brief."}]},
+        "generationConfig": {"maxOutputTokens": 2000},
+        "tools": [{"functionDeclarations": [{"name": "noop", "description": "Do nothing.", "parameters": {"type": "OBJECT", "properties": {}}}]}],
+        "contents": [{"role": "user", "parts": [{"text": "{prompt}"}]}]
+      }
+    },
+    "completions": {
+      "path": "/ai-gateway/mlflow/v1/chat/completions",
+      "body": {
+        "model": "{model}",
+        "max_tokens": 2000,
+        "tools": [{"type": "function", "function": {"name": "noop", "description": "Do nothing.", "parameters": {"type": "object", "properties": {}}}}],
+        "messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "{prompt}"}]
+      }
     }
   }
 }

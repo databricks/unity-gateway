@@ -64,6 +64,10 @@ ANTIGRAVITY_ARCHIVES = {
 # (`<updater>/manifests/<platform>.json`). A build without an entry needs --antigravity-sha512.
 ANTIGRAVITY_SHA512 = {
     (
+        "1.6.4-4620199824064512",
+        "linux-x64/cli_linux_x64.tar.gz",
+    ): "ec5844c3130cd78b9ccdb10ec9bf6f6ec960933b4cc3efe7c23c6a80b4635591d2a4b3cc9d8e25c5afe0b60adddca3452cbea67112bade42f09240ad5e1d3272",
+    (
         "1.5.4-5037094733742080",
         "linux-x64/cli_linux_x64.tar.gz",
     ): "1431a409ef7c7bce23f4abf03f988afab728ba87d91d24ed7db0d5eea3ab71a4b590bf0bf2c79cec84f79b32b674ea38df0417356ce8d5d4f698cd62ea9ee6be",
