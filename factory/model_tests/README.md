@@ -24,8 +24,6 @@ It then reads the names in Databricks'
 and tests only models found there. The others are reported as a count, never by name. If the docs
 can't be read, or name far fewer models than expected, the run stops with a setup error.
 
-`EXCLUDED` in `run.py` holds the few models that must not be called, each with a reason.
-
 ## Checks
 
 Each check gets up to three attempts, with a growing wait between them, and stops at the first pass.
@@ -50,7 +48,8 @@ Every attempt starts from a fresh home and folder.
   unfixed bug, or an agent that failed without a recognized error).
 
 A check is `FAIL` only if every try was a `fail`; a mix stays `NOT RUN`. A `login` or `budget` error
-isn't retried and stops the run.
+isn't retried. A `login` error stops the run. A `budget` error skips that model; it stops the run if a
+second model hits one, or the same model worked just before.
 
 A failing model is a result, so it doesn't fail the job. The job fails when the login or its budget
 stops working, or when setup breaks for every model. Results collected before that are still uploaded.

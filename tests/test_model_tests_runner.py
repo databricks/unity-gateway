@@ -45,7 +45,9 @@ if args[0] == "configure":
     sys.exit()
 mode = os.environ["PATH"].split(os.pathsep)[0].rsplit("-", 1)[1]
 pathlib.Path(sys.argv[0]).with_name("env.json").write_text(json.dumps(dict(os.environ)))
-if mode == "budget":
+if mode == "budget" or (mode == "onebudget" and "haiku" in " ".join(args)) or (
+    mode == "spent" and "calc.py" in " ".join(args)
+):
     sys.exit("Budget 'x' has reached its limit for {workspace}")
 counter = pathlib.Path(sys.argv[0]).with_name("launches")
 launches = int(counter.read_text()) + 1 if counter.exists() else 1
@@ -185,13 +187,33 @@ def test_a_mix_of_failures_and_outside_causes_is_untested(launch, monkeypatch):
 
 
 @posix_only
-def test_a_budget_error_stops_the_remaining_models(launch):
-    code, rows, public, _ = launch("budget", "claude-haiku-5-5,gpt-6-1-sol")
+def test_a_budget_error_on_one_model_skips_only_that_model(launch):
+    code, rows, _, _ = launch("onebudget", "claude-haiku-5-5,gpt-6-1-sol")
+
+    assert code == 0
+    assert [row["status"] for row in rows] == ["NOT RUN", "PARTIAL"]
+    assert "not tested, budget" in rows[0]["reason"]
+    assert len(rows[0]["tries"]["prompt"]) == 1
+
+
+@posix_only
+def test_a_second_budget_error_stops_the_run(launch):
+    live = [*LIVE, ("brandnew-9", CHAT)]
+    code, rows, public, _ = launch("budget", "all", live=live)
 
     assert code == 3
-    assert [row["status"] for row in rows] == ["NOT RUN", "NOT RUN"]
-    assert all("has reached its limit" in row["reason"] for row in rows)
-    assert "my-test-workspace" not in public
+    assert [row["status"] for row in rows] == ["NOT RUN"] * 3
+    assert sum(len(row["tries"]["prompt"]) for row in rows) == 2
+    assert "has reached its limit" in public and "my-test-workspace" not in public
+
+
+@posix_only
+def test_a_budget_error_after_the_model_worked_stops_the_run(launch):
+    code, rows, _, _ = launch("spent", "claude-haiku-5-5,gpt-6-1-sol")
+
+    assert code == 3
+    assert [row["checks"]["prompt"] for row in rows].count("PASS") == 1
+    assert any(row["tries"]["prompt"] == [] for row in rows)
 
 
 @posix_only
@@ -275,14 +297,6 @@ def test_a_requested_model_that_cannot_be_named_is_refused_unprinted(launch, nam
 
     assert code == 3 and rows == []
     assert "1 requested model(s)" in public and name not in public
-
-
-def test_excluded_models_are_never_selected(monkeypatch):
-    excluded = next(iter(run.EXCLUDED))
-    monkeypatch.setattr(run, "fetch_docs", lambda: DOCS + f"`databricks-{excluded}`")
-    monkeypatch.setattr(run, "list_live_models", lambda *_: [*LIVE, (excluded, CHAT)])
-
-    assert excluded not in run.discover(WORKSPACE, TOKEN).models
 
 
 def test_docs_failure_is_a_setup_error(monkeypatch):

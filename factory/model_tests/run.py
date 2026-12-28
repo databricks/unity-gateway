@@ -56,8 +56,6 @@ CHAT_API_TYPES = {
     "anthropic/v1/messages",
     "gemini/v1/generateContent",
 }
-# Live chat models that must not be called, each with its reason. Keep this nearly empty.
-EXCLUDED = {"claude-sonnet-4-5": "A shared usage budget blocks calls to it."}
 ATTEMPTS = 3
 # Causes outside the harness/model pair, so the pair counts as untested rather than failing. The
 # report script reads these names, and `rejection` and `wrong result`, from each try's `kind`.
@@ -160,7 +158,7 @@ def discover(workspace: str, token: str) -> Discovery:
         raise SetupError("The public model docs changed format: too few model names found.")
     live = list_live_models(workspace, token)
     chat = [name for name, api_types in live if CHAT_API_TYPES.intersection(api_types)]
-    models = sorted(name for name in chat if name in public and name not in EXCLUDED)
+    models = sorted(name for name in chat if name in public)
     if not models:
         raise SetupError("No live chat model is in the public model docs.")
     return Discovery(
@@ -206,8 +204,8 @@ def select_models(requested: str, models: list[str]) -> list[str]:
     refused = sum(name not in models for name in names)
     if refused or not names:
         raise SetupError(
-            f"{refused} requested model(s) aren't live chat models with a public name, or are "
-            "excluded; nothing was run."
+            f"{refused} requested model(s) aren't live chat models with a public name; "
+            "nothing was run."
         )
     return names
 
@@ -398,6 +396,7 @@ class Runner:
         self.versions = versions
         self.spec = json.loads((HERE / f"{harness}.json").read_text(encoding="utf-8"))
         self.stopped = ""
+        self.over_budget: set[str] = set()
         self.prompt_timeout = 240
         self.task_timeout = 360
         self.waits = (20, 60)
@@ -526,6 +525,12 @@ class Runner:
                 return ""
             row["error_excerpt"] = attempt["error"]
             kinds.append(attempt["kind"])
+            if kinds[-1] == "budget":
+                # One model can have its own budget. A second model, or one that just worked,
+                # means the login's budget ran out.
+                self.over_budget.add(model)
+                if len(self.over_budget) == 1 and row["checks"]["prompt"] != "PASS":
+                    return f"{check}: not tested, budget."
             if kinds[-1] in ("login", "budget"):
                 raise StopRun(f"Run stopped, {kinds[-1]} error: {attempt['error']}")
             if number < ATTEMPTS - 1:
@@ -658,7 +663,7 @@ def main(argv: list[str] | None = None) -> int:
         counts = (
             f"{len(models)} of {len(found.models)} live chat models with a public name selected. "
             f"Not tested: {found.not_public} whose names aren't in the public docs, "
-            f"{len(EXCLUDED)} excluded, {found.not_chat} that aren't chat models."
+            f"{found.not_chat} that aren't chat models."
         )
         print(counts, flush=True)
         version = installed_version(args.harness)
@@ -697,7 +702,6 @@ def main(argv: list[str] | None = None) -> int:
         "request_id": event_input("request_id"),
         "selected": len(models),
         "not_chat": found.not_chat,
-        "excluded": EXCLUDED,
     }
     path = args.output / f"{args.harness}-summary.json"
     path.write_text(json.dumps(summary_file, indent=1) + "\n", encoding="utf-8")
