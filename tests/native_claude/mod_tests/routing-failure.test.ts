@@ -704,3 +704,11 @@ test('revision-off marked refusal keeps main behavior', async () => {
     { tool: 'Agent', tool_use_id: 'revision-off-marker', prompt: 'inspect' }, async () => ({ result: 'launched' }));
   expect(result).toEqual({ deny: 'main refusal' });
 });
+
+for (const shape of [{ fork: true }, { subagentType: 'fork' }, { subagent_type: 'fork' }, { resume: 'prior-child' }]) {
+  test(`nested continuation ${JSON.stringify(shape)} keeps the spawn on failure`, async () => {
+    const result = await toolHook()(baseEngine(), { tool: 'Agent', tool_use_id: `shape-${JSON.stringify(shape)}`,
+      agentId: 'child', prompt: 'inspect', ...shape }, async () => ({ result: 'launched' }));
+    expect(result).toEqual({ result: 'launched' });
+  });
+}
