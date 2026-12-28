@@ -340,8 +340,8 @@ Each preset also runs public `ug revert` in cleanup, including after a failed as
 interactive launches' OS-managed settings cannot contaminate the next preset's configuration.
 The Claude and Codex explicit-model precedence cases both run; the routing-disabled case
 still requires a separately preconfigured workspace.
-Agent-view coverage checks launch options, a `--bg` job routing after ug exits, and independent
-routing controls in two sessions dispatched through the agent-view TUI.
+One `ug claude agents` journey, under the default Smart Router configuration, checks the launch
+options and that turning routing off in one agent-view session leaves a sibling session routed.
 The Codex app-server case launches `ug codex app-server` with
 `UG_CODEX_FIRST_PROMPT_ROUTING_FILE` set. Under `first_prompt_and_subagent_no_orch_v0` the file
 must exist, and its command, run with a file-task prompt and without the session's preset

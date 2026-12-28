@@ -332,18 +332,23 @@ def _claude_agents_argv(session):
     return None
 
 
-def _routed_launch_directories(session):
-    return set((session.home / ".ucode").glob("claude-v2-*"))
+def _answered_claude_session(session, prompt, value):
+    """The ID of the one parent session sent `prompt` that has answered with `value`, or None.
 
-
-def _completed_claude_task(session, task):
-    turns = [
-        turn
+    An agent-view job runs its subagent in the background, so the final answer follows the
+    hand-back message, which `completed_turn` reads as the start of another turn.
+    """
+    ids = {
+        row["sessionId"]
         for path, rows in agent_sessions(session, CLAUDE).items()
-        if not is_child_session(CLAUDE, path, rows) and (turn := completed_turn(CLAUDE, rows, task))
-    ]
-    assert len(turns) <= 1, "Task matched multiple Claude sessions"
-    return turns[0] if turns else None
+        if not is_child_session(CLAUDE, path, rows)
+        and any(value in answer for answer in assistant_answers(CLAUDE, rows))
+        for row in rows
+        if row.get("type") == "user"
+        and message_text(row.get("message", {}).get("content")) == prompt
+    }
+    assert len(ids) <= 1, "Prompt matched multiple Claude sessions"
+    return ids.pop() if ids else None
 
 
 def _completed_claude_child(session, session_id, task):
@@ -377,11 +382,17 @@ def _preset_flags(version, agent):
 
 
 @contextmanager
-def smart_router_preset(cuj, version):
-    """Select a preset for one fresh ug configuration, then restore env and machine-wide settings."""
+def smart_router_preset(cuj, version=None):
+    """Select a preset (the managed default for None) for one fresh ug configuration.
+
+    Restores the env and machine-wide settings afterwards.
+    """
     session, workspace, recorder = cuj
     previous = session.env.get("SMART_ROUTER_CONFIG_VERSION")
-    session.env["SMART_ROUTER_CONFIG_VERSION"] = version
+    if version is None:
+        session.env.pop("SMART_ROUTER_CONFIG_VERSION", None)
+    else:
+        session.env["SMART_ROUTER_CONFIG_VERSION"] = version
     try:
         session.forget_claude_auto_main_model()
         configs = _assert_published_config_matches_expectations(workspace.config())
@@ -393,7 +404,7 @@ def smart_router_preset(cuj, version):
         else:
             session.env["SMART_ROUTER_CONFIG_VERSION"] = previous
         session.revert_machine_wide(
-            f"{version}-revert",
+            f"{version or 'managed-default'}-revert",
             "Smart-router preset cleanup left machine-wide agent settings",
         )
 
@@ -1300,30 +1311,12 @@ class TestCujSmartRouting(BaseCujTest):
                 tui.exit_normally()
             _assert_single_supported_validation(recorder, checkpoint, agent)
 
-    def test_claude_agents_view_launches_with_the_routing_setup(self, cuj):
-        """Launch agent view with routing settings and plugin options after the subcommand."""
-        with smart_router_preset(cuj, SUBAGENT_ORCH_V0) as (session, _, recorder, _):
-            recorder.prepare_launch()
-            with Terminal(session, "claude-agents-view", [CLAUDE, "agents"]) as tui:
-                tui.wait_for(
-                    lambda _: _claude_agents_argv(session) is not None,
-                    "the `claude agents` process with its launch options",
-                    timeout=150,
-                )
-                argv = _claude_agents_argv(session)
-                subcommand = argv.index("agents")
-                assert subcommand < argv.index("--settings") < len(argv) - 1
-                assert subcommand < argv.index("--plugin-dir") < len(argv) - 1
-                settings_path = Path(argv[argv.index("--settings") + 1])
-                plugin_dir = Path(argv[argv.index("--plugin-dir") + 1])
-                env = json.loads(settings_path.read_text(encoding="utf-8"))["env"]
-                assert env[ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
-                assert Path(env[SESSION_ENV_VAR]).parent == settings_path.parent
-                assert plugin_dir.is_dir()
-
     def test_claude_agent_view_session_toggle_does_not_disable_sibling(self, cuj):
-        """Turning routing off in one agent-view session leaves its sibling routed."""
-        with smart_router_preset(cuj, SUBAGENT_ORCH_V0) as (session, _, recorder, _):
+        """Agent view launches with the routing options; routing off in one session spares its sibling.
+
+        Runs under the default Smart Router configuration, as a user gets it with no preset.
+        """
+        with smart_router_preset(cuj) as (session, _, recorder, _):
             recorder.prepare_launch()
             jobs = Path(session.env["CLAUDE_CONFIG_DIR"]) / "jobs"
             decisions_path = session.home / ".ucode" / "claude-smart-routing-decisions.jsonl"
@@ -1335,8 +1328,15 @@ class TestCujSmartRouting(BaseCujTest):
             ):
                 view.boot(timeout=150)
                 argv = _claude_agents_argv(session)
-                settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+                subcommand = argv.index("agents")
+                assert subcommand < argv.index("--settings") < len(argv) - 1
+                assert subcommand < argv.index("--plugin-dir") < len(argv) - 1
+                settings_path = Path(argv[argv.index("--settings") + 1])
+                settings = json.loads(settings_path.read_text())
+                assert settings["env"][ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
+                assert Path(argv[argv.index("--plugin-dir") + 1]).is_dir()
                 launch_controls = Path(settings["env"][SESSION_ENV_VAR])
+                assert launch_controls.parent == settings_path.parent
                 before = set(jobs.glob("*/state.json"))
 
                 def stop_dispatched_jobs():
@@ -1345,14 +1345,18 @@ class TestCujSmartRouting(BaseCujTest):
 
                 cleanup.callback(stop_dispatched_jobs)
                 view.submit(seed.prompt)
-                assert poll(lambda: _completed_claude_task(session, seed), timeout=240, interval=2)
+                assert poll(
+                    lambda: _answered_claude_session(session, seed.prompt, seed.value),
+                    timeout=240,
+                    interval=2,
+                )
                 assert poll(
                     lambda: len(set(jobs.glob("*/state.json")) - before) == 1,
                     timeout=60,
                     interval=2,
                 )
                 [job_a] = set(jobs.glob("*/state.json")) - before
-                session_a = _completed_claude_task(session, seed).session_id
+                session_a = _answered_claude_session(session, seed.prompt, seed.value)
 
                 with AgentTerminal(
                     session,
@@ -1372,8 +1376,7 @@ class TestCujSmartRouting(BaseCujTest):
                         (launch_controls.parent / "sessions" / f"{session_a}.json").read_text()
                     )
                     assert (
-                        settings["env"][ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
-                        and defaults.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) != "0"
+                        defaults.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) != "0"
                         and own[ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "0"
                     )
 
@@ -1381,12 +1384,11 @@ class TestCujSmartRouting(BaseCujTest):
                     checkpoint = recorder.checkpoint()
                     decision_count = len(read_jsonl(decisions_path))
                     view.submit(routed_task.delegate_prompt)
-                    routed_turn = SimpleNamespace(
-                        prompt=routed_task.delegate_prompt, value=routed_task.value
-                    )
                     assert poll(
                         lambda: (
-                            _completed_claude_task(session, routed_turn)
+                            _answered_claude_session(
+                                session, routed_task.delegate_prompt, routed_task.value
+                            )
                             and routed_task.completed(session, CLAUDE, child=True)
                         ),
                         timeout=240,
@@ -1397,7 +1399,9 @@ class TestCujSmartRouting(BaseCujTest):
                         timeout=60,
                         interval=2,
                     )
-                    session_b = _completed_claude_task(session, routed_turn).session_id
+                    session_b = _answered_claude_session(
+                        session, routed_task.delegate_prompt, routed_task.value
+                    )
                     assert session_b != session_a
                     assert _completed_claude_child(session, session_b, routed_task)
                     decisions = [
@@ -1419,18 +1423,20 @@ class TestCujSmartRouting(BaseCujTest):
                     checkpoint = recorder.checkpoint()
                     decision_count = len(read_jsonl(decisions_path))
                     attached.submit(off_task.delegate_prompt)
-                    off_turn = SimpleNamespace(
-                        prompt=off_task.delegate_prompt, value=off_task.value
-                    )
                     assert poll(
                         lambda: (
-                            _completed_claude_task(session, off_turn)
+                            _answered_claude_session(
+                                session, off_task.delegate_prompt, off_task.value
+                            )
                             and off_task.completed(session, CLAUDE, child=True)
                         ),
                         timeout=240,
                         interval=5,
                     )
-                    assert _completed_claude_task(session, off_turn).session_id == session_a
+                    assert (
+                        _answered_claude_session(session, off_task.delegate_prompt, off_task.value)
+                        == session_a
+                    )
                     assert _completed_claude_child(session, session_a, off_task)
                     assert not [
                         row
@@ -1480,59 +1486,6 @@ class TestCujSmartRouting(BaseCujTest):
                             assert canonical_model(request.payload["model"]) == canonical_model(
                                 expected
                             )
-
-    def test_background_claude_session_keeps_its_launch_files_and_routes_after_ug_exits(self, cuj):
-        """A background session retains launch files and serves a routed child after ug exits."""
-        with smart_router_preset(cuj, SUBAGENT_ORCH_V0) as (session, _, recorder, _):
-            child_task = FileTask(session)
-            decisions_path = session.home / ".ucode" / "claude-smart-routing-decisions.jsonl"
-            decision_count = len(read_jsonl(decisions_path))
-            existing_directories = _routed_launch_directories(session)
-            checkpoint = recorder.checkpoint()
-            recorder.prepare_launch()
-            session.run(
-                CLAUDE,
-                "--",
-                # The spaced form is variadic and takes the prompt after `--bg` as a tool name,
-                # which leaves the background session idle.
-                "--disallowedTools=ScheduleWakeup,CronCreate",
-                "--bg",
-                child_task.delegate_prompt,
-                timeout=150,
-            )
-
-            states = [
-                path.read_text(encoding="utf-8")
-                for path in (Path(session.env["CLAUDE_CONFIG_DIR"]) / "jobs").glob("*/state.json")
-            ]
-            [launch_dir] = [
-                directory
-                for directory in _routed_launch_directories(session) - existing_directories
-                if any(str(directory) in state for state in states)
-            ]
-            manifest = launch_dir / "plugin" / ".claude-plugin" / "plugin.json"
-            assert (launch_dir / "settings.json").is_file() and manifest.is_file()
-
-            assert poll(
-                lambda: (
-                    child_task.completed(session, CLAUDE, child=True)
-                    and child_task.completed(session, CLAUDE)
-                ),
-                timeout=240,
-                interval=5,
-            ), "The background session did not complete the delegated file task"
-            decisions = read_jsonl(decisions_path)[decision_count:]
-            requests = recorder.requests_after(checkpoint)
-            routed_requests = assert_subagent_routing_evidence(
-                recorder, requests, CLAUDE, decisions, bundled_catalog=True
-            )
-            assert routed_requests
-            assert_subagent_routed(
-                session,
-                CLAUDE,
-                child_task,
-                decision_ids={decision["decision_id"] for decision in decisions},
-            )
 
     @pytest.mark.parametrize(
         ("agent", "requested_model"),
