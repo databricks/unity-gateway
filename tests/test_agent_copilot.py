@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests import test_e2e
 from ucode import background_service, custom_oauth
 from ucode.agents import copilot, model_sources
 from ucode.databricks import (
@@ -2039,17 +2040,30 @@ class TestMinimumVersion:
         if blocked:
             assert "npm install -g @github/copilot" in error
 
-    def test_checks_the_version_the_launch_environment_runs(self, monkeypatch):
-        monkeypatch.setattr(copilot, "agent_version", lambda binary: "1.0.129")
+    @pytest.mark.parametrize(
+        ("returncode", "stdout", "problem"),
+        [
+            (0, "GitHub Copilot CLI 1.0.45.\n", r"1\.0\.45 is too old"),
+            (1, "GitHub Copilot CLI 1.0.129.\n", "Could not read"),
+            (0, "", "Could not read"),
+            (0, "GitHub Copilot CLI 1.0.91.\n", None),
+        ],
+    )
+    def test_live_tests_require_a_supported_copilot(self, monkeypatch, returncode, stdout, problem):
+        env = {"HOME": "launch-home"}
 
-        def run(cmd, *, env=None, **_):
-            version = {"old-home": "1.0.45", "new-home": "1.0.129"}[env["HOME"]]
-            return subprocess.CompletedProcess(cmd, 0, f"GitHub Copilot CLI {version}.\n", "")
+        def run_agent(cmd, env, timeout):
+            # Only the launch environment resolves to the version under test.
+            found = stdout if env == {"HOME": "launch-home"} else "GitHub Copilot CLI 1.0.129.\n"
+            return subprocess.CompletedProcess(cmd, returncode, found, "")
 
-        monkeypatch.setattr(subprocess, "run", run)
+        monkeypatch.setattr(test_e2e, "_run_agent", run_agent)
 
-        assert "1.0.45" in (copilot.minimum_version_error({"HOME": "old-home"}) or "")
-        assert copilot.minimum_version_error({"HOME": "new-home"}) is None
+        if problem is None:
+            test_e2e._require_supported_copilot(env)
+        else:
+            with pytest.raises(pytest.fail.Exception, match=problem):
+                test_e2e._require_supported_copilot(env)
 
 
 class TestValidateCmd:

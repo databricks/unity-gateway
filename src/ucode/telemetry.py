@@ -28,7 +28,6 @@ import platform
 import re
 import subprocess
 import sys
-from collections.abc import Mapping
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 
@@ -64,18 +63,8 @@ def ug_version() -> str:
 def agent_version(binary: str, *, timeout: float = 2) -> str:
     """Return the agent CLI's reported version, or "unknown" on any failure.
 
-    Cached per binary and timeout for the session; :func:`read_agent_version` is uncached.
-    """
-    return read_agent_version(binary, timeout=timeout)
-
-
-def read_agent_version(
-    binary: str, *, timeout: float = 2, env: Mapping[str, str] | None = None
-) -> str:
-    """The version ``binary`` reports now, run with ``env`` (default: this process's environment),
-    or "unknown" on any failure.
-
-    Each agent CLI formats `--version` differently — we extract the first semver-shaped
+    Cached per binary and timeout for the session. Each agent CLI
+    formats `--version` differently — we extract the first semver-shaped
     token from stdout (then stderr) so the same parser handles all of them.
     """
     try:
@@ -85,7 +74,6 @@ def read_agent_version(
             text=True,
             timeout=timeout,
             check=False,
-            env=env,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return "unknown"

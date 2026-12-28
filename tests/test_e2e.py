@@ -648,17 +648,19 @@ def _require_binary(binary: str):
 def _require_supported_copilot(env: dict[str, str]) -> None:
     """Apply the minimum version `ug copilot` enforces to a test that runs Copilot directly.
 
-    Fail rather than skip, which would hide that no model was exercised."""
+    Copilot self-updates into a per-user cache, so its version depends on HOME: ask with the
+    launch environment. Fail rather than skip, which would hide that no model was exercised."""
     from ucode.agents import copilot
 
     # ug lets an unreadable version through at launch; a test shouldn't.
     probe = _run_agent(["copilot", "--version"], env=env, timeout=30)
-    if probe.returncode != 0 or copilot._parse_version(probe.stdout) is None:
+    version = copilot._parse_version(probe.stdout)
+    if probe.returncode != 0 or version is None:
         pytest.fail(
             f"Could not read the Copilot CLI version: rc={probe.returncode} "
             f"stdout={probe.stdout[:300]!r} stderr={probe.stderr[:300]!r}"
         )
-    if version_error := copilot.minimum_version_error(env):
+    if version_error := copilot.minimum_version_error(".".join(map(str, version))):
         pytest.fail(version_error)
 
 
