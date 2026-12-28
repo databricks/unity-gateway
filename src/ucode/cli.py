@@ -49,6 +49,7 @@ from ucode.agents import (
     normalize_tool,
     note_user_scope_over_managed_config,
     opencode_family,
+    prepare_config_reverts,
     refuse_user_scope_over_managed_files,
     request_skip_agent_installs,
     request_vscode_code,
@@ -2556,6 +2557,7 @@ def revert() -> int:
         genie_revert_failed = True
     # Before restoring backups: one written by an earlier ug may hold a token.
     copilot_agent.scrub_stored_credentials()
+    unprepared = prepare_config_reverts()
     try:
         copilot_agent.sweep_session_registries()
     except OSError as exc:
@@ -2610,11 +2612,12 @@ def revert() -> int:
         # removes only ug's entry rather than restoring a snapshot.
         tool: antigravity_agent.revert_skills_config()
         if tool == "antigravity"
-        else restore_file(spec["config_path"], spec["backup_path"], bool(managed_configs.get(tool)))
+        else tool not in unprepared
+        and restore_file(spec["config_path"], spec["backup_path"], bool(managed_configs.get(tool)))
         for tool, spec in TOOL_SPECS.items()
     }
     claude_agent.cleanup_auto_configuration(alias_targets=auto_targets)
-    pi_settings_restored = restore_file(
+    pi_settings_restored = "pi" not in unprepared and restore_file(
         PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH, bool(managed_configs.get("pi"))
     )
     # Older Codex (< 0.134.0) had ucode edit the shared ~/.codex/config.toml in
@@ -2652,6 +2655,9 @@ def revert() -> int:
         return 1
     if genie_revert_failed:
         print_warning("ug state retained. Fix the Genie configuration and run `ug revert` again.")
+        return 1
+    if unprepared:
+        print_warning("ug state retained. Fix the configuration error and run `ug revert` again.")
         return 1
     if mcp_results.cleanup_failed:
         print_warning("ug state retained. Fix the MCP config error and run `ug revert` again.")

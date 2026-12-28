@@ -441,7 +441,11 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     from ucode.agents import claude as claude_mod
     from ucode.agents import codex as codex_mod
     from ucode.agents import copilot as copilot_mod
+    from ucode.agents import gemini as gemini_mod
     from ucode.agents import genie as genie_mod
+    from ucode.agents import kilo as kilo_mod
+    from ucode.agents import opencode as opencode_mod
+    from ucode.agents import pi as pi_mod
     from ucode.agents import vscode as vscode_mod
     from ucode.agents.desktop import claude as desktop_mod
     from ucode.agents.desktop import copilot_app as copilot_app_mod
@@ -529,6 +533,29 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
         lambda insiders: tmp_path / "vscode-user" / ("Code - Insiders" if insiders else "Code"),
     )
     monkeypatch.setattr(desktop_auth_mod, "_AUTH_LOCK_PATH", state_dir / "claude-desktop-auth.lock")
+    # Revert edits these agents' configs and backups, whichever agent a test is about.
+    for module, names in (
+        (
+            kilo_mod,
+            ("KILO_XDG_CONFIG_HOME", "KILO_CONFIG_DIR", "KILO_CONFIG_PATH", "KILO_BACKUP_PATH"),
+        ),
+        (opencode_mod, ("OPENCODE_XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR")),
+        (opencode_mod, ("OPENCODE_CONFIG_PATH", "OPENCODE_BACKUP_PATH")),
+        (gemini_mod, ("GEMINI_ENV_PATH", "GEMINI_BACKUP_PATH")),
+        (pi_mod, ("PI_UCODE_HOME", "PI_CONFIG_DIR", "PI_CONFIG_PATH", "PI_BACKUP_PATH")),
+        (pi_mod, ("PI_SETTINGS_PATH", "PI_SETTINGS_BACKUP_PATH")),
+        (copilot_mod, ("COPILOT_ENV_PATH", "COPILOT_BACKUP_PATH")),
+        (claude_mod, ("CLAUDE_SETTINGS_PATH", "CLAUDE_BACKUP_PATH")),
+        (codex_mod, ("CODEX_CONFIG_PATH", "CODEX_BACKUP_PATH")),
+        (codex_mod, ("LEGACY_CODEX_CONFIG_PATH", "LEGACY_CODEX_BACKUP_PATH")),
+    ):
+        for name in names:
+            path = getattr(module, name)
+            isolated = tmp_path / path.relative_to(Path.home())
+            monkeypatch.setattr(module, name, isolated)
+            for key in ("config_path", "backup_path"):
+                if module.SPEC[key] == path:
+                    monkeypatch.setitem(module.SPEC, key, isolated)
     # Antigravity's customization root is shared with the developer's Antigravity app and CLI.
     agy_dir = tmp_path / ".gemini" / "config"
     for name, path in (
