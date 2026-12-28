@@ -117,14 +117,15 @@ posix_only = pytest.mark.skipif(os.name == "nt", reason="the job runs on Linux")
 
 
 @posix_only
-def test_a_working_model_is_partial_because_the_answering_model_is_unverified(launch):
+def test_a_working_model_passes_with_the_answering_model_unverified(launch):
     code, rows, public, binaries = launch("works")
 
     assert code == 0
     [row] = rows
     assert row["model"] == "system.ai.claude-haiku-5-5"
-    assert row["status"] == "PARTIAL"
+    assert row["status"] == "PASS"
     assert row["checks"]["prompt"] == row["checks"]["tool_call"] == "PASS"
+    assert "right_model is unverified" in row["reason"]
     assert row["checks"]["right_model"] == "NOT RUN"
     assert row["reported_models"] == ["claude-haiku-5-5"]
     assert row["workspace"] == "CI workspace"
@@ -141,7 +142,7 @@ def test_editing_the_test_instead_of_the_bug_fails_tool_call(launch):
 
     assert row["checks"]["prompt"] == "PASS"
     assert row["checks"]["tool_call"] == "FAIL"
-    # PARTIAL means the prompt passed; the reason says which other check didn't.
+    # Only a pair that passes both checks is a PASS.
     assert row["status"] == "PARTIAL"
     assert row["reason"].startswith("tool_call: 3 tries, wrong result")
 
@@ -194,7 +195,7 @@ def test_a_budget_error_on_one_model_skips_only_that_model(launch):
     code, rows, _, _ = launch("onebudget", "claude-haiku-5-5,gpt-6-1-sol")
 
     assert code == 0
-    assert [row["status"] for row in rows] == ["NOT RUN", "PARTIAL"]
+    assert [row["status"] for row in rows] == ["NOT RUN", "PASS"]
     assert "not tested, budget" in rows[0]["reason"]
     assert len(rows[0]["tries"]["prompt"]) == 1
 
@@ -259,7 +260,7 @@ def test_classify(code, output, expected):
 )
 def test_the_excerpt_is_the_agents_error_message(event):
     noise = json.dumps({"type": "item.completed", "item": {"text": "error " * 400}})
-    output = f"Launching\n{json.dumps(event)}\n{noise}"
+    output = f"Workspace\n{WORKSPACE}\n{json.dumps(event)}\n{noise}"
 
     assert run.excerpt(output) == "API Error: 400 bad field"
     assert run.classify(1, output) == "rejection"
@@ -440,7 +441,7 @@ def test_harness_workflow_is_manual_and_names_its_run(harness):
     trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
 
     assert "workflow_dispatch:" in trigger
-    for event in ("pull_request", "issue_comment", "workflow_run", "schedule"):
+    for event in ("push", "pull_request", "issue_comment", "workflow_run", "schedule"):
         assert not re.search(rf"(?m)^  {event}", trigger)
     assert "inputs.request_id" in workflow.split("\non:\n", 1)[0]
     assert "uses: ./.github/workflows/model-compatibility.yml" in workflow

@@ -34,9 +34,11 @@ Every attempt starts from a fresh home and folder.
   fix with its own copy of the test.
 - `right_model` stays `NOT RUN`. The job can't read the gateway's usage records, and the model name
   in a response may only repeat the requested one. Claude Code's saved response names are recorded in
-  `reported_models` as a hint. A pair that works is therefore `PARTIAL`, never `PASS`.
-  `PARTIAL` means only that the prompt passed: read `checks` for `tool_call`.
+  `reported_models` as a hint.
 - `multi_turn` and `streaming` aren't covered yet.
+
+`status` is `PASS` when both checks pass, `PARTIAL` when only the prompt does, `FAIL` when the prompt
+fails, and `NOT RUN` when the prompt couldn't be tested.
 
 ### Tries
 

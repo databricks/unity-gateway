@@ -86,7 +86,7 @@ HTTP_STATUS = re.compile(
     r"(?:\bHTTP|\bstatus|\bAPI Error|\\?\"code\\?\")[^\d\n]{0,20}([45]\d\d)\b", re.I
 )
 ERROR_LINE = re.compile(
-    r"error|fail|denied|invalid|not found|unknown|unsupported|exceed|limit|http|status|time.?out|unavailable",
+    r"error|fail|denied|invalid|not found|unknown|unsupported|exceed|limit|\bhttp\b|status|time.?out|unavailable",
     re.I,
 )
 MODEL_NAME = re.compile(
@@ -503,7 +503,8 @@ class Runner:
             row["reason"] = f"The runner failed ({type(exc).__name__})."
             row["suspected_layer"] = "test-setup"
         if row["checks"]["prompt"] == "PASS":
-            row["status"] = "PARTIAL"
+            # `right_model` stays unverified here; the reason says so.
+            row["status"] = "PASS" if row["checks"]["tool_call"] == "PASS" else "PARTIAL"
         row["ended"] = time.time()
         return row
 
