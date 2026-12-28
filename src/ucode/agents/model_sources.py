@@ -18,7 +18,13 @@ from ucode.ui import print_note, print_warning
 
 def _copilot_schema_models(workspace: str, token: str, schema: str) -> tuple[list[str], str | None]:
     entries, reason = list_model_service_entries(workspace, token, parent_schema=schema)
-    return [model.id for model in build_copilot_catalog(entries)], reason
+    # Launch sees only ids, and discovery vouches for the `system.ai` ones alone, so it would drop
+    # another schema's model that only this listing shows to be usable.
+    return [
+        model.id
+        for model in build_copilot_catalog(entries)
+        if schema == "system.ai" or not model.from_listing
+    ], reason
 
 
 def _opencode_schema_models(

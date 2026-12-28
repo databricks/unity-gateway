@@ -1230,7 +1230,10 @@ class TestCopilotLaunch:
             if _model_is_skipped(model, "copilot"):
                 continue
             out.append(("codex", model))
-        for model in e2e_state.get("copilot_listed_models") or []:
+        listed_models = e2e_state.get("copilot_listed_models", [])
+        if listed_models is None:
+            raise RuntimeError("Couldn't list the workspace's models.")
+        for model in listed_models:
             if not _model_is_skipped(model, "copilot"):
                 out.append(("listed", model))
         return out
@@ -1249,6 +1252,12 @@ class TestCopilotLaunch:
             ("codex", "databricks-gpt-5-5"),
             ("listed", "system.ai.grok-4-7"),
         ]
+
+    def test_an_empty_listing_fails_only_copilot(self):
+        state = {"codex_models": ["system.ai.gpt-5-5"], "copilot_listed_models": None}
+        with pytest.raises(RuntimeError, match="Couldn't list"):
+            _copilot_launch_models(state)
+        assert _codex_launch_models(state)
 
     def test_launch_copilot_per_model(
         self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
