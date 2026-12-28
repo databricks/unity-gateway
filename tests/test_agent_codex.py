@@ -2095,6 +2095,37 @@ class TestCodexLaunch:
                 tmp_path, monkeypatch, ["--model", "system.ai.claude-opus-9"], locked=True
             )
 
+    def test_saved_claude_default_does_not_block_a_locked_machine(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        (tmp_path / "user.config.toml").write_text('model = "system.ai.claude-opus-9"\n')
+
+        args = self._launch_model(tmp_path, monkeypatch, [], locked=True)
+
+        assert any(f'base_url = "{WS}/ai-gateway/codex/v1"' in a for a in args)
+        assert "can't be used in Codex on this machine" in " ".join(capsys.readouterr().err.split())
+
+    @pytest.mark.parametrize("own_catalog", [True, False], ids=["own-catalog", "build-failed"])
+    def test_claude_session_without_ug_model_list_warns(
+        self, tmp_path, monkeypatch, capsys, own_catalog
+    ):
+        def fail(*args):
+            raise RuntimeError("no catalog.")
+
+        tool_args = ["--model", "system.ai.claude-opus-9"]
+        if own_catalog:
+            tool_args += ["-c", 'model_catalog_json="/mine.json"']
+        monkeypatch.setattr(codex, "_claude_catalog", fail)
+
+        args = self._launch_model(tmp_path, monkeypatch, tool_args)
+
+        assert any("/ai-gateway/mlflow/v1" in a for a in args)
+        listed = [a for a in args if a.startswith("model_catalog_json=")]
+        assert listed == (['model_catalog_json="/mine.json"'] if own_catalog else [])
+        assert "Only Claude models work in this session" in " ".join(
+            capsys.readouterr().err.split()
+        )
+
     @pytest.mark.parametrize("flag", [["-p", "work"], ["--profile=work"], ["-pwork"]])
     @pytest.mark.parametrize(
         ("profile_model", "saved_model", "claude"),

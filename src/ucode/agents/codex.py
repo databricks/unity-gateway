@@ -2268,14 +2268,19 @@ def _bedrock_runtime_web_search_overlay(
     return overlay
 
 
-def _launch_model(tool_args: list[str], profile_doc: dict) -> str | None:
-    """The model this launch starts on: ``--model``, ``-c model=``, ug's profile, a ``-p`` profile,
-    then Codex's own config, where choosing a default in ``/model`` saves it."""
+def _requested_model(tool_args: list[str]) -> str | None:
+    """The model named on the command line: ``--model``, then ``-c model=``."""
     if model := explicit_model_arg_value(tool_args):
         return model
-    found, value = _codex_config_override(tool_args, "model", stop_at_separator=True)
-    if found and value:
-        return value.strip().strip("\"'")
+    _, value = _codex_config_override(tool_args, "model", stop_at_separator=True)
+    return value.strip().strip("\"'") if value else None
+
+
+def _launch_model(tool_args: list[str], profile_doc: dict) -> str | None:
+    """The model this launch starts on: the command line's, ug's profile's, a ``-p`` profile's,
+    then Codex's own config's, where choosing a default in ``/model`` saves it."""
+    if model := _requested_model(tool_args):
+        return model
     config = user_mcp_config_path()
     paths = [config]
     if profile := _selected_profile(tool_args):
@@ -2337,10 +2342,15 @@ def _use_claude_route(
     The route covers the whole session and doesn't resolve Codex's GPT names, so the session's
     model list holds only Claude models."""
     if _requirements_locks_provider():
-        raise RuntimeError(
+        message = (
             f"{model} can't be used in Codex on this machine: its managed Codex settings fix the "
             "gateway route. Choose another model with `--model`."
         )
+        if _requested_model(tool_args):
+            raise RuntimeError(message)
+        # A saved default mustn't block every launch; `/model` can still change it.
+        print_warning_err(message)
+        return
     provider_block = profile_doc["model_providers"][profile_doc["model_provider"]]
     provider_block["base_url"] = build_tool_base_url("codex-claude", workspace)
     profile_doc["web_search"] = "disabled"  # The gateway's Claude translation rejects this tool.
@@ -2348,14 +2358,19 @@ def _use_claude_route(
         "Codex's built-in web search is off for this session: it isn't available with Claude models.",
         stderr=True,
     )
+    other_models = "Only Claude models work in this session, whatever `/model` lists."
     if _catalog_supplied_below_launch(tool_args):
+        print_warning_err(f"Codex uses your own model catalog. {other_models}")
         return
     try:
         catalog = _claude_catalog(profile_doc, workspace, token, model)
         path = _model_catalog_path(workspace, "claude")
         _write_model_catalog(path, catalog)
     except RuntimeError as exc:
-        print_warning_err(f"Could not list Claude models in Codex's /model menu: {exc}")
+        # Without ug's static list, Codex treats Claude as an unknown model, which offers no
+        # `apply_patch`.
+        profile_doc.pop("model_catalog_json", None)
+        print_warning_err(f"Could not build Codex's Claude model list: {exc} {other_models}")
         return
     profile_doc["model_catalog_json"] = str(path)
 

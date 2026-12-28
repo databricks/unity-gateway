@@ -2,6 +2,8 @@
 
 import json
 import os
+import tomllib
+from pathlib import Path
 
 import pytest
 from utils.constants import CLAUDE_TEST_MODEL, CODEX_TEST_MODEL
@@ -166,12 +168,24 @@ def test_ug_codex_headless_explicit_model_bypasses_routing(
     session.assert_not_routed()
 
 
+def _requirements_lock_provider() -> bool:
+    """Whether this machine's requirements.toml fixes Codex's provider."""
+    path = Path("/etc/codex/requirements.toml")
+    if os.name == "nt":
+        root = os.environ.get("ProgramData") or r"C:\ProgramData"
+        path = Path(root) / "OpenAI" / "Codex" / "requirements.toml"
+    if not path.is_file():
+        return False
+    settings = tomllib.loads(path.read_text(encoding="utf-8"))
+    return "model_provider" in settings or "Databricks" in settings.get("model_providers", {})
+
+
 def test_ug_codex_headless_claude_model(live_session, workspace):
     """Scenario: run Codex on a Databricks-hosted Claude model.
 
     Expected: the real agent completes the file task on that model, with JSONL-only stdout.
-    On the elevated Windows runner, ug's own machine-wide Codex settings lock the gateway route,
-    so ug refuses the launch before any request.
+    Where machine-wide Codex settings lock the provider (ug's own configure writes them on an
+    elevated Windows runner), ug refuses the launch before any request.
     """
     session = live_session
     session.choose_codex_windows_sandbox()
@@ -188,12 +202,13 @@ def test_ug_codex_headless_claude_model(live_session, workspace):
         CLAUDE_TEST_MODEL,
         task.prompt,
         timeout=180,
-        ok=os.name != "nt",
+        ok=False,
     )
-    if os.name == "nt":
+    if _requirements_lock_provider():
         assert result.returncode != 0 and not result.stdout.strip()
         assert "can't be used in Codex on this machine" in " ".join(result.stderr.split())
         return
+    assert result.returncode == 0, result.stderr
     events = [json.loads(line) for line in result.stdout.splitlines()]
     assert events and all(isinstance(event, dict) for event in events)
     task.assert_headless_answer("codex", result)
