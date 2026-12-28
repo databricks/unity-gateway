@@ -46,6 +46,25 @@ def _overlay(model: str, token: str = "tok", **kwargs):
     )
 
 
+class TestMinimumVersion:
+    def test_an_older_pi_is_told_to_replace_the_renamed_package(self, monkeypatch):
+        # npm won't install the new package over the old one's `pi` command.
+        monkeypatch.setattr(pi, "agent_version", lambda _binary: "0.73.1")
+
+        message = pi.minimum_version_error() or ""
+
+        assert "0.74.0 or newer" in message
+        assert message.index("npm uninstall -g @mariozechner/pi-coding-agent") < message.index(
+            "npm install -g @earendil-works/pi-coding-agent"
+        )
+
+    @pytest.mark.parametrize("installed", ["0.74.0", "1.11.0", "unknown"])
+    def test_a_supported_or_unreadable_version_launches(self, monkeypatch, installed):
+        monkeypatch.setattr(pi, "agent_version", lambda _binary: installed)
+
+        assert pi.minimum_version_error() is None
+
+
 class TestPiSpec:
     def test_binary(self):
         assert pi.SPEC["binary"] == "pi"

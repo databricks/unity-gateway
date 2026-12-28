@@ -58,6 +58,7 @@ from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.workspace import workspace_headers
 
 from .args import LaunchOptions
+from .opencode_family import parse_version
 from .request_tags import request_tags_header_value
 
 PI_UCODE_HOME = APP_DIR / "pi-home"
@@ -66,6 +67,11 @@ PI_CONFIG_PATH = PI_CONFIG_DIR / "models.json"
 PI_SETTINGS_PATH = PI_CONFIG_DIR / "settings.json"
 PI_BACKUP_PATH = APP_DIR / "pi-models.backup.json"
 PI_SETTINGS_BACKUP_PATH = APP_DIR / "pi-settings.backup.json"
+
+# The first release published as SPEC["package"]. Older ones came from LEGACY_PACKAGE, whose `pi`
+# command makes npm refuse to install the new package until it is removed.
+MINIMUM_PI_VERSION = (0, 74, 0)
+LEGACY_PACKAGE = "@mariozechner/pi-coding-agent"
 
 SPEC: ToolSpec = {
     "binary": "pi",
@@ -86,6 +92,19 @@ PROVIDER_KEYS: list[list[str]] = [["providers", name] for name in PROVIDER_NAMES
 # Old provider names earlier ucode versions wrote; cleaned up on each write so
 # users don't end up with stale entries pointing at routes that 400.
 LEGACY_PROVIDER_NAMES = ("databricks-anthropic", "databricks-codex", "databricks-oss")
+
+
+def minimum_version_error() -> str | None:
+    """Why the installed Pi is too old for ug, or None. An unreadable version passes."""
+    installed = agent_version(SPEC["binary"])
+    parsed = parse_version(installed)
+    if parsed is None or parsed >= MINIMUM_PI_VERSION:
+        return None
+    required = ".".join(map(str, MINIMUM_PI_VERSION))
+    return (
+        f"Pi {installed} is too old. ug requires {required} or newer. Update it with "
+        f"`npm uninstall -g {LEGACY_PACKAGE}`, then `npm install -g {SPEC['package']}`."
+    )
 
 
 def _resolve_model_selector(
