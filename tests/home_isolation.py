@@ -7,6 +7,8 @@ before any `ucode` module. Programs that a test starts inherit the same folder.
   restored over the developer's real profile.
 - A test that still reaches the real agent folders, for example through an absolute path, fails
   before it writes. This covers the test process, not the programs it starts.
+- A test that runs `sudo` or writes under `/etc` fails too: ug keeps machine-wide settings there.
+  Programs that a test starts find a `sudo` that always fails.
 
 Live suites sign in with the real home folder, so a run with `UCODE_TEST_WORKSPACE`, or of
 `tests/connector_behavior`, keeps it.
@@ -55,6 +57,10 @@ class RealHomeWrite(BaseException):
     """A test reached the developer's own settings. Not an Exception, so no fallback hides it."""
 
 
+class MachineWideWrite(BaseException):
+    """A test ran `sudo` or tried to write under `/etc`."""
+
+
 def _written_paths(event: str, args: tuple) -> tuple:
     if event == "open":
         path, mode, flags = args
@@ -83,10 +89,35 @@ def forbid_writes_to(home: Path) -> None:
     sys.addaudithook(check)
 
 
+def forbid_machine_wide_changes(environ=os.environ) -> None:
+    """Fail any `sudo` or write under `/etc`. `sudo` can work without a password."""
+
+    def check(event: str, args: tuple) -> None:
+        if event == "subprocess.Popen":
+            executable, command = args[:2]
+            first = command if isinstance(command, str | bytes | os.PathLike) else command[0]
+            for program in (executable, first):
+                if program and os.path.basename(os.fsdecode(program)) == "sudo":
+                    raise MachineWideWrite(f"a test tried to run sudo: {command}")
+        for path in _written_paths(event, args):
+            if isinstance(path, str | bytes | os.PathLike):
+                full = os.path.abspath(os.fsdecode(path))
+                if full.startswith("/etc/"):
+                    raise MachineWideWrite(f"a test tried to write to {full}")
+
+    sys.addaudithook(check)
+    stubs = Path(tempfile.mkdtemp(prefix="ug-test-bin-"))
+    atexit.register(shutil.rmtree, stubs, ignore_errors=True)
+    (stubs / "sudo").write_text("#!/bin/sh\necho 'sudo is off in ug tests' >&2\nexit 1\n")
+    (stubs / "sudo").chmod(0o755)
+    environ["PATH"] = f"{stubs}{os.pathsep}{environ.get('PATH', '')}"
+
+
 def use_temporary_home(environ=os.environ, argv=sys.argv) -> Path | None:
     if environ.get("UCODE_TEST_WORKSPACE", "").strip() or environ.get("UG_TEST_KEEP_HOME"):
         return None
-    if any("connector_behavior" in argument for argument in argv):
+    # Not an option such as `--ignore=tests/connector_behavior`.
+    if any("connector_behavior" in argument and argument[0] != "-" for argument in argv):
         environ["UG_TEST_KEEP_HOME"] = "1"  # For pytest-xdist workers, which have other arguments.
         return None
     real = Path.home()
@@ -112,6 +143,8 @@ _REAL_HOME = Path(os.environ.setdefault("UG_TEST_REAL_HOME", str(Path.home())))
 HOME = use_temporary_home()
 if HOME is not None:
     forbid_writes_to(_REAL_HOME)
+    if os.name != "nt":
+        forbid_machine_wide_changes()
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
