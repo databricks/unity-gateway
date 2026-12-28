@@ -481,7 +481,7 @@ class TestResolveCopilotModel:
             copilot.resolve_copilot_model("system.ai.grok-4-7", self.MODELS)
 
         message = str(error.value)
-        assert "Gemini" in message
+        assert "grok-4-7" in message
         assert f"databricks: databricks-claude-opus-4-7, {SONNET}" in message
         assert f"databricks-responses: {GPT}" in message
 

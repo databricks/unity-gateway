@@ -750,7 +750,11 @@ def e2e_state_for(workspace: str) -> dict:
         opencode_models["gemini"] = gemini_models
 
     # Copilot offers only the Gemini models listed with the API it uses for them.
-    entries = cached_model_service_entries(workspace, token) or []
+    entries = cached_model_service_entries(workspace, token)
+    if entries is None:
+        raise RuntimeError(
+            "The model listing wasn't cached, so Copilot's Gemini cases are unknown."
+        )
     copilot_gemini_models = [
         model.id for model in build_copilot_catalog(entries) if is_gemini_model(model.id)
     ]
