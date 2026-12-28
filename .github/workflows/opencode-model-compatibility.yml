@@ -13,7 +13,7 @@ on:
         description: Your own ID for this run, shown in its name (public)
         default: ''
       version:
-        description: Exact agent version to test, such as 1.2.3. Empty tests the newest
+        description: Exact agent version to test, such as 1.19.5. Empty tests the newest 1.x
         default: ''
 
 permissions:

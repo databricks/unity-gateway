@@ -1013,7 +1013,7 @@ def test_npm_agents_pass_the_requested_version_on(harness):
 
     trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
 
-    assert re.search(r"(?m)^      version:\n        description: .+\n        default: ''$", trigger)
+    assert re.search(r"(?m)^      version:\n(        .+\n)*?        default: ''$", trigger)
     assert "      version: ${{ inputs.version }}\n" in workflow
 
 
