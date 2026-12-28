@@ -59,9 +59,11 @@ jobs:
         if: ${{ inputs.harness == 'codex' }}
         run: |
           # Newer Ubuntu images restrict the user namespaces the sandbox is built on.
-          unshare --user --map-root-user true ||
+          if ! unshare --user --map-root-user true; then
+            echo "RESTORE_USERNS_LIMIT=1" >> "$GITHUB_ENV"
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          unshare --user --map-root-user true
+            unshare --user --map-root-user true
+          fi
       # The runner reads the `models` input from the event file, because Actions prints step
       # environment variables and reusable-workflow inputs. It refuses other names unprinted.
       - name: Test the models
@@ -78,3 +80,6 @@ jobs:
           name: ${{ inputs.harness }}-model-compatibility
           path: ${{ runner.temp }}/model-compatibility/*.json
           if-no-files-found: warn
+      - name: Restore the user namespace limit
+        if: ${{ always() && env.RESTORE_USERNS_LIMIT == '1' }}
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1

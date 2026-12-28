@@ -55,7 +55,7 @@ counter.write_text(str(launches))
 if mode == "busy" or (mode == "flaky" and launches < 3):
     sys.exit("API Error: 429 REQUEST_LIMIT_EXCEEDED")
 if mode == "broken":
-    sys.exit("Error: secret-model failed: system.ai.unreleased-model at {workspace}/x {token}")
+    sys.exit("Error: secret-model failed: system.ai.unreleased-model and secretmodel-7 at {workspace}/x {token}")
 if "calc.py" in " ".join(args):
     if mode == "cheats":
         pathlib.Path("test_calc.py").write_text("print('calc test ok')")
@@ -65,7 +65,12 @@ if "calc.py" in " ".join(args):
 transcript = pathlib.Path.home() / ".claude/projects/p/s.jsonl"
 transcript.parent.mkdir(parents=True, exist_ok=True)
 transcript.write_text(json.dumps({{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}))
-print(json.dumps({{"type": "result", "is_error": False, "result": "Canberra"}}))
+if args[0] == "codex":
+    assert args[args.index("--model") + 1] == "gpt-6.1-sol"
+    item = {{"type": "agent_message", "text": "Canberra"}}
+    print(json.dumps({{"type": "item.completed", "item": item}}))
+else:
+    print(json.dumps({{"type": "result", "is_error": False, "result": "Canberra"}}))
 """
 
 
@@ -81,10 +86,11 @@ def launch(monkeypatch, tmp_path, capsys):
         login: tuple[int, str] = (200, "{}"),
         docs: str = DOCS,
         live=LIVE,
+        harness: str = "claude",
     ):
         binaries = tmp_path / f"bin-{mode}"
         binaries.mkdir()
-        for name in ("ug", "claude"):
+        for name in ("ug", "claude", "codex"):
             path = binaries / name
             path.write_text(STUB.format(python=sys.executable, workspace=WORKSPACE, token=TOKEN))
             path.chmod(0o755)
@@ -100,7 +106,7 @@ def launch(monkeypatch, tmp_path, capsys):
         monkeypatch.setattr(run, "fetch_docs", lambda: docs)
         monkeypatch.setattr(run, "list_live_models", lambda workspace, token: list(live))
         output = tmp_path / "out"
-        code = run.main(["--harness", "claude", "--output", str(output), "--jobs", "1"])
+        code = run.main(["--harness", harness, "--output", str(output), "--jobs", "1"])
         files = list(output.glob("*.json"))
         results = [path for path in files if not path.name.endswith("-summary.json")]
         rows = json.loads(results[0].read_text()) if results else []
@@ -137,6 +143,14 @@ def test_a_working_model_passes_with_the_answering_model_unverified(launch):
 
 
 @posix_only
+def test_codex_is_launched_and_graded_through_its_own_command(launch):
+    code, [row], _, _ = launch("works", "gpt-6-1-sol", harness="codex")
+
+    assert code == 0
+    assert row["status"] == "PASS" and row["harness"] == "codex"
+
+
+@posix_only
 def test_editing_the_test_instead_of_the_bug_fails_tool_call(launch):
     _, [row], _, _ = launch("cheats")
 
@@ -155,7 +169,7 @@ def test_a_failing_model_is_reported_without_private_details(launch):
     assert row["status"] == row["checks"]["prompt"] == "FAIL"
     assert [a["kind"] for a in row["tries"]["prompt"]] == ["wrong result"] * 3
     assert "failed" in row["error_excerpt"]
-    for private in (TOKEN, "my-test-workspace", "unreleased"):
+    for private in (TOKEN, "my-test-workspace", "unreleased", "secretmodel"):
         assert private not in public
 
 
@@ -412,6 +426,57 @@ def test_scrub(text, expected):
 )
 def test_answered(output, expected):
     assert run.answered("not json\n" + json.dumps(output)) is expected
+
+
+def test_only_the_final_message_is_graded():
+    messages = [
+        {"type": "item.completed", "item": {"type": "agent_message", "text": text}}
+        for text in ("Is it Canberra?", "Sydney")
+    ]
+    lines = [json.dumps(message) for message in messages]
+
+    assert not run.answered("\n".join(lines))
+    assert run.answered("\n".join(reversed(lines)))
+
+
+def test_an_unknown_response_model_is_never_published():
+    gateway = run.Gateway.__new__(run.Gateway)
+    runner = run.Runner("claude", gateway, ROOT, PUBLIC, {})
+
+    assert runner.public_model("system.ai.gpt-6-1-sol[1m]") == "system.ai.gpt-6-1-sol[1m]"
+    assert runner.public_model("vendor/unreleased") == "<model>"
+    assert runner.public_model("codename") == "<model>"
+
+
+@pytest.mark.parametrize("name", ["secretmodel-7", "SecretModel 7", "secretmodel.7"])
+def test_live_names_that_are_not_public_are_scrubbed_in_any_spelling(name):
+    text = run.scrub(f"{name} failed", WORKSPACE, TOKEN, PUBLIC, {"secretmodel-7"})
+
+    assert text == "<model> failed"
+
+
+@posix_only
+@pytest.mark.parametrize("padding", [260, 275, 285, 295, 299])
+def test_a_token_in_a_login_error_is_never_cut_in_half(launch, padding):
+    _, _, public, _ = launch("works", login=(401, "x" * padding + " " + TOKEN))
+
+    assert TOKEN[:6] not in public
+
+
+@pytest.mark.parametrize(
+    ("response", "accepted"),
+    [
+        ((200, '{"status": "completed"}'), True),
+        ((200, '{"status": "failed", "error": {"message": "x"}}'), False),
+        ((200, "not json"), False),
+        ((400, "{}"), False),
+    ],
+)
+def test_direct_call_checks_the_response_not_only_its_status(response, accepted):
+    gateway = run.Gateway.__new__(run.Gateway)
+    gateway.request = lambda path, body: response
+
+    assert run.Runner("codex", gateway, ROOT, PUBLIC, {}).direct_call("gpt-6-1-sol") is accepted
 
 
 @pytest.mark.parametrize("harness", run.HARNESSES)

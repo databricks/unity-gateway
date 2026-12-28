@@ -23,6 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections.abc import Iterable
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
@@ -111,6 +112,7 @@ class Discovery:
     models: list[str]
     chat: int
     public: set[str]
+    private: set[str]
     not_public: int
     not_chat: int
 
@@ -165,6 +167,7 @@ def discover(workspace: str, token: str) -> Discovery:
         models=models,
         chat=len(chat),
         public=public,
+        private={name for name, _ in live if name not in public},
         not_public=sum(name not in public for name in chat),
         not_chat=len(live) - len(chat),
     )
@@ -210,7 +213,9 @@ def select_models(requested: str, models: list[str]) -> list[str]:
     return names
 
 
-def scrub(text: str, workspace: str, token: str, public: set[str]) -> str:
+def scrub(
+    text: str, workspace: str, token: str, public: set[str], private: Iterable[str] = ()
+) -> str:
     """Remove everything that must not be public from an error."""
     text = text.replace(token, "<token>")
     host = urllib.parse.urlsplit(workspace).netloc
@@ -229,6 +234,10 @@ def scrub(text: str, workspace: str, token: str, public: set[str]) -> str:
         name = re.sub(r"^(?:system\.ai\.|databricks-)", "", match.group(0).lower())
         return match.group(0) if name.replace(".", "-") in public else "<model>"
 
+    # The live names that aren't public, in any spelling a gateway or agent might use.
+    for name in sorted(private, key=len, reverse=True):
+        spelling = re.escape(name).replace(r"\-", "[-._ ]")
+        text = re.sub(rf"(?<![\w-]){spelling}(?![\w-])", "<model>", text, flags=re.I)
     text = MODEL_NAME.sub(model, text)
     # Unity Catalog names and long identifiers can name internal objects.
     text = re.sub(r"\b(?!system\.ai\.)[a-z]\w*\.\w+\.[\w-]*[a-z][\w-]*", "<name>", text, flags=re.I)
@@ -324,7 +333,7 @@ class Gateway:
         """Why the workspace refuses this login, or an empty string."""
         status, body = self.request("/ai-gateway/anthropic/v1/models?limit=1")
         refused = status in (401, 403) or (status == 400 and "invalid token" in body.lower())
-        return f"HTTP {status}: {body[:300]}" if refused else ""
+        return f"HTTP {status}: {body}" if refused else ""
 
 
 def run_command(
@@ -359,24 +368,21 @@ def run_command(
 
 
 def answered(output: str) -> bool:
-    """Whether an agent message, not an echoed prompt or an error result, names the city."""
+    """Whether the agent's final message, not an earlier one or an error, names the city."""
+    final = ""
     for line in output.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(event, dict) or event.get("is_error"):
+        if not isinstance(event, dict):
             continue
         item = event.get("item")
         if event.get("type") == "result":
-            text = event.get("result")
+            final = "" if event.get("is_error") else str(event.get("result") or "")
         elif isinstance(item, dict) and item.get("type") == "agent_message":
-            text = item.get("text")
-        else:
-            continue
-        if isinstance(text, str) and "canberra" in text.lower():
-            return True
-    return False
+            final = str(item.get("text") or "")
+    return "canberra" in final.lower()
 
 
 def fixed(work: Path) -> bool:
@@ -414,6 +420,7 @@ class Runner:
         self.gateway = gateway
         self.base = base
         self.public = public
+        self.private: set[str] = set()
         self.versions = versions
         self.spec = json.loads((HERE / f"{harness}.json").read_text(encoding="utf-8"))
         self.stopped = ""
@@ -424,7 +431,7 @@ class Runner:
         self.deadline = time.time() + minutes * 60
 
     def clean(self, text: str) -> str:
-        return scrub(text, self.gateway.workspace, self.gateway.token, self.public)
+        return scrub(text, self.gateway.workspace, self.gateway.token, self.public, self.private)
 
     def environment(self, home: Path, case_id: str, check: str) -> dict[str, str]:
         """Built from scratch so an agent sees neither the job's secrets nor its settings."""
@@ -439,6 +446,11 @@ class Runner:
             "DATABRICKS_BEARER_COMMAND": f"/bin/cat {self.gateway.token_file}",
             "AI_GATEWAY_REQUEST_TAGS": json.dumps({"ug_factory_case": case_id, "check": check}),
         }
+
+    def public_model(self, name: str) -> str:
+        """A response's model name if it is public; the backing model's own name may not be."""
+        bare = re.sub(r"^(?:system\.ai\.|databricks-)|\[1m\]$", "", name)
+        return name if bare in self.public else "<model>"
 
     def reported_models(self, home: Path) -> list[str]:
         """Model names from the gateway's responses, as Claude Code saved them.
@@ -456,7 +468,7 @@ class Runner:
                 if isinstance(message, dict) and event.get("type") == "assistant":
                     name = message.get("model")
                     if isinstance(name, str) and name != "<synthetic>":
-                        names.add(self.clean(name))
+                        names.add(self.public_model(name))
         return sorted(names)
 
     def direct_call(self, model: str) -> bool:
@@ -464,7 +476,15 @@ class Runner:
         direct = self.spec["direct"]
         body = json.dumps(direct["body"])
         body = body.replace("{model}", f"system.ai.{model}").replace("{prompt}", QUESTION)
-        return self.gateway.request(direct["path"], json.loads(body))[0] == 200
+        status, response = self.gateway.request(direct["path"], json.loads(body))
+        if status != 200:
+            return False
+        try:
+            answer = json.loads(response)
+        except ValueError:
+            return False
+        # A 200 can still carry a failed response.
+        return not answer.get("error") and answer.get("status") not in ("failed", "cancelled")
 
     def model_argument(self, model: str) -> str:
         name = f"system.ai.{model}"
@@ -679,9 +699,8 @@ def main(argv: list[str] | None = None) -> int:
         gateway = Gateway(dict(os.environ), base / "token")
         if error := gateway.login_error():
             # No public names are known yet, so every model-like word is removed.
-            raise SetupError(
-                f"login error: {scrub(error, gateway.workspace, gateway.token, set())}"
-            )
+            text = scrub(error, gateway.workspace, gateway.token, set())
+            raise SetupError(f"login error: {' '.join(text.split())[:300]}")
         found = discover(gateway.workspace, gateway.token)
         models = select_models(event_input("models"), found.models)
         counts = (
@@ -702,6 +721,7 @@ def main(argv: list[str] | None = None) -> int:
             {"harness_version": version, "ug_commit": commit},
             args.minutes,
         )
+        runner.private = found.private
         rows = []
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             for future in concurrent.futures.as_completed(

@@ -16,10 +16,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: codex-model-compatibility-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   codex:
     name: Codex
