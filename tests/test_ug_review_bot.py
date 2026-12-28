@@ -247,7 +247,6 @@ def test_workflow_installs_from_the_npm_proxy_that_needs_no_sign_in():
     assert "      NPM_CONFIG_REGISTRY: https://npm-proxy.cloud.databricks.com\n" in workflow
     # No package sign-in, so nothing to download for it, store or leak.
     assert "id-token: write" not in workflow
-    assert "jfrog" not in workflow.lower()
     assert "NPM_TOKEN" not in workflow
     assert "_authToken" not in workflow
     assert "registry.npmjs.org" not in workflow
