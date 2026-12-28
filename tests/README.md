@@ -1266,9 +1266,10 @@ it is logged for debugging. Routing stays off and capture remains unconfirmed.
 `native_claude/test_mod.py` also exercises
 the real Python control writer. `test_session_controls_per_session.py` runs the real toggle,
 native-off writer and routing hook against one agent-view launch directory: one session off leaves its
-sibling on. The mods' `register.test.ts` cases cover the hint row, language context and recipe per
-session. `test_smart_router_feedback.py` and
-`test_codex_metadata.py` cover Codex's automatic handoff and retained manual feedback.
+sibling on, and a command with no valid session ID is refused. The mods' `register.test.ts` cases
+cover the hint row, language context and recipe per session. `test_claude_launch_directory.py` runs
+real ug processes against a launch directory and job states: it stays only while a job may name
+it. `test_smart_router_feedback.py` and `test_codex_metadata.py` cover Codex's automatic handoff and retained manual feedback.
 Codex permission cases require no collector dispatch for textual opt-outs; failed
 toggles leave routing on without requesting approval.
 These component checks do not establish receiving-side acceptance; see the

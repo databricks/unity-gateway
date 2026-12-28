@@ -75,15 +75,17 @@ routing launches use this path. The launch directory (`~/.ucode/claude-v2-*`) is
 when Claude exits, unless a Claude background job still names it: a session moved into the agent
 view is respawned from the `--settings` and `--plugin-dir` paths recorded in
 `~/.claude/jobs/<id>/state.json`. The next launch prunes directories no job names whose ug has
-exited. Print-mode and relayed launches (whose settings hold OAuth) always use a temporary directory.
+exited, and keeps one while any job state cannot be read. Print-mode and relayed launches (whose
+settings hold OAuth) always use a temporary directory.
 
 `ug claude agents` launches Claude's agent view with the same routing setup. `--settings` and
 `--plugin-dir` are passed to `agents` itself, so every session it dispatches carries them. The view
 uses subagent routing only: no first-prompt routing, per-prompt route or Auto picker. Its launch
 directory also holds a `sessions/` directory (named in `UCODE_SESSION_CONTROLS_DIR`), so each
 dispatched session has its own on/off switch. `/smart-router on|off` writes
-`sessions/<session id>.json`, and the status band, hint row, routing hooks and recipe read that file
-first and fall back to the launch's `env.json` for a session that has not written one. Every other
+`sessions/<session id>.json` (a command Claude gave no valid session ID is refused rather than
+written to the shared `env.json`), and the status band, hint row, routing hooks and recipe read
+that file first and fall back to the launch's `env.json` for a session that has not written one. Every other
 launch shares one switch across its sessions, as before.
 
 The same entry point routes Agent/Task calls in a native `tool.call` hook. It pipes the

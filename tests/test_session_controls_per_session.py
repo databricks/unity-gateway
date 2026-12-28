@@ -9,6 +9,7 @@ import sys
 
 import pytest
 
+from ucode.config_io import atomic_write_json
 from ucode.constants import AGENT_CLAUDE, ENABLE_SUBAGENT_ROUTING_ENV_VAR, SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import session_env, v2
 
@@ -49,8 +50,8 @@ def test_turning_routing_off_in_one_session_leaves_its_sibling_on(tmp_path):
 
 def test_a_session_without_its_own_controls_follows_the_launch_defaults(tmp_path):
     controls, env = _launch(tmp_path)
-    # The launch starts routing off, as Auto does until the native model resolves.
-    session_env.set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env)
+    # The launch itself starts routing off, as Auto does until the native model resolves.
+    atomic_write_json(controls, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), create_parent=False)
 
     assert _routing(env, "fresh-session") is False
 
@@ -78,11 +79,22 @@ def test_a_session_id_that_is_not_a_plain_token_never_names_a_file(tmp_path, ses
     controls, env = _launch(tmp_path)
 
     assert session_env.per_session_controls(controls, session_id) is None
-    # Fails closed to the launch's file rather than writing anywhere else.
-    session_env.disable_session_routing(env=_in(env, session_id))
-    assert session_env.session_routing_enabled(controls) is False
+    # A session that cannot be named must not change the defaults its siblings follow.
+    with pytest.raises(RuntimeError):
+        session_env.disable_session_routing(env=_in(env, session_id))
+    with pytest.raises(RuntimeError):
+        session_env.set_session_environment({}, env=_in(env, session_id))
+    assert session_env.session_routing_enabled(controls) is True
     assert sorted(path.name for path in tmp_path.rglob("*.json")) == ["env.json"]
     assert not list((tmp_path / "sessions").iterdir())
+
+
+def test_a_launch_without_the_directory_writes_its_shared_switch_with_no_session_id(tmp_path):
+    controls, env = _launch(tmp_path, agent_view=False)
+
+    assert session_env.disable_session_routing(env=env) is True
+
+    assert session_env.session_routing_enabled(controls) is False
 
 
 def _run(args, env, *, stdin=None, home):
@@ -141,3 +153,19 @@ def test_the_native_off_writer_turns_off_only_its_own_session(tmp_path):
     assert _routing(env, "session-a") is False
     assert _routing(env, "session-b") is True
     assert session_env.session_routing_enabled(controls) is True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the hook's state directory follows HOME")
+def test_the_toggle_without_a_session_id_leaves_every_session_on(tmp_path):
+    controls, env = _launch(tmp_path / "launch")
+
+    off = _run(
+        ["ucode.cli", "claude", "--disable-smart-routing", "--smart-router-feedback", "x" * 20],
+        # Blank, so a session id in the test runner's own environment cannot name one.
+        {**env, session_env.CLAUDE_SESSION_ID_ENV_VAR: ""},
+        home=tmp_path / "home",
+    )
+
+    assert off.returncode != 0
+    assert session_env.session_routing_enabled(controls) is True
+    assert _routing(env, "session-a") is True

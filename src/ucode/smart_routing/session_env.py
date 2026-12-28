@@ -271,17 +271,26 @@ def session_env_path(env: Mapping[str, str] | None = None) -> Path:
 
 
 def per_session_controls(launch_controls: Path, session_id: object) -> Path | None:
-    """The controls file of one Claude session, or None when the launch shares one file.
+    """One Claude session's controls file; None if the launch shares one file or the id is invalid.
 
     Only an agent-view launch creates the directory. The id comes from a hook payload or the
     environment, so it must be a plain token before it names a file.
     """
-    if not isinstance(session_id, str) or _SESSION_ID.fullmatch(session_id) is None:
+    if (
+        not keeps_controls_per_session(launch_controls)
+        or not isinstance(session_id, str)
+        or _SESSION_ID.fullmatch(session_id) is None
+    ):
         return None
-    directory = launch_controls.parent / SESSION_CONTROLS_DIRECTORY
-    if launch_controls.name != "env.json" or not directory.is_dir():
-        return None
-    return directory / f"{session_id}.json"
+    return launch_controls.parent / SESSION_CONTROLS_DIRECTORY / f"{session_id}.json"
+
+
+def keeps_controls_per_session(launch_controls: Path) -> bool:
+    """Whether this launch is an agent-view launch, which keeps a controls file per session."""
+    return (
+        launch_controls.name == "env.json"
+        and (launch_controls.parent / SESSION_CONTROLS_DIRECTORY).is_dir()
+    )
 
 
 def readable_controls(launch_controls: Path, session_id: object) -> Path:
@@ -475,7 +484,15 @@ def _replace_session_environment(
     launch = session_env_path(env)
     # A session of an agent-view launch starts from the launch's controls and writes its own.
     session_id = (os.environ if env is None else env).get(CLAUDE_SESSION_ID_ENV_VAR)
-    path = per_session_controls(launch, session_id) or launch
+    path = per_session_controls(launch, session_id)
+    if path is None:
+        if keeps_controls_per_session(launch):
+            # Writing the launch's file would change the default every sibling session follows.
+            raise RuntimeError(
+                f"This launch keeps Smart Router controls per session, and {CLAUDE_SESSION_ID_ENV_VAR} "
+                "does not name a valid session. Nothing was changed."
+            )
+        path = launch
     permission_help = (
         "Request native command approval to retry this command."
         if env is None
