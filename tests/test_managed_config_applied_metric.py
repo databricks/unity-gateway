@@ -80,14 +80,15 @@ def _applied(recorder) -> list[dict]:
     return [p[3] for p in recorder.pending if p[1] == metrics.MANAGED_CONFIG_APPLIED]
 
 
-def test_launch_records_with_read_cache_state(metrics_recorder, monkeypatch):
+def test_launch_records_the_cache_state_it_is_given(metrics_recorder, monkeypatch):
     from ucode import cli
     from ucode import managed_config as mc_mod
 
-    monkeypatch.setattr(mc_mod, "_last_read_cache_hit", True)
-    cli._record_managed_config_applied("claude")
+    # The global is the opposite of each launch's own read: the label follows the argument.
     monkeypatch.setattr(mc_mod, "_last_read_cache_hit", False)
-    cli._record_managed_config_applied("codex")
+    cli._record_managed_config_applied("claude", cache_hit=True)
+    monkeypatch.setattr(mc_mod, "_last_read_cache_hit", True)
+    cli._record_managed_config_applied("codex", cache_hit=False)
     applied = _applied(metrics_recorder)
     assert [(a["agent"], a["cache_hit"]) for a in applied] == [("claude", True), ("codex", False)]
     assert all("config_scope" in a for a in applied)
