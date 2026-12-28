@@ -12,8 +12,19 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli
-from ucode.constants import SMART_ROUTING_CONFIG_KEYS, SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
+from ucode.constants import (
+    SMART_ROUTER_USAGE_BASE_URL_ENV_VAR,
+    SMART_ROUTING_CONFIG_KEYS,
+    SMART_ROUTING_ENV_KEYS,
+)
+from ucode.smart_routing import (
+    codex_savings,
+    feedback,
+    route_validation,
+    session_env,
+    session_log,
+    v2,
+)
 from ucode.smart_routing.codex_smart_router import (
     TOOL_NAME,
     TOOL_SPEC,
@@ -374,6 +385,30 @@ def test_native_usage_without_accounting_does_not_toggle(native_router, inline_f
     assert not native_router.pending_feedback and not native_router.uploads
     run.assert_not_called()
     popen.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("base_url", "link"),
+    [
+        (
+            "https://savings.example/",
+            f"Full session breakdown (updates within 5m): https://savings.example/sessions/{SESSION_ID}",
+        ),
+        (None, None),
+        ("0", None),
+        ("http://savings.example", None),
+    ],
+)
+def test_native_usage_adds_the_session_link_only_for_an_https_base(
+    native_router, inline_feedback, base_url, link
+):
+    if base_url is not None:
+        native_router.environment[SMART_ROUTER_USAGE_BASE_URL_ENV_VAR] = base_url
+    report = f"summary\n\n{codex_savings.REQUESTS_HEADING}\nrows"
+    native_router.usage_report = lambda thread, turn: report
+    assert native_call(native_router, "usage") == {
+        "report": report.replace("\n\nRequests", f"\n\n{link}\n\nRequests") if link else report
+    }
 
 
 @pytest.mark.parametrize("action", ["on", "off"])

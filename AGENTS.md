@@ -227,8 +227,14 @@ Restore the inherited environment on every exit.
 `DEFAULT_ENABLED_VERSION` (an unknown selector is replaced for that launch). Neither may rewrite
 already-resolved version flags.
 
-Every new `smart_routing` or `smart_router` environment variable must be registered in
+Every new `smart_routing` or `smart_router` routing-control environment variable must be registered in
 `SMART_ROUTING_ENV_KEYS` in the same change, including orchestration controls.
+`SMART_ROUTER_USAGE_BASE_URL` is launch-only and stays out of it. Every current and future smart-router
+usage variant (Claude Code `register.ts`, Claude Desktop `cowork_routing.py`, Codex `codex_smart_router.py`)
+must receive it. When it starts with `https://`, for example
+`https://smart-router-savings-1965859176160743.aws.databricksapps.com`, usage keeps its normal output and adds
+`Full session breakdown (updates within 5m): <base>/sessions/<session-id>` just above the requests table, or at the end without one (trailing slashes removed). Any other
+value changes nothing. Python variants use `savings.with_usage_link`; Claude Code puts a `Link` in its pane.
 Pass Claude's resolved launch baseline through native `pluginConfigs` options in the existing
 launch settings. Keep the TypeScript static; toggles must not write configuration files. An explicit toggle
 may delegate the session-control write to UG's CLI, which validates and replaces that file

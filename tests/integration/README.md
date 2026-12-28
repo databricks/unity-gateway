@@ -3376,8 +3376,7 @@ complete, including off feedback, and checks that the later report preserves the
 updated routing state. Component checks also preserve the footer after a report-only
 failure, recover reporting after a failed save, and restore the footer after the
 usage turn completes. This does not establish live command responsiveness.
-It still needs a native Codex skill invocation after a live routed task; the existing
-routing journeys do not establish this report's end-to-end behavior.
+CUJ4 invokes the native Codex skill before and after a live routed task, as described below.
 Footer polling tolerates transient Windows read-sharing errors within the existing four-second
 deadline; persistent permissions and invalid JSON remain failures. Thread/value checks share one snapshot.
 The selected-credential catalog component case controls its clock; the separate
@@ -3396,6 +3395,9 @@ so transcript model names cannot satisfy the request-history checks.
 Codex invokes `$smart-router usage` before and after the tasks, requiring new native
 tool results and a completed answer that reproduces the report. The first report
 has no dollar amounts; the second has costs, savings, requests and routed-model usage.
+Both agents receive an HTTPS `SMART_ROUTER_USAGE_BASE_URL`; their empty and priced reports
+must include its session link. After the task it must match the native session ID and appear
+above the requests table. Cowork's session link remains component-tested only.
 The command itself is model-mediated and excludes its current turn. Codex still
 requires a footer estimate only when routing changed a model.
 Offline negative controls reject the old Claude

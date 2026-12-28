@@ -30,6 +30,7 @@ from ucode.constants import (
     AGENT_CLAUDE,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+    SMART_ROUTER_USAGE_BASE_URL_ENV_VAR,
 )
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
 from ucode.smart_routing import config as routing_config
@@ -2243,6 +2244,44 @@ def test_native_display_trace_write_failure_preserves_delegation(configured, tmp
         )
         == {}
     )
+
+
+@pytest.mark.parametrize(
+    ("base_url", "link"),
+    [
+        (
+            "https://savings.example/",
+            "\n\nFull session breakdown (updates within 5m): https://savings.example/sessions/session",
+        ),
+        ("0", ""),
+        ("http://savings.example", ""),
+    ],
+)
+def test_desktop_usage_adds_the_session_link_only_for_an_https_base(
+    configured, tmp_path, monkeypatch, base_url, link
+):
+    monkeypatch.setenv(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR, base_url)
+    saved = {
+        "workspace": WORKSPACE,
+        "profile": "chosen",
+        cowork_routing.ENABLED_STATE_KEY: True,
+    }
+    config = cowork_routing.configuration(
+        saved, {"inferenceModels": [{"name": HAIKU}, {"name": SONNET}]}
+    )
+    config_path = tmp_path / "cowork-routing.json"
+    config_path.write_text(json.dumps({**configured, **config}))
+    output = cowork_routing.run_hook(
+        {
+            "hook_event_name": "NativeUsage",
+            "action": "report",
+            "session_id": "session",
+            "snapshot": {"version": 1, "session_id": "session", "entries": []},
+        },
+        config_path,
+        WORKSPACE,
+    )
+    assert output == {"text": cowork_routing.NO_COMPLETED_REQUESTS + link}
 
 
 @pytest.mark.parametrize(

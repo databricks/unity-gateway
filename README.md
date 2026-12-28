@@ -1271,6 +1271,9 @@ For Auto with savings
 on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
 `subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
 in Auto, including a saved static-catalog choice. It leaves Codex routing off.
+An `https://` `SMART_ROUTER_USAGE_BASE_URL` adds a `Full session breakdown` link
+(`<base-url>/sessions/<session-id>`) just above the requests table of every smart-router usage command's output (Claude,
+Claude Desktop, Codex).
 In Claude, `/smart-router usage` shows costs, savings and the request log; `/usage`
 keeps Claude's original screen. Codex shows the estimate in the existing Smart
 Router footer and offers the same report through `$smart-router usage`. The Codex
