@@ -1,7 +1,7 @@
 - date: 2026-12-28
 - test: `tests/test_e2e.py::TestPiLaunch::test_launch_pi_per_model`
 - kind: test bug
-- PR: TBD
+- PR: #2709
 
 Every Pi case failed with `Error: Unknown option: --no-mcp` on a host with Pi 0.74.0.
 `run_pi_validation` (added in #2381) always appended `--no-mcp`, which Pi introduced in
