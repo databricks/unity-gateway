@@ -665,3 +665,54 @@ for (const shape of [{ fork: true }, { subagentType: 'fork' }, { subagent_type: 
     expect(result).toEqual({ result: 'launched' });
   });
 }
+
+for (const stage of ['root-wait', 'post-route-ui'] as const) for (const path of ['tool', 'stream'] as const) {
+  test(`gated ${stage} exception denies the ${path} spawn`, async () => {
+    let invalidations = 0, waits = 0;
+    const hook = toolHook(undefined, registerModule.readSessionControls, async () => {
+      waits++; if (stage === 'root-wait') throw new Error('root failed');
+    });
+    const engine = { ...baseEngine(),
+      env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : '1' },
+      fs: { read: async () => '{}' },
+      process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' }) },
+      ui: { invalidate() { if (stage === 'post-route-ui' && ++invalidations === 2) throw new Error('UI failed'); }, log() {} },
+    };
+    const input = { tool: 'Agent', tool_use_id: `exception-${stage}-${path}`, prompt: 'inspect' };
+    if (path === 'stream') {
+      const io = { ...registerModule.streamRouteIo(engine), reviewableSpawn: async () => true };
+      async function* source() {
+        yield { kind: 'tool', index: 0, id: input.tool_use_id, name: 'Agent' };
+        yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: input.prompt }) };
+        yield { kind: 'stop' };
+      }
+      for await (const _chunk of routeAgentStream(io, {}, source())) { /* drain */ }
+    }
+    expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ deny: incident.router_reason });
+    if (path === 'stream') expect(waits).toBe(1);
+  });
+}
+
+for (const state of ['revision-off', 'unknown'] as const) test(`${state} root-wait exception retains main behavior`, async () => {
+  const logs: string[] = [];
+  const hook = toolHook(state === 'revision-off' ? 'subagent_orch_v0_router_policies_v3' : incident.fail_closed_revision,
+    registerModule.readSessionControls, async () => { throw new Error('root failed'); });
+  const engine = { ...baseEngine(), env: { get: async () => undefined },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) } };
+  let error: unknown;
+  try { await hook(engine, { tool: 'Agent', tool_use_id: `root-${state}`, prompt: 'inspect' }, async () => ({ result: 'launched' })); }
+  catch (caught) { error = caught; }
+  expect(error instanceof Error && error.message).toBe('root failed');
+  expect(logs).toEqual([]);
+});
+
+test('revision-off initial UI exception propagates without fallback log', async () => {
+  const logs: string[] = [];
+  const engine = { ...baseEngine(), ui: { invalidate() { throw new Error('UI failed'); }, log: (text: string) => logs.push(text) } };
+  let error: unknown;
+  try { await toolHook('subagent_orch_v0_router_policies_v3')(engine,
+    { tool: 'Agent', tool_use_id: 'ui-off', prompt: 'inspect' }, async () => ({ result: 'launched' })); }
+  catch (caught) { error = caught; }
+  expect(error instanceof Error && error.message).toBe('UI failed');
+  expect(logs).toEqual([]);
+});
