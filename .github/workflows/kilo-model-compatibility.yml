@@ -1,0 +1,28 @@
+name: kilo-model-compatibility
+run-name: Kilo model compatibility · ${{ inputs.request_id || github.run_id }}
+
+# Tests `ug kilo` against `system.ai` models; see factory/model_tests/README.md.
+# Only people with write access can start it.
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "`families` (the newest model per family), `all`, or live model names, comma-separated. Public: never type an unreleased name"
+        default: families
+      request_id:
+        description: Your own ID for this run, shown in its name (public)
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  kilo:
+    name: Kilo
+    uses: ./.github/workflows/model-compatibility.yml
+    with:
+      harness: kilo
+      package: '@kilocode/cli@7'
+    secrets:
+      UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}

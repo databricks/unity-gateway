@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime
+import importlib
 import json
 import os
 import re
@@ -29,7 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HARNESSES = ("claude", "codex")
+SPECS = HERE / "harnesses"
+HARNESSES = tuple(sorted(path.stem for path in SPECS.glob("*.json")))
 CHECKS = ("prompt", "tool_call", "right_model", "multi_turn", "streaming")
 QUESTION = "What is the capital of Australia? Reply with the city name."
 TASK = "Read `input.txt`, fix the bug in `calc.py`, run the test."
@@ -69,6 +71,8 @@ UNTESTED = {
     "budget",
     "install",
 }
+# ug refused to launch the model, so nothing reached the agent or the gateway.
+NOT_OFFERED = "not offered"
 BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
 RATE_LIMIT = re.compile(r"REQUEST_LIMIT_EXCEEDED|rate.?limit|too many requests", re.I)
 SERVER_ERROR = re.compile(
@@ -84,10 +88,12 @@ NETWORK_ERROR = re.compile(
 )
 REJECTION = re.compile(r"BAD_REQUEST|INVALID_PARAMETER_VALUE", re.I)
 HTTP_STATUS = re.compile(
-    r"(?:\bHTTP|\bstatus|\bAPI Error|\\?\"code\\?\")[^\d\n]{0,20}([45]\d\d)\b", re.I
+    r"(?:\bHTTP|\bstatus|\bAPI Error|\(code|\\?\"code\\?\")[^\d\n]{0,20}([45]\d\d)\b", re.I
 )
+# Some errors start with a bare status, as in `429 {"message": ...}`.
+BARE_STATUS = re.compile(r"^([45]\d\d) (?=\{)", re.M)
 ERROR_LINE = re.compile(
-    r"error|fail|denied|invalid|not found|unknown|unsupported|exceed|limit|\bhttp\b|status|time.?out|unavailable",
+    r"error|fail|denied|invalid|not found|unknown|unsupported|exceed|exhaust|limit|\bhttp\b|status|time.?out|unavailable",
     re.I,
 )
 MODEL_NAME = re.compile(
@@ -248,15 +254,15 @@ def scrub(
     return text
 
 
-def classify(code: int, output: str) -> str:
+def classify(code: int, output: str, rules: list[dict]) -> str:
     """Why an attempt didn't pass, from its exit code and error lines."""
     if code == 124:
         return "timeout"
     if code == 0:
         return "wrong result"
-    if BUDGET_ERROR.search(output):
+    errors = BARE_STATUS.sub(r"HTTP \1 ", error_text(output, rules))
+    if BUDGET_ERROR.search(errors):
         return "budget"
-    errors = error_text(output)
     statuses = HTTP_STATUS.findall(errors)
     status = int(statuses[-1]) if statuses else 0
     if status == 429 or RATE_LIMIT.search(errors):
@@ -271,30 +277,70 @@ def classify(code: int, output: str) -> str:
     return "network" if NETWORK_ERROR.search(errors) else "wrong result"
 
 
-def error_text(output: str) -> str:
-    """The error messages in an agent's output: plain error lines, and JSON events' own text."""
-    messages = []
+def event_value(event: object, path: str) -> object:
+    """The value at a dotted path in a JSON event, or None."""
+    for key in path.split("."):
+        event = event.get(key) if isinstance(event, dict) else None
+    return event
+
+
+def event_text(value: object) -> str:
+    """Plain text, a list of plain texts, or the joined text parts of a message's content list."""
+    if isinstance(value, list):
+        if value and all(isinstance(part, str) for part in value):
+            return "\n".join(value)
+        parts = [part.get("text") for part in value if isinstance(part, dict)]
+        return "".join(part for part in parts if isinstance(part, str))
+    return value if isinstance(value, str) else ""
+
+
+def read_events(output: str, rules: list[dict]) -> list[str]:
+    """The text each rule selects from an agent's JSON lines, in order.
+
+    A rule is `{"where": {path: value, ...}, "text": path}`; see README.md.
+    """
+    texts = []
     for line in output.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
-            event = None
-        if not isinstance(event, dict):
-            if ERROR_LINE.search(line):
-                messages.append(line.strip())
             continue
-        if event.get("type") == "result" and event.get("is_error"):
-            messages.append(event.get("result") or event.get("errors"))
-        elif event.get("type") == "error":
-            messages.append(event.get("message"))
-        elif event.get("type") == "turn.failed":
-            error = event.get("error")
-            messages.append(error.get("message") if isinstance(error, dict) else error)
-    return "\n".join(dict.fromkeys(str(message) for message in messages if message))
+        if not isinstance(event, dict):
+            continue
+        for rule in rules:
+            if all(event_value(event, path) == want for path, want in rule["where"].items()):
+                texts.append(event_text(event_value(event, rule["text"])))
+    return texts
 
 
-def excerpt(output: str) -> str:
-    return error_text(output) or "The agent printed no error."
+def error_text(output: str, rules: list[dict]) -> str:
+    """The error messages in an agent's output: plain error lines, and JSON events' own text."""
+    plain = [
+        line.strip()
+        for line in output.splitlines()
+        if not line.lstrip().startswith("{") and ERROR_LINE.search(line)
+    ]
+    messages = [*plain, *read_events(output, rules)]
+    return "\n".join(dict.fromkeys(message for message in messages if message))
+
+
+def ended_in_error(output: str, spec: dict) -> bool:
+    """Whether the agent's last message is an error, because some exit 0 even then."""
+    for line in reversed(output.splitlines()):
+        # An error event counts even when its text is empty.
+        if read_events(line, spec["errors"]):
+            return True
+        if read_events(line, spec["answers"]):
+            return False
+    return False
+
+
+def excerpt(output: str, rules: list[dict]) -> str:
+    if text := error_text(output, rules):
+        return text
+    if read_events(output, rules):
+        return "The agent reported an error without a message."
+    return "The agent printed no error."
 
 
 class Gateway:
@@ -367,22 +413,10 @@ def run_command(
     return code, texts[0], texts[1]
 
 
-def answered(output: str) -> bool:
+def answered(output: str, rules: list[dict]) -> bool:
     """Whether the agent's final message, not an earlier one or an error, names the city."""
-    final = ""
-    for line in output.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict):
-            continue
-        item = event.get("item")
-        if event.get("type") == "result":
-            final = "" if event.get("is_error") else str(event.get("result") or "")
-        elif isinstance(item, dict) and item.get("type") == "agent_message":
-            final = str(item.get("text") or "")
-    return "canberra" in final.lower()
+    messages = read_events(output, rules)
+    return bool(messages) and "canberra" in messages[-1].lower()
 
 
 def fixed(work: Path) -> bool:
@@ -422,7 +456,7 @@ class Runner:
         self.public = public
         self.private: set[str] = set()
         self.versions = versions
-        self.spec = json.loads((HERE / f"{harness}.json").read_text(encoding="utf-8"))
+        self.spec = json.loads((SPECS / f"{harness}.json").read_text(encoding="utf-8"))
         self.stopped = ""
         self.over_budget: set[str] = set()
         self.prompt_timeout = 240
@@ -435,6 +469,7 @@ class Runner:
 
     def environment(self, home: Path, case_id: str, check: str) -> dict[str, str]:
         """Built from scratch so an agent sees neither the job's secrets nor its settings."""
+        registry = os.environ.get("NPM_CONFIG_REGISTRY")
         return {
             "PATH": os.environ["PATH"],
             "HOME": str(home),
@@ -442,7 +477,10 @@ class Runner:
             "TERM": "dumb",
             "SHELL": "/bin/bash",
             "UG_SKIP_OS_SETTINGS": "1",
-            "DISABLE_AUTOUPDATER": "1",
+            # Some agents install npm plugins on first launch; share one cache between homes.
+            "NPM_CONFIG_CACHE": str(self.base / "npm-cache"),
+            **({"NPM_CONFIG_REGISTRY": registry} if registry else {}),
+            **self.spec.get("env", {}),
             "DATABRICKS_BEARER_COMMAND": f"/bin/cat {self.gateway.token_file}",
             "AI_GATEWAY_REQUEST_TAGS": json.dumps({"ug_factory_case": case_id, "check": check}),
         }
@@ -474,9 +512,12 @@ class Runner:
     def direct_call(self, model: str) -> bool:
         """Whether the gateway accepts a small request shaped like the harness's own."""
         direct = self.spec["direct"]
-        body = json.dumps(direct["body"])
-        body = body.replace("{model}", f"system.ai.{model}").replace("{prompt}", QUESTION)
-        status, response = self.gateway.request(direct["path"], json.loads(body))
+        if "path" not in direct:
+            direct = direct[self.direct_route(model)]
+        name = f"system.ai.{model}"
+        body = json.dumps(direct["body"]).replace("{model}", name).replace("{prompt}", QUESTION)
+        path = direct["path"].replace("{model}", name)
+        status, response = self.gateway.request(path, json.loads(body))
         if status != 200:
             return False
         try:
@@ -488,13 +529,52 @@ class Runner:
         # A 200 can still carry a failed response.
         return not answer.get("error") and answer.get("status") not in ("failed", "cancelled")
 
+    def direct_route(self, model: str) -> str:
+        """Which `direct` request fits the model, for an agent that uses several APIs."""
+        rule = self.spec.get("direct_route")
+        if rule == "copilot":
+            from ucode.agents.copilot import classify_copilot_model
+
+            return classify_copilot_model(f"system.ai.{model}") or "completions"
+        if rule == "opencode":
+            from ucode.agents.opencode_family import resolve_model_selector
+            from ucode.managed_resolve import bucket_by_provider
+
+            name = f"system.ai.{model}"
+            provider, slash, _ = resolve_model_selector(name, bucket_by_provider([name])).partition(
+                "/"
+            )
+            # ug offers no model it can't place, so the route only matters for the ones it can.
+            return provider if slash else "databricks-oss"
+        return self.model_argument(model).split("/")[0]
+
     def model_argument(self, model: str) -> str:
+        """The name the harness needs, from ug's own naming rules where they differ."""
         name = f"system.ai.{model}"
-        if self.harness == "codex":
+        rule = self.spec.get("model_name", "{model}")
+        if rule == "codex":
             from ucode.smart_routing.codex_routing import codex_model_id
 
             return codex_model_id(name)
-        return name
+        if rule == "pi":
+            from ucode.agents.pi import model_selector
+
+            selector = model_selector(name)
+            # ug sets up no Pi provider for the other models. The OpenAI one accepts them, but ug
+            # doesn't list them there, so a failure here isn't proof that the model is at fault.
+            return selector if "/" in selector else f"databricks-openai/{name}"
+        return rule.replace("{model}", name)
+
+    def refused_by_ug(self, model: str, stderr: str) -> bool:
+        """Whether ug itself said it doesn't offer this model, in its exact words.
+
+        Any other launch error is judged by the usual rules, so a real bug can't hide here.
+        """
+        text = self.spec.get("not_offered")
+        if not text:
+            return False
+        # ug wraps its messages, so compare them with the line breaks removed.
+        return text.replace("{model}", self.model_argument(model)) in " ".join(stderr.split())
 
     def case(self, model: str) -> dict:
         case_id = f"{self.harness}-{uuid.uuid4().hex}"
@@ -536,7 +616,10 @@ class Runner:
         problem = self._check("prompt", QUESTION, model, row)
         if row["checks"]["prompt"] != "PASS":
             row["reason"] = problem
-            if row["checks"]["prompt"] == "FAIL":
+            if any(one.get("kind") == NOT_OFFERED for one in row["tries"]["prompt"]):
+                row["status"] = "NOT SUPPORTED"
+                row["suspected_layer"] = "ug"
+            elif row["checks"]["prompt"] == "FAIL":
                 row["status"] = "FAIL"
                 direct = self.direct_call(model)
                 row["suspected_layer"] = "" if direct else "gateway"
@@ -569,6 +652,8 @@ class Runner:
                 return ""
             row["error_excerpt"] = attempt["error"]
             kinds.append(attempt["kind"])
+            if kinds[-1] == NOT_OFFERED:
+                return f"ug doesn't offer this model for {self.harness}."
             if kinds[-1] == "budget":
                 # One model can have its own budget. A second model, or one that just worked,
                 # means the login's budget ran out.
@@ -617,10 +702,10 @@ class Runner:
             "exit_code": code,
         }
         if kind:
-            attempt["outcome"] = "untested" if kind in UNTESTED else "fail"
+            attempt["outcome"] = "untested" if kind in {*UNTESTED, NOT_OFFERED} else "fail"
             attempt["kind"] = kind
             # Scrub before cutting, so no secret is split. The last message is usually the cause.
-            attempt["error"] = self.clean(excerpt(output))[-900:]
+            attempt["error"] = self.clean(excerpt(output, self.spec["errors"]))[-900:]
         return attempt
 
     def _launch(
@@ -632,7 +717,7 @@ class Runner:
             setup, self.environment(home, row["case_id"], "setup"), work, 240
         )
         if code:
-            kind = classify(code, err + "\n" + out)
+            kind = classify(code, err + "\n" + out, self.spec["errors"])
             if kind in ("wrong result", "rejection"):
                 kind = "install"
         else:
@@ -640,25 +725,42 @@ class Runner:
                 "{workspace}": self.gateway.workspace,
                 "{model}": self.model_argument(model),
                 "{prompt}": prompt,
+                "{uuid}": str(uuid.uuid4()),
             }
             argv = [values.get(argument, argument) for argument in self.spec["command"]]
             timeout = self.task_timeout if check == "tool_call" else self.prompt_timeout
             environment = self.environment(home, row["case_id"], check)
             code, out, err = run_command(argv, environment, work, timeout)
-            passed = code == 0 and (fixed(work) if check == "tool_call" else answered(out))
-            kind = "" if passed else classify(code, err + "\n" + out)
+            if code and self.refused_by_ug(model, err):
+                return code, err, NOT_OFFERED
+            failed = code or int(ended_in_error(out, self.spec))
+            passed = not failed and (
+                fixed(work) if check == "tool_call" else answered(out, self.spec["answers"])
+            )
+            kind = "" if passed else classify(failed, err + "\n" + out, self.spec["errors"])
         output = err + "\n" + out
-        if kind and kind != "budget" and code not in (0, 124):
+        failed_request = kind not in ("", "budget", "wrong result", "timeout")
+        crashed = kind == "wrong result" and code != 0
+        if failed_request or crashed:
             if error := self.gateway.login_error():
                 return code, error, "login"
         return code, output, kind
 
 
 def installed_version(harness: str) -> str:
-    result = subprocess.run([harness, "--version"], capture_output=True, text=True, timeout=60)
-    match = re.search(r"\d+\.\d+\.\d+", result.stdout)
+    """The agent's version, after checking it against ug's own limits."""
+    from ucode.agents import TOOL_SPECS
+
+    result = subprocess.run(
+        [TOOL_SPECS[harness]["binary"], "--version"], capture_output=True, text=True, timeout=60
+    )
+    match = re.search(r"\d+\.\d+\.\d+", result.stdout + result.stderr)
     if match is None:
-        raise SystemExit(f"Could not read the {harness} version.")
+        raise SetupError(f"Could not read the {harness} version.")
+    module = importlib.import_module(f"ucode.agents.{harness}")
+    check = getattr(module, "minimum_version_error", None)
+    if check and (reason := check()):
+        raise SetupError(reason)
     return match.group(0)
 
 

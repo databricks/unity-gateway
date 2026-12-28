@@ -1,0 +1,16 @@
+{
+  "command": ["ug", "antigravity", "--model", "{model}", "--", "-p", "{prompt}", "--dangerously-skip-permissions", "--output-format", "json"],
+  "env": {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"},
+  "not_offered": "Antigravity model '{model}' is not configured",
+  "answers": [{"where": {"status": "SUCCESS"}, "text": "response"}],
+  "errors": [{"where": {"status": "ERROR"}, "text": "error"}],
+  "direct": {
+    "path": "/ai-gateway/gemini/v1beta/models/{model}:generateContent",
+    "body": {
+      "systemInstruction": {"parts": [{"text": "Be brief."}]},
+      "generationConfig": {"maxOutputTokens": 2000},
+      "tools": [{"functionDeclarations": [{"name": "noop", "description": "Do nothing.", "parameters": {"type": "OBJECT", "properties": {}}}]}],
+      "contents": [{"role": "user", "parts": [{"text": "{prompt}"}]}]
+    }
+  }
+}

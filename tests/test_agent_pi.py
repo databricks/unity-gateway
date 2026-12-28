@@ -265,6 +265,18 @@ class TestRenderOverlayModelSelector:
         overlay, _ = _overlay("custom/whatever")
         assert overlay["model"] == "custom/whatever"
 
+    @pytest.mark.parametrize(
+        ("model", "selector"),
+        [
+            ("system.ai.claude-opus-4-1", "databricks-claude/system.ai.claude-opus-4-1"),
+            ("system.ai.gpt-6-1-sol", "databricks-openai/system.ai.gpt-6-1-sol"),
+            ("system.ai.gemini-4-neon", "databricks-gemini/system.ai.gemini-4-neon"),
+            ("main.default.mystery", "main.default.mystery"),
+        ],
+    )
+    def test_one_model_gets_its_familys_provider(self, model, selector):
+        assert pi.model_selector(model) == selector
+
 
 class TestPiDefaultModel:
     def test_prefers_claude_opus(self):

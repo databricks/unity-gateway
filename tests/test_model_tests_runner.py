@@ -119,6 +119,13 @@ def launch(monkeypatch, tmp_path, capsys):
     return start
 
 
+SPECS = {
+    harness: json.loads((ROOT / f"factory/model_tests/harnesses/{harness}.json").read_text())
+    for harness in run.HARNESSES
+}
+# Claude Code and Codex event shapes, for tests that don't depend on one agent.
+ANSWERS = SPECS["claude"]["answers"] + SPECS["codex"]["answers"]
+ERRORS = SPECS["claude"]["errors"] + SPECS["codex"]["errors"]
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the job runs on Linux")
 
 
@@ -197,7 +204,7 @@ def test_a_pair_that_is_always_rate_limited_is_not_reported_as_failing(launch):
 @posix_only
 def test_a_mix_of_failures_and_outside_causes_is_untested(launch, monkeypatch):
     kinds = iter(["wrong result", "timeout", "wrong result"])
-    monkeypatch.setattr(run, "classify", lambda code, output: next(kinds))
+    monkeypatch.setattr(run, "classify", lambda *_: next(kinds))
     _, [row], _, _ = launch("busy")
 
     assert [a["outcome"] for a in row["tries"]["prompt"]] == ["fail", "untested", "fail"]
@@ -263,7 +270,7 @@ def test_a_refused_login_stops_before_any_agent_starts(launch):
     ],
 )
 def test_classify(code, output, expected):
-    assert run.classify(code, output) == expected
+    assert run.classify(code, output, ERRORS) == expected
 
 
 @pytest.mark.parametrize(
@@ -272,14 +279,42 @@ def test_classify(code, output, expected):
         {"type": "result", "is_error": True, "result": "API Error: 400 bad field", "usage": {}},
         {"type": "error", "message": "API Error: 400 bad field"},
         {"type": "turn.failed", "error": {"message": "API Error: 400 bad field"}},
+        {"type": "turn.failed", "error": "API Error: 400 bad field"},
     ],
 )
 def test_the_excerpt_is_the_agents_error_message(event):
     noise = json.dumps({"type": "item.completed", "item": {"text": "error " * 400}})
     output = f"Workspace\n{WORKSPACE}\n{json.dumps(event)}\n{noise}"
 
-    assert run.excerpt(output) == "API Error: 400 bad field"
-    assert run.classify(1, output) == "rejection"
+    assert run.excerpt(output, ERRORS) == "API Error: 400 bad field"
+    assert run.classify(1, output, ERRORS) == "rejection"
+
+
+def test_a_warning_about_another_budget_does_not_hide_the_real_error():
+    warning = {
+        "type": "session.warning",
+        "data": {
+            "warningType": "skill_budget",
+            "message": "17 of 46 skills exceeded the 15,000-character skill prompt budget",
+        },
+    }
+    error = {"type": "session.error", "data": {"message": "HTTP 400 bad field"}}
+    output = f"{json.dumps(warning)}\n{json.dumps(error)}"
+
+    assert run.classify(1, output, SPECS["copilot"]["errors"]) == "rejection"
+
+
+def test_claudes_error_list_is_read_when_there_is_no_result():
+    event = {
+        "type": "result",
+        "subtype": "error_during_execution",
+        "is_error": True,
+        "errors": ["API Error: 400 bad field", "second"],
+    }
+    output = json.dumps(event)
+
+    assert run.excerpt(output, SPECS["claude"]["errors"]) == "API Error: 400 bad field\nsecond"
+    assert run.classify(1, output, SPECS["claude"]["errors"]) == "rejection"
 
 
 def test_summary_keeps_a_multi_line_error_in_one_table_cell():
@@ -292,7 +327,7 @@ def test_summary_keeps_a_multi_line_error_in_one_table_cell():
 
 
 def test_an_agent_failure_without_a_message_says_so():
-    assert run.excerpt("Launching") == "The agent printed no error."
+    assert run.excerpt("Launching", ERRORS) == "The agent printed no error."
 
 
 @posix_only
@@ -416,18 +451,211 @@ def test_scrub(text, expected):
     assert run.scrub(text, WORKSPACE, TOKEN, PUBLIC) == expected
 
 
+def codex_message(kind):
+    return {"type": "item.completed", "item": {"type": kind, "text": "Canberra"}}
+
+
+CLAUDE_ANSWER = {"type": "result", "is_error": False, "result": "Canberra."}
+OPENCODE_ANSWER = [
+    {"type": "step_start", "part": {"type": "step-start"}},
+    {"type": "text", "part": {"type": "text", "text": "Canberra"}},
+    {"type": "step_finish", "part": {"type": "step-finish", "reason": "stop"}},
+]
+
+
 @pytest.mark.parametrize(
-    ("output", "expected"),
+    ("harness", "events", "expected"),
     [
-        ({"type": "result", "is_error": False, "result": "Canberra."}, True),
-        ({"type": "result", "is_error": True, "result": "Canberra."}, False),
-        ({"type": "item.completed", "item": {"type": "agent_message", "text": "Canberra"}}, True),
-        ({"type": "item.completed", "item": {"type": "user_message", "text": "Canberra"}}, False),
-        ({"type": "result", "result": "Sydney"}, False),
+        ("claude", [CLAUDE_ANSWER], True),
+        ("claude", [{"type": "result", "is_error": True, "result": "Canberra."}], False),
+        ("claude", [CLAUDE_ANSWER, {"type": "result", "is_error": True, "result": ""}], False),
+        ("claude", [CLAUDE_ANSWER, {"type": "result", "is_error": True}], False),
+        ("claude", [{"type": "result", "result": "Sydney"}], False),
+        ("codex", [codex_message("agent_message")], True),
+        ("codex", [codex_message("user_message")], False),
+        ("opencode", OPENCODE_ANSWER, True),
+        ("kilo", OPENCODE_ANSWER, True),
+        ("kilo", [*OPENCODE_ANSWER, {"type": "error", "error": {}}], False),
+        ("antigravity", [{"status": "SUCCESS", "response": "Canberra"}], True),
+        ("antigravity", [{"status": "ERROR", "error": "", "response": "Canberra"}], False),
     ],
 )
-def test_answered(output, expected):
-    assert run.answered("not json\n" + json.dumps(output)) is expected
+def test_answered(harness, events, expected):
+    output = "\n".join(["not json", *map(json.dumps, events)])
+    passed = run.answered(output, SPECS[harness]["answers"]) and not run.ended_in_error(
+        output, SPECS[harness]
+    )
+    assert passed is expected
+
+
+@pytest.mark.parametrize("harness", run.HARNESSES)
+def test_every_harness_file_is_complete(harness):
+    spec = SPECS[harness]
+    command = " ".join(spec["command"])
+
+    assert spec["command"][:2] == ["ug", harness]
+    assert "{model}" in command and "{prompt}" in command
+    assert spec["answers"] and spec["errors"]
+    for rule in spec["answers"] + spec["errors"]:
+        assert set(rule) == {"where", "text"} and rule["where"]
+    requests = [spec["direct"]] if "path" in spec["direct"] else list(spec["direct"].values())
+    for request in requests:
+        assert request["path"].startswith("/ai-gateway/")
+        assert "{prompt}" in json.dumps(request["body"])
+        assert "{model}" in request["path"] + json.dumps(request["body"])
+    # No model list belongs here: names come from discovery and ug's naming rules.
+    assert "system.ai." not in json.dumps(spec)
+
+
+OFFER_REFUSALS = {
+    "opencode": "ERROR OpenCode model 'system.ai.gpt-6-1-sol' is\nnot configured. Choose another.",
+    "kilo": "ERROR Kilo model 'system.ai.gpt-6-1-sol' is not\n configured. Choose another.",
+    "antigravity": "ERROR Antigravity model\n'system.ai.gpt-6-1-sol' is not configured. Available: x",
+    "copilot": "ERROR Model 'system.ai.gpt-6-1-sol' isn't\navailable in ug copilot. Available models:",
+}
+
+
+def launch_result(monkeypatch, tmp_path, harness, result):
+    """One row for a harness whose launch, after a good setup, gives ``result``."""
+    launches = []
+
+    def command(argv, *_args):
+        if argv[1] == "configure":
+            return 0, "", ""
+        launches.append(argv)
+        return result
+
+    monkeypatch.setattr(run, "run_command", command)
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: (200, "{}"))
+    environ = {"UCODE_TEST_WORKSPACE": WORKSPACE, "DATABRICKS_BEARER": TOKEN}
+    gateway = run.Gateway(environ, tmp_path / "token")
+    return run.Runner(harness, gateway, tmp_path, PUBLIC, {}).case("gpt-6-1-sol"), launches
+
+
+@pytest.mark.parametrize("harness", OFFER_REFUSALS)
+def test_a_model_ug_does_not_offer_is_not_supported_and_not_retried(monkeypatch, tmp_path, harness):
+    row, launches = launch_result(monkeypatch, tmp_path, harness, (1, "", OFFER_REFUSALS[harness]))
+
+    assert row["status"] == "NOT SUPPORTED" and row["suspected_layer"] == "ug"
+    assert row["reason"] == f"ug doesn't offer this model for {harness}."
+    assert [(t["outcome"], t["kind"]) for t in row["tries"]["prompt"]] == [
+        ("untested", "not offered")
+    ]
+    assert len(launches) == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR Workspace is not configured. Run `ug configure` first.",
+        "ERROR OpenCode model 'system.ai.another-model' is not configured.",
+        "ERROR OpenCode crashed: model settings are not configured correctly",
+        'Error: 400 {"message": "model system.ai.gpt-6-1-sol is not supported"}',
+    ],
+)
+def test_any_other_launch_error_still_counts_as_a_failure(monkeypatch, tmp_path, error):
+    row, launches = launch_result(monkeypatch, tmp_path, "opencode", (1, "", error))
+
+    assert row["status"] == "FAIL"
+    assert len(launches) == run.ATTEMPTS
+
+
+def pi_event(**message) -> str:
+    return json.dumps({"type": "message_end", "message": {"role": "assistant", **message}})
+
+
+@pytest.mark.parametrize(
+    ("error", "kind", "status"),
+    [
+        ('400 {"message": "bad field"}', "rejection", "FAIL"),
+        ('429 {"message": "slow down"}', "rate limit", "NOT RUN"),
+        ('503 {"message": "try later"}', "server error", "NOT RUN"),
+        ("Budget 'x' has reached its limit", "budget", "NOT RUN"),
+    ],
+)
+def test_a_gateway_error_is_judged_even_when_the_agent_exits_0(
+    monkeypatch, tmp_path, error, kind, status
+):
+    output = pi_event(stopReason="error", errorMessage=error)
+    row, _ = launch_result(monkeypatch, tmp_path, "pi", (0, output, ""))
+
+    assert row["status"] == status
+    assert {t["kind"] for t in row["tries"]["prompt"]} == {kind}
+    assert row["tries"]["prompt"][0]["exit_code"] == 0
+
+
+def test_an_error_the_agent_recovered_from_does_not_count(monkeypatch, tmp_path):
+    answer = pi_event(stopReason="stop", content=[{"type": "text", "text": "Canberra"}])
+    output = "\n".join([pi_event(stopReason="error", errorMessage='429 {"a": 1}'), answer])
+    row, _ = launch_result(monkeypatch, tmp_path, "pi", (0, output, ""))
+
+    assert row["checks"]["prompt"] == "PASS"
+
+
+def test_an_error_without_a_message_after_an_answer_is_a_failure(monkeypatch, tmp_path):
+    events = [CLAUDE_ANSWER, {"type": "result", "is_error": True, "result": ""}]
+    output = "\n".join(json.dumps(event) for event in events)
+    row, _ = launch_result(monkeypatch, tmp_path, "claude", (0, output, ""))
+
+    assert row["status"] == "FAIL"
+    assert row["error_excerpt"] == "The agent reported an error without a message."
+
+
+COPILOT_ANSWER = {"type": "assistant.message", "data": {"content": "Canberra"}}
+
+
+def test_copilot_status_events_after_the_answer_are_not_errors(monkeypatch, tmp_path):
+    events = [
+        COPILOT_ANSWER,
+        {"type": "model.call_final_result", "data": {"result": "success"}},
+        {"type": "result", "data": {}},
+    ]
+    output = "\n".join(json.dumps(event) for event in events)
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (0, output, ""))
+
+    assert row["checks"]["prompt"] == "PASS"
+
+
+def test_a_copilot_gateway_error_is_classified_from_its_bare_status(monkeypatch, tmp_path):
+    error = {"type": "session.error", "data": {"message": '400 {"message": "bad field"}'}}
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, json.dumps(error), ""))
+
+    assert row["status"] == "FAIL"
+    assert {one["kind"] for one in row["tries"]["prompt"]} == {"rejection"}
+
+
+def test_antigravitys_build_has_a_checksum_in_the_repository():
+    from scripts.run_integration import antigravity_expected_sha512
+
+    text = (ROOT / ".github/workflows/antigravity-model-compatibility.yml").read_text()
+    build = re.search(r"package: (\S+)", text).group(1)
+
+    assert len(antigravity_expected_sha512(build, "linux", "x86_64", None)) == 128
+
+
+def test_events_are_read_by_nested_path_and_content_lists():
+    rules = [
+        {"where": {"type": "message_end", "message.role": "assistant"}, "text": "message.content"}
+    ]
+    parts = [{"type": "thinking", "thinking": "?"}, {"type": "text", "text": "Canberra"}]
+    lines = [
+        json.dumps({"type": "message_end", "message": {"role": role, "content": content}})
+        for role, content in (("user", [{"type": "text", "text": "Sydney?"}]), ("assistant", parts))
+    ]
+
+    assert run.read_events("\n".join([*lines, "[1]", "noise"]), rules) == ["Canberra"]
+
+
+def test_an_agent_older_than_ug_supports_is_a_setup_error(monkeypatch):
+    from ucode.agents import claude
+
+    result = run.subprocess.CompletedProcess([], 0, "1.0.0 (Claude Code)", "")
+    monkeypatch.setattr(run.subprocess, "run", lambda *args, **kwargs: result)
+    monkeypatch.setattr(claude, "minimum_version_error", lambda: "too old")
+
+    with pytest.raises(run.SetupError, match="^too old$"):
+        run.installed_version("claude")
 
 
 def test_only_the_final_message_is_graded():
@@ -437,8 +665,8 @@ def test_only_the_final_message_is_graded():
     ]
     lines = [json.dumps(message) for message in messages]
 
-    assert not run.answered("\n".join(lines))
-    assert run.answered("\n".join(reversed(lines)))
+    assert not run.answered("\n".join(lines), ANSWERS)
+    assert run.answered("\n".join(reversed(lines)), ANSWERS)
 
 
 def test_an_unknown_response_model_is_never_published():
@@ -483,17 +711,73 @@ def test_direct_call_checks_the_response_not_only_its_status(response, accepted)
     assert run.Runner("codex", gateway, ROOT, PUBLIC, {}).direct_call("gpt-6-1-sol") is accepted
 
 
-@pytest.mark.parametrize("harness", run.HARNESSES)
-def test_direct_call_sends_the_model_and_question_on_the_harness_route(harness):
+MESSAGES = "/ai-gateway/anthropic/v1/messages"
+RESPONSES = "/ai-gateway/codex/v1/responses"
+GEMINI = "/ai-gateway/gemini/v1beta/models/system.ai.{model}:generateContent"
+OPEN_RESPONSES = "/ai-gateway/mlflow/v1/responses"
+CHAT_COMPLETIONS = "/ai-gateway/mlflow/v1/chat/completions"
+DIRECT_MODELS = ("gpt-6-1-sol", "claude-haiku-5-5", "gemini-9-flash", "glm-9")
+DIRECT_PATHS = {
+    "claude": (MESSAGES,) * 4,
+    "codex": (RESPONSES,) * 4,
+    "antigravity": (GEMINI,) * 4,
+    "copilot": (OPEN_RESPONSES, MESSAGES, CHAT_COMPLETIONS, CHAT_COMPLETIONS),
+    "pi": (RESPONSES, MESSAGES, GEMINI, RESPONSES),
+    "opencode": (RESPONSES, MESSAGES, GEMINI, OPEN_RESPONSES),
+    "kilo": (RESPONSES, MESSAGES, GEMINI, OPEN_RESPONSES),
+}
+
+
+@pytest.mark.parametrize(
+    ("harness", "model", "expected"),
+    [
+        (harness, model, path)
+        for harness in run.HARNESSES
+        for model, path in zip(DIRECT_MODELS, DIRECT_PATHS[harness], strict=True)
+    ],
+)
+def test_direct_call_sends_the_model_and_question_on_the_harness_route(harness, model, expected):
     sent = []
     gateway = run.Gateway.__new__(run.Gateway)
     gateway.request = lambda path, body: sent.append((path, body)) or (200, "{}")
 
-    assert run.Runner(harness, gateway, ROOT, PUBLIC, {}).direct_call("gpt-6-1-sol")
+    assert run.Runner(harness, gateway, ROOT, PUBLIC, {}).direct_call(model)
     [(path, body)] = sent
-    assert path in {"/ai-gateway/anthropic/v1/messages", "/ai-gateway/codex/v1/responses"}
-    assert body["model"] == "system.ai.gpt-6-1-sol" and body["tools"]
-    assert run.QUESTION in json.dumps(body) and "{prompt}" not in json.dumps(body)
+    text = path + json.dumps(body)
+    assert path == expected.replace("{model}", model) and body["tools"]
+    if expected != GEMINI:
+        assert body["model"] == f"system.ai.{model}"
+    assert run.QUESTION in text and "{prompt}" not in text and "{model}" not in text
+
+
+@pytest.mark.parametrize(
+    ("harness", "model", "route"),
+    [
+        ("copilot", "claude-haiku-5-5", "anthropic"),
+        ("copilot", "gpt-6-1-sol", "responses"),
+        ("copilot", "glm-5-4", "completions"),
+        ("pi", "claude-haiku-5-5", "databricks-claude"),
+        ("pi", "gemini-4-neon", "databricks-gemini"),
+        ("pi", "gpt-6-1-sol", "databricks-openai"),
+        ("pi", "glm-5-4", "databricks-openai"),
+        *(
+            (harness, model, route)
+            for harness in ("opencode", "kilo")
+            for model, route in (
+                ("claude-haiku-5-5", "databricks-anthropic"),
+                ("gemini-4-neon", "databricks-google"),
+                ("gpt-6-1-sol", "databricks-openai"),
+                ("glm-5-4", "databricks-oss"),
+            )
+        ),
+    ],
+)
+def test_agents_with_several_apis_use_ugs_own_rule(harness, model, route):
+    gateway = run.Gateway.__new__(run.Gateway)
+    runner = run.Runner(harness, gateway, ROOT, PUBLIC, {})
+
+    assert runner.direct_route(model) == route
+    assert route in SPECS[harness]["direct"]
 
 
 def test_codex_gets_the_name_its_catalog_uses():
