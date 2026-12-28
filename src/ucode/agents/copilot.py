@@ -223,7 +223,11 @@ def classify_copilot_model(model: str, api_types: Iterable[str] = ()) -> str | N
 
 
 def classify_model(
-    model: str, api_types: Iterable[str] = (), *, provider_type: str | None = None
+    model: str,
+    api_types: Iterable[str] = (),
+    *,
+    provider_type: str | None = None,
+    listed: bool = False,
 ) -> tuple[str | None, str | None]:
     """The wire API Copilot uses for ``model``, or why it can't use it.
 
@@ -232,7 +236,8 @@ def classify_model(
     ``api_types`` its advertised routes. With it, ``model`` is a Model Provider Service target and
     ``api_types`` its declared APIs: Anthropic-API provider types serve only Claude, and other types
     put every model that isn't GPT 5+ or o-series on Chat Completions, except Foundry's Claude
-    models, which use Anthropic."""
+    models, which use Anthropic. ``listed`` is whether a listing shows Copilot can use ``model`` on
+    Chat Completions; it decides only for a model whose name doesn't."""
     declared = tuple(api_types)
     tail = bare_model_name(model)
     if provider_type is None:
@@ -258,7 +263,7 @@ def classify_model(
             return None, "the gateway rejects the requests Copilot sends to Gemini models"
         if tail in _UNRELIABLE_MODELS:
             return None, _UNRELIABLE_MODELS[tail]
-        if not _OPEN_MODEL_PATTERN.match(tail):
+        if not (listed or _OPEN_MODEL_PATTERN.match(tail)):
             return None, (
                 "ug copilot supports Claude, GPT, GLM, Kimi and DeepSeek models, and others listed "
                 "with Chat Completions and tool calling"
@@ -277,17 +282,6 @@ def _wire_from_name(name: str) -> str | None:
     if (gpt and int(gpt.group(1)) >= 5) or _O_SERIES_PATTERN.match(name):
         return WIRE_RESPONSES
     return WIRE_COMPLETIONS if gpt else None
-
-
-def _follows_listing(model: str) -> bool:
-    """Whether ``model``'s name leaves it to the listing to say if Copilot can use it."""
-    tail = bare_model_name(model)
-    return (
-        _wire_from_name(tail) is None
-        and "gemini-" not in tail
-        and tail not in _UNRELIABLE_MODELS
-        and not model.lower().startswith(_GATEWAY_ALIAS_PREFIX)
-    )
 
 
 def _tool_calling_chat_models(entries: Iterable[ModelServiceEntry | str]) -> set[str]:
@@ -565,10 +559,11 @@ def build_catalog(
         wire, reason = classify_model(model, api_types, provider_type=provider_type)
         if wire is None and fallback_wire and bare_model_name(model) not in _UNSUPPORTED_MODELS:
             wire = fallback_wire
-        if wire is None and model in listed and _follows_listing(model):
-            usable.setdefault(model, CopilotModel(model, WIRE_COMPLETIONS, from_listing=True))
-        elif wire is not None:
-            usable.setdefault(model, CopilotModel(model, wire))
+        from_listing = wire is None and model in listed
+        if from_listing:
+            wire, reason = classify_model(model, api_types, listed=True)
+        if wire is not None:
+            usable.setdefault(model, CopilotModel(model, wire, from_listing=from_listing))
         elif reason is not None:
             skipped.setdefault(model, reason)
     for model, entry in usable.items():

@@ -1230,7 +1230,9 @@ class TestCopilotLaunch:
             if _model_is_skipped(model, "copilot"):
                 continue
             out.append(("codex", model))
-        out.extend(("listed", model) for model in e2e_state.get("copilot_listed_models") or [])
+        for model in e2e_state.get("copilot_listed_models") or []:
+            if not _model_is_skipped(model, "copilot"):
+                out.append(("listed", model))
         return out
 
     def test_incompatible_models_are_skipped(self):

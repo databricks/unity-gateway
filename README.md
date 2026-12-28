@@ -177,8 +177,8 @@ switch between them mid-session. Claude
 models use the Anthropic Messages API, GPT-5 and newer use Responses, and older
 GPT models use Chat Completions. GLM, Kimi and DeepSeek models are listed too, and so is any other
 model the workspace lists with Chat Completions and tool calling, such as Grok, Llama 3.3 and
-Qwen. Gemini, `gpt-oss`, Gemma and Llama 4 Maverick models aren't offered; `--model-location`
-(below) can reach some of them.
+Qwen. Gemini, `gpt-oss`, Gemma 3 12B and Llama 4 Maverick models aren't offered;
+`--model-location` (below) can reach some of them.
 `ug copilot --model claude-opus-5-5` (or `system.ai.claude-opus-5-5`, or Copilot's
 own `databricks/claude-opus-5-5`) picks the model a session starts on;
 an unknown or unsupported model fails before Copilot starts and lists the

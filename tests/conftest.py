@@ -752,10 +752,12 @@ def e2e_state_for(workspace: str) -> dict:
 
     # The models Copilot offers because of their listing, not their name. Test ids are public in CI
     # logs, so keep to publicly named families: a listing can hold models that aren't announced.
-    entries, _ = list_model_service_entries(workspace, token)
+    entries, reason = list_model_service_entries(workspace, token)
+    if not entries:
+        raise RuntimeError(f"Couldn't list the workspace's models: {reason}")
     copilot_listed_models = [
         model.id
-        for model in build_copilot_catalog(entries or [])
+        for model in build_copilot_catalog(entries)
         if model.from_listing
         and bare_model_name(model.id).startswith(
             ("amazon-", "grok-", "llama-", "meta-llama-", "qwen")
