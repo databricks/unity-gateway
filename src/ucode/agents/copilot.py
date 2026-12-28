@@ -165,14 +165,17 @@ _WIRE_ROUTES: dict[str, tuple[str, ...]] = {
 _UNSUPPORTED_MODELS = {
     "claude-opus-4-1": "the gateway rejects the thinking settings Copilot sends for it",
 }
-# Models whose listing shows Chat Completions and tool calling, but that fail coding tasks in
-# Copilot. Remove an entry once the model edits a file and runs its test on the first try in two
+# Models whose listing shows Chat Completions and tool calling, but that fail in Copilot. Unless the
+# entry says otherwise, remove it once the model edits a file and runs its test on the first try in two
 # model-compatibility runs in a row (factory/model_tests).
-_UNRELIABLE_MODELS = {
+_FAILING_MODELS = {
     "gpt-oss-120b": "its tool calls get lost, so it can't finish coding tasks",
     "gpt-oss-20b": "its tool calls get lost, so it can't finish coding tasks",
     "gemma-3-12b": "it often fails coding tasks",
     "llama-4-maverick": "it often writes its tool calls as text, so it can't finish coding tasks",
+    # Copilot 1.0.91 sends `temperature: 0`; 1.0.129 sends none. Remove once
+    # MINIMUM_COPILOT_VERSION is a version that doesn't, or the gateway accepts it.
+    "amazon-ergo-1-0": "it rejects the temperature setting some Copilot versions send",
 }
 _GATEWAY_ALIAS_PREFIX = "anthropic-aigw-"
 SYSTEM_AI_PREFIX = "system.ai."
@@ -261,8 +264,8 @@ def classify_model(
     if wire is None:
         if "gemini-" in tail:
             return None, "the gateway rejects the requests Copilot sends to Gemini models"
-        if tail in _UNRELIABLE_MODELS:
-            return None, _UNRELIABLE_MODELS[tail]
+        if tail in _FAILING_MODELS:
+            return None, _FAILING_MODELS[tail]
         if not (listed or _OPEN_MODEL_PATTERN.match(tail)):
             return None, (
                 "ug copilot supports Claude, GPT, GLM, Kimi and DeepSeek models, and others listed "

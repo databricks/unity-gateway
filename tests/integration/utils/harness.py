@@ -315,14 +315,18 @@ class UserSession:
         self.commands = 0
         self._storage_reported = False
         self._unannounced_models: set[str] = set()
+        self._scanned_state: tuple[int, int] | None = None
 
     def unannounced_models(self) -> set[str]:
         """See :func:`unannounced_model_patterns`. Kept after `ug revert` deletes the state."""
         try:
-            state = self.state()
+            stat = (self.home / ".ucode/state.json").stat()
+            version = (stat.st_mtime_ns, stat.st_size)
+            if version != self._scanned_state:
+                self._unannounced_models |= unannounced_model_patterns(self.state())
+                self._scanned_state = version
         except (OSError, ValueError):
-            state = {}
-        self._unannounced_models |= unannounced_model_patterns(state)
+            pass
         return self._unannounced_models
 
     def redact(self, text: str, *, strip_ansi: bool = True) -> str:

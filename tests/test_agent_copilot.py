@@ -89,6 +89,7 @@ class TestClassifyCopilotModel:
             ("system.ai.gpt-oss-20b", "tool calls get lost"),
             ("system.ai.gemma-3-12b", "fails coding tasks"),
             ("system.ai.llama-4-maverick", "writes its tool calls as text"),
+            ("system.ai.amazon-ergo-1-0", "temperature"),
             ("system.ai.meta-llama-3-1-8b-instruct", "tool calling"),
             ("system.ai.meta-llama-3-3-70b-instruct", "Claude, GPT"),
             ("system.ai.gte-large-en", "Claude, GPT"),

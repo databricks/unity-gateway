@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.integration.utils.constants import PUBLIC_MODEL_FAMILIES
 from ucode import metrics
 from ucode.constants import ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR
 from ucode.databricks import (
@@ -751,17 +752,14 @@ def e2e_state_for(workspace: str) -> dict:
         opencode_models["gemini"] = gemini_models
 
     # The models Copilot offers because of their listing, not their name. Test ids are public in CI
-    # logs, so keep to publicly named families: a listing can hold models that aren't announced.
+    # logs, so leave out models without a publicly named family.
     entries, reason = list_model_service_entries(workspace, token)
     if not entries:
         raise RuntimeError(f"Couldn't list the workspace's models: {reason}")
     copilot_listed_models = [
         model.id
         for model in build_copilot_catalog(entries)
-        if model.from_listing
-        and bare_model_name(model.id).startswith(
-            ("amazon-", "grok-", "llama-", "meta-llama-", "qwen")
-        )
+        if model.from_listing and bare_model_name(model.id).startswith(PUBLIC_MODEL_FAMILIES)
     ]
 
     return {
