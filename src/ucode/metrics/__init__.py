@@ -28,6 +28,9 @@ SKILLS_REFRESH_OPERATION = "skills_refresh"
 SKILLS_REFRESH_DURATION_MS = f"{SKILLS_REFRESH_OPERATION}_duration_ms"
 COMMAND_OPERATION = "command"
 UG_CLI_ERROR = "ug_cli_error"
+# 1 per agent launch that applies a stored workspace managed config, cached replays included, so
+# governed launches are countable without a coding-agent-configs read. No sha or id in its labels.
+MANAGED_CONFIG_APPLIED = "managed_config_applied"
 CLAUDE_ANSWER_DELIVERY_OPERATION = "claude_answer_delivery"
 DATABRICKS_TOKEN_FETCH_OPERATION = "databricks_token_fetch"
 DATABRICKS_TOKEN_FETCH_DURATION_MS = f"{DATABRICKS_TOKEN_FETCH_OPERATION}_duration_ms"
@@ -97,7 +100,9 @@ DURATION_METRICS = frozenset(
         PROXY_REQUEST_DURATION_MS,
     }
 )
-COUNTER_METRICS = frozenset({HTTP_RETRY_COUNT, PROXY_AUTH_RETRY_COUNT, UG_CLI_ERROR})
+COUNTER_METRICS = frozenset(
+    {HTTP_RETRY_COUNT, PROXY_AUTH_RETRY_COUNT, UG_CLI_ERROR, MANAGED_CONFIG_APPLIED}
+)
 METRICS = DURATION_METRICS | COUNTER_METRICS | {PROXY_RESPONSE_BYTES}
 STRING_LABELS = frozenset(
     {
@@ -436,6 +441,11 @@ def record(name: str, value: float | int, *, workspace: str | None = None, **lab
             _runtime.record(name, value, workspace or current.get("workspace"), labels)
         except Exception:
             pass
+
+
+def record_managed_config_applied(*, agent: str, config_scope: str, cache_hit: bool) -> None:
+    """Count one agent launch that applied a stored managed config (``MANAGED_CONFIG_APPLIED``)."""
+    record(MANAGED_CONFIG_APPLIED, 1, agent=agent, config_scope=config_scope, cache_hit=cache_hit)
 
 
 @_best_effort

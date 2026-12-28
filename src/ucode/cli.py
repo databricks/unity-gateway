@@ -4942,6 +4942,16 @@ def _fetch_managed_config(state: dict, *, allow_reauth: bool = False) -> Managed
         return refresh_managed_config(state, allow_reauth=allow_reauth)
 
 
+def _record_managed_config_applied(tool: str) -> None:
+    """One ``managed_config_applied`` for this launch; no sha or ids ride on it."""
+    from ucode.managed_config import last_read_cache_hit
+    from ucode.managed_files import config_scope
+
+    metrics.record_managed_config_applied(
+        agent=tool, config_scope=config_scope(), cache_hit=last_read_cache_hit()
+    )
+
+
 def _note_recommended_agent(recommendation: dict | None, tool: str) -> None:
     """Say when the budget tier points at a different agent than the one being launched.
 
@@ -6009,6 +6019,9 @@ def _launch_tool(
                 coding_agent_config_defaults=coding_agent_config_defaults,
                 parent_schema=parent_schema,
             )
+        if managed is not None:
+            # Counted once the agent's config is written: a failed apply raised above.
+            _record_managed_config_applied(tool)
         if first_codex_launch:
             state["available_tools"] = list(set((state.get("available_tools") or []) + [tool]))
             save_state(state)
