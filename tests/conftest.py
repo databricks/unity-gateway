@@ -542,8 +542,9 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
         (pi_mod, ("PI_UCODE_HOME", "PI_CONFIG_DIR", "PI_CONFIG_PATH", "PI_BACKUP_PATH")),
         (pi_mod, ("PI_SETTINGS_PATH", "PI_SETTINGS_BACKUP_PATH")),
         (copilot_mod, ("COPILOT_ENV_PATH", "COPILOT_BACKUP_PATH")),
-        (claude_mod, ("CLAUDE_BACKUP_PATH",)),
-        (codex_mod, ("CODEX_BACKUP_PATH",)),
+        (claude_mod, ("CLAUDE_SETTINGS_PATH", "CLAUDE_BACKUP_PATH")),
+        (codex_mod, ("CODEX_CONFIG_PATH", "CODEX_BACKUP_PATH")),
+        (codex_mod, ("LEGACY_CODEX_CONFIG_PATH", "LEGACY_CODEX_BACKUP_PATH")),
     ):
         for name in names:
             path = getattr(module, name)

@@ -5,14 +5,16 @@ from __future__ import annotations
 import json
 import os
 import stat
+from unittest.mock import patch
 
 import pytest
 
 from tests.test_metrics import observations
-from ucode import agents, metrics
+from ucode import agents, cli, metrics
 from ucode.agents import claude, codex, copilot, gemini, kilo, opencode, pi
-from ucode.config_io import parse_dotenv, restore_file, write_dotenv
+from ucode.config_io import parse_dotenv, write_dotenv
 from ucode.databricks import build_mcp_proxy_argv
+from ucode.mcp import McpRevertResult
 from ucode.state import is_tool_managed, load_state, mark_tool_managed, save_state
 
 WS = "https://example.databricks.com"
@@ -72,14 +74,13 @@ def save(tool, config, path=None):
         path.write_text(json.dumps(config))
 
 
-def revert():
-    """The config part of `ug revert`."""
-    assert agents.prepare_config_reverts()
-    managed = load_state().get("managed_configs") or {}
-    for tool, spec in agents.TOOL_SPECS.items():
-        if tool != "antigravity":
-            restore_file(spec["config_path"], spec["backup_path"], bool(managed.get(tool)))
-    restore_file(pi.PI_SETTINGS_PATH, pi.PI_SETTINGS_BACKUP_PATH, bool(managed.get("pi")))
+def revert(code=0):
+    """The real `ug revert`, without the parts that belong to other apps."""
+    with (
+        patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"),
+        patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
+    ):
+        assert cli.revert() == code
 
 
 def files_with_a_token(tmp_path):
@@ -255,11 +256,11 @@ def test_a_backup_of_ugs_own_file_is_dropped(backup, ugs, users):
     path = backup()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(users)
-    assert agents.prepare_config_reverts()
+    assert not agents.prepare_config_reverts()
     assert path.read_text() == users
 
     path.write_text(ugs)
-    assert agents.prepare_config_reverts()
+    assert not agents.prepare_config_reverts()
 
     assert not path.exists()
 
@@ -275,13 +276,32 @@ def test_only_configuring_an_agent_counts_as_agent_configuration(metrics_recorde
     assert len(observations(metrics_recorder, timed)) == 1
 
 
-def test_a_failed_cleanup_is_reported_and_the_others_still_run(monkeypatch, tmp_path):
-    write("kilo")
+@pytest.mark.parametrize("tool", AGENTS)
+def test_an_agent_whose_cleanup_failed_is_left_for_the_next_revert(tool, monkeypatch, tmp_path):
+    for name in AGENTS:
+        write(name)
+        config, backup = paths(name)
+        backup.write_text(config.read_text())  # An earlier ug backed up its own config.
+    before = [path.read_text() for path in paths(tool)]
 
     def fail():
         raise RuntimeError("read-only")
 
-    monkeypatch.setattr(gemini, "prepare_config_revert", fail)
+    with monkeypatch.context() as patched:
+        patched.setattr(AGENTS[tool], "prepare_config_revert", fail)
+        revert(code=1)
 
-    assert not agents.prepare_config_reverts()
+    assert [path.read_text() for path in paths(tool)] == before
+    assert all(read(name) is None for name in AGENTS if name != tool)
+    assert load_state().get("workspace") == WS
+
+    revert()
+
+    assert read(tool) is None and not paths(tool)[1].exists()
     assert files_with_a_token(tmp_path) == []
+
+
+def test_no_agent_config_or_backup_path_in_tests_is_the_developers(tmp_path):
+    for tool, spec in agents.TOOL_SPECS.items():
+        for key in ("config_path", "backup_path"):
+            assert spec[key].is_relative_to(tmp_path), (tool, key)
