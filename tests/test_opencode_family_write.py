@@ -164,6 +164,7 @@ class TestStaleProviderCleanup:
                         "databricks-google": {"old": True},
                         "databricks-oss": {"old": True},
                         "databricks-openai": {"old": True},
+                        "databricks-grok": {"old": True},
                         "other": {"keep": True},
                     }
                 }

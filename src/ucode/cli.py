@@ -115,6 +115,7 @@ from ucode.databricks import (
     find_profile_name_for_workspace,
     get_databricks_token,
     install_databricks_cli,
+    is_agent_model,
     is_model_provider_feature_unavailable,
     list_anthropic_model_catalog,
     list_profile_entries,
@@ -688,6 +689,12 @@ def _fetch_and_save_web_search_model(state: dict) -> None:
     save_state(state)
 
 
+def _listed_agent_models(workspace: str, token: str) -> list[str]:
+    """The ids from this credential's cached model listing that a coding agent can use."""
+    entries = cached_model_service_entries(workspace, token) or []
+    return [entry.id for entry in entries if is_agent_model(entry.id)]
+
+
 def configure_shared_state(
     workspace: str,
     profile: str | None = None,
@@ -1051,8 +1058,9 @@ def configure_shared_state(
                     list_anthropic_model_catalog(workspace, token),
                 )
                 copilot_reason = ms_reason or claude_reason or codex_reason
+        listed_models = _listed_agent_models(workspace, token)
         opencode_models = opencode_family.discovered_models(
-            claude_models, codex_models, gemini_models, oss_models
+            claude_models, codex_models, gemini_models, oss_models, listed_models
         )
 
     if skip_model_discovery:
@@ -2194,7 +2202,7 @@ def _warn_unservable_managed_models(tool: str, unservable: list[str]) -> None:
         print_warning(
             f"Your workspace's managed config lists no {display}-servable models "
             f"({listed}); {display}'s machine-wide allow-list isn't installed on this machine, so "
-            "your discovered models stay available."
+            "your discovered models stay available, except Grok."
         )
 
 
@@ -2280,7 +2288,11 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
     live["gemini_models"] = gemini_models
     live["oss_models"] = oss_models
     live["opencode_models"] = opencode_family.discovered_models(
-        claude_models, codex_models, gemini_models, oss_models
+        claude_models,
+        codex_models,
+        gemini_models,
+        oss_models,
+        _listed_agent_models(workspace, token),
     )
     if "copilot" in tools:
         copilot_models = copilot_agent.catalog_from_listings(
