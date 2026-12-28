@@ -209,9 +209,9 @@ def _install_failed_recently() -> bool:
 def _load_config_in_opencode(env: dict[str, str]) -> None:
     """Run `opencode debug config`, but wait only so long for it.
 
-    After a timeout it is left to finish. OpenCode takes a lock per folder to install, so the
-    launch waits for that install instead of starting a second one. Killing it would leave the lock
-    behind, and the launch would then wait about a minute for the lock to expire.
+    After a timeout or Ctrl-C it is left to finish. OpenCode takes a lock per folder to install, so
+    the next launch waits for that install instead of starting a second one. Stopping it would leave
+    the lock behind, and that launch would then wait about a minute for the lock to expire.
     """
     # The output holds the resolved config, including the token, so it is discarded.
     process = subprocess_cross_os.popen(
@@ -220,6 +220,9 @@ def _load_config_in_opencode(env: dict[str, str]) -> None:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        # The terminal sends Ctrl-C to its whole process group; keep it from the install.
+        start_new_session=os.name != "nt",
+        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
     )
     returncode = process.wait(timeout=_PLUGIN_INSTALL_TIMEOUT_SECONDS)
     if returncode:

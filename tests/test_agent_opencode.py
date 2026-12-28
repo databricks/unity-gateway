@@ -176,13 +176,18 @@ class TestInstallPluginPackage:
         assert kwargs["env"] == {"A": "b"}
         assert kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
 
-    def test_a_timeout_leaves_the_install_to_finish(self, tmp_path, monkeypatch):
-        # Killing it would leave OpenCode's install lock behind and hold up the launch.
+    def test_the_install_outlives_a_timeout_and_the_terminals_ctrl_c(self, tmp_path, monkeypatch):
+        # Stopping it would leave OpenCode's install lock behind and hold up the next launch.
         finished = tmp_path / "finished"
-        binary = write_fake_executable(
-            tmp_path, "opencode", f"import time\ntime.sleep(2)\nPath({str(finished)!r}).touch()\n"
+        body = f"""import time
+time.sleep(2)
+group = os.getpgrp() if hasattr(os, "getpgrp") else 0
+Path({str(tmp_path / "partial")!r}).write_text(str(group))
+os.replace({str(tmp_path / "partial")!r}, {str(finished)!r})
+"""
+        monkeypatch.setitem(
+            opencode.SPEC, "binary", write_fake_executable(tmp_path, "opencode", body)
         )
-        monkeypatch.setitem(opencode.SPEC, "binary", binary)
         monkeypatch.setattr(opencode, "_PLUGIN_INSTALL_TIMEOUT_SECONDS", 0.1)
 
         with pytest.raises(subprocess.TimeoutExpired):
@@ -193,6 +198,9 @@ class TestInstallPluginPackage:
         while not finished.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert finished.exists()
+        if os.name != "nt":
+            # A terminal sends Ctrl-C to the foreground process group only.
+            assert int(finished.read_text()) != os.getpgrp()
 
     @pytest.mark.parametrize(
         "error",
