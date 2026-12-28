@@ -107,6 +107,8 @@ run the agent and read its output:
   launch error is judged as usual.
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex`
   for ug's own naming rule. The default is `{model}`, the full `system.ai.<name>`.
+- `release_manifest` (optional): for a pinned agent, where its maker publishes the newest version. When
+  that differs from the tested one, the run shows a warning and the summary file has `newest_version`.
 - `env` and `home_files` (optional): settings the agent needs, such as turning off self-updates.
   OpenCode's `home_files` mark its plugin package as already installed. Otherwise its first launch
   downloads that package, and every try has a new home folder. So this job doesn't cover that
