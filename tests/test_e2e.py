@@ -1285,6 +1285,15 @@ class TestCopilotLaunch:
         try:
             with copilot.session_registry(config) as registry_path:
                 env = copilot.build_runtime_env(registry_path, model)
+                # This runs Copilot directly, so apply the minimum version `ug copilot` enforces.
+                # Copilot self-updates into a per-user cache, so its version depends on HOME: ask
+                # with the launch environment, not through the cached `agent_version`. Fail rather
+                # than skip, which would hide that no model was exercised.
+                reported = _run_agent(["copilot", "--version"], env=env, timeout=30).stdout
+                version = next(iter(reported.splitlines()), "unknown")
+                monkeypatch.setattr(copilot, "agent_version", lambda _binary: version)
+                if version_error := copilot.minimum_version_error():
+                    pytest.fail(version_error)
                 cmd = [*copilot.validate_cmd("copilot"), "--model", model.ref]
                 result = _run_agent(cmd, env=env, timeout=120)
                 combined = (result.stdout + result.stderr).strip()

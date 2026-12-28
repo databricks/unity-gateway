@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests import test_e2e
 from ucode import background_service, custom_oauth
 from ucode.agents import copilot, model_sources
 from ucode.databricks import (
@@ -2038,6 +2039,32 @@ class TestMinimumVersion:
         assert (error is not None) == blocked
         if blocked:
             assert "npm install -g @github/copilot" in error
+
+    def test_live_launch_test_checks_the_version_it_launches(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(test_e2e, "_require_binary", lambda _binary: None)
+        # ug's cached lookup saw a self-updated Copilot; the launch HOME resolves to an older one.
+        monkeypatch.setattr(copilot, "agent_version", lambda _binary: "1.0.129")
+        monkeypatch.setenv("HOME", str(tmp_path / "launch-home"))
+        homes = []
+
+        def run_agent(cmd, env, timeout):
+            assert cmd == ["copilot", "--version"], "launched an outdated Copilot"
+            homes.append(env["HOME"])
+            return subprocess.CompletedProcess(cmd, 0, "GitHub Copilot CLI 1.0.45.\n", "")
+
+        monkeypatch.setattr(test_e2e, "_run_agent", run_agent)
+
+        with pytest.raises(pytest.fail.Exception, match=r"1\.0\.45.* is too old"):
+            test_e2e.TestCopilotLaunch().test_launch_copilot_per_model(
+                ("codex", "system.ai.gpt-6-sol"),
+                tmp_path,
+                monkeypatch,
+                {},
+                "https://example.invalid",
+                "synthetic-token",
+            )
+
+        assert homes == [str(tmp_path / "launch-home")]
 
 
 class TestValidateCmd:
