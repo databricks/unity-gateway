@@ -1267,8 +1267,9 @@ An invalid control acknowledgement warns only when capture was attempted; otherw
 it is logged for debugging. Routing stays off and capture remains unconfirmed.
 `native_claude/test_mod.py` also exercises
 the real Python control writer. `test_session_controls_per_session.py` runs the real toggle,
-native-off writer and routing hook against one agent-view launch directory: one session off leaves its
-sibling on, and a command with no valid session ID is refused. The mods' `register.test.ts` cases
+native-off writer, routing hook and root-model recorder against one agent-view launch directory:
+one session off leaves its sibling on, the recorder honors that session's controls, and a command
+with no valid session ID is refused. The mods' `register.test.ts` cases
 cover the hint row, language context and recipe per session. `test_claude_launch_directory.py` runs
 real ug processes against a launch directory and job states: it stays only while a job may name
 it. `test_smart_router_feedback.py` and `test_codex_metadata.py` cover Codex's automatic handoff and retained manual feedback.

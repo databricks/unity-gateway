@@ -3230,6 +3230,8 @@ def main() -> None:
         payload = json.load(sys.stdin)
     except (OSError, UnicodeError, ValueError):
         return
+    if args.agent == AGENT_CLAUDE:
+        adopt_hook_session(payload)
     if args.record_root_model is not None:
         if not isinstance(payload, dict) or not record_session_root_model(
             payload, args.record_root_model, agent=args.agent
@@ -3246,8 +3248,6 @@ def main() -> None:
             "models": args.model or [],
             "started_at": started_at,
         }
-    if args.agent == AGENT_CLAUDE:
-        adopt_hook_session(payload)
     try:
         output = hook_output(payload, agent=args.agent, launch=launch)
     except Exception as error:  # noqa: BLE001 - a broken hook must never block the agent

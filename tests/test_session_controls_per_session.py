@@ -139,6 +139,36 @@ def test_the_toggle_and_the_hook_resolve_to_the_same_session_file(tmp_path):
         assert canary.is_file() is recorded, session_id
 
 
+def test_root_model_recorder_respects_session_controls_from_payload(tmp_path):
+    controls, env = _launch(tmp_path / "launch")
+    env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] = "1"
+    assert session_env.disable_session_routing(env=_in(env, "session-a")) is True
+    assert session_env.session_routing_enabled(controls) is True
+
+    child_env = {**os.environ, **env, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
+    child_env.pop(session_env.CLAUDE_SESSION_ID_ENV_VAR, None)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ucode.smart_routing.orchestrator",
+            "--agent",
+            "claude",
+            "--record-root-model",
+            "example-model",
+        ],
+        input=json.dumps({"session_id": "session-a"}),
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert not list(controls.parent.glob("orchestrator-root-model-*"))
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the hook's state directory follows HOME")
 def test_the_native_off_writer_turns_off_only_its_own_session(tmp_path):
     controls, env = _launch(tmp_path / "launch")
