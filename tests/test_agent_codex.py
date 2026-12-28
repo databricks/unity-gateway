@@ -5222,11 +5222,11 @@ class TestWriteConfigBackup:
         self, tmp_path, monkeypatch
     ):
         self._patch(monkeypatch, tmp_path)
-        (tmp_path / "ucode.config.toml").write_text('model = "system.ai.gpt-5"\n', encoding="utf-8")
-
-        changed = codex.clear_model_preferences(
-            {"workspace": WS, "managed_configs": {"codex": {"keys": []}}}
+        (tmp_path / "ucode.config.toml").write_text(
+            'model_provider = "Databricks"\nmodel = "system.ai.gpt-5"\n', encoding="utf-8"
         )
+
+        changed = codex.clear_model_preferences({"workspace": WS})
 
         assert changed is True
         assert "model" not in read_toml_safe(tmp_path / "ucode.config.toml")
