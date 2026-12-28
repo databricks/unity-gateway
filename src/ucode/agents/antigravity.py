@@ -227,9 +227,14 @@ def agy_model_name(model: str) -> str:
     return _PREVIEW_NAMES.get(name, name)
 
 
+def uses_gemini_route(model: str) -> bool:
+    """Whether Antigravity reaches ``model`` on the Gemini route rather than Chat Completions."""
+    return "gemini-" in model
+
+
 def _is_agent_model(model: str) -> bool:
     # Discovery leaves these out too, but state saved by an earlier ug may still list them.
-    return "gemini-" in model and is_agent_model(model)
+    return uses_gemini_route(model) and is_agent_model(model)
 
 
 def model_catalog(state: dict, provider: str | None = None) -> dict[str, str]:
@@ -256,7 +261,7 @@ def listed_models_state(entries: Iterable[ModelServiceEntry]) -> dict[str, list[
     return {
         entry.id: list(entry.api_types)
         for entry in entries
-        if "gemini-" not in entry.id and is_agent_model(entry.id)
+        if not uses_gemini_route(entry.id) and is_agent_model(entry.id)
     }
 
 
