@@ -144,6 +144,15 @@ def write_tool_config(
 build_mcp_server_entry = opencode_family.build_mcp_server_entry
 
 
+def prepare_config_revert() -> None:
+    """Leave only the user's own settings for revert to restore; ug's config holds a token."""
+    opencode_family.prepare_config_revert(
+        KILO_CONFIG_PATH,
+        KILO_BACKUP_PATH,
+        KILO_CONFIG_PATH.parent / "plugin" / KILO_AUTH_PLUGIN_PATH.name,
+    )
+
+
 def write_mcp_server_config(name: str, argv: list[str]) -> bool:
     return opencode_family.write_mcp_server_config(
         name, argv, config_path=KILO_CONFIG_PATH, backup_path=KILO_BACKUP_PATH

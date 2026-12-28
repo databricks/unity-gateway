@@ -733,6 +733,24 @@ def note_user_scope_over_managed_config(
     )
 
 
+def prepare_config_reverts() -> set[str]:
+    """Leave only the user's own settings in each agent's config backup, before revert restores it.
+
+    ug's own config must not come back: for some agents it holds a token. Returns the agents
+    that failed: their backups may still hold ug's config, so don't restore them."""
+    failed = set()
+    for tool, module in _MODULES.items():
+        prepare = getattr(module, "prepare_config_revert", None)
+        if not callable(prepare):
+            continue
+        try:
+            prepare()
+        except (OSError, RuntimeError) as exc:
+            print_warning(f"Could not clean up {TOOL_SPECS[tool]['display']} configuration: {exc}")
+            failed.add(tool)
+    return failed
+
+
 @metrics.timed(
     metrics.AGENT_CONFIGURATION_DURATION_MS, label_args={"tool": "agent"}, interactive_wait=False
 )

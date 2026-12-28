@@ -152,6 +152,15 @@ def write_tool_config(
 build_mcp_server_entry = opencode_family.build_mcp_server_entry
 
 
+def prepare_config_revert() -> None:
+    """Leave only the user's own settings for revert to restore; ug's config holds a token."""
+    opencode_family.prepare_config_revert(
+        OPENCODE_CONFIG_PATH,
+        OPENCODE_BACKUP_PATH,
+        OPENCODE_CONFIG_PATH.parent / "plugin" / OPENCODE_AUTH_PLUGIN_PATH.name,
+    )
+
+
 def write_mcp_server_config(name: str, argv: list[str]) -> bool:
     return opencode_family.write_mcp_server_config(
         name, argv, config_path=OPENCODE_CONFIG_PATH, backup_path=OPENCODE_BACKUP_PATH
