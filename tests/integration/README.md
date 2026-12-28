@@ -1356,7 +1356,7 @@ on a named model of the Bedrock allow-all service; launching on the relayed serv
 developer's own disabled server, checks Copilot's `copilot mcp list --json` and `ug mcp list`, runs
 a headless task whose tool call Copilot's session events record as successful, and reverts.
 
-Antigravity CLI has five live headless journeys in `test_ug_antigravity_headless.py` and three in
+Antigravity CLI has seven live headless journeys in `test_ug_antigravity_headless.py` and three in
 `test_ug_configure_antigravity.py`. Headless runs use `agy -p --output-format stream-json`; the
 file task requires a finished `read_file` step on the fixture and the value in the `result`
 event, every logged model request on ug's loopback proxy (`/ai-gateway/gemini/v1beta/models/`)
@@ -1365,7 +1365,9 @@ default model explicitly to Antigravity on bare launches. Every headless launch 
 `antigravity-requests.json`, including nonzero exits and timeouts. The explicit-model case picks
 a second discovered `system.ai.gemini-*` model and requires every request to name its
 Antigravity name (`gemini-3.8-flash`), launched through the `ug agy` alias; that is the agent's
-request, not the gateway's destination. Two journeys use the Gemini Enterprise MPS below: one
+request, not the gateway's destination. The non-Gemini case launches a discovered Claude or open
+model and requires every request on the Chat Completions route (`/ai-gateway/mlflow/v1/`). Two
+journeys use the Gemini Enterprise MPS below: one
 launches `--provider` with `--model` for each listed target and requires that launch's requests to
 name it; the other picks External Models in `ug configure`, answers the start-model prompt an
 allow-all service gets (it declares no targets), and completes a bare launch on that model.
@@ -1526,7 +1528,7 @@ For that case, `--opencode-model` / `UG_INTEGRATION_OPENCODE_MODEL` must be a GP
 OpenCode is opt-in: pass `--opencode-version` (for example `1.18.31`) to install and select it.
 Copilot CLI is opt-in the same way: pass `--copilot-version` (for example `1.0.91`).
 Antigravity CLI is not on npm: pass `--antigravity-build` with the exact `<version>-<build id>`
-from Google's release manifest (for example `1.5.4-5037094733742080`, pinned for Linux x64 CI).
+from Google's release manifest (for example `1.6.4-4620199824064512`, pinned for Linux x64 CI).
 For a build/platform without a pinned checksum, pass `--antigravity-sha512` from its official
 release manifest. The runner downloads that archive for the host platform into the run directory,
 records its URL and SHA-512 in
@@ -1817,7 +1819,7 @@ test_ug_copilot_providers.py            # Copilot via Model Provider Services: A
 test_ug_copilot_model_location.py       # Copilot on a Unity Catalog model location: fresh --model-location file task
 test_ug_copilot_mcp.py                  # Copilot MCP: ug mcp add, tool call, ug mcp list, revert keeps the user's server
 test_ug_copilot_tracing.py              # Copilot CLI OTLP export through the session proxy reaches the configured trace table
-test_ug_antigravity_headless.py         # Antigravity via ug's proxy: file task, --model (ug agy), Gemini MPS targets, MCP SQL tool, skill dir
+test_ug_antigravity_headless.py         # Antigravity via ug's proxy: file task, --model (ug agy), non-Gemini --model, Gemini MPS targets, MCP SQL tool, skill dir
 test_ug_configure_antigravity.py        # Antigravity: configure picker + TUI task + reopen; External Models picker; revert keeps user files
 test_ug_configure_copilot_vscode.py     # VS Code: extension configure/revert; Copilot Chat Claude -> GPT, an MPS, after a reconfigure, all in the real window
 test_ug_codex_tracing.py                # Codex OTLP export reaches the configured trace table
@@ -2222,7 +2224,7 @@ cases instead complete real file tasks through `--workspace` and `--model-locati
 journeys check setup and launch with existing services, without inference.
 
 There are **89 live cases** (including 12 marked TUI journeys) and **8 installation
-checks** with Claude and Codex; selecting OpenCode adds two live headless cases and two `managed_fixture` cases; selecting Copilot adds eighteen live cases; selecting Antigravity adds eight live cases (one TUI); selecting VS Code adds four live cases (three drive its window). One
+checks** with Claude and Codex; selecting OpenCode adds two live headless cases and two `managed_fixture` cases; selecting Copilot adds eighteen live cases; selecting Antigravity adds ten live cases (one TUI); selecting VS Code adds four live cases (three drive its window). One
 **`workspace_switch` case** uses two real workspaces and checks skills MCP cleanup and a completed
 Claude task. A further **44 `managed_fixture` cases** (twelve of them also `live`) run on the
 managed workspace with a checked-in JSON CodingAgentConfig from `tests/fixtures/managed_config/`
@@ -2561,7 +2563,7 @@ managed e2e workspace (`E2E_ADMIN_WORKSPACE`) with the injected `managed_workspa
 which enables Claude/Codex but not OpenCode. It is likewise part of `cujs`.
 A **Copilot** job (`live and copilot`, seventeen cases) runs on Linux and Windows the
 same way and is likewise part of `cujs`.
-A blocking **Antigravity** job (`live and antigravity`, eight cases) runs on Linux only with
+A blocking **Antigravity** job (`live and antigravity`, ten cases) runs on Linux only with
 the pinned `ANTIGRAVITY_BUILD`; it is part of the `cujs` gate.
 A **VS Code** job (`live and vscode`, four cases) runs on Linux only with the
 pinned `VSCODE_VERSION` and `COPILOT_VERSION`, installs `xvfb` first, and is part of
