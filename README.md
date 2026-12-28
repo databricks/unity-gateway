@@ -124,18 +124,19 @@ v1 with no Databricks models when ug installs that allow-list, and the launch sa
 ignores `provider.*.whitelist`). Under `--user` or `UG_SKIP_OS_SETTINGS` ug installs no allow-list,
 so the developer's own models remain available.
 
-Pi offers the same families, including gpt-oss, and the newest Claude model of each family. `ug pi
---model system.ai.<name>` also accepts any other live chat model, such as an older Claude, for that
-launch only. A few of those still fail, because they allow fewer output tokens than Pi asks for:
-Gemma 3, Llama 3.3, Llama 4 and Qwen3-Next. When the managed config sets Pi's legacy `models` key,
-Pi offers only those models, including several Claude models of one family. `--model` then can't add
-another one: Pi reports it as not found. Families ug doesn't recognize for Pi, such as Grok, are
-left out of that list; if it names nothing else, Pi falls back to the models ug discovers.
-
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.
 Unknown Databricks models produce an error; this option does not add models
 to discovery or change ug's saved default. `ug kilo --model` works the same way.
+
+Pi offers GPT (including gpt-oss), Gemini, Kimi, GLM and DeepSeek models, and the newest Claude model
+of each family. `ug pi --model system.ai.<name>` also accepts any other live chat model, such as an
+older Claude, for that launch only. A few of those still fail, because they allow fewer output tokens
+than Pi asks for: Gemma 3, Llama 3.3, Llama 4 and Qwen3-Next. When the managed config sets Pi's
+legacy `models` key, Pi offers only those models, including several Claude models of one family.
+Families ug doesn't recognize for Pi, such as Grok, are left out of that list; if it names nothing
+else, Pi falls back to the models ug discovers. Either way, `--model` can't add another model while
+the key is set: Pi reports it as not found.
 
 OpenCode and Kilo list the newest Claude model of each family, plus GPT, Gemini, GLM, Kimi, DeepSeek,
 Amazon Ergo and Grok models.

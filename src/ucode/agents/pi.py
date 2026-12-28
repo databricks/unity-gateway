@@ -73,7 +73,7 @@ from ucode.databricks import (
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
-from ucode.ui import print_warning_err
+from ucode.ui import print_warning_err, spinner
 from ucode.workspace import workspace_headers
 
 from .args import LaunchOptions, explicit_model_arg_value
@@ -276,7 +276,9 @@ def _named_model_provider(model: str, workspace: str, token: str) -> str | None:
         return None
     entries = cached_model_service_entries(workspace, token)
     if entries is None:
-        entries, reason = list_model_service_entries(workspace, token)
+        # A launch that skipped discovery, as `--skip-preflight` does, has no listing yet.
+        with spinner(f"Looking up {model}..."):
+            entries, reason = list_model_service_entries(workspace, token)
         if reason:
             print_warning_err(f"Couldn't check whether {model} is available: {reason}")
     entry = next((entry for entry in entries if entry.id == model), None)
