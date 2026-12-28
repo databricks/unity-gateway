@@ -716,6 +716,7 @@ class Runner:
         code, out, err = run_command(
             setup, self.environment(home, row["case_id"], "setup"), work, 240
         )
+        failed = code
         if code:
             kind = classify(code, err + "\n" + out, self.spec["errors"])
             if kind in ("wrong result", "rejection"):
@@ -740,7 +741,7 @@ class Runner:
             kind = "" if passed else classify(failed, err + "\n" + out, self.spec["errors"])
         output = err + "\n" + out
         failed_request = kind not in ("", "budget", "wrong result", "timeout")
-        crashed = kind == "wrong result" and code != 0
+        crashed = kind == "wrong result" and failed
         if failed_request or crashed:
             if error := self.gateway.login_error():
                 return code, error, "login"

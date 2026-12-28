@@ -504,7 +504,7 @@ OPENCODE_ANSWER = [
         ("claude", [{"type": "result", "is_error": True, "result": "Canberra."}], False),
         ("claude", [CLAUDE_ANSWER, {"type": "result", "is_error": True, "result": ""}], False),
         ("claude", [CLAUDE_ANSWER, {"type": "result", "is_error": True}], False),
-        ("claude", [{"type": "result", "result": "Sydney"}], False),
+        ("claude", [{**CLAUDE_ANSWER, "result": "Sydney"}], False),
         ("codex", [codex_message("agent_message")], True),
         ("codex", [codex_message("user_message")], False),
         ("opencode", OPENCODE_ANSWER, True),
@@ -549,7 +549,7 @@ OFFER_REFUSALS = {
 }
 
 
-def launch_result(monkeypatch, tmp_path, harness, result):
+def launch_result(monkeypatch, tmp_path, harness, result, gateway_reply=(200, "{}")):
     """One row for a harness whose launch, after a good setup, gives ``result``."""
     launches = []
 
@@ -561,7 +561,7 @@ def launch_result(monkeypatch, tmp_path, harness, result):
 
     monkeypatch.setattr(run, "run_command", command)
     monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
-    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: (200, "{}"))
+    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: gateway_reply)
     environ = {"UCODE_TEST_WORKSPACE": WORKSPACE, "DATABRICKS_BEARER": TOKEN}
     gateway = run.Gateway(environ, tmp_path / "token")
     return run.Runner(harness, gateway, tmp_path, PUBLIC, {}).case("gpt-6-1-sol"), launches
@@ -634,6 +634,20 @@ def test_an_error_without_a_message_after_an_answer_is_a_failure(monkeypatch, tm
 
     assert row["status"] == "FAIL"
     assert row["error_excerpt"] == "The agent reported an error without a message."
+
+
+@pytest.mark.parametrize(
+    "result",
+    [(1, "Error: something broke", ""), (0, json.dumps({"type": "result", "is_error": True}), "")],
+    ids=["nonzero exit", "error event with exit 0"],
+)
+def test_a_login_that_stops_working_is_not_blamed_on_the_model(monkeypatch, tmp_path, result):
+    refused = (401, "expired")
+    row, launches = launch_result(monkeypatch, tmp_path, "claude", result, refused)
+
+    assert row["status"] == "NOT RUN"
+    assert "login error: HTTP 401: expired" in row["reason"]
+    assert [one["kind"] for one in row["tries"]["prompt"]] == ["login"] * len(launches)
 
 
 COPILOT_ANSWER = {"type": "assistant.message", "data": {"content": "Canberra"}}
