@@ -141,6 +141,9 @@ def test_editing_the_test_instead_of_the_bug_fails_tool_call(launch):
 
     assert row["checks"]["prompt"] == "PASS"
     assert row["checks"]["tool_call"] == "FAIL"
+    # PARTIAL means the prompt passed; the reason says which other check didn't.
+    assert row["status"] == "PARTIAL"
+    assert row["reason"].startswith("tool_call: 3 tries, wrong result")
 
 
 @posix_only
@@ -260,6 +263,15 @@ def test_the_excerpt_is_the_agents_error_message(event):
 
     assert run.excerpt(output) == "API Error: 400 bad field"
     assert run.classify(1, output) == "rejection"
+
+
+def test_summary_keeps_a_multi_line_error_in_one_table_cell():
+    checks = {"prompt": "NOT RUN", "tool_call": "NOT RUN"}
+    row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "one\ntwo | three"}
+
+    assert run.summary([row]).splitlines()[2:] == [
+        r"| m | NOT RUN | NOT RUN | NOT RUN | one two \| three |"
+    ]
 
 
 def test_an_agent_failure_without_a_message_says_so():
@@ -439,6 +451,16 @@ def test_workflows_never_print_the_requested_models():
     # Actions prints scripts, step environments and reusable-workflow inputs.
     for path in (ROOT / ".github/workflows").glob("*model-compatibility.yml"):
         assert "inputs.models" not in path.read_text(), path.name
+
+
+def test_shared_job_installs_only_from_the_lockfile_and_internal_proxies():
+    workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
+
+    assert "group: databricks-protected-runner-group" in workflow
+    assert "UV_INDEX_URL: https://pypi-proxy.cloud.databricks.com/simple" in workflow
+    assert "NPM_CONFIG_REGISTRY: https://npm-proxy.cloud.databricks.com" in workflow
+    assert "uv sync --locked" in workflow
+    assert "uv lock" not in workflow and "uv tool install" not in workflow
 
 
 def test_shared_job_uploads_results_even_after_a_failure():

@@ -647,7 +647,10 @@ def summary(rows: list[dict]) -> str:
     for row in rows:
         checks = row["checks"]
         cells = (row["model"], row["status"], checks["prompt"], checks["tool_call"], row["reason"])
-        lines.append("| " + " | ".join(cells) + " |")
+        # An error excerpt can hold line breaks and pipes, which would break the table.
+        lines.append(
+            "| " + " | ".join(" ".join(cell.split()).replace("|", "\\|") for cell in cells) + " |"
+        )
     return "\n".join(lines) + "\n"
 
 

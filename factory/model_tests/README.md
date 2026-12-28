@@ -1,6 +1,6 @@
 # Model tests
 
-Tests `ug claude` and `ug codex` against `system.ai` models on a clean GitHub runner. Each agent has
+Tests `ug claude` and `ug codex` against `system.ai` models on a clean CI runner. Each agent has
 its own workflow, started by hand:
 
     gh workflow run claude-model-compatibility.yml -f models=families -f request_id=my-run-1
@@ -35,6 +35,7 @@ Every attempt starts from a fresh home and folder.
 - `right_model` stays `NOT RUN`. The job can't read the gateway's usage records, and the model name
   in a response may only repeat the requested one. Claude Code's saved response names are recorded in
   `reported_models` as a hint. A pair that works is therefore `PARTIAL`, never `PASS`.
+  `PARTIAL` means only that the prompt passed: read `checks` for `tool_call`.
 - `multi_turn` and `streaming` aren't covered yet.
 
 ### Tries
