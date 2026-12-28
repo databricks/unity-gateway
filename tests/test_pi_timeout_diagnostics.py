@@ -227,6 +227,25 @@ def test_pi_validation_disables_side_effects_before_a_possible_retry():
     ]
 
 
+@pytest.mark.parametrize(
+    ("pi_version", "passes_no_mcp"),
+    [
+        ("0.74.0", False),
+        ("1.0.3", False),
+        ("1.0.4", True),
+        ("1.11.0", True),
+        ("unknown", True),
+    ],
+)
+def test_pi_validation_passes_no_mcp_only_to_pi_that_accepts_it(pi_version, passes_no_mcp):
+    # Pi older than 1.0.4 exits with "Unknown option: --no-mcp" before reaching the model.
+    from tests.pi_timeout_diagnostics import pi_validation_flags
+
+    flags = pi_validation_flags(pi_version)
+    assert ("--no-mcp" in flags) is passes_no_mcp
+    assert {"--no-tools", "--no-extensions", "--no-session"} <= set(flags)
+
+
 _WORKSPACE_QUOTA_ERROR = (
     '{"error_code":"REQUEST_LIMIT_EXCEEDED","message":"REQUEST_LIMIT_EXCEEDED: '
     'Exceeded workspace input tokens per minute rate limit for databricks-gemini-4-neon."}'

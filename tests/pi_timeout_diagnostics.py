@@ -12,6 +12,11 @@ from pathlib import Path
 
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR
 from ucode.os_compatibility import subprocess_cross_os
+from ucode.telemetry import agent_version
+
+# Pi added `--no-mcp` in 1.0.4; older Pi rejects it as an unknown option. Before 1.0.4
+# MCP is either absent or a built-in extension that `--no-extensions` already disables.
+PI_NO_MCP_MIN_VERSION = (1, 0, 4)
 
 
 def _validated(value, pattern):
@@ -199,9 +204,21 @@ def _workspace_input_rate_limited(result):
     )
 
 
+def pi_validation_flags(pi_version):
+    """Flags that keep a validation prompt free of side effects on this Pi version."""
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)", pi_version or "")
+    supports_no_mcp = match is None or tuple(map(int, match.groups())) >= PI_NO_MCP_MIN_VERSION
+    return [
+        "--no-tools",
+        "--no-extensions",
+        *(["--no-mcp"] if supports_no_mcp else []),
+        "--no-session",
+    ]
+
+
 def run_pi_validation(command, env, timeout, family, model):
     # A retry must not replay tools, extension hooks, MCP calls, or a persisted session.
-    command = [*command, "--no-tools", "--no-extensions", "--no-mcp", "--no-session"]
+    command = [*command, *pi_validation_flags(agent_version(command[0]))]
     result = run_pi(command, env, timeout, family, model)
     if _workspace_input_rate_limited(result):
         print("Pi validation hit the workspace input token rate limit; retrying in 65s", flush=True)
