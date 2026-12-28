@@ -652,21 +652,16 @@ def _require_supported_copilot(env: dict[str, str]) -> None:
     launch environment. Fail rather than skip, which would hide that no model was exercised."""
     from ucode.agents import copilot
 
-    result = _run_agent(["copilot", "--version"], env=env, timeout=30)
-    version = copilot._parse_version(result.stdout)
-    if result.returncode != 0 or version is None:
+    # ug lets an unreadable version through at launch; a test shouldn't.
+    probe = _run_agent(["copilot", "--version"], env=env, timeout=30)
+    version = copilot._parse_version(probe.stdout)
+    if probe.returncode != 0 or version is None:
         pytest.fail(
-            f"Could not read the Copilot CLI version: rc={result.returncode} "
-            f"stdout={result.stdout[:300]!r} stderr={result.stderr[:300]!r}"
+            f"Could not read the Copilot CLI version: rc={probe.returncode} "
+            f"stdout={probe.stdout[:300]!r} stderr={probe.stderr[:300]!r}"
         )
-    if version < copilot.MINIMUM_COPILOT_VERSION:
-        installed, required = (
-            ".".join(map(str, v)) for v in (version, copilot.MINIMUM_COPILOT_VERSION)
-        )
-        pytest.fail(
-            f"GitHub Copilot CLI {installed} is older than ug's minimum {required}. "
-            "Update it with `npm install -g @github/copilot`."
-        )
+    if version_error := copilot.minimum_version_error(".".join(map(str, version))):
+        pytest.fail(version_error)
 
 
 # ---------------------------------------------------------------------------

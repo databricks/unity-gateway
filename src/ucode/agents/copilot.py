@@ -1087,8 +1087,12 @@ def _parse_version(value: str) -> tuple[int, int, int] | None:
     return int(major), int(minor), int(patch)
 
 
-def minimum_version_error() -> str | None:
-    installed = agent_version(SPEC["binary"])
+def minimum_version_error(installed: str | None = None) -> str | None:
+    """Why Copilot ``installed`` (default: the version on PATH) is too old for ug, or None.
+
+    An unreadable version passes, so a failed probe never blocks a launch."""
+    if installed is None:
+        installed = agent_version(SPEC["binary"])
     parsed = _parse_version(installed)
     if parsed is None or parsed >= MINIMUM_COPILOT_VERSION:
         return None
