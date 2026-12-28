@@ -230,7 +230,9 @@ def test_a_budget_error_after_the_model_worked_stops_the_run(launch):
     code, rows, _, _ = launch("spent", "claude-haiku-5-5,gpt-6-1-sol")
 
     assert code == 3
+    # The prompt passed but the tool call was never tested, so nothing is reported as partial.
     assert [row["checks"]["prompt"] for row in rows].count("PASS") == 1
+    assert {row["status"] for row in rows} == {"NOT RUN"}
     assert any(row["tries"]["prompt"] == [] for row in rows)
 
 
@@ -469,6 +471,8 @@ def test_a_token_in_a_login_error_is_never_cut_in_half(launch, padding):
         ((200, '{"status": "completed"}'), True),
         ((200, '{"status": "failed", "error": {"message": "x"}}'), False),
         ((200, "not json"), False),
+        ((200, "[]"), False),
+        ((200, '"text"'), False),
         ((400, "{}"), False),
     ],
 )
@@ -511,6 +515,13 @@ def test_harness_workflow_is_manual_and_names_its_run(harness):
     assert "inputs.request_id" in workflow.split("\non:\n", 1)[0]
     assert "uses: ./.github/workflows/model-compatibility.yml" in workflow
     assert f"harness: {harness}\n" in workflow
+
+
+def test_runs_of_one_harness_queue_without_cancelling_each_other():
+    workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
+
+    assert "group: model-compatibility-${{ inputs.harness }}\n      queue: max\n" in workflow
+    assert "cancel-in-progress: true" not in workflow
 
 
 def test_workflows_never_print_the_requested_models():
