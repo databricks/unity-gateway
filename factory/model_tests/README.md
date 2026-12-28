@@ -21,8 +21,10 @@ discovery and keeps the chat models, judged by the API types the listing gives.
 
 It then reads the names in Databricks'
 [public model docs](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models)
-and tests only models found there. The others are reported as a count, never by name. If the docs
-can't be read, or name far fewer models than expected, the run stops with a setup error.
+and in [models.dev](https://models.dev), a public catalog, and tests only models found in one of
+them. The catalog must list the exact name, though dots and dashes count as the same. The others are
+reported as a count, never by name. If the docs can't be read, or name far fewer models than
+expected, the run stops with a setup error. If the catalog can't be read, the run uses only the docs.
 
 ## Checks
 
@@ -74,7 +76,7 @@ The `<harness>-model-compatibility` artifact holds:
 
 Anyone signed in to GitHub can read the logs and artifacts.
 
-- A model is named only if its name is in the public docs. The runner refuses other requested names
+- A model is named only if its name is in the public docs or models.dev. The runner refuses other requested names
   without printing them.
 - Raw agent output is never printed or uploaded. Error excerpts have tokens, addresses, paths, IDs
   and other model names removed.

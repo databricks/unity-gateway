@@ -89,6 +89,7 @@ def launch(monkeypatch, tmp_path, capsys):
         docs: str = DOCS,
         live=LIVE,
         harness: str = "claude",
+        catalog: frozenset[str] = frozenset(),
     ):
         binaries = tmp_path / f"bin-{mode}"
         binaries.mkdir()
@@ -106,6 +107,7 @@ def launch(monkeypatch, tmp_path, capsys):
         monkeypatch.setattr(run.time, "sleep", waits.append)
         monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: login)
         monkeypatch.setattr(run, "fetch_docs", lambda: docs)
+        monkeypatch.setattr(run, "fetch_catalog", lambda: set(catalog))
         monkeypatch.setattr(run, "list_live_models", lambda workspace, token: list(live))
         output = tmp_path / "out"
         code = run.main(["--harness", harness, "--output", str(output), "--jobs", "1"])
@@ -431,6 +433,42 @@ def test_a_requested_model_that_cannot_be_named_is_refused_unprinted(launch, nam
 
     assert code == 3 and rows == []
     assert "1 requested model(s)" in public and name not in public
+
+
+@posix_only
+def test_a_live_model_only_the_catalog_names_is_tested(launch):
+    live = [*LIVE, ("listed-model-3-6", CHAT)]
+    # The catalog also has a name that isn't live but shows up in the stub's error.
+    catalog = frozenset({"listed-model-3-6", "unreleased-model"})
+
+    code, rows, _, _ = launch("works", "listed-model-3-6", live=live, catalog=catalog)
+    assert code == 0 and [row["model"] for row in rows] == ["system.ai.listed-model-3-6"]
+
+    _, rows, public, _ = launch("broken", "listed-model-3-6", live=live, catalog=catalog)
+    assert [row["model"] for row in rows] == ["system.ai.listed-model-3-6"]
+    assert "secretmodel-7" not in public and "unreleased-model" not in public
+
+
+def test_catalog_names_match_exactly_apart_from_dots(monkeypatch):
+    names = {"google/gemini-3.6-flash": {}, "gpt-51": {}, "other-model-10": {}}
+    body = json.dumps({"a-provider": {"models": names}}).encode()
+    monkeypatch.setattr(run.urllib.request, "urlopen", lambda *args, **kwargs: io.BytesIO(body))
+
+    catalog = run.fetch_catalog()
+
+    assert run.catalog_key("gemini-3-6-flash") in catalog
+    assert not {"gpt-5-1", "other-model-1"} & catalog
+
+
+@pytest.mark.parametrize("body", [None, b"<html>", b"[]", b'{"a-provider": {}}'])
+def test_an_unreadable_catalog_leaves_only_the_docs(monkeypatch, body):
+    def urlopen(*args, **kwargs):
+        if body is None:
+            raise OSError("offline")
+        return io.BytesIO(body)
+
+    monkeypatch.setattr(run.urllib.request, "urlopen", urlopen)
+    assert run.fetch_catalog() == set()
 
 
 def test_docs_failure_is_a_setup_error(monkeypatch):

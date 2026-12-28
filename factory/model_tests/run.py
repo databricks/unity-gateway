@@ -2,7 +2,7 @@
 
 Run by `.github/workflows/<harness>-model-compatibility.yml`; see README.md. The job's logs
 and artifacts are public, so nothing an agent or the gateway says is printed or saved unscrubbed,
-and a model whose name isn't in Databricks' public docs is never named.
+and a model whose name isn't in Databricks' public docs or models.dev is never named.
 """
 
 from __future__ import annotations
@@ -50,6 +50,8 @@ CALC_TEST = (
 DOCS_URL = (
     "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models.md"
 )
+# A public catalog of models from many providers.
+CATALOG_URL = "https://models.dev/api.json"
 # The page names over 80 models; far fewer means its format changed, so nothing in it is trusted.
 MINIMUM_PUBLIC_NAMES = 30
 CHAT_API_TYPES = {
@@ -157,6 +159,25 @@ def fetch_docs() -> str:
     raise AssertionError("unreachable")
 
 
+def catalog_key(name: str) -> str:
+    """A model name without its owner. Catalogs write `gpt-5.1` where Databricks has `gpt-5-1`."""
+    return re.sub(r"[._]", "-", name.lower().rsplit("/", 1)[-1])
+
+
+def fetch_catalog() -> set[str]:
+    """Every model name in the public catalog, or none if it can't be read: the docs are enough."""
+    request = urllib.request.Request(CATALOG_URL, headers={"User-Agent": "model-tests"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            providers = json.load(response)
+        return {catalog_key(name) for entry in providers.values() for name in entry["models"]}
+    except (OSError, ValueError, AttributeError, KeyError, TypeError) as exc:
+        print(
+            f"Couldn't read the public model catalog ({type(exc).__name__}); using only the docs."
+        )
+        return set()
+
+
 def list_live_models(workspace: str, token: str) -> list[tuple[str, tuple[str, ...]]]:
     """Every live `system.ai` model with its API types, through ug's own discovery."""
     from ucode.databricks import list_model_service_entries
@@ -172,15 +193,19 @@ def list_live_models(workspace: str, token: str) -> list[tuple[str, tuple[str, .
 
 
 def discover(workspace: str, token: str) -> Discovery:
-    """Find the models to test. Only names in the public docs may appear in logs and results."""
+    """Find the models to test. Only names in a public source may appear in logs and results."""
     public = public_names(fetch_docs())
     if len(public) < MINIMUM_PUBLIC_NAMES:
         raise SetupError("The public model docs changed format: too few model names found.")
     live = list_live_models(workspace, token)
+    # Only live names are added: another catalog name in an error could reveal what an unreleased
+    # model is built on.
+    catalog = fetch_catalog()
+    public |= {name for name, _ in live if catalog_key(name) in catalog}
     chat = [name for name, api_types in live if CHAT_API_TYPES.intersection(api_types)]
     models = sorted(name for name in chat if name in public)
     if not models:
-        raise SetupError("No live chat model is in the public model docs.")
+        raise SetupError("No live chat model has a public name.")
     return Discovery(
         models=models,
         chat=len(chat),
@@ -857,7 +882,7 @@ def main(argv: list[str] | None = None) -> int:
         models = select_models(event_input("models"), found.models)
         counts = (
             f"{len(models)} of {len(found.models)} live chat models with a public name selected. "
-            f"Not tested: {found.not_public} whose names aren't in the public docs, "
+            f"Not tested: {found.not_public} whose names aren't public, "
             f"{found.not_chat} that aren't chat models."
         )
         print(counts, flush=True)
