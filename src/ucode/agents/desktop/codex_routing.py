@@ -592,11 +592,14 @@ def _desktop_spawn(payload: dict) -> bool:
     return _desktop_session(payload)
 
 
-def _desktop_session(payload: dict) -> bool:
+def _desktop_session(payload: dict, diagnostic: dict | None = None) -> bool:
+    diagnostic = diagnostic if diagnostic is not None else {}
+    diagnostic["stage"] = "usage_session_path"
     home = _home()
     path = Path(payload["transcript_path"]).resolve()
     if not path.is_relative_to((home / "sessions").resolve()):
         return False
+    diagnostic["stage"] = "usage_session_metadata"
     with path.open("rb") as stream:
         record = json.loads(stream.readline(_MAX_INPUT))
     meta = record["payload"]
@@ -608,6 +611,7 @@ def _desktop_session(payload: dict) -> bool:
     ):
         return False
     # A running Desktop app may still be connected to the previous workspace.
+    diagnostic["stage"] = "usage_session_freshness"
     started = datetime.fromisoformat(meta["timestamp"])
     if started.tzinfo is None or any(
         path and path.exists() and path.stat().st_mtime > started.timestamp()
@@ -620,6 +624,7 @@ def _desktop_session(payload: dict) -> bool:
         )
     ):
         return False
+    diagnostic["stage"] = "usage_session_project"
     cwd = Path(payload["cwd"])
     return cwd.is_absolute() and not any(
         (parent / ".codex" / "config.toml").exists()
@@ -747,7 +752,7 @@ def _usage(
     diagnostic = diagnostic if diagnostic is not None else {}
     diagnostic["stage"] = "usage_session"
     try:
-        if not _desktop_session(payload):
+        if not _desktop_session(payload, diagnostic):
             raise ValueError("Invalid Desktop session")
         diagnostic["stage"] = "usage_turn"
         if not isinstance(payload.get("turn_id"), str) or not payload["turn_id"]:

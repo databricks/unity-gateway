@@ -136,6 +136,14 @@ def test_rollout_usage_and_baseline(tmp_path, case):
         assert MAIN in report and CHILD in report
 
 
+def test_session_diagnostic_rejects_transcript_outside_codex_home(tmp_path):
+    diagnostic = {}
+    assert (
+        codex_routing._desktop_session({"transcript_path": str(tmp_path)}, diagnostic),
+        diagnostic["stage"],
+    ) == (False, "usage_session_path")
+
+
 def test_prompt_hook_passthrough_and_whitespace(capsys):
     output = {
         "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "report"}
