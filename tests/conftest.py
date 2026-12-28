@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.integration.utils.constants import PUBLIC_MODEL_FAMILIES
+from tests.integration.utils.model_names import PUBLIC_MODEL_FAMILIES
 from ucode import metrics
 from ucode.constants import ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR
 from ucode.databricks import (

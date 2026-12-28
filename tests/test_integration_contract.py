@@ -19,11 +19,14 @@ import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from scripts.run_integration import select_marker
-from tests.integration.utils.harness import UserSession, clean_environment
+from tests.integration.utils import model_names
+from tests.integration.utils.constants import CLAUDE_TEST_MODEL
+from tests.integration.utils.harness import UserSession, _without_models, clean_environment
 from tests.integration.utils.managed import assert_no_managed_config
 
 
@@ -188,8 +191,6 @@ def test_staging_provider_quota_does_not_treat_denial_as_no_limit(monkeypatch):
 
 
 def test_staging_provider_quota_uses_existing_m2m_and_no_inference(monkeypatch, capsys):
-    from types import SimpleNamespace
-
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     provider_main = runpy.run_path(str(script))["main"]
     monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://private.example")
@@ -277,8 +278,6 @@ def test_quota_diagnostics_read_ai_gateway_endpoint_limits():
 
 
 def test_quota_diagnostics_use_m2m_and_do_not_print_credentials(monkeypatch, capsys):
-    from types import SimpleNamespace
-
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     main = runpy.run_path(str(script))["main"]
     monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://private.example")
@@ -302,8 +301,6 @@ def test_quota_diagnostics_use_m2m_and_do_not_print_credentials(monkeypatch, cap
 def test_quota_diagnostics_distinguish_omitted_from_empty_limits(
     monkeypatch, capsys, config, present
 ):
-    from types import SimpleNamespace
-
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     main = runpy.run_path(str(script))["main"]
     monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://private.example")
@@ -322,8 +319,6 @@ def test_quota_diagnostics_distinguish_omitted_from_empty_limits(
 
 
 def test_claude_quota_diagnostics_include_models_used_by_managed_fixtures(monkeypatch, capsys):
-    from types import SimpleNamespace
-
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     main = runpy.run_path(str(script))["main"]
     monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://private.example")
@@ -2765,8 +2760,6 @@ def test_security_gate_supports_required_workflow_events():
     ],
 )
 def test_security_gate_runner_and_token_respect_event_trust(event_name, head_repo, hosted, waits):
-    from types import SimpleNamespace
-
     workflow = _workflow("security-gate.yml")
     runner = re.search(r"runs-on: >-\n(.*?)\n    timeout-minutes:", workflow, re.S)[1]
     token = re.search(r"GH_TOKEN: (.*)", workflow)[1]
@@ -3677,8 +3670,6 @@ def test_integration_requires_a_passing_security_gate():
     ],
 )
 def test_live_runs_stay_serial_under_xdist(monkeypatch, args, workspace, workers):
-    from types import SimpleNamespace
-
     from tests import conftest
 
     monkeypatch.setenv("UCODE_TEST_WORKSPACE", workspace)
@@ -5156,6 +5147,60 @@ def test_session_artifacts_never_name_an_unannounced_model(tmp_path):
     assert "hing" not in (session.artifacts / "evidence.json").read_text()
 
 
+def test_evidence_folder_never_names_an_unannounced_model(tmp_path):
+    def desktop(name):
+        return ".".join("".join(f"{ord(c):03d}" for c in part) for part in name.split("."))
+
+    hidden = ["system.ai.secret-thing-9", desktop("system.ai.secret-thing-9"), "Secret Thing 9"]
+    kept = ["system.ai.grok-4-7", desktop("system.ai.grok-4-7"), "system.ai.web_search"]
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "task.json").write_text(json.dumps(hidden[:1]))
+    (tmp_path / "nested/ui.log").write_bytes("\n".join(hidden[1:] + kept).encode() + b"\xff")
+    (tmp_path / "screen.png").write_bytes(b"image")
+
+    assert model_names.clean(tmp_path) == (2, 1)
+    assert json.loads((tmp_path / "task.json").read_text()) == ["<model>"]
+    log = (tmp_path / "nested/ui.log").read_bytes()
+    assert log == "\n".join(["<model>", "<model>", *kept]).encode() + b"\xff"
+    assert not (tmp_path / "screen.png").exists()
+
+
+def test_evidence_folder_without_unannounced_models_is_unchanged(tmp_path):
+    (tmp_path / "task.json").write_text("system.ai.grok-4-7")
+    (tmp_path / "screen.png").write_bytes(b"image")
+    assert model_names.clean(tmp_path) == (0, 0)
+    assert (tmp_path / "screen.png").exists()
+
+
+def test_failure_report_never_names_an_unannounced_model():
+    report = SimpleNamespace(
+        longrepr="assert ['system.ai.secret-thing-9'] == ['system.ai.grok-4-7']",
+        sections=[("Captured stdout call", "system.ai.secret-thing-9")],
+    )
+    model_names.hide_in_report(report)
+    assert report.longrepr == "assert ['<model>'] == ['system.ai.grok-4-7']"
+    assert report.sections == [("Captured stdout call", "<model>")]
+
+
+def test_model_listings_are_saved_as_a_count_and_the_test_models(tmp_path):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    session.record_models("listing", [CLAUDE_TEST_MODEL, "system.ai.claude-secret-9"])
+    assert json.loads((session.artifacts / "listing.json").read_text()) == {
+        "count": 2,
+        "test_models": [CLAUDE_TEST_MODEL],
+    }
+    line = json.dumps(
+        {"id": 2, "result": {"data": [{"model": "gpt-secret-9"}], "nextCursor": None}}
+    )
+    assert json.loads(_without_models(json.loads(line), line)) == {
+        "id": 2,
+        "result": {"data": "1 models", "nextCursor": None},
+    }
+
+
 def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
     job = _cowork_jobs()["cowork-inference-staging"]
     for name in (
@@ -5274,8 +5319,22 @@ def test_macos_cowork_evidence_upload_runs_after_probe_failure():
     upload = _cowork_jobs()["cowork-inference-macos"].split(
         "      - name: Upload Cowork inference evidence\n", 1
     )[1]
-    assert "if: always()" in upload.split("      - *budget-check", 1)[0]
+    assert "if: ${{ always() && " in upload.split("      - *budget-check", 1)[0]
     assert "path: ${{ runner.temp }}/macos-cowork-evidence/" in upload
+
+
+@pytest.mark.parametrize(
+    "name", ["cowork-inference-windows", "cowork-inference-macos", "cowork-inference-staging"]
+)
+def test_cowork_evidence_uploads_only_after_model_names_are_hidden(name):
+    job = _cowork_jobs()[name]
+    hide = job.split("        id: hide-models\n", 1)[1].split("      - name: ", 1)[0]
+    upload = job.split("      - name: Upload Cowork", 1)[1]
+    folder = re.search(r'model_names\.py "\$RUNNER_TEMP/([\w-]+)"', hide).group(1)
+    assert "continue-on-error: true" in hide
+    assert "steps.hide-models.outcome == 'success'" in upload.split("uses:", 1)[0]
+    paths = re.findall(r"\$\{\{ runner\.temp \}\}/([\w-]+)/", upload)
+    assert paths and set(paths) == {folder}
 
 
 def test_cowork_tasks_enable_expected_response_model_checks():
@@ -5717,12 +5776,13 @@ def test_macos_cleanup_bounds_preserve_setup_allowance_and_quarantine_outcomes()
         "Stop desktop processes": 2,
         "Restore Cowork MCP policy": 2,
         "Revoke the Desktop PAT": 2,
+        "Hide models that aren't announced in the evidence": 1,
         "Upload Cowork inference evidence": 3,
     }
     for name, ceiling in ceilings.items():
         step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
         assert f"timeout-minutes: {ceiling}\n" in step
-        assert "if: always()" in step
+        assert re.search(r"if: (\$\{\{ )?always\(\)", step)
     finalizer = job.split("      - name: Verify and finish the shared Desktop session\n", 1)[
         1
     ].split("      - name: ", 1)[0]
