@@ -1086,7 +1086,8 @@ OpenCode or Kilo behavior.
 model and check the installed version: the exact error messages, Kilo's configure hint and Kilo
 ignoring `opencode_default_model`. The default is the first model of the first non-empty bucket in
 the order anthropic, gemini, oss, openai, so a workspace with only GPT models still gets a
-default. The installed version is patched on each wrapper module, so these are component checks
+default. Models from `EXTRA_OSS_FAMILIES` come last of all, so offering them never changes a
+workspace's default. The installed version is patched on each wrapper module, so these are component checks
 and do not establish live OpenCode or Kilo behavior.
 
 `test_opencode_family_write.py` covers how both agents write their config file and `mcp` table:

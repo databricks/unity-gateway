@@ -197,6 +197,16 @@ class TestDefaultModel:
         assert kilo.default_model(state) == "claude-sonnet"
 
     @pytest.mark.parametrize(("module", "display"), AGENTS)
+    def test_extra_families_never_become_the_default_over_another_model(self, module, display):
+        grok = "system.ai.grok-4-7"
+        with_gpt = {"oss": [grok], "openai": ["system.ai.gpt-5-6-sol"]}
+        with_kimi = {"oss": [grok, "system.ai.kimi-k3"]}
+
+        assert module.default_model({"opencode_models": with_gpt}) == "system.ai.gpt-5-6-sol"
+        assert module.default_model({"opencode_models": with_kimi}) == "system.ai.kimi-k3"
+        assert module.default_model({"opencode_models": {"oss": [grok]}}) == grok
+
+    @pytest.mark.parametrize(("module", "display"), AGENTS)
     def test_launch_without_any_model_names_the_agent(self, module, display):
         with pytest.raises(RuntimeError) as error:
             module._configure_launch({})
@@ -216,3 +226,22 @@ class TestOpenaiBucket:
         )
 
         assert list(buckets) == ["anthropic", "gemini", "oss"]
+
+
+def test_discovery_adds_only_the_extra_families_after_the_known_ones():
+    listed = [
+        "system.ai.amazon-ergo-1-0",
+        "system.ai.claude-opus-5-5",
+        "system.ai.gemma-3-12b",
+        "system.ai.gpt-oss-120b",
+        "system.ai.grok-4-7",
+        "system.ai.kimi-k3",
+        "system.ai.llama-4-maverick",
+        "system.ai.qwen35-122b-a10b",
+    ]
+
+    buckets = opencode_family.discovered_models({}, [], [], ["system.ai.kimi-k3"], listed)
+
+    assert buckets == {
+        "oss": ["system.ai.kimi-k3", "system.ai.amazon-ergo-1-0", "system.ai.grok-4-7"]
+    }

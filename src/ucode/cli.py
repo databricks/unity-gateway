@@ -41,6 +41,7 @@ from ucode.agents import (
     configure_selected_tools,
     configure_single_tool,
     configure_tool,
+    default_model_for_tool,
     ensure_bootstrap_dependencies,
     ensure_provider_state,
     explicit_model_arg_value,
@@ -115,6 +116,7 @@ from ucode.databricks import (
     find_profile_name_for_workspace,
     get_databricks_token,
     install_databricks_cli,
+    is_agent_model,
     is_model_provider_feature_unavailable,
     list_anthropic_model_catalog,
     list_profile_entries,
@@ -688,6 +690,12 @@ def _fetch_and_save_web_search_model(state: dict) -> None:
     save_state(state)
 
 
+def _listed_agent_models(workspace: str, token: str) -> list[str]:
+    """The ids from this credential's cached model listing that a coding agent can use."""
+    entries = cached_model_service_entries(workspace, token) or []
+    return [entry.id for entry in entries if is_agent_model(entry.id)]
+
+
 def configure_shared_state(
     workspace: str,
     profile: str | None = None,
@@ -1047,8 +1055,9 @@ def configure_shared_state(
                     list_anthropic_model_catalog(workspace, token),
                 )
                 copilot_reason = ms_reason or claude_reason or codex_reason
+        listed_models = _listed_agent_models(workspace, token)
         opencode_models = opencode_family.discovered_models(
-            claude_models, codex_models, gemini_models, oss_models
+            claude_models, codex_models, gemini_models, oss_models, listed_models
         )
 
     if skip_model_discovery:
@@ -2217,13 +2226,12 @@ def _status_default_model(tool: str, state: dict, models: list[str]) -> str | No
     explicit = state.get(f"{tool}_default_model")
     if isinstance(explicit, str) and explicit:
         return explicit
+    if tool in PROVIDER_BUCKET_TOOLS:
+        # Their default isn't always the first model listed. A hidden list has no default to show.
+        return default_model_for_tool(tool, state) if models else None
     # Claude and Codex deliberately leave the starting model to the agent unless a managed
     # config pins one. The other clients write the first resolved model into their ug config.
-    return (
-        models[0]
-        if models and tool in ("gemini", "opencode", "kilo", "pi", "antigravity")
-        else None
-    )
+    return models[0] if models and tool in ("gemini", "pi", "antigravity") else None
 
 
 def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
@@ -2264,7 +2272,11 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
     live["gemini_models"] = gemini_models
     live["oss_models"] = oss_models
     live["opencode_models"] = opencode_family.discovered_models(
-        claude_models, codex_models, gemini_models, oss_models
+        claude_models,
+        codex_models,
+        gemini_models,
+        oss_models,
+        _listed_agent_models(workspace, token),
     )
     if "copilot" in tools:
         copilot_models = copilot_agent.catalog_from_listings(

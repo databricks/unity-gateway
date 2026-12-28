@@ -273,8 +273,11 @@ def _bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
     """
     buckets: dict[str, list[str]] = {}
     codex: list[str] = []
-    for model in models:
-        family = classify_model_family(model)
+    # The extra families go last, as in discovery.
+    for model in sorted(models, key=opencode_family.is_extra_oss_model):
+        family = (
+            "oss" if opencode_family.is_extra_oss_model(model) else classify_model_family(model)
+        )
         if family in ANTHROPIC_FAMILIES:
             buckets.setdefault("anthropic", []).append(model)
         elif family in ("gemini", "oss"):

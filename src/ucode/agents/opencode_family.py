@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -282,13 +282,28 @@ def openai_models(codex_models: list[str]) -> list[str]:
     return [model for model in codex_models if "gpt-oss" not in bare_model_name(model)]
 
 
+# Families OpenCode and Kilo offer beyond `databricks._OSS_MODEL_FAMILIES`, which Codex routing and
+# Pi also read. They use the `databricks-oss` provider. Add one only after it reliably completes a
+# tool-using task in both agents.
+EXTRA_OSS_FAMILIES = ("amazon-ergo-", "grok-")
+
+
+def is_extra_oss_model(model: str) -> bool:
+    return bare_model_name(model).startswith(EXTRA_OSS_FAMILIES)
+
+
 def discovered_models(
-    claude: dict[str, str], codex: list[str], gemini: list[str], oss: list[str]
+    claude: dict[str, str],
+    codex: list[str],
+    gemini: list[str],
+    oss: list[str],
+    listed: Sequence[str] = (),
 ) -> dict[str, list[str]]:
     """Return `opencode_models` built from the discovered family lists, without empty buckets.
 
-    The buckets follow `default_model`'s order, since `ug status` shows the first model listed
-    as the default."""
+    `listed` is the whole model listing; its `EXTRA_OSS_FAMILIES` models join the `oss` bucket,
+    after the others."""
+    oss = [*oss, *(model for model in listed if is_extra_oss_model(model))]
     buckets = {
         "anthropic": list(claude.values()),
         "gemini": gemini,
@@ -310,10 +325,11 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     if gemini:
         return gemini[0]
     oss = opencode_models.get("oss") or []
-    if oss:
-        return oss[0]
     openai = opencode_models.get("openai") or []
-    return openai[0] if openai else None
+    # The extra families come last, so offering them never changes a workspace's default.
+    extra = [model for model in oss if is_extra_oss_model(model)]
+    known = [model for model in oss if model not in extra]
+    return next(iter([*known, *openai, *extra]), None)
 
 
 # Looks up the `limit` entry (context and output) for a model id, or None when there is none.

@@ -2871,6 +2871,13 @@ _MODEL_TOKEN_LIMITS: dict[str, dict[str, int]] = {
     # GLM-4.6: 200k context, but the gateway caps output well below the model's
     # native 128k — pin 25k so requests aren't rejected.
     "glm": {"context": 200_000, "output": 25_000},
+    # Output caps from the public Foundation Model API limits page. Being listed here only bounds a
+    # model; it doesn't make any agent offer it. The docs give Gemma's context; the other two use
+    # the same figure, below their native windows.
+    "gemma-3-12b": {"context": 128_000, "output": 8_192},
+    "llama-3-3-70b": {"context": 128_000, "output": 8_192},
+    "llama-4-maverick": {"context": 128_000, "output": 8_192},
+    "qwen3-next": {"context": 128_000, "output": 10_000},
 }
 
 

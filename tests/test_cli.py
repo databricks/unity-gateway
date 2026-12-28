@@ -10783,6 +10783,28 @@ class TestConfigureSharedStateUsePat:
         assert state["opencode_models"]["openai"] == ["system.ai.gpt-5-6-sol"]
         assert state["codex_models"] == codex_models
 
+    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
+    def test_configure_offers_the_extra_open_model_families(self, monkeypatch, tool):
+        cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
+        names = ("amazon-ergo-1-0", "gemma-3-12b", "grok-4-7", "grok-image-1")
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services",
+            lambda w, t: ({}, [], [], ["system.ai.kimi-k3"], None),
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "cached_model_service_entries",
+            lambda w, t: [db_mod.ModelServiceEntry(f"system.ai.{name}") for name in names],
+        )
+
+        state = cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=[tool])
+
+        offered = ["system.ai.kimi-k3", "system.ai.amazon-ergo-1-0", "system.ai.grok-4-7"]
+        assert state["opencode_models"] == {"oss": offered}
+        # Codex routing and Pi read these lists, so the extra families stay out of them.
+        assert state["oss_models"] == ["system.ai.kimi-k3"]
+
     def _stub_with_fable(self, monkeypatch):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         monkeypatch.setattr(

@@ -681,6 +681,15 @@ class TestManagedStateOverrides:
     def test_no_overrides_when_the_manifest_names_no_models(self):
         assert managed_state_overrides({}, "claude") == {}
 
+    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
+    def test_an_admin_can_list_the_extra_families(self, tool):
+        models = ["system.ai.grok-4-7", "system.ai.kimi-k3"]
+        managed = {"enabled_agents": {tool: {"model_config": {"models": models}}}}
+
+        overrides = managed_state_overrides(managed, tool)
+
+        assert overrides["opencode_models"] == {"oss": ["system.ai.kimi-k3", "system.ai.grok-4-7"]}
+
     def test_unclassifiable_models_are_dropped_from_buckets(self):
         # A model whose family can't be identified has no provider to route through, so guessing a
         # bucket would produce a selector OpenCode can't resolve. It is dropped, but the models that
