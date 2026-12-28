@@ -11,6 +11,7 @@ from ucode import gateway_proxy
 from ucode.agents import antigravity
 from ucode.agents.args import LaunchOptions
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
+from ucode.databricks import ModelServiceEntry
 
 WS = "https://example.databricks.com"
 
@@ -478,39 +479,40 @@ class TestMcpConfig:
         assert removed == {"a"}
 
 
+def _launch(monkeypatch, state, tool_args, options=None):
+    captured: dict = {}
+    options = options or LaunchOptions()
+
+    def fake_proxy(workspace, token_provider, **kwargs):
+        captured["proxy"] = {"workspace": workspace, **kwargs}
+        server = MagicMock()
+        server.server_address = ("127.0.0.1", 4321)
+        return server, MagicMock(), MagicMock()
+
+    def fake_popen(argv, env):
+        captured["argv"] = argv
+        captured["env"] = env
+        proc = MagicMock()
+        proc.wait.return_value = 0
+        return proc
+
+    monkeypatch.setattr(gateway_proxy, "start_gateway_auth_proxy", fake_proxy)
+    monkeypatch.setattr(antigravity.subprocess_cross_os, "popen", fake_popen)
+    monkeypatch.setattr(antigravity, "resolve_binary", lambda: "/opt/bin/agy")
+    monkeypatch.setattr(
+        antigravity,
+        "_selection_id",
+        lambda binary, env, model, catalog: (
+            "gemini-3.1-pro-low-thinking" if model == "gemini-3.1-pro-preview" else model
+        ),
+    )
+    with pytest.raises(SystemExit) as exc:
+        antigravity.launch(state, tool_args, options=options)
+    assert exc.value.code == 0
+    return captured
+
+
 class TestLaunch:
-    def _launch(self, monkeypatch, state, tool_args, options=None):
-        captured: dict = {}
-        options = options or LaunchOptions()
-
-        def fake_proxy(workspace, token_provider, **kwargs):
-            captured["proxy"] = {"workspace": workspace, **kwargs}
-            server = MagicMock()
-            server.server_address = ("127.0.0.1", 4321)
-            return server, MagicMock(), MagicMock()
-
-        def fake_popen(argv, env):
-            captured["argv"] = argv
-            captured["env"] = env
-            proc = MagicMock()
-            proc.wait.return_value = 0
-            return proc
-
-        monkeypatch.setattr(gateway_proxy, "start_gateway_auth_proxy", fake_proxy)
-        monkeypatch.setattr(antigravity.subprocess_cross_os, "popen", fake_popen)
-        monkeypatch.setattr(antigravity, "resolve_binary", lambda: "/opt/bin/agy")
-        monkeypatch.setattr(
-            antigravity,
-            "_selection_id",
-            lambda binary, env, model, catalog: (
-                "gemini-3.1-pro-low-thinking" if model == "gemini-3.1-pro-preview" else model
-            ),
-        )
-        with pytest.raises(SystemExit) as exc:
-            antigravity.launch(state, tool_args, options=options)
-        assert exc.value.code == 0
-        return captured
-
     @pytest.mark.parametrize(
         ("models", "expected", "selection"),
         [
@@ -530,7 +532,7 @@ class TestLaunch:
     def test_launches_agy_in_gateway_mode_on_newest_model(
         self, monkeypatch, models, expected, selection
     ):
-        captured = self._launch(monkeypatch, _state(gemini_models=models), ["-p", "hi"])
+        captured = _launch(monkeypatch, _state(gemini_models=models), ["-p", "hi"])
 
         assert captured["argv"] == ["/opt/bin/agy", "--model", selection, "-p", "hi"]
         env = captured["env"]
@@ -541,7 +543,7 @@ class TestLaunch:
         assert captured["proxy"]["workspace"] == WS
 
     def test_ug_model_option_selects_and_leads_the_catalog(self, monkeypatch):
-        captured = self._launch(
+        captured = _launch(
             monkeypatch,
             _state(),
             [],
@@ -552,26 +554,26 @@ class TestLaunch:
         assert captured["env"]["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == "gemini-3.8-flash"
 
     def test_forwarded_databricks_model_arg_is_renamed(self, monkeypatch):
-        captured = self._launch(monkeypatch, _state(), ["--model", "system.ai.gemini-3-1-pro"])
+        captured = _launch(monkeypatch, _state(), ["--model", "system.ai.gemini-3-1-pro"])
 
         assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.1-pro-low-thinking"]
         assert captured["env"]["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == "gemini-3.1-pro-preview"
 
     def test_variant_selects_its_model_first(self, monkeypatch):
-        captured = self._launch(monkeypatch, _state(), ["--model", "gemini-3.8-flash-high"])
+        captured = _launch(monkeypatch, _state(), ["--model", "gemini-3.8-flash-high"])
 
         assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.8-flash-high"]
         assert captured["env"]["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == "gemini-3.8-flash"
 
     def test_preview_tier_launches_and_leads_the_catalog(self, monkeypatch):
-        captured = self._launch(monkeypatch, _state(), ["--model", "gemini-3.1-pro-low-thinking"])
+        captured = _launch(monkeypatch, _state(), ["--model", "gemini-3.1-pro-low-thinking"])
 
         assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.1-pro-low-thinking"]
         assert captured["env"]["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == "gemini-3.1-pro-preview"
 
     @pytest.mark.parametrize("model", [None, "system.ai.gemini-3-8-flash"])
     def test_subcommands_run_without_model(self, monkeypatch, model):
-        captured = self._launch(
+        captured = _launch(
             monkeypatch, _state(), ["mcp", "list"], LaunchOptions(user_pinned_model=model)
         )
 
@@ -583,7 +585,7 @@ class TestLaunch:
             **{antigravity.PROVIDER_MODEL_STATE_KEY: "gemini-3.1-pro-preview"},
         )
 
-        captured = self._launch(monkeypatch, state, [])
+        captured = _launch(monkeypatch, state, [])
 
         assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.1-pro-low-thinking"]
         assert captured["env"]["AGY_LLM_GATEWAY_MODELS"] == "gemini-3.1-pro-preview"
@@ -643,6 +645,155 @@ class TestLaunch:
     def test_no_gemini_models_is_actionable(self):
         with pytest.raises(RuntimeError, match="No Gemini model is available"):
             antigravity.launch({"workspace": WS}, [], options=LaunchOptions())
+
+
+CHAT = "mlflow/v1/chat/completions"
+CLAUDE = "system.ai.claude-opus-5-5"
+GPT = "system.ai.gpt-5-4"
+GPT_MINI = "system.ai.gpt-5-4-mini"
+
+
+def _listed(**api_types: list[str]) -> dict[str, list[str]]:
+    return {f"system.ai.{name.replace('_', '-')}": types for name, types in api_types.items()}
+
+
+class TestChatCompletionsModels:
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "claude-opus-5-5",
+            "gpt-5",
+            "gpt-5-1",
+            "gpt-5-5",
+            "gpt-5-4-mini",
+            "gpt-5-20250807",
+            "gpt-oss-120b",
+            "glm-5-4",
+            "meta-llama-3-3-70b-instruct",
+            "a-model-released-later",
+        ],
+    )
+    def test_offers_models_the_listing_puts_on_chat_completions(self, name):
+        assert antigravity.chat_exclusion_reason(f"system.ai.{name}", [CHAT]) is None
+
+    @pytest.mark.parametrize(
+        ("name", "api_types", "reason"),
+        [
+            ("gpt-5-6-sol", [CHAT], "Responses API"),
+            ("gpt-6-luna", [CHAT], "Responses API"),
+            ("gpt-6-1-sol", [CHAT], "Responses API"),
+            ("gpt-10", [CHAT], "Responses API"),
+            ("gpt-5-5-pro", ["openai/v1/responses"], "Chat Completions"),
+            ("claude-opus-5-5", [], "Chat Completions"),
+            ("gemma-3-12b", [CHAT], "tools"),
+            ("llama-4-maverick", [CHAT], "tools"),
+            ("meta-llama-3-1-8b-instruct", [CHAT], "tools"),
+        ],
+    )
+    def test_explains_models_antigravity_cannot_use(self, name, api_types, reason):
+        assert reason in (antigravity.chat_exclusion_reason(f"system.ai.{name}", api_types) or "")
+
+    def test_discovery_saves_only_non_gemini_agent_models(self):
+        entries = [
+            ModelServiceEntry(CLAUDE, (CHAT, "anthropic/v1/messages")),
+            ModelServiceEntry("system.ai.gemini-3-8-flash", (CHAT,)),
+            ModelServiceEntry("system.ai.qwen3-embedding-0-6b", ("mlflow/v1/embeddings",)),
+        ]
+
+        assert antigravity.listed_models_state(entries) == {CLAUDE: [CHAT, "anthropic/v1/messages"]}
+
+    @pytest.mark.parametrize("saved", [None, [], {CLAUDE: None}])
+    def test_state_without_a_usable_listing_offers_none(self, saved):
+        state = _state(antigravity_listed_models=saved)
+
+        assert antigravity.chat_models(state) == []
+        assert antigravity.default_model(state) == "system.ai.gemini-4-argon"
+
+
+class TestLaunchOnChatCompletions:
+    """Non-Gemini launches, and Gemini launches on a workspace that also has those models."""
+
+    @pytest.fixture(autouse=True)
+    def _current_agy(self, monkeypatch):
+        monkeypatch.setattr(antigravity, "agent_version", lambda _binary: "1.6.4")
+
+    @staticmethod
+    def _state_with_chat(**extra) -> dict:
+        listed = _listed(
+            claude_opus_5_5=[CHAT], gpt_5_4=[CHAT], gpt_5_4_mini=[CHAT], gpt_6_luna=[CHAT]
+        )
+        return _state(antigravity_listed_models=listed, **extra)
+
+    @pytest.mark.parametrize("name", [GPT, "gpt-5-4"])
+    @pytest.mark.parametrize("forwarded", [False, True])
+    def test_model_runs_on_the_chat_route(self, monkeypatch, name, forwarded):
+        args = ["--model", name] if forwarded else []
+        options = LaunchOptions(user_pinned_model=None if forwarded else name)
+
+        captured = _launch(monkeypatch, self._state_with_chat(), args, options)
+
+        assert captured["argv"] == ["/opt/bin/agy", "--model", GPT]
+        env = captured["env"]
+        assert env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == "openai"
+        assert env["AGY_LLM_GATEWAY_URL"] == "http://127.0.0.1:4321/ai-gateway/mlflow/v1"
+        assert env["AGY_LLM_GATEWAY_MODELS"].split(",") == [GPT, CLAUDE, GPT_MINI]
+        assert captured["proxy"]["allowed_path_prefixes"] == ("/ai-gateway/mlflow/v1/",)
+
+    def test_request_reaches_the_gateway_unchanged(self, monkeypatch):
+        captured = _launch(monkeypatch, self._state_with_chat(), ["--model", CLAUDE])
+        path = "/ai-gateway/mlflow/v1/chat/completions"
+        body = b'{"model": "system.ai.claude-opus-5-5", "tools": []}'
+
+        assert captured["proxy"]["path_rewriter"](path) == path
+        assert captured["proxy"]["body_rewriter"](path, body) == body
+
+    @pytest.mark.parametrize("args", [[], ["--model", "system.ai.gemini-3-8-flash"]])
+    def test_gemini_launch_is_the_same_with_and_without_them(self, monkeypatch, args):
+        with_chat = _launch(monkeypatch, self._state_with_chat(), args)
+        without = _launch(monkeypatch, _state(), args)
+
+        assert with_chat["argv"] == without["argv"]
+        for key in ("URL", "WIRE_PROTOCOL", "MODELS"):
+            assert (
+                with_chat["env"][f"AGY_LLM_GATEWAY_{key}"]
+                == without["env"][f"AGY_LLM_GATEWAY_{key}"]
+            )
+        assert with_chat["env"]["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == "genai"
+
+    def test_unsupported_model_is_refused_with_the_reason(self):
+        with pytest.raises(RuntimeError, match="gpt-6-luna' is not configured: .*Responses API"):
+            antigravity.launch(
+                self._state_with_chat(),
+                ["--model", "system.ai.gpt-6-luna"],
+                options=LaunchOptions(),
+            )
+
+    def test_unknown_model_lists_both_kinds(self):
+        with pytest.raises(RuntimeError, match="is not configured. Available: ") as exc:
+            antigravity.launch(
+                self._state_with_chat(), ["--model", "system.ai.nope"], options=LaunchOptions()
+            )
+
+        assert "gemini-3.8-flash" in str(exc.value)
+        assert CLAUDE in str(exc.value)
+
+    def test_old_antigravity_is_refused_only_for_these_models(self, monkeypatch):
+        monkeypatch.setattr(antigravity, "agent_version", lambda _binary: "1.5.5")
+
+        with pytest.raises(RuntimeError, match="1.5.6 or newer"):
+            antigravity.launch(
+                self._state_with_chat(), ["--model", CLAUDE], options=LaunchOptions()
+            )
+        _launch(monkeypatch, self._state_with_chat(), [])
+
+    def test_provider_launch_offers_only_the_service(self):
+        state = self._state_with_chat(
+            provider_services={"antigravity": "cat.sch.svc"},
+            **{antigravity.PROVIDER_MODEL_STATE_KEY: "gemini-3.1-pro-preview"},
+        )
+
+        with pytest.raises(RuntimeError, match="Available: gemini-3.1-pro-preview\\."):
+            antigravity.launch(state, ["--model", CLAUDE], options=LaunchOptions())
 
 
 class TestEarlyHeadersSetting:

@@ -800,11 +800,14 @@ def configure_shared_state(
         state.pop(SELF_MANAGED_AGENTS_KEY, None)
     if previous_key != key:
         dest_block = load_full_state().get("workspaces", {}).get(key, {})
-        dest_catalog = dest_block.get(copilot_agent.CATALOG_STATE_KEY)
-        if dest_catalog:
-            state[copilot_agent.CATALOG_STATE_KEY] = dest_catalog
-        else:
-            state.pop(copilot_agent.CATALOG_STATE_KEY, None)
+        for catalog_key in (
+            copilot_agent.CATALOG_STATE_KEY,
+            antigravity_agent.LISTED_MODELS_STATE_KEY,
+        ):
+            if dest_catalog := dest_block.get(catalog_key):
+                state[catalog_key] = dest_catalog
+            else:
+                state.pop(catalog_key, None)
     if profile:
         state["profile"] = profile
     else:
@@ -996,6 +999,7 @@ def configure_shared_state(
     # configure must persist that discovered family too.
     want_oss = fetch_all or "opencode" in tools or "kilo" in tools or "codex" in tools
     want_copilot = fetch_all or "copilot" in tools
+    want_antigravity = fetch_all or "antigravity" in tools
 
     claude_reason: str | None = None
     gemini_reason: str | None = None
@@ -1070,6 +1074,11 @@ def configure_shared_state(
                 state["web_search_model"] = web_search_model
         if want_oss:
             state["oss_models"] = oss_models
+        listed = cached_model_service_entries(workspace, token) if want_antigravity else None
+        if listed is not None:
+            state[antigravity_agent.LISTED_MODELS_STATE_KEY] = (
+                antigravity_agent.listed_models_state(listed)
+            )
         if want_copilot and copilot_models is not None:
             state[copilot_agent.CATALOG_STATE_KEY] = copilot_agent.catalog_state(copilot_models)
         elif want_copilot and state.get(copilot_agent.CATALOG_STATE_KEY):
@@ -2199,7 +2208,10 @@ def _status_models(tool: str, state: dict) -> list[str]:
     elif tool in ("claude", "codex", "gemini"):
         models = _model_values(state.get(f"{tool}_models"))
     elif tool == "antigravity":
-        models = list(antigravity_agent.model_catalog(state).values())
+        models = [
+            *antigravity_agent.model_catalog(state).values(),
+            *antigravity_agent.chat_models(state),
+        ]
     elif tool == "pi":
         models = _model_values(state.get("pi_models")) or (
             _model_values(state.get("claude_models"))
@@ -2217,13 +2229,12 @@ def _status_default_model(tool: str, state: dict, models: list[str]) -> str | No
     explicit = state.get(f"{tool}_default_model")
     if isinstance(explicit, str) and explicit:
         return explicit
+    if tool == "antigravity":
+        # A launch starts on Gemini; the list also holds the models `--model` can pick.
+        return antigravity_agent.default_model(state)
     # Claude and Codex deliberately leave the starting model to the agent unless a managed
     # config pins one. The other clients write the first resolved model into their ug config.
-    return (
-        models[0]
-        if models and tool in ("gemini", "opencode", "kilo", "pi", "antigravity")
-        else None
-    )
+    return models[0] if models and tool in ("gemini", "opencode", "kilo", "pi") else None
 
 
 def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
@@ -2274,6 +2285,12 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
         )
         if copilot_models is not None:
             live[copilot_agent.CATALOG_STATE_KEY] = copilot_agent.catalog_state(copilot_models)
+    if "antigravity" in tools:
+        listed = cached_model_service_entries(workspace, token)
+        if listed is not None:
+            live[antigravity_agent.LISTED_MODELS_STATE_KEY] = antigravity_agent.listed_models_state(
+                listed
+            )
     live["_status_model_reasons"] = {
         family: reason or shared_reason for family, reason in reasons.items()
     }
@@ -6708,8 +6725,9 @@ def antigravity_cmd(
         str | None,
         typer.Option(
             "--model",
-            help="Gemini model to launch on: a Databricks model ID (system.ai.gemini-3-8-flash) or "
-            "its Antigravity name (gemini-3.8-flash). Under --provider, selects which of the "
+            help="Model to launch on: a Databricks model ID (system.ai.gemini-3-8-flash, "
+            "system.ai.claude-opus-5-5) or a Gemini model's Antigravity name "
+            "(gemini-3.8-flash). Under --provider, selects which of the "
             "service's target models to use. Pass before any `--` separator.",
         ),
     ] = None,

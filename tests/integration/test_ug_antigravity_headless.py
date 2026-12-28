@@ -49,12 +49,12 @@ def _allow_tools(session, *rules):
     return path, path.read_bytes()
 
 
-def _assert_through_ug_proxy(session):
+def _assert_through_ug_proxy(session, route="gemini/v1beta/models/"):
     """Every model request went to ug's loopback proxy in gateway mode, never to Google."""
     urls = antigravity.requested_urls(session)
     assert urls, "Antigravity logged no model requests"
     assert all(
-        re.match(r"http://127\.0\.0\.1:\d+/ai-gateway/gemini/v1beta/models/", url) for url in urls
+        re.match(rf"http://127\.0\.0\.1:\d+/ai-gateway/{re.escape(route)}", url) for url in urls
     ), urls
     assert antigravity.gateway_authenticated(session)
 
@@ -142,6 +142,29 @@ def test_ug_antigravity_headless_explicit_model(live_session, workspace):
 
     task.assert_headless_answer("antigravity", result)
     assert antigravity.requested_models(session) == {expected}
+
+
+def test_ug_antigravity_headless_non_gemini_model(live_session, workspace):
+    """Scenario: launch a headless task on a discovered model that isn't Gemini with `--model`.
+
+    Expected: Antigravity completes the task with its own `read_file` tool, and every request goes
+    through ug's proxy to the gateway's Chat Completions route. This proves the route Antigravity
+    used, not the gateway's destination.
+    """
+    session = live_session
+    task = FileTask(session)
+    _configure(session, workspace)
+    listed = session.workspace_state().get("antigravity_listed_models") or {}
+    preferred = ("system.ai.claude-haiku-5-5", "system.ai.glm-5-4", "system.ai.claude-opus-5-5")
+    model = next((model for model in preferred if model in listed), "")
+    assert model, f"ug configure listed none of {preferred}: {sorted(listed)}"
+    session.record("model.json", {"model": model})
+
+    result = _ask(session, task.prompt, "--model", model)
+
+    task.assert_headless_answer("antigravity", result)
+    _assert_through_ug_proxy(session, "mlflow/v1/chat/completions")
+    assert_no_bearer_on_disk(session)
 
 
 def test_ug_antigravity_headless_gemini_mps(

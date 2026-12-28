@@ -12,8 +12,10 @@ Antigravity only runs its agent loop (tools, thinking) for model ids it recogniz
 Google's canonical names (`gemini-3.8-flash`), so the CLI is offered those names and the proxy
 rewrites each one back to its Databricks endpoint (`system.ai.gemini-3-8-flash`) in the URL.
 
-Only Gemini models are offered: Antigravity sends no tools for model ids it doesn't know,
-which rules out the gateway's Claude, GPT, and OSS models.
+The gateway's Gemini route serves only Gemini models. The others run on Antigravity's second
+documented wire protocol, `openai` (Chat Completions), against the gateway's MLflow Chat
+Completions route, under their Databricks names and with request bodies unchanged. A session has
+one wire protocol, so the launch model decides which of the two groups the session offers.
 """
 
 from __future__ import annotations
@@ -46,11 +48,12 @@ from ucode.config_io import (
 )
 from ucode.constants import (
     AI_GATEWAY_REQUEST_TAGS_HEADER,
+    API_MLFLOW_CHAT_COMPLETIONS,
     LOOPBACK_HOST,
     MODEL_PROVIDER_SERVICE_HEADER,
 )
 from ucode.custom_oauth import launch_token
-from ucode.databricks import bare_model_name, is_agent_model
+from ucode.databricks import ModelServiceEntry, bare_model_name, is_agent_model
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import get_provider_service, mark_tool_managed, save_state, set_provider_service
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
@@ -76,9 +79,18 @@ UG_AGENTS_SKILLS_DIR = Path.home() / ".agents" / "skills"
 # Gateway mode was added in 1.2.15.
 MINIMUM_AGY_VERSION = (1, 2, 15)
 MINIMUM_AGY_VERSION_TEXT = "1.2.15"
+# 1.5.6 made Antigravity send native tools for every model of the gateway's catalog, not only
+# for the Gemini models it recognizes. Older versions aren't tested with these models.
+MINIMUM_CHAT_AGY_VERSION = (1, 5, 6)
+# State key for the non-Gemini models discovery listed: ``{model: [api types]}``.
+LISTED_MODELS_STATE_KEY = "antigravity_listed_models"
 # State key for the provider-service target a provider launch pins (see `persisted_provider_model`).
 PROVIDER_MODEL_STATE_KEY = "antigravity_provider_model"
 GEMINI_GATEWAY_PATH = "/ai-gateway/gemini/"
+# Antigravity appends `/chat/completions` to a gateway URL that ends in `/v1`.
+CHAT_GATEWAY_PATH = "/ai-gateway/mlflow/v1/"
+WIRE_GENAI = "genai"
+WIRE_OPENAI = "openai"
 # Antigravity abandons and retries a request that gets no response headers within 60 s, and a
 # long-thinking Gemini turn can take longer. If the gateway's headers lag past this many seconds,
 # the proxy answers the stream itself (200 + SSE keepalives). 0 turns it off.
@@ -131,6 +143,19 @@ _PREVIEW_NAMES = {
     "gemini-3-flash": "gemini-3-flash-preview",
     "gemini-3.1-flash-lite": "gemini-3.1-flash-lite-preview",
     "gemini-3.1-pro": "gemini-3.1-pro-preview",
+}
+# Every exception to "a model listed on Chat Completions works". The listing has no field that sets
+# these models apart, so versions and names do. Delete a rule once the model's tool calls work.
+# Gateway gap: on Chat Completions, GPT 5.6 and later answer 400 to tools with their default
+# reasoning, and the gateway doesn't serve those calls through the Responses API instead.
+_GPT_VERSION = re.compile(r"^gpt-(\d+)(?:[.-](\d{1,2})(?!\d))?")
+_FIRST_GPT_WITHOUT_CHAT_TOOLS = (5, 6)
+_NO_CHAT_TOOLS = {
+    # Gateway gap, 400: "array types do not support maxItems", which Antigravity's tool schemas use.
+    "gemma-3-": "it rejects the format of Antigravity's tools",
+    # These accept the tools, but failed a small file-editing task three times out of three.
+    "llama-4-": "it doesn't use Antigravity's tools correctly",
+    "meta-llama-3-1-": "it doesn't use Antigravity's tools correctly",
 }
 _DOTTED_VERSION = re.compile(r"(?<=\d)-(?=\d)")
 _MODEL_PATH = re.compile(r"^(?P<prefix>/ai-gateway/gemini/v1beta/models/)(?P<model>[^/:?]+)")
@@ -222,6 +247,79 @@ def model_catalog(state: dict, provider: str | None = None) -> dict[str, str]:
     return catalog
 
 
+def listed_models_state(entries: Iterable[ModelServiceEntry]) -> dict[str, list[str]]:
+    """What discovery saves for the non-Gemini models: their advertised API types.
+
+    The facts are saved rather than the verdict, so a refused model can be explained."""
+    return {
+        entry.id: list(entry.api_types)
+        for entry in entries
+        if "gemini-" not in entry.id and is_agent_model(entry.id)
+    }
+
+
+def chat_exclusion_reason(model: str, api_types: Iterable[str]) -> str | None:
+    """Why Antigravity can't use a non-Gemini ``model``, or None when it can."""
+    name = bare_model_name(model) or model
+    gpt = _GPT_VERSION.match(name)
+    if gpt and (int(gpt[1]), int(gpt[2] or 0)) >= _FIRST_GPT_WITHOUT_CHAT_TOOLS:
+        return (
+            "GPT 5.6 and later use tools only through the Responses API, "
+            "which Antigravity CLI doesn't support"
+        )
+    for prefix, reason in _NO_CHAT_TOOLS.items():
+        if name.startswith(prefix):
+            return reason
+    if API_MLFLOW_CHAT_COMPLETIONS not in api_types:
+        return "it isn't served through Chat Completions"
+    return None
+
+
+def _listed_models(state: dict) -> dict[str, list[str]]:
+    saved = state.get(LISTED_MODELS_STATE_KEY)
+    if not isinstance(saved, dict):
+        return {}
+    return {model: types for model, types in saved.items() if isinstance(types, list)}
+
+
+def chat_models(state: dict) -> list[str]:
+    """The discovered non-Gemini models Antigravity can use, through Chat Completions."""
+    return [
+        model
+        for model, api_types in _listed_models(state).items()
+        if chat_exclusion_reason(model, api_types) is None
+    ]
+
+
+def _resolve_chat_model(requested: str, state: dict) -> str | None:
+    """The non-Gemini model a `--model` value (Databricks id or bare name) selects.
+
+    None when it names no discovered non-Gemini model; RuntimeError when it names one that
+    Antigravity can't use. Names match exactly: `gpt-5-4-mini` is a model, not a `gpt-5-4` tier."""
+    for model, api_types in _listed_models(state).items():
+        if requested not in (model, bare_model_name(model)):
+            continue
+        reason = chat_exclusion_reason(model, api_types)
+        if reason is not None:
+            raise RuntimeError(
+                f"Antigravity model '{requested}' is not configured: {reason}. "
+                "Pick another model with `--model`."
+            )
+        return model
+    return None
+
+
+def _require_chat_version() -> None:
+    installed = _version()
+    parsed = _parse_version(installed)
+    if parsed is not None and parsed < MINIMUM_CHAT_AGY_VERSION:
+        needed = ".".join(map(str, MINIMUM_CHAT_AGY_VERSION))
+        raise RuntimeError(
+            f"Antigravity CLI {installed} is too old for models other than Gemini, which need "
+            f"{needed} or newer. Update it with `agy update`."
+        )
+
+
 def default_model(state: dict) -> str | None:
     """The Databricks model `ug antigravity` starts on: the newest discovered Gemini model."""
     return next(iter(model_catalog(state).values()), None)
@@ -235,9 +333,13 @@ def persisted_provider_model(state: dict) -> str | None:
     return model if isinstance(model, str) and model else None
 
 
-def _resolve_launch_model(model: str, catalog: dict[str, str]) -> str:
+def _resolve_launch_model(
+    model: str, catalog: dict[str, str], other_models: Iterable[str] = ()
+) -> str:
     """Map a `--model` value (Databricks id, Antigravity name, or a variant such as
-    ``gemini-3.8-flash-high``) to the name Antigravity is launched with."""
+    ``gemini-3.8-flash-high``) to the name Antigravity is launched with.
+
+    ``other_models`` are listed as available too when ``model`` matches nothing."""
     if model in catalog:
         return model
     for agy_name, gateway_model in catalog.items():
@@ -245,7 +347,7 @@ def _resolve_launch_model(model: str, catalog: dict[str, str]) -> str:
             return agy_name
     if _catalog_name(model, catalog) is not None:
         return model
-    available = ", ".join(catalog) or "none"
+    available = ", ".join([*catalog, *other_models]) or "none"
     raise RuntimeError(
         f"Antigravity model '{model}' is not configured. Available: {available}. "
         "Run `ug configure --agent antigravity` to rediscover models."
@@ -404,14 +506,16 @@ def proxy_headers(provider: str | None) -> dict[str, str]:
     return headers
 
 
-def build_runtime_env(proxy_url: str, session_secret: str, models: list[str]) -> dict[str, str]:
+def build_runtime_env(
+    proxy_url: str, session_secret: str, models: list[str], wire_protocol: str = WIRE_GENAI
+) -> dict[str, str]:
     env = os.environ.copy()
     # The CA/header overrides target an organization's own gateway, not ug's loopback proxy.
     for key in ("AGY_LLM_GATEWAY_CA_CERT", "AGY_LLM_GATEWAY_HEADERS"):
         env.pop(key, None)
     env["AGY_LLM_GATEWAY_URL"] = proxy_url
     env["AGY_LLM_GATEWAY_API_KEY"] = session_secret
-    env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] = "genai"
+    env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] = wire_protocol
     env["AGY_LLM_GATEWAY_MODELS"] = ",".join(models)
     return env
 
@@ -508,16 +612,24 @@ def _with_model_arg(tool_args: list[str], model: str) -> list[str]:
 
 def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
     provider = get_provider_service(state, "antigravity")
-    catalog = model_catalog(state, provider)
+    requested = explicit_model_arg_value(tool_args) or options.user_pinned_model
+    chat_model = _resolve_chat_model(requested, state) if requested and not provider else None
+    others = [] if provider else chat_models(state)
+    if chat_model:
+        _require_chat_version()
+        catalog = {model: model for model in others}
+    else:
+        catalog = model_catalog(state, provider)
     if not catalog:
         raise RuntimeError(
             "No Gemini model is available for Antigravity CLI on this workspace. "
             "Run `ug configure --agent antigravity` to rediscover models."
         )
-    requested = explicit_model_arg_value(tool_args) or options.user_pinned_model
-    selected = _resolve_launch_model(requested, catalog) if requested else None
+    selected = chat_model
+    if requested and selected is None:
+        selected = _resolve_launch_model(requested, catalog, others)
     default = persisted_provider_model(state) if provider else default_model(state)
-    start = _catalog_name(selected, catalog) if selected else None
+    start = chat_model or (_catalog_name(selected, catalog) if selected else None)
     if start is None and default:
         start = _catalog_name(_resolve_launch_model(default, catalog), catalog)
     models = list(dict.fromkeys([*([start] if start else []), *catalog]))
@@ -528,6 +640,7 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
 
     workspace = state["workspace"]
     session_secret = secrets.token_urlsafe(32)
+    gateway_path = CHAT_GATEWAY_PATH if chat_model else GEMINI_GATEWAY_PATH
     server, cache, client = gateway_proxy.start_gateway_auth_proxy(
         workspace,
         _token_provider(state),
@@ -535,7 +648,7 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
         added_headers=proxy_headers(provider),
         sign_in_hint=f"Run `databricks auth login --host {workspace}`, then restart `ug antigravity`.",
         on_refresh_failure=_log_proxy_failure,
-        allowed_path_prefixes=(GEMINI_GATEWAY_PATH,),
+        allowed_path_prefixes=(gateway_path,),
         path_rewriter=lambda path: rewrite_model_path(path, catalog),
         body_rewriter=rewrite_request_body,
         early_headers_after_s=early_headers_after_s(),
@@ -544,8 +657,9 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         port = server.server_address[1]
-        proxy_url = f"http://{LOOPBACK_HOST}:{port}{GEMINI_GATEWAY_PATH.rstrip('/')}"
-        env = build_runtime_env(proxy_url, session_secret, models)
+        proxy_url = f"http://{LOOPBACK_HOST}:{port}{gateway_path.rstrip('/')}"
+        wire_protocol = WIRE_OPENAI if chat_model else WIRE_GENAI
+        env = build_runtime_env(proxy_url, session_secret, models, wire_protocol)
         launch_model = selected or start
         if launch_model and not _is_subcommand(tool_args):
             tool_args = _with_model_arg(

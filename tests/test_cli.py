@@ -12225,6 +12225,80 @@ class TestConfigureSharedStateCopilotCatalog:
         assert state["copilot_catalog"] == own
 
 
+class TestConfigureSharedStateAntigravityListing:
+    """Antigravity's non-Gemini models come from the model-services listing."""
+
+    WS = "https://antigravity.databricks.com"
+    KEY = "antigravity_listed_models"
+    CHAT = "mlflow/v1/chat/completions"
+    CLAUDE = "system.ai.claude-opus-5-5"
+
+    def _stub(self, monkeypatch, *, listed, previous=None, dest=None):
+        TestConfigureSharedStateSkipDiscovery._stub(monkeypatch)
+        monkeypatch.setattr(
+            cli_mod, "load_state", lambda: {"workspace": self.WS, **(previous or {})}
+        )
+        monkeypatch.setattr(
+            cli_mod, "load_full_state", lambda: {"workspaces": {self.WS: dest or {}}}
+        )
+        if listed is not None:
+            db_mod._MODEL_SERVICES_CACHE[(self.WS, "token")] = [
+                db_mod.ModelServiceEntry(model, (self.CHAT,)) for model in listed
+            ]
+        gemini = ["system.ai.gemini-3-8-flash"]
+        monkeypatch.setattr(
+            cli_mod, "discover_model_services", lambda w, t: ({}, [], gemini, [], None)
+        )
+        monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
+        monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], None))
+
+    def test_configure_saves_the_listed_models(self, monkeypatch):
+        self._stub(monkeypatch, listed=[self.CLAUDE, "system.ai.gemini-3-8-flash"])
+
+        state = cli_mod.configure_shared_state(self.WS, tools=["antigravity"])
+
+        assert state[self.KEY] == {self.CLAUDE: [self.CHAT]}
+
+    def test_failed_listing_keeps_the_saved_models(self, monkeypatch):
+        saved = {self.CLAUDE: [self.CHAT]}
+        self._stub(monkeypatch, listed=None, previous={self.KEY: saved})
+
+        state = cli_mod.configure_shared_state(self.WS, tools=["antigravity"])
+
+        assert state[self.KEY] == saved
+
+    @pytest.mark.parametrize("own", [None, {"system.ai.glm-5-4": ["mlflow/v1/chat/completions"]}])
+    def test_workspace_switch_never_keeps_the_other_workspace_models(self, monkeypatch, own):
+        self._stub(
+            monkeypatch,
+            listed=None,
+            previous={
+                "workspace": "https://other.databricks.com",
+                self.KEY: {self.CLAUDE: [self.CHAT]},
+            },
+            dest={self.KEY: own} if own else None,
+        )
+
+        state = cli_mod.configure_shared_state(self.WS, tools=["antigravity"])
+
+        assert state.get(self.KEY) == own
+
+    def test_live_status_lists_them_and_still_starts_on_gemini(self, monkeypatch):
+        self._stub(monkeypatch, listed=[self.CLAUDE])
+
+        state, freshness = cli_mod._live_status_model_state(
+            {"workspace": self.WS, "profile": "DEFAULT"}, {"antigravity"}
+        )
+        models = cli_mod._status_models("antigravity", state)
+
+        assert freshness == "live"
+        assert models == ["system.ai.gemini-3-8-flash", self.CLAUDE]
+        assert (
+            cli_mod._status_default_model("antigravity", state, models)
+            == "system.ai.gemini-3-8-flash"
+        )
+
+
 class TestConfigureSharedStateSkipPreflight:
     """With skip_preflight (--skip-preflight), a prior configure is trusted:
     no auth login, token fetch, gateway probe, or model discovery runs — but the

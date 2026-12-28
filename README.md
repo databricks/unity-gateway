@@ -144,8 +144,16 @@ and reports a later gateway error as an in-stream `error` event. Set
 `--provider` routes through a Gemini Enterprise Model Provider Service, as with
 `ug gemini`; choosing External Models in `ug configure` saves one. When the service declares
 several models, configure starts on the newest; when it serves any model without declaring
-one, configure asks which to start on. `--model` picks another at launch. Claude, GPT, and open-source models aren't offered, because Antigravity runs
-tools only for models it recognizes. `ug` installs the CLI with Google's installer when it
+one, configure asks which to start on. `--model` picks another at launch.
+
+`ug antigravity --model system.ai.claude-opus-5-5` starts a session on a model that isn't Gemini.
+It works for the workspace's Claude, GPT (up to 5.5), and other models served through Chat
+Completions, and needs Antigravity CLI 1.5.6 or later. A session uses one protocol, so `/model`
+switches between these models or between Gemini models, not from one group to the other, and
+`agy acp` (JetBrains and Zed) works with Gemini models only. GPT 5.6 and later, Gemma 3,
+Llama 4, and Llama 3.1 are refused with the reason, because their tool calls fail there.
+
+`ug` installs the CLI with Google's installer when it
 is missing (macOS and Linux). On a workspace with a managed config, which can't enable
 Antigravity yet, run `ug agents add antigravity` to use it self-managed.
 
