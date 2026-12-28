@@ -558,10 +558,12 @@ def test_agent_configs_rejects_a_duplicate_agent():
 
 def _catalog_workspace(pages):
     calls = []
+    # A parametrized list is shared by a test's reruns, so consume a copy.
+    remaining = list(pages)
 
     def do(method, path, headers, query):
         calls.append((path, dict(headers), dict(query)))
-        return pages.pop(0)
+        return remaining.pop(0)
 
     workspace = SimpleNamespace(client=SimpleNamespace(api_client=SimpleNamespace(do=do)))
     return workspace, calls
