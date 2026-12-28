@@ -471,6 +471,11 @@ def clear_state() -> None:
     full.pop(TRUST_STORE_STATE_KEY, None)
     full.pop(CLAUDE_AUTO_REVERT_TARGETS_KEY, None)
     full.pop(USER_MCP_DELIVERY_KEY, None)
+    # Every workspace shares the agent configs that revert just restored. A record left behind would
+    # let a later revert delete the user's own file.
+    for block in full.get("workspaces", {}).values():
+        if isinstance(block, dict):
+            block.pop("managed_configs", None)
     key = current_workspace_key(full)
     if key:
         workspaces = full.get("workspaces", {})
@@ -539,22 +544,6 @@ def remove_self_managed_agent(state: dict, tool: str) -> dict:
         else:
             state.pop(SELF_MANAGED_AGENTS_KEY, None)
     return state
-
-
-def is_tool_managed(state: dict, tool: str) -> bool:
-    """True once configure has written ucode's config for ``tool``.
-
-    Used to distinguish a config file the user owned before ucode ran from one
-    ucode itself generated: only the former is backup-worthy, because revert
-    restores a backup in place instead of deleting ucode's generated file. The file is shared by
-    every workspace, so one configured for another workspace counts too.
-    """
-    blocks = load_full_state().get("workspaces", {}).values()
-    return any(
-        bool((block.get("managed_configs") or {}).get(tool))
-        for block in (state, *blocks)
-        if isinstance(block, dict)
-    )
 
 
 def mark_tool_managed(state: dict, tool: str, managed_keys: list) -> dict:

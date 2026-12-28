@@ -15,7 +15,7 @@ from ucode.agents import claude, codex, copilot, gemini, kilo, opencode, pi
 from ucode.config_io import parse_dotenv, write_dotenv
 from ucode.databricks import build_mcp_proxy_argv
 from ucode.mcp import McpRevertResult
-from ucode.state import is_tool_managed, load_state, mark_tool_managed, save_state
+from ucode.state import load_state, save_state, set_current_workspace
 
 WS = "https://example.databricks.com"
 OTHER_WS = "https://other.example.com"
@@ -232,11 +232,83 @@ def test_files_that_hold_a_token_are_private(tool):
     assert {stat.S_IMODE(path.stat().st_mode) for path in (config, backup)} == {0o600}
 
 
-def test_a_config_managed_for_another_workspace_is_not_the_users():
-    save_state(mark_tool_managed({"workspace": WS}, "claude", []))
+# Agents whose config file ug and the user share without a record of whose entry is whose.
+OWN_FILE_AGENTS = {
+    "claude": (claude, '{"env": {"MINE": "1"}}'),
+    "codex": (codex, 'model_reasoning_summary = "none"\n'),
+    "copilot": (copilot, 'MINE="1"\n'),
+}
 
-    assert is_tool_managed({"workspace": OTHER_WS}, "claude")
-    assert not is_tool_managed({"workspace": OTHER_WS}, "codex")
+
+def launch(tool, workspace):
+    """Write the agent's config as a launch on ``workspace`` does, with that workspace's state."""
+    set_current_workspace(workspace)
+    state = {**load_state(), **STATE, "workspace": workspace}
+    if tool in AGENTS:
+        AGENTS[tool].write_tool_config(
+            state, MODEL.get(tool, "system.ai.claude-opus-5-6"), token="t"
+        )
+    elif tool == "claude":
+        claude.write_tool_config(state, "system.ai.claude-opus-5-6")
+    else:
+        OWN_FILE_AGENTS[tool][0].write_tool_config(state, None)
+
+
+@pytest.mark.parametrize("last", [WS, OTHER_WS])
+@pytest.mark.parametrize("tool", [*AGENTS, *OWN_FILE_AGENTS])
+def test_the_users_file_survives_reverts_across_two_workspaces(tool, last):
+    config, backup = paths(tool)
+    if tool in AGENTS:
+        save(tool, BEFORE[tool])
+    else:
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(OWN_FILE_AGENTS[tool][1])
+    original = config.read_text()
+
+    for workspaces in ((WS, OTHER_WS), (last,)):
+        for workspace in workspaces:
+            launch(tool, workspace)
+        assert config.read_text() != original
+        revert()
+        assert config.read_text() == original
+        assert not backup.exists()
+
+    set_current_workspace(WS)
+    revert()  # Nothing of ug's is left, so this one has nothing to undo.
+    assert config.read_text() == original
+
+
+@pytest.mark.parametrize("tool", [*AGENTS, *OWN_FILE_AGENTS])
+def test_a_new_users_file_is_removed_after_two_workspaces(tool):
+    config, backup = paths(tool)
+    launch(tool, OTHER_WS)
+    launch(tool, WS)
+    launch(tool, OTHER_WS)
+
+    revert()
+
+    assert not config.exists() and not backup.exists()
+
+
+@pytest.mark.parametrize("tool", OWN_FILE_AGENTS)
+def test_a_file_only_another_workspace_configured_is_removed(tool):
+    launch(tool, OTHER_WS)
+    set_current_workspace(WS)
+
+    revert()
+
+    assert not paths(tool)[0].exists()
+
+
+def test_codex_settings_for_a_subscription_sign_in_are_ugs():
+    config, backup = paths("codex")
+    config.parent.mkdir(parents=True, exist_ok=True)
+    for path in (config, backup):
+        path.write_text('model_provider = "DatabricksRelay"\n')
+
+    revert()
+
+    assert not config.exists() and not backup.exists()
 
 
 @pytest.mark.parametrize(

@@ -55,6 +55,7 @@ from ucode.config_io import (
     backup_existing_file,
     is_dry_run,
     parse_dotenv,
+    prepare_own_file_revert,
     read_json_safe,
     write_dotenv,
     write_json_file,
@@ -94,7 +95,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
     release_file_lock,
 )
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
-from ucode.state import is_tool_managed, load_state, mark_tool_managed, save_state
+from ucode.state import load_state, mark_tool_managed, save_state
 from ucode.string_utils import model_picker_label
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ui import print_err, print_warning
@@ -1221,16 +1222,17 @@ def scrub_stored_credentials() -> None:
         write_dotenv(COPILOT_ENV_PATH, existing)
 
 
+def _is_ugs_file(path: Path) -> bool:
+    return parse_dotenv(path).get("COPILOT_OFFLINE") == "true"
+
+
 def prepare_config_revert() -> None:
-    """Drop a backup of ug's own env file, which an earlier ug saved after a workspace switch."""
-    if parse_dotenv(COPILOT_BACKUP_PATH).get("COPILOT_OFFLINE") == "true":
-        COPILOT_BACKUP_PATH.unlink()
+    prepare_own_file_revert(COPILOT_ENV_PATH, COPILOT_BACKUP_PATH, _is_ugs_file)
 
 
 def write_tool_config(state: dict, model: str | None) -> dict:
     scrub_stored_credentials()
-    if not is_tool_managed(state, "copilot"):
-        backup_existing_file(COPILOT_ENV_PATH, COPILOT_BACKUP_PATH)
+    backup_existing_file(COPILOT_ENV_PATH, COPILOT_BACKUP_PATH, has_ug_entries=_is_ugs_file)
     existing = parse_dotenv(COPILOT_ENV_PATH)
     for key in LEGACY_ENV_KEYS:
         existing.pop(key, None)

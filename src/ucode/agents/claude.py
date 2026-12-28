@@ -35,6 +35,7 @@ from ucode.config_io import (
     deep_merge_dict,
     ensure_parent_dir,
     is_dry_run,
+    prepare_own_file_revert,
     prune_key_paths,
     read_json_safe,
     write_json_file,
@@ -154,7 +155,6 @@ from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import (
     CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY,
     MANAGED_OVERLAY_KEY,
-    is_tool_managed,
     mark_tool_managed,
     save_state,
 )
@@ -2074,11 +2074,13 @@ def _relay_blocking_managed_settings(state: dict) -> list[str]:
         return []
 
 
+def _is_ugs_file(path: Path) -> bool:
+    env = read_json_safe(path).get("env")
+    return isinstance(env, dict) and bool(env.get("CLAUDE_CODE_USE_GATEWAY"))
+
+
 def prepare_config_revert() -> None:
-    """Drop a backup of ug's own settings, which an earlier ug saved after a workspace switch."""
-    env = read_json_safe(CLAUDE_BACKUP_PATH).get("env")
-    if isinstance(env, dict) and env.get("CLAUDE_CODE_USE_GATEWAY"):
-        CLAUDE_BACKUP_PATH.unlink()
+    prepare_own_file_revert(CLAUDE_SETTINGS_PATH, CLAUDE_BACKUP_PATH, _is_ugs_file)
 
 
 def write_tool_config(
@@ -2108,11 +2110,9 @@ def write_tool_config(
         state.pop("relayed_proxy_port", None)
     else:
         state.pop("claude_relay_fixed_port", None)
-    # Back up only a file that predates ucode's management of the tool. A
-    # re-configure would otherwise snapshot ucode's own generated file, and
-    # revert would restore that snapshot instead of deleting the file.
-    if not is_tool_managed(state, "claude"):
-        backup_existing_file(CLAUDE_SETTINGS_PATH, CLAUDE_BACKUP_PATH)
+    # Back up only the user's own file. Judge by its content: the file is shared by every workspace,
+    # and a saved record for one of them can be older than the last revert.
+    backup_existing_file(CLAUDE_SETTINGS_PATH, CLAUDE_BACKUP_PATH, has_ug_entries=_is_ugs_file)
     # A managed config makes ug authoritative over the whole custom-header value, so it is
     # overwritten wholesale; without one, preserve the developer's own pre-existing headers. Reuses
     # the managed config `ug configure` saved (no network round trip unless none is saved yet).

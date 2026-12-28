@@ -192,6 +192,19 @@ def prepare_revert(
         raise RuntimeError(f"Failed to prepare {config_path} for revert") from exc
 
 
+def prepare_own_file_revert(
+    config_path: Path, backup_path: Path, is_ugs: Callable[[Path], bool]
+) -> None:
+    """Never restore a backup of ug's own file, and remove that file when the user had none."""
+    try:
+        if is_ugs(backup_path):
+            backup_path.unlink()
+        if not backup_path.exists() and is_ugs(config_path):
+            config_path.unlink()
+    except OSError as exc:
+        raise RuntimeError(f"Failed to prepare {config_path} for revert") from exc
+
+
 def restore_file(config_path: Path, backup_path: Path, managed: bool) -> bool:
     try:
         if backup_path.exists():
