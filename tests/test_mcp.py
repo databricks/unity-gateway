@@ -6142,6 +6142,16 @@ class TestDiscoverySkipsPermissionErrors:
         out = capsys.readouterr().out
         assert "network down" in out
 
+    def test_discover_mcp_source_skips_error_text_with_a_stray_closing_tag(self, capsys):
+        # Rich raised MarkupError on the `[/x]` here, so the skip warning ended discovery.
+        def boom():
+            raise RuntimeError("HTTP 500 [/x]")
+
+        assert mcp._discover_mcp_source("MCP services", boom) == []
+        out = capsys.readouterr().out
+        assert "Skipped MCP services" in out
+        assert "HTTP 500 [/x]" in out
+
     def test_discover_mcp_source_reraises_invalid_token(self):
         # A rejected token is a blocker, not a skippable source: it must propagate
         # (AIGTWY-4843) instead of being swallowed like a permission/transient error.

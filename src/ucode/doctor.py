@@ -43,6 +43,7 @@ from ucode.ui import (
     print_note,
     print_success,
     print_warning,
+    printable,
     prompt_yes_no_default,
     spinner,
     status_badge,
@@ -368,7 +369,7 @@ def doctor() -> int:
     for check in checks:
         (glyph, fallback), kind = _BADGES[check.status]
         badge = status_badge(encodable_glyph(glyph, fallback), kind)
-        console.print(f"  {badge} {label(check.name)}: {check.detail}")
+        console.print(f"  {badge} {label(check.name)}: {printable(check.detail)}")
         if check.status in ("warn", "error"):
             problems += 1
         if check.suggestion is None:

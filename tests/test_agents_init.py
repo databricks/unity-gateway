@@ -1960,3 +1960,20 @@ class TestAntigravityDispatch:
 
         with pytest.raises(RuntimeError, match="antigravity.google/cli/install.sh"):
             agents_mod.ensure_tool_binary_available("antigravity")
+
+
+class TestCopilotSeatRelayWarning:
+    def test_failed_provider_lookup_with_stray_closing_tag_is_skipped_with_its_text(
+        self, monkeypatch, capsys
+    ):
+        # The lookup error's `[/x]` used to make the skip warning raise MarkupError.
+        def lookup_fails(state, provider_service, **kwargs):
+            raise RuntimeError("HTTP 500 [/x]")
+
+        monkeypatch.setattr(agents_mod.copilot, "uses_seat_relay", lookup_fails)
+
+        agents_mod.configure_copilot_seat_relay({}, provider="main.default.copilot")
+
+        out = capsys.readouterr().out
+        assert "Skipped ug's GitHub Copilot seat relay" in out
+        assert "HTTP 500 [/x]" in out

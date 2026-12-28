@@ -402,6 +402,14 @@ class TestDoctorFlow:
             doctor()
         prompt.assert_not_called()
 
+    def test_check_detail_with_a_stray_closing_tag_is_printed(self, capsys):
+        # The detail is server or exception text; a `[/x]` in it used to raise MarkupError.
+        check = Check("thing", "ok", "HTTP 500 [/x]", None)
+        with self._only([check]):
+            rc = doctor()
+        assert rc == 0
+        assert "HTTP 500 [/x]" in capsys.readouterr().out
+
 
 class TestLegacyEncodingOutput:
     def test_cp1252_console_renders_ascii_badges_instead_of_raising(self):

@@ -19,7 +19,9 @@ from prompt_toolkit.layout.dimension import Dimension
 from questionary.constants import INDICATOR_SELECTED, INDICATOR_UNSELECTED
 from questionary.prompts.common import InquirerControl
 from rich.console import Console
+from rich.errors import MarkupError
 from rich.markup import escape
+from rich.markup import render as render_markup
 from rich.panel import Panel
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn
 
@@ -143,24 +145,37 @@ def is_low_verbosity() -> bool:
     return _verbosity == "low"
 
 
+def printable(text: str) -> str:
+    """`text` as it is when Rich can render its markup, otherwise escaped.
+
+    Messages often include a server's or an exception's text. A stray closing tag there, such as
+    ``[/x]``, makes Rich raise, which would end the command that was only reporting a problem.
+    """
+    try:
+        render_markup(text)
+    except MarkupError:
+        return escape(text)
+    return text
+
+
 def print_section(title: str) -> None:
     if is_quiet_startup():
         return
     console.print()
-    console.print(Panel(title, style="bold blue", expand=False))
+    console.print(Panel(printable(title), style="bold blue", expand=False))
 
 
 def print_heading(text: str) -> None:
     if is_quiet_startup():
         return
     console.print()
-    console.print(f"[bold]{text}[/bold]")
+    console.print(f"[bold]{printable(text)}[/bold]")
 
 
 def print_kv(key: str, val: str) -> None:
     if is_quiet_startup():
         return
-    console.print(f"  [bold]{key}:[/bold] [cyan]{val}[/cyan]")
+    console.print(f"  [bold]{printable(key)}:[/bold] [cyan]{printable(val)}[/cyan]")
 
 
 def kv_line(key: str, val: str) -> str:
@@ -184,7 +199,9 @@ def print_panel(title: str, lines: list[str]) -> None:
     if is_quiet_startup():
         return
     console.print()
-    console.print(Panel("\n".join(lines), title=title, style="blue", expand=False))
+    console.print(
+        Panel(printable("\n".join(lines)), title=printable(title), style="blue", expand=False)
+    )
 
 
 def print_warning_panel(message: str, *, title: str = "Warning") -> None:
@@ -196,14 +213,19 @@ def print_warning_panel(message: str, *, title: str = "Warning") -> None:
     """
     console.print()
     console.print(
-        Panel(f"[bold yellow]![/bold yellow] {message}", title=title, style="yellow", expand=False)
+        Panel(
+            f"[bold yellow]![/bold yellow] {printable(message)}",
+            title=printable(title),
+            style="yellow",
+            expand=False,
+        )
     )
 
 
 def print_note(text: str) -> None:
     if is_quiet_startup():
         return
-    console.print(f"[dim]•[/dim] {text}")
+    console.print(f"[dim]•[/dim] {printable(text)}")
 
 
 def print_important(text: str, *, stderr: bool = False) -> None:
@@ -225,20 +247,20 @@ def encodable_glyph(glyph: str, fallback: str) -> str:
 def print_success(message: str) -> None:
     if is_quiet_startup():
         return
-    console.print(f"[bold green]{encodable_glyph('✔', '+')}[/bold green] {message}")
+    console.print(f"[bold green]{encodable_glyph('✔', '+')}[/bold green] {printable(message)}")
 
 
 def print_warning(message: str) -> None:
-    console.print(f"[bold yellow]![/bold yellow] {message}")
+    console.print(f"[bold yellow]![/bold yellow] {printable(message)}")
 
 
 def print_warning_err(message: str) -> None:
     """``print_warning`` on stderr, for when stdout is a machine-read stream."""
-    err_console.print(f"[bold yellow]![/bold yellow] {message}")
+    err_console.print(f"[bold yellow]![/bold yellow] {printable(message)}")
 
 
 def print_err(message: str) -> None:
-    err_console.print(f"[bold red]ERROR[/bold red] {message}")
+    err_console.print(f"[bold red]ERROR[/bold red] {printable(message)}")
 
 
 def heading(text: str) -> str:
