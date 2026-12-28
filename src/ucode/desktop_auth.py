@@ -25,6 +25,7 @@ from ucode.databricks import (
     databricks_cli_path,
     external_bearer_configured,
     get_databricks_token,
+    token_refresh_lock,
 )
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import (
@@ -276,16 +277,19 @@ def _fetch_token(
     ]
     if force_refresh:
         command.append("--force-refresh")
+    started = time.monotonic()
     try:
-        result = subprocess_cross_os.run(
-            command,
-            check=False,
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            env=build_databricks_cli_env(host, profile),
-            timeout=timeout,
-        )
+        # Waiting at most half the budget leaves the CLI a slice if the wait times out.
+        with token_refresh_lock(host, profile, budget=timeout / 2):
+            result = subprocess_cross_os.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                env=build_databricks_cli_env(host, profile),
+                timeout=max(timeout - (time.monotonic() - started), 0),
+            )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise _subprocess_error(exc) from None
     return _read_token(result)

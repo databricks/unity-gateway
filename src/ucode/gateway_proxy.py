@@ -83,9 +83,10 @@ UPSTREAM_CONNECT_ATTEMPTS = 3
 UPSTREAM_CONNECT_RETRY_BACKOFF_S = 0.5
 
 
-# Refresh once the token has less than this many seconds of life left. Databricks
-# access tokens live ~1h; a 10-min buffer leaves ample headroom for a retry.
-_REFRESH_BUFFER_S = 600
+# Refresh once the token has less than this many seconds of life left. It must stay below
+# databricks' token memo margin, so a lookup inside the buffer misses the memo and reaches the
+# CLI refresh instead of getting back the same near-expiry token.
+_REFRESH_BUFFER_S = 240
 # How often the background thread re-checks freshness. Cheap: it only shells out
 # to the CLI when actually within the buffer, otherwise it's a bare clock compare.
 _REFRESHER_POLL_S = 120
@@ -159,14 +160,13 @@ class TokenCache:
         self,
         token_provider: Callable[[bool], str],
         *,
-        force_refresh_near_expiry: bool = False,
+        force_initial_refresh: bool = False,
         on_refresh_failure: Callable[[BaseException], None] = log_token_refresh_failure,
     ) -> None:
         # token_provider(force_refresh) mints a fresh token from the same source the
         # client agent uses, so the proxy authenticates as the same principal (e.g.
         # a per-user custom-OAuth token, not the default CLI profile).
         self._token_provider = token_provider
-        self._force_refresh_near_expiry = force_refresh_near_expiry
         # Agents that own the terminal (a TUI) need failures kept off stderr.
         self._on_refresh_failure = on_refresh_failure
         self._state_lock = threading.Lock()  # guards _token / _expiry (brief)
@@ -177,7 +177,7 @@ class TokenCache:
         self._generation = 0
         # Preserve the existing non-forced relayed-auth fetch. Gateway discovery
         # opts into a forced fetch so its static client token starts with a full TTL.
-        self._refresh(force=force_refresh_near_expiry)
+        self._refresh(force=force_initial_refresh)
 
     def _refresh(self, *, force: bool) -> None:
         """Mint a token and record its expiry."""
@@ -201,7 +201,7 @@ class TokenCache:
             if self._fresh_enough():  # another thread refreshed while we waited
                 return
             try:
-                self._refresh(force=self._force_refresh_near_expiry)
+                self._refresh(force=False)
             except RuntimeError as exc:
                 # Keep serving the current token; a request that then 401s triggers
                 # a forced refresh + retry (see _ProxyHandler._handle).
@@ -1168,7 +1168,7 @@ def _start_proxy(
     upstream_path: str,
     token_header: str,
     handler_type: type[_ProxyHandler],
-    force_refresh_near_expiry: bool,
+    force_initial_refresh: bool,
     fallback_on_bind_error: bool = True,
     handler_attrs: Mapping[str, object] | None = None,
     metrics_proxy_mode: str = "gateway_auth",
@@ -1193,7 +1193,7 @@ def _start_proxy(
     upstream_base = f"{workspace.rstrip('/')}/{upstream_path.lstrip('/')}"
     cache = TokenCache(
         token_provider,
-        force_refresh_near_expiry=force_refresh_near_expiry,
+        force_initial_refresh=force_initial_refresh,
         on_refresh_failure=on_refresh_failure,
     )
     # One pooled, keep-alive client shared across handler threads: reuses TCP+TLS
@@ -1292,7 +1292,7 @@ def start_relay_proxy(
         upstream_path=upstream_path,
         token_header=AI_GATEWAY_TOKEN_HEADER,
         handler_type=handler_type,
-        force_refresh_near_expiry=False,
+        force_initial_refresh=False,
         fallback_on_bind_error=fallback_on_bind_error,
         handler_attrs=handler_attrs,
         metrics_proxy_mode="relay",
@@ -1316,7 +1316,7 @@ def start_otel_proxy(
         metrics_proxy_mode="otel",
         token_header=AUTHORIZATION_HEADER,
         handler_type=_OtelProxyHandler,
-        force_refresh_near_expiry=True,
+        force_initial_refresh=True,
         fallback_on_bind_error=False,
         bind=bind,
     )
@@ -1362,7 +1362,7 @@ def start_gateway_auth_proxy(
         upstream_path="",
         token_header=AUTHORIZATION_HEADER,
         handler_type=_GatewayAuthProxyHandler,
-        force_refresh_near_expiry=True,
+        force_initial_refresh=True,
         fallback_on_bind_error=False,
         handler_attrs={
             "session_secret": session_secret,

@@ -9211,3 +9211,129 @@ def test_gateway_catalog_invalid_utf8_returns_failure(monkeypatch):
     models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
     assert models is None
     assert reason and "UTF-8" in reason
+
+
+class TestTokenRefreshLock:
+    def test_calls_for_one_profile_are_serialized(self, monkeypatch, tmp_path):
+        import threading
+        import time as time_mod
+
+        monkeypatch.setattr(db_mod, "APP_DIR", tmp_path)
+        events: list[tuple[str, int]] = []
+
+        def worker(name: int) -> None:
+            with db_mod.token_refresh_lock(WS, "profile"):
+                events.append(("in", name))
+                time_mod.sleep(0.05)
+                events.append(("out", name))
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        for index in range(0, len(events), 2):
+            assert events[index][0] == "in"
+            assert events[index + 1] == ("out", events[index][1])
+
+    def test_a_waiter_that_times_out_proceeds_unlocked(self, monkeypatch, tmp_path):
+        import threading
+
+        monkeypatch.setattr(db_mod, "APP_DIR", tmp_path)
+        monkeypatch.setattr(db_mod, "_TOKEN_REFRESH_LOCK_TIMEOUT_S", 0.1)
+        entered = threading.Event()
+        release = threading.Event()
+
+        def holder() -> None:
+            with db_mod.token_refresh_lock(WS, "profile"):
+                entered.set()
+                release.wait(5)
+
+        thread = threading.Thread(target=holder)
+        thread.start()
+        entered.wait(5)
+        try:
+            with db_mod.token_refresh_lock(WS, "profile"):
+                reached = True
+        finally:
+            release.set()
+            thread.join()
+        assert reached
+
+    def test_lock_is_per_host_and_profile(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(db_mod, "APP_DIR", tmp_path)
+        path = db_mod._token_refresh_lock_path
+        assert path("https://a", "p") != path("https://b", "p")
+        assert path("https://a", "p") != path("https://a", "q")
+        assert path("https://a", "p").parent == tmp_path
+
+    def test_lock_wait_is_capped_by_the_caller_budget(self, monkeypatch, tmp_path):
+        import threading
+        import time as time_mod
+
+        monkeypatch.setattr(db_mod, "APP_DIR", tmp_path)
+        monkeypatch.setattr(db_mod, "_TOKEN_REFRESH_LOCK_TIMEOUT_S", 60)
+        entered = threading.Event()
+        release = threading.Event()
+
+        def holder() -> None:
+            with db_mod.token_refresh_lock(WS, "profile"):
+                entered.set()
+                release.wait(5)
+
+        thread = threading.Thread(target=holder)
+        thread.start()
+        entered.wait(5)
+        try:
+            started = time_mod.monotonic()
+            with db_mod.token_refresh_lock(WS, "profile", budget=0.1):
+                waited = time_mod.monotonic() - started
+        finally:
+            release.set()
+            thread.join()
+        assert waited < 5
+
+    def test_unusable_lock_file_proceeds_unlocked(self, monkeypatch, tmp_path):
+        blocked = tmp_path / "not-a-dir"
+        blocked.write_text("")
+        monkeypatch.setattr(db_mod, "APP_DIR", blocked)
+        entered = []
+        with db_mod.token_refresh_lock(WS, "profile"):
+            entered.append(True)
+        assert entered == [True]
+
+    def test_browser_login_fetches_once_when_its_lock_is_busy(self, monkeypatch, tmp_path):
+        import threading
+
+        from ucode.os_compatibility.file_lock_cross_os import (
+            acquire_exclusive_file_lock,
+            release_file_lock,
+        )
+
+        lock_path = tmp_path / "auth-login.lock"
+        monkeypatch.setattr(db_mod, "_BROWSER_LOGIN_LOCK_PATH", lock_path)
+        monkeypatch.setattr(db_mod, "_BROWSER_LOGIN_TIMEOUT_SECONDS", 0.1)
+        fetches = []
+        held = threading.Event()
+        release = threading.Event()
+
+        def holder() -> None:
+            with lock_path.open("a+b") as lock_file:
+                acquire_exclusive_file_lock(lock_file)
+                held.set()
+                release.wait(5)
+                release_file_lock(lock_file)
+
+        thread = threading.Thread(target=holder)
+        thread.start()
+        held.wait(5)
+        try:
+            token, lifetime = db_mod._browser_login(
+                "https://ws.example.com", "p", {}, lambda: fetches.append(1) or ("", None)
+            )
+        finally:
+            release.set()
+            thread.join()
+        assert (token, lifetime) == ("", None)
+        assert fetches == [1]
