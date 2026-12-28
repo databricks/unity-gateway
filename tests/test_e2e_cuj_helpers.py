@@ -1039,7 +1039,7 @@ def test_cuj_inference_rejects_unverified_safeguards_recovery(
             served_inference_request(recorder, requests, inference, agent)
 
 
-def _codex_5xx_exchange(*statuses):
+def _codex_retry_exchange(*statuses):
     """One Codex request per status, each resending the same request to the same model."""
     payload = {
         "model": "system.ai.gpt-6-luna",
@@ -1058,12 +1058,12 @@ def _codex_5xx_exchange(*statuses):
         SimpleNamespace(
             status_code=status,
             headers={},
-            body=b'{"code": "INTERNAL_ERROR"}' if status >= 500 else b"successful stream",
+            body=b'{"code": "FAILED"}' if status != 200 else b"successful stream",
         )
         for status in statuses
     ]
     recorder = SimpleNamespace(
-        requests_after=lambda checkpoint: requests,
+        requests_after=lambda checkpoint: [r for r in requests if r.sequence > checkpoint],
         response_for=lambda request, timeout: responses[requests.index(request)],
         recorded_response=lambda request, timeout: responses[requests.index(request)],
     )
@@ -1072,45 +1072,50 @@ def _codex_5xx_exchange(*statuses):
 
 @pytest.mark.parametrize("status", [500, 502, 504])
 def test_served_inference_accepts_codex_retry_after_gateway_5xx(status):
-    recorder, requests, _ = _codex_5xx_exchange(status, 200)
+    recorder, requests, _ = _codex_retry_exchange(status, 200)
     assert served_inference_request(recorder, requests, requests[0], CODEX) is requests[1]
 
 
+@pytest.mark.parametrize("agent", [CLAUDE, CODEX, COPILOT])
+def test_served_inference_accepts_any_agents_retry_after_repeated_rate_limits(agent):
+    recorder, requests, _ = _codex_retry_exchange(429, 429, 200)
+    assert served_inference_request(recorder, requests, requests[0], agent) is requests[2]
+
+
 def test_served_inference_accepts_codex_retry_after_repeated_5xx_and_interleaved_traffic():
-    recorder, requests, _ = _codex_5xx_exchange(502, 200, 502, 200)
+    recorder, requests, _ = _codex_retry_exchange(502, 200, 502, 200)
     # Parent traffic on the same endpoint between the attempts is not the retry.
     requests[1].payload["input"] = [{"role": "user", "content": "parent turn"}]
     assert served_inference_request(recorder, requests, requests[0], CODEX) is requests[3]
     assert served_inference_request(recorder, requests, requests[2], CODEX) is requests[3]
 
 
+@pytest.mark.parametrize("status", [429, 502])
 @pytest.mark.parametrize(
     "failure",
     [
         "no_retry",
         "earlier_success",
-        "retry_still_5xx",
+        "retry_still_failing",
         "empty_retry",
         "retry_in_flight",
         "changed_input",
         "changed_effort",
+        "changed_model",
         "other_path",
-        "not_a_5xx",
-        "claude",
     ],
 )
-def test_served_inference_rejects_unverified_codex_5xx_recovery(failure):
-    recorder, requests, responses = _codex_5xx_exchange(502, 200)
-    agent = CODEX
+def test_served_inference_rejects_unverified_codex_recovery(status, failure):
+    recorder, requests, responses = _codex_retry_exchange(status, 200)
     failed = 0
     if failure == "no_retry":
         requests.pop()
     elif failure == "earlier_success":
         # Only a later request can be the retry.
-        recorder, requests, responses = _codex_5xx_exchange(200, 502)
+        recorder, requests, responses = _codex_retry_exchange(200, status)
         failed = 1
-    elif failure == "retry_still_5xx":
-        responses[1].status_code = 502
+    elif failure == "retry_still_failing":
+        responses[1].status_code = status
     elif failure == "empty_retry":
         responses[1].body = b""
     elif failure == "retry_in_flight":
@@ -1120,15 +1125,20 @@ def test_served_inference_rejects_unverified_codex_5xx_recovery(failure):
     elif failure == "changed_effort":
         # Any field counts, not only the conversation: the whole request must match.
         requests[1].payload["reasoning"] = {"effort": "low"}
+    elif failure == "changed_model":
+        requests[1].payload["model"] = "system.ai.other"
     elif failure == "other_path":
         requests[1].path = "/other"
-    elif failure == "not_a_5xx":
-        responses[0].status_code = 429
-    elif failure == "claude":
-        # Only Codex's native retry is evidenced; another agent's 5xx still fails.
-        agent = CLAUDE
     with pytest.raises(AssertionError, match="status"):
-        served_inference_request(recorder, requests, requests[failed], agent)
+        served_inference_request(recorder, requests, requests[failed], CODEX)
+
+
+@pytest.mark.parametrize(("status", "agent"), [(403, CODEX), (404, CODEX), (502, CLAUDE)])
+def test_served_inference_rejects_other_errors_even_when_a_retry_succeeds(status, agent):
+    # Only a rate limit, or a gateway 5xx that Codex retried, is transient.
+    recorder, requests, _ = _codex_retry_exchange(status, 200)
+    with pytest.raises(AssertionError, match="status"):
+        served_inference_request(recorder, requests, requests[0], agent)
 
 
 def test_assert_models_maps_native_aliases():
