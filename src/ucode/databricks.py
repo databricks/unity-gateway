@@ -2901,10 +2901,12 @@ class ModelServiceEntry:
 
     ``api_types`` is advisory: the gateway serves some models on routes they don't list, so callers
     use it to exclude non-chat models. It picks a route only for a model of no known family that the
-    user named (Pi)."""
+    user named (Pi). ``tool_calling`` is whether the listing says the model can call tools, or None
+    when it doesn't say."""
 
     id: str
     api_types: tuple[str, ...] = ()
+    tool_calling: bool | None = None
 
 
 def _model_service_api_types(service: dict, field: str = "supported_api_types") -> tuple[str, ...]:
@@ -2912,6 +2914,12 @@ def _model_service_api_types(service: dict, field: str = "supported_api_types") 
     if not isinstance(api_types, list):
         return ()
     return tuple(t for t in api_types if isinstance(t, str))
+
+
+def _model_service_tool_calling(service: dict) -> bool | None:
+    capabilities = service.get("capabilities")
+    value = capabilities.get("function_calling") if isinstance(capabilities, dict) else None
+    return value if isinstance(value, bool) else None
 
 
 def _model_service_id(service: dict, *, parent_schema: str | None = None) -> str | None:
@@ -3167,7 +3175,9 @@ def list_model_service_entries(
                 model_id = _model_service_id(service, parent_schema=parent_schema)
                 if model_id and model_id not in entries:
                     entries[model_id] = ModelServiceEntry(
-                        model_id, _model_service_api_types(service)
+                        model_id,
+                        _model_service_api_types(service),
+                        _model_service_tool_calling(service),
                     )
         page_token = data.get("next_page_token") or None
         if not page_token:
@@ -3300,7 +3310,9 @@ def _fetch_gateway_model_entries(
         model_id = model_id.strip()
         if model_id.startswith(_MODEL_SERVICE_REQUIRED_PREFIX) and model_id not in entries:
             entries[model_id] = ModelServiceEntry(
-                model_id, _model_service_api_types(model, "api_types")
+                model_id,
+                _model_service_api_types(model, "api_types"),
+                _model_service_tool_calling(model),
             )
     if not entries:
         return [], "Unity Gateway model listing returned no models"

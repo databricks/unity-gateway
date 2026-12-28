@@ -4829,11 +4829,22 @@ class TestStatusLiveManagedConfig:
     def test_labels_cached_fallback_when_live_auth_fails(self):
         state = {**MINIMAL_STATE, "profile": "explicit-profile"}
         cached = {"enabled_agents": {"claude": {}}}
-        with patch("ucode.cli.get_databricks_token", side_effect=RuntimeError("expired login")):
+        with patch("ucode.cli.get_databricks_token", side_effect=RuntimeError("expired [/x]")):
             managed, freshness = cli_mod._live_status_managed_state(state, cached)
 
         assert managed is cached
         assert freshness == "cached"
+
+    def test_labels_cached_fallback_when_the_live_read_fails(self, capsys):
+        state = {**MINIMAL_STATE, "profile": "explicit-profile"}
+        cached = {"enabled_agents": {"claude": {}}}
+        with (
+            patch("ucode.cli.get_databricks_token", return_value="token"),
+            patch("ucode.cli.get_managed_config", return_value=(None, "HTTP 500 [/x]")),
+        ):
+            assert cli_mod._live_status_managed_state(state, cached) == (cached, "cached")
+
+        assert "configuration failed (HTTP 500 [/x]);" in capsys.readouterr().out
 
 
 class TestSkillsEntrypoint:
@@ -12122,7 +12133,7 @@ class TestConfigureSharedStateCopilotCatalog:
             db_mod._MODEL_SERVICES_CACHE[(self.WS, "token")] = [
                 db_mod.ModelServiceEntry(m) for m in listed
             ]
-        reason = None if listed else "HTTP 503"
+        reason = None if listed else "HTTP 503 [/x]"
         sonnet = "system.ai.claude-sonnet-4-6"
         monkeypatch.setattr(
             cli_mod,
@@ -12226,8 +12237,8 @@ class TestConfigureSharedStateCopilotCatalog:
         state = self._configure(monkeypatch, listed=None, saved=saved)
 
         assert state["copilot_catalog"] == saved
-        assert state["_discovery_reasons"]["copilot"] == "HTTP 503"
-        assert "Copilot model discovery failed (HTTP 503)" in capsys.readouterr().out
+        assert state["_discovery_reasons"]["copilot"] == "HTTP 503 [/x]"
+        assert "Copilot model discovery failed (HTTP 503 [/x])" in capsys.readouterr().out
 
     def test_failed_listing_after_a_workspace_switch_drops_the_other_workspace_catalog(
         self, monkeypatch
@@ -12278,8 +12289,10 @@ class TestConfigureSharedStateAntigravityListing:
                 db_mod.ModelServiceEntry(model, (self.CHAT,)) for model in listed
             ]
         gemini = ["system.ai.gemini-3-8-flash"]
+        # Rich reads an unescaped `[/x]` as markup and raises.
+        reason = "HTTP 500 [/x]" if listed is None else None
         monkeypatch.setattr(
-            cli_mod, "discover_model_services", lambda w, t: ({}, [], gemini, [], None)
+            cli_mod, "discover_model_services", lambda w, t: ({}, [], gemini, [], reason)
         )
         monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
         monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], None))
@@ -12345,7 +12358,7 @@ class TestConfigureSharedStateAntigravityListing:
         state = cli_mod.configure_shared_state(self.WS, tools=["antigravity"])
 
         assert state[self.KEY] == saved
-        assert "Antigravity model discovery failed" in capsys.readouterr().out
+        assert "Antigravity model discovery failed (HTTP 500 [/x]);" in capsys.readouterr().out
 
     @pytest.mark.parametrize("own", [None, {"system.ai.glm-5-4": ["mlflow/v1/chat/completions"]}])
     def test_workspace_switch_never_keeps_the_other_workspace_models(self, monkeypatch, own):
@@ -13476,7 +13489,7 @@ class TestBudgetRecommendationAtLaunch:
 
     @pytest.mark.parametrize("tool", [None, "claude"])
     @pytest.mark.parametrize(
-        ("reason", "warnings"), [(None, 0), ("HTTP 404 Not Found", 0), ("timed out", 1)]
+        ("reason", "warnings"), [(None, 0), ("HTTP 404 Not Found", 0), ("timed out [/x]", 1)]
     )
     def test_no_recommendation_is_read_once_per_launch(self, monkeypatch, tool, reason, warnings):
         managed = {

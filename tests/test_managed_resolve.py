@@ -830,6 +830,12 @@ class TestManagedUnservableModels:
         models = ["system.ai.gemini-3-flash", "system.ai.claude-opus-4-8"]
         assert managed_unservable_models(self._copilot(models), "copilot") == []
 
+    def test_copilot_list_with_only_a_discovered_model_is_servable(self):
+        managed = self._copilot(["system.ai.grok-4-7"])
+        assert managed_unservable_models(managed, "copilot") == ["system.ai.grok-4-7"]
+        state = {"copilot_catalog": {"models": ["system.ai.grok-4-7"]}}
+        assert managed_unservable_models(managed, "copilot", state=state) == []
+
     def test_copilot_model_list_reaches_state_as_its_static_models(self):
         overrides = managed_state_overrides(self._copilot(["system.ai.gpt-5-4"]), "copilot")
         assert overrides["copilot_static_models"] == ["system.ai.gpt-5-4"]

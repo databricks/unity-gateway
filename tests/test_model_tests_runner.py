@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
+import io
 import json
 import os
 import re
@@ -260,6 +262,11 @@ def test_a_refused_login_stops_before_any_agent_starts(launch):
         (1, "Error: something broke", "wrong result"),
         (1, "API Error: 429 slow down", "rate limit"),
         (1, "error: unexpected status 503 Service Unavailable", "server error"),
+        (
+            1,
+            'Error: {"code":"capacity_exceeded","message":"The service is temporarily unavailable."}',
+            "server error",
+        ),
         (1, "API Error: 400 unknown field", "rejection"),
         (1, "error: unexpected status 403 no access to this model", "rejection"),
         (1, "Error: read ECONNRESET", "network"),
@@ -328,6 +335,49 @@ def test_summary_keeps_a_multi_line_error_in_one_table_cell():
 
 def test_an_agent_failure_without_a_message_says_so():
     assert run.excerpt("Launching", ERRORS) == "The agent printed no error."
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("manifest", "newest", "warning"),
+    [
+        ('{"version": "2.1.358"}', "2.1.358", ""),
+        (
+            '{"version": "2.2.0"}',
+            "2.2.0",
+            "claude 2.2.0 is out; this run tested the pinned 2.1.358.",
+        ),
+        ('{"version": "2.1.99"}', "2.1.99", ""),
+        ('{"version": "::error::x"}', None, "Couldn't check for a newer claude release."),
+        ("<html>", None, "Couldn't check for a newer claude release."),
+        (
+            http.client.IncompleteRead(b"{"),
+            None,
+            "Couldn't check for a newer claude release.",
+        ),
+    ],
+)
+def test_a_pinned_agent_reports_a_newer_release(
+    launch, monkeypatch, tmp_path, manifest, newest, warning
+):
+    spec = {**SPECS["claude"], "release_manifest": "https://releases.example/latest.json"}
+    (tmp_path / "claude.json").write_text(json.dumps(spec))
+    monkeypatch.setattr(run, "SPECS", tmp_path)
+
+    def urlopen(url, timeout):
+        if isinstance(manifest, Exception):
+            raise manifest
+        return io.BytesIO(manifest.encode())
+
+    monkeypatch.setattr(run.urllib.request, "urlopen", urlopen)
+    code, [row], public, _ = launch("works")
+
+    assert (code, row["status"]) == (0, "PASS")
+    summary = json.loads((tmp_path / "out/claude-summary.json").read_text())
+    assert summary.get("newest_version") == newest
+    assert [line for line in public.splitlines() if line.startswith("::warning::")] == (
+        [f"::warning::{warning}"] if warning else []
+    )
 
 
 @posix_only
@@ -508,7 +558,7 @@ OPENCODE_ANSWER = [
         ("claude", [{"type": "result", "is_error": True, "result": "Canberra."}], False),
         ("claude", [CLAUDE_ANSWER, {"type": "result", "is_error": True, "result": ""}], False),
         ("claude", [CLAUDE_ANSWER, {"type": "result", "is_error": True}], False),
-        ("claude", [{"type": "result", "result": "Sydney"}], False),
+        ("claude", [{**CLAUDE_ANSWER, "result": "Sydney"}], False),
         ("codex", [codex_message("agent_message")], True),
         ("codex", [codex_message("user_message")], False),
         ("opencode", OPENCODE_ANSWER, True),
@@ -553,7 +603,9 @@ OFFER_REFUSALS = {
 }
 
 
-def launch_result(monkeypatch, tmp_path, harness, result, gateway_reply=(200, "{}")):
+def launch_result(
+    monkeypatch, tmp_path, harness, result, gateway_reply=(200, "{}"), login_reply=(200, "{}")
+):
     """One row for a harness whose launch, after a good setup, gives ``result``."""
     launches = []
 
@@ -566,7 +618,7 @@ def launch_result(monkeypatch, tmp_path, harness, result, gateway_reply=(200, "{
     monkeypatch.setattr(run, "run_command", command)
     monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(
-        run.Gateway, "request", lambda self, path, body=None: gateway_reply if body else (200, "{}")
+        run.Gateway, "request", lambda self, path, body=None: gateway_reply if body else login_reply
     )
     environ = {"UCODE_TEST_WORKSPACE": WORKSPACE, "DATABRICKS_BEARER": TOKEN}
     gateway = run.Gateway(environ, tmp_path / "token")
@@ -625,6 +677,26 @@ def test_a_gateway_error_is_judged_even_when_the_agent_exits_0(
     assert row["tries"]["prompt"][0]["exit_code"] == 0
 
 
+def test_pi_is_launched_with_the_plain_name_and_a_failure_is_diagnosed(monkeypatch, tmp_path):
+    output = pi_event(stopReason="error", errorMessage='400 {"message": "bad field"}')
+    row, launches = launch_result(monkeypatch, tmp_path, "pi", (0, output, ""))
+
+    assert launches
+    for argv in launches:
+        assert argv[argv.index("--model") + 1] == "system.ai.gpt-6-1-sol"
+    assert row["status"] == "FAIL"
+    assert "The gateway accepted a small direct request" in row["reason"]
+
+
+def test_a_plain_name_pi_does_not_know_is_a_failure(monkeypatch, tmp_path):
+    error = (
+        'Error: Model "system.ai.gpt-6-1-sol" not found. Use --list-models to see available models.'
+    )
+    row, _ = launch_result(monkeypatch, tmp_path, "pi", (1, "", error))
+
+    assert row["status"] == "FAIL"
+
+
 def test_an_error_the_agent_recovered_from_does_not_count(monkeypatch, tmp_path):
     answer = pi_event(stopReason="stop", content=[{"type": "text", "text": "Canberra"}])
     output = "\n".join([pi_event(stopReason="error", errorMessage='429 {"a": 1}'), answer])
@@ -642,6 +714,20 @@ def test_an_error_without_a_message_after_an_answer_is_a_failure(monkeypatch, tm
     assert row["error_excerpt"] == "The agent reported an error without a message."
 
 
+@pytest.mark.parametrize(
+    "result",
+    [(1, "Error: something broke", ""), (0, json.dumps({"type": "result", "is_error": True}), "")],
+    ids=["nonzero exit", "error event with exit 0"],
+)
+def test_a_login_that_stops_working_is_not_blamed_on_the_model(monkeypatch, tmp_path, result):
+    refused = (401, "expired")
+    row, launches = launch_result(monkeypatch, tmp_path, "claude", result, login_reply=refused)
+
+    assert row["status"] == "NOT RUN"
+    assert "login error: HTTP 401: expired" in row["reason"]
+    assert [one["kind"] for one in row["tries"]["prompt"]] == ["login"] * len(launches)
+
+
 def test_a_budget_error_the_agent_hides_is_not_a_failure(monkeypatch, tmp_path):
     hidden = (1, "", "Error: Authentication failed with provider (HTTP 403).")
     refusal = (403, json.dumps({"message": BUDGET_ERROR}))
@@ -652,6 +738,23 @@ def test_a_budget_error_the_agent_hides_is_not_a_failure(monkeypatch, tmp_path):
     assert "has reached its limit of $0" in row["error_excerpt"]
     assert "team one-a" not in json.dumps(row)
     assert len(launches) == run.ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    ("reply", "layer", "reason"),
+    [
+        ((200, "{}"), "", "The gateway accepted a small direct request"),
+        ((400, "{}"), "gateway", "The gateway refused a small direct request"),
+    ],
+)
+def test_a_failure_says_whether_the_gateway_also_refused_a_direct_request(
+    monkeypatch, tmp_path, reply, layer, reason
+):
+    crash = (1, "Error: something broke", "")
+    row, _ = launch_result(monkeypatch, tmp_path, "claude", crash, reply)
+
+    assert (row["status"], row["suspected_layer"]) == ("FAIL", layer)
+    assert reason in row["reason"]
 
 
 COPILOT_ANSWER = {"type": "assistant.message", "data": {"content": "Canberra"}}

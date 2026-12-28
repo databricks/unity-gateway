@@ -159,13 +159,11 @@ one, configure asks which to start on. `--model` picks another at launch.
 
 `ug antigravity --model system.ai.claude-opus-5-5` starts a session on a model that isn't Gemini.
 It works for the workspace's Claude, GPT (up to 5.5), and other models served through Chat
-Completions. If you configured Antigravity with an
-older `ug`, run `ug configure --agent antigravity` once first, so `ug` saves these models. They
-aren't available with `--provider`, which offers only the service's Gemini models. A session uses
-one protocol, so `/model` switches between these models or between Gemini models, not from one
-group to the other, and `agy acp` (JetBrains and Zed) works with Gemini models only. GPT 5.6 and
-later, Gemma 3, Llama 4, and Llama 3.1 are refused with the reason, because their tool calls fail
-there.
+Completions. These models aren't available with `--provider`, which offers only the service's Gemini
+models. A session uses one protocol, so `/model` switches between these models or between Gemini
+models, not from one group to the other, and `agy acp` (JetBrains and Zed) works with Gemini models
+only. GPT 5.6 and later, Gemma 3, Llama 4, and Llama 3.1 are refused with the reason, because their
+tool calls fail there.
 
 `ug` installs the CLI with Google's installer when it
 is missing (macOS and Linux). On a workspace with a managed config, which can't enable
@@ -175,8 +173,10 @@ Antigravity yet, run `ug agents add antigravity` to use it self-managed.
 Copilot's `/model` picker, by readable names such as "Claude Opus 5.5", and you can
 switch between them mid-session. Claude
 models use the Anthropic Messages API, GPT-5 and newer use Responses, and older
-GPT models use Chat Completions. GLM, Kimi and DeepSeek models are listed too. Gemini and other
-open-source models aren't offered, except under `--model-location` (below).
+GPT models use Chat Completions. GLM, Kimi and DeepSeek models are listed too, and so is any other
+model the workspace lists with Chat Completions and tool calling, such as Grok, Llama 3.3 and
+Qwen. Gemini, `gpt-oss`, Gemma 3 12B, Llama 4 Maverick and Amazon Ergo models aren't offered;
+`--model-location` (below) can reach some of them.
 `ug copilot --model claude-opus-5-5` (or `system.ai.claude-opus-5-5`, or Copilot's
 own `databricks/claude-opus-5-5`) picks the model a session starts on;
 an unknown or unsupported model fails before Copilot starts and lists the
