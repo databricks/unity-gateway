@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -43,6 +44,10 @@ BEFORE = {
 def _no_agent_or_ug_binaries(monkeypatch):
     for module in AGENTS.values():
         monkeypatch.setattr(module, "agent_version", lambda _binary: "1.0.0")
+    monkeypatch.setattr(
+        claude, "refresh_managed_config", lambda _state: SimpleNamespace(manifest=None)
+    )
+    monkeypatch.setattr(claude, "_register_web_search_mcp", lambda *_args, **_kwargs: None)
 
 
 def paths(tool):
