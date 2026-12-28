@@ -1,0 +1,4 @@
+{
+  "command": ["ug", "claude", "--workspace", "{workspace}", "--model", "{model}", "--", "-p", "{prompt}", "--allowedTools", "Read,Edit,Write,Bash", "--output-format", "json"],
+  "direct_api": "/ai-gateway/anthropic/v1/messages"
+}

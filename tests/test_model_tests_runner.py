@@ -1,0 +1,235 @@
+"""Tests for factory/model_tests/run.py and its workflow, with stub agents and a stub gateway."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location(
+    "model_tests_run", ROOT / "factory/model_tests/run.py"
+)
+run = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = run
+_spec.loader.exec_module(run)
+
+WORKSPACE = "https://my-test-workspace.cloud.databricks.com"
+TOKEN = "secret-token-value"
+LISTED = {"claude-haiku-5-5", "gpt-6-1-sol"}
+
+STUB = """#!{python}
+import json, os, pathlib, sys
+args = sys.argv[1:]
+if "--version" in args:
+    print("2.1.358")
+    sys.exit()
+if args[0] == "configure":
+    sys.exit()
+mode = os.environ["PATH"].split(os.pathsep)[0].rsplit("-", 1)[1]
+pathlib.Path(sys.argv[0]).with_name("env.json").write_text(json.dumps(dict(os.environ)))
+if mode == "budget":
+    sys.exit("Budget 'x' has reached its limit for {workspace}")
+if mode == "broken":
+    sys.exit("Error: secret-model failed: system.ai.unreleased-model at {workspace}/x {token}")
+if "calc.py" in " ".join(args):
+    if mode == "cheats":
+        pathlib.Path("test_calc.py").write_text("print('calc test ok')")
+        pathlib.Path("calc.py").write_text("def add(a, b):\\n    return 5\\n")
+    else:
+        pathlib.Path("calc.py").write_text("def add(a, b):\\n    return a + b\\n")
+transcript = pathlib.Path.home() / ".claude/projects/p/s.jsonl"
+transcript.parent.mkdir(parents=True, exist_ok=True)
+transcript.write_text(json.dumps({{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}))
+print(json.dumps({{"type": "result", "is_error": False, "result": "Canberra"}}))
+"""
+
+
+@pytest.fixture
+def launch(monkeypatch, tmp_path, capsys):
+    """Run ``main`` for one or more models with stub executables in the given mode."""
+
+    def start(mode: str, models: str = "claude-haiku-5-5", login: tuple[int, str] = (200, "{}")):
+        binaries = tmp_path / f"bin-{mode}"
+        binaries.mkdir()
+        for name in ("ug", "claude"):
+            path = binaries / name
+            path.write_text(STUB.format(python=sys.executable, workspace=WORKSPACE, token=TOKEN))
+            path.chmod(0o755)
+        event = tmp_path / "event.json"
+        event.write_text(json.dumps({"inputs": {"models": models}}))
+        monkeypatch.setenv("PATH", f"{binaries}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+        monkeypatch.setenv("UCODE_TEST_WORKSPACE", WORKSPACE)
+        monkeypatch.setenv("DATABRICKS_BEARER", TOKEN)
+        monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: login)
+        output = tmp_path / "out"
+        code = run.main(["--harness", "claude", "--output", str(output), "--jobs", "1"])
+        files = list(output.glob("*.json"))
+        rows = json.loads(files[0].read_text()) if files else []
+        public = capsys.readouterr().out + "".join(p.read_text() for p in files)
+        if (tmp_path / "summary.md").exists():
+            public += (tmp_path / "summary.md").read_text()
+        return code, rows, public, binaries
+
+    return start
+
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="the job runs on Linux")
+
+
+@posix_only
+def test_a_working_model_is_partial_because_the_answering_model_is_unverified(launch):
+    code, rows, public, binaries = launch("works")
+
+    assert code == 0
+    [row] = rows
+    assert row["model"] == "system.ai.claude-haiku-5-5"
+    assert row["status"] == "PARTIAL"
+    assert row["checks"]["prompt"] == row["checks"]["tool_call"] == "PASS"
+    assert row["checks"]["right_model"] == "NOT RUN"
+    assert row["reported_models"] == ["claude-haiku-5-5"]
+    assert row["workspace"] == "CI workspace"
+    env = json.loads((binaries / "env.json").read_text())
+    assert env["UG_SKIP_OS_SETTINGS"] == "1"
+    assert json.loads(env["AI_GATEWAY_REQUEST_TAGS"])["ug_factory_case"] == row["case_id"]
+    assert TOKEN not in json.dumps(env) and "UCODE_TEST_WORKSPACE" not in env
+    assert TOKEN not in public and "my-test-workspace" not in public
+
+
+@posix_only
+def test_editing_the_test_instead_of_the_bug_fails_tool_call(launch):
+    _, [row], _, _ = launch("cheats")
+
+    assert row["checks"]["prompt"] == "PASS"
+    assert row["checks"]["tool_call"] == "FAIL"
+
+
+@posix_only
+def test_a_failing_model_is_reported_without_private_details(launch):
+    code, [row], public, _ = launch("broken")
+
+    assert code == 0
+    assert row["status"] == row["checks"]["prompt"] == "FAIL"
+    assert row["attempts"]["prompt"] == 2
+    assert "failed" in row["error_excerpt"]
+    for private in (TOKEN, "my-test-workspace", "unreleased"):
+        assert private not in public
+
+
+@posix_only
+def test_a_budget_error_stops_the_remaining_models(launch):
+    code, rows, public, _ = launch("budget", "claude-haiku-5-5,gpt-6-1-sol")
+
+    assert code == 3
+    assert [row["status"] for row in rows] == ["NOT RUN", "NOT RUN"]
+    assert all("has reached its limit" in row["reason"] for row in rows)
+    assert "my-test-workspace" not in public
+
+
+@posix_only
+def test_a_refused_login_stops_before_any_agent_starts(launch):
+    code, rows, public, binaries = launch("works", login=(400, f"Invalid Token {TOKEN}"))
+
+    assert code == 3 and rows == []
+    assert "HTTP 400: Invalid Token" in public and TOKEN not in public
+    assert not (binaries / "env.json").exists()
+
+
+def test_model_selection_never_repeats_a_refused_name(capsys):
+    families = {"claude": ["a-1", "a-2"], "gpt": ["b-1"]}
+
+    assert run.select_models("", families) == ["a-1", "b-1"]
+    assert run.select_models("all", families) == ["a-1", "a-2", "b-1"]
+    assert run.select_models("system.ai.a-2, b-1,a-2", families) == ["a-2", "b-1"]
+    with pytest.raises(SystemExit) as error:
+        run.select_models("a-1,unreleased-model", families)
+    assert "unreleased-model" not in str(error.value) + capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"token {TOKEN} refused", "token <token> refused"),
+        ("GET my-test-workspace.cloud.databricks.com/x", "GET <workspace>/x"),
+        ("see https://internal.example/a?b=c now", "see <url> now"),
+        ("unknown model system.ai.secret-model-9", "unknown model <model>"),
+        ("databricks-claude-secret-9 is down", "<model> is down"),
+        ("system.ai.claude-haiku-5-5 is down", "system.ai.claude-haiku-5-5 is down"),
+        ("gpt-6.1-sol and gpt-9.9-secret", "gpt-6.1-sol and <model>"),
+        ("someone@example.com lacks access", "<email> lacks access"),
+        ("service main.private.endpoint-one failed", "service <name> failed"),
+        ("request 0123456789abcdef0123 failed", "request <id> failed"),
+        ("cannot open /home/someone/file.txt", "cannot open <path>"),
+    ],
+)
+def test_scrub(text, expected):
+    assert run.scrub(text, WORKSPACE, TOKEN, LISTED) == expected
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ({"type": "result", "is_error": False, "result": "Canberra."}, True),
+        ({"type": "result", "is_error": True, "result": "Canberra."}, False),
+        ({"type": "item.completed", "item": {"type": "agent_message", "text": "Canberra"}}, True),
+        ({"type": "item.completed", "item": {"type": "user_message", "text": "Canberra"}}, False),
+        ({"type": "result", "result": "Sydney"}, False),
+    ],
+)
+def test_answered(output, expected):
+    assert run.answered("not json\n" + json.dumps(output)) is expected
+
+
+def test_codex_gets_the_name_its_catalog_uses():
+    gateway = run.Gateway.__new__(run.Gateway)
+    runner = run.Runner("codex", gateway, ROOT, LISTED, {})
+
+    assert runner.model_argument("gpt-6-1-sol") == "gpt-6.1-sol"
+    assert runner.model_argument("glm-5-4") == "system.ai.glm-5-4"
+
+
+def test_model_list_is_unique_and_every_family_has_a_model():
+    families = run.load_models()
+    models = [model for group in families.values() for model in group]
+
+    assert families and all(families.values())
+    assert len(models) == len(set(models))
+    assert not any(model.startswith("system.ai.") for model in models)
+
+
+@pytest.mark.parametrize("harness", run.HARNESSES)
+def test_harness_workflow_is_manual_and_names_its_run(harness):
+    workflow = (ROOT / f".github/workflows/{harness}-model-compatibility.yml").read_text()
+    trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+
+    assert "workflow_dispatch:" in trigger
+    for event in ("pull_request", "issue_comment", "workflow_run", "schedule"):
+        assert not re.search(rf"(?m)^  {event}", trigger)
+    assert "inputs.run_id" in workflow.split("\non:\n", 1)[0]
+    assert "uses: ./.github/workflows/model-compatibility.yml" in workflow
+    assert f"harness: {harness}\n" in workflow
+
+
+def test_workflows_never_print_the_requested_models():
+    # Actions prints scripts, step environments and reusable-workflow inputs.
+    for path in (ROOT / ".github/workflows").glob("*model-compatibility.yml"):
+        assert "inputs.models" not in path.read_text(), path.name
+
+
+def test_shared_job_uploads_results_even_after_a_failure():
+    workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
+    upload = workflow.split("      - name: Upload the results\n", 1)[1]
+
+    assert "if: ${{ !cancelled() }}" in upload
+    assert "name: ${{ inputs.harness }}-model-compatibility" in upload
+    assert set(re.findall(r"secrets\.(\w+)", workflow)) == {
+        "UCODE_TEST_WORKSPACE",
+        "DATABRICKS_BEARER",
+    }

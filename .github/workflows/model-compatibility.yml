@@ -1,0 +1,72 @@
+name: model-compatibility
+
+# Shared job of the <harness>-model-compatibility workflows; see factory/model_tests/README.md.
+# No pull request event reaches it, so a fork never gets its secrets.
+on:
+  workflow_call:
+    inputs:
+      harness:
+        description: Agent command, with a matching factory/model_tests/<harness>.json
+        type: string
+        required: true
+      package:
+        description: The agent's npm package
+        type: string
+        required: true
+    secrets:
+      UCODE_TEST_WORKSPACE:
+        required: true
+      DATABRICKS_BEARER:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  models:
+    name: Models
+    # Codex's sandbox needs user namespaces, which newer Ubuntu images restrict.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      UV_INDEX_URL: https://pypi.org/simple
+      HARNESS: ${{ inputs.harness }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22.19.0
+          uv: 'true'
+          uv-version: 0.13.5
+          databricks-cli-version: 1.17.0
+      - name: Install ug and the latest agent
+        env:
+          AGENT_PACKAGE: ${{ inputs.package }}
+        run: |
+          uv lock
+          uv tool install .
+          uv sync
+          npm install -g "$AGENT_PACKAGE@latest"
+          "$HARNESS" --version
+      - name: Check that the Codex sandbox can start
+        if: ${{ inputs.harness == 'codex' }}
+        run: unshare --user --map-root-user true
+      # The runner reads the `models` input from the event file, because Actions prints step
+      # environment variables and reusable-workflow inputs. It refuses unlisted names unprinted.
+      - name: Test the models
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
+          uv run --no-sync python factory/model_tests/run.py \
+            --harness "$HARNESS" --output "$RUNNER_TEMP/model-compatibility"
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: ${{ inputs.harness }}-model-compatibility
+          path: ${{ runner.temp }}/model-compatibility/*.json
+          if-no-files-found: warn
