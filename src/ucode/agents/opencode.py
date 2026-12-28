@@ -206,6 +206,26 @@ def _install_failed_recently() -> bool:
     return age < _INSTALL_RETRY_SECONDS
 
 
+def _load_config_in_opencode(env: dict[str, str]) -> None:
+    """Run `opencode debug config`, but wait only so long for it.
+
+    After a timeout it is left to finish. OpenCode takes a lock per folder to install, so the
+    launch waits for that install instead of starting a second one. Killing it would leave the lock
+    behind, and the launch would then wait about a minute for the lock to expire.
+    """
+    # The output holds the resolved config, including the token, so it is discarded.
+    process = subprocess_cross_os.popen(
+        [SPEC["binary"], "debug", "config"],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    returncode = process.wait(timeout=_PLUGIN_INSTALL_TIMEOUT_SECONDS)
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, process.args)
+
+
 def install_plugin_package(env: dict[str, str], tool_args: list[str]) -> None:
     """Show progress while OpenCode installs its plugin package, before its screen opens.
 
@@ -223,22 +243,13 @@ def install_plugin_package(env: dict[str, str], tool_args: list[str]) -> None:
             metrics.measure(
                 metrics.DEPENDENCY_INSTALL_DURATION_MS,
                 operation=metrics.DEPENDENCY_INSTALL_OPERATION,
-                dependency="opencode",
+                dependency="opencode_plugin",
                 action="install",
                 continued_with_fallback=True,
             ),
             spinner("First launch: OpenCode is installing a package. This can take a minute..."),
         ):
-            # The output holds the resolved config, including the token, so it is discarded.
-            subprocess_cross_os.run(
-                [SPEC["binary"], "debug", "config"],
-                env=env,
-                check=True,
-                timeout=_PLUGIN_INSTALL_TIMEOUT_SECONDS,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            _load_config_in_opencode(env)
             # OpenCode exits normally even when npm failed.
             if not _plugin_package_installed():
                 raise OSError("OpenCode did not install its plugin package.")
