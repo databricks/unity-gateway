@@ -430,6 +430,44 @@ def test_live_models_come_from_ugs_discovery(monkeypatch, capsys):
         run.list_live_models(WORKSPACE, TOKEN)
 
 
+BUDGET_ERROR = 'Budget "team one-a" (0123-b) has reached its limit of $0. Use a different budget.'
+WRAPPED = json.dumps({"message": BUDGET_ERROR, "details": [{"reason": "BUDGET_EXCEEDED"}]})
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        BUDGET_ERROR,
+        WRAPPED,
+        json.dumps(WRAPPED),
+        json.dumps(json.dumps(WRAPPED)),
+        'Budget "the "team one-a" budget" (0123-b) has reached its limit of $0.',
+        "budget 'team one-a' has been exceeded",
+        'The request exceeded budget "team one-a".',
+        '{"budget_name": "team one-a", "limit": 0}',
+    ],
+)
+def test_a_budget_name_is_never_published(error):
+    text = run.scrub(error, WORKSPACE, TOKEN, PUBLIC)
+
+    assert "team" not in text and "<name>" in text
+    if "0123-b" in error:
+        assert "0123-b" not in text and "has reached its limit of $0" in text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Thinking budget is not supported for this model. Use thinking level instead.",
+        "17 of 46 skills exceeded the 15,000-character skill prompt budget",
+        "Budget exceeded",
+        "prompt budget of 15,000 characters was exceeded",
+    ],
+)
+def test_errors_without_a_budget_name_are_unchanged(text):
+    assert run.scrub(text, WORKSPACE, TOKEN, PUBLIC) == text
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -515,7 +553,7 @@ OFFER_REFUSALS = {
 }
 
 
-def launch_result(monkeypatch, tmp_path, harness, result):
+def launch_result(monkeypatch, tmp_path, harness, result, gateway_reply=(200, "{}")):
     """One row for a harness whose launch, after a good setup, gives ``result``."""
     launches = []
 
@@ -527,7 +565,9 @@ def launch_result(monkeypatch, tmp_path, harness, result):
 
     monkeypatch.setattr(run, "run_command", command)
     monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
-    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: (200, "{}"))
+    monkeypatch.setattr(
+        run.Gateway, "request", lambda self, path, body=None: gateway_reply if body else (200, "{}")
+    )
     environ = {"UCODE_TEST_WORKSPACE": WORKSPACE, "DATABRICKS_BEARER": TOKEN}
     gateway = run.Gateway(environ, tmp_path / "token")
     return run.Runner(harness, gateway, tmp_path, PUBLIC, {}).case("gpt-6-1-sol"), launches
@@ -600,6 +640,18 @@ def test_an_error_without_a_message_after_an_answer_is_a_failure(monkeypatch, tm
 
     assert row["status"] == "FAIL"
     assert row["error_excerpt"] == "The agent reported an error without a message."
+
+
+def test_a_budget_error_the_agent_hides_is_not_a_failure(monkeypatch, tmp_path):
+    hidden = (1, "", "Error: Authentication failed with provider (HTTP 403).")
+    refusal = (403, json.dumps({"message": BUDGET_ERROR}))
+    row, launches = launch_result(monkeypatch, tmp_path, "copilot", hidden, refusal)
+
+    assert row["status"] == row["checks"]["prompt"] == "NOT RUN"
+    assert row["reason"] == "prompt: not tested, budget."
+    assert "has reached its limit of $0" in row["error_excerpt"]
+    assert "team one-a" not in json.dumps(row)
+    assert len(launches) == run.ATTEMPTS
 
 
 COPILOT_ANSWER = {"type": "assistant.message", "data": {"content": "Canberra"}}
@@ -694,21 +746,23 @@ def test_a_token_in_a_login_error_is_never_cut_in_half(launch, padding):
 
 
 @pytest.mark.parametrize(
-    ("response", "accepted"),
+    ("response", "expected"),
     [
-        ((200, '{"status": "completed"}'), True),
-        ((200, '{"status": "failed", "error": {"message": "x"}}'), False),
-        ((200, "not json"), False),
-        ((200, "[]"), False),
-        ((200, '"text"'), False),
-        ((400, "{}"), False),
+        ((200, '{"status": "completed"}'), "accepted"),
+        ((200, '{"status": "failed", "error": {"message": "x"}}'), "refused"),
+        ((200, "not json"), "refused"),
+        ((200, "[]"), "refused"),
+        ((200, '"text"'), "refused"),
+        ((400, "{}"), "refused"),
+        ((403, "{}"), "refused"),
+        ((403, json.dumps({"message": BUDGET_ERROR})), "budget"),
     ],
 )
-def test_direct_call_checks_the_response_not_only_its_status(response, accepted):
+def test_direct_call_checks_the_response_not_only_its_status(response, expected):
     gateway = run.Gateway.__new__(run.Gateway)
     gateway.request = lambda path, body: response
 
-    assert run.Runner("codex", gateway, ROOT, PUBLIC, {}).direct_call("gpt-6-1-sol") is accepted
+    assert run.Runner("codex", gateway, ROOT, PUBLIC, {}).direct_call("gpt-6-1-sol")[0] == expected
 
 
 MESSAGES = "/ai-gateway/anthropic/v1/messages"
@@ -741,7 +795,7 @@ def test_direct_call_sends_the_model_and_question_on_the_harness_route(harness, 
     gateway = run.Gateway.__new__(run.Gateway)
     gateway.request = lambda path, body: sent.append((path, body)) or (200, "{}")
 
-    assert run.Runner(harness, gateway, ROOT, PUBLIC, {}).direct_call(model)
+    assert run.Runner(harness, gateway, ROOT, PUBLIC, {}).direct_call(model)[0] == "accepted"
     [(path, body)] = sent
     text = path + json.dumps(body)
     assert path == expected.replace("{model}", model) and body["tools"]
