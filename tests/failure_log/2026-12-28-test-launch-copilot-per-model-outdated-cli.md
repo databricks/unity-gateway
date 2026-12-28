@@ -1,7 +1,7 @@
 - date: 2026-12-28
 - test: `tests/test_e2e.py::TestCopilotLaunch::test_launch_copilot_per_model`
 - kind: test bug
-- PR: pending
+- PR: #2708
 
 All 17 model cases failed with `unknown option '--allow-all-mcp-server-instructions'` on a machine
 running Copilot CLI 1.0.45. Copilot accepts that option from 1.0.66, and `ug copilot` requires
