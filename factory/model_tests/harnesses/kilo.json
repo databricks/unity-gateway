@@ -1,0 +1,60 @@
+{
+  "command": ["ug", "kilo", "--model", "{model}", "run", "--auto", "--format", "json", "{prompt}"],
+  "env": {"KILO_DISABLE_AUTOUPDATE": "1"},
+  "not_offered": "Kilo model '{model}' is not configured",
+  "answers": [{"where": {"type": "text"}, "text": "part.text"}],
+  "errors": [
+    {"where": {"type": "error"}, "text": "error"},
+    {"where": {"type": "error"}, "text": "error.data.message"},
+    {"where": {"type": "error"}, "text": "error.data.responseBody"}
+  ],
+  "direct_route": "opencode",
+  "direct": {
+    "databricks-anthropic": {
+      "path": "/ai-gateway/anthropic/v1/messages",
+      "body": {
+        "model": "{model}",
+        "max_tokens": 2000,
+        "system": "Be brief.",
+        "tools": [{"name": "noop", "description": "Do nothing.", "input_schema": {"type": "object", "properties": {}}}],
+        "messages": [{"role": "user", "content": "{prompt}"}]
+      }
+    },
+    "databricks-google": {
+      "path": "/ai-gateway/gemini/v1beta/models/{model}:generateContent",
+      "body": {
+        "systemInstruction": {"parts": [{"text": "Be brief."}]},
+        "tools": [{"functionDeclarations": [{"name": "noop", "description": "Do nothing."}]}],
+        "contents": [{"role": "user", "parts": [{"text": "{prompt}"}]}],
+        "generationConfig": {"maxOutputTokens": 2000}
+      }
+    },
+    "databricks-openai": {
+      "path": "/ai-gateway/codex/v1/responses",
+      "body": {
+        "model": "{model}",
+        "max_output_tokens": 2000,
+        "tools": [{"type": "function", "name": "noop", "description": "Do nothing.", "parameters": {"type": "object", "properties": {}}}],
+        "input": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": [{"type": "input_text", "text": "{prompt}"}]}]
+      }
+    },
+    "databricks-oss": {
+      "path": "/ai-gateway/mlflow/v1/responses",
+      "body": {
+        "model": "{model}",
+        "max_output_tokens": 2000,
+        "tools": [{"type": "function", "name": "noop", "description": "Do nothing.", "parameters": {"type": "object", "properties": {}}}],
+        "input": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": [{"type": "input_text", "text": "{prompt}"}]}]
+      }
+    },
+    "databricks-chat": {
+      "path": "/ai-gateway/mlflow/v1/responses",
+      "body": {
+        "model": "{model}",
+        "max_output_tokens": 2000,
+        "tools": [{"type": "function", "name": "noop", "description": "Do nothing.", "parameters": {"type": "object", "properties": {}}}],
+        "input": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": [{"type": "input_text", "text": "{prompt}"}]}]
+      }
+    }
+  }
+}

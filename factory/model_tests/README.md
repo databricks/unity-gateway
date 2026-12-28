@@ -40,6 +40,9 @@ Every attempt starts from a fresh home and folder.
 `status` is `PASS` when both checks pass, `PARTIAL` when the prompt passes and `tool_call` fails, `FAIL`
 when the prompt fails, and `NOT RUN` when either check couldn't be tested. `checks` shows which.
 
+`NOT SUPPORTED` means ug itself refused to launch the model, because it doesn't offer it for that
+agent. That is one try of kind `not offered`, with outcome `untested`, and it isn't repeated.
+
 ### Tries
 
 `tries` lists every attempt per check: `outcome` (`pass`, `fail` or `untested`), `started`,
@@ -79,8 +82,39 @@ Anyone signed in to GitHub can read the logs and artifacts.
 ## Files
 
 - `run.py`: the runner. Tests: `tests/test_model_tests_runner.py`.
-- `claude.json`, `codex.json`: how to launch each agent.
+- `harnesses/<harness>.json`: how to launch each agent and read its output.
 - `.github/workflows/model-compatibility.yml`: the job every harness shares.
 
-To add an agent, add its `<harness>.json`, its name in `HARNESSES` in `run.py`, and a small
-`<harness>-model-compatibility.yml`.
+## Adding an agent
+
+Add `harnesses/<harness>.json` and a small `<harness>-model-compatibility.yml`. The JSON file describes how to
+run the agent and read its output:
+
+- `command`: the arguments, starting with `ug <harness>`. `{workspace}`, `{model}` and `{prompt}` are
+  filled in, and `{uuid}` is new for each launch. It must allow file edits and shell commands without
+  asking. A placeholder must be a whole argument.
+- `answers`: which JSON events hold the agent's messages. The last match is graded. Each rule is
+  `{"where": {path: value}, "text": path}`; paths are dotted, and a content list's text parts are
+  joined.
+- `errors`: the same kind of rules, for error messages only. If the last match is an error, the launch
+  failed, even if the agent exits 0.
+- `direct`: a small request shaped like the agent's own, sent straight to the gateway after a failure.
+  An agent that uses several APIs has one request per API.
+- `direct_route` (with several APIs): which of ug's rules picks the request for a model, `copilot` or
+  `opencode`. Without it, the provider at the start of the model's name does.
+- `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
+  launch error is judged as usual.
+- `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex` or
+  `pi` for ug's own naming rule. The default is `{model}`, the full `system.ai.<name>`.
+- `env` and `home_files` (optional): settings the agent needs, such as turning off self-updates.
+  OpenCode's `home_files` mark its plugin package as already installed. Otherwise its first launch
+  downloads that package, and every try has a new home folder. So this job doesn't cover that
+  download.
+
+Agents come from npm at their newest version, or the newest of the major version a workflow names, as
+in `@1`. Antigravity isn't on npm, so its workflow names a build whose checksum is stored in
+`scripts/run_integration.py`. To test a newer build, add its checksum there.
+
+Don't list models in it.
+
+Don't run OpenCode by hand in `harnesses/`: it would read `opencode.json` as its own settings.

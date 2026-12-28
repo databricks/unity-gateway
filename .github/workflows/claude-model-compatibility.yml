@@ -22,7 +22,7 @@ jobs:
     uses: ./.github/workflows/model-compatibility.yml
     with:
       harness: claude
-      package: '@anthropic-ai/claude-code'
+      package: '@anthropic-ai/claude-code@latest'
     secrets:
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}

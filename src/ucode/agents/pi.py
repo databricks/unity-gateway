@@ -55,9 +55,11 @@ from ucode.databricks import (
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ui import print_warning_err
 from ucode.workspace import workspace_headers
 
 from .args import LaunchOptions
+from .opencode_family import parse_version
 from .request_tags import request_tags_header_value
 
 PI_UCODE_HOME = APP_DIR / "pi-home"
@@ -66,6 +68,12 @@ PI_CONFIG_PATH = PI_CONFIG_DIR / "models.json"
 PI_SETTINGS_PATH = PI_CONFIG_DIR / "settings.json"
 PI_BACKUP_PATH = APP_DIR / "pi-models.backup.json"
 PI_SETTINGS_BACKUP_PATH = APP_DIR / "pi-settings.backup.json"
+
+# The first release published as SPEC["package"]. Older ones came from LEGACY_PACKAGE, whose `pi`
+# command makes npm refuse to install the new package until it is removed. They still work with ug,
+# so an old Pi gets a warning, not the `minimum_version_error` other agents stop on.
+RENAMED_PACKAGE_VERSION = (0, 74, 0)
+LEGACY_PACKAGE = "@mariozechner/pi-coding-agent"
 
 SPEC: ToolSpec = {
     "binary": "pi",
@@ -88,6 +96,18 @@ PROVIDER_KEYS: list[list[str]] = [["providers", name] for name in PROVIDER_NAMES
 LEGACY_PROVIDER_NAMES = ("databricks-anthropic", "databricks-codex", "databricks-oss")
 
 
+def outdated_version_warning() -> str | None:
+    """How to upgrade a Pi installed from the old package, or None."""
+    installed = agent_version(SPEC["binary"])
+    parsed = parse_version(installed)
+    if parsed is None or parsed >= RENAMED_PACKAGE_VERSION:
+        return None
+    return (
+        f"Pi {installed} is outdated, and its npm package has been renamed. Upgrade with "
+        f"`npm uninstall -g {LEGACY_PACKAGE}`, then `npm install -g {SPEC['package']}`."
+    )
+
+
 def _resolve_model_selector(
     model: str,
     claude_models: dict[str, str],
@@ -105,6 +125,12 @@ def _resolve_model_selector(
     if model in gemini_models:
         return f"databricks-gemini/{model}"
     return model
+
+
+def model_selector(model: str) -> str:
+    """The ``<provider>/<model>`` name Pi uses for one model, or the plain name if no family fits."""
+    families = _managed_model_families({"pi_models": [model]})
+    return _resolve_model_selector(model, *families) if families else model
 
 
 def render_overlay(
@@ -314,6 +340,8 @@ def build_runtime_env(token: str) -> dict[str, str]:
 
 def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
     """Launch Pi; it re-resolves its apiKey command per request, so no refresher."""
+    if warning := outdated_version_warning():
+        print_warning_err(warning)  # Pi's own output owns stdout in print and JSON modes.
     token = _configure_launch(state)
     env = build_runtime_env(token)
 
