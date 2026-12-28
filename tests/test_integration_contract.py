@@ -26,6 +26,7 @@ import pytest
 from scripts.run_integration import select_marker
 from tests.integration.utils import model_names
 from tests.integration.utils.constants import CLAUDE_TEST_MODEL
+from tests.integration.utils.desktop import assert_desktop_model_labels, desktop_config_library
 from tests.integration.utils.harness import UserSession, _without_models, clean_environment
 from tests.integration.utils.managed import assert_no_managed_config
 
@@ -5165,10 +5166,17 @@ def test_evidence_folder_never_names_an_unannounced_model(tmp_path):
     assert not (tmp_path / "screen.png").exists()
 
 
+@pytest.mark.parametrize("name", ["secretmodel", "secret-thing-9", "secret.thing"])
+def test_unannounced_model_is_hidden_with_and_without_its_prefix(name):
+    assert model_names.hide(f"system.ai.{name}, {name}") == "<model>, <model>"
+
+
 def test_evidence_folder_without_unannounced_models_is_unchanged(tmp_path):
-    (tmp_path / "task.json").write_text("system.ai.grok-4-7")
+    public = "system.ai.grok-4-7 system.ai.claude system.ai.github system.ai.web_search"
+    (tmp_path / "task.json").write_text(public)
     (tmp_path / "screen.png").write_bytes(b"image")
     assert model_names.clean(tmp_path) == (0, 0)
+    assert (tmp_path / "task.json").read_text() == public
     assert (tmp_path / "screen.png").exists()
 
 
@@ -5329,12 +5337,38 @@ def test_macos_cowork_evidence_upload_runs_after_probe_failure():
 def test_cowork_evidence_uploads_only_after_model_names_are_hidden(name):
     job = _cowork_jobs()[name]
     hide = job.split("        id: hide-models\n", 1)[1].split("      - name: ", 1)[0]
+    # A tested ref can be a fork's, so it must not supply the script that hides the names.
+    assert "run: python .ug-ci-trusted/tests/integration/utils/model_names.py " in hide
+    assert re.search(r"(?m)^      - [&*]live-steps-checkout$", job)
     upload = job.split("      - name: Upload Cowork", 1)[1]
     folder = re.search(r'model_names\.py "\$RUNNER_TEMP/([\w-]+)"', hide).group(1)
     assert "continue-on-error: true" in hide
     assert "steps.hide-models.outcome == 'success'" in upload.split("uses:", 1)[0]
     paths = re.findall(r"\$\{\{ runner\.temp \}\}/([\w-]+)/", upload)
     assert paths and set(paths) == {folder}
+
+
+def test_cowork_trusted_checkout_supplies_the_script_that_hides_model_names():
+    checkout = _workflow("cowork.yml").split("- &live-steps-checkout\n", 1)[1]
+    checkout = checkout.split("\n      - ", 1)[0]
+    assert "ref: ${{ github.sha }}" in checkout
+    folders = checkout.split("sparse-checkout: |\n", 1)[1].split("persist-credentials", 1)[0]
+    assert folders.split() == [".github/actions", "tests/integration/utils"]
+
+
+@pytest.mark.parametrize("label", [None, "", " ", 5, ["x"]])
+def test_desktop_model_without_a_text_label_fails(tmp_path, label):
+    session = SimpleNamespace(
+        home=tmp_path,
+        env={"XDG_CONFIG_HOME": str(tmp_path), "LOCALAPPDATA": str(tmp_path)},
+        record=lambda *_: None,
+    )
+    profile = desktop_config_library(session) / "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+    profile.parent.mkdir(parents=True)
+    models = [{"name": "good", "labelOverride": "Good"}, {"name": "bad", "labelOverride": label}]
+    profile.write_text(json.dumps({"inferenceModels": models, "inferenceCustomHeaders": {}}))
+    with pytest.raises(AssertionError, match="1 of 2 models have no label"):
+        assert_desktop_model_labels(session, {"good": "Good"}, provider="main.models.provider")
 
 
 def test_cowork_tasks_enable_expected_response_model_checks():

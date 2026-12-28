@@ -27,8 +27,10 @@ PUBLIC_MODEL_FAMILIES = (
     "meta-llama-",
     "qwen",
 )
+# MCP services share the `system.ai` prefix, and can be one word like a model.
+PUBLIC_MCP_SERVICES = frozenset({"atlassian", "dbsql", "github", "gmail", "sandbox", "slack"})
 # Tool names such as `system.ai.web_search` have underscores; model names don't.
-_MODEL_ID = re.compile(r"system\.ai\.([a-z0-9]+(?:[.-][a-z0-9]+)+)(?![\w-])", re.I)
+_MODEL_ID = re.compile(r"system\.ai\.([a-z0-9]+(?:[.-][a-z0-9]+)*)(?![\w-])", re.I)
 # Claude Desktop spells an id as the three-digit character codes of each dotted part.
 _DESKTOP_PREFIX = r"115121115116101109\.097105\."  # system.ai.
 _DESKTOP_ID = re.compile(_DESKTOP_PREFIX + r"((?:\d{3})+(?:\.(?:\d{3})+)*)")
@@ -45,7 +47,8 @@ def unannounced_patterns(text: str) -> frozenset[str]:
     names.update(map(_desktop_name, _DESKTOP_ID.findall(text)))
     patterns = set()
     for name in {name.lower() for name in names}:
-        if name.startswith(PUBLIC_MODEL_FAMILIES):
+        # The added dash lets a family's bare name, such as `system.ai.claude`, count as public.
+        if name in PUBLIC_MCP_SERVICES or f"{name}-".startswith(PUBLIC_MODEL_FAMILIES):
             continue
         spelled = r"[-._ ]".join(map(re.escape, re.split(r"[-.]", name)))
         encoded = r"\.".join("".join(f"{ord(c):03d}" for c in part) for part in name.split("."))

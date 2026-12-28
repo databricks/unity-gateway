@@ -48,7 +48,9 @@ def assert_desktop_model_labels(
         {"count": len(models), "found": found, "expected": expected_labels},
     )
     assert wire_labels == found, (found, wire_labels)
-    unlabelled = [label for label in labels.values() if not str(label or "").strip()]
+    unlabelled = [
+        label for label in labels.values() if not (isinstance(label, str) and label.strip())
+    ]
     assert not unlabelled, f"{len(unlabelled)} of {len(labels)} models have no label"
     headers = {key.casefold(): value for key, value in profile["inferenceCustomHeaders"].items()}
     assert headers.get("databricks-model-provider-service") == provider, headers

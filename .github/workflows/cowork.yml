@@ -136,7 +136,9 @@ jobs:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
           filter: blob:limit=10m
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            tests/integration/utils
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
         with:
@@ -337,7 +339,7 @@ jobs:
         if: always()
         continue-on-error: true
         shell: bash
-        run: python tests/integration/utils/model_names.py "$RUNNER_TEMP/cowork-inference"
+        run: python .ug-ci-trusted/tests/integration/utils/model_names.py "$RUNNER_TEMP/cowork-inference"
       - name: Upload Cowork inference evidence
         if: ${{ always() && steps.hide-models.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -805,7 +807,7 @@ jobs:
         if: always()
         continue-on-error: true
         shell: bash
-        run: python tests/integration/utils/model_names.py "$RUNNER_TEMP/macos-cowork-evidence"
+        run: python .ug-ci-trusted/tests/integration/utils/model_names.py "$RUNNER_TEMP/macos-cowork-evidence"
       - name: Upload Cowork inference evidence
         timeout-minutes: 3
         if: ${{ always() && steps.hide-models.outcome == 'success' }}
@@ -1085,7 +1087,7 @@ jobs:
         if: ${{ !cancelled() && steps.desktop-dependencies.outcome != 'skipped' }}
         continue-on-error: true
         shell: bash
-        run: python tests/integration/utils/model_names.py "$RUNNER_TEMP/cowork-inference"
+        run: python .ug-ci-trusted/tests/integration/utils/model_names.py "$RUNNER_TEMP/cowork-inference"
       - name: Upload Cowork evidence
         if: ${{ !cancelled() && steps.desktop-dependencies.outcome != 'skipped' && steps.hide-models.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
