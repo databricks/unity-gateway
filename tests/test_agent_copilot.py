@@ -85,7 +85,12 @@ class TestClassifyCopilotModel:
         ("model", "reason"),
         [
             ("system.ai.gemini-3-flash", "Gemini"),
-            ("system.ai.gpt-oss-120b", "Claude, GPT, GLM, Kimi and DeepSeek"),
+            ("system.ai.gpt-oss-120b", "tool calls get lost"),
+            ("system.ai.gpt-oss-20b", "tool calls get lost"),
+            ("system.ai.gemma-3-12b", "fails coding tasks"),
+            ("system.ai.llama-4-maverick", "writes its tool calls as text"),
+            ("system.ai.amazon-ergo-1-0", "temperature"),
+            ("system.ai.meta-llama-3-1-8b-instruct", "tool calling"),
             ("system.ai.meta-llama-3-3-70b-instruct", "Claude, GPT"),
             ("system.ai.gte-large-en", "Claude, GPT"),
             ("system.ai.claude-opus-4-1", "thinking"),
@@ -264,6 +269,30 @@ class TestCatalogFromListings:
             ("system.ai.gpt-5-5", "responses", None),
         ]
 
+    def test_other_models_are_offered_when_listed_with_chat_completions_and_tools(self):
+        chat = ("mlflow/v1/chat/completions",)
+        gateway = AnthropicModelCatalog(model_ids=[SONNET], model_id_to_display_name={})
+        entries = [
+            ModelServiceEntry(SONNET, ("anthropic/v1/messages",), True),
+            ModelServiceEntry("system.ai.glm-5-2", chat, True),
+            ModelServiceEntry("system.ai.grok-4-7", chat, True),
+            ModelServiceEntry("system.ai.no-tools-1", chat, False),
+            ModelServiceEntry("system.ai.unknown-tools-1", chat),
+            ModelServiceEntry("system.ai.other-route-1", ("openai/v1/responses",), True),
+            ModelServiceEntry("system.ai.gpt-oss-120b", chat, True),
+            ModelServiceEntry("system.ai.gemini-3-flash", chat, True),
+        ]
+
+        for models in (
+            copilot.catalog_from_listings(entries, [], gateway),
+            copilot.catalog_from_listings(entries, []),
+        ):
+            assert [(m.id, m.wire) for m in models] == [
+                (SONNET, "anthropic"),
+                ("system.ai.glm-5-2", "completions"),
+                ("system.ai.grok-4-7", "completions"),
+            ]
+
     def test_open_models_come_from_the_model_services_listing(self):
         gateway = AnthropicModelCatalog(
             model_ids=[
@@ -322,6 +351,38 @@ class TestCatalogFromListings:
         assert (
             copilot.catalog_from_listings([ModelServiceEntry("system.ai.gemini-3-flash")], []) == []
         )
+
+
+class TestModelsOfferedByTheirListing:
+    """ug saves only ids, so what the listing said must survive a save and a managed list."""
+
+    GROK = "system.ai.grok-4-7"
+
+    @staticmethod
+    def _state(*models, **state):
+        return {"copilot_catalog": {"models": list(models)}, **state}
+
+    def test_a_saved_model_is_still_offered_at_launch(self):
+        models = copilot.copilot_catalog(self._state(SONNET, self.GROK))
+
+        assert [(m.id, m.wire) for m in models] == [
+            (SONNET, "anthropic"),
+            (self.GROK, "completions"),
+        ]
+
+    def test_a_managed_list_can_name_a_discovered_model_only(self):
+        state = self._state(
+            SONNET, self.GROK, copilot_static_models=[self.GROK, "system.ai.no-tools-1"]
+        )
+
+        assert [m.id for m in copilot.copilot_catalog(state)] == [self.GROK]
+        assert [model for model, _ in copilot.unservable_static_models(state)] == [
+            "system.ai.no-tools-1"
+        ]
+
+    @pytest.mark.parametrize("other", [SONNET, GPT, "system.ai.gpt-4-1", "system.ai.glm-5-2"])
+    def test_it_is_never_the_default_over_another_model(self, other):
+        assert copilot.default_model(self._state(self.GROK, other)) == other
 
 
 class TestCopilotCatalog:

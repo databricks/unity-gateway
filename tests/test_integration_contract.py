@@ -5131,6 +5131,31 @@ def test_session_artifacts_redact_overlapping_and_json_escaped_credentials(tmp_p
     }
 
 
+def test_session_artifacts_never_name_an_unannounced_model(tmp_path):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    state = {
+        "workspaces": {
+            "w": {
+                "copilot_catalog": {"models": ["system.ai.secret-thing-9", "system.ai.grok-4-7"]},
+                "mcp_servers": ["system.ai.web_search"],
+            }
+        }
+    }
+    path = session.home / ".ucode/state.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(state))
+    text = "system.ai.secret-thing-9, Secret Thing 9, secret-thing-9.json"
+    kept = "system.ai.grok-4-7, system.ai.web_search, secret-thing-90"
+
+    assert session.redact(f"{text}; {kept}") == f"<model>, <model>, <model>.json; {kept}"
+    path.unlink()
+    session.record("evidence.json", {"message": text})
+    assert "hing" not in (session.artifacts / "evidence.json").read_text()
+
+
 def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
     job = _cowork_jobs()["cowork-inference-staging"]
     for name in (

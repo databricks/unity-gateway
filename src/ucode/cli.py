@@ -5737,7 +5737,7 @@ def _launch_tool(
         _note_recommended_agent(recommendation, tool)
         if managed is not None:
             state = resolve_state(managed, state, tool)
-            unservable = managed_unservable_models(managed, tool)
+            unservable = managed_unservable_models(managed, tool, state=state)
             if unservable:
                 _warn_unservable_managed_models(tool, unservable)
         elif self_managed_launch:
