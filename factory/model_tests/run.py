@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime
+import http.client
 import importlib
 import json
 import os
@@ -770,9 +771,13 @@ def newest_version(url: str) -> str:
     try:
         with urllib.request.urlopen(url, timeout=30) as response:
             version = json.load(response)["version"]
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError):
         return ""
     return version if re.fullmatch(r"\d+\.\d+\.\d+", str(version)) else ""
+
+
+def version_parts(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
 
 
 def untestable(row: dict) -> bool:
@@ -861,7 +866,7 @@ def main(argv: list[str] | None = None) -> int:
         newest = newest_version(manifest)
         if not newest:
             print(f"::warning::Couldn't check for a newer {args.harness} release.")
-        elif newest != version:
+        elif version_parts(newest) > version_parts(version):
             note = f"{args.harness} {newest} is out; this run tested the pinned {version}."
             print(f"::warning::{note}")
             counts += f" {note}"

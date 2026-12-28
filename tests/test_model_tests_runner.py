@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import io
 import json
@@ -341,8 +342,14 @@ def test_an_agent_failure_without_a_message_says_so():
             "2.2.0",
             "claude 2.2.0 is out; this run tested the pinned 2.1.358.",
         ),
+        ('{"version": "2.1.99"}', "2.1.99", ""),
         ('{"version": "::error::x"}', None, "Couldn't check for a newer claude release."),
         ("<html>", None, "Couldn't check for a newer claude release."),
+        (
+            http.client.IncompleteRead(b"{"),
+            None,
+            "Couldn't check for a newer claude release.",
+        ),
     ],
 )
 def test_a_pinned_agent_reports_a_newer_release(
@@ -351,9 +358,13 @@ def test_a_pinned_agent_reports_a_newer_release(
     spec = {**SPECS["claude"], "release_manifest": "https://releases.example/latest.json"}
     (tmp_path / "claude.json").write_text(json.dumps(spec))
     monkeypatch.setattr(run, "SPECS", tmp_path)
-    monkeypatch.setattr(
-        run.urllib.request, "urlopen", lambda url, timeout: io.BytesIO(manifest.encode())
-    )
+
+    def urlopen(url, timeout):
+        if isinstance(manifest, Exception):
+            raise manifest
+        return io.BytesIO(manifest.encode())
+
+    monkeypatch.setattr(run.urllib.request, "urlopen", urlopen)
     code, [row], public, _ = launch("works")
 
     assert (code, row["status"]) == (0, "PASS")
