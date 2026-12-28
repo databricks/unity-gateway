@@ -621,11 +621,6 @@ E2E_MODEL_SKIP_HARNESSES: dict[str, frozenset[str]] = {
     "gemini-3-7-flash": frozenset({"opencode"}),
     # Not yet tried in Copilot on the Responses API.
     "-codex": frozenset({"copilot"}),
-    # Pi fails against the Luna and Sol variants.
-    "gpt-5-6-luna": frozenset({"pi"}),
-    "gpt-5-6-sol": frozenset({"pi"}),
-    "gpt-6-luna": frozenset({"pi"}),
-    "gpt-6-sol": frozenset({"pi"}),
 }
 
 
@@ -1325,14 +1320,15 @@ class TestPiLaunch:
     def test_incompatible_models_are_skipped(self):
         state = {
             "codex_models": [
-                "databricks-gpt-5-6-luna",
-                "databricks-gpt-5-6-sol",
+                "databricks-gpt-5-3-codex",
                 "databricks-gpt-6-luna",
-                "databricks-gpt-6-sol",
                 "databricks-gpt-5-4",
             ]
         }
-        assert self._all_models(state) == [("codex", "databricks-gpt-5-4")]
+        assert self._all_models(state) == [
+            ("codex", "databricks-gpt-6-luna"),
+            ("codex", "databricks-gpt-5-4"),
+        ]
 
     def test_launch_pi_per_model(
         self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token

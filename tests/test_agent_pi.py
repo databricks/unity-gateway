@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import shlex
+import sys
 from unittest.mock import patch
 
 import pytest
 
 from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import pi
+from ucode.agents.args import LaunchOptions
 from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
@@ -44,6 +46,39 @@ def _overlay(model: str, token: str = "tok", **kwargs):
         bundle["codex_models"],
         bundle["gemini_models"],
     )
+
+
+class TestOutdatedVersion:
+    @pytest.fixture
+    def launch(self, monkeypatch, capfd):
+        def start(installed: str) -> tuple[int, str]:
+            monkeypatch.setattr(pi, "agent_version", lambda _binary: installed)
+            monkeypatch.setattr(pi, "_configure_launch", lambda _state: "tok")
+            command = [sys.executable, "-c", "print('pi started')"]
+            real = pi.subprocess_cross_os.popen
+            monkeypatch.setattr(
+                pi.subprocess_cross_os, "popen", lambda _argv, env: real(command, env=env)
+            )
+            with pytest.raises(SystemExit) as stopped:
+                pi.launch({"workspace": WS}, [], options=LaunchOptions())
+            output = capfd.readouterr()
+            assert output.out.split() == ["pi", "started"]
+            return stopped.value.code, " ".join(output.err.split())
+
+        return start
+
+    def test_an_old_pi_starts_with_the_commands_to_upgrade_it(self, launch):
+        # npm won't install the new package over the old one's `pi` command.
+        code, warning = launch("0.73.1")
+
+        assert code == 0
+        assert warning.index("npm uninstall -g @mariozechner/pi-coding-agent") < warning.index(
+            "npm install -g @earendil-works/pi-coding-agent"
+        )
+
+    @pytest.mark.parametrize("installed", ["0.74.0", "1.11.0", "unknown"])
+    def test_a_current_or_unreadable_version_starts_quietly(self, launch, installed):
+        assert launch(installed) == (0, "")
 
 
 class TestPiSpec:
@@ -229,6 +264,18 @@ class TestRenderOverlayModelSelector:
         # didn't classify it.
         overlay, _ = _overlay("custom/whatever")
         assert overlay["model"] == "custom/whatever"
+
+    @pytest.mark.parametrize(
+        ("model", "selector"),
+        [
+            ("system.ai.claude-opus-4-1", "databricks-claude/system.ai.claude-opus-4-1"),
+            ("system.ai.gpt-6-1-sol", "databricks-openai/system.ai.gpt-6-1-sol"),
+            ("system.ai.gemini-4-neon", "databricks-gemini/system.ai.gemini-4-neon"),
+            ("main.default.mystery", "main.default.mystery"),
+        ],
+    )
+    def test_one_model_gets_its_familys_provider(self, model, selector):
+        assert pi.model_selector(model) == selector
 
 
 class TestPiDefaultModel:

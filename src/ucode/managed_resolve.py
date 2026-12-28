@@ -42,10 +42,10 @@ _CLAUDE_FAMILY_SLOTS = {
     "default_fable_model": "fable",
 }
 
-# Agents whose workspace model list is bucketed by provider (see `_bucket_by_provider`).
+# Agents whose workspace model list is bucketed by provider (see `bucket_by_provider`).
 PROVIDER_BUCKET_TOOLS = ("opencode", "kilo")
 
-# The provider bucket each `_bucket_by_provider` key lands in, and the Kilo/OpenCode provider id
+# The provider bucket each `bucket_by_provider` key lands in, and the Kilo/OpenCode provider id
 # ug writes for it.
 _BUCKET_PROVIDER_IDS = {
     "anthropic": "databricks-anthropic",
@@ -138,7 +138,7 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
             # nothing buckets: an empty dict would replace the developer's own models, leaving the
             # agent with none at all. The machine-wide allow-list still denies those models
             # (see `opencode_family_provider_allow_lists`).
-            buckets = _bucket_by_provider(models)
+            buckets = bucket_by_provider(models)
             if buckets:
                 overrides["opencode_models"] = buckets
         else:
@@ -193,7 +193,7 @@ def opencode_family_provider_allow_lists(managed: dict, tool: str) -> dict[str, 
     models = _manifest_models(managed, tool)
     if not isinstance(models, list):
         return None
-    buckets = _bucket_by_provider(models)
+    buckets = bucket_by_provider(models)
     return {
         provider_id: buckets.get(bucket, []) for bucket, provider_id in _BUCKET_PROVIDER_IDS.items()
     }
@@ -229,7 +229,7 @@ def managed_unservable_models(managed: dict, tool: str) -> list[str]:
     if not isinstance(models, list):
         return []
     servable = (
-        _bucket_by_provider(models)
+        bucket_by_provider(models)
         if tool in ("opencode", "kilo")
         else [
             m
@@ -264,7 +264,7 @@ def _manifest_models(managed: dict, tool: str) -> dict | list | None:
     return None
 
 
-def _bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
+def bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
     """Group model FQNs into OpenCode's provider buckets, mirroring how discovery builds them.
 
     Discovery derives these from the per-family lists (claude -> anthropic, gemini/oss as-is, and
@@ -334,7 +334,7 @@ def managed_supplies_models(managed: dict | None, tool: str) -> bool:
     if _str(model_config.get("model_provider_service")) or _str(model_config.get("default_model")):
         return True
     listed = _manifest_models(managed or {}, tool) if tool in PROVIDER_BUCKET_TOOLS else None
-    if isinstance(listed, list) and _bucket_by_provider(listed):
+    if isinstance(listed, list) and bucket_by_provider(listed):
         # A list that buckets into at least one provider is complete for OpenCode and Kilo.
         return True
     models = model_config.get("models")
