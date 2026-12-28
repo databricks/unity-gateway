@@ -758,7 +758,26 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       guardDeadline = deadline
     } catch {}
   }
-  await routing.waitForRoot?.($)
+  const readState = async () => {
+    try {
+      const value = await Promise.race([guardDeadline!, typeof $.sessionRoutingEnabled === 'function'
+        ? $.sessionRoutingEnabled() : $.routingEnabled()])
+      return value !== expired && value
+    } catch { return false }
+  }
+  try {
+    await routing.waitForRoot?.($)
+  } catch (error) {
+    if (!guardDeadline || !await readState()) { guardTimer?.cancel(); throw error }
+    const reason = routeFailureReason(input)
+    if (tool_use_id) {
+      attempted.add(tool_use_id)
+      denials.set(tool_use_id, { reason, owner: agentId ?? '' })
+    }
+    guardTimer?.cancel()
+    try { $.ui.log(DENIED_LOG) } catch {}
+    return reason
+  }
   // Reserve the call before another waiter can resume.
   if (tool_use_id && (records.has(tool_use_id) || attempted.has(tool_use_id))) {
     guardTimer?.cancel()
@@ -767,12 +786,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   if (tool_use_id) attempted.add(tool_use_id)
   let guarded = false
   if (guardDeadline) {
-    // Routing state that is not read by the cutoff, or whose read throws, leaves the call unguarded.
-    try {
-      const value = await Promise.race([guardDeadline, typeof $.sessionRoutingEnabled === 'function'
-        ? $.sessionRoutingEnabled() : $.routingEnabled()])
-      guarded = value === true
-    } catch {}
+    guarded = await readState()
     if (!guarded) guardTimer?.cancel()
   }
   let selected = ''
@@ -956,11 +970,16 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
       }
     }
-    // A failed redraw cannot drop a guarded call's refusal or leave its cutoff timer running.
-    try { $.ui.invalidate('ui.render') } catch (error) { if (!guarded) throw error }
+    try { $.ui.invalidate('ui.render') } catch (error) {
+      if (!guarded) throw error
+      records.delete(tool_use_id)
+      refusal = routeFailureReason(input)
+      denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
+      failureNotice = true
+    }
   }
   guardTimer?.cancel()
-  if (failureNotice) $.ui.log(DENIED_LOG)
+  if (failureNotice) { try { $.ui.log(DENIED_LOG) } catch {} }
   return refusal
 }
 
