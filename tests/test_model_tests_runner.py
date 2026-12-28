@@ -246,6 +246,26 @@ def test_classify(code, output, expected):
     assert run.classify(code, output) == expected
 
 
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"type": "result", "is_error": True, "result": "API Error: 400 bad field", "usage": {}},
+        {"type": "error", "message": "API Error: 400 bad field"},
+        {"type": "turn.failed", "error": {"message": "API Error: 400 bad field"}},
+    ],
+)
+def test_the_excerpt_is_the_agents_error_message(event):
+    noise = json.dumps({"type": "item.completed", "item": {"text": "error " * 400}})
+    output = f"Launching\n{json.dumps(event)}\n{noise}"
+
+    assert run.excerpt(output) == "API Error: 400 bad field"
+    assert run.classify(1, output) == "rejection"
+
+
+def test_an_agent_failure_without_a_message_says_so():
+    assert run.excerpt("Launching") == "The agent printed no error."
+
+
 @posix_only
 def test_setup_failures_are_not_blamed_on_the_model(launch, monkeypatch):
     real = run.run_command
@@ -360,6 +380,7 @@ def test_live_models_come_from_ugs_discovery(monkeypatch, capsys):
         ("service main.private.endpoint-one failed", "service <name> failed"),
         ("request 0123456789abcdef0123 failed", "request <id> failed"),
         ("cannot open /home/someone/file.txt", "cannot open <path>"),
+        ("roles must alternate user/assistant/user", "roles must alternate user/assistant/user"),
     ],
 )
 def test_scrub(text, expected):
@@ -378,6 +399,19 @@ def test_scrub(text, expected):
 )
 def test_answered(output, expected):
     assert run.answered("not json\n" + json.dumps(output)) is expected
+
+
+@pytest.mark.parametrize("harness", run.HARNESSES)
+def test_direct_call_sends_the_model_and_question_on_the_harness_route(harness):
+    sent = []
+    gateway = run.Gateway.__new__(run.Gateway)
+    gateway.request = lambda path, body: sent.append((path, body)) or (200, "{}")
+
+    assert run.Runner(harness, gateway, ROOT, PUBLIC, {}).direct_call("gpt-6-1-sol")
+    [(path, body)] = sent
+    assert path in {"/ai-gateway/anthropic/v1/messages", "/ai-gateway/codex/v1/responses"}
+    assert body["model"] == "system.ai.gpt-6-1-sol" and body["tools"]
+    assert run.QUESTION in json.dumps(body) and "{prompt}" not in json.dumps(body)
 
 
 def test_codex_gets_the_name_its_catalog_uses():

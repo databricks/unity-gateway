@@ -235,7 +235,7 @@ def scrub(text: str, workspace: str, token: str, public: set[str]) -> str:
     text = re.sub(
         r"\b(?:[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{16,}|\d{12,})\b", "<id>", text, flags=re.I
     )
-    text = re.sub(r"(?:/[\w.@+-]+){2,}", "<path>", text)
+    text = re.sub(r"(?<![\w.])(?:/[\w.@+-]+){2,}", "<path>", text)
     return text
 
 
@@ -247,7 +247,7 @@ def classify(code: int, output: str) -> str:
         return "wrong result"
     if BUDGET_ERROR.search(output):
         return "budget"
-    errors = "\n".join(line for line in output.splitlines() if ERROR_LINE.search(line))
+    errors = error_text(output)
     statuses = HTTP_STATUS.findall(errors)
     status = int(statuses[-1]) if statuses else 0
     if status == 429 or RATE_LIMIT.search(errors):
@@ -262,9 +262,30 @@ def classify(code: int, output: str) -> str:
     return "network" if NETWORK_ERROR.search(errors) else "wrong result"
 
 
+def error_text(output: str) -> str:
+    """The error messages in an agent's output: plain error lines, and JSON events' own text."""
+    messages = []
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            event = None
+        if not isinstance(event, dict):
+            if ERROR_LINE.search(line):
+                messages.append(line.strip())
+            continue
+        if event.get("type") == "result" and event.get("is_error"):
+            messages.append(event.get("result") or event.get("errors"))
+        elif event.get("type") == "error":
+            messages.append(event.get("message"))
+        elif event.get("type") == "turn.failed":
+            error = event.get("error")
+            messages.append(error.get("message") if isinstance(error, dict) else error)
+    return "\n".join(dict.fromkeys(str(message) for message in messages if message))
+
+
 def excerpt(output: str) -> str:
-    lines = [line[:500] for line in output.splitlines() if ERROR_LINE.search(line)]
-    return "\n".join(lines[-3:]) or output[-300:]
+    return error_text(output) or "The agent printed no error."
 
 
 class Gateway:
@@ -439,14 +460,11 @@ class Runner:
         return sorted(names)
 
     def direct_call(self, model: str) -> bool:
-        """Whether the same model answers on the harness's own API without the harness."""
-        path = self.spec["direct_api"]
-        body: dict = {"model": f"system.ai.{model}"}
-        if path.endswith("/messages"):
-            body |= {"max_tokens": 2000, "messages": [{"role": "user", "content": QUESTION}]}
-        else:
-            body |= {"max_output_tokens": 2000, "input": QUESTION}
-        return self.gateway.request(path, body)[0] == 200
+        """Whether the gateway accepts a small request shaped like the harness's own."""
+        direct = self.spec["direct"]
+        body = json.dumps(direct["body"])
+        body = body.replace("{model}", f"system.ai.{model}").replace("{prompt}", QUESTION)
+        return self.gateway.request(direct["path"], json.loads(body))[0] == 200
 
     def model_argument(self, model: str) -> str:
         name = f"system.ai.{model}"
@@ -498,9 +516,10 @@ class Runner:
                 direct = self.direct_call(model)
                 row["suspected_layer"] = "" if direct else "gateway"
                 row["reason"] += (
-                    " A direct call to the gateway worked, so suspect the harness or ug."
+                    " The gateway accepted a small direct request, so suspect the harness, ug, or something "
+                    "only the full request contains."
                     if direct
-                    else " A direct call to the gateway failed too."
+                    else " The gateway refused a small direct request too."
                 )
             return
         problem = self._check("tool_call", TASK, model, row)
@@ -575,7 +594,8 @@ class Runner:
         if kind:
             attempt["outcome"] = "untested" if kind in UNTESTED else "fail"
             attempt["kind"] = kind
-            attempt["error"] = self.clean(excerpt(output))[:900]
+            # Scrub before cutting, so no secret is split. The last message is usually the cause.
+            attempt["error"] = self.clean(excerpt(output))[-900:]
         return attempt
 
     def _launch(
