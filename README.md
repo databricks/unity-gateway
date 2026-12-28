@@ -127,9 +127,10 @@ so the developer's own models remain available.
 Pi offers the same families, including gpt-oss, and the newest Claude model of each family. `ug pi
 --model system.ai.<name>` also accepts any other live chat model, such as an older Claude, for that
 launch only. A few of those still fail, because they allow fewer output tokens than Pi asks for:
-Gemma 3, Llama 3.3, Llama 4 and Qwen3-Next. When the managed config lists Pi's models, Pi offers
-only those, including several Claude models of one family; it leaves out families ug doesn't
-recognize for Pi, such as Grok.
+Gemma 3, Llama 3.3, Llama 4 and Qwen3-Next. When the managed config sets Pi's legacy `models` key,
+Pi offers only those models, including several Claude models of one family. `--model` then can't add
+another one: Pi reports it as not found. Families ug doesn't recognize for Pi, such as Grok, are
+left out of that list; if it names nothing else, Pi falls back to the models ug discovers.
 
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.

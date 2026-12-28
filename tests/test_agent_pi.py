@@ -499,7 +499,7 @@ class TestWriteToolConfig:
         assert merged["theme"] == "Default Dark"
 
 
-CHAT, RESPONSES = "mlflow/v1/chat/completions", "mlflow/v1/responses"
+CHAT = "mlflow/v1/chat/completions"
 
 
 class TestNamedModel:
@@ -513,6 +513,7 @@ class TestNamedModel:
         ModelServiceEntry("system.ai.meta-llama-3-3-70b-instruct", (CHAT,)),
         ModelServiceEntry("system.ai.untyped-1"),
         ModelServiceEntry("system.ai.gemini-embedding-9", ("mlflow/v1/embeddings",)),
+        ModelServiceEntry("system.ai.gte-large-en", ("mlflow/v1/embeddings",)),
     ]
 
     @pytest.fixture
@@ -599,15 +600,22 @@ class TestNamedModel:
 
         assert configured("--model", "system.ai.not-live") == listed
         assert configured("--model", "system.ai.gemini-embedding-9") == listed
+        assert configured("--model", "system.ai.gte-large-en") == listed
         assert configured("--model", "databricks-openai/system.ai.grok-4-7") == listed
 
-    @pytest.mark.parametrize("allowed", ["system.ai.gpt-6-luna", "system.ai.llama-4-maverick"])
-    def test_an_admins_list_is_not_extended(self, configured, allowed):
-        named = "system.ai.claude-opus-4-8"
+    def test_an_admins_list_is_not_extended(self, configured):
+        models = configured(
+            "--model", "system.ai.claude-opus-4-8", pi_models=["system.ai.gpt-6-luna"]
+        )
 
-        models = configured("--model", named, pi_models=[allowed])
+        assert models == {"databricks-openai": ["system.ai.gpt-6-luna"]}
 
-        assert named not in sum(models.values(), [])
+    def test_an_admins_list_pi_cannot_serve_is_not_extended(self, configured):
+        unservable = ["system.ai.llama-4-maverick"]
+
+        models = configured("--model", "system.ai.claude-opus-4-8", pi_models=unservable)
+
+        assert models == configured(pi_models=unservable)
 
 
 def test_the_chat_provider_uses_chat_completions_without_the_store_field():

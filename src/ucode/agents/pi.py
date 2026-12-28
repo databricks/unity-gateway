@@ -49,7 +49,15 @@ from ucode.config_io import (
     read_json_safe,
     write_json_file,
 )
-from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
+from ucode.constants import (
+    AI_GATEWAY_REQUEST_TAGS_HEADER,
+    API_ANTHROPIC_MESSAGES,
+    API_CODEX_RESPONSES,
+    API_GEMINI_GENERATE_CONTENT,
+    API_MLFLOW_CHAT_COMPLETIONS,
+    API_MLFLOW_RESPONSES,
+    API_OPENAI_RESPONSES,
+)
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
     ANTHROPIC_FAMILIES,
@@ -101,6 +109,13 @@ PROVIDER_NAMES = (
 )
 
 PROVIDER_KEYS: list[list[str]] = [["providers", name] for name in PROVIDER_NAMES]
+
+_RESPONSES_API_TYPES = frozenset({API_CODEX_RESPONSES, API_MLFLOW_RESPONSES, API_OPENAI_RESPONSES})
+_CHAT_API_TYPES = _RESPONSES_API_TYPES | {
+    API_ANTHROPIC_MESSAGES,
+    API_GEMINI_GENERATE_CONTENT,
+    API_MLFLOW_CHAT_COMPLETIONS,
+}
 
 # Old provider names earlier ucode versions wrote; cleaned up on each write so
 # users don't end up with stale entries pointing at routes that 400.
@@ -267,14 +282,18 @@ def _named_model_provider(model: str, workspace: str, token: str) -> str | None:
     entry = next((entry for entry in entries if entry.id == model), None)
     if entry is None:
         return None
+    # A model that lists only other APIs, such as embeddings, can't chat. One that lists none might.
+    if entry.api_types and _CHAT_API_TYPES.isdisjoint(entry.api_types):
+        return None
     family = classify_model_family(model)
     if family in ANTHROPIC_FAMILIES:
         return "claude"
     if family == "gemini":
         return "gemini"
-    # The API types are only advisory, so they decide just for models of no known family.
-    responses = any(api_type.endswith("/responses") for api_type in entry.api_types)
-    chat_only = "mlflow/v1/chat/completions" in entry.api_types and not responses
+    # The API types are only advisory, so they pick the route just for models of no known family.
+    chat_only = API_MLFLOW_CHAT_COMPLETIONS in entry.api_types and _RESPONSES_API_TYPES.isdisjoint(
+        entry.api_types
+    )
     return "chat" if family is None and chat_only else "openai"
 
 
