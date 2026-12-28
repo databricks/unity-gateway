@@ -153,6 +153,9 @@ def _report_cost(value: object) -> str:
     return f"{'-' if amount < 0 else ''}${abs(amount):,.{precision}f}"
 
 
+REQUESTS_HEADING = "Requests (newest last)"
+
+
 def render_usage_report(report: dict[str, object]) -> str:
     """A literal, wrapped report for the skill to preserve in a text code block."""
     from io import StringIO
@@ -175,7 +178,7 @@ def render_usage_report(report: dict[str, object]) -> str:
     label = "saved" if segment["saved"] else "extra cost"
     console.print(f"Est. {label}: {segment['amount']} ({segment['percent']})")
     console.print()
-    console.print("Requests (newest last)")
+    console.print(REQUESTS_HEADING)
     table = Table(box=None, padding=(0, 1), collapse_padding=True, show_edge=False)
     for header in ("When", "Model", "Baseline", "Would cost", "Actual", "Saved"):
         table.add_column(header, overflow="fold", no_wrap=header not in ("Model", "Baseline"))

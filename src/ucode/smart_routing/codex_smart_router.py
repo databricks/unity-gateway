@@ -425,7 +425,11 @@ class CodexSmartRouter:
             if self.usage_report is not None and isinstance(turn_id, str) and turn_id:
                 report = self.usage_report(thread_id, turn_id)
             base_url = self.environment.get(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR)
-            return {"report": savings.with_usage_link(report, base_url, thread_id)}
+            return {
+                "report": savings.with_usage_link(
+                    report, base_url, thread_id, requests_heading=codex_savings.REQUESTS_HEADING
+                )
+            }
         env = {**self.environment, "CODEX_THREAD_ID": thread_id, "CODEX_SESSION_ID": thread_id}
         enabled = session_routing_enabled(self.controls)
         if action == "cancel":

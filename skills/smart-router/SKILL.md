@@ -15,7 +15,7 @@ no feedback text. Relay their result without asking a follow-up question. The CL
 fallback retains its feedback rules below.
 
 In Claude, Claude Desktop and Codex, an `https://` `SMART_ROUTER_USAGE_BASE_URL` adds a
-`Full session breakdown: <base-url>/sessions/<session-id> (updates within 5m)` line to the
+`Full session breakdown (updates within 5m): <base-url>/sessions/<session-id>` line just above the requests table of the
 `usage` output, which Codex relays as part of the report.
 
 In Claude, `/smart-router usage` opens the native Smart Routing usage pane when

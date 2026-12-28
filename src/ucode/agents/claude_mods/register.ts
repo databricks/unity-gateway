@@ -2571,7 +2571,7 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
     if (e.args.trim().toLowerCase() !== 'usage') return next(e);
     const url = await usageLinkUrl($, options);
-    const withLink = (text: string) => ({ text: url ? `${text}\n\n${USAGE_LINK_LABEL}: ${url} ${USAGE_LINK_NOTE}` : text });
+    const withLink = (text: string) => ({ text: url ? `${text}\n\n${USAGE_LINK_LABEL} ${USAGE_LINK_NOTE}: ${url}` : text });
     if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') {
       return withLink('Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.');
     }
@@ -2716,13 +2716,14 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
             await $.command.run({ command: 'usage' });
           },
         }),
-        // Print the URL itself: many terminals render OSC 8 links as plain, unclickable text.
-        ...(link ? [Text({ children: [
-          `${USAGE_LINK_LABEL} `,
-          Text({ dimColor: true, children: [`${USAGE_LINK_NOTE}: `] }),
-          Link({ href: link, children: [Text({ color: 'cyan', children: [link] })] }),
-        ] })] : []),
       ] }),
+      // Above the requests table, as in the Codex and Desktop reports; print the URL itself since
+      // many terminals render OSC 8 links as plain text.
+      ...(link ? [Text({ children: [
+        Text({ bold: true, children: [`${USAGE_LINK_LABEL} `] }),
+        Text({ dimColor: true, children: [`${USAGE_LINK_NOTE}: `] }),
+        Link({ href: link, children: [Text({ color: 'cyan', children: [link] })] }),
+      ] })] : []),
       ...(usage ? [renderUsageRequests(ui, usage, columns, now), renderUsageModels(ui, usage)] : []),
     ] });
   });

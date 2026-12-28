@@ -17,7 +17,14 @@ from ucode.constants import (
     SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
 )
-from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
+from ucode.smart_routing import (
+    codex_savings,
+    feedback,
+    route_validation,
+    session_env,
+    session_log,
+    v2,
+)
 from ucode.smart_routing.codex_smart_router import (
     TOOL_NAME,
     TOOL_SPEC,
@@ -385,7 +392,7 @@ def test_native_usage_without_accounting_does_not_toggle(native_router, inline_f
     [
         (
             "https://savings.example/",
-            f"Full session breakdown: https://savings.example/sessions/{SESSION_ID} (updates within 5m)",
+            f"Full session breakdown (updates within 5m): https://savings.example/sessions/{SESSION_ID}",
         ),
         (None, None),
         ("0", None),
@@ -397,9 +404,10 @@ def test_native_usage_adds_the_session_link_only_for_an_https_base(
 ):
     if base_url is not None:
         native_router.environment[SMART_ROUTER_USAGE_BASE_URL_ENV_VAR] = base_url
-    native_router.usage_report = lambda thread, turn: "accounting"
+    report = f"summary\n\n{codex_savings.REQUESTS_HEADING}\nrows"
+    native_router.usage_report = lambda thread, turn: report
     assert native_call(native_router, "usage") == {
-        "report": "accounting" + (f"\n\n{link}" if link else "")
+        "report": report.replace("\n\nRequests", f"\n\n{link}\n\nRequests") if link else report
     }
 
 

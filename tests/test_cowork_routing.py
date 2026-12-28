@@ -2251,7 +2251,7 @@ def test_native_display_trace_write_failure_preserves_delegation(configured, tmp
     [
         (
             "https://savings.example/",
-            "\n\nFull session breakdown: https://savings.example/sessions/session (updates within 5m)",
+            "\n\nFull session breakdown (updates within 5m): https://savings.example/sessions/session",
         ),
         ("0", ""),
         ("http://savings.example", ""),

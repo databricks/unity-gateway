@@ -478,6 +478,9 @@ NO_COMPLETED_REQUESTS = (
 )
 
 
+REQUESTS_HEADING = "**Requests**"
+
+
 def render_usage_report(report: dict[str, object], *, incomplete: bool = False) -> str:
     """Render the shared usage summary as Cowork Markdown."""
     from ucode.smart_routing.codex_savings import USAGE_UNAVAILABLE, _object, _report_cost
@@ -516,7 +519,7 @@ def render_usage_report(report: dict[str, object], *, incomplete: bool = False) 
         f"**{text(estimate)}**",
         f"Actual estimated cost:   {text(_report_cost(usage['actual']))}",
         f"Baseline estimated cost: {text(_report_cost(usage['baseline']))}",
-        "**Requests**",
+        REQUESTS_HEADING,
         table(("WHEN", "MODEL", "BASELINE", "WOULD COST", "ACTUAL", "SAVED"), requests),
     ]
     if incomplete:
@@ -847,7 +850,9 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
                 {**config, "workspace_id": selected}, session, action, data.get("snapshot")
             )
             if action == "report" and isinstance(output.get("text"), str):
-                output["text"] = savings.with_usage_link(output["text"], usage_base_url, session)
+                output["text"] = savings.with_usage_link(
+                    output["text"], usage_base_url, session, requests_heading=REQUESTS_HEADING
+                )
             return output
         if (
             isinstance(payload, dict)

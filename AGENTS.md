@@ -233,7 +233,7 @@ Every new `smart_routing` or `smart_router` routing-control environment variable
 usage variant (Claude Code `register.ts`, Claude Desktop `cowork_routing.py`, Codex `codex_smart_router.py`)
 must receive it. When it starts with `https://`, for example
 `https://smart-router-savings-1965859176160743.aws.databricksapps.com`, usage keeps its normal output and adds
-`Full session breakdown: <base>/sessions/<session-id> (updates within 5m)` (trailing slashes removed). Any other
+`Full session breakdown (updates within 5m): <base>/sessions/<session-id>` just above the requests table, or at the end without one (trailing slashes removed). Any other
 value changes nothing. Python variants use `savings.with_usage_link`; Claude Code puts a `Link` in its pane.
 Pass Claude's resolved launch baseline through native `pluginConfigs` options in the existing
 launch settings. Keep the TypeScript static; toggles must not write configuration files. An explicit toggle
