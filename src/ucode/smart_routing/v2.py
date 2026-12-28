@@ -58,6 +58,7 @@ from ucode.constants import (
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+    SMART_ROUTER_USAGE_BASE_URL_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
@@ -330,12 +331,11 @@ def override_smart_routing(
     if enabled:
         return apply_enabled_version(env, agent=agent)
     target = os.environ if env is None else env
-    previous = {var: target.get(var) for var in SMART_ROUTING_CONFIG_KEYS}
+    disabled_keys = (*SMART_ROUTING_CONFIG_KEYS, SMART_ROUTER_USAGE_BASE_URL_ENV_VAR)
+    previous = {var: target.get(var) for var in disabled_keys}
     previous.update(apply_config(target, agent=agent))
-    # The launch environment clears the config-key set, matching the mod's own
-    # off write: the revision flag goes to "0" here too, while the session
-    # controls' wholesale clear stays the eight session-visible keys.
-    target.update(dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"))
+    # Explicit launch-off clears every routing flag and the optional URL value.
+    target.update(dict.fromkeys(disabled_keys, "0"))
     return previous
 
 
@@ -356,7 +356,8 @@ def disable_smart_routing(
 ) -> dict[str, str | None]:
     """Temporarily remove the smart-routing env vars and return their prior values."""
     target = os.environ if env is None else env
-    previous = {var: target.pop(var, None) for var in SMART_ROUTING_CONFIG_KEYS}
+    disabled_keys = (*SMART_ROUTING_CONFIG_KEYS, SMART_ROUTER_USAGE_BASE_URL_ENV_VAR)
+    previous = {var: target.pop(var, None) for var in disabled_keys}
     if SMART_ROUTER_CONFIG_VERSION_ENV_VAR in target:
         previous[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = target.pop(
             SMART_ROUTER_CONFIG_VERSION_ENV_VAR
@@ -469,6 +470,7 @@ def _claude_mod_launch_options(
     isaac = shutil.which("isaac")
     return {
         **{key: source.get(key, "") for key in SMART_ROUTING_CONFIG_KEYS},
+        SMART_ROUTER_USAGE_BASE_URL_ENV_VAR: source.get(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR, ""),
         # Native plugin options cannot represent null; preserve absent versus empty values.
         "unset": [key for key in SMART_ROUTING_CONFIG_KEYS if key not in source],
         "routeCommand": [],
@@ -1077,6 +1079,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": [],
                     "title": "Smart Router logs reader",
                     "description": "CLI argument list for reading session routing logs",
+                },
+                SMART_ROUTER_USAGE_BASE_URL_ENV_VAR: {
+                    "type": "string",
+                    "default": "",
+                    "title": "Smart Router usage URL",
+                    "description": "Optional application base URL returned by /smart-router usage",
                 },
                 **{
                     key: {"type": "string", "title": key, "description": "Original routing flag"}

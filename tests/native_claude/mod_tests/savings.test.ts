@@ -341,6 +341,16 @@ for (const scenario of ['full history', 'retired session', 'clock never settles'
   });
 }
 
+test('/smart-router usage returns the launch URL for the current session when configured', {
+  options: { ...options, SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' },
+}, async ($, on) => {
+  const { state } = await savingsFixture($, on);
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({
+    text: 'https://savings.example/sessions/session',
+  });
+  expect(state.openedPanes).toBe(0);
+});
+
 test('/smart-router usage opens before the first task and updates after it completes', { options }, async ($, on) => {
   const { state, clock, row, env } = await savingsFixture($, on, {
     usageFile: 'missing', expectEstimate: false,

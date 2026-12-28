@@ -20,6 +20,7 @@ from ucode.constants import (
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+    SMART_ROUTER_USAGE_BASE_URL_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
 )
@@ -262,6 +263,20 @@ def test_absent_or_unknown_selector_is_a_no_op(selector):
     assert applied == original
     assert config.apply_config(applied, agent=AGENT_CLAUDE) == {}
     assert applied == original
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_version_preserves_the_smart_router_usage_url(agent):
+    base_url = "https://savings.example"
+    source = {
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.DEFAULT_ENABLED_VERSION,
+        SMART_ROUTER_USAGE_BASE_URL_ENV_VAR: base_url,
+    }
+
+    assert (
+        config.resolve_environment(source, agent=agent)[SMART_ROUTER_USAGE_BASE_URL_ENV_VAR]
+        == base_url
+    )
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])

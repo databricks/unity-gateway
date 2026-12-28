@@ -25,6 +25,7 @@ from ucode.constants import (
     ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+    SMART_ROUTER_USAGE_BASE_URL_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
 )
@@ -41,8 +42,13 @@ CONTROLS_READ_ATTEMPTS = 10
 CONTROLS_READ_RETRY_SECONDS = 0.1
 # The retired attachment flag is read again as a session opt-out, so controls
 # files from older ugs keep it; a key ug genuinely stops reading is dropped.
+# The shared off write clears this launch-only value alongside mutable routing controls.
 _ALLOWED_KEYS = frozenset(
-    {*SMART_ROUTING_CONFIG_KEYS, ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR}
+    {
+        *SMART_ROUTING_CONFIG_KEYS,
+        SMART_ROUTER_USAGE_BASE_URL_ENV_VAR,
+        ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
+    }
 )
 
 

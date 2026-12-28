@@ -1,6 +1,6 @@
 ---
 name: smart-router
-description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in. View opt-in savings with smart-router usage.
+description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in. View opt-in savings, or a configured Claude session savings link, with smart-router usage.
 allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
 metadata:
   version: "1.15.0"
@@ -14,12 +14,14 @@ names unless the user asks about the implementation. Native off commands require
 no feedback text. Relay their result without asking a follow-up question. The CLI
 fallback retains its feedback rules below.
 
-In Claude, `/smart-router usage` opens the native Smart Routing usage pane when
-routing and savings are enabled. It shows cached cost totals, savings and the latest
-request log without changing routing. Before the first task, the pane explains
-that no requests have completed yet. `/usage` keeps Claude's original screen. If
-`usage` reaches this skill fallback in Claude, ask the user to restart with an updated
-Unity Gateway; do not estimate costs or run a toggle command.
+In Claude, a non-empty `SMART_ROUTER_USAGE_BASE_URL` launch value makes
+`/smart-router usage` return `<base-url>/sessions/<session-id>` (with trailing
+slashes removed from the base URL). Otherwise it opens the native Smart Routing
+usage pane when routing and savings are enabled. The pane shows cached cost totals,
+savings and the latest request log without changing routing. Before the first task,
+the pane explains that no requests have completed yet. `/usage` keeps Claude's
+original screen. If `usage` reaches this skill fallback in Claude, ask the user to
+restart with an updated Unity Gateway; do not estimate costs or run a toggle command.
 
 In Codex, for `$smart-router usage`, call the native `ug_smart_router` tool with
 `{"action":"usage"}`. Reply with ONLY a fenced `text` code block containing the

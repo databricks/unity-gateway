@@ -45,9 +45,9 @@ synthetic. This does not establish live interactive Claude or native macOS/Windo
 validation. Ordinary dynamic relay coverage remains in `test_agent_claude.py`.
 
 
-Headless inactivity-policy and savings-accounting component coverage is described in
-[the test index](../README.md).
-No live waiting-policy CI journey is claimed.
+Headless inactivity-policy and savings-accounting component coverage, including the
+Claude session-URL usage override, is described in [the test index](../README.md).
+No live waiting-policy or session-URL CI journey is claimed.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
 then requires current-launch readiness before every actual test prompt. MCP tasks also
