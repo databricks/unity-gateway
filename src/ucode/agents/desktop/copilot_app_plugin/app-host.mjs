@@ -8,11 +8,9 @@ import { windowsTool } from "./app-windows.mjs";
 // The Copilot CLI and VS Code's Copilot runtime read the same settings file as the desktop app,
 // so with Copilot's experimental features on they start this extension too. Only the app's own
 // sessions get ug's rows, restart and redirect: in a CLI session they would replace the session's
-// models. The app names itself to its runtime in COPILOT_MCP_CIMD_CLIENT_ID_URL, which its
-// extensions inherit and the CLI doesn't set. Without it, the app is the ancestor process whose
-// pid it writes to run/app-owner.pid. The runtime sets COPILOT_EXTENSION_SANDBOXED in the app and,
-// from 1.0.106, in the CLI too: "0" says nothing about the host, and "1" means the process tree is
-// hidden.
+// models. The app's sessions carry its client id; without one, the app has to be an ancestor
+// process. Of the sandbox marker's values only "1" counts, for a hidden process tree: the CLI
+// sets "0" too.
 export const CLIENT_ID_ENV = "COPILOT_MCP_CIMD_CLIENT_ID_URL";
 const APP_CLIENT_ID_PREFIX = "https://github.com/copilot/desktop/";
 export const SANDBOX_MARKER_ENV = "COPILOT_EXTENSION_SANDBOXED";
@@ -102,11 +100,12 @@ function environmentDecision(env) {
   return null;
 }
 
-// `ancestors` null means the process tree couldn't be read.
+// `ancestors` null means the process tree wasn't read.
 export function hostDecision({ appPid, ancestors, env = {} }) {
   if (appPid && ancestors?.includes(appPid)) return { app: true, via: "ancestry" };
   const settled = environmentDecision(env);
   if (settled) return settled;
+  if (!appPid) return { app: false, via: "no app pid" };
   return { app: false, via: ancestors === null ? "no process tree" : "ancestry" };
 }
 
@@ -125,8 +124,8 @@ export async function runningUnderApp({
   // turn, which then goes out without the session's Databricks token. With no app pid to look for,
   // a listing can't find the app either.
   let ancestors = null;
-  if (!environmentDecision(env)) {
-    const parentOf = appPid ? await parentLookup(platform, run, details) : () => null;
+  if (appPid && !environmentDecision(env)) {
+    const parentOf = await parentLookup(platform, run, details);
     ancestors = parentOf ? ancestorsOf(pid, parentOf) : null;
   }
   const decision = hostDecision({ appPid, ancestors, env });

@@ -64,14 +64,14 @@ test("hostDecision: the app's pid among the ancestors, else its client id or a s
     via: "ancestry",
   });
   assert.deepEqual(hostDecision({ appPid: 42, ancestors: null, env: {} }), { app: false, via: "no process tree" });
-  assert.deepEqual(hostDecision({ appPid: null, ancestors: [7, 8], env: {} }), { app: false, via: "ancestry" });
+  assert.deepEqual(hostDecision({ appPid: null, ancestors: null, env: {} }), { app: false, via: "no app pid" });
 });
 
 test("runningUnderApp finds this process's parent as the app through the live process tree", async (t) => {
   if (process.platform !== "linux" && process.platform !== "darwin") t.skip("needs /proc or ps");
   assert.deepEqual(await runningUnderApp({ home: homeWithAppPid(process.ppid), env: {} }), { app: true, via: "ancestry" });
   assert.deepEqual(await runningUnderApp({ home: homeWithAppPid(2 ** 22 - 2), env: {} }), { app: false, via: "ancestry" });
-  assert.deepEqual(await runningUnderApp({ home: homeWithAppPid(null), env: {} }), { app: false, via: "ancestry" });
+  assert.deepEqual(await runningUnderApp({ home: homeWithAppPid(null), env: {} }), { app: false, via: "no app pid" });
 });
 
 test("runningUnderApp uses one process listing on macOS and Windows, and the marker when it fails", async () => {
@@ -86,6 +86,12 @@ test("runningUnderApp uses one process listing on macOS and Windows, and the mar
     via: "ancestry",
   });
   assert.deepEqual(calls, [["ps", "-axo"], ["powershell.exe", "-NoProfile"]]);
+  // An app that gave its runtime no client id is still found, by the listing.
+  const unnamed = { [SANDBOX_MARKER_ENV]: "0" };
+  assert.deepEqual(await runningUnderApp({ home: homeWithAppPid(300), env: unnamed, platform: "win32", pid: 302, run: table }), {
+    app: true,
+    via: "ancestry",
+  });
   const failing = async () => null;
   assert.deepEqual(await runningUnderApp({ home: homeWithAppPid(300), env: {}, platform: "darwin", pid: 302, run: failing }), {
     app: false,
@@ -125,7 +131,7 @@ test("a CLI session whose runtime sets the marker to 0 isn't the app, whether or
     });
     assert.deepEqual(await runningUnderApp({ home: homeWithAppPid(null), env, platform, pid: 402, run: unused }), {
       app: false,
-      via: "ancestry",
+      via: "no app pid",
     });
   }
 });
