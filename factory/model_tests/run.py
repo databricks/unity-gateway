@@ -74,6 +74,17 @@ UNTESTED = {
 # ug refused to launch the model, so nothing reached the agent or the gateway.
 NOT_OFFERED = "not offered"
 BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
+# A budget error quotes the budget's name, and an account's budget names are private. Quotes can be
+# escaped several times, when one error is wrapped in another. The first pattern also covers the
+# budget's ID and quotes inside the name.
+BUDGET_NAMES = (
+    re.compile(
+        r"(\bbudget) \\*[\"'`][^\n{}]{1,400}?(\s(?:has been |has |was |is )?"
+        r"(?:reached its limit|exceeded|exhausted)\b)",
+        re.I,
+    ),
+    re.compile(r"(\bbudget(?:[ _]?name)?\\*[\"']?[ :=]*)(\\*[\"'`])[^\n]{1,300}?\2", re.I),
+)
 RATE_LIMIT = re.compile(r"REQUEST_LIMIT_EXCEEDED|rate.?limit|too many requests", re.I)
 SERVER_ERROR = re.compile(
     r"INTERNAL_ERROR|TEMPORARILY_UNAVAILABLE|overloaded|internal server error"
@@ -235,6 +246,8 @@ def scrub(
         r"\b[\w-]+(?:\.[\w-]+)*\.(?:databricks|azuredatabricks)\.(?:com|net)\b", "<host>", text
     )
     text = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "<email>", text)
+    text = BUDGET_NAMES[0].sub(r"\1 <name>\2", text)
+    text = BUDGET_NAMES[1].sub(r"\1<name>", text)
 
     def model(match: re.Match[str]) -> str:
         name = re.sub(r"^(?:system\.ai\.|databricks-)", "", match.group(0).lower())
@@ -509,8 +522,8 @@ class Runner:
                         names.add(self.public_model(name))
         return sorted(names)
 
-    def direct_call(self, model: str) -> bool:
-        """Whether the gateway accepts a small request shaped like the harness's own."""
+    def direct_call(self, model: str) -> tuple[str, str]:
+        """Whether the gateway accepts a small request shaped like the harness's own, and its reply."""
         direct = self.spec["direct"]
         if "path" not in direct:
             direct = direct[self.direct_route(model)]
@@ -519,15 +532,18 @@ class Runner:
         path = direct["path"].replace("{model}", name)
         status, response = self.gateway.request(path, json.loads(body))
         if status != 200:
-            return False
+            return "budget" if BUDGET_ERROR.search(response) else "refused", response
         try:
             answer = json.loads(response)
         except ValueError:
-            return False
-        if not isinstance(answer, dict):
-            return False
+            return "refused", response
         # A 200 can still carry a failed response.
-        return not answer.get("error") and answer.get("status") not in ("failed", "cancelled")
+        failed = (
+            not isinstance(answer, dict)
+            or answer.get("error")
+            or answer.get("status") in ("failed", "cancelled")
+        )
+        return "refused" if failed else "accepted", response
 
     def direct_route(self, model: str) -> str:
         """Which `direct` request fits the model, for an agent that uses several APIs."""
@@ -624,19 +640,32 @@ class Runner:
                 row["status"] = "NOT SUPPORTED"
                 row["suspected_layer"] = "ug"
             elif row["checks"]["prompt"] == "FAIL":
+                direct, reply = self.direct_call(model)
+                if direct == "budget":
+                    # Some agents hide the gateway's message, so only this request shows the cause.
+                    row["checks"]["prompt"] = "NOT RUN"
+                    row["reason"] = "prompt: not tested, budget."
+                    row["error_excerpt"] = self.clean(reply)[-900:]
+                    if self.spent_budget(model):
+                        raise StopRun("Run stopped, budget error on a direct request.")
+                    return
                 row["status"] = "FAIL"
-                direct = self.direct_call(model)
-                row["suspected_layer"] = "" if direct else "gateway"
+                row["suspected_layer"] = "" if direct == "accepted" else "gateway"
                 row["reason"] += (
                     " The gateway accepted a small direct request, so suspect the harness, ug, or something "
                     "only the full request contains."
-                    if direct
+                    if direct == "accepted"
                     else " The gateway refused a small direct request too."
                 )
             return
         problem = self._check("tool_call", TASK, model, row)
         unverified = "right_model is unverified: CI has no gateway usage records."
         row["reason"] = f"{problem} {unverified}".strip()
+
+    def spent_budget(self, model: str) -> bool:
+        """Whether the login's budget ran out: one model can have its own, but not a second."""
+        self.over_budget.add(model)
+        return len(self.over_budget) > 1
 
     def _check(self, check: str, prompt: str, model: str, row: dict) -> str:
         """Try up to three times and stop at the first pass; return what went wrong, if anything."""
@@ -659,10 +688,8 @@ class Runner:
             if kinds[-1] == NOT_OFFERED:
                 return f"ug doesn't offer this model for {self.harness}."
             if kinds[-1] == "budget":
-                # One model can have its own budget. A second model, or one that just worked,
-                # means the login's budget ran out.
-                self.over_budget.add(model)
-                if len(self.over_budget) == 1 and row["checks"]["prompt"] != "PASS":
+                # A model that just worked means the login's budget ran out.
+                if not self.spent_budget(model) and row["checks"]["prompt"] != "PASS":
                     return f"{check}: not tested, budget."
             if kinds[-1] in ("login", "budget"):
                 raise StopRun(f"Run stopped, {kinds[-1]} error: {attempt['error']}")
