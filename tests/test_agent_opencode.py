@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import time
 from copy import deepcopy
 from unittest.mock import patch
 
@@ -184,6 +186,38 @@ class TestInstallPluginPackage:
         opencode.install_plugin_package({}, [])
 
         assert len(calls) == 1
+
+    def test_a_failed_install_is_retried_after_a_day_and_success_clears_it(
+        self, folder, monkeypatch
+    ):
+        failed = opencode._INSTALL_FAILED_PATH
+        failed.touch()
+        calls = self._installs(folder, monkeypatch)
+
+        opencode.install_plugin_package({}, [])
+        assert calls == []
+
+        day_ago = time.time() - opencode._INSTALL_RETRY_SECONDS - 1
+        os.utime(failed, (day_ago, day_ago))
+        opencode.install_plugin_package({}, [])
+        assert len(calls) == 1
+        assert not failed.exists()
+
+    def test_an_exit_without_the_package_counts_as_a_reported_failure(
+        self, folder, monkeypatch, metrics_recorder
+    ):
+        monkeypatch.setattr(opencode.subprocess_cross_os, "run", lambda args, **kwargs: None)
+        reported = []
+        monkeypatch.setattr(
+            opencode.metrics,
+            "failure",
+            lambda operation, *args, **kwargs: reported.append(operation),
+        )
+
+        opencode.install_plugin_package({}, [])
+
+        assert opencode._INSTALL_FAILED_PATH.exists()
+        assert reported == [opencode.metrics.DEPENDENCY_INSTALL_OPERATION]
 
     def test_ctrl_c_stops_the_launch_and_the_next_one_tries_again(self, folder, monkeypatch):
         calls = self._installs(folder, monkeypatch, KeyboardInterrupt())

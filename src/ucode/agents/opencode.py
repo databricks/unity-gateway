@@ -6,6 +6,8 @@ import os
 import signal
 import subprocess
 import sys
+import time
+from contextlib import suppress
 
 from ucode import metrics
 from ucode.config_io import (
@@ -36,9 +38,10 @@ OPENCODE_NPM_PACKAGE = "opencode-ai"
 MINIMUM_OPENCODE_VERSION = (1, 0, 220)
 MINIMUM_OPENCODE_VERSION_TEXT = "1.0.220"
 
-# Left after an install that failed or timed out, so an unreachable npm registry costs the extra
-# wait once, not on every launch.
+# Left for a day after an install that failed or timed out, so an unreachable npm registry doesn't
+# cost the extra wait on every launch.
 _INSTALL_FAILED_PATH = APP_DIR / "opencode-plugin-install-failed"
+_INSTALL_RETRY_SECONDS = 24 * 60 * 60
 _PLUGIN_INSTALL_TIMEOUT_SECONDS = 180
 
 SPEC: ToolSpec = {
@@ -189,6 +192,20 @@ def _in_terminal() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
+def _plugin_package_installed() -> bool:
+    """Whether the two things OpenCode itself checks are there; a finished install leaves both."""
+    folder = OPENCODE_CONFIG_PATH.parent
+    return (folder / "node_modules").exists() and (folder / "package-lock.json").exists()
+
+
+def _install_failed_recently() -> bool:
+    try:
+        age = time.time() - _INSTALL_FAILED_PATH.stat().st_mtime
+    except OSError:
+        return False
+    return age < _INSTALL_RETRY_SECONDS
+
+
 def install_plugin_package(env: dict[str, str], tool_args: list[str]) -> None:
     """Show progress while OpenCode installs its plugin package, before its screen opens.
 
@@ -197,16 +214,21 @@ def install_plugin_package(env: dict[str, str], tool_args: list[str]) -> None:
     about the wait. `debug config` loads the config, which does the same install, and exits. Any
     failure leaves the install to the launch itself.
     """
-    folder = OPENCODE_CONFIG_PATH.parent
-    # The files OpenCode itself checks; both exist after a finished install.
-    if (folder / "node_modules").exists() and (folder / "package-lock.json").exists():
-        return
-    if _INSTALL_FAILED_PATH.exists() or not _in_terminal():
+    if _plugin_package_installed() or _install_failed_recently() or not _in_terminal():
         return
     if {"-h", "--help", "-v", "--version"}.intersection(tool_args):
         return
     try:
-        with spinner("First launch: OpenCode is installing a package. This can take a minute..."):
+        with (
+            metrics.measure(
+                metrics.DEPENDENCY_INSTALL_DURATION_MS,
+                operation=metrics.DEPENDENCY_INSTALL_OPERATION,
+                dependency="opencode",
+                action="install",
+                continued_with_fallback=True,
+            ),
+            spinner("First launch: OpenCode is installing a package. This can take a minute..."),
+        ):
             # The output holds the resolved config, including the token, so it is discarded.
             subprocess_cross_os.run(
                 [SPEC["binary"], "debug", "config"],
@@ -217,14 +239,13 @@ def install_plugin_package(env: dict[str, str], tool_args: list[str]) -> None:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-        installed = (folder / "package-lock.json").exists()
+            # OpenCode exits normally even when npm failed.
+            if not _plugin_package_installed():
+                raise OSError("OpenCode did not install its plugin package.")
+        _INSTALL_FAILED_PATH.unlink(missing_ok=True)
     except (OSError, subprocess.SubprocessError):
-        installed = False
-    if not installed:
-        try:
+        with suppress(OSError):
             _INSTALL_FAILED_PATH.touch()
-        except OSError:
-            pass
 
 
 def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
