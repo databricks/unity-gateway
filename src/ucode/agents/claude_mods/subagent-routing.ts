@@ -645,12 +645,34 @@ export function routeIo($: any) {
 
 // Route each call once without altering the input auto mode may have reviewed.
 async function routeCall($: any, e: any, retry: boolean): Promise<string | undefined> {
-  const { options, autoModels } = routing
+  const { options } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   if (!command.length || (!e.agentId && isForkOrResume(e))) return
   const budgetStart = await now($)
-  await routing.waitForRoot?.($)
+  const cutoff = Symbol('routing cutoff')
+  let releaseTimer: { cancel: () => void } | undefined
+  const released = new Promise<typeof cutoff>((resolve) => {
+    try { releaseTimer = $.clock.after(SPAWN_ROUTE_BUDGET_MS, () => resolve(cutoff)) }
+    catch { resolve(cutoff) }
+  })
+  try {
+    return await routeCallWithinBudget($, e, retry, budgetStart, released, cutoff)
+  } finally {
+    releaseTimer?.cancel()
+  }
+}
+
+async function routeCallWithinBudget(
+  $: any, e: any, retry: boolean, budgetStart: number | undefined,
+  released: Promise<symbol>, cutoff: symbol,
+): Promise<string | undefined> {
+  const { options, autoModels } = routing
+  const command = options!.routeCommand as readonly string[]
+  if (await Promise.race([routing.waitForRoot?.($), released]) === cutoff) {
+    $.ui.log(FALLBACK_LOG)
+    return
+  }
   // Reserve the call before another waiter can resume.
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   const { tool, tool_use_id, agentId, ...input } = e
@@ -722,22 +744,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     // The spawn is released at its cutoff even if the hook is still starting; the hook's later
     // answer is then ignored.
     run.catch(() => {})
-    let releaseTimer: { cancel: () => void } | undefined
-    const released = budgetStart !== undefined && sentAt !== undefined
-      ? new Promise<never>((_resolve, reject) => {
-        releaseTimer = $.clock.after(
-          // Released at the cutoff, whatever the hook is still doing; a late hook answer is ignored.
-          budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt,
-          () => reject(new Error('Routing released at the cutoff')),
-        )
-      })
-      : undefined
-    let result
-    try {
-      result = released ? await Promise.race([run, released]) : await run
-    } finally {
-      releaseTimer?.cancel()
-    }
+    const result = await Promise.race([run, released])
+    if (result === cutoff) throw new Error('Routing released at the cutoff')
     if (result.exitCode !== 0) throw new Error('Router command failed')
     // A pick is applied only if it arrives inside the spawn's budget. A call with no start clock
     // cannot check arrival, so its pick is kept.
