@@ -70,8 +70,102 @@ def test_writes():
     assert list(real.iterdir()) == []
 
 
-def test_a_live_run_keeps_its_home():
-    environ = {"UCODE_TEST_WORKSPACE": "https://example.databricks.com", "HOME": "/home/me"}
+def _run_suite(tmp_path, body: str) -> tuple[subprocess.CompletedProcess, Path]:
+    real = tmp_path / "real-home"
+    (real / ".codex").mkdir(parents=True)
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (suite / "test_body.py").write_text(body)
+    env = {**os.environ, "HOME": str(real), "USERPROFILE": str(real), "PYTHONPATH": str(ROOT)}
+    env.pop("UCODE_TEST_WORKSPACE", None)
+    env.pop("UG_TEST_REAL_HOME", None)
+    env.pop("UG_TEST_KEEP_HOME", None)
+    # One worker, as in CI: workers start with the temporary home already set.
+    command = [sys.executable, "-m", "pytest", "-q", "-n", "1", "-p", "tests.home_isolation"]
+    command += ["-p", "no:cacheprovider", str(suite), "--rootdir", str(suite)]
+    result = subprocess.run(
+        command, env=env, cwd=suite, capture_output=True, text=True, timeout=120
+    )
+    return result, real
 
-    assert home_isolation.use_temporary_home(environ) is None
+
+def test_what_one_test_leaves_in_the_home_folder_is_gone_for_the_next(tmp_path):
+    result, _ = _run_suite(
+        tmp_path,
+        """
+from ucode.agents.codex import CODEX_BACKUP_PATH
+
+def test_leaves_a_backup():
+    CODEX_BACKUP_PATH.parent.mkdir(parents=True)
+    CODEX_BACKUP_PATH.write_text("test")
+
+def test_does_not_see_it():
+    assert not CODEX_BACKUP_PATH.exists()
+""",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "path.write_text('test')",
+        "os.close(os.open(path, os.O_WRONLY | os.O_CREAT))",
+        "os.replace(other, path)",
+        "path.unlink()",
+    ],
+)
+def test_a_write_to_the_real_agent_folders_fails_and_changes_nothing(tmp_path, write):
+    profile = tmp_path / "real-home" / ".codex" / "ucode.config.toml"
+    result, _ = _run_suite(
+        tmp_path,
+        f"""
+import os
+from pathlib import Path
+
+def test_writes(tmp_path):
+    path, other = Path({str(profile)!r}), tmp_path / "other"
+    other.write_text("test")
+    try:
+        {write}
+    except Exception:
+        pass  # A fallback must not hide it.
+""",
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "tried to write to the real home folder" in result.stdout
+    assert not profile.exists()
+
+
+@pytest.mark.parametrize(
+    ("live", "argv"),
+    [
+        ({"UCODE_TEST_WORKSPACE": "https://example.databricks.com"}, ["pytest"]),
+        ({}, ["pytest", "tests/connector_behavior", "--profile", "me"]),
+    ],
+)
+def test_a_live_run_keeps_its_home(live, argv):
+    environ = {**live, "HOME": "/home/me"}
+
+    assert home_isolation.use_temporary_home(environ, argv) is None
+    # A pytest-xdist worker gets the same environment, but not the arguments.
+    assert home_isolation.use_temporary_home(environ, ["-c"]) is None
     assert environ["HOME"] == "/home/me"
+
+
+def test_uv_and_npm_keep_the_developers_downloads_and_registry(tmp_path, monkeypatch):
+    monkeypatch.setattr(home_isolation.Path, "home", lambda: tmp_path)
+    (tmp_path / ".npmrc").write_text("registry=https://npm.example.com/")
+    environ = {"NPM_CONFIG_USERCONFIG": "/etc/mine"}
+    home_isolation.use_temporary_home(environ, ["pytest"])
+    assert environ["NPM_CONFIG_USERCONFIG"] == "/etc/mine"
+
+    environ = {}
+    home = home_isolation.use_temporary_home(environ, ["pytest"])
+
+    assert environ["NPM_CONFIG_USERCONFIG"] == str(tmp_path / ".npmrc")
+    assert environ["HOME"] == environ["USERPROFILE"] == str(home) != str(tmp_path)
+    if os.name != "nt":
+        assert environ["UV_CACHE_DIR"] == str(tmp_path / ".cache" / "uv")
