@@ -2040,31 +2040,30 @@ class TestMinimumVersion:
         if blocked:
             assert "npm install -g @github/copilot" in error
 
-    def test_live_launch_test_checks_the_version_it_launches(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(test_e2e, "_require_binary", lambda _binary: None)
-        # ug's cached lookup saw a self-updated Copilot; the launch HOME resolves to an older one.
-        monkeypatch.setattr(copilot, "agent_version", lambda _binary: "1.0.129")
-        monkeypatch.setenv("HOME", str(tmp_path / "launch-home"))
-        homes = []
+    @pytest.mark.parametrize(
+        ("returncode", "stdout", "problem"),
+        [
+            (0, "GitHub Copilot CLI 1.0.45.\n", r"1\.0\.45 is older than ug's minimum"),
+            (1, "GitHub Copilot CLI 1.0.129.\n", "Could not read"),
+            (0, "", "Could not read"),
+            (0, "GitHub Copilot CLI 1.0.91.\n", None),
+        ],
+    )
+    def test_live_tests_require_a_supported_copilot(self, monkeypatch, returncode, stdout, problem):
+        env = {"HOME": "launch-home"}
 
         def run_agent(cmd, env, timeout):
-            assert cmd == ["copilot", "--version"], "launched an outdated Copilot"
-            homes.append(env["HOME"])
-            return subprocess.CompletedProcess(cmd, 0, "GitHub Copilot CLI 1.0.45.\n", "")
+            # Only the launch environment resolves to the version under test.
+            found = stdout if env == {"HOME": "launch-home"} else "GitHub Copilot CLI 1.0.129.\n"
+            return subprocess.CompletedProcess(cmd, returncode, found, "")
 
         monkeypatch.setattr(test_e2e, "_run_agent", run_agent)
 
-        with pytest.raises(pytest.fail.Exception, match=r"1\.0\.45.* is too old"):
-            test_e2e.TestCopilotLaunch().test_launch_copilot_per_model(
-                ("codex", "system.ai.gpt-6-sol"),
-                tmp_path,
-                monkeypatch,
-                {},
-                "https://example.invalid",
-                "synthetic-token",
-            )
-
-        assert homes == [str(tmp_path / "launch-home")]
+        if problem is None:
+            test_e2e._require_supported_copilot(env)
+        else:
+            with pytest.raises(pytest.fail.Exception, match=problem):
+                test_e2e._require_supported_copilot(env)
 
 
 class TestValidateCmd:

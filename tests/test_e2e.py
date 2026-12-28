@@ -647,6 +647,30 @@ def _require_binary(binary: str):
         pytest.skip(f"`{binary}` is not installed")
 
 
+def _require_supported_copilot(env: dict[str, str]) -> None:
+    """Apply the minimum version `ug copilot` enforces to a test that runs Copilot directly.
+
+    Copilot self-updates into a per-user cache, so its version depends on HOME: ask with the
+    launch environment. Fail rather than skip, which would hide that no model was exercised."""
+    from ucode.agents import copilot
+
+    result = _run_agent(["copilot", "--version"], env=env, timeout=30)
+    version = copilot._parse_version(result.stdout)
+    if result.returncode != 0 or version is None:
+        pytest.fail(
+            f"Could not read the Copilot CLI version: rc={result.returncode} "
+            f"stdout={result.stdout[:300]!r} stderr={result.stderr[:300]!r}"
+        )
+    if version < copilot.MINIMUM_COPILOT_VERSION:
+        installed, required = (
+            ".".join(map(str, v)) for v in (version, copilot.MINIMUM_COPILOT_VERSION)
+        )
+        pytest.fail(
+            f"GitHub Copilot CLI {installed} is older than ug's minimum {required}. "
+            "Update it with `npm install -g @github/copilot`."
+        )
+
+
 # ---------------------------------------------------------------------------
 # Per-model parametrization
 # ---------------------------------------------------------------------------
@@ -1285,15 +1309,7 @@ class TestCopilotLaunch:
         try:
             with copilot.session_registry(config) as registry_path:
                 env = copilot.build_runtime_env(registry_path, model)
-                # This runs Copilot directly, so apply the minimum version `ug copilot` enforces.
-                # Copilot self-updates into a per-user cache, so its version depends on HOME: ask
-                # with the launch environment, not through the cached `agent_version`. Fail rather
-                # than skip, which would hide that no model was exercised.
-                reported = _run_agent(["copilot", "--version"], env=env, timeout=30).stdout
-                version = next(iter(reported.splitlines()), "unknown")
-                monkeypatch.setattr(copilot, "agent_version", lambda _binary: version)
-                if version_error := copilot.minimum_version_error():
-                    pytest.fail(version_error)
+                _require_supported_copilot(env)
                 cmd = [*copilot.validate_cmd("copilot"), "--model", model.ref]
                 result = _run_agent(cmd, env=env, timeout=120)
                 combined = (result.stdout + result.stderr).strip()
