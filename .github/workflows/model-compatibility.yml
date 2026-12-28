@@ -55,14 +55,15 @@ jobs:
       - name: Install ug and the latest agent
         env:
           AGENT_PACKAGE: ${{ inputs.package }}
+          HARNESS: ${{ inputs.harness }}
         run: |
           uv sync --locked --no-dev
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          if [ -n "$AGENT_PACKAGE" ]; then
-            npm install -g "$AGENT_PACKAGE"
-          else
+          if [ "$HARNESS" = antigravity ]; then
             .venv/bin/python factory/model_tests/install_antigravity.py "$RUNNER_TEMP/antigravity"
             echo "$RUNNER_TEMP/antigravity" >> "$GITHUB_PATH"
+          else
+            npm install -g "${AGENT_PACKAGE:?This harness needs an npm package.}"
           fi
       - name: Check that the Codex sandbox can start
         if: ${{ inputs.harness == 'codex' }}

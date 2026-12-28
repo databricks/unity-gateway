@@ -1,7 +1,9 @@
 """Install the newest Antigravity CLI, which Google doesn't publish on npm.
 
-Google's release manifest names the current build and its SHA-512. The download goes through the
-same checked installer as the integration tests, which never runs an install script.
+Google's release manifest names the current build and its SHA-512, so the checksum catches a broken
+download, not a tampered release. The integration tests pin their build; this job tests the newest
+one, like the agents it installs from npm. It uses the same installer, which never runs an install
+script.
 """
 
 from __future__ import annotations

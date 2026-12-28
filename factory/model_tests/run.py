@@ -92,7 +92,7 @@ HTTP_STATUS = re.compile(
 # Some errors start with a bare status, as in `429 {"message": ...}`.
 BARE_STATUS = re.compile(r"^([45]\d\d) (?=\{)", re.M)
 ERROR_LINE = re.compile(
-    r"error|fail|denied|invalid|not found|unknown|unsupported|exceed|limit|\bhttp\b|status|time.?out|unavailable",
+    r"error|fail|denied|invalid|not found|unknown|unsupported|exceed|exhaust|limit|\bhttp\b|status|time.?out|unavailable",
     re.I,
 )
 MODEL_NAME = re.compile(
@@ -259,9 +259,9 @@ def classify(code: int, output: str, rules: list[dict]) -> str:
         return "timeout"
     if code == 0:
         return "wrong result"
-    if BUDGET_ERROR.search(output):
-        return "budget"
     errors = BARE_STATUS.sub(r"HTTP \1 ", error_text(output, rules))
+    if BUDGET_ERROR.search(errors):
+        return "budget"
     statuses = HTTP_STATUS.findall(errors)
     status = int(statuses[-1]) if statuses else 0
     if status == 429 or RATE_LIMIT.search(errors):
@@ -284,8 +284,10 @@ def event_value(event: object, path: str) -> object:
 
 
 def event_text(value: object) -> str:
-    """Plain text, or the joined text parts of a message's content list."""
+    """Plain text, a list of plain texts, or the joined text parts of a message's content list."""
     if isinstance(value, list):
+        if value and all(isinstance(part, str) for part in value):
+            return "\n".join(value)
         parts = [part.get("text") for part in value if isinstance(part, dict)]
         return "".join(part for part in parts if isinstance(part, str))
     return value if isinstance(value, str) else ""
@@ -527,6 +529,14 @@ class Runner:
             from ucode.agents.copilot import classify_copilot_model
 
             return classify_copilot_model(f"system.ai.{model}") or "completions"
+        if self.harness in ("opencode", "kilo"):
+            from ucode.databricks import ANTHROPIC_FAMILIES, classify_model_family
+
+            family = classify_model_family(f"system.ai.{model}")
+            if family in ANTHROPIC_FAMILIES:
+                return "databricks-anthropic"
+            providers = {"gemini": "databricks-google", "codex": "databricks-openai"}
+            return providers.get(family or "", "databricks-oss")
         return self.model_argument(model).split("/")[0]
 
     def model_argument(self, model: str) -> str:
@@ -720,7 +730,9 @@ class Runner:
             )
             kind = "" if passed else classify(failed, err + "\n" + out, self.spec["errors"])
         output = err + "\n" + out
-        if kind not in ("", "budget", "wrong result", "timeout") or (kind and code not in (0, 124)):
+        failed_request = kind not in ("", "budget", "wrong result", "timeout")
+        crashed = kind == "wrong result" and code != 0
+        if failed_request or crashed:
             if error := self.gateway.login_error():
                 return code, error, "login"
         return code, output, kind

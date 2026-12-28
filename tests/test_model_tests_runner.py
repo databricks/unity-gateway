@@ -289,6 +289,33 @@ def test_the_excerpt_is_the_agents_error_message(event):
     assert run.classify(1, output, ERRORS) == "rejection"
 
 
+def test_a_warning_about_another_budget_does_not_hide_the_real_error():
+    warning = {
+        "type": "session.warning",
+        "data": {
+            "warningType": "skill_budget",
+            "message": "17 of 46 skills exceeded the 15,000-character skill prompt budget",
+        },
+    }
+    error = {"type": "session.error", "data": {"message": "HTTP 400 bad field"}}
+    output = f"{json.dumps(warning)}\n{json.dumps(error)}"
+
+    assert run.classify(1, output, SPECS["copilot"]["errors"]) == "rejection"
+
+
+def test_claudes_error_list_is_read_when_there_is_no_result():
+    event = {
+        "type": "result",
+        "subtype": "error_during_execution",
+        "is_error": True,
+        "errors": ["API Error: 400 bad field", "second"],
+    }
+    output = json.dumps(event)
+
+    assert run.excerpt(output, SPECS["claude"]["errors"]) == "API Error: 400 bad field\nsecond"
+    assert run.classify(1, output, SPECS["claude"]["errors"]) == "rejection"
+
+
 def test_summary_keeps_a_multi_line_error_in_one_table_cell():
     checks = {"prompt": "NOT RUN", "tool_call": "NOT RUN"}
     row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "one\ntwo | three"}
@@ -687,6 +714,16 @@ def test_direct_call_sends_the_model_and_question_on_the_harness_route(harness, 
         ("pi", "gemini-4-neon", "databricks-gemini"),
         ("pi", "gpt-6-1-sol", "databricks-openai"),
         ("pi", "glm-5-4", "databricks-openai"),
+        *(
+            (harness, model, route)
+            for harness in ("opencode", "kilo")
+            for model, route in (
+                ("claude-haiku-5-5", "databricks-anthropic"),
+                ("gemini-4-neon", "databricks-google"),
+                ("gpt-6-1-sol", "databricks-openai"),
+                ("glm-5-4", "databricks-oss"),
+            )
+        ),
     ],
 )
 def test_agents_with_several_apis_use_ugs_own_rule(harness, model, route):
