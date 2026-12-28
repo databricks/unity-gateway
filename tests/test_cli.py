@@ -4829,11 +4829,22 @@ class TestStatusLiveManagedConfig:
     def test_labels_cached_fallback_when_live_auth_fails(self):
         state = {**MINIMAL_STATE, "profile": "explicit-profile"}
         cached = {"enabled_agents": {"claude": {}}}
-        with patch("ucode.cli.get_databricks_token", side_effect=RuntimeError("expired login")):
+        with patch("ucode.cli.get_databricks_token", side_effect=RuntimeError("expired [/x]")):
             managed, freshness = cli_mod._live_status_managed_state(state, cached)
 
         assert managed is cached
         assert freshness == "cached"
+
+    def test_labels_cached_fallback_when_the_live_read_fails(self, capsys):
+        state = {**MINIMAL_STATE, "profile": "explicit-profile"}
+        cached = {"enabled_agents": {"claude": {}}}
+        with (
+            patch("ucode.cli.get_databricks_token", return_value="token"),
+            patch("ucode.cli.get_managed_config", return_value=(None, "HTTP 500 [/x]")),
+        ):
+            assert cli_mod._live_status_managed_state(state, cached) == (cached, "cached")
+
+        assert "configuration failed (HTTP 500 [/x]);" in capsys.readouterr().out
 
 
 class TestSkillsEntrypoint:
@@ -13478,7 +13489,7 @@ class TestBudgetRecommendationAtLaunch:
 
     @pytest.mark.parametrize("tool", [None, "claude"])
     @pytest.mark.parametrize(
-        ("reason", "warnings"), [(None, 0), ("HTTP 404 Not Found", 0), ("timed out", 1)]
+        ("reason", "warnings"), [(None, 0), ("HTTP 404 Not Found", 0), ("timed out [/x]", 1)]
     )
     def test_no_recommendation_is_read_once_per_launch(self, monkeypatch, tool, reason, warnings):
         managed = {
