@@ -791,11 +791,9 @@ class TestManagedUnservableModels:
     def _managed(tool, models):
         return {"enabled_agents": {tool: {"model_config": {"models": models}}}}
 
-    def test_pi_oss_only_is_unservable(self):
-        # Pi has no OSS provider block.
-        assert managed_unservable_models(
-            self._managed("pi", ["system.ai.kimi-k2-7-code"]), "pi"
-        ) == ["system.ai.kimi-k2-7-code"]
+    def test_pi_list_with_only_unrecognized_families_is_unservable(self):
+        models = ["system.ai.llama-4-maverick"]
+        assert managed_unservable_models(self._managed("pi", models), "pi") == models
 
     def test_opencode_gpt_oss_only_is_unservable(self):
         managed = self._managed("opencode", ["system.ai.gpt-oss-120b"])
@@ -804,7 +802,8 @@ class TestManagedUnservableModels:
     @pytest.mark.parametrize(
         ("tool", "models"),
         [
-            ("pi", ["system.ai.kimi-k2-7-code", "system.ai.claude-opus-4-8"]),
+            ("pi", ["system.ai.llama-4-maverick", "system.ai.claude-opus-4-8"]),
+            ("pi", ["system.ai.kimi-k2-7-code"]),
             ("opencode", ["system.ai.gpt-5", "system.ai.claude-opus-4-8"]),
             ("opencode", ["system.ai.gpt-5"]),
         ],
@@ -1073,13 +1072,14 @@ class TestKiloOpenCodeStaticModelList:
 
 
 class TestKiloProviderAllowLists:
-    def test_every_databricks_provider_gets_its_bucket_or_an_empty_list(self):
-        assert kilo_provider_allow_lists(_static_kilo(KILO_STATIC_LIST)) == {
+    def test_every_databricks_provider_gets_its_bucket(self):
+        listed = ["system.ai.amazon-ergo-1-0", "system.ai.grok-4-7", *KILO_STATIC_LIST]
+        assert kilo_provider_allow_lists(_static_kilo(listed)) == {
             "databricks-anthropic": ["system.ai.claude-sonnet-5-5", "system.ai.claude-haiku-5-5"],
             "databricks-google": ["system.ai.gemini-3-1-pro"],
-            "databricks-oss": ["system.ai.kimi-k3-1-pro"],
+            "databricks-oss": ["system.ai.kimi-k3-1-pro", "system.ai.amazon-ergo-1-0"],
             "databricks-openai": ["system.ai.gpt-5-5"],
-            "databricks-grok": [],
+            "databricks-grok": ["system.ai.grok-4-7"],
         }
 
     def test_a_provider_the_admin_left_out_gets_an_empty_list(self):
@@ -1091,13 +1091,6 @@ class TestKiloProviderAllowLists:
             "databricks-openai": ["system.ai.gpt-5-5"],
             "databricks-grok": [],
         }
-
-    def test_grok_has_its_own_allow_list_and_amazon_ergo_is_open_weight(self):
-        listed = ["system.ai.grok-4-7", "system.ai.amazon-ergo-1-0", "system.ai.kimi-k3"]
-        allow_lists = kilo_provider_allow_lists(_static_kilo(listed))
-        assert allow_lists is not None
-        assert allow_lists["databricks-grok"] == ["system.ai.grok-4-7"]
-        assert allow_lists["databricks-oss"] == ["system.ai.kimi-k3", "system.ai.amazon-ergo-1-0"]
 
     def test_no_list_means_no_allow_list(self):
         assert kilo_provider_allow_lists({}) is None

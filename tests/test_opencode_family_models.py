@@ -172,6 +172,9 @@ class TestDefaultModel:
         assert (
             module.default_model({"opencode_models": {"openai": ["gpt-5-6-sol"]}}) == "gpt-5-6-sol"
         )
+        openai_and_grok = {"openai": ["gpt-5-6-sol"], "grok": ["grok-4-7"]}
+        assert module.default_model({"opencode_models": openai_and_grok}) == "gpt-5-6-sol"
+        assert module.default_model({"opencode_models": {"grok": ["grok-4-7"]}}) == "grok-4-7"
         assert module.default_model({}) is None
 
     @pytest.mark.parametrize(
@@ -199,14 +202,6 @@ class TestDefaultModel:
         state = {"opencode_default_model": "admin-pick", "opencode_models": MODELS}
 
         assert kilo.default_model(state) == "claude-sonnet"
-
-    @pytest.mark.parametrize(("module", "display"), AGENTS)
-    def test_grok_is_the_default_only_without_any_other_model(self, module, display):
-        grok = ["system.ai.grok-4-7"]
-        with_gpt = {"openai": ["system.ai.gpt-5-6-sol"], "grok": grok}
-
-        assert module.default_model({"opencode_models": with_gpt}) == "system.ai.gpt-5-6-sol"
-        assert module.default_model({"opencode_models": {"grok": grok}}) == grok[0]
 
     @pytest.mark.parametrize(("module", "display"), AGENTS)
     def test_launch_without_any_model_names_the_agent(self, module, display):
