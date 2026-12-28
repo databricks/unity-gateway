@@ -111,6 +111,7 @@ PROVIDER_NAMES = (
 PROVIDER_KEYS: list[list[str]] = [["providers", name] for name in PROVIDER_NAMES]
 
 _RESPONSES_API_TYPES = frozenset({API_CODEX_RESPONSES, API_MLFLOW_RESPONSES, API_OPENAI_RESPONSES})
+# The APIs Pi's providers speak. `openai/v1/chat/completions` isn't one: no provider uses that route.
 _CHAT_API_TYPES = _RESPONSES_API_TYPES | {
     API_ANTHROPIC_MESSAGES,
     API_GEMINI_GENERATE_CONTENT,
