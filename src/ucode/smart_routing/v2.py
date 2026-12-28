@@ -1494,11 +1494,44 @@ def _route_claude_subagent(
             else orchestrator.ROUTER_SPAWN_FAILURE_REASON
         )
 
+    gate_state: bool | None = None
+
+    def gate_enabled() -> bool:
+        nonlocal gate_state
+        if gate_state is None:
+            cutoff = payload.get("_routing_cutoff_epoch_ms")
+            if not fail_closed or (
+                not hook_output
+                and (not isinstance(cutoff, (int, float)) or isinstance(cutoff, bool))
+            ):
+                gate_state = False
+            else:
+                try:
+                    environment = routing.run_within(
+                        deadline, lambda: effective_environment(agent=AGENT_CLAUDE, strict=True)
+                    )
+                    gate_state = environment is not None and smart_routing_enabled(
+                        environment, default=False, agent=AGENT_CLAUDE
+                    )
+                except (OSError, RuntimeError, UnicodeError, ValueError):
+                    gate_state = False
+        return gate_state
+
+    def gated_refusal() -> dict | None:
+        if not gate_enabled():
+            return None
+        output = _refusal(failure_reason(), hook_output)
+        if not hook_output:
+            output["gate"] = "fail_closed"
+        return output
+
     def complete(output: dict | None, *, refusal: bool = False) -> dict | None:
         if not hook_output:
             note_mod_attempt(payload)
         if router_missed() and output is None:
-            return _refusal(failure_reason(), hook_output)
+            output = gated_refusal()
+            if output is not None:
+                return output
         # A refusal and an accepted pick are never dropped late; other outcomes need the budget.
         return output if refusal or accepted else commit(deadline, lambda: output)
 
@@ -1615,6 +1648,8 @@ def _route_claude_subagent(
         **({"settled": settled.append} if fail_closed else {}),
     )
     routing_ms = round((time.monotonic() - started) * 1000)
+    if route is not None and fail_closed:
+        gate_enabled()
     if route is None and router_missed():
         if audit_decision and settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON:
             logged = routing.UnselectedRoutingDecision(rationale=_NO_ANSWER_MARKER)
@@ -1625,7 +1660,8 @@ def _route_claude_subagent(
             session_log.append_decision(
                 AGENT_CLAUDE, payload, task or "", logged, None, routing_ms=routing_ms
             )
-        return complete(None)
+        if gate_enabled():
+            return complete(None)
     if route is None and routing_attempted and not answered:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
         return complete(None)
@@ -1666,7 +1702,7 @@ def _route_claude_subagent(
         if fail_closed and not hook_output:
             reason = routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool)
             if reason is None:
-                return complete(_refusal(failure_reason(), hook_output), refusal=True)
+                return complete(gated_refusal(), refusal=True)
             note_mod_attempt(payload)
             return {"routing_skip": reason}
         return complete(None)
@@ -1780,7 +1816,7 @@ def _route_claude_subagent(
                 accepted = True
                 explanation, decision_id = audited[0]
     if discarded:
-        return complete(_refusal(failure_reason(), hook_output), refusal=True)
+        return complete(gated_refusal(), refusal=True)
     if decline:
         return complete(
             _refusal(decline, hook_output),

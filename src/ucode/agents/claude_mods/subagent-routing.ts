@@ -647,13 +647,15 @@ export async function sessionRoutingEnabled(io: {
 }): Promise<boolean> {
   const controls = await io.controls()
   if (controls.ENABLE_SMART_ROUTING_V2 === '0' && controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '0') return false
-  return isRoutingEnabled({ ...await io.environment(), ...controls })
+  const effective = { ...await io.environment(), ...controls }
+  return [effective.ENABLE_SMART_ROUTING_V2, effective.ENABLE_SMART_ROUTING_SUBAGENT_ONLY]
+    .every(value => value === undefined || value === '0' || value === '1') && isRoutingEnabled(effective)
 }
 
-function classifyRoute(parsed: any, late: boolean, warning: boolean, guarded: boolean): 'deny' | 'discard' | 'keep' {
+function classifyRoute(parsed: any, late: boolean, warning: boolean, guarded: boolean, gatedRevision: boolean): 'deny' | 'discard' | 'keep' {
   const routerRefusal = typeof parsed?.deny === 'string' && Boolean(parsed.deny)
   const usable = typeof parsed?.model === 'string' && Boolean(parsed.model) && typeof parsed.rationale === 'string'
-  if (typeof parsed?.routing_skip === 'string' && parsed.routing_skip) return 'discard'
+  if (gatedRevision && typeof parsed?.routing_skip === 'string' && parsed.routing_skip) return 'discard'
   if (routerRefusal) return 'keep'
   if (guarded && (late || parsed === undefined || (warning && !usable))) return 'deny'
   if (late) return 'discard'
@@ -701,7 +703,7 @@ export function sessionControlsIo($: any) {
 
 // The harness surface routeCall needs, narrowed from the runtime's $. `$` stays
 // `any`: Claude Code does not export the runtime handle's type for mods.
-export function routeIo($: any, readControls?: (io: any) => Promise<Record<string, string | undefined>>) {
+export function routeIo($: any, readControls?: (io: any, strict?: boolean) => Promise<Record<string, string | undefined>>) {
   const environment = () => readRoutingEnvironment({
     v2: () => $.env.get('ENABLE_SMART_ROUTING_V2'),
     subagent: () => $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
@@ -714,7 +716,7 @@ export function routeIo($: any, readControls?: (io: any) => Promise<Record<strin
     }),
     routingEnabled: async () => isRoutingEnabled(await environment()),
     sessionRoutingEnabled: () => readControls ? sessionRoutingEnabled({
-      controls: () => readControls(sessionControlsIo($)),
+      controls: () => readControls(sessionControlsIo($), true),
       environment,
     }) : environment().then(isRoutingEnabled),
     process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
@@ -762,14 +764,14 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   if (tool_use_id) attempted.add(tool_use_id)
   let guarded = false
   if (guardDeadline) {
-    const readState = async (read: () => Promise<boolean>) => {
+    const readState = async () => {
       try {
-        const value = await Promise.race([guardDeadline, read()])
-        return value === expired ? true : value
-      } catch { return true }
+        const value = await Promise.race([guardDeadline!, typeof $.sessionRoutingEnabled === 'function'
+          ? $.sessionRoutingEnabled() : $.routingEnabled()])
+        return value !== expired && value
+      } catch { return false }
     }
-    guarded = await readState(() => typeof $.sessionRoutingEnabled === 'function'
-      ? $.sessionRoutingEnabled() : $.routingEnabled())
+    guarded = await readState()
     if (!guarded) guardTimer?.cancel()
   }
   let selected = ''
@@ -882,8 +884,10 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const parsed = nestedForkOrResume ? refusalOnly(parsedValue) : emptyGuardedReply ? undefined : parsedValue
     const routerRefusal = typeof parsed?.deny === 'string' && Boolean(parsed.deny)
     const routerWarning = ROUTER_WARNING.test(result.stderr)
-    const disposition = classifyRoute(parsed, late, routerWarning, guarded)
-    if (disposition === 'deny') route = { deny: routeFailureReason(input) }
+    const stripped = options?.routingRevision === FAIL_CLOSED_REVISION && routerRefusal && parsed?.gate === 'fail_closed' && !guarded
+    const disposition = classifyRoute(parsed, late, routerWarning, guarded, options?.routingRevision === FAIL_CLOSED_REVISION)
+    if (stripped) { route = undefined; $.ui.log(FALLBACK_LOG) }
+    else if (disposition === 'deny') route = { deny: routeFailureReason(input) }
     else if (disposition === 'discard') route = undefined
     else route = parsed
     failureNotice = guarded && (disposition === 'deny' || (routerRefusal && routerWarning))
@@ -897,9 +901,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     if (!route) {
       const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
       // A guarded deny keeps the router's cause; its fallback clause no longer applies.
-      if (warning) $.ui.log(failureNotice ? warning[0].replace(/; using the original model$/, '') : warning[0])
+      if (warning && !stripped) $.ui.log(failureNotice ? warning[0].replace(/; using the original model$/, '') : warning[0])
       // The hook got no routing time, so it only marked the call.
-      else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS
+      else if (!stripped && !refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS
           && !nestedForkOrResume) $.ui.log(FALLBACK_LOG)
     }
     if (route !== undefined && (
@@ -1046,7 +1050,7 @@ export const registerSubagentRouting = (
   options: PluginOptions,
   auto?: AutoPicker,
   waitForRoot?: ($: any) => Promise<void> | undefined,
-  readControls?: (io: any) => Promise<Record<string, string | undefined>>,
+  readControls?: (io: any, strict?: boolean) => Promise<Record<string, string | undefined>>,
 ): void => {
   routedModels.reset()
   const showModel = options.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'
