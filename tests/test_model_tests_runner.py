@@ -857,7 +857,7 @@ DIRECT_MODELS = ("gpt-6-1-sol", "claude-haiku-5-5", "gemini-9-flash", "glm-9")
 DIRECT_PATHS = {
     "claude": (MESSAGES,) * 4,
     "codex": (RESPONSES,) * 4,
-    "antigravity": (GEMINI,) * 4,
+    "antigravity": (CHAT_COMPLETIONS, CHAT_COMPLETIONS, GEMINI, CHAT_COMPLETIONS),
     "copilot": (OPEN_RESPONSES, MESSAGES, CHAT_COMPLETIONS, CHAT_COMPLETIONS),
     "pi": (RESPONSES, MESSAGES, GEMINI, RESPONSES),
     "opencode": (RESPONSES, MESSAGES, GEMINI, OPEN_RESPONSES),
@@ -890,6 +890,8 @@ def test_direct_call_sends_the_model_and_question_on_the_harness_route(harness, 
 @pytest.mark.parametrize(
     ("harness", "model", "route"),
     [
+        ("antigravity", "gemini-4-neon", "gemini"),
+        ("antigravity", "claude-haiku-5-5", "completions"),
         ("copilot", "claude-haiku-5-5", "anthropic"),
         ("copilot", "gpt-6-1-sol", "responses"),
         ("copilot", "glm-5-4", "completions"),

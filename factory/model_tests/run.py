@@ -549,6 +549,10 @@ class Runner:
     def direct_route(self, model: str) -> str:
         """Which `direct` request fits the model, for an agent that uses several APIs."""
         rule = self.spec.get("direct_route")
+        if rule == "antigravity":
+            from ucode.agents.antigravity import uses_gemini_route
+
+            return "gemini" if uses_gemini_route(f"system.ai.{model}") else "completions"
         if rule == "copilot":
             from ucode.agents.copilot import classify_copilot_model
 

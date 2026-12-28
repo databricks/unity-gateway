@@ -23,7 +23,7 @@ jobs:
     with:
       harness: antigravity
       # A build with a SHA-512 in scripts/run_integration.py, which also pins it for other tests.
-      package: 1.5.4-5037094733742080
+      package: 1.6.4-4620199824064512
     secrets:
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
