@@ -147,22 +147,33 @@ def test_ug_antigravity_headless_explicit_model(live_session, workspace):
 def test_ug_antigravity_headless_non_gemini_model(live_session, workspace):
     """Scenario: launch a headless task on a discovered model that isn't Gemini with `--model`.
 
-    Expected: Antigravity completes the task with its own `read_file` tool, and every request goes
-    through ug's proxy to the gateway's Chat Completions route. This proves the route Antigravity
-    used, not the gateway's destination.
+    Expected: Antigravity reports the chosen model, completes the task with its own `read_file`
+    tool, and sends every request through ug's proxy to the gateway's Chat Completions route. This
+    proves the model and route Antigravity used, not the gateway's destination.
     """
     session = live_session
     task = FileTask(session)
     _configure(session, workspace)
     listed = session.workspace_state().get("antigravity_listed_models") or {}
-    preferred = ("system.ai.claude-haiku-5-5", "system.ai.glm-5-4", "system.ai.claude-opus-5-5")
-    model = next((model for model in preferred if model in listed), "")
-    assert model, f"ug configure listed none of {preferred}: {sorted(listed)}"
+    # Any listed Claude or GLM model works, so a catalog change doesn't break the test.
+    candidates = sorted(
+        (
+            model
+            for model, api_types in listed.items()
+            if re.match(r"system\.ai\.(claude|glm)-", model)
+            and "mlflow/v1/chat/completions" in api_types
+        ),
+        key=lambda model: (model != "system.ai.claude-haiku-5-5", model),
+    )
+    assert candidates, f"ug configure listed no Claude or GLM chat model: {sorted(listed)}"
+    model = candidates[0]
     session.record("model.json", {"model": model})
 
     result = _ask(session, task.prompt, "--model", model)
 
     task.assert_headless_answer("antigravity", result)
+    [started] = [e for e in antigravity.stream_events(result.stdout) if e["event"] == "init"]
+    assert started["init"]["model"] == model
     _assert_through_ug_proxy(session, "mlflow/v1/chat/completions")
     assert_no_bearer_on_disk(session)
 

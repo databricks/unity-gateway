@@ -768,6 +768,15 @@ class TestLaunchOnChatCompletions:
                 options=LaunchOptions(),
             )
 
+    def test_without_gemini_a_bare_launch_names_the_other_models(self):
+        with pytest.raises(RuntimeError, match="with `--model`: ") as exc:
+            antigravity.launch(
+                {**self._state_with_chat(), "gemini_models": []}, [], options=LaunchOptions()
+            )
+
+        assert CLAUDE in str(exc.value)
+        assert "gpt-6-luna" not in str(exc.value)
+
     def test_unknown_model_lists_both_kinds(self):
         with pytest.raises(RuntimeError, match="is not configured. Available: ") as exc:
             antigravity.launch(

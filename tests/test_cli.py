@@ -12259,13 +12259,14 @@ class TestConfigureSharedStateAntigravityListing:
 
         assert state[self.KEY] == {self.CLAUDE: [self.CHAT]}
 
-    def test_failed_listing_keeps_the_saved_models(self, monkeypatch):
+    def test_failed_listing_keeps_the_saved_models_and_warns(self, monkeypatch, capsys):
         saved = {self.CLAUDE: [self.CHAT]}
         self._stub(monkeypatch, listed=None, previous={self.KEY: saved})
 
         state = cli_mod.configure_shared_state(self.WS, tools=["antigravity"])
 
         assert state[self.KEY] == saved
+        assert "Antigravity model discovery failed" in capsys.readouterr().out
 
     @pytest.mark.parametrize("own", [None, {"system.ai.glm-5-4": ["mlflow/v1/chat/completions"]}])
     def test_workspace_switch_never_keeps_the_other_workspace_models(self, monkeypatch, own):

@@ -1079,6 +1079,10 @@ def configure_shared_state(
             state[antigravity_agent.LISTED_MODELS_STATE_KEY] = (
                 antigravity_agent.listed_models_state(listed)
             )
+        elif want_antigravity and state.get(antigravity_agent.LISTED_MODELS_STATE_KEY):
+            print_warning(
+                "Antigravity model discovery failed; using the non-Gemini models found last time."
+            )
         if want_copilot and copilot_models is not None:
             state[copilot_agent.CATALOG_STATE_KEY] = copilot_agent.catalog_state(copilot_models)
         elif want_copilot and state.get(copilot_agent.CATALOG_STATE_KEY):
@@ -6727,7 +6731,8 @@ def antigravity_cmd(
             "--model",
             help="Model to launch on: a Databricks model ID (system.ai.gemini-3-8-flash, "
             "system.ai.claude-opus-5-5) or a Gemini model's Antigravity name "
-            "(gemini-3.8-flash). Under --provider, selects which of the "
+            "(gemini-3.8-flash). Models other than Gemini need Antigravity CLI 1.5.6 or later and "
+            "start a session without Gemini models. Under --provider, selects which of the "
             "service's target models to use. Pass before any `--` separator.",
         ),
     ] = None,
