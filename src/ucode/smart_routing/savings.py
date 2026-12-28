@@ -44,6 +44,16 @@ def usage_directory(app_dir: Path, workspace: str, *, agent: str = AGENT_CLAUDE)
     return app_dir / f"{agent}-savings" / workspace_digest(workspace)
 
 
+def session_usage_url(base_url: str | None, session_id: str | None) -> str | None:
+    """The session's savings page when the launch base URL is http(s); None otherwise.
+
+    Routing-off launches write "0" to the key, so only real URLs count.
+    """
+    if not base_url or not session_id or not base_url.lower().startswith(("http://", "https://")):
+        return None
+    return f"{base_url.rstrip('/')}/sessions/{session_id}"
+
+
 def _write_usage(path: Path, document: dict) -> None:
     from ucode.config_io import atomic_write_json
     from ucode.os_compatibility.file_lock_cross_os import (

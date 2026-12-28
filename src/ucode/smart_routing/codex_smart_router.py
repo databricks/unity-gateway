@@ -20,10 +20,18 @@ from ucode.config_io import atomic_write_json
 from ucode.constants import (
     AGENT_CODEX,
     ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR,
+    SMART_ROUTER_USAGE_BASE_URL_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
 )
 from ucode.env import env_bool
-from ucode.smart_routing import codex_savings, feedback, route_validation, routing, session_log
+from ucode.smart_routing import (
+    codex_savings,
+    feedback,
+    route_validation,
+    routing,
+    savings,
+    session_log,
+)
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     disable_session_routing,
@@ -412,6 +420,10 @@ class CodexSmartRouter:
             raise ValueError("Invalid Smart Router action.")
         action = arguments["action"]
         if action == "usage":
+            if url := savings.session_usage_url(
+                self.environment.get(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR), thread_id
+            ):
+                return {"report": url}
             turn_id = params.get("turnId")
             report = codex_savings.USAGE_UNAVAILABLE
             if self.usage_report is not None and isinstance(turn_id, str) and turn_id:

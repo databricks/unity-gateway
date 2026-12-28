@@ -1271,12 +1271,14 @@ For Auto with savings
 on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
 `subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
 in Auto, including a saved static-catalog choice. It leaves Codex routing off.
-In Claude, a non-empty `SMART_ROUTER_USAGE_BASE_URL` launch value makes
-`/smart-router usage` return `<base-url>/sessions/<session-id>` (trailing base-URL
-slashes are removed); otherwise it shows costs, savings and the request log. `/usage`
-keeps Claude's original screen. Codex shows the estimate in the existing Smart Router
-footer and offers the same report through `$smart-router usage`. The Codex report
-covers completed turns and excludes its own command. Both use accepted token usage
+A non-empty http(s) `SMART_ROUTER_USAGE_BASE_URL` launch value makes `/smart-router usage`
+in Claude, Claude Desktop (Cowork) and `$smart-router usage` in Codex return
+`<base-url>/sessions/<session-id>` (trailing base-URL slashes are removed). Claude
+otherwise shows costs, savings and the request log; `/usage` keeps Claude's original screen.
+Claude Desktop reads the value when Cowork routing is configured, so reconfigure after
+changing it. Codex shows the estimate in the existing Smart Router footer and offers the
+same report through `$smart-router usage`. The Codex report covers completed turns and
+excludes its own command. Both use accepted token usage
 and cached endpoint prices. The savings presets and the managed default,
 `subagent_orch_v0_router_policies_v3`, set savings to `"1"`; all other
 presets set it to `"0"`, overriding an

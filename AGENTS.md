@@ -229,6 +229,15 @@ already-resolved version flags.
 
 Every new `smart_routing` or `smart_router` environment variable must be registered in
 `SMART_ROUTING_ENV_KEYS` in the same change, including orchestration controls.
+Every `/smart-router usage` variant must receive `SMART_ROUTER_USAGE_BASE_URL`
+(`SMART_ROUTER_USAGE_BASE_URL_ENV_VAR` in `src/ucode/constants.py`) and return
+`<base>/sessions/<session-id>` when it is an http(s) URL, with trailing slashes removed from the base.
+Today that is Claude Code (`claude_mods/register.ts`, fed by `_claude_mod_launch_options` in
+`smart_routing/v2.py`), Claude Desktop Cowork (`cowork_display.ts` calls the `NativeUsage` hook in
+`agents/desktop/cowork_routing.py`, which reads `usage_base_url` captured at configure time), and
+Codex (the `ug_smart_router` `usage` action in `smart_routing/codex_smart_router.py`). Python
+paths use `savings.session_usage_url`; `register.ts` mirrors it. A new harness or surface that adds
+a usage variant must pipe the variable through its launch or configuration path and reuse that helper.
 Pass Claude's resolved launch baseline through native `pluginConfigs` options in the existing
 launch settings. Keep the TypeScript static; toggles must not write configuration files. An explicit toggle
 may delegate the session-control write to UG's CLI, which validates and replaces that file

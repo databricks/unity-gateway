@@ -23,6 +23,7 @@ from ucode.constants import (
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+    SMART_ROUTER_USAGE_BASE_URL_ENV_VAR,
 )
 from ucode.databricks import ensure_pat_bearer, fetch_endpoint_rates, get_databricks_token
 from ucode.managed_config import load_managed_state
@@ -91,6 +92,12 @@ def configuration(
         raise RuntimeError("Configure a supported Unity Gateway Desktop profile before routing.")
     # Desktop hooks have no launch record or session file; resolve the revision here.
     revision = selected_version(with_default_version())
+    launch = resolve_environment(agent=AGENT_CLAUDE)
+    usage_fields = (
+        {"usage_base_url": launch[SMART_ROUTER_USAGE_BASE_URL_ENV_VAR]}
+        if launch.get(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR)
+        else {}
+    )
     return {
         "version": 1,
         "workspace": state["workspace"],
@@ -112,6 +119,8 @@ def configuration(
         "attachment_revision": revision,
         # Desktop hooks inherit no shell env; reconfigure to change.
         "attachment_opt_out": attachment_opt_out,
+        # Only a configured URL is stored, so existing plugins keep their fingerprint.
+        **usage_fields,
     }
 
 
@@ -838,6 +847,10 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
             session, action = data.get("session_id"), data.get("action")
             if not isinstance(session, str) or not session or not isinstance(action, str):
                 return fallback
+            if action == "report" and (
+                url := savings.session_usage_url(config.get("usage_base_url"), session)
+            ):
+                return {"text": url}
             return _usage_output(
                 {**config, "workspace_id": selected}, session, action, data.get("snapshot")
             )
