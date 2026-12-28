@@ -153,8 +153,8 @@ Antigravity yet, run `ug agents add antigravity` to use it self-managed.
 Copilot's `/model` picker, by readable names such as "Claude Opus 5.5", and you can
 switch between them mid-session. Claude
 models use the Anthropic Messages API, GPT-5 and newer use Responses, and older
-GPT models use Chat Completions. Gemini and open-source models aren't offered, except under
-`--model-location` (below).
+GPT models use Chat Completions. GLM, Kimi and DeepSeek models are listed too. Gemini and other
+open-source models aren't offered, except under `--model-location` (below).
 `ug copilot --model claude-opus-5-5` (or `system.ai.claude-opus-5-5`, or Copilot's
 own `databricks/claude-opus-5-5`) picks the model a session starts on;
 an unknown or unsupported model fails before Copilot starts and lists the
