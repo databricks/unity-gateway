@@ -255,7 +255,6 @@ async function uploadFeedback(
   try {
     const result = await $.process.run([isaacExecutable, 'feedback', ...args], { stdin: message, env, timeoutMs: 120000 });
     if (result.exitCode === 0) {
-      if (result.stderr.trim()) $.ui.log(result.stderr.trim());
       showResult($, feedbackId, true);
       return;
     }
