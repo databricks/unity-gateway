@@ -8,8 +8,8 @@ wire: Claude on the gateway's Anthropic endpoint (with Copilot's catalog id as `
 Copilot sends Claude request settings), GPT 5+ on Responses (Copilot sends `temperature: 0` on Chat
 Completions, which those models reject), older GPT on Chat Completions. GLM, Kimi and DeepSeek
 models use Chat Completions, the one chat API all of them serve. Gemini models use the Anthropic
-endpoint, because Databricks' Gemini translation of Chat Completions rejects the `stream_options`
-field Copilot sends. Other open models are excluded: they aren't validated with Copilot yet.
+endpoint, because Databricks' Gemini translation of Chat Completions rejects the `tool_choice`
+Copilot sends for them (`validated`, a Gemini mode). Other open models are excluded: they aren't validated with Copilot yet.
 
 `ug copilot --provider` registers a Model Provider Service's models instead: its Claude models on
 the Anthropic endpoint, its other chat models on the gateway's native OpenAI route, with every
