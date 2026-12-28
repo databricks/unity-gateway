@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from .constants import CLAUDE_TEST_MODEL, CODEX_TEST_MODEL
+from .constants import CLAUDE_TEST_MODEL, CODEX_TEST_MODEL, PUBLIC_MODEL_FAMILIES
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
@@ -271,6 +271,34 @@ def redact_text(text: str, env: dict[str, str], *, strip_ansi: bool = True) -> s
     return ANSI.sub("", text) if strip_ansi else text
 
 
+def _saved_models(state: object, *, listed: bool = False) -> set[str]:
+    """Every string in ug's saved ``state`` under a key ending in ``models``."""
+    if isinstance(state, dict):
+        return {
+            name
+            for key, value in state.items()
+            for name in _saved_models(value, listed=listed or key.endswith("models"))
+        }
+    if isinstance(state, list):
+        return {name for value in state for name in _saved_models(value, listed=listed)}
+    return {state} if listed and isinstance(state, str) else set()
+
+
+def unannounced_model_patterns(state: object) -> set[str]:
+    """Regexes for the `system.ai` models in ug's saved ``state`` without a publicly named family,
+    in any spelling: as an id, in a file name or as a picker label."""
+    names = {
+        name.removeprefix("system.ai.")
+        for name in _saved_models(state)
+        if name.startswith("system.ai.")
+    }
+    return {
+        r"(?:system\.ai\.)?" + r"[-._ ]".join(map(re.escape, re.split(r"[-._]", name)))
+        for name in names
+        if not name.lower().startswith(PUBLIC_MODEL_FAMILIES)
+    }
+
+
 class UserSession:
     def __init__(self, root: Path, project_root: Path, binary: Path, artifacts: Path):
         self.home = root / "home"
@@ -286,9 +314,26 @@ class UserSession:
         self.artifacts.mkdir(parents=True, exist_ok=True)
         self.commands = 0
         self._storage_reported = False
+        self._unannounced_models: set[str] = set()
+        self._scanned_state: tuple[int, int] | None = None
+
+    def unannounced_models(self) -> set[str]:
+        """See :func:`unannounced_model_patterns`. Kept after `ug revert` deletes the state."""
+        try:
+            stat = (self.home / ".ucode/state.json").stat()
+            version = (stat.st_mtime_ns, stat.st_size)
+            if version != self._scanned_state:
+                self._unannounced_models |= unannounced_model_patterns(self.state())
+                self._scanned_state = version
+        except (OSError, ValueError):
+            pass
+        return self._unannounced_models
 
     def redact(self, text: str, *, strip_ansi: bool = True) -> str:
-        return redact_text(text, self.env, strip_ansi=strip_ansi)
+        text = redact_text(text, self.env, strip_ansi=strip_ansi)
+        for pattern in sorted(self.unannounced_models(), key=len, reverse=True):
+            text = re.sub(rf"(?<![\w-]){pattern}(?![\w-])", "<model>", text, flags=re.I)
+        return text
 
     def run(
         self,

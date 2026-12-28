@@ -105,10 +105,12 @@ def model_options_for_agent(tool: str, state: dict) -> list[str]:
         if isinstance(models, list):
             options.extend(m for m in models if isinstance(m, str) and m)
     if tool == "copilot":
-        from ucode.agents.copilot import classify_copilot_model
+        from ucode.agents.copilot import build_copilot_catalog, discovered_models
 
         # The codex listing also carries models Copilot can't serve, such as gpt-oss.
-        options = [m for m in options if classify_copilot_model(m)]
+        catalog = build_copilot_catalog(options, listed=discovered_models(state))
+        usable = {model.id for model in catalog}
+        options = [m for m in options if m in usable]
     # dict.fromkeys de-duplicates while preserving first-seen order (a model can match more than
     # one family bucket, e.g. an OSS id that also appears in the codex listing).
     return list(dict.fromkeys(options))
