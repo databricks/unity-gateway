@@ -2247,15 +2247,18 @@ def test_native_display_trace_write_failure_preserves_delegation(configured, tmp
 
 
 @pytest.mark.parametrize(
-    ("base_url", "expected"),
+    ("base_url", "link"),
     [
-        ("https://savings.example/", "https://savings.example/sessions/session"),
-        ("0", None),
-        ("http://savings.example", None),
+        (
+            "https://savings.example/",
+            "\n\nFull session breakdown: https://savings.example/sessions/session (updates within 5m)",
+        ),
+        ("0", ""),
+        ("http://savings.example", ""),
     ],
 )
-def test_desktop_usage_returns_the_session_url_from_the_configured_base(
-    configured, tmp_path, monkeypatch, base_url, expected
+def test_desktop_usage_adds_the_session_link_only_for_an_https_base(
+    configured, tmp_path, monkeypatch, base_url, link
 ):
     monkeypatch.setenv(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR, base_url)
     saved = {
@@ -2269,13 +2272,16 @@ def test_desktop_usage_returns_the_session_url_from_the_configured_base(
     config_path = tmp_path / "cowork-routing.json"
     config_path.write_text(json.dumps({**configured, **config}))
     output = cowork_routing.run_hook(
-        {"hook_event_name": "NativeUsage", "action": "report", "session_id": "session"},
+        {
+            "hook_event_name": "NativeUsage",
+            "action": "report",
+            "session_id": "session",
+            "snapshot": {"version": 1, "session_id": "session", "entries": []},
+        },
         config_path,
         WORKSPACE,
     )
-    assert (
-        (output == {"text": expected}) if expected else "/sessions/" not in output.get("text", "")
-    )
+    assert output == {"text": cowork_routing.NO_COMPLETED_REQUESTS + link}
 
 
 @pytest.mark.parametrize(

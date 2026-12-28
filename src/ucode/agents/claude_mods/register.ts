@@ -1868,7 +1868,7 @@ const str = (value: unknown): string | null => (typeof value === 'string' && val
 // Set from the launch's plugin options by register.
 const SAVINGS_PANE = 'smart-routing-usage';
 // Space for header/footer sections and wrapped model rows; native scrolls overflow.
-const USAGE_PANE_FIXED_ROWS = 17;
+const USAGE_PANE_FIXED_ROWS = 18;
 const USAGE_PANE_MODEL_ROWS = 3;
 const USAGE_PANE_MAX_ROWS = 40;
 let savingsPublicationTtlMs = 0;
@@ -2550,20 +2550,30 @@ function renderUsageModels(ui: SavingsUi, usage: UsageSummary) {
   ] });
 }
 
+const USAGE_LINK_LABEL = 'Full session breakdown';
+const USAGE_LINK_NOTE = '(updates within 5m)';
+
+// The dashboard lags the session, so its link only ever adds to the local report.
+async function usageLinkUrl($: EngineInterface, options: PluginOptions): Promise<string | undefined> {
+  const baseUrl = str(options.SMART_ROUTER_USAGE_BASE_URL);
+  if (!baseUrl?.startsWith('https://')) return undefined;
+  try {
+    const sessionId = await $.session.id();
+    return sessionId ? `${baseUrl.replace(/\/+$/, '')}/sessions/${sessionId}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | undefined, rootPublication: RootPublicationState): void {
   // Handle usage before the routing controls, including when savings is disabled.
   // Claude's native /usage command remains unchanged.
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
     if (e.args.trim().toLowerCase() !== 'usage') return next(e);
-    const baseUrl = str(options.SMART_ROUTER_USAGE_BASE_URL);
-    if (baseUrl?.startsWith('https://')) {
-      try {
-        const sessionId = await $.session.id();
-        if (sessionId) return { text: `${baseUrl.replace(/\/+$/, '')}/sessions/${sessionId}` };
-      } catch {}
-    }
+    const url = await usageLinkUrl($, options);
+    const withLink = (text: string) => ({ text: url ? `${text}\n\n${USAGE_LINK_LABEL}: ${url} ${USAGE_LINK_NOTE}` : text });
     if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') {
-      return { text: 'Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.' };
+      return withLink('Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.');
     }
     let attemptedPane = false;
     try {
@@ -2599,7 +2609,7 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
     const reason = attemptedPane
       ? 'The Smart Routing usage panel could not be opened.'
       : 'A Smart Routing usage estimate is not available yet.';
-    return { text: `${reason} Use /usage for Claude usage and limits.` };
+    return withLink(`${reason} Use /usage for Claude usage and limits.`);
   });
 
   // Native confirmations retain switches away and back between model requests.
@@ -2686,7 +2696,8 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
     const current = currentSavingsEstimate();
     const usage = current?.usage;
     const ui = $.ui.resolve(e);
-    const { Box, Text, Button } = ui;
+    const { Box, Text, Button, Link } = ui;
+    const link = await usageLinkUrl($, options);
     // A close can be denied or a toggle can finish during the native context read.
     if (!savingsSessionActive || !savingsActive) return Box({ children: [] });
     const columns = Number.isFinite(e.props.bodyColumns) ? e.props.bodyColumns : 80;
@@ -2705,6 +2716,10 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
             await $.command.run({ command: 'usage' });
           },
         }),
+        ...(link ? [Text({ children: [
+          Link({ href: link, children: [USAGE_LINK_LABEL] }),
+          Text({ dimColor: true, children: [` ${USAGE_LINK_NOTE}`] }),
+        ] })] : []),
       ] }),
       ...(usage ? [renderUsageRequests(ui, usage, columns, now), renderUsageModels(ui, usage)] : []),
     ] });

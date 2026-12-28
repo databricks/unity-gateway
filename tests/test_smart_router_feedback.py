@@ -381,21 +381,26 @@ def test_native_usage_without_accounting_does_not_toggle(native_router, inline_f
 
 
 @pytest.mark.parametrize(
-    ("base_url", "expected"),
+    ("base_url", "link"),
     [
-        ("https://savings.example/", f"https://savings.example/sessions/{SESSION_ID}"),
-        (None, "accounting"),
-        ("0", "accounting"),
-        ("http://savings.example", "accounting"),
+        (
+            "https://savings.example/",
+            f"Full session breakdown: https://savings.example/sessions/{SESSION_ID} (updates within 5m)",
+        ),
+        (None, None),
+        ("0", None),
+        ("http://savings.example", None),
     ],
 )
-def test_native_usage_returns_the_session_url_only_for_an_https_base(
-    native_router, inline_feedback, base_url, expected
+def test_native_usage_adds_the_session_link_only_for_an_https_base(
+    native_router, inline_feedback, base_url, link
 ):
     if base_url is not None:
         native_router.environment[SMART_ROUTER_USAGE_BASE_URL_ENV_VAR] = base_url
     native_router.usage_report = lambda thread, turn: "accounting"
-    assert native_call(native_router, "usage") == {"report": expected}
+    assert native_call(native_router, "usage") == {
+        "report": "accounting" + (f"\n\n{link}" if link else "")
+    }
 
 
 @pytest.mark.parametrize("action", ["on", "off"])

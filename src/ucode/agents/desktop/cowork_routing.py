@@ -843,11 +843,12 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
             session, action = data.get("session_id"), data.get("action")
             if not isinstance(session, str) or not session or not isinstance(action, str):
                 return fallback
-            if action == "report" and (url := savings.session_usage_url(usage_base_url, session)):
-                return {"text": url}
-            return _usage_output(
+            output = _usage_output(
                 {**config, "workspace_id": selected}, session, action, data.get("snapshot")
             )
+            if action == "report" and isinstance(output.get("text"), str):
+                output["text"] = savings.with_usage_link(output["text"], usage_base_url, session)
+            return output
         if (
             isinstance(payload, dict)
             and payload.get("hook_event_name") == "NativeControl"

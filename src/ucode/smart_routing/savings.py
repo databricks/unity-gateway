@@ -44,11 +44,14 @@ def usage_directory(app_dir: Path, workspace: str, *, agent: str = AGENT_CLAUDE)
     return app_dir / f"{agent}-savings" / workspace_digest(workspace)
 
 
-def session_usage_url(base_url: str | None, session_id: str | None) -> str | None:
-    """Return the session savings link for an https base URL, if configured."""
+def with_usage_link(report: str, base_url: str | None, session_id: str | None) -> str:
+    """Append the session dashboard link to a usage report when an https base is configured."""
     if not base_url or not session_id or not base_url.startswith("https://"):
-        return None
-    return f"{base_url.rstrip('/')}/sessions/{session_id}"
+        return report
+    return (
+        f"{report}\n\nFull session breakdown: {base_url.rstrip('/')}/sessions/{session_id} "
+        "(updates within 5m)"
+    )
 
 
 def _write_usage(path: Path, document: dict) -> None:

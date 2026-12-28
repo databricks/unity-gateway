@@ -420,15 +420,12 @@ class CodexSmartRouter:
             raise ValueError("Invalid Smart Router action.")
         action = arguments["action"]
         if action == "usage":
-            if url := savings.session_usage_url(
-                self.environment.get(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR), thread_id
-            ):
-                return {"report": url}
             turn_id = params.get("turnId")
             report = codex_savings.USAGE_UNAVAILABLE
             if self.usage_report is not None and isinstance(turn_id, str) and turn_id:
                 report = self.usage_report(thread_id, turn_id)
-            return {"report": report}
+            base_url = self.environment.get(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR)
+            return {"report": savings.with_usage_link(report, base_url, thread_id)}
         env = {**self.environment, "CODEX_THREAD_ID": thread_id, "CODEX_SESSION_ID": thread_id}
         enabled = session_routing_enabled(self.controls)
         if action == "cancel":

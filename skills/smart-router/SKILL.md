@@ -14,8 +14,9 @@ names unless the user asks about the implementation. Native off commands require
 no feedback text. Relay their result without asking a follow-up question. The CLI
 fallback retains its feedback rules below.
 
-In Claude, Claude Desktop and Codex, an `https://` `SMART_ROUTER_USAGE_BASE_URL` makes
-`usage` return `<base-url>/sessions/<session-id>` instead of the report below.
+In Claude, Claude Desktop and Codex, an `https://` `SMART_ROUTER_USAGE_BASE_URL` adds a
+`Full session breakdown: <base-url>/sessions/<session-id> (updates within 5m)` line to the
+`usage` output, which Codex relays as part of the report.
 
 In Claude, `/smart-router usage` opens the native Smart Routing usage pane when
 routing and savings are enabled. It shows cached cost totals, savings and the latest

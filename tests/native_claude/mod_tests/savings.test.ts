@@ -341,14 +341,40 @@ for (const scenario of ['full history', 'retired session', 'clock never settles'
   });
 }
 
-test('/smart-router usage returns the launch URL for the current session when configured', {
+const sessionLink = 'https://savings.example/sessions/session';
+const linkLine = `Full session breakdown: ${sessionLink} (updates within 5m)`;
+
+for (const [base, link] of [['https://savings.example/', sessionLink], ['http://savings.example', undefined]] as const) {
+  test(`/smart-router usage pane shows the session link only for an https base: ${base}`, {
+    options: { ...options, SMART_ROUTER_USAGE_BASE_URL: base },
+  }, async ($, on) => {
+    const { state, row } = await savingsFixture($, on);
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+    expect(state.openedPanes).toBe(1);
+    const pane = JSON.stringify(await row.drawn());
+    expect(pane).toContain('Actual estimated cost:');
+    if (link) for (const text of [link, 'Full session breakdown', 'updates within 5m']) expect(pane).toContain(text);
+    else expect(pane).not.toContain('Full session breakdown');
+  });
+}
+
+test('/smart-router usage adds the session link line to its text replies', {
+  options: { ...options, ENABLE_SMART_ROUTING_SAVINGS: '0', SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' },
+}, async ($, on) => {
+  on('session.id', () => ({ value: 'session' }));
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({
+    text: `Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.\n\n${linkLine}`,
+  });
+});
+
+test('/smart-router usage adds the session link line when the pane cannot open', {
   options: { ...options, SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' },
 }, async ($, on) => {
   const { state } = await savingsFixture($, on);
+  state.placePane = false;
   expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({
-    text: 'https://savings.example/sessions/session',
+    text: `The Smart Routing usage panel could not be opened. Use /usage for Claude usage and limits.\n\n${linkLine}`,
   });
-  expect(state.openedPanes).toBe(0);
 });
 
 test('/smart-router usage opens before the first task and updates after it completes', { options }, async ($, on) => {
