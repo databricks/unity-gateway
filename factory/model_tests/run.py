@@ -74,11 +74,12 @@ UNTESTED = {
 # ug refused to launch the model, so nothing reached the agent or the gateway.
 NOT_OFFERED = "not offered"
 BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
-# A budget error names the budget, and an account's budget names are private. Quotes can be escaped
-# several times, when one error is wrapped in another.
+# A budget error quotes the budget's name, and an account's budget names are private. Quotes can be
+# escaped several times, when one error is wrapped in another. The first pattern also covers the
+# budget's ID and quotes inside the name.
 BUDGET_NAMES = (
     re.compile(
-        r"(\bbudget\b)(?=[ \\\"'`])[^\n{}]{1,400}?(\s(?:has been |has |was |is )?"
+        r"(\bbudget) \\*[\"'`][^\n{}]{1,400}?(\s(?:has been |has |was |is )?"
         r"(?:reached its limit|exceeded|exhausted)\b)",
         re.I,
     ),
@@ -521,8 +522,8 @@ class Runner:
                         names.add(self.public_model(name))
         return sorted(names)
 
-    def direct_call(self, model: str) -> str:
-        """How the gateway answers a small request shaped like the harness's own."""
+    def direct_call(self, model: str) -> tuple[str, str]:
+        """Whether the gateway accepts a small request shaped like the harness's own, and its reply."""
         direct = self.spec["direct"]
         if "path" not in direct:
             direct = direct[self.direct_route(model)]
@@ -531,18 +532,18 @@ class Runner:
         path = direct["path"].replace("{model}", name)
         status, response = self.gateway.request(path, json.loads(body))
         if status != 200:
-            return "budget" if BUDGET_ERROR.search(response) else "refused"
+            return "budget" if BUDGET_ERROR.search(response) else "refused", response
         try:
             answer = json.loads(response)
         except ValueError:
-            return "refused"
+            return "refused", response
         # A 200 can still carry a failed response.
         failed = (
             not isinstance(answer, dict)
             or answer.get("error")
             or answer.get("status") in ("failed", "cancelled")
         )
-        return "refused" if failed else "accepted"
+        return "refused" if failed else "accepted", response
 
     def direct_route(self, model: str) -> str:
         """Which `direct` request fits the model, for an agent that uses several APIs."""
@@ -635,11 +636,12 @@ class Runner:
                 row["status"] = "NOT SUPPORTED"
                 row["suspected_layer"] = "ug"
             elif row["checks"]["prompt"] == "FAIL":
-                direct = self.direct_call(model)
+                direct, reply = self.direct_call(model)
                 if direct == "budget":
                     # Some agents hide the gateway's message, so only this request shows the cause.
                     row["checks"]["prompt"] = "NOT RUN"
                     row["reason"] = "prompt: not tested, budget."
+                    row["error_excerpt"] = self.clean(reply)[-900:]
                     if self.spent_budget(model):
                         raise StopRun("Run stopped, budget error on a direct request.")
                     return

@@ -442,8 +442,7 @@ WRAPPED = json.dumps({"message": BUDGET_ERROR, "details": [{"reason": "BUDGET_EX
         json.dumps(WRAPPED),
         json.dumps(json.dumps(WRAPPED)),
         'Budget "the "team one-a" budget" (0123-b) has reached its limit of $0.',
-        "budget team one-a has been exceeded",
-        "budget team one-a exhausted",
+        "budget 'team one-a' has been exceeded",
         'The request exceeded budget "team one-a".',
         '{"budget_name": "team one-a", "limit": 0}',
     ],
@@ -462,6 +461,7 @@ def test_a_budget_name_is_never_published(error):
         "Thinking budget is not supported for this model. Use thinking level instead.",
         "17 of 46 skills exceeded the 15,000-character skill prompt budget",
         "Budget exceeded",
+        "prompt budget of 15,000 characters was exceeded",
     ],
 )
 def test_errors_without_a_budget_name_are_unchanged(text):
@@ -649,6 +649,8 @@ def test_a_budget_error_the_agent_hides_is_not_a_failure(monkeypatch, tmp_path):
 
     assert row["status"] == row["checks"]["prompt"] == "NOT RUN"
     assert row["reason"] == "prompt: not tested, budget."
+    assert "has reached its limit of $0" in row["error_excerpt"]
+    assert "team one-a" not in json.dumps(row)
     assert len(launches) == run.ATTEMPTS
 
 
@@ -760,7 +762,7 @@ def test_direct_call_checks_the_response_not_only_its_status(response, expected)
     gateway = run.Gateway.__new__(run.Gateway)
     gateway.request = lambda path, body: response
 
-    assert run.Runner("codex", gateway, ROOT, PUBLIC, {}).direct_call("gpt-6-1-sol") == expected
+    assert run.Runner("codex", gateway, ROOT, PUBLIC, {}).direct_call("gpt-6-1-sol")[0] == expected
 
 
 MESSAGES = "/ai-gateway/anthropic/v1/messages"
@@ -793,7 +795,7 @@ def test_direct_call_sends_the_model_and_question_on_the_harness_route(harness, 
     gateway = run.Gateway.__new__(run.Gateway)
     gateway.request = lambda path, body: sent.append((path, body)) or (200, "{}")
 
-    assert run.Runner(harness, gateway, ROOT, PUBLIC, {}).direct_call(model) == "accepted"
+    assert run.Runner(harness, gateway, ROOT, PUBLIC, {}).direct_call(model)[0] == "accepted"
     [(path, body)] = sent
     text = path + json.dumps(body)
     assert path == expected.replace("{model}", model) and body["tools"]
