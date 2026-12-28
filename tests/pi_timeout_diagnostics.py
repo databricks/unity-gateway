@@ -218,7 +218,10 @@ def pi_validation_flags(pi_version):
 
 def run_pi_validation(command, env, timeout, family, model):
     # A retry must not replay tools, extension hooks, MCP calls, or a persisted session.
-    command = [*command, *pi_validation_flags(agent_version(command[0]))]
+    # Give a cold `pi --version` longer than agent_version's 2s default: a timeout reads as
+    # "unknown", which would pass `--no-mcp` to a Pi that may not accept it.
+    pi_version = env.get("UG_CI_PI_VERSION") or agent_version(command[0], timeout=30)
+    command = [*command, *pi_validation_flags(pi_version)]
     result = run_pi(command, env, timeout, family, model)
     if _workspace_input_rate_limited(result):
         print("Pi validation hit the workspace input token rate limit; retrying in 65s", flush=True)
