@@ -70,6 +70,8 @@ UNTESTED = {
     "budget",
     "install",
 }
+# ug refused to launch the model, so nothing reached the agent or the gateway.
+NOT_OFFERED = "not offered"
 BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
 RATE_LIMIT = re.compile(r"REQUEST_LIMIT_EXCEEDED|rate.?limit|too many requests", re.I)
 SERVER_ERROR = re.compile(
@@ -85,8 +87,10 @@ NETWORK_ERROR = re.compile(
 )
 REJECTION = re.compile(r"BAD_REQUEST|INVALID_PARAMETER_VALUE", re.I)
 HTTP_STATUS = re.compile(
-    r"(?:\bHTTP|\bstatus|\bAPI Error|\\?\"code\\?\")[^\d\n]{0,20}([45]\d\d)\b", re.I
+    r"(?:\bHTTP|\bstatus|\bAPI Error|\(code|\\?\"code\\?\")[^\d\n]{0,20}([45]\d\d)\b", re.I
 )
+# Some errors start with a bare status, as in `429 {"message": ...}`.
+BARE_STATUS = re.compile(r"^([45]\d\d) (?=\{)", re.M)
 ERROR_LINE = re.compile(
     r"error|fail|denied|invalid|not found|unknown|unsupported|exceed|limit|\bhttp\b|status|time.?out|unavailable",
     re.I,
@@ -257,7 +261,7 @@ def classify(code: int, output: str, rules: list[dict]) -> str:
         return "wrong result"
     if BUDGET_ERROR.search(output):
         return "budget"
-    errors = error_text(output, rules)
+    errors = BARE_STATUS.sub(r"HTTP \1 ", error_text(output, rules))
     statuses = HTTP_STATUS.findall(errors)
     status = int(statuses[-1]) if statuses else 0
     if status == 429 or RATE_LIMIT.search(errors):
@@ -315,6 +319,16 @@ def error_text(output: str, rules: list[dict]) -> str:
     ]
     messages = [*plain, *read_events(output, rules)]
     return "\n".join(dict.fromkeys(message for message in messages if message))
+
+
+def ended_in_error(output: str, spec: dict) -> bool:
+    """Whether the agent's last message is an error, because some exit 0 even then."""
+    for line in reversed(output.splitlines()):
+        if any(read_events(line, spec["errors"])):
+            return True
+        if read_events(line, spec["answers"]):
+            return False
+    return False
 
 
 def excerpt(output: str, rules: list[dict]) -> str:
@@ -490,9 +504,12 @@ class Runner:
     def direct_call(self, model: str) -> bool:
         """Whether the gateway accepts a small request shaped like the harness's own."""
         direct = self.spec["direct"]
-        body = json.dumps(direct["body"])
-        body = body.replace("{model}", f"system.ai.{model}").replace("{prompt}", QUESTION)
-        status, response = self.gateway.request(direct["path"], json.loads(body))
+        if "path" not in direct:
+            direct = direct[self.direct_route(model)]
+        name = f"system.ai.{model}"
+        body = json.dumps(direct["body"]).replace("{model}", name).replace("{prompt}", QUESTION)
+        path = direct["path"].replace("{model}", name)
+        status, response = self.gateway.request(path, json.loads(body))
         if status != 200:
             return False
         try:
@@ -504,6 +521,14 @@ class Runner:
         # A 200 can still carry a failed response.
         return not answer.get("error") and answer.get("status") not in ("failed", "cancelled")
 
+    def direct_route(self, model: str) -> str:
+        """Which `direct` request fits the model, for an agent that uses several APIs."""
+        if self.harness == "copilot":
+            from ucode.agents.copilot import classify_copilot_model
+
+            return classify_copilot_model(f"system.ai.{model}") or "completions"
+        return self.model_argument(model).split("/")[0]
+
     def model_argument(self, model: str) -> str:
         """The name the harness needs, from ug's own naming rules where they differ."""
         name = f"system.ai.{model}"
@@ -512,7 +537,25 @@ class Runner:
             from ucode.smart_routing.codex_routing import codex_model_id
 
             return codex_model_id(name)
+        if rule == "pi":
+            from ucode.databricks import ANTHROPIC_FAMILIES, classify_model_family
+
+            # ug has no Pi provider for open models, so they go through the OpenAI one.
+            kind = classify_model_family(name)
+            provider = "claude" if kind in ANTHROPIC_FAMILIES else kind
+            return f"databricks-{provider if provider in ('claude', 'gemini') else 'openai'}/{name}"
         return rule.replace("{model}", name)
+
+    def refused_by_ug(self, model: str, stderr: str) -> bool:
+        """Whether ug itself said it doesn't offer this model, in its exact words.
+
+        Any other launch error is judged by the usual rules, so a real bug can't hide here.
+        """
+        text = self.spec.get("not_offered")
+        if not text:
+            return False
+        # ug wraps its messages, so compare them with the line breaks removed.
+        return text.replace("{model}", self.model_argument(model)) in " ".join(stderr.split())
 
     def case(self, model: str) -> dict:
         case_id = f"{self.harness}-{uuid.uuid4().hex}"
@@ -554,7 +597,10 @@ class Runner:
         problem = self._check("prompt", QUESTION, model, row)
         if row["checks"]["prompt"] != "PASS":
             row["reason"] = problem
-            if row["checks"]["prompt"] == "FAIL":
+            if any(one.get("kind") == NOT_OFFERED for one in row["tries"]["prompt"]):
+                row["status"] = "NOT SUPPORTED"
+                row["suspected_layer"] = "ug"
+            elif row["checks"]["prompt"] == "FAIL":
                 row["status"] = "FAIL"
                 direct = self.direct_call(model)
                 row["suspected_layer"] = "" if direct else "gateway"
@@ -587,6 +633,8 @@ class Runner:
                 return ""
             row["error_excerpt"] = attempt["error"]
             kinds.append(attempt["kind"])
+            if kinds[-1] == NOT_OFFERED:
+                return f"ug doesn't offer this model for {self.harness}."
             if kinds[-1] == "budget":
                 # One model can have its own budget. A second model, or one that just worked,
                 # means the login's budget ran out.
@@ -635,7 +683,7 @@ class Runner:
             "exit_code": code,
         }
         if kind:
-            attempt["outcome"] = "untested" if kind in UNTESTED else "fail"
+            attempt["outcome"] = "untested" if kind in {*UNTESTED, NOT_OFFERED} else "fail"
             attempt["kind"] = kind
             # Scrub before cutting, so no secret is split. The last message is usually the cause.
             attempt["error"] = self.clean(excerpt(output, self.spec["errors"]))[-900:]
@@ -664,12 +712,15 @@ class Runner:
             timeout = self.task_timeout if check == "tool_call" else self.prompt_timeout
             environment = self.environment(home, row["case_id"], check)
             code, out, err = run_command(argv, environment, work, timeout)
-            passed = code == 0 and (
+            if code and self.refused_by_ug(model, err):
+                return code, err, NOT_OFFERED
+            failed = code or int(ended_in_error(out, self.spec))
+            passed = not failed and (
                 fixed(work) if check == "tool_call" else answered(out, self.spec["answers"])
             )
-            kind = "" if passed else classify(code, err + "\n" + out, self.spec["errors"])
+            kind = "" if passed else classify(failed, err + "\n" + out, self.spec["errors"])
         output = err + "\n" + out
-        if kind and kind != "budget" and code not in (0, 124):
+        if kind not in ("", "budget", "wrong result", "timeout") or (kind and code not in (0, 124)):
             if error := self.gateway.login_error():
                 return code, error, "login"
         return code, output, kind

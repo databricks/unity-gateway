@@ -10,9 +10,9 @@ on:
         type: string
         required: true
       package:
-        description: The agent's npm package
+        description: The agent's npm package and version; empty for Antigravity, which isn't on npm
         type: string
-        required: true
+        default: ''
     secrets:
       UCODE_TEST_WORKSPACE:
         required: true
@@ -58,8 +58,12 @@ jobs:
         run: |
           uv sync --locked --no-dev
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          npm install -g "$AGENT_PACKAGE@latest"
-          "$HARNESS" --version
+          if [ -n "$AGENT_PACKAGE" ]; then
+            npm install -g "$AGENT_PACKAGE"
+          else
+            .venv/bin/python factory/model_tests/install_antigravity.py "$RUNNER_TEMP/antigravity"
+            echo "$RUNNER_TEMP/antigravity" >> "$GITHUB_PATH"
+          fi
       - name: Check that the Codex sandbox can start
         if: ${{ inputs.harness == 'codex' }}
         run: |

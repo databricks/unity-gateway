@@ -22,7 +22,7 @@ jobs:
     uses: ./.github/workflows/model-compatibility.yml
     with:
       harness: codex
-      package: '@openai/codex'
+      package: '@openai/codex@latest'
     secrets:
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}

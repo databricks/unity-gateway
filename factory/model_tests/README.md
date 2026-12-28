@@ -40,6 +40,9 @@ Every attempt starts from a fresh home and folder.
 `status` is `PASS` when both checks pass, `PARTIAL` when the prompt passes and `tool_call` fails, `FAIL`
 when the prompt fails, and `NOT RUN` when either check couldn't be tested. `checks` shows which.
 
+`NOT SUPPORTED` means ug itself refused to launch the model, because it doesn't offer it for that
+agent. That is one try of kind `not offered`, with outcome `untested`, and it isn't repeated.
+
 ### Tries
 
 `tries` lists every attempt per check: `outcome` (`pass`, `fail` or `untested`), `started`,
@@ -79,7 +82,8 @@ Anyone signed in to GitHub can read the logs and artifacts.
 ## Files
 
 - `run.py`: the runner. Tests: `tests/test_model_tests_runner.py`.
-- `claude.json`, `codex.json`: how to launch each agent.
+- `<harness>.json`: how to launch each agent and read its output.
+- `install_antigravity.py`: installs Antigravity, which isn't on npm.
 - `.github/workflows/model-compatibility.yml`: the job every harness shares.
 
 ## Adding an agent
@@ -95,8 +99,11 @@ run the agent and read its output:
   joined.
 - `errors`: the same kind of rules, for error messages.
 - `direct`: a small request shaped like the agent's own, sent straight to the gateway after a failure.
-- `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex` for
-  ug's Codex naming rule. The default is `{model}`, the full `system.ai.<name>`.
+  An agent that uses several APIs has one request per API; ug's own rules pick the one for a model.
+- `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
+  launch error is judged as usual.
+- `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex` or
+  `pi` for ug's own naming rule. The default is `{model}`, the full `system.ai.<name>`.
 - `env` and `home_files` (optional): settings the agent needs, such as turning off self-updates.
 
 Don't list models in it.
