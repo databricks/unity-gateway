@@ -1155,8 +1155,8 @@ test('a stalled legacy settings read routes after the five-second deadline', asy
   };
   const call = hook(engine, { tool: 'Agent', tool_use_id: 'tool-1', prompt: 'inspect', subagent_type: 'worker' }, async () => ({ result: 'ok' }));
   await reading;
-  expect(deadlines.map((deadline) => deadline.ms)).toEqual([10000, 5000]);
-  deadlines[1].fire();
+  expect(deadlines.map((deadline) => deadline.ms)).toEqual([5000]);
+  deadlines[0].fire();
   await call;
   expect(request._legacy_hook_registered).toBe(true);
   // The kill limit includes the hook's startup allowance; the logical budget stays five seconds.
@@ -2169,9 +2169,9 @@ test(name, async () => {
     async () => ({ result: 'original spawn' }));
   // Let the hook reach its wait on the router process, then let the cutoff pass.
   await new Promise((resolve) => setTimeout(resolve, 0));
-  // The cutoff starts with the spawn budget, before the root wait.
-  expect(timers[0].ms - rootWaitMs).toBe(releaseMs);
-  timers[0].fire();
+  // The cutoff is the budget left after the root wait, measured from the send.
+  expect(timers[timers.length - 1].ms).toBe(releaseMs);
+  timers[timers.length - 1].fire();
   expect(await call).toEqual({ result: 'original spawn' });
   expect(logs).toContain('Smart Router could not route this subagent; using its original settings.');
 });
