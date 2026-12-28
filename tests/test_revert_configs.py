@@ -8,9 +8,11 @@ import stat
 
 import pytest
 
-from ucode import agents
+from tests.test_metrics import observations
+from ucode import agents, metrics
 from ucode.agents import claude, codex, copilot, gemini, kilo, opencode, pi
 from ucode.config_io import parse_dotenv, restore_file, write_dotenv
+from ucode.databricks import build_mcp_proxy_argv
 from ucode.state import is_tool_managed, load_state, mark_tool_managed, save_state
 
 WS = "https://example.databricks.com"
@@ -188,7 +190,7 @@ def test_a_config_ug_never_changed_keeps_its_formatting(tool):
 @pytest.mark.parametrize("tool", ["kilo", "opencode"])
 def test_ugs_mcp_servers_do_not_count_as_the_users(tool):
     # `ug mcp add` can create the config before the agent is configured.
-    AGENTS[tool].write_mcp_server_config("docs", ["/bin/ug", "mcp-proxy", "--url", "https://x"])
+    AGENTS[tool].write_mcp_server_config("docs", build_mcp_proxy_argv(f"{WS}/mcp", WS))
     write(tool)
 
     assert not paths(tool)[1].exists()
@@ -196,6 +198,25 @@ def test_ugs_mcp_servers_do_not_count_as_the_users(tool):
     revert()
 
     assert read(tool) is None
+
+
+@pytest.mark.parametrize("tool", ["kilo", "opencode"])
+def test_a_users_own_mcp_proxy_server_is_theirs(tool):
+    # `mcp-proxy` is also the name of a public tool.
+    command = ["uvx", "mcp-proxy", "https://docs.example.com/sse"]
+    mine = {
+        "share": "disabled",
+        "model": "anthropic/claude-x",
+        "mcp": {"docs": {"type": "local", "command": command}},
+    }
+    save(tool, mine)
+    write(tool, 2)
+
+    assert json.loads(paths(tool)[1].read_text()) == mine
+
+    revert()
+
+    assert read(tool) == mine
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
@@ -241,6 +262,17 @@ def test_a_backup_of_ugs_own_file_is_dropped(backup, ugs, users):
     assert agents.prepare_config_reverts()
 
     assert not path.exists()
+
+
+def test_only_configuring_an_agent_counts_as_agent_configuration(metrics_recorder, monkeypatch):
+    monkeypatch.setattr(pi, "write_tool_config", lambda state, *_args, **_kwargs: (state, "tok"))
+    timed = metrics.AGENT_CONFIGURATION_DURATION_MS
+
+    agents.prepare_config_reverts()
+    assert observations(metrics_recorder, timed) == []
+
+    agents.configure_tool("pi", {"workspace": WS, **STATE}, "system.ai.claude-opus-5-6")
+    assert len(observations(metrics_recorder, timed)) == 1
 
 
 def test_a_failed_cleanup_is_reported_and_the_others_still_run(monkeypatch, tmp_path):

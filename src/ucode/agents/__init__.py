@@ -733,9 +733,6 @@ def note_user_scope_over_managed_config(
     )
 
 
-@metrics.timed(
-    metrics.AGENT_CONFIGURATION_DURATION_MS, label_args={"tool": "agent"}, interactive_wait=False
-)
 def prepare_config_reverts() -> bool:
     """Leave only the user's own settings in each agent's config backup, before revert restores it.
 
@@ -754,6 +751,9 @@ def prepare_config_reverts() -> bool:
     return succeeded
 
 
+@metrics.timed(
+    metrics.AGENT_CONFIGURATION_DURATION_MS, label_args={"tool": "agent"}, interactive_wait=False
+)
 def configure_tool(
     tool: str,
     state: dict,

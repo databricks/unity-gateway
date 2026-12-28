@@ -27,7 +27,7 @@ from ucode.config_io import (
 )
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.custom_oauth import state_cli_profile
-from ucode.databricks import bare_model_name, build_auth_token_argv
+from ucode.databricks import bare_model_name, build_auth_token_argv, is_mcp_proxy_argv
 from ucode.state import mark_tool_managed
 from ucode.workspace import workspace_headers
 
@@ -578,8 +578,7 @@ def without_ug_entries(config: dict) -> dict:
     servers = config.get("mcp")
     if isinstance(servers, dict):
         for name, server in list(servers.items()):
-            command = server.get("command") if isinstance(server, dict) else None
-            if isinstance(command, list) and "mcp-proxy" in command:
+            if isinstance(server, dict) and is_mcp_proxy_argv(server.get("command")):
                 del servers[name]
     for key in ("provider", "mcp"):
         if config.get(key) == {}:
