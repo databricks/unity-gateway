@@ -100,12 +100,12 @@ run the agent and read its output:
   failed, even if the agent exits 0.
 - `direct`: a small request shaped like the agent's own, sent straight to the gateway after a failure.
   An agent that uses several APIs has one request per API.
-- `direct_route` (with several APIs): which of ug's rules picks the request for a model, `copilot` or
-  `opencode`. Without it, the provider at the start of the model's name does.
+- `direct_route` (with several APIs): which of ug's rules picks the request for a model: `copilot`,
+  `opencode` or `pi`. Without it, the provider at the start of the model's name does.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
   launch error is judged as usual.
-- `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex` or
-  `pi` for ug's own naming rule. The default is `{model}`, the full `system.ai.<name>`.
+- `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex`
+  for ug's own naming rule. The default is `{model}`, the full `system.ai.<name>`.
 - `env` and `home_files` (optional): settings the agent needs, such as turning off self-updates.
   OpenCode's `home_files` mark its plugin package as already installed. Otherwise its first launch
   downloads that package, and every try has a new home folder. So this job doesn't cover that
