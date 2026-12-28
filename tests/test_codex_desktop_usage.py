@@ -88,6 +88,7 @@ def test_rollout_usage_and_baseline(tmp_path, case):
     elif case == "missing":
         _write(root, rows[:-1])
         state = {"workspace": "https://example.test"}
+        diagnostic = {}
         with (
             patch.object(codex_routing, "_desktop_session", return_value=True),
             patch.object(codex_routing, "_desktop_state", return_value=state),
@@ -103,7 +104,9 @@ def test_rollout_usage_and_baseline(tmp_path, case):
                 None,
                 None,
                 time.monotonic() + 10,
+                diagnostic,
             )
+        assert diagnostic == {"stage": "usage_snapshot", "exception_type": "KeyError"}
         assert codex_savings.USAGE_UNAVAILABLE in result["hookSpecificOutput"]["additionalContext"]
         return
     document = codex_usage.snapshot(root, sessions, decisions, "usage", [MAIN, CHILD])

@@ -733,13 +733,19 @@ def _route(
 
 
 def _usage(
-    payload: dict, managed_cli: Path | None, workspace_id: str | None, deadline: float
+    payload: dict,
+    managed_cli: Path | None,
+    workspace_id: str | None,
+    deadline: float,
+    diagnostic: dict | None = None,
 ) -> dict:
     from ucode.agents.desktop import codex_usage
     from ucode.smart_routing import codex_savings, pricing, savings, v2
     from ucode.smart_routing.prompt_route import router_hook_token_with_deadline
 
     report = codex_savings.USAGE_UNAVAILABLE
+    diagnostic = diagnostic if diagnostic is not None else {}
+    diagnostic["stage"] = "usage_configuration"
     try:
         if (
             not _desktop_session(payload)
@@ -759,6 +765,7 @@ def _usage(
         _, models, managed = _configuration(state, policy, deadline=deadline)
         if managed != (managed_cli is not None):
             raise ValueError("Hook scope mismatch")
+        diagnostic["stage"] = "usage_snapshot"
         document = codex_usage.snapshot(
             Path(payload["transcript_path"]),
             _home() / "sessions",
@@ -772,6 +779,7 @@ def _usage(
                 "No completed requests yet. Run a task to see costs and savings."
             )
         else:
+            diagnostic["stage"] = "usage_pricing"
             host = state["workspace"]
             workspace_key = workspace.state_workspace_key(state) or host
             if selector := state.get("workspace_id"):
@@ -805,6 +813,7 @@ def _usage(
                 savings.usage_summary(document, price_cache=cache)
             )
     except Exception as exc:  # noqa: BLE001 -- Usage must not interrupt the Desktop session.
+        diagnostic["exception_type"] = type(exc).__name__
         logging.getLogger(__name__).debug("Desktop usage unavailable (%s)", type(exc).__name__)
     return {
         "hookSpecificOutput": {
@@ -873,7 +882,7 @@ def main(
             if not isinstance(prompt, str) or prompt.strip() != "$smart-router usage":
                 return
             tls.apply()
-            output = _usage(payload, managed_cli, workspace_id, deadline)
+            output = _usage(payload, managed_cli, workspace_id, deadline, diagnostic)
         else:
             tls.apply()
             output = _route(payload, managed_cli, workspace_id, deadline, diagnostic)
