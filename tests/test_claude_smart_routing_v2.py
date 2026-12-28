@@ -7245,3 +7245,273 @@ def test_revision_unaudited_on_time_pick_survives_a_late_return(monkeypatch, tmp
         deadline=deadline,
     )
     assert result is not None and result["model"] == "model"
+
+
+def test_unselected_decision_supports_replace():
+    decision = replace(routing.UnselectedRoutingDecision(rationale="timed out"), explanation=None)
+    assert decision.rationale == "timed out" and decision.explanation is None
+
+
+def _fail_router_503(monkeypatch):
+    from urllib.error import HTTPError
+
+    def fail(request, **_kwargs):
+        raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b""))
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
+
+
+@pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
+@pytest.mark.parametrize("control", ["unresolved", "missing", "malformed", "invalid-value"])
+def test_unknown_controls_keep_real_hook_503_fallback(monkeypatch, tmp_path, event, control):
+    import http.server
+
+    from ucode import cli
+
+    calls = []
+
+    class Unavailable(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            calls.append(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(503)
+            self.end_headers()
+
+        def log_message(self, _format, *_args):
+            pass
+
+    _enable_hook_session(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
+    controls = tmp_path / "session.env"
+    if control == "unresolved":
+        monkeypatch.delenv("UCODE_SESSION_ENV_FILE")
+    elif control == "missing":
+        controls.unlink()
+    elif control == "malformed":
+        controls.write_text("{")
+    else:
+        controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "not-a-flag"}))
+    revision = [""]
+    monkeypatch.setattr(v2, "session_revision", lambda: revision[0])
+    monkeypatch.setattr(session_env, "session_revision", lambda _env=None: revision[0])
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Unavailable)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        payload = {
+            "tool_name": "Agent",
+            "tool_input": {"prompt": "inspect"},
+            "_routing_cutoff_epoch_ms": int(time.time() * 1000) + 60000,
+        }
+        args = [
+            "claude-router-hook",
+            event,
+            "--host",
+            f"http://127.0.0.1:{server.server_port}",
+            "--model",
+            "system.ai.claude-sonnet-5-5",
+        ]
+        baseline = CliRunner().invoke(cli.app, args, input=json.dumps(payload))
+        revision[0] = _FAIL_CLOSED_REVISION
+        actual = CliRunner().invoke(cli.app, args, input=json.dumps(payload))
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert len(calls) >= 2
+    assert baseline.exit_code == actual.exit_code == 0
+    assert actual.stdout == baseline.stdout == ""
+    assert actual.stderr == baseline.stderr
+
+
+@pytest.mark.parametrize("control", ["unresolved", "missing", "invalid-value"])
+def test_strict_effective_environment_rejects_unknown_routing_controls(
+    tmp_path, monkeypatch, control
+):
+    monkeypatch.setattr(session_env, "session_revision", lambda _env=None: _FAIL_CLOSED_REVISION)
+    controls = tmp_path / "session.env"
+    env = {"ENABLE_SMART_ROUTING_V2": "1", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}
+    if control != "unresolved":
+        env["UCODE_SESSION_ENV_FILE"] = str(controls)
+    if control == "invalid-value":
+        controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "invalid"}))
+    with pytest.raises((RuntimeError, OSError, ValueError)):
+        session_env.effective_environment(env, agent=AGENT_CLAUDE, strict=True)
+
+
+def test_mod_without_cutoff_skips_failure_gate_read(monkeypatch, tmp_path):
+    from ucode import cli
+
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
+    _fail_router_503(monkeypatch)
+    strict_reads = []
+    original = v2.effective_environment
+
+    def track(*args, **kwargs):
+        if kwargs.get("strict"):
+            strict_reads.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(v2, "effective_environment", track)
+    result = CliRunner().invoke(
+        cli.app,
+        [
+            "claude-router-hook",
+            "route-subagent-mod",
+            "--host",
+            "https://example.com",
+            "--model",
+            "model",
+        ],
+        input=json.dumps({"tool_name": "Agent", "tool_input": {"prompt": "inspect"}}),
+    )
+    assert result.exit_code == 0 and result.stdout == ""
+    assert strict_reads == []
+
+
+def test_post_failure_control_read_stalled_past_deadline_keeps_spawn(monkeypatch, tmp_path):
+    from ucode import cli
+
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
+    _fail_router_503(monkeypatch)
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    original = v2.effective_environment
+
+    def stalled(*args, **kwargs):
+        if kwargs.get("strict"):
+            entered.set()
+            try:
+                release.wait(5)
+            finally:
+                finished.set()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(v2, "effective_environment", stalled)
+    try:
+        result = CliRunner().invoke(
+            cli.app,
+            [
+                "claude-router-hook",
+                "route-subagent",
+                "--host",
+                "https://example.com",
+                "--model",
+                "model",
+            ],
+            input=json.dumps(
+                {
+                    "tool_name": "Agent",
+                    "tool_input": {"prompt": "inspect"},
+                    "_routing_cutoff_epoch_ms": int(time.time() * 1000) + 1500,
+                }
+            ),
+        )
+        assert result.exit_code == 0 and result.stdout == ""
+        assert entered.is_set()
+    finally:
+        release.set()
+        if entered.is_set():
+            assert finished.wait(5)
+
+
+def test_empty_catalog_selector_dropped_at_boundary_keeps_spawn(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def changing_catalog(_models):
+        calls.append(True)
+        if len(calls) == 1:
+            return [("model", "model")]
+        entered.set()
+        try:
+            release.wait(5)
+            return []
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(v2, "claude_route_options", changing_catalog)
+    try:
+        result = _revision_route(
+            {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+            available_models=[],
+            deadline=time.monotonic() + 0.3,
+        )
+        assert entered.is_set()
+        assert result is None
+    finally:
+        release.set()
+        assert finished.wait(5)
+
+
+def test_fresh_launch_session_denies_nested_503(monkeypatch, tmp_path):
+    from ucode import cli
+
+    env = dict(os.environ)
+    controls = session_env.start_session(env, directory=tmp_path)
+    for key in (session_env.SESSION_ENV_VAR, session_env.SESSION_PYTHON_ENV_VAR):
+        monkeypatch.setenv(key, env[key])
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    session_env.record_session_revision(_FAIL_CLOSED_REVISION)
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
+    _fail_router_503(monkeypatch)
+    payload = {
+        "agent_id": "child",
+        "tool_name": "Agent",
+        "tool_input": {"prompt": "inspect"},
+        "_routing_cutoff_epoch_ms": int(time.time() * 1000) + 60000,
+    }
+    result = CliRunner().invoke(
+        cli.app,
+        [
+            "claude-router-hook",
+            "route-subagent-mod",
+            "--host",
+            "https://example.com",
+            "--model",
+            "model",
+        ],
+        input=json.dumps(payload),
+    )
+    assert json.loads(controls.read_text()) == {}
+    assert result.exit_code == 0
+    assert json.loads(result.stdout) == {
+        "deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON,
+        "gate": "fail_closed",
+    }
+
+
+def test_unreadable_controls_keep_main_reviewer_price_refusal(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    (tmp_path / "session.env").write_text("{")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    price = pricing.ModelPrice(
+        input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
+    )
+    pricing.write_price_cache(
+        pricing.price_cache_path(tmp_path, "https://example.com"), {"system.ai.root": price}
+    )
+    _fail_router_503(monkeypatch)
+    payload = {
+        "session_id": "s1",
+        "root_model": "system.ai.root",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:reviewer", "prompt": "review"},
+    }
+    assert _revision_route(payload) == {"deny": orchestrator.REVIEW_ROUTER_FAILURE_REASON}
+
+
+def test_codex_strict_controls_keep_main_behavior_under_claude_gate(monkeypatch, tmp_path):
+    controls = tmp_path / "session.env"
+    controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "invalid"}))
+    monkeypatch.setattr(session_env, "session_revision", lambda _env=None: _FAIL_CLOSED_REVISION)
+    env = {"UCODE_SESSION_ENV_FILE": str(controls), "ENABLE_SMART_ROUTING_V2": "1"}
+    result = session_env.effective_environment(env, agent="codex", strict=True)
+    assert result["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "invalid"

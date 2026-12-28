@@ -296,7 +296,8 @@ test('native launch options enable revision-gated denial', {
   const warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
   on('session.id', () => ({ value: 's1' }));
   on('session.model', () => ({ value: 'root' }));
-  on('env.get', (_$, e) => ({ value: e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+  on('env.get', (_$, e) => ({ value: e.name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+  on('fs.read', () => ({ value: '{}' }));
   on('settings.read', () => ({ value: {} }));
   on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: warning } }));
   on('ui.log', () => ({ value: undefined }));
@@ -511,7 +512,19 @@ for (const state of ['environment', 'session-control']) test(`a ${state} read st
     fs: { read: async () => state === 'session-control' ? blocked : '{}' },
     clock: { now: () => now, after: (_ms: number, fire: () => void) => { const first = !timer; timer ??= fire; return { cancel() { if (first) guardCancelled = true; } }; }, every: () => ({ cancel() {} }) },
   };
-  const call = hook(engine, { tool: 'Agent', tool_use_id: 'stalled-controls', prompt: 'inspect' }, async () => ({ result: 'launched' }));
+  const input = { tool: 'Agent', tool_use_id: `stalled-${path}`, prompt: 'inspect' };
+  const call = (async () => {
+    if (path === 'stream') {
+      const io = { ...registerModule.streamRouteIo(engine), reviewableSpawn: async () => true };
+      async function* source() {
+        yield { kind: 'tool', index: 0, id: input.tool_use_id, name: 'Agent' };
+        yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: input.prompt }) };
+        yield { kind: 'stop' };
+      }
+      for await (const _chunk of routeAgentStream(io, {}, source())) { /* drain */ }
+    }
+    return hook(engine, input, async () => ({ result: 'launched' }));
+  })();
   await new Promise(resolve => setTimeout(resolve, 0));
   try {
     expect(timer).toBeDefined();
@@ -616,4 +629,78 @@ test('the control adapter rejects unknown environment keys', async () => {
   });
   await io.sessionRoutingEnabled();
   expect(rejected).toBe(true);
+});
+
+for (const state of ['unresolved', 'unreadable', 'malformed', 'invalid-value'] as const) {
+  for (const path of ['tool', 'stream'] as const) {
+    test(`unknown ${state} controls keep the ${path} spawn on 503`, async () => {
+      const logs: string[] = [];
+      const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
+      const engine = { ...baseEngine(),
+        env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE'
+          ? state === 'unresolved' ? undefined : '/session/env.json'
+          : name === 'ENABLE_SMART_ROUTING_V2' ? '1' : '0' },
+        fs: { read: async () => {
+          if (state === 'unreadable') throw new Error('unreadable');
+          if (state === 'malformed') return '{';
+          return JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: 'invalid' });
+        } },
+        process: { run: async () => ({ exitCode: 0, stdout: '',
+          stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' }) },
+        ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+      };
+      const input = { tool: 'Agent', tool_use_id: `unknown-${state}-${path}`, prompt: 'inspect' };
+      if (path === 'stream') {
+        const io = { ...registerModule.streamRouteIo(engine), reviewableSpawn: async () => true };
+        async function* source() {
+          yield { kind: 'tool', index: 0, id: input.tool_use_id, name: 'Agent' };
+          yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: input.prompt }) };
+          yield { kind: 'stop' };
+        }
+        for await (const _chunk of routeAgentStream(io, {}, source())) { /* drain */ }
+      }
+      const result = await hook(engine, input, async () => ({ result: 'launched' }));
+      expect(result).toEqual({ result: 'launched' });
+      expect(logs).toEqual(['Smart Router could not route subagent: router returned HTTP 503; using the original model']);
+    });
+  }
+}
+
+for (const marked of [false, true]) {
+  test(`${marked ? 'gated' : 'reviewer'} refusal with unreadable controls`, async () => {
+    const logs: string[] = [];
+    const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
+    const engine = { ...baseEngine(),
+      env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : '1' },
+      fs: { read: async () => { throw new Error('unreadable'); } },
+      process: { run: async () => ({ exitCode: 0,
+        stdout: JSON.stringify({ deny: incident.reviewer_reason, ...(marked ? { gate: 'fail_closed' } : {}) }), stderr: '' }) },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+    };
+    const result = await hook(engine, { tool: 'Agent', tool_use_id: `unreadable-refusal-${marked}`, prompt: 'inspect' },
+      async () => ({ result: 'launched' }));
+    expect(result).toEqual(marked ? { result: 'launched' } : { deny: incident.reviewer_reason });
+    expect(logs).toEqual(marked ? ['Smart Router could not route this subagent; using its original settings.'] : []);
+  });
+}
+
+test('revision-off unexpected skip retains the main fallback log', async () => {
+  const logs: string[] = [];
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ routing_skip: 'not_a_spawn' }), stderr: '' }) },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+  };
+  const result = await toolHook('subagent_orch_v0_router_policies_v3')(engine,
+    { tool: 'Agent', tool_use_id: 'revision-off-skip', prompt: 'inspect' }, async () => ({ result: 'launched' }));
+  expect(result).toEqual({ result: 'launched' });
+  expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
+});
+
+test('revision-off marked refusal keeps main behavior', async () => {
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ deny: 'main refusal', gate: 'fail_closed' }), stderr: '' }) },
+  };
+  const result = await toolHook('subagent_orch_v0_router_policies_v3')(engine,
+    { tool: 'Agent', tool_use_id: 'revision-off-marker', prompt: 'inspect' }, async () => ({ result: 'launched' }));
+  expect(result).toEqual({ deny: 'main refusal' });
 });

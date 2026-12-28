@@ -33,7 +33,7 @@ from ucode.constants import (
 from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.smart_routing import routing
-from ucode.smart_routing.config import resolve_environment
+from ucode.smart_routing.config import resolve_environment, spawn_failure_denial_enabled
 
 AUTO_MODEL = "ug-auto-codex"
 SESSION_ENV_VAR = "UCODE_SESSION_ENV_FILE"
@@ -440,9 +440,14 @@ def effective_environment(
     A Claude session of an agent-view launch reads its own controls; the environment names it.
     """
     effective = resolve_environment(env, agent=agent)
+    strict_gate = (
+        strict and agent == AGENT_CLAUDE and spawn_failure_denial_enabled(session_revision(env))
+    )
     try:
         path = session_env_path(effective)
     except RuntimeError:
+        if strict_gate:
+            raise ValueError("Smart Router session controls are unavailable") from None
         return effective
     if agent == AGENT_CLAUDE:
         path = readable_controls(path, effective.get(CLAUDE_SESSION_ID_ENV_VAR))
@@ -454,6 +459,11 @@ def effective_environment(
         )
         if strict:
             raise
+    if strict_gate and any(
+        effective.get(key) not in (None, "0", "1")
+        for key in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
+    ):
+        raise ValueError("invalid Smart Router routing control")
     return effective
 
 
