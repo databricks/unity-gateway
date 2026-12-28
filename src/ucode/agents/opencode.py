@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
+import sys
 
 from ucode import metrics
 from ucode.config_io import (
@@ -20,6 +22,7 @@ from ucode.managed_files import explicit_managed_writes
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ui import spinner
 
 from . import opencode_family
 from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
@@ -32,6 +35,11 @@ OPENCODE_AUTH_PLUGIN_PATH = OPENCODE_CONFIG_DIR / "plugin" / "ucode-auth.js"
 OPENCODE_NPM_PACKAGE = "opencode-ai"
 MINIMUM_OPENCODE_VERSION = (1, 0, 220)
 MINIMUM_OPENCODE_VERSION_TEXT = "1.0.220"
+
+# Left after an install that failed or timed out, so an unreachable npm registry costs the extra
+# wait once, not on every launch.
+_INSTALL_FAILED_PATH = APP_DIR / "opencode-plugin-install-failed"
+_PLUGIN_INSTALL_TIMEOUT_SECONDS = 180
 
 SPEC: ToolSpec = {
     "binary": "opencode",
@@ -177,6 +185,48 @@ def build_runtime_env(token: str, state: dict | None = None) -> dict[str, str]:
     return env
 
 
+def _in_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def install_plugin_package(env: dict[str, str], tool_args: list[str]) -> None:
+    """Show progress while OpenCode installs its plugin package, before its screen opens.
+
+    OpenCode installs `@opencode-ai/plugin` into a new config folder and, because ug adds a plugin,
+    holds the first message until that finishes. Its full-screen view would hide anything ug prints
+    about the wait. `debug config` loads the config, which does the same install, and exits. Any
+    failure leaves the install to the launch itself.
+    """
+    folder = OPENCODE_CONFIG_PATH.parent
+    # The files OpenCode itself checks; both exist after a finished install.
+    if (folder / "node_modules").exists() and (folder / "package-lock.json").exists():
+        return
+    if _INSTALL_FAILED_PATH.exists() or not _in_terminal():
+        return
+    if {"-h", "--help", "-v", "--version"}.intersection(tool_args):
+        return
+    try:
+        with spinner("First launch: OpenCode is installing a package. This can take a minute..."):
+            # The output holds the resolved config, including the token, so it is discarded.
+            subprocess_cross_os.run(
+                [SPEC["binary"], "debug", "config"],
+                env=env,
+                check=True,
+                timeout=_PLUGIN_INSTALL_TIMEOUT_SECONDS,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        installed = (folder / "package-lock.json").exists()
+    except (OSError, subprocess.SubprocessError):
+        installed = False
+    if not installed:
+        try:
+            _INSTALL_FAILED_PATH.touch()
+        except OSError:
+            pass
+
+
 def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
     """Launch OpenCode with the selected model and on-demand token refresh."""
     model = explicit_model_arg_value(tool_args) or options.user_pinned_model
@@ -197,6 +247,7 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
             *tool_args[separator:],
         ]
 
+    install_plugin_package(env, tool_args)
     metrics.agent_handoff()
     proc = subprocess_cross_os.popen([SPEC["binary"], *tool_args], env=env)
     try:

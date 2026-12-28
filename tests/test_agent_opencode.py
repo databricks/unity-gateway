@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from copy import deepcopy
 from unittest.mock import patch
 
@@ -125,6 +126,86 @@ class TestAuthPlugin:
 
         plugin = (tmp_path / "plugin" / opencode.OPENCODE_AUTH_PLUGIN_PATH.name).read_text()
         assert entrypoint in plugin
+
+
+class TestInstallPluginPackage:
+    """ug shows a spinner while OpenCode installs its package, before its screen hides the wait."""
+
+    @pytest.fixture
+    def folder(self, tmp_path, monkeypatch):
+        folder = tmp_path / "opencode"
+        folder.mkdir()
+        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", folder / "opencode.json")
+        monkeypatch.setattr(opencode, "_INSTALL_FAILED_PATH", tmp_path / "failed")
+        monkeypatch.setattr(opencode, "_in_terminal", lambda: True)
+        return folder
+
+    @staticmethod
+    def _installs(folder, monkeypatch, error=None):
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append((args, kwargs))
+            if error:
+                raise error
+            (folder / "node_modules").mkdir()
+            (folder / "package-lock.json").write_text("{}")
+
+        monkeypatch.setattr(opencode.subprocess_cross_os, "run", run)
+        return calls
+
+    def test_installs_once_with_a_time_limit_and_without_printing_the_config(
+        self, folder, monkeypatch
+    ):
+        calls = self._installs(folder, monkeypatch)
+
+        opencode.install_plugin_package({"A": "b"}, [])
+        opencode.install_plugin_package({"A": "b"}, [])
+
+        [(args, kwargs)] = calls
+        assert args == ["opencode", "debug", "config"]
+        assert kwargs["env"] == {"A": "b"}
+        assert kwargs["timeout"] > 0
+        # The resolved config includes the token.
+        assert kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            subprocess.TimeoutExpired("opencode", 1),
+            subprocess.CalledProcessError(1, "opencode"),
+            FileNotFoundError(),
+        ],
+    )
+    def test_a_failure_is_not_raised_or_repeated(self, folder, monkeypatch, error):
+        calls = self._installs(folder, monkeypatch, error)
+
+        opencode.install_plugin_package({}, [])
+        opencode.install_plugin_package({}, [])
+
+        assert len(calls) == 1
+
+    def test_ctrl_c_stops_the_launch_and_the_next_one_tries_again(self, folder, monkeypatch):
+        calls = self._installs(folder, monkeypatch, KeyboardInterrupt())
+
+        for _ in range(2):
+            with pytest.raises(KeyboardInterrupt):
+                opencode.install_plugin_package({}, [])
+
+        assert len(calls) == 2
+
+    @pytest.mark.parametrize(
+        ("is_terminal", "tool_args"), [(False, []), (True, ["--help"]), (True, ["--version"])]
+    )
+    def test_scripts_and_help_go_straight_to_opencode(
+        self, folder, monkeypatch, is_terminal, tool_args
+    ):
+        calls = self._installs(folder, monkeypatch)
+        monkeypatch.setattr(opencode, "_in_terminal", lambda: is_terminal)
+
+        opencode.install_plugin_package({}, tool_args)
+
+        assert calls == []
 
 
 class TestRenderOverlay:
