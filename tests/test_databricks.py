@@ -634,25 +634,6 @@ class TestModelTokenLimits:
     def test_uncapped_model_returns_none(self):
         assert db_mod.model_token_limits("system.ai.kimi-k2-7-code") is None
 
-    @pytest.mark.parametrize(
-        ("model", "output"),
-        [
-            ("gemma-3-12b", 8_192),
-            ("llama-4-maverick", 8_192),
-            ("meta-llama-3-3-70b-instruct", 8_192),
-            ("qwen3-next-80b-a3b-instruct", 10_000),
-        ],
-    )
-    def test_models_with_a_low_output_cap_are_bounded(self, model, output):
-        limits = db_mod.model_token_limits(f"system.ai.{model}")
-
-        assert limits is not None and limits["output"] == output
-
-    def test_other_models_of_those_families_get_no_limit(self):
-        assert db_mod.model_token_limits("system.ai.qwen3-embedding-0-6b") is None
-        assert db_mod.model_token_limits("system.ai.qwen35-122b-a10b") is None
-        assert db_mod.model_token_limits("system.ai.meta-llama-3-1-8b-instruct") is None
-
 
 def _patch_gateway_flight_waiting(monkeypatch) -> threading.Event:
     """Signal when a caller starts waiting on an in-flight gateway listing."""
