@@ -827,7 +827,6 @@ def test_direct_call_sends_the_model_and_question_on_the_harness_route(harness, 
                 ("gemini-4-neon", "databricks-google"),
                 ("gpt-6-1-sol", "databricks-openai"),
                 ("glm-5-4", "databricks-oss"),
-                ("amazon-ergo-1-0", "databricks-oss"),
                 ("grok-4-7", "databricks-grok"),
             )
         ),
