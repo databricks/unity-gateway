@@ -1830,6 +1830,10 @@ test_ug_codex_app_server.py             # actual client/server initialize exchan
 test_ug_smart_routing_hooks.py           # live hook contract plus skill-driven subagent toggles
 test_ug_codex_v2_routing.py              # exact native v2 assignments and routed child execution
 test_ug_configure_claude_lifecycle.py   # repeat setup, revert, rejected credentials
+test_ug_configure_claude_multi_workspace_revert.py  # revert after two workspaces in one home
+test_ug_opencode_revert_lifecycle.py    # OpenCode: fresh-home configure, task, revert
+test_ug_kilo_revert_lifecycle.py        # Kilo: fresh-home configure, task, revert
+test_ug_pi_revert_lifecycle.py          # Pi: fresh-home configure, task, revert
 test_ug_configure_claude_desktop.py     # Desktop lifecycle, system.ai/relay inference, installed Cowork MCP; no GUI
 test_ug_configure_codex_desktop.py      # stubbed managed Codex desktop catalog pointer, no GUI
 test_ug_codex_desktop_macos.py          # macOS GUI: inference plus a local skill invoking real MCP web_search
@@ -2608,6 +2612,11 @@ on PRs needs no label or opt-in. The flaky tail (the quarantined Claude Smart
 Router toggle journeys and the VS Code Windows leg) runs outside this gate, every six hours on `main`,
 in the **advisory** workflow (`integration-advisory.yml`): schedule and manual dispatch only,
 no PR event triggers it, and a failure is a red scheduled run that no PR sees.
+The same workflow also carries the **Kilo** and **Pi** revert lifecycle lanes
+(`live and kilo`, `live and pi`, Linux, non-blocking): those agents have no
+required lane yet, so the scheduled runs are their only CI coverage while the
+lanes stabilize; promote them to required lanes (with time budgets) once their
+scheduled pass rate earns it.
 
 ### Advisory tests
 

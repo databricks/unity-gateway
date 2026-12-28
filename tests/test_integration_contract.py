@@ -3111,7 +3111,16 @@ def test_live_integration_cases_belong_to_exactly_one_ci_agent():
                     assert (
                         len(
                             marks
-                            & {"claude", "codex", "opencode", "copilot", "antigravity", "vscode"}
+                            & {
+                                "claude",
+                                "codex",
+                                "opencode",
+                                "kilo",
+                                "pi",
+                                "copilot",
+                                "antigravity",
+                                "vscode",
+                            }
                         )
                         == 1
                     ), node.name
@@ -4634,10 +4643,11 @@ def test_promoted_lanes_start_alongside_their_required_siblings():
 
 
 def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
-    """The two flakiest lanes live outside the required suite entirely.
+    """The flaky tail and the not-yet-required agent lanes live outside the required suite.
 
     The advisory workflow runs the quarantined Claude Smart Router toggle
-    journeys and the VS Code Windows leg on the default branch every six hours,
+    journeys, the VS Code Windows leg, and the Kilo and Pi revert journeys (their
+    agents have no required lane yet) on the default branch every six hours,
     never on PRs, and no required workflow calls or needs it: a red advisory run
     costs nothing on a PR while the failures stay visible on the schedule.
     """
@@ -4646,7 +4656,13 @@ def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
     assert "cron: '0 */6 * * *'" in trigger
     assert set(re.findall(r"(?m)^  ([a-z_]+):", trigger)) == {"schedule", "workflow_dispatch"}
     advisory = _advisory_jobs()
-    assert set(advisory) == {"workspace", "claude-smart-router-toggles", "vscode-windows"}
+    assert set(advisory) == {
+        "workspace",
+        "claude-smart-router-toggles",
+        "vscode-windows",
+        "kilo",
+        "pi",
+    }
     for name, job in advisory.items():
         assert LIVE_STEPS_USE in job or name == "workspace", name
         assert not re.search(r"(?m)^    continue-on-error:", job), name
