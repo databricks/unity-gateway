@@ -236,11 +236,32 @@ class TestCatalogFromListings:
             },
         )
 
-        models = copilot.catalog_from_listings([ModelServiceEntry(GPT)], [SONNET], gateway)
+        entries = [ModelServiceEntry("system.ai.gpt-6-luna"), ModelServiceEntry(SONNET)]
+        models = copilot.catalog_from_listings(entries, [SONNET], gateway)
 
         assert [(m.id, m.wire, m.listed_limits) for m in models] == [
             ("system.ai.claude-opus-4-8", "anthropic", (1_000_000, 128_000)),
             ("system.ai.gpt-6-luna", "responses", (922_000, 128_000)),
+        ]
+
+    def test_gpt_models_the_anthropic_route_leaves_out_are_still_offered(self):
+        gateway = AnthropicModelCatalog(
+            model_ids=["system.ai.claude-opus-4-8", "system.ai.gpt-6-luna"],
+            model_id_to_display_name={},
+        )
+        entries = [
+            ModelServiceEntry("system.ai.gpt-6-luna", ("openai/v1/responses",)),
+            ModelServiceEntry("system.ai.gpt-5-5", ("openai/v1/responses",)),
+            ModelServiceEntry("system.ai.gpt-5-1", ("mlflow/v1/chat/completions",)),
+        ]
+
+        models = copilot.catalog_from_listings(entries, [], gateway)
+
+        # gpt-5-1 here doesn't serve Responses, the API Copilot would use for it.
+        assert [(m.id, m.wire, m.listed_limits) for m in models] == [
+            ("system.ai.claude-opus-4-8", "anthropic", None),
+            ("system.ai.gpt-6-luna", "responses", None),
+            ("system.ai.gpt-5-5", "responses", None),
         ]
 
     def test_open_models_come_from_the_model_services_listing(self):
