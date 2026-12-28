@@ -39,7 +39,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -96,7 +96,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import is_tool_managed, load_state, mark_tool_managed, save_state
 from ucode.string_utils import model_picker_label
-from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.telemetry import agent_version, read_agent_version, ucode_user_agent, ug_version
 from ucode.ui import print_err, print_warning
 from ucode.workspace import SELECTOR_HEADER_NAMES
 
@@ -1087,8 +1087,16 @@ def _parse_version(value: str) -> tuple[int, int, int] | None:
     return int(major), int(minor), int(patch)
 
 
-def minimum_version_error() -> str | None:
-    installed = agent_version(SPEC["binary"])
+def minimum_version_error(env: Mapping[str, str] | None = None) -> str | None:
+    """Why the installed Copilot is too old for ug, or None. An unreadable version passes.
+
+    ``env`` is the environment Copilot will launch with, when it isn't this process's: Copilot
+    self-updates into a per-user cache, so the version it runs depends on it."""
+    installed = (
+        agent_version(SPEC["binary"])
+        if env is None
+        else read_agent_version(SPEC["binary"], timeout=10, env=env)
+    )
     parsed = _parse_version(installed)
     if parsed is None or parsed >= MINIMUM_COPILOT_VERSION:
         return None
