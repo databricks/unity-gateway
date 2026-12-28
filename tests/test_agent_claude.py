@@ -5414,6 +5414,49 @@ class TestClaudeLaunch:
         assert calls[0][3:] == ["--model", custom_model, "--debug"]
         assert settings_path.read_bytes() == original_settings
 
+    @pytest.mark.parametrize(
+        ("model", "forwarded", "default", "preset", "expected"),
+        [
+            ("system.ai.gpt-oss-120b", [], None, {}, "25000"),
+            ("system.ai.gpt-oss-20b", [], None, {}, "25000"),
+            (None, ["--model", "system.ai.gpt-oss-120b"], None, {}, "25000"),
+            (None, [], "system.ai.gpt-oss-120b", {}, "25000"),
+            # Other models keep Claude Code's own limit.
+            ("system.ai.gpt-6-luna", [], None, {}, None),
+            ("system.ai.claude-opus-5-6", [], "system.ai.gpt-oss-120b", {}, None),
+            # The user's own limit wins, whatever the model.
+            ("system.ai.gpt-oss-120b", [], None, {"user": "9000"}, "9000"),
+            ("system.ai.gpt-6-luna", [], None, {"user": "9000"}, "9000"),
+            # A nested launch doesn't inherit the limit ug set for its parent's model.
+            ("system.ai.claude-opus-5-6", [], None, {"user": "25000", "ug": "25000"}, None),
+            ("system.ai.gpt-oss-20b", [], None, {"user": "25000", "ug": "25000"}, "25000"),
+        ],
+    )
+    def test_launch_keeps_gpt_oss_within_its_output_limit(
+        self, monkeypatch, tmp_path, model, forwarded, default, preset, expected
+    ):
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        for name, key in (
+            (claude.CLAUDE_MAX_OUTPUT_TOKENS_ENV_VAR, "user"),
+            (claude.CLAUDE_OUTPUT_LIMIT_MARKER_ENV_VAR, "ug"),
+        ):
+            # Set first, so monkeypatch restores whatever the launch leaves behind.
+            monkeypatch.setenv(name, preset.get(key, ""))
+            if key not in preset:
+                monkeypatch.delenv(name)
+        seen: list[str | None] = []
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
+        monkeypatch.setattr(
+            claude,
+            "exec_or_spawn",
+            lambda argv: seen.append(os.environ.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS")),
+        )
+        state = {"workspace": WS} | ({"claude_default_model": default} if default else {})
+
+        claude.launch(state, forwarded, options=LaunchOptions(user_pinned_model=model))
+
+        assert seen == [expected]
+
     def test_launch_only_model_uses_native_model_flag(self, monkeypatch):
         """A budget pick differing from the managed default rides `--model`, never a file."""
         calls: list[list[str]] = []

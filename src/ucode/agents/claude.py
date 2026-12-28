@@ -170,7 +170,7 @@ from ucode.workspace import (
     workspace_id_args,
 )
 
-from .args import LaunchOptions, has_explicit_model_arg
+from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
 from .request_tags import request_tags_header_value
 
 GATEWAY_MODEL_DISCOVERY_ENV_VAR = "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY"
@@ -183,6 +183,11 @@ CLAUDE_DEFAULT_MODEL_ENV_VAR = "UG_CLAUDE_DEFAULT_MODEL"
 # The request-body field the recipe mod reports the marker as; keep in sync with the
 # recipe mod's DEFAULT_MODEL_FIELD.
 CLAUDE_DEFAULT_MODEL_BODY_FIELD = "default_model"
+CLAUDE_MAX_OUTPUT_TOKENS_ENV_VAR = "CLAUDE_CODE_MAX_OUTPUT_TOKENS"
+CLAUDE_OUTPUT_LIMIT_MARKER_ENV_VAR = "UG_CLAUDE_MAX_OUTPUT_TOKENS"
+# The gateway serves every gpt-oss size with this output limit.
+GPT_OSS_MAX_OUTPUT_TOKENS = "25000"
+_GPT_OSS_MODEL_RE = re.compile(r"(?:system\.ai\.)?(?:databricks-)?gpt-oss-")
 CLAUDE_CONFIG_DIR = Path.home() / ".claude"
 CLAUDE_SETTINGS_PATH = CLAUDE_CONFIG_DIR / "ucode-settings.json"
 CLAUDE_CODE_CONFIG_PATH = Path.home() / ".claude.json"
@@ -4076,6 +4081,25 @@ def _headless_auto_args(tool_args: list[str]) -> list[str]:
     return ["--permission-mode", "auto", *tool_args]
 
 
+def _set_output_token_limit(model: str | None) -> None:
+    """Keep Claude Code's output request within the launch model's limit.
+
+    Claude Code asks for up to 32,000 output tokens from a model it doesn't know, and the gateway
+    refuses a request above the model's own limit. It publishes no limit for these models. A limit
+    the user set wins. The marker tells a nested launch that ug, not the user, set the value, so
+    another model doesn't inherit it.
+    """
+    ug_value = os.environ.pop(CLAUDE_OUTPUT_LIMIT_MARKER_ENV_VAR, None)
+    if ug_value and os.environ.get(CLAUDE_MAX_OUTPUT_TOKENS_ENV_VAR) == ug_value:
+        del os.environ[CLAUDE_MAX_OUTPUT_TOKENS_ENV_VAR]
+    if not model or not _GPT_OSS_MODEL_RE.match(model):
+        return
+    if os.environ.get(CLAUDE_MAX_OUTPUT_TOKENS_ENV_VAR):
+        return
+    os.environ[CLAUDE_MAX_OUTPUT_TOKENS_ENV_VAR] = GPT_OSS_MAX_OUTPUT_TOKENS
+    os.environ[CLAUDE_OUTPUT_LIMIT_MARKER_ENV_VAR] = GPT_OSS_MAX_OUTPUT_TOKENS
+
+
 # Omnigent uses this marker to attribute Claude launch attempts to Unity Gateway.
 def _write_launch_marker(tool_args: list[str]) -> None:
     try:
@@ -4148,6 +4172,12 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     # The relayed, routed and direct children all inherit the process environment, so the
     # marker is set once here rather than per launch path.
     _set_default_model_marker(state)
+    _set_output_token_limit(
+        explicit_model_arg_value(tool_args)
+        or options.user_pinned_model
+        or options.launch_model
+        or os.environ[CLAUDE_DEFAULT_MODEL_ENV_VAR]
+    )
     # Routing can enable discovery late; refresh after proxy setup and before either handoff.
     if (
         workspace
