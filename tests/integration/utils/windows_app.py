@@ -534,6 +534,9 @@ class WindowsUIAProcess:
                 "composer_focus_at_first_key",
                 "composer_focus_wait_ms",
                 "composer_refocuses",
+                "composer_replacements",
+                "composer_visible_edits",
+                "composer_matching_edits",
                 "click_to_first_key_ms",
                 "polls",
             }
@@ -587,7 +590,17 @@ class WindowsApp:
         # Chromium exposes its web content to UI Automation only when asked.
         self.proc = start(
             [self.executable, "--force-renderer-accessibility"],
-            env=self.session.env,
+            env={
+                **self.session.env,
+                **{
+                    key: os.environ[key]
+                    for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA")
+                    if key in os.environ
+                },
+                "UG_CODEX_DESKTOP_DIAGNOSTICS_PATH": str(
+                    self.session.artifacts / "codex-desktop-routing-handoff.jsonl"
+                ),
+            },
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

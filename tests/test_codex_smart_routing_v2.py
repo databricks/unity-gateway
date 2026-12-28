@@ -3283,7 +3283,7 @@ def test_codex_session_routing_under_default_and_auto_versions(
     assert ("gpt-start" in tui) is picker
     if tool_args:
         assert tui[-len(tool_args) :] == tool_args
-    routed = version == "subagent_orch_savings_v2_blind_subagent_model" and tool_args != [
+    routed = version in (None, "subagent_orch_savings_v2_blind_subagent_model") and tool_args != [
         "--model",
         "gpt-pinned",
     ]

@@ -1924,9 +1924,9 @@ Codex launch routing is covered by the initial phase of
 and preset cases as the former launch-only test. The separate off-before-first-child
 journey remains because it covers disabling before any child has been spawned.
 With orchestration enabled through legacy flags or a preset, both routed Codex children must show
-`[orchestrator on]` in their own subagent banner. The managed default is the shared
-`subagent_orch_savings_v0_blind_subagent_model` preset, which hides the child's model row, so its Claude and Codex journeys assert the
-row is absent and rely on the audited decision and recorded gateway traffic. Codex's version-aware
+`[orchestrator on]` in their own subagent banner. The managed default is
+`subagent_orch_v0_router_policies_v3`, which shows the child's model row, so its Claude and Codex journeys wait for
+that row as every other version does, alongside the audited decision and recorded gateway traffic. Codex's version-aware
 journey covers old-version fallback and
 supported-version routing; a separate routing-lane journey requires the supported behavior. Claude shows the selected
 model and rationale from each child's audited decision.

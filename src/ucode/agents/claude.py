@@ -1911,6 +1911,7 @@ def _prepare_external_web_search_args(state: dict, tool_args: list[str]) -> list
         "type": "stdio",
         "command": sys.executable,
         "args": [
+            "-P",
             "-m",
             "ucode.cli",
             "mcp",

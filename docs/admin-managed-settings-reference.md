@@ -90,6 +90,39 @@ Each field is a JSON object. Codex fields have the same structure as the TOML fi
 written as given, including `null` for Claude Code. Codex drops `null` values, because TOML has no
 `null`, and the run report lists each dropped key.
 
+## Model provider services
+
+An agent entry can route through a model provider service instead of a model list. Set
+`config.models.model_provider_service` to the provider's three-part Unity Catalog name,
+`<catalog>.<schema>.<name>`.
+
+- The field is one of the entry's model sources. An entry sets exactly one of `sources`,
+  `model_services`, `unity_catalog_location`, or `model_provider_service`, so a provider entry has no
+  fallback source.
+- Each request carries the name in the `Databricks-Model-Provider-Service` header. Claude Code and Codex
+  both send it.
+- A managed run looks up the provider in the managing workspace with that workspace's sign-in. A provider
+  created in another workspace works only if the managing workspace can resolve it. For Claude Code, a
+  run that can't verify the provider fails with exit code 4 and changes no files.
+- Relayed Anthropic subscription providers: each developer signs in to Claude Code with their own
+  subscription and to Databricks for the managing workspace. The subscription login stays in
+  `Authorization`, and the relay adds the Databricks credential as `X-Databricks-AI-Gateway-Token`.
+- After a managed run, Claude Code sends requests to the fixed relay endpoint
+  `http://127.0.0.1:24863/claude-subscription-relay`. `ug claude` starts that relay on demand and stops
+  it when its last session exits. It refuses requests from another OS user with 403. Only one OS user
+  per machine can hold port 24863, so a second user's launch fails with "Managed Claude relay port
+  24863 is already in use; no agent was launched." The
+  [OS-managed settings design](os-managed-settings-design.md#claude-subscription-relay) describes the
+  relay modes.
+- A plain `ug configure` on a machine whose managed file does not already name the fixed endpoint uses
+  a per-user loopback port instead.
+- `ug claude --provider` and `--model-location` are refused while a managed config governs Claude Code.
+  The managed relay is the supported route.
+- A plain `ug configure` leaves machine-wide files alone once a `--global` run has installed them. To change
+  the provider, run `ug configure --global` again or rerun the MDM policy.
+- The managed relay needs `ug` 0.2.6 or later. Relayed launches keep the developer's Claude user settings
+  from `ug` 0.2.10 on.
+
 ## Command
 
 ```bash

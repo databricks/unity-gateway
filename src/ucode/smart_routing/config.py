@@ -52,6 +52,8 @@ SUBAGENT_ORCH_V3 = "subagent_orch_v3"
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1 = "subagent_orch_v0_router_policies_v1"
 # subagent_orch_v0_router_policies_v1 plus the revision capabilities.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2 = "subagent_orch_v0_router_policies_v2"
+# subagent_orch_v0_router_policies_v2 plus savings: the default enabled version.
+SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3 = "subagent_orch_v0_router_policies_v3"
 # subagent_orch_v0_router_policies_v1 plus routed effort.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0 = (
     "subagent_orch_v0_router_policies_v1_routed_effort_v0"
@@ -121,7 +123,7 @@ FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0 = (
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY = "first_prompt_and_subagent_orch_v0_claude_only"
 
 # Selected by --enable-smart-routing and managed smart routing when no known version is set.
-DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
+DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
 
 _RESTORE_KEYS = (*SMART_ROUTING_CONFIG_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
 # Savings v0 plus routed effort (_v0), and plus the prompt route as well (_v1).
@@ -149,6 +151,7 @@ _ROUTED_EFFORT_REVISIONS = frozenset(
         SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
         SUBAGENT_ONLY_V2,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
         FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
     }
 )
@@ -198,6 +201,7 @@ _ATTACHMENT_CONTEXT_REVISIONS = frozenset(
         SUBAGENT_ORCH_V3,
         SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
         FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
         SUBAGENT_ONLY_V2,
     }
@@ -385,6 +389,12 @@ _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2] = {
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
 }
+# The default enabled version: savings are on with the routing features, so no
+# routed user needs a separate savings opt-in.
+_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
+    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1",
+}
 _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V1] = {
     **_BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
@@ -517,6 +527,10 @@ _VERSIONS = {
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
+    },
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
     },
     # Both agents keep the blind orch v0 preset and attach the policy layer.
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1: {

@@ -349,6 +349,10 @@
     0.04,
     8
    ],
+   "tests/test_cowork_validation_deadline.py": [
+    31.05,
+    3
+   ],
    "tests/test_cuj_evidence.py": [
     2.46,
     122
@@ -950,6 +954,9 @@
    "tests/test_cowork_routing.py::test_off_during_classifier_request_preserves_original_spawn[503]": 3.35,
    "tests/test_cowork_routing.py::test_router_failures_preserve_original_spawn[http]": 3.59,
    "tests/test_cowork_routing.py::test_routes_when_classifier_takes_longer_than_ten_seconds": 11.05,
+   "tests/test_cowork_validation_deadline.py::test_validation_timeout_only_disables_a_session_owned_check[equal-budget]": 10.51,
+   "tests/test_cowork_validation_deadline.py::test_validation_timeout_only_disables_a_session_owned_check[rounded-above-budget]": 10.51,
+   "tests/test_cowork_validation_deadline.py::test_validation_timeout_only_disables_a_session_owned_check[session-control]": 10.04,
    "tests/test_databricks.py::test_gateway_catalog_refresh_is_bounded_when_request_stalls": 2.01,
    "tests/test_desktop_package_probe.py::test_probe_phase_survives_real_subprocess_timeout": 5.01,
    "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[completed]": 3.27,
@@ -1388,6 +1395,10 @@
    "tests/test_cowork_update_policy.py": [
     0.1,
     8
+   ],
+   "tests/test_cowork_validation_deadline.py": [
+    31.23,
+    3
    ],
    "tests/test_cuj_evidence.py": [
     5.34,
@@ -2063,6 +2074,9 @@
    "tests/test_cowork_routing.py::test_profile_edit_suppresses_stale_orchestration[UserPromptSubmit]": 2.39,
    "tests/test_cowork_routing.py::test_router_failures_preserve_original_spawn[http]": 3.6,
    "tests/test_cowork_routing.py::test_routes_when_classifier_takes_longer_than_ten_seconds": 11.7,
+   "tests/test_cowork_validation_deadline.py::test_validation_timeout_only_disables_a_session_owned_check[equal-budget]": 10.52,
+   "tests/test_cowork_validation_deadline.py::test_validation_timeout_only_disables_a_session_owned_check[rounded-above-budget]": 10.52,
+   "tests/test_cowork_validation_deadline.py::test_validation_timeout_only_disables_a_session_owned_check[session-control]": 10.19,
    "tests/test_custom_oauth.py::TestConfigureCustomOAuth::test_configure_without_custom_options_resets_custom_oauth": 11.09,
    "tests/test_databricks.py::test_gateway_catalog_refresh_is_bounded_when_request_stalls": 2.02,
    "tests/test_databricks.py::test_http_transport_maps_refused_connections_to_network_errors": 2.5,

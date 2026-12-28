@@ -1821,6 +1821,7 @@ def test_plugin_keeps_connector_hooks(configured, tmp_path):
     assert native["routeCommand"] == cowork_routing.hook_argv(WORKSPACE)
     assert native["logsCommand"] == [
         sys.executable,
+        "-P",
         "-m",
         "ucode.cli",
         "smart-router-logs",
@@ -1842,7 +1843,7 @@ def test_windows_hooks_use_bash_quoting(configured, tmp_path, monkeypatch):
     cowork_routing.write_plugin(tmp_path, configured, None)
     generated = json.loads((tmp_path / "hooks/hooks.json").read_text())
     argv = shlex.split(generated["hooks"]["SessionStart"][0]["hooks"][0]["command"])
-    assert argv[:3] == ["C:/a/_temp/runtime/python.exe", "-m", "ucode.cli"]
+    assert argv[:4] == ["C:/a/_temp/runtime/python.exe", "-P", "-m", "ucode.cli"]
     assert argv[argv.index("--config") + 1] == "${CLAUDE_PLUGIN_ROOT}/cowork-routing.json"
     connector = cowork._connector_hooks(
         {

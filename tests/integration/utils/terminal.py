@@ -488,15 +488,29 @@ class TerminalProcess:
             "",
         )
 
-    def choose(self, prompt, label):
-        """Navigate the visible menu with arrow keys; never write its saved state."""
+    def choose_catalog_label(self, prompt, label):
+        """Choose the row for a catalog label; native pickers may reformat its separators."""
+
+        def key(text):
+            return re.sub(r"[\s_-]+", " ", text.lower()).strip()
+
+        # "." stays significant and bounds the match, so GPT-5 never selects a GPT-5.1 row.
+        row = re.compile(rf"(?<![\w.]){re.escape(key(label))}(?![\w.])")
+        self.choose(prompt, label, match=lambda line: row.search(key(line)) is not None)
+
+    def choose(self, prompt, label, match=None):
+        """Navigate the visible menu with arrow keys; never write its saved state.
+
+        `match(selected_line)` replaces the default `label in selected_line` check.
+        """
+        match = match or (lambda line: label in line)
         self.wait_for(
             lambda text: prompt in text and self.selected_line(after=prompt), prompt, timeout=120
         )
         visited = set()
         for _ in range(100):
             current = self.selected_line(after=prompt)
-            if label in current:
+            if match(current):
                 self.send("\r", f"choose {label}")
                 self.wait_for(
                     lambda text, before=current: (

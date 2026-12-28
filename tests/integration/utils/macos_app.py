@@ -40,6 +40,7 @@ class MacApp:
         self.session = session
         self.name = name
         info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+        self.bundle = bundle
         self.version = info["CFBundleShortVersionString"]
         self.executable = bundle / "Contents/MacOS" / info["CFBundleExecutable"]
         self.client = session.home.parent / "macos-ax"
@@ -275,6 +276,26 @@ class MacApp:
                 # The element can leave between the last traversal and this click.
                 if f"Fatal error: No {role} labelled {label or ''}" not in str(error):
                     raise
+
+    def reveal(self) -> None:
+        """Activate the app and send it the reopen event a Dock click sends.
+
+        The harness starts the executable directly, so the app never receives the launch-time
+        activation LaunchServices gives it. The native command fails rather than drive a second
+        instance if LaunchServices does not resolve the bundle to this process."""
+        result = None
+        try:
+            result = self.session.run(
+                "reveal",
+                str(self.proc.pid),
+                str(self.bundle),
+                binary=self.client,
+                timeout=60,
+                ok=False,
+            )
+        finally:
+            self._observe("reveal", helper_returncode=getattr(result, "returncode", None))
+        assert result.returncode == 0, f"reveal failed:\n{result.stdout}\n{result.stderr}"
 
     def type_line(self, text: str, *, submit: bool = True) -> None:
         """Type with real keystrokes, optionally pressing Return."""

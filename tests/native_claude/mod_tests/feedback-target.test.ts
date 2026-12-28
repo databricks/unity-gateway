@@ -1,7 +1,7 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
-import { createIsaacFeedbackState, registerIsaacFeedback, SESSION_CHANGED_MESSAGE } from '../hooks/isaac-feedback.ts';
-import { deferred, formComponents, formElement, registeredHandlers, waitForStart } from './support/registered-handlers.ts';
+import { SESSION_CHANGED_MESSAGE } from '../hooks/isaac-feedback.ts';
+import { deferred, formElement, isaacFeedbackStub, waitForStart } from './support/registered-handlers.ts';
 
 const ORIGINAL = '11111111-1111-4111-8111-111111111111';
 const LATER = '22222222-2222-4222-8222-222222222222';
@@ -142,33 +142,23 @@ for (const boundary of [
 ] as const) {
   test(boundary.name, async () => {
     // Drive host closure and rejected engine promises through the registered handlers.
-    const handlers = registeredHandlers();
-    registerIsaacFeedback(handlers.on, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);
     const targets: string[] = [];
     let closes = 0;
-    const emit = (event: string, input: any) => handlers.emit(engine, event, input);
-    const engine: any = {
-      env: { get: async (key: string) => key === 'ISAAC_SMART_ROUTER_FEEDBACK' ? '1' : undefined },
-      session: { id: async () => 'feedback-session' },
+    const { emit } = isaacFeedbackStub(options.isaacExecutable, options.isaacFeedbackDirectory, {
       process: { run: async (argv: string[]) => {
         if (argv.includes('--with-evidence')) targets.push(argv[argv.indexOf('--turn-id') + 1]);
         return { exitCode: 0, stdout: '', stderr: '' };
       } },
-      ui: {
-        open: async () => ({ isPlaced: true }),
-        close: async (input: any) => {
-          if (++closes === 1 && boundary.close === 'stall') return new Promise(() => {});
-          if (boundary.close === 'reject') throw new Error('Pane already closed');
-          return emit('ui.close', { ...input, origin: { kind: 'plugin' } });
-        },
-        invalidate: () => {}, log: () => {}, toast: () => {},
-        resolve: formComponents,
-      },
-    };
+      ui: { close: async (input: any) => {
+        if (++closes === 1 && boundary.close === 'stall') return new Promise(() => {});
+        if (boundary.close === 'reject') throw new Error('Pane already closed');
+        return emit('ui.close', { ...input, origin: { kind: 'plugin' } });
+      } },
+    });
     await emit('session.append', { door: 'prompt', uuid: ORIGINAL, message: {} });
     await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
     let forwarded = false;
-    await handlers.emit(engine, boundary.event, boundary.input, async () => {
+    await emit(boundary.event, boundary.input, async () => {
       forwarded = true;
       return {};
     });
@@ -494,17 +484,10 @@ test('an open feedback form identifies its earlier task after a new prompt', { o
 
 test('a prompt redraws an open form that retains its task', async () => {
   // Count redraw requests directly; the component runner redraws on every read.
-  const handlers = registeredHandlers();
-  registerIsaacFeedback(handlers.on, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);
   let redraws = 0;
-  const engine: any = {
-    env: { get: async (key: string) => key === 'ISAAC_SMART_ROUTER_FEEDBACK' ? '1' : undefined },
-    session: { id: async () => 'feedback-session' },
-    process: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
-    ui: { open: async () => ({ isPlaced: true }), close: async () => ({}), invalidate: () => { redraws++; },
-      log: () => {}, toast: () => {}, resolve: formComponents },
-  };
-  const emit = (event: string, input: any) => handlers.emit(engine, event, input);
+  const { emit } = isaacFeedbackStub(options.isaacExecutable, options.isaacFeedbackDirectory, {
+    ui: { invalidate: () => { redraws++; } },
+  });
   await emit('session.append', { door: 'prompt', uuid: ORIGINAL, message: { content: 'Summarize the parser error' } });
   await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
   const before = redraws;
@@ -550,36 +533,25 @@ test('a failed target lookup can retry and select restored history', { options }
 
 
 test('feedback skips malformed text blocks and forwards the prompt', async () => {
-  const handlers = registeredHandlers();
-  registerIsaacFeedback(handlers.on, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);
-  const engine: any = {
-    env: { get: async (key: string) => key === 'ISAAC_SMART_ROUTER_FEEDBACK' ? '1' : undefined },
-    ui: { open: async () => ({ isPlaced: true }), invalidate: () => {}, resolve: formComponents },
-  };
+  const { emit } = isaacFeedbackStub(options.isaacExecutable, options.isaacFeedbackDirectory);
   const input = { door: 'prompt', uuid: ORIGINAL, message: { content: [
     { type: 'text', text: 'Summarize' },
     { type: 'text' },
     { type: 'text', text: 'the parser error' },
   ] } };
-  const forwarded = await handlers.emit(engine, 'session.append', input, async event => event);
+  const forwarded = await emit('session.append', input, async event => event);
   expect(forwarded).toEqual(input);
-  await handlers.emit(engine, 'command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
-  await handlers.emit(engine, 'session.append', {
+  await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
+  await emit('session.append', {
     door: 'prompt', uuid: LATER, message: { content: 'A later task' },
   });
-  const rendered = JSON.stringify(await handlers.emit(engine, 'ui.render', PANE));
+  const rendered = JSON.stringify(await emit('ui.render', PANE));
   expect(rendered).toContain('Summarize the parser error');
   expect(rendered).not.toContain('A later task');
 });
 
 test('feedback preview collection stops after its multi-block prefix', async () => {
-  const handlers = registeredHandlers();
-  registerIsaacFeedback(handlers.on, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);
-  const engine: any = {
-    env: { get: async (key: string) => key === 'ISAAC_SMART_ROUTER_FEEDBACK' ? '1' : undefined },
-    ui: { open: async () => ({ isPlaced: true }), invalidate: () => {}, resolve: formComponents },
-  };
-  const emit = (event: string, input: any) => handlers.emit(engine, event, input);
+  const { emit } = isaacFeedbackStub(options.isaacExecutable, options.isaacFeedbackDirectory);
   let tailReads = 0;
   // Getters expose work beyond the prefix without allocating a large joined prompt.
   const tail = Array.from({ length: 5000 }, () => ({

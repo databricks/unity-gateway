@@ -65,7 +65,7 @@ test('a model switch records the root for this session through UG', {options: RO
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(state.logs).toEqual([]);
   expect(state.runs).toEqual([{
-    argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'],
+    argv: ['/ug/python', '-P', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'],
     stdin: JSON.stringify({ session_id: 'session-1' }),
   }]);
 });
@@ -206,7 +206,7 @@ test('an Auto alias records the serving main model, not the alias', {
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(state.logs).toEqual([]);
   expect(state.runs).toEqual([{
-    argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'serving-main'],
+    argv: ['/ug/python', '-P', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'serving-main'],
     stdin: JSON.stringify({ session_id: 'session-1' }),
   }]);
 });
@@ -394,7 +394,7 @@ test('a static chooser save records the newly saved main model as the root', {
   await session.choose(OTHER);
   await session.rootRecorded;
   expect(session.runs.find((argv: readonly string[]) => argv.includes('--record-root-model')))
-    .toEqual(['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', OTHER]);
+    .toEqual(['/ug/python', '-P', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', OTHER]);
 });
 
 
@@ -694,8 +694,8 @@ test('a missing recorder interpreter adds no root record', {options: ROOT_OPTION
   await confirmModel($, 'switched-model');
   await laterRecord;
   expect(state.runs).toEqual([
-    { argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'], stdin: JSON.stringify({ session_id: 'session-1' }) },
-    { argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'], stdin: JSON.stringify({ session_id: 'session-1' }) },
+    { argv: ['/ug/python', '-P', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'], stdin: JSON.stringify({ session_id: 'session-1' }) },
+    { argv: ['/ug/python', '-P', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'], stdin: JSON.stringify({ session_id: 'session-1' }) },
   ]);
 });
 
@@ -727,7 +727,7 @@ test('a rejected transcript sink cannot lose the root record', async () => {
   expect(String(error)).toContain('transcript sink rejected');
   await recorded;
   expect(runs).toEqual([{
-    argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'],
+    argv: ['/ug/python', '-P', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'],
     stdin: JSON.stringify({ session_id: 'session-1' }),
   }]);
 });

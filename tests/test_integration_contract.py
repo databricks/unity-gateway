@@ -1472,6 +1472,31 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
     )
 
 
+def test_latest_harness_cuj_installs_all_source_contract_prerequisites():
+    workflow = _workflow("harness-latest.yml")
+    step = workflow.split("      - name: Install ug and latest agent CLIs for opted-in CUJs\n", 1)[
+        1
+    ]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, "-e", "-c", 'uv() { :; }\nnpm() { printf "%s\\n" "$@"; }\n' + script],
+        env={**os.environ, "CLAUDE_VERSION": "1", "CODEX_VERSION": "2", "COPILOT_VERSION": "3"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "install",
+        "-g",
+        "@anthropic-ai/claude-code@1",
+        "@openai/codex@2",
+        "@github/copilot@3",
+    ]
+
+
 def test_latest_harness_is_scheduled_and_opt_in():
     workflow = _workflow("harness-latest.yml")
     trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
@@ -3554,7 +3579,7 @@ def test_vscode_lane_pins_vscode_and_copilot_and_blocks_the_gate():
     ) in action
     assert "vscode" in _cujs_needs()
     windows = _advisory_jobs()["vscode-windows"]
-    assert "runs-on: windows-latest" in windows
+    assert re.search(r"(?m)^    runs-on: windows-latest$", windows)
     assert "AGENT: vscode" in windows
     assert "TEST_MARKER: live and vscode" in windows
     assert "needs: workspace" in windows
@@ -4619,8 +4644,7 @@ def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
     source = ADVISORY_WORKFLOW.read_text()
     trigger = source.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
     assert "cron: '0 */6 * * *'" in trigger
-    assert "workflow_dispatch:" in trigger
-    assert "pull_request" not in trigger and "push:" not in trigger
+    assert set(re.findall(r"(?m)^  ([a-z_]+):", trigger)) == {"schedule", "workflow_dispatch"}
     advisory = _advisory_jobs()
     assert set(advisory) == {"workspace", "claude-smart-router-toggles", "vscode-windows"}
     for name, job in advisory.items():

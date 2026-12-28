@@ -32,7 +32,11 @@ launcher closing or being killed. The last launcher disconnect stops the helper 
 the port; no always-on service is installed. Requests retain their own subscription
 credentials and tags, and the helper refreshes the developer's Databricks token. UG verifies
 helper ownership before joining and refuses unrelated port owners without sending credentials.
-Close existing sessions before switching workspace, profile or provider.
+Close existing sessions before switching workspace, profile or provider. The provider is set with
+`models.model_provider_service` in the published configuration; see
+[Model provider services](../../docs/admin-managed-settings-reference.md#model-provider-services).
+A later change to the provider needs a new managed run, because a plain `ug configure` leaves the
+machine-wide files alone.
 
 Machines with this relay policy reserve port `24863` for Claude. If an older UG background
 service has clients on that port, close those clients and run `ug revert` as the affected user.

@@ -391,7 +391,7 @@ and resumed agents keep their existing behavior.
 Before authenticating, each hook checks that Desktop still selects the matching Gateway
 profile and workspace ID. A stale plugin left behind by a failed workspace refresh stays inactive.
 
-As with the CLI's default `subagent_orch_savings_v1_blind_subagent_model` version, enabling routing also turns on Smart Router
+As with the CLI's default `subagent_orch_v0_router_policies_v3` version, enabling routing also turns on Smart Router
 Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and
 Agent guidance. Compaction also restores the startup routing note while the combined context fits
 Claude's hook-context limit. The parent delegates substantive work to the workflow's `ug:explorer`,

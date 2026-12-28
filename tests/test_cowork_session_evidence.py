@@ -1131,6 +1131,123 @@ def test_requires_completed_native_file_and_skill_results(evidence, capability):
     assert evaluate(records, task)["status"] == "passed"
 
 
+@pytest.fixture
+def delegated_evidence(evidence):
+    child, task = evidence
+    task.update(expectedModel="system.ai.gpt-6-luna", candidates=["system.ai.gpt-6-luna"])
+    parent = [
+        copy.deepcopy(child[0]),
+        {
+            "message": {
+                "role": "assistant",
+                "model": task["expectedModel"],
+                "content": [{"type": "tool_use", "id": "delegate", "name": "Agent", "input": {}}],
+            }
+        },
+        {
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "delegate", "content": task["expected"]}
+                ],
+            },
+            "toolUseResult": {"status": "completed", "agentId": "child"},
+        },
+        copy.deepcopy(child[-1]),
+    ]
+    parent[-1]["message"]["model"] = task["expectedModel"]
+    for row in child:
+        row["agentId"] = "child"
+        if row["message"].get("role") == "assistant":
+            row["message"]["model"] = task["expectedModel"]
+    return parent, {"child": child}, task
+
+
+@pytest.mark.parametrize("platform", ["macos", "windows"])
+@pytest.mark.parametrize("capability", ["file", "skill"])
+def test_completed_delegated_tool_evidence_is_scoped_to_the_native_child(
+    delegated_evidence, tmp_path, platform, capability
+):
+    parent, children, task = delegated_evidence
+    task.update(platform=platform, capability=capability, startedAfter="2020-01-01T00:00:00+00:00")
+    if platform == "macos":
+        task["expectedFile"] = "/Users/runner/CoworkProbe/input.txt"
+        children["child"][1]["message"]["content"][1]["input"]["file_path"] = task["expectedFile"]
+    transcript = tmp_path / "projects/session/current.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text("\n".join(map(json.dumps, parent)))
+    child_path = transcript.parent / "current/subagents/agent-child.jsonl"
+    child_path.parent.mkdir(parents=True)
+    child_path.write_text("\n".join(map(json.dumps, children["child"])))
+
+    result = inspect_sessions(tmp_path, task)
+
+    assert result["status"] == "passed"
+    assert result["workComplete"] is True
+    assert result["file"] == task["expectedFile"]
+    assert result["answer"] == task["expected"]
+    assert result["childTranscripts"] == [str(child_path)]
+    assert set(result["assistantModels"]) == {task["expectedModel"]}
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "missing_child",
+        "wrong_agent",
+        "running",
+        "failed",
+        "delegation_error",
+        "not_delegation",
+        "wrong_file",
+        "wrong_contents",
+        "read_error",
+        "wrong_id",
+        "wrong_answer",
+        "wrong_model",
+        "child_wrong_model",
+        "child_api_error",
+        "cross_transcript_result",
+    ],
+)
+def test_delegated_handbacks_cannot_replace_correlated_native_tool_evidence(
+    delegated_evidence, invalid
+):
+    parent, children, task = delegated_evidence
+    task["capability"] = "file"
+    child = children["child"]
+    if invalid == "missing_child":
+        children.clear()
+    elif invalid == "wrong_agent":
+        parent[2]["toolUseResult"]["agentId"] = "other"
+    elif invalid in {"running", "failed"}:
+        parent[2]["toolUseResult"]["status"] = invalid
+    elif invalid == "delegation_error":
+        parent[2]["message"]["content"][0]["is_error"] = True
+    elif invalid == "not_delegation":
+        parent[1]["message"]["content"][0]["name"] = "Bash"
+    elif invalid == "wrong_file":
+        child[1]["message"]["content"][1]["input"]["file_path"] = "other.txt"
+    elif invalid == "wrong_contents":
+        child[2]["message"]["content"][1]["content"] = "other value"
+    elif invalid == "read_error":
+        child[2]["message"]["content"][1]["is_error"] = True
+    elif invalid == "wrong_id":
+        child[2]["message"]["content"][1]["tool_use_id"] = "unrelated"
+    elif invalid == "wrong_answer":
+        parent[-1]["message"]["content"][0]["text"] = "other answer"
+    elif invalid == "wrong_model":
+        parent[-1]["message"]["model"] = "claude-haiku-4-5"
+    elif invalid == "child_wrong_model":
+        child[1]["message"]["model"] = "claude-haiku-4-5"
+    elif invalid == "child_api_error":
+        child.append({"type": "assistant", "isApiErrorMessage": True, "apiErrorStatus": 500})
+    elif invalid == "cross_transcript_result":
+        parent[2]["message"]["content"].append(child[2]["message"]["content"].pop())
+
+    assert evaluate(parent, task, children)["status"] == "failed"
+
+
 @pytest.mark.parametrize(
     ("expected", "answer", "status"),
     [

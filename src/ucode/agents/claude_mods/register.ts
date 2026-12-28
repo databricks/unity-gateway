@@ -527,7 +527,7 @@ async function writeSessionControls(
 ): Promise<RoutingControlResult> {
   const python = await sessionControlPython($);
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
-  const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
+  const args = [python, '-P', '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
   const env = {
     ...await sessionIdEnvironment($),
     ...(syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK: '0'} : {}),
@@ -541,7 +541,7 @@ async function writeSessionControls(
 
 async function writeNativeOffControls($: EngineInterface): Promise<RoutingControlResult> {
   const python = await sessionControlPython($);
-  const result = await $.process.run([python, '-m', SESSION_ENV_MODULE, DISABLE_ROUTING_FLAG], {
+  const result = await $.process.run([python, '-P', '-m', SESSION_ENV_MODULE, DISABLE_ROUTING_FLAG], {
     timeoutMs: 30000,
     env: await sessionIdEnvironment($),
   });
@@ -2431,7 +2431,7 @@ async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker, sel
         await lookup;
         if (expired || !captured?.model || !captured.python || !captured.enabled) return;
         const result = await $.process.run(
-          [captured.python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', captured.model],
+          [captured.python, '-P', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', captured.model],
           { stdin: JSON.stringify({ session_id: sessionId }), timeoutMs: ROOT_PUBLICATION_TIMEOUT_MS },
         );
         if (result.exitCode !== 0) $.ui.log('Smart Router could not record the orchestrator root model.');

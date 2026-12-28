@@ -153,6 +153,7 @@ def _profile_routing_fields(profile: dict, *, require_models: bool = True) -> di
 def hook_argv(workspace: str) -> list[str]:
     return [
         sys.executable,
+        "-P",
         "-m",
         "ucode.cli",
         HOOK_COMMAND,
@@ -184,6 +185,7 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
             "routeCommand": hook_argv(config["workspace"]),
             "logsCommand": [
                 sys.executable,
+                "-P",
                 "-m",
                 "ucode.cli",
                 "smart-router-logs",
@@ -371,11 +373,10 @@ def _validated(
     if verdict.get("routing_inputs_key") != inputs.stem:
         retry = payload.get("hook_event_name") == "SessionStart"
         verdict = _validate_models(config, token, retry_on_timeout=retry, timeout=timeout)
-        # A check the spawn's budget cut short says nothing about the models: it caches and
-        # disables nothing, so the next spawn can check again.
-        truncated = timeout is not None and timeout < route_validation.VALIDATION_TIMEOUT_SECONDS
+        # A spawn timeout must not disable the session, even when its supplied budget
+        # equals the full validation deadline.
         if (
-            truncated
+            timeout is not None
             and verdict.get("validation_failure_reason")
             == route_validation.TIMED_OUT_FAILURE_REASON
         ):

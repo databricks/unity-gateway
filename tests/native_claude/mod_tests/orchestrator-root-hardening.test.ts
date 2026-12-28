@@ -13,7 +13,7 @@ const within = async <T>(signal: Promise<T>, ms = 500): Promise<T | undefined> =
   return outcome === marker ? undefined : (outcome as T);
 };
 const recordedRoot = (model: string) => ({
-  argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
+  argv: ['/ug/python', '-P', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
   stdin: JSON.stringify({ session_id: 'session-1' }),
 });
 

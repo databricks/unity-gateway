@@ -112,10 +112,8 @@ def _run_calculation(
     expected: str,
     *,
     routed: bool,
-    subagent_display: bool = True,
 ):
-    """Run a tagged child calculation; ``subagent_display`` is False for versions that hide the
-    subagent's model box in the main TUI (e.g. ``subagent_auto_v0``)."""
+    """Run a tagged child calculation; a routed child's model box shows in the main TUI."""
     task = SubagentCalculation(expression, expected)
     before = _routing_decisions(session, agent)
     prompt = task.prompt
@@ -124,7 +122,7 @@ def _run_calculation(
         prompt += ' Use the Agent tool with subagent_type "general-purpose"; do not fork or resume.'
     tui.submit(prompt)
 
-    if routed and subagent_display:
+    if routed:
         tui.wait_for(
             lambda screen: _routing_display_for_task(
                 screen,
@@ -145,12 +143,6 @@ def _run_calculation(
     )
     task.assert_completed(session, agent)
     task.assert_completed(session, agent, child=True)
-    if routed and not subagent_display:
-        # Hidden-display versions must keep the child's model row off the screen.
-        assert not _routing_display_for_task(
-            tui.visible, task.marker, agent=agent, orchestrator_on=True
-        ), tui.visible
-
     after = _routing_decisions(session, agent)
     new_decisions = after[len(before) :]
     if not routed:
@@ -167,7 +159,7 @@ def _run_calculation(
     else:
         assert all(task.marker in row.get("task_name", "") for row in new_decisions), new_decisions
     decision = new_decisions[0]
-    if agent == "claude" and subagent_display:
+    if agent == "claude":
         model = decision["requested_model"].removeprefix("system.ai.").removeprefix("databricks-")
         rationale = decision["rationale"]
         tui.wait_for(
@@ -452,15 +444,6 @@ CLAUDE_SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
     ["subagent_orch_v0", MANAGED_DEFAULT],
     ids=["subagent_orch_v0", MANAGED_DEFAULT],
 )
-
-
-def _subagent_display_shown(config_version) -> bool:
-    """Whether the version shows the child's model row in the main TUI.
-
-    The managed default is subagent_orch_savings_v0_blind_subagent_model, which hides it; the audited decision and the
-    recorded gateway traffic still prove the routing.
-    """
-    return config_version != MANAGED_DEFAULT
 
 
 CODEX_SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
@@ -777,7 +760,6 @@ def test_smart_router_routes_claude_subagent_at_launch(
                 "1+1",
                 "2",
                 routed=True,
-                subagent_display=_subagent_display_shown(SMART_ROUTER_CONFIG_VERSION),
             )
             _assert_claude_calculation_requests(
                 recorder,
@@ -892,7 +874,6 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
                 "1+1",
                 "2",
                 routed=True,
-                subagent_display=_subagent_display_shown(SMART_ROUTER_CONFIG_VERSION),
             )
             launch_recipe = _assert_claude_calculation_requests(
                 recorder,
@@ -936,7 +917,6 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
                 "2+2",
                 "4",
                 routed=True,
-                subagent_display=_subagent_display_shown(SMART_ROUTER_CONFIG_VERSION),
             )
             _assert_claude_calculation_requests(
                 recorder,
@@ -1117,7 +1097,6 @@ def test_smart_router_managed_default_matches_codex_version_at_launch(
             "1+1",
             "2",
             routed=routing_supported,
-            subagent_display=_subagent_display_shown(MANAGED_DEFAULT),
         )
         tui.exit_normally()
         transcript = "".join(tui.output)
@@ -1173,7 +1152,6 @@ def test_smart_router_managed_default_routes_supported_codex_at_launch(
             "1+1",
             "2",
             routed=True,
-            subagent_display=_subagent_display_shown(MANAGED_DEFAULT),
         )
         tui.exit_normally()
         transcript = "".join(tui.output)

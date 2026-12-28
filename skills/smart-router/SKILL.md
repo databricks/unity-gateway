@@ -111,7 +111,7 @@ native tools and normal harness model selection, without Smart Router Orchestrat
 Existing children can finish. When turned on, apply the `smart-router-orchestrator`
 skill to further work only if the session was launched with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`.
 For Claude launches with `ENABLE_SMART_ROUTING_SAVINGS=1`, off/on also disables/restores
-savings tracking and its usage pane. The savings presets are
+savings tracking and its usage pane. The default preset, `subagent_orch_v0_router_policies_v3`, turns savings on; the other savings presets are
 `subagent_orch_savings_v0_blind_subagent_model` for blinded subagent routing with orchestration,
 `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` for the same with the routed
 reasoning effort applied on Codex (Claude's legacy hook only records it; the native
@@ -122,11 +122,11 @@ the selected model's levels first, and on the Claude route it clamps to `low`,
 `medium` or `high`, so `max` arrives as `high`. A custom endpoint gets none. An
 effort in the spawned agent's definition still wins, because Claude Code applies
 it; Cowork never applies it),
-`subagent_orch_savings_v1_blind_subagent_model` for the same with the router policy layer (the default),
+`subagent_orch_savings_v1_blind_subagent_model` for the same with the router policy layer,
 `subagent_auto_savings_v0` for Claude and Codex Auto,
-and `subagent_auto_savings_v0_claude_only` for Claude Auto only. Other presets disable savings.
+and `subagent_auto_savings_v0_claude_only` for Claude Auto only. Other non-default presets disable savings.
 `--enable-smart-routing` and workspace-managed routing select
-`subagent_orch_savings_v1_blind_subagent_model` when no known preset is selected.
+`subagent_orch_v0_router_policies_v3` (savings on) when no known preset is selected.
 Explicit presets and routing-off controls keep their behavior; this default does not
 enable routing in otherwise unrouted sessions.
 In Claude Auto, use the native model picker to control routing; its mod handles savings too.
