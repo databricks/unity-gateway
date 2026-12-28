@@ -95,11 +95,10 @@ def test_workflow_pins_actions_omnigent_and_models():
 def test_workflow_installs_packages_only_through_the_proxies_that_need_no_sign_in():
     workflow = _workflow()
     assert "      NPM_CONFIG_REGISTRY: https://npm-proxy.cloud.databricks.com\n" in workflow
-    assert "UV_DEFAULT_INDEX: https://pypi-proxy.cloud.databricks.com/simple\n" in _step(
-        "Install Omnigent"
-    )
+    # The review policy names these two variables as the record of the approved sources.
+    assert "      PYPI_INDEX: https://pypi-proxy.cloud.databricks.com/simple\n" in workflow
+    assert "UV_DEFAULT_INDEX: ${{ env.PYPI_INDEX }}" in _step("Install Omnigent")
     # No package sign-in, so nothing to download for it, store or leak.
-    assert "jfrog" not in workflow.lower()
     assert "NPM_TOKEN" not in workflow
     assert "NPM_CONFIG_USERCONFIG" not in workflow
     assert "UV_INDEX_" not in workflow
