@@ -5171,6 +5171,18 @@ def test_unannounced_model_is_hidden_with_and_without_its_prefix(name):
     assert model_names.hide(f"system.ai.{name}, {name}") == "<model>, <model>"
 
 
+@pytest.mark.parametrize("prefix", ["", "1a2b3c4-", "1a2b3c4d-"])
+@pytest.mark.parametrize("encoded", [False, True])
+def test_unannounced_model_is_hidden_behind_claudes_alias(prefix, encoded):
+    model = "system.ai.secret-thing-9"
+    if encoded:
+        model = ".".join("".join(f"{ord(c):03d}" for c in part) for part in model.split("."))
+    alias = f"anthropic-aigw-{prefix}"
+    assert model_names.hide(f"{alias}{model}[1m]") == f"{alias}<model>[1m]"
+    public = f"{alias}system.ai.grok-4-7[1m]"
+    assert model_names.hide(public) == public
+
+
 def test_evidence_folder_without_unannounced_models_is_unchanged(tmp_path):
     public = "system.ai.grok-4-7 system.ai.claude system.ai.github system.ai.web_search"
     (tmp_path / "task.json").write_text(public)
@@ -5188,6 +5200,23 @@ def test_failure_report_never_names_an_unannounced_model():
     model_names.hide_in_report(report)
     assert report.longrepr == "assert ['<model>'] == ['system.ai.grok-4-7']"
     assert report.sections == [("Captured stdout call", "<model>")]
+
+
+def test_name_spelled_out_in_one_part_of_a_report_is_hidden_in_every_part():
+    report = SimpleNamespace(
+        longrepr="system.ai.secret-thing-9 failed",
+        sections=[("out", "secret-thing-9, system.ai.other-secret"), ("err", "other-secret")],
+    )
+    model_names.hide_in_report(report)
+    assert report.longrepr == "<model> failed"
+    assert report.sections == [("out", "<model>, <model>"), ("err", "<model>")]
+
+
+def test_skipped_report_keeps_the_shape_pytest_unpacks():
+    skipped = ("tests/test_x.py", 7, "Skipped: system.ai.secret-thing-9 isn't offered")
+    report = SimpleNamespace(longrepr=skipped, sections=[])
+    model_names.hide_in_report(report)
+    assert report.longrepr == ("tests/test_x.py", 7, "Skipped: <model> isn't offered")
 
 
 def test_model_listings_are_saved_as_a_count_and_the_test_models(tmp_path):
