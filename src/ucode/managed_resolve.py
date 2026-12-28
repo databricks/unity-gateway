@@ -213,7 +213,8 @@ def managed_unservable_models(managed: dict, tool: str) -> list[str]:
 
     Only non-empty when *every* named model is unservable, which is when the translation yields
     nothing, so the caller can say why the admin's list had no effect. opencode and kilo leave out
-    gpt-oss and pi has no OSS provider, so each can be handed a valid model FQN it cannot route,
+    gpt-oss and pi takes only the families ug recognizes, so each can be handed a valid model FQN it
+    cannot route,
     and copilot serves only Claude and GPT. For Kilo and OpenCode the developer's own Databricks
     models are then denied by the machine-wide allow-list when installed, not left usable.
     """
@@ -233,7 +234,7 @@ def managed_unservable_models(managed: dict, tool: str) -> list[str]:
         else [
             m
             for m in models
-            if classify_model_family(m) in (*ANTHROPIC_FAMILIES, "codex", "gemini")
+            if classify_model_family(m) in (*ANTHROPIC_FAMILIES, "codex", "gemini", "oss")
         ]
     )
     return [] if servable else models

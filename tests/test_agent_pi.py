@@ -12,6 +12,7 @@ import pytest
 from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import pi
 from ucode.agents.args import LaunchOptions
+from ucode.databricks import ModelServiceEntry, model_token_limits
 from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
@@ -53,7 +54,7 @@ class TestOutdatedVersion:
     def launch(self, monkeypatch, capfd):
         def start(installed: str) -> tuple[int, str]:
             monkeypatch.setattr(pi, "agent_version", lambda _binary: installed)
-            monkeypatch.setattr(pi, "_configure_launch", lambda _state: "tok")
+            monkeypatch.setattr(pi, "_configure_launch", lambda *_args: "tok")
             command = [sys.executable, "-c", "print('pi started')"]
             real = pi.subprocess_cross_os.popen
             monkeypatch.setattr(
@@ -495,6 +496,101 @@ class TestWriteToolConfig:
         assert merged["theme"] == "Default Dark"
 
 
+CHAT, RESPONSES = "mlflow/v1/chat/completions", "mlflow/v1/responses"
+
+
+class TestNamedModel:
+    """`ug pi --model <plain name>`: Pi accepts a plain name only if its config lists it."""
+
+    LIVE = [
+        ModelServiceEntry("system.ai.claude-opus-5-6", (CHAT,)),
+        ModelServiceEntry("system.ai.claude-opus-4-8", (CHAT,)),
+        ModelServiceEntry("system.ai.gemini-9-old", (CHAT,)),
+        ModelServiceEntry("system.ai.grok-4-7", (CHAT, "openai/v1/responses")),
+        ModelServiceEntry("system.ai.meta-llama-3-3-70b-instruct", (CHAT,)),
+        ModelServiceEntry("system.ai.untyped-1"),
+    ]
+
+    @pytest.fixture
+    def configured(self, tmp_path, monkeypatch):
+        """Launch with the given arguments and return each provider's model names."""
+        config = tmp_path / "models.json"
+        monkeypatch.setattr(pi, "PI_CONFIG_PATH", config)
+        monkeypatch.setattr(pi, "PI_BACKUP_PATH", tmp_path / "models.backup.json")
+        monkeypatch.setattr(pi, "PI_SETTINGS_PATH", tmp_path / "settings.json")
+        monkeypatch.setattr(pi, "PI_SETTINGS_BACKUP_PATH", tmp_path / "settings.backup.json")
+        monkeypatch.setattr(pi, "save_state", lambda _state: None)
+        monkeypatch.setattr(pi, "get_databricks_token", lambda *_args: "tok")
+        monkeypatch.setattr(pi, "list_model_service_entries", lambda *_args: (self.LIVE, None))
+        command = [sys.executable, "-c", ""]
+        real = pi.subprocess_cross_os.popen
+        monkeypatch.setattr(
+            pi.subprocess_cross_os, "popen", lambda _argv, env: real(command, env=env)
+        )
+
+        def start(*args: str, **state) -> dict[str, list[str]]:
+            state = {
+                "workspace": WS,
+                "claude_models": {"opus": "system.ai.claude-opus-5-6"},
+                "codex_models": ["system.ai.gpt-6-luna"],
+                "oss_models": ["system.ai.glm-5-4"],
+                **state,
+            }
+            with pytest.raises(SystemExit):
+                pi.launch(state, list(args), options=LaunchOptions())
+            providers = json.loads(config.read_text())["providers"]
+            return {name: [m["id"] for m in p["models"]] for name, p in providers.items()}
+
+        return start
+
+    def test_open_source_models_are_always_listed(self, configured):
+        assert configured() == {
+            "databricks-claude": ["system.ai.claude-opus-5-6"],
+            "databricks-openai": ["system.ai.gpt-6-luna", "system.ai.glm-5-4"],
+        }
+
+    @pytest.mark.parametrize(
+        ("name", "provider"),
+        [
+            ("claude-opus-4-8", "databricks-claude"),
+            ("gemini-9-old", "databricks-gemini"),
+            ("grok-4-7", "databricks-openai"),
+            ("untyped-1", "databricks-openai"),
+            ("meta-llama-3-3-70b-instruct", "databricks-chat"),
+        ],
+    )
+    @pytest.mark.parametrize("suffix", ["", ":high"])
+    def test_a_live_model_is_added_for_that_launch_only(self, configured, name, provider, suffix):
+        model = f"system.ai.{name}"
+
+        assert model in configured("--model", model + suffix)[provider]
+        assert model not in sum(configured().values(), [])
+
+    def test_an_unknown_or_prefixed_name_is_left_to_pi(self, configured):
+        listed = configured()
+
+        assert configured("--model", "system.ai.not-live") == listed
+        assert configured("--model", "databricks-openai/system.ai.grok-4-7") == listed
+
+    @pytest.mark.parametrize("allowed", ["system.ai.gpt-6-luna", "system.ai.llama-4-maverick"])
+    def test_an_admins_list_is_not_extended(self, configured, allowed):
+        named = "system.ai.claude-opus-4-8"
+
+        models = configured("--model", named, pi_models=[allowed])
+
+        assert named not in sum(models.values(), [])
+
+
+class TestModelLimits:
+    def test_known_limits_are_written_so_the_gateway_accepts_the_request(self):
+        overlay, _ = _overlay("m", codex_models=["system.ai.glm-5-4", "system.ai.gpt-5"])
+
+        glm, gpt = overlay["providers"]["databricks-openai"]["models"]
+        limits = model_token_limits("system.ai.glm-5-4") or {}
+        assert (glm["contextWindow"], glm["maxTokens"]) == (limits["context"], limits["output"])
+        assert gpt == {"id": "system.ai.gpt-5"}
+
+
 class TestManagedModels:
     """A managed config's models arrive as `pi_models` and must not come from the shared keys."""
 
@@ -527,15 +623,22 @@ class TestManagedModels:
         assert pi._managed_model_families({"claude_models": {"opus": "x"}}) is None
 
     def test_none_when_no_managed_model_is_servable(self):
-        # Pi has no OSS provider, so an oss-only list yields no families. Returning an all-empty
-        # tuple would be truthy and suppress the fallback, writing a config with zero providers.
-        assert pi._managed_model_families({"pi_models": ["system.ai.kimi-k2-7-code"]}) is None
+        # Returning an all-empty tuple would be truthy and suppress the fallback, writing a config
+        # with zero providers.
+        assert pi._managed_model_families({"pi_models": ["system.ai.llama-4-maverick"]}) is None
 
     def test_partially_servable_list_still_splits(self):
         families = pi._managed_model_families(
-            {"pi_models": ["system.ai.kimi-k2-7-code", "system.ai.claude-opus-4-8"]}
+            {"pi_models": ["system.ai.llama-4-maverick", "system.ai.claude-opus-4-8"]}
         )
         assert families == ({"opus": "system.ai.claude-opus-4-8"}, [], [])
+
+    def test_open_source_and_same_family_models_are_all_kept(self):
+        models = ["system.ai.kimi-k3", "system.ai.claude-opus-5-6", "system.ai.claude-opus-4-8"]
+
+        claude, openai, _ = pi._managed_model_families({"pi_models": models}) or ({}, [], [])
+
+        assert openai == models[:1] and list(claude.values()) == models[1:]
 
 
 class TestManagedDefaultModel:

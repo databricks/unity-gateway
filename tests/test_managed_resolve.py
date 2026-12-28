@@ -761,11 +761,9 @@ class TestManagedUnservableModels:
     def _managed(tool, models):
         return {"enabled_agents": {tool: {"model_config": {"models": models}}}}
 
-    def test_pi_oss_only_is_unservable(self):
-        # Pi has no OSS provider block.
-        assert managed_unservable_models(
-            self._managed("pi", ["system.ai.kimi-k2-7-code"]), "pi"
-        ) == ["system.ai.kimi-k2-7-code"]
+    def test_pi_list_with_only_unrecognized_families_is_unservable(self):
+        models = ["system.ai.llama-4-maverick"]
+        assert managed_unservable_models(self._managed("pi", models), "pi") == models
 
     def test_opencode_gpt_oss_only_is_unservable(self):
         managed = self._managed("opencode", ["system.ai.gpt-oss-120b"])
@@ -774,7 +772,8 @@ class TestManagedUnservableModels:
     @pytest.mark.parametrize(
         ("tool", "models"),
         [
-            ("pi", ["system.ai.kimi-k2-7-code", "system.ai.claude-opus-4-8"]),
+            ("pi", ["system.ai.llama-4-maverick", "system.ai.claude-opus-4-8"]),
+            ("pi", ["system.ai.kimi-k2-7-code"]),
             ("opencode", ["system.ai.gpt-5", "system.ai.claude-opus-4-8"]),
             ("opencode", ["system.ai.gpt-5"]),
         ],

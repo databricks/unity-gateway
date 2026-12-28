@@ -124,6 +124,10 @@ v1 with no Databricks models when ug installs that allow-list, and the launch sa
 ignores `provider.*.whitelist`). Under `--user` or `UG_SKIP_OS_SETTINGS` ug installs no allow-list,
 so the developer's own models remain available.
 
+Pi offers the same families, including gpt-oss, and one Claude model per family. `ug pi --model
+system.ai.<name>` also starts any other live chat model, such as an older Claude, for that launch
+only, unless the managed config lists Pi's models.
+
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.
 Unknown Databricks models produce an error; this option does not add models
