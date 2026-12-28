@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime
+import http.client
 import importlib
 import json
 import os
@@ -87,7 +88,7 @@ BUDGET_NAMES = (
 )
 RATE_LIMIT = re.compile(r"REQUEST_LIMIT_EXCEEDED|rate.?limit|too many requests", re.I)
 SERVER_ERROR = re.compile(
-    r"INTERNAL_ERROR|TEMPORARILY_UNAVAILABLE|overloaded|internal server error"
+    r"INTERNAL_ERROR|temporarily[_ ]unavailable|capacity_exceeded|overloaded|internal server error"
     r"|service unavailable|bad gateway",
     re.I,
 )
@@ -746,6 +747,7 @@ class Runner:
         code, out, err = run_command(
             setup, self.environment(home, row["case_id"], "setup"), work, 240
         )
+        failed = code
         if code:
             kind = classify(code, err + "\n" + out, self.spec["errors"])
             if kind in ("wrong result", "rejection"):
@@ -770,7 +772,7 @@ class Runner:
             kind = "" if passed else classify(failed, err + "\n" + out, self.spec["errors"])
         output = err + "\n" + out
         failed_request = kind not in ("", "budget", "wrong result", "timeout")
-        crashed = kind == "wrong result" and code != 0
+        crashed = kind == "wrong result" and failed
         if failed_request or crashed:
             if error := self.gateway.login_error():
                 return code, error, "login"
@@ -792,6 +794,20 @@ def installed_version(harness: str) -> str:
     if check and (reason := check()):
         raise SetupError(reason)
     return match.group(0)
+
+
+def newest_version(url: str) -> str:
+    """The newest version in a release manifest, or an empty string if it can't be read."""
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            version = json.load(response)["version"]
+    except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError):
+        return ""
+    return version if re.fullmatch(r"\d+\.\d+\.\d+", str(version)) else ""
+
+
+def version_parts(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
 
 
 def untestable(row: dict) -> bool:
@@ -875,6 +891,16 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
+    newest = ""
+    if manifest := runner.spec.get("release_manifest"):
+        newest = newest_version(manifest)
+        if not newest:
+            print(f"::warning::Couldn't check for a newer {args.harness} release.")
+        elif version_parts(newest) > version_parts(version):
+            note = f"{args.harness} {newest} is out; this run tested the pinned {version}."
+            print(f"::warning::{note}")
+            counts += f" {note}"
+
     summary_file = {
         "discovered": found.chat,
         "tested": sum(bool(row["tries"]["prompt"]) for row in rows),
@@ -882,6 +908,7 @@ def main(argv: list[str] | None = None) -> int:
         "request_id": event_input("request_id"),
         "selected": len(models),
         "not_chat": found.not_chat,
+        **({"newest_version": newest} if newest else {}),
     }
     path = args.output / f"{args.harness}-summary.json"
     path.write_text(json.dumps(summary_file, indent=1) + "\n", encoding="utf-8")
