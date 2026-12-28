@@ -202,30 +202,54 @@ def agy_model_name(model: str) -> str:
     return _PREVIEW_NAMES.get(name, name)
 
 
-def _is_agent_model(model: str) -> bool:
+def is_agent_model(model: str) -> bool:
+    """Whether Antigravity runs its agent loop for ``model``; image and other non-agent Gemini
+    endpoints are left out of its catalog."""
     return "gemini-" in model and not any(m in model for m in _NON_AGENT_MODEL_MARKERS)
+
+
+def _catalog_from(models: object, *, preferred_default: str | None = None) -> dict[str, str]:
+    catalog: dict[str, str] = {}
+    if not isinstance(models, list):
+        return catalog
+    for model in models:
+        if isinstance(model, str) and is_agent_model(model):
+            key = agy_model_name(model)
+            if key not in catalog or model == preferred_default:
+                catalog[key] = model
+    return catalog
 
 
 def model_catalog(state: dict, provider: str | None = None) -> dict[str, str]:
     """``{antigravity_name: gateway_model}`` for this launch, in the order to offer them.
 
     Under a Model Provider Service the gateway model is the service's target, whose name
-    Antigravity already knows (the persisted target leads). Otherwise it is each discovered
-    Databricks Gemini endpoint; when two endpoints map to one name, the first (newest) wins.
+    Antigravity already knows (the persisted target leads). Otherwise it is the managed config's
+    Gemini models when it names any Antigravity can run, else each discovered Databricks Gemini
+    endpoint; when two endpoints map to one name, an explicit managed default wins, else the first
+    (newest) wins.
     """
     if provider:
         model = persisted_provider_model(state)
         return {model: model} if model else {}
-    catalog: dict[str, str] = {}
-    for model in state.get("gemini_models") or []:
-        if isinstance(model, str) and _is_agent_model(model):
-            catalog.setdefault(agy_model_name(model), model)
-    return catalog
+    managed_default = state.get("antigravity_default_model")
+    preferred = managed_default if isinstance(managed_default, str) and managed_default else None
+    return _catalog_from(state.get("antigravity_models"), preferred_default=preferred) or (
+        _catalog_from(state.get("gemini_models"), preferred_default=preferred)
+    )
 
 
 def default_model(state: dict) -> str | None:
-    """The Databricks model `ug antigravity` starts on: the newest discovered Gemini model."""
-    return next(iter(model_catalog(state).values()), None)
+    """The Databricks model `ug antigravity` starts on: the managed config's default when it maps
+    into the catalog, else the newest model in the catalog."""
+    catalog = model_catalog(state)
+    managed = state.get("antigravity_default_model")
+    if isinstance(managed, str) and managed:
+        if managed in catalog:
+            return catalog[managed]
+        if managed in catalog.values() or _catalog_name(managed, catalog) is not None:
+            return managed
+    return next(iter(catalog.values()), None)
 
 
 def persisted_provider_model(state: dict) -> str | None:

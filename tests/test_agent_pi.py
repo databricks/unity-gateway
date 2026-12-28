@@ -10,6 +10,7 @@ import pytest
 
 from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import pi
+from ucode.managed_resolve import resolve_state
 from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
@@ -446,6 +447,48 @@ class TestWriteToolConfig:
         merged = json.loads(settings_file.read_text())
         assert merged["defaultProvider"] == "databricks-claude"
         assert merged["theme"] == "Default Dark"
+
+
+class TestManagedStaticList:
+    """The managed static list reaches Pi as `pi_models`, narrowed to the families Pi has providers for."""
+
+    WS = "https://ws.example.com"
+
+    def test_the_servable_static_models_split_into_pis_providers(self):
+        managed = {
+            "enabled_agents": {
+                "pi": {
+                    "model_config": {
+                        "sources": [
+                            "system.ai.kimi-k2-7-code",
+                            "system.ai.gpt-5",
+                            "system.ai.claude-opus-5",
+                        ]
+                    }
+                }
+            }
+        }
+        state = resolve_state(
+            managed, {"workspace": self.WS, "claude_models": {"opus": "discovered"}}, "pi"
+        )
+
+        # The admin's list starts Pi, not discovery's Claude default.
+        assert pi.default_model(state) == "system.ai.gpt-5"
+        claude, codex, gemini_models = pi._managed_model_families(state)
+        assert claude == {"opus": "system.ai.claude-opus-5"}
+        assert codex == ["system.ai.gpt-5"]
+        assert gemini_models == []
+
+    def test_an_oss_only_static_list_leaves_pi_on_discovery(self):
+        managed = {
+            "enabled_agents": {"pi": {"model_config": {"sources": ["system.ai.kimi-k2-7-code"]}}}
+        }
+        state = resolve_state(
+            managed, {"workspace": self.WS, "claude_models": {"opus": "discovered"}}, "pi"
+        )
+
+        assert pi.default_model(state) == "discovered"
+        assert pi._managed_model_families(state) is None
 
 
 class TestManagedModels:

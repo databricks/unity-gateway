@@ -714,7 +714,9 @@ class TestManagedStateOverrides:
 class TestManagedDefaultModelStateOverrides:
     """The managed default_model should be layered into state for each agent."""
 
-    @pytest.mark.parametrize("tool", ["pi", "copilot", "gemini", "opencode", "kilo", "codex"])
+    @pytest.mark.parametrize(
+        "tool", ["pi", "copilot", "gemini", "opencode", "kilo", "codex", "antigravity"]
+    )
     def test_emits_a_per_agent_default_model_key(self, tool):
         managed = {"enabled_agents": {tool: {"model_config": {"default_model": "admin-default"}}}}
         assert managed_state_overrides(managed, tool) == {f"{tool}_default_model": "admin-default"}
@@ -1032,14 +1034,106 @@ class TestKiloOpenCodeStaticModelList:
         unservable = {"enabled_agents": {"kilo": {"model_config": {"sources": ["mystery-model"]}}}}
         assert managed_supplies_models(unservable, "kilo") is False
 
-    def test_static_list_is_still_not_read_for_gemini(self):
-        # Gemini and Pi read only the legacy `models` key; the static list covers Kilo and OpenCode.
-        managed = {
-            "enabled_agents": {
-                "gemini": {"model_config": {"sources": ["system.ai.gemini-3-1-pro"]}}
-            }
+
+class TestFamilyFilteredStaticLists:
+    """Gemini CLI, Pi and Antigravity apply the admin's static list, narrowed to the models each can
+    serve; a list none of which the agent can serve leaves discovery in charge."""
+
+    @staticmethod
+    def _managed(tool, sources=None, legacy=None):
+        model_config = {}
+        if sources is not None:
+            model_config["sources"] = sources
+        if legacy is not None:
+            model_config["models"] = legacy
+        return {"enabled_agents": {tool: {"model_config": model_config}}}
+
+    @pytest.mark.parametrize(
+        ("tool", "key", "sources", "expected"),
+        [
+            (
+                "gemini",
+                "gemini_models",
+                ["system.ai.gemini-3-1-pro", "system.ai.claude-opus-5", "system.ai.gpt-5"],
+                ["system.ai.gemini-3-1-pro"],
+            ),
+            (
+                "pi",
+                "pi_models",
+                [
+                    "system.ai.claude-opus-5",
+                    "system.ai.gpt-5",
+                    "system.ai.gemini-3-1-pro",
+                    "system.ai.kimi-k2-7-code",
+                ],
+                ["system.ai.claude-opus-5", "system.ai.gpt-5", "system.ai.gemini-3-1-pro"],
+            ),
+            (
+                "antigravity",
+                "antigravity_models",
+                [
+                    "system.ai.gemini-3-8-flash",
+                    "system.ai.gemini-3-8-flash-image",
+                    "system.ai.claude-opus-5",
+                ],
+                ["system.ai.gemini-3-8-flash"],
+            ),
+        ],
+    )
+    def test_the_servable_part_of_the_static_list_applies(self, tool, key, sources, expected):
+        overrides = managed_state_overrides(self._managed(tool, sources), tool)
+
+        assert overrides[key] == expected
+        assert overrides[f"{tool}_static_models"] == expected
+        assert managed_supplies_models(self._managed(tool, sources), tool) is True
+
+    @pytest.mark.parametrize(
+        ("tool", "sources"),
+        [
+            ("gemini", ["system.ai.claude-opus-5", "system.ai.gpt-5"]),
+            ("pi", ["system.ai.kimi-k2-7-code"]),
+            ("antigravity", ["system.ai.claude-opus-5"]),
+        ],
+    )
+    def test_an_unservable_static_list_is_ignored_and_reported(self, tool, sources):
+        managed = self._managed(tool, sources)
+        overrides = managed_state_overrides(managed, tool)
+
+        assert f"{tool}_models" not in overrides
+        assert f"{tool}_static_models" not in overrides
+        assert managed_supplies_models(managed, tool) is False
+        assert managed_unservable_models(managed, tool) == sources
+
+    def test_a_servable_legacy_list_is_used_when_the_static_list_is_unservable(self):
+        managed = self._managed("gemini", ["system.ai.claude-opus-5"], ["system.ai.gemini-3-flash"])
+
+        assert managed_state_overrides(managed, "gemini")["gemini_models"] == [
+            "system.ai.gemini-3-flash"
+        ]
+        assert managed_unservable_models(managed, "gemini") == []
+
+    def test_a_static_list_takes_precedence_over_the_legacy_key(self):
+        managed = self._managed("pi", ["system.ai.gpt-5"], legacy=["system.ai.claude-opus-5"])
+
+        assert managed_state_overrides(managed, "pi")["pi_models"] == ["system.ai.gpt-5"]
+
+    def test_pi_drops_gpt_oss_from_static_lists(self):
+        managed = self._managed("pi", ["system.ai.gpt-oss-120b", "system.ai.gpt-5"])
+
+        assert managed_state_overrides(managed, "pi")["pi_models"] == ["system.ai.gpt-5"]
+        oss_only = self._managed("pi", ["system.ai.gpt-oss-120b"])
+        assert managed_unservable_models(oss_only, "pi") == ["system.ai.gpt-oss-120b"]
+        assert managed_supplies_models(oss_only, "pi") is False
+
+    def test_legacy_custom_fqn_and_dict_models_remain_backward_compatible(self):
+        custom_legacy = self._managed("gemini", legacy=["main.default.my-gemini"])
+        assert managed_supplies_models(custom_legacy, "gemini") is True
+        assert managed_unservable_models(custom_legacy, "gemini") == []
+
+        dict_legacy = {
+            "enabled_agents": {"gemini": {"model_config": {"models": {"default": "my-gemini"}}}}
         }
-        assert "gemini_models" not in managed_state_overrides(managed, "gemini")
+        assert managed_supplies_models(dict_legacy, "gemini") is True
 
 
 class TestKiloProviderAllowLists:
