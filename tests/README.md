@@ -1085,8 +1085,8 @@ OpenCode or Kilo behavior.
 `test_opencode_family_models.py` covers how both agents resolve an explicit model, pick a default
 model and check the installed version: the exact error messages, Kilo's configure hint and Kilo
 ignoring `opencode_default_model`. The default is the first model of the first non-empty bucket in
-the order anthropic, gemini, oss, openai, so a workspace with only GPT models still gets a
-default. The installed version is patched on each wrapper module, so these are component checks
+the order anthropic, gemini, oss, openai, grok, so a workspace with only GPT models still gets a
+default, and offering Grok never changes one. Amazon Ergo follows the other `oss` models. The installed version is patched on each wrapper module, so these are component checks
 and do not establish live OpenCode or Kilo behavior.
 
 `test_opencode_family_write.py` covers how both agents write their config file and `mcp` table:

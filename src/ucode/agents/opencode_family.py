@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,7 +32,13 @@ from ucode.workspace import workspace_headers
 from .request_tags import request_tags_header_value
 
 # The providers ug writes into the config, and the ones the auth plugin refreshes tokens for.
-PROVIDER_IDS = ("databricks-anthropic", "databricks-google", "databricks-oss", "databricks-openai")
+PROVIDER_IDS = (
+    "databricks-anthropic",
+    "databricks-google",
+    "databricks-oss",
+    "databricks-openai",
+    "databricks-grok",
+)
 
 
 def provider_keys() -> list[list[str]]:
@@ -234,6 +240,10 @@ def resolve_model_selector(model: str, opencode_models: dict[str, list[str]]) ->
     if model in gpt_models:
         return f"databricks-openai/{model}"
 
+    grok_models = opencode_models.get("grok") or []
+    if model in grok_models:
+        return f"databricks-grok/{model}"
+
     return model
 
 
@@ -282,18 +292,35 @@ def openai_models(codex_models: list[str]) -> list[str]:
     return [model for model in codex_models if "gpt-oss" not in bare_model_name(model)]
 
 
+def is_extra_oss_model(model: str) -> bool:
+    """Amazon Ergo: open-weight, but only OpenCode and Kilo offer it. `_OSS_MODEL_FAMILIES` in
+    `databricks.py` also feeds Codex routing and Pi, so it isn't listed there."""
+    return bare_model_name(model).startswith("amazon-ergo-")
+
+
+def is_grok_model(model: str) -> bool:
+    """Grok is xAI's proprietary model, so it has its own provider, on the `databricks-oss` route."""
+    return bare_model_name(model).startswith("grok-")
+
+
 def discovered_models(
-    claude: dict[str, str], codex: list[str], gemini: list[str], oss: list[str]
+    claude: dict[str, str],
+    codex: list[str],
+    gemini: list[str],
+    oss: list[str],
+    listed: Sequence[str] = (),
 ) -> dict[str, list[str]]:
     """Return `opencode_models` built from the discovered family lists, without empty buckets.
 
     The buckets follow `default_model`'s order, since `ug status` shows the first model listed
-    as the default."""
+    as the default. `grok` is last, so offering it never changes a default. `listed` is the whole
+    model listing, which Grok and the extra open-weight models are picked from."""
     buckets = {
         "anthropic": list(claude.values()),
         "gemini": gemini,
-        "oss": oss,
+        "oss": [*oss, *(model for model in listed if is_extra_oss_model(model))],
         "openai": openai_models(codex),
+        "grok": [model for model in listed if is_grok_model(model)],
     }
     return {bucket: models for bucket, models in buckets.items() if models}
 
@@ -313,7 +340,10 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     if oss:
         return oss[0]
     openai = opencode_models.get("openai") or []
-    return openai[0] if openai else None
+    if openai:
+        return openai[0]
+    grok = opencode_models.get("grok") or []
+    return grok[0] if grok else None
 
 
 # Looks up the `limit` entry (context and output) for a model id, or None when there is none.
@@ -344,7 +374,7 @@ def render_overlay(
     """Return (overlay, managed_key_paths) for the agent's config file.
 
     `user_agent` is the full header value. `limits` maps a provider bucket (`anthropic`,
-    `gemini`, `oss` or `openai`) to the lookup that supplies its models' `limit`; a bucket
+    `gemini`, `oss`, `openai` or `grok`) to the lookup that supplies its models' `limit`; a bucket
     that is not in the mapping gets none."""
     auth_headers = {"Authorization": f"Bearer {token}"}
     # OpenCode sets its own `User-Agent` for every provider after the AI SDK merges headers,
@@ -363,6 +393,7 @@ def render_overlay(
     gemini_models = opencode_models.get("gemini") or []
     oss_models = opencode_models.get("oss") or []
     gpt_models = opencode_models.get("openai") or []
+    grok_models = opencode_models.get("grok") or []
 
     providers: dict = {}
     keys: list[list[str]] = [["model"]]
@@ -420,6 +451,17 @@ def render_overlay(
             "models": {m: model_overlay(m, ua_header, limits.get("openai")) for m in gpt_models},
         }
         keys.append(["provider", "databricks-openai"])
+    if grok_models:
+        providers["databricks-grok"] = {
+            "npm": "@ai-sdk/openai",
+            "options": {
+                "baseURL": opencode_base_urls["oss"],
+                "apiKey": token,
+                "headers": auth_headers,
+            },
+            "models": {m: model_overlay(m, ua_header, limits.get("grok")) for m in grok_models},
+        }
+        keys.append(["provider", "databricks-grok"])
 
     overlay: dict = {"model": resolve_model_selector(model, opencode_models)}
     if providers:

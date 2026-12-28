@@ -47,7 +47,7 @@
         "input": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": [{"type": "input_text", "text": "{prompt}"}]}]
       }
     },
-    "databricks-chat": {
+    "databricks-grok": {
       "path": "/ai-gateway/mlflow/v1/responses",
       "body": {
         "model": "{model}",

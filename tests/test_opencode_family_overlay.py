@@ -37,6 +37,7 @@ ALL_MODELS = {
     "gemini": ["gemini-a"],
     "oss": ["system.ai.glm-5-2", "system.ai.fake-model"],
     "openai": ["system.ai.gpt-5-6-sol"],
+    "grok": ["system.ai.grok-4-7"],
 }
 
 
@@ -102,6 +103,12 @@ class TestWholeOverlay:
                     "options": {"baseURL": BASE_URLS["openai"], "apiKey": "tok", "headers": auth},
                     "models": {"system.ai.gpt-5-6-sol": {"headers": headers}},
                 },
+                # Proprietary, but served on the same gateway route.
+                "databricks-grok": {
+                    "npm": "@ai-sdk/openai",
+                    "options": {"baseURL": BASE_URLS["oss"], "apiKey": "tok", "headers": auth},
+                    "models": {"system.ai.grok-4-7": {"headers": headers}},
+                },
             },
         }
         assert keys == [
@@ -110,6 +117,7 @@ class TestWholeOverlay:
             ["provider", "databricks-google"],
             ["provider", "databricks-oss"],
             ["provider", "databricks-openai"],
+            ["provider", "databricks-grok"],
         ]
 
     def test_missing_and_empty_buckets_are_skipped(self, agent, product):
