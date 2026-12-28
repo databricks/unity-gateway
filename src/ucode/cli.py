@@ -2235,6 +2235,8 @@ def _status_default_model(tool: str, state: dict, models: list[str]) -> str | No
         return explicit
     if tool == "antigravity":
         # A launch starts on Gemini; the list also holds the models `--model` can pick.
+        if get_provider_service(state, tool):
+            return antigravity_agent.persisted_provider_model(state)
         return antigravity_agent.default_model(state)
     # Claude and Codex deliberately leave the starting model to the agent unless a managed
     # config pins one. The other clients write the first resolved model into their ug config.

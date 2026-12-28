@@ -12259,6 +12259,39 @@ class TestConfigureSharedStateAntigravityListing:
 
         assert state[self.KEY] == {self.CLAUDE: [self.CHAT]}
 
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    def test_configure_modes_save_the_listing_for_a_per_user_agent(self, monkeypatch, scope):
+        from ucode import published_agent_config
+
+        self._stub(monkeypatch, listed=[self.CLAUDE])
+        monkeypatch.setattr(published_agent_config, "sign_in", lambda *a, **kw: "token")
+        monkeypatch.setattr(published_agent_config, "fetch_published", lambda *a, **kw: None)
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **kw: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **kw: True)
+        configured = {}
+
+        def configure_selected(state, tools, **kwargs):
+            configured.update(dict.fromkeys(tools, state.get(self.KEY)))
+            return state
+
+        monkeypatch.setattr(cli_mod, "configure_selected_tools", configure_selected)
+        args = ["configure", "--agents", "antigravity", "--workspace", self.WS]
+
+        result = runner.invoke(app, [*args, *([scope] if scope else [])])
+
+        # Antigravity has no machine-wide settings, so `--global` leaves it out.
+        expected = {} if scope == "--global" else {"antigravity": {self.CLAUDE: [self.CHAT]}}
+        assert configured == expected, result.output
+
+    def test_status_shows_the_provider_target_a_launch_starts_on(self):
+        state = {
+            "gemini_models": ["system.ai.gemini-3-8-flash"],
+            "provider_services": {"antigravity": "cat.sch.svc"},
+            "antigravity_provider_model": "gemini-3.1-pro-preview",
+        }
+
+        assert cli_mod._status_default_model("antigravity", state, []) == "gemini-3.1-pro-preview"
+
     def test_failed_listing_keeps_the_saved_models_and_warns(self, monkeypatch, capsys):
         saved = {self.CLAUDE: [self.CHAT]}
         self._stub(monkeypatch, listed=None, previous={self.KEY: saved})

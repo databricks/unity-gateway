@@ -78,7 +78,6 @@ AGY_PROXY_LOG_PATH = APP_DIR / "logs" / "antigravity-proxy.log"
 UG_AGENTS_SKILLS_DIR = Path.home() / ".agents" / "skills"
 # Gateway mode was added in 1.2.15.
 MINIMUM_AGY_VERSION = (1, 2, 15)
-MINIMUM_AGY_VERSION_TEXT = "1.2.15"
 # 1.5.6 made Antigravity send native tools for every model of the gateway's catalog, not only
 # for the Gemini models it recognizes. Older versions aren't tested with these models.
 MINIMUM_CHAT_AGY_VERSION = (1, 5, 6)
@@ -174,16 +173,19 @@ def _version() -> str:
     return agent_version(resolve_binary() or SPEC["binary"])
 
 
-def minimum_version_error() -> str | None:
+def _version_error(minimum: tuple[int, int, int], purpose: str) -> str | None:
     installed = _version()
     parsed = _parse_version(installed)
-    if parsed is None or parsed >= MINIMUM_AGY_VERSION:
+    if parsed is None or parsed >= minimum:
         return None
     return (
         f"Antigravity CLI {installed} is too old. ug requires Antigravity CLI "
-        f"{MINIMUM_AGY_VERSION_TEXT} or newer for Enterprise Gateway mode. "
-        "Update it with `agy update`."
+        f"{'.'.join(map(str, minimum))} or newer for {purpose}. Update it with `agy update`."
     )
+
+
+def minimum_version_error() -> str | None:
+    return _version_error(MINIMUM_AGY_VERSION, "Enterprise Gateway mode")
 
 
 def install_binary() -> None:
@@ -307,17 +309,6 @@ def _resolve_chat_model(requested: str, state: dict) -> str | None:
             )
         return model
     return None
-
-
-def _require_chat_version() -> None:
-    installed = _version()
-    parsed = _parse_version(installed)
-    if parsed is not None and parsed < MINIMUM_CHAT_AGY_VERSION:
-        needed = ".".join(map(str, MINIMUM_CHAT_AGY_VERSION))
-        raise RuntimeError(
-            f"Antigravity CLI {installed} is too old for models other than Gemini, which need "
-            f"{needed} or newer. Update it with `agy update`."
-        )
 
 
 def default_model(state: dict) -> str | None:
@@ -616,7 +607,8 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     chat_model = _resolve_chat_model(requested, state) if requested and not provider else None
     others = [] if provider else chat_models(state)
     if chat_model:
-        _require_chat_version()
+        if error := _version_error(MINIMUM_CHAT_AGY_VERSION, "models other than Gemini"):
+            raise RuntimeError(error)
         catalog = {model: model for model in others}
     else:
         catalog = model_catalog(state, provider)
