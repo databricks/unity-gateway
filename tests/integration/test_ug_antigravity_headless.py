@@ -7,6 +7,7 @@ import re
 import pytest
 from utils.agents import antigravity
 from utils.evidence import FileTask, assert_no_bearer_on_disk, fresh_id
+from utils.request_recorder import TuiRequestRecorder, assert_served
 
 pytestmark = [pytest.mark.live, pytest.mark.antigravity]
 
@@ -145,31 +146,41 @@ def test_ug_antigravity_headless_explicit_model(live_session, workspace):
 
 
 def test_ug_antigravity_headless_non_gemini_model(live_session, workspace):
-    """Scenario: launch a headless task on a discovered model that isn't Gemini with `--model`.
+    """Scenario: launch a headless task on a discovered model that isn't Gemini with `--model`,
+    with a recording proxy between ug and the gateway.
 
-    Expected: Antigravity reports the chosen model, completes the task with its own `read_file`
-    tool, and sends every request through ug's proxy to the gateway's Chat Completions route. This
-    proves the model and route Antigravity used, not the gateway's destination.
+    Expected: Antigravity reports the chosen model and completes the task with its own
+    `read_file` tool. Every model request goes through ug's proxy to the gateway's Chat
+    Completions route and names that model, and the gateway answers the final one. This proves
+    the model ug asked the gateway for, not the gateway's destination.
     """
     session = live_session
     task = FileTask(session)
-    _configure(session, workspace)
-    listed = session.workspace_state().get("antigravity_listed_models") or {}
-    # Any listed Claude or GLM model works, so a catalog change doesn't break the test.
-    candidates = sorted(
-        (
-            model
-            for model, api_types in listed.items()
-            if re.match(r"system\.ai\.(claude|glm)-", model)
-            and "mlflow/v1/chat/completions" in api_types
-        ),
-        key=lambda model: (model != "system.ai.claude-haiku-5-5", model),
-    )
-    assert candidates, f"ug configure listed no Claude or GLM chat model: {sorted(listed)}"
-    model = candidates[0]
-    session.record("model.json", {"model": model})
+    with TuiRequestRecorder(workspace) as recorder:
+        _configure(session, recorder.url)
+        listed = session.workspace_state().get("antigravity_listed_models") or {}
+        # Any listed Claude or GLM model works, so a catalog change doesn't break the test.
+        candidates = sorted(
+            (
+                model
+                for model, api_types in listed.items()
+                if re.match(r"system\.ai\.(claude|glm)-", model)
+                and "mlflow/v1/chat/completions" in api_types
+            ),
+            key=lambda model: (model != "system.ai.claude-haiku-5-5", model),
+        )
+        assert candidates, f"ug configure listed no Claude or GLM chat model: {sorted(listed)}"
+        model = candidates[0]
+        session.record("model.json", {"model": model})
+        checkpoint = recorder.checkpoint()
 
-    result = _ask(session, task.prompt, "--model", model)
+        result = _ask(session, task.prompt, "--model", model)
+
+        sent = [r for r in recorder.requests_after(checkpoint) if r.method == "POST"]
+        chats = [r for r in sent if r.path == "/ai-gateway/mlflow/v1/chat/completions"]
+        assert chats, [r.path for r in sent]
+        assert {r.payload["model"] for r in chats} == {model}
+        assert_served(recorder, chats[-1], model)
 
     task.assert_headless_answer("antigravity", result)
     [started] = [e for e in antigravity.stream_events(result.stdout) if e["event"] == "init"]

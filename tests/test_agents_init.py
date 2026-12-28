@@ -1917,7 +1917,7 @@ class TestAntigravityDispatch:
     def test_old_off_path_install_is_caught_and_upgraded_in_place(self, monkeypatch):
         # `~/.local/bin` is not on PATH: probing bare `agy` would read "unknown" and pass.
         installed = "/home/u/.local/bin/agy"
-        versions = iter(["1.2.14", "1.4.9"])
+        versions = iter(["1.5.11", "1.6.4"])
         probed = []
         monkeypatch.setattr(agents_mod.shutil, "which", lambda b: None)
         monkeypatch.setattr(agents_mod.antigravity, "resolve_binary", lambda: installed)

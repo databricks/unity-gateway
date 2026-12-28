@@ -76,11 +76,11 @@ AGY_PROXY_LOG_PATH = APP_DIR / "logs" / "antigravity-proxy.log"
 # Where ug downloads skills for every non-Claude agent (see skills_download). Antigravity
 # discovers `.agents/skills` only inside a project, so the home copy is declared in skills.json.
 UG_AGENTS_SKILLS_DIR = Path.home() / ".agents" / "skills"
-# Gateway mode was added in 1.2.15.
-MINIMUM_AGY_VERSION = (1, 2, 15)
-# 1.5.6 made Antigravity send native tools for every model of the gateway's catalog, not only
-# for the Gemini models it recognizes. Older versions aren't tested with these models.
-MINIMUM_CHAT_AGY_VERSION = (1, 5, 6)
+# Older versions send a thinking budget that some Gemini models reject on every request.
+MINIMUM_AGY_VERSION = (1, 5, 12)
+# Before 1.6.0, Antigravity resent a Chat Completions request that got no headers within about
+# 60 s, which some models take while thinking.
+MINIMUM_CHAT_AGY_VERSION = (1, 6, 0)
 # State key for the non-Gemini models discovery listed: ``{model: [api types]}``.
 LISTED_MODELS_STATE_KEY = "antigravity_listed_models"
 # State key for the provider-service target a provider launch pins (see `persisted_provider_model`).
@@ -185,7 +185,7 @@ def _version_error(minimum: tuple[int, int, int], purpose: str) -> str | None:
 
 
 def minimum_version_error() -> str | None:
-    return _version_error(MINIMUM_AGY_VERSION, "Enterprise Gateway mode")
+    return _version_error(MINIMUM_AGY_VERSION, "Gemini models")
 
 
 def install_binary() -> None:

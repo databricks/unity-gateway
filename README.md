@@ -129,7 +129,7 @@ model for one launch. OpenCode's `provider/model` form is also accepted.
 Unknown Databricks models produce an error; this option does not add models
 to discovery or change ug's saved default.
 
-`ug antigravity` (or `ug agy`) runs Google's Antigravity CLI 1.2.15 or later in its
+`ug antigravity` (or `ug agy`) runs Google's Antigravity CLI 1.5.12 or later in its
 Enterprise Gateway mode, so it never asks for Google sign-in. It offers the workspace's
 Gemini models under the names Antigravity knows them by (`system.ai.gemini-3-8-flash` is
 `gemini-3.8-flash`) and explicitly selects the newest for each launch, including headless
@@ -148,7 +148,7 @@ one, configure asks which to start on. `--model` picks another at launch.
 
 `ug antigravity --model system.ai.claude-opus-5-5` starts a session on a model that isn't Gemini.
 It works for the workspace's Claude, GPT (up to 5.5), and other models served through Chat
-Completions, and needs Antigravity CLI 1.5.6 or later. If you configured Antigravity with an
+Completions, and needs Antigravity CLI 1.6.0 or later. If you configured Antigravity with an
 older `ug`, run `ug configure --agent antigravity` once first, so `ug` saves these models. They
 aren't available with `--provider`, which offers only the service's Gemini models. A session uses
 one protocol, so `/model` switches between these models or between Gemini models, not from one

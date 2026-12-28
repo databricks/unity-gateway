@@ -6732,7 +6732,7 @@ def antigravity_cmd(
             "--model",
             help="Model to launch on: a Databricks model ID (system.ai.gemini-3-8-flash, "
             "system.ai.claude-opus-5-5) or a Gemini model's Antigravity name "
-            "(gemini-3.8-flash). Models other than Gemini need Antigravity CLI 1.5.6 or later and "
+            "(gemini-3.8-flash). Models other than Gemini need Antigravity CLI 1.6.0 or later and "
             "start a session without Gemini models. Under --provider, selects which of the "
             "service's target models to use. Pass before any `--` separator.",
         ),
