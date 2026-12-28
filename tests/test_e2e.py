@@ -616,9 +616,6 @@ E2E_MODEL_SKIP_HARNESSES: dict[str, frozenset[str]] = {
     "grok": frozenset({"codex", "copilot", "pi"}),
     # gpt-oss rejects Codex's `parallel_tool_calls` on the Responses API.
     "gpt-oss": frozenset({"codex"}),
-    # These Gemini endpoints hang OpenCode well past its E2E timeout.
-    "gemini-3-1-flash-lite": frozenset({"opencode"}),
-    "gemini-3-7-flash": frozenset({"opencode"}),
     # These endpoints do not support Copilot's MLflow chat route.
     "-codex": frozenset({"copilot"}),
     "gpt-5-5": frozenset({"copilot"}),
