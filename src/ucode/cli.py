@@ -1091,7 +1091,8 @@ def configure_shared_state(
             )
         elif want_antigravity and state.get(antigravity_agent.LISTED_MODELS_STATE_KEY):
             print_warning(
-                "Antigravity model discovery failed; using the non-Gemini models found last time."
+                f"Antigravity model discovery failed ({ms_reason}); "
+                "using the non-Gemini models found last time."
             )
         if want_copilot and copilot_models is not None:
             state[copilot_agent.CATALOG_STATE_KEY] = copilot_agent.catalog_state(copilot_models)
@@ -5736,7 +5737,7 @@ def _launch_tool(
         _note_recommended_agent(recommendation, tool)
         if managed is not None:
             state = resolve_state(managed, state, tool)
-            unservable = managed_unservable_models(managed, tool)
+            unservable = managed_unservable_models(managed, tool, state=state)
             if unservable:
                 _warn_unservable_managed_models(tool, unservable)
         elif self_managed_launch:

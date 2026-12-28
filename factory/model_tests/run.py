@@ -567,6 +567,12 @@ class Runner:
             )
             # ug offers no model it can't place, so the route only matters for the ones it can.
             return provider if slash else "databricks-oss"
+        if rule == "pi":
+            from ucode.agents.pi import model_selector
+
+            provider, slash, _ = model_selector(f"system.ai.{model}").partition("/")
+            # ug sends the others through its OpenAI provider, except a model with only a chat route.
+            return provider if slash else "databricks-openai"
         return self.model_argument(model).split("/")[0]
 
     def model_argument(self, model: str) -> str:
@@ -577,13 +583,6 @@ class Runner:
             from ucode.smart_routing.codex_routing import codex_model_id
 
             return codex_model_id(name)
-        if rule == "pi":
-            from ucode.agents.pi import model_selector
-
-            selector = model_selector(name)
-            # ug sets up no Pi provider for the other models. The OpenAI one accepts them, but ug
-            # doesn't list them there, so a failure here isn't proof that the model is at fault.
-            return selector if "/" in selector else f"databricks-openai/{name}"
         return rule.replace("{model}", name)
 
     def refused_by_ug(self, model: str, stderr: str) -> bool:

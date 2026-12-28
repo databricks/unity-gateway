@@ -9,6 +9,7 @@ from utils.constants import (
     COPILOT_GPT_TEST_MODEL,
     COPILOT_HEADLESS_FLAGS,
     COPILOT_KIMI_TEST_MODEL,
+    COPILOT_LISTED_TEST_MODELS,
 )
 from utils.evidence import (
     FileTask,
@@ -121,6 +122,52 @@ def test_ug_copilot_one_setup_runs_glm_kimi_and_deepseek_on_chat_completions(
     selected = copilot_selected_models(session)
     for model in models:
         assert copilot_ref("databricks-completions", model) in selected
+    assert_no_session_registry_left(session)
+
+
+def test_ug_copilot_one_setup_runs_grok_and_qwen_offered_by_their_listing(live_session, workspace):
+    """Scenario: configure Copilot once, run a headless task on a Grok model and then on a Qwen
+    model, each named by its catalog id, then try a `gpt-oss` model.
+
+    Expected: the saved catalog lists both models, each completed answer contains its fixture value
+    and was sent as the requested model, and both sessions started on `databricks-completions`.
+    The `gpt-oss` launch exits 1 before Copilot starts and says why the model isn't offered. No
+    session registry is left afterwards.
+    """
+    session = live_session
+    tasks = {model: FileTask(session) for model in COPILOT_LISTED_TEST_MODELS}
+    _configure(session, workspace)
+    session.record("copilot-models.json", {"models": list(COPILOT_LISTED_TEST_MODELS)})
+
+    results = {
+        model: session.run(
+            "copilot",
+            "--model",
+            model,
+            "-p",
+            task.prompt,
+            *COPILOT_HEADLESS_FLAGS,
+            timeout=180,
+        )
+        for model, task in tasks.items()
+    }
+    sessions = set(session.home.glob(".copilot/session-state/*"))
+    refused = session.run("copilot", "--model", "system.ai.gpt-oss-120b", ok=False, timeout=120)
+    assert set(session.home.glob(".copilot/session-state/*")) == sessions, "Copilot started"
+
+    # Compared outside the assertion, which would print every saved model in the public log.
+    missing = set(COPILOT_LISTED_TEST_MODELS).difference(
+        session.workspace_state()["copilot_catalog"]["models"]
+    )
+    assert not missing, f"The saved catalog is missing {sorted(missing)}"
+    for model, task in tasks.items():
+        task.assert_headless_answer("copilot", results[model])
+        assert_completed_task_model(session, "copilot", task.value, model)
+    selected = copilot_selected_models(session)
+    for model in COPILOT_LISTED_TEST_MODELS:
+        assert copilot_ref("databricks-completions", model) in selected
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert "tool calls get lost" in " ".join(refused.stderr.split())
     assert_no_session_registry_left(session)
 
 

@@ -988,6 +988,36 @@ class TestDiscoverModelServices:
         ]
         assert db_mod.cached_model_service_entries(WS, "token") == entries
 
+    @pytest.mark.parametrize(
+        ("capabilities", "expected"),
+        [
+            ({"function_calling": True}, True),
+            ({"function_calling": False}, False),
+            ({}, None),
+            (None, None),
+            ({"function_calling": "yes"}, None),
+        ],
+    )
+    def test_entries_say_whether_the_model_can_call_tools(
+        self, monkeypatch, capabilities, expected
+    ):
+        service = {**_model_service("system.ai.grok-4-7"), "capabilities": capabilities}
+        listed = {"query_name": "system.ai.grok-4-7", "capabilities": capabilities}
+        monkeypatch.setattr(
+            db_mod,
+            "_get_model_services_page",
+            lambda url, token: ({"model_services": [service]}, None),
+        )
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, **kwargs: ({"data": [listed]}, None)
+        )
+
+        for entries, _ in (
+            db_mod.list_model_service_entries(WS, "token"),
+            db_mod.list_gateway_model_entries(WS, "token"),
+        ):
+            assert [entry.tool_calling for entry in entries] == [expected]
+
     def test_failed_listing_is_not_cached(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_get_model_services_page", lambda url, token: (None, "HTTP 503")
