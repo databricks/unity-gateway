@@ -7495,3 +7495,37 @@ def test_codex_strict_controls_keep_main_behavior_under_claude_gate(monkeypatch,
     env = {"UCODE_SESSION_ENV_FILE": str(controls), "ENABLE_SMART_ROUTING_V2": "1"}
     result = session_env.effective_environment(env, agent="codex", strict=True)
     assert result["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "invalid"
+
+
+@pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        {"fork": True},
+        {"subagentType": "fork"},
+        {"subagent_type": "fork"},
+        {"resume": "prior-child"},
+    ],
+)
+def test_fail_closed_continuations_keep_main_behavior(monkeypatch, tmp_path, event, nested, shape):
+    from ucode import cli
+
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
+    _fail_router_503(monkeypatch)
+    payload = {
+        "tool_name": "Agent",
+        "tool_input": {"prompt": "inspect", **shape},
+        "_routing_cutoff_epoch_ms": int(time.time() * 1000) + 60000,
+    }
+    if nested:
+        payload["agent_id"] = "child"
+    result = CliRunner().invoke(
+        cli.app,
+        ["claude-router-hook", event, "--host", "https://example.com", "--model", "model"],
+        input=json.dumps(payload),
+    )
+    assert result.exit_code == 0
+    assert result.stdout == ("{}" if nested else "")

@@ -1364,11 +1364,10 @@ def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
     return None
 
 
-def _nested_fork_or_resume(payload: dict) -> bool:
+def _fork_or_resume(payload: dict) -> bool:
     tool_input = payload.get("tool_input")
     return bool(
-        payload.get("agent_id")
-        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
         and isinstance(tool_input, dict)
         and (
             tool_input.get("fork") is True
@@ -1377,6 +1376,10 @@ def _nested_fork_or_resume(payload: dict) -> bool:
             or (isinstance(resume := tool_input.get("resume"), str) and bool(resume))
         )
     )
+
+
+def _nested_fork_or_resume(payload: dict) -> bool:
+    return bool(payload.get("agent_id")) and _fork_or_resume(payload)
 
 
 def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
@@ -1480,7 +1483,7 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     accepted = False
-    fail_closed = spawn_failure_denial_enabled(session_revision())
+    fail_closed = spawn_failure_denial_enabled(session_revision()) and not _fork_or_resume(payload)
     settled: list[str | None] = []
 
     def router_missed() -> bool:
