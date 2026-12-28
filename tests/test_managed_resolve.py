@@ -682,13 +682,15 @@ class TestManagedStateOverrides:
         assert managed_state_overrides({}, "claude") == {}
 
     @pytest.mark.parametrize("tool", ["opencode", "kilo"])
-    def test_an_admin_can_list_the_extra_families(self, tool):
+    def test_an_admin_can_list_the_other_chat_families(self, tool):
         models = ["system.ai.grok-4-7", "system.ai.kimi-k3"]
         managed = {"enabled_agents": {tool: {"model_config": {"models": models}}}}
 
         overrides = managed_state_overrides(managed, tool)
 
-        assert overrides["opencode_models"] == {"oss": ["system.ai.kimi-k3", "system.ai.grok-4-7"]}
+        buckets = {"oss": ["system.ai.kimi-k3"], "chat": ["system.ai.grok-4-7"]}
+        assert overrides["opencode_models"] == buckets
+        assert list(overrides["opencode_models"]) == ["oss", "chat"]
 
     def test_unclassifiable_models_are_dropped_from_buckets(self):
         # A model whose family can't be identified has no provider to route through, so guessing a
@@ -1058,6 +1060,7 @@ class TestKiloProviderAllowLists:
             "databricks-google": ["system.ai.gemini-3-1-pro"],
             "databricks-oss": ["system.ai.kimi-k3-1-pro"],
             "databricks-openai": ["system.ai.gpt-5-5"],
+            "databricks-chat": [],
         }
 
     def test_a_provider_the_admin_left_out_gets_an_empty_list(self):
@@ -1067,7 +1070,15 @@ class TestKiloProviderAllowLists:
             "databricks-google": [],
             "databricks-oss": [],
             "databricks-openai": ["system.ai.gpt-5-5"],
+            "databricks-chat": [],
         }
+
+    def test_grok_and_amazon_ergo_are_allowed_through_their_own_provider(self):
+        listed = ["system.ai.grok-4-7", "system.ai.amazon-ergo-1-0", "system.ai.kimi-k3"]
+        allow_lists = kilo_provider_allow_lists(_static_kilo(listed))
+        assert allow_lists is not None
+        assert allow_lists["databricks-chat"] == listed[:2]
+        assert allow_lists["databricks-oss"] == ["system.ai.kimi-k3"]
 
     def test_no_list_means_no_allow_list(self):
         assert kilo_provider_allow_lists({}) is None
@@ -1082,6 +1093,7 @@ class TestKiloProviderAllowLists:
             "databricks-google": [],
             "databricks-oss": [],
             "databricks-openai": [],
+            "databricks-chat": [],
         }
 
     def test_opencode_entry_does_not_leak_into_kilo_allow_list(self):
@@ -1095,6 +1107,7 @@ class TestKiloProviderAllowLists:
             "databricks-google": ["system.ai.gemini-3-1-pro"],
             "databricks-oss": ["system.ai.kimi-k3-1-pro"],
             "databricks-openai": ["system.ai.gpt-5-5"],
+            "databricks-chat": [],
         }
         assert opencode_provider_allow_lists(_static_kilo(KILO_STATIC_LIST)) is None
         assert opencode_provider_allow_lists(
@@ -1108,4 +1121,5 @@ class TestKiloProviderAllowLists:
             "databricks-google": [],
             "databricks-oss": [],
             "databricks-openai": [],
+            "databricks-chat": [],
         }

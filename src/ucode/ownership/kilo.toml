@@ -41,3 +41,8 @@ note = "The AI Gateway provider for open-weight models. Unity Gateway writes onl
 path = "provider.databricks-openai"
 class = "reserved"
 note = "The AI Gateway provider for GPT models. Unity Gateway writes only its `whitelist`, from the managed model list."
+
+[[managed_config]]
+path = "provider.databricks-chat"
+class = "reserved"
+note = "The AI Gateway provider for other hosted chat models, such as Grok and Amazon Ergo. Unity Gateway writes only its `whitelist`, from the managed model list."

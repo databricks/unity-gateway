@@ -32,7 +32,13 @@ from ucode.workspace import workspace_headers
 from .request_tags import request_tags_header_value
 
 # The providers ug writes into the config, and the ones the auth plugin refreshes tokens for.
-PROVIDER_IDS = ("databricks-anthropic", "databricks-google", "databricks-oss", "databricks-openai")
+PROVIDER_IDS = (
+    "databricks-anthropic",
+    "databricks-google",
+    "databricks-oss",
+    "databricks-openai",
+    "databricks-chat",
+)
 
 
 def provider_keys() -> list[list[str]]:
@@ -234,6 +240,10 @@ def resolve_model_selector(model: str, opencode_models: dict[str, list[str]]) ->
     if model in gpt_models:
         return f"databricks-openai/{model}"
 
+    chat_models = opencode_models.get("chat") or []
+    if model in chat_models:
+        return f"databricks-chat/{model}"
+
     return model
 
 
@@ -282,14 +292,14 @@ def openai_models(codex_models: list[str]) -> list[str]:
     return [model for model in codex_models if "gpt-oss" not in bare_model_name(model)]
 
 
-# Families OpenCode and Kilo offer beyond `databricks._OSS_MODEL_FAMILIES`, which Codex routing and
-# Pi also read. They use the `databricks-oss` provider. Add one only after it reliably completes a
-# tool-using task in both agents.
-EXTRA_OSS_FAMILIES = ("amazon-ergo-", "grok-")
+# Hosted families that are neither open-weight nor served by another provider here. They get their
+# own `databricks-chat` provider, on the gateway route `databricks-oss` uses. Only OpenCode and Kilo
+# offer them. Add one only after it reliably completes a tool-using task in both agents.
+CHAT_FAMILIES = ("amazon-ergo-", "grok-")
 
 
-def is_extra_oss_model(model: str) -> bool:
-    return bare_model_name(model).startswith(EXTRA_OSS_FAMILIES)
+def is_chat_model(model: str) -> bool:
+    return bare_model_name(model).startswith(CHAT_FAMILIES)
 
 
 def discovered_models(
@@ -301,14 +311,15 @@ def discovered_models(
 ) -> dict[str, list[str]]:
     """Return `opencode_models` built from the discovered family lists, without empty buckets.
 
-    `listed` is the whole model listing; its `EXTRA_OSS_FAMILIES` models join the `oss` bucket,
-    after the others."""
-    oss = [*oss, *(model for model in listed if is_extra_oss_model(model))]
+    The buckets follow `default_model`'s order, since `ug status` shows the first model listed
+    as the default. `chat` is last, so offering those models never changes a default. `listed` is
+    the whole model listing, which `chat` is picked from."""
     buckets = {
         "anthropic": list(claude.values()),
         "gemini": gemini,
         "oss": oss,
         "openai": openai_models(codex),
+        "chat": [model for model in listed if is_chat_model(model)],
     }
     return {bucket: models for bucket, models in buckets.items() if models}
 
@@ -325,11 +336,13 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     if gemini:
         return gemini[0]
     oss = opencode_models.get("oss") or []
+    if oss:
+        return oss[0]
     openai = opencode_models.get("openai") or []
-    # The extra families come last, so offering them never changes a workspace's default.
-    extra = [model for model in oss if is_extra_oss_model(model)]
-    known = [model for model in oss if model not in extra]
-    return next(iter([*known, *openai, *extra]), None)
+    if openai:
+        return openai[0]
+    chat = opencode_models.get("chat") or []
+    return chat[0] if chat else None
 
 
 # Looks up the `limit` entry (context and output) for a model id, or None when there is none.
@@ -360,7 +373,7 @@ def render_overlay(
     """Return (overlay, managed_key_paths) for the agent's config file.
 
     `user_agent` is the full header value. `limits` maps a provider bucket (`anthropic`,
-    `gemini`, `oss` or `openai`) to the lookup that supplies its models' `limit`; a bucket
+    `gemini`, `oss`, `openai` or `chat`) to the lookup that supplies its models' `limit`; a bucket
     that is not in the mapping gets none."""
     auth_headers = {"Authorization": f"Bearer {token}"}
     # OpenCode sets its own `User-Agent` for every provider after the AI SDK merges headers,
@@ -379,6 +392,7 @@ def render_overlay(
     gemini_models = opencode_models.get("gemini") or []
     oss_models = opencode_models.get("oss") or []
     gpt_models = opencode_models.get("openai") or []
+    chat_models = opencode_models.get("chat") or []
 
     providers: dict = {}
     keys: list[list[str]] = [["model"]]
@@ -436,6 +450,17 @@ def render_overlay(
             "models": {m: model_overlay(m, ua_header, limits.get("openai")) for m in gpt_models},
         }
         keys.append(["provider", "databricks-openai"])
+    if chat_models:
+        providers["databricks-chat"] = {
+            "npm": "@ai-sdk/openai",
+            "options": {
+                "baseURL": opencode_base_urls["oss"],
+                "apiKey": token,
+                "headers": auth_headers,
+            },
+            "models": {m: model_overlay(m, ua_header, limits.get("chat")) for m in chat_models},
+        }
+        keys.append(["provider", "databricks-chat"])
 
     overlay: dict = {"model": resolve_model_selector(model, opencode_models)}
     if providers:

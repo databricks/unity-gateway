@@ -41,7 +41,6 @@ from ucode.agents import (
     configure_selected_tools,
     configure_single_tool,
     configure_tool,
-    default_model_for_tool,
     ensure_bootstrap_dependencies,
     ensure_provider_state,
     explicit_model_arg_value,
@@ -2226,12 +2225,13 @@ def _status_default_model(tool: str, state: dict, models: list[str]) -> str | No
     explicit = state.get(f"{tool}_default_model")
     if isinstance(explicit, str) and explicit:
         return explicit
-    if tool in PROVIDER_BUCKET_TOOLS:
-        # Their default isn't always the first model listed. A hidden list has no default to show.
-        return default_model_for_tool(tool, state) if models else None
     # Claude and Codex deliberately leave the starting model to the agent unless a managed
     # config pins one. The other clients write the first resolved model into their ug config.
-    return models[0] if models and tool in ("gemini", "pi", "antigravity") else None
+    return (
+        models[0]
+        if models and tool in ("gemini", "opencode", "kilo", "pi", "antigravity")
+        else None
+    )
 
 
 def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:

@@ -52,6 +52,7 @@ _BUCKET_PROVIDER_IDS = {
     "gemini": "databricks-google",
     "oss": "databricks-oss",
     "openai": "databricks-openai",
+    "chat": "databricks-chat",
 }
 
 # Agents whose writers support the per-agent managed OTLP tracing flag.
@@ -268,24 +269,26 @@ def _bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
 
     Discovery derives these from the per-family lists (claude -> anthropic, gemini/oss as-is, and
     codex -> openai through `opencode_family.openai_models`), so the same family classification
-    recovers them from a flat manifest list. `openai` goes last, as in discovery. Models whose
+    recovers them from a flat manifest list. `openai` then `chat` go last, as in discovery. Models whose
     family can't be identified are dropped.
     """
     buckets: dict[str, list[str]] = {}
     codex: list[str] = []
-    # The extra families go last, as in discovery.
-    for model in sorted(models, key=opencode_family.is_extra_oss_model):
-        family = (
-            "oss" if opencode_family.is_extra_oss_model(model) else classify_model_family(model)
-        )
+    chat: list[str] = []
+    for model in models:
+        family = classify_model_family(model)
         if family in ANTHROPIC_FAMILIES:
             buckets.setdefault("anthropic", []).append(model)
         elif family in ("gemini", "oss"):
             buckets.setdefault(family, []).append(model)
         elif family == "codex":
             codex.append(model)
+        elif opencode_family.is_chat_model(model):
+            chat.append(model)
     if openai := opencode_family.openai_models(codex):
         buckets["openai"] = openai
+    if chat:
+        buckets["chat"] = chat
     return buckets
 
 

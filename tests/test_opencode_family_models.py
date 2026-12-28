@@ -12,6 +12,7 @@ MODELS = {
     "gemini": ["gemini-2"],
     "oss": ["kimi-k2"],
     "openai": ["gpt-5-6-sol"],
+    "chat": ["grok-4-7"],
 }
 CHOOSE = "Choose a discovered model id or pass a provider/model selector."
 KILO_HINT = (
@@ -85,6 +86,8 @@ class TestExplicitModel:
             (" gemini-2 ", "databricks-google/gemini-2"),
             ("kimi-k2", "databricks-oss/kimi-k2"),
             ("gpt-5-6-sol", "databricks-openai/gpt-5-6-sol"),
+            ("grok-4-7", "databricks-chat/grok-4-7"),
+            ("databricks-chat/grok-4-7", "databricks-chat/grok-4-7"),
         ],
     )
     def test_bare_id_gets_its_managed_provider(self, module, model, resolved):
@@ -133,6 +136,7 @@ class TestExplicitModel:
         [
             ("databricks-google/claude-sonnet", "databricks-google"),
             ("databricks-openai/gpt-5", "databricks-openai"),
+            ("databricks-oss/grok-4-7", "databricks-oss"),
         ],
     )
     def test_managed_provider_with_a_model_it_does_not_list(
@@ -197,14 +201,12 @@ class TestDefaultModel:
         assert kilo.default_model(state) == "claude-sonnet"
 
     @pytest.mark.parametrize(("module", "display"), AGENTS)
-    def test_extra_families_never_become_the_default_over_another_model(self, module, display):
-        grok = "system.ai.grok-4-7"
-        with_gpt = {"oss": [grok], "openai": ["system.ai.gpt-5-6-sol"]}
-        with_kimi = {"oss": [grok, "system.ai.kimi-k3"]}
+    def test_grok_is_the_default_only_without_any_other_model(self, module, display):
+        grok = ["system.ai.grok-4-7"]
+        with_gpt = {"openai": ["system.ai.gpt-5-6-sol"], "chat": grok}
 
         assert module.default_model({"opencode_models": with_gpt}) == "system.ai.gpt-5-6-sol"
-        assert module.default_model({"opencode_models": with_kimi}) == "system.ai.kimi-k3"
-        assert module.default_model({"opencode_models": {"oss": [grok]}}) == grok
+        assert module.default_model({"opencode_models": {"chat": grok}}) == grok[0]
 
     @pytest.mark.parametrize(("module", "display"), AGENTS)
     def test_launch_without_any_model_names_the_agent(self, module, display):
@@ -228,7 +230,7 @@ class TestOpenaiBucket:
         assert list(buckets) == ["anthropic", "gemini", "oss"]
 
 
-def test_discovery_adds_only_the_extra_families_after_the_known_ones():
+def test_discovery_gives_grok_and_amazon_ergo_their_own_last_bucket():
     listed = [
         "system.ai.amazon-ergo-1-0",
         "system.ai.claude-opus-5-5",
@@ -240,8 +242,13 @@ def test_discovery_adds_only_the_extra_families_after_the_known_ones():
         "system.ai.qwen35-122b-a10b",
     ]
 
-    buckets = opencode_family.discovered_models({}, [], [], ["system.ai.kimi-k3"], listed)
+    buckets = opencode_family.discovered_models(
+        {}, ["system.ai.gpt-5-5"], [], ["system.ai.kimi-k3"], listed
+    )
 
-    assert buckets == {
-        "oss": ["system.ai.kimi-k3", "system.ai.amazon-ergo-1-0", "system.ai.grok-4-7"]
-    }
+    # `ug status` shows the first model as the default, so the order matters.
+    assert list(buckets.items()) == [
+        ("oss", ["system.ai.kimi-k3"]),
+        ("openai", ["system.ai.gpt-5-5"]),
+        ("chat", ["system.ai.amazon-ergo-1-0", "system.ai.grok-4-7"]),
+    ]

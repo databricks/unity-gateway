@@ -2677,6 +2677,7 @@ class TestOrdinaryKiloNativeConfig:
                 "databricks-google": {"whitelist": ["system.ai.gemini-3-1-pro"]},
                 "databricks-oss": {"whitelist": ["system.ai.kimi-k3-1-pro"]},
                 "databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]},
+                "databricks-chat": {"whitelist": []},
             },
         }
 
@@ -2743,6 +2744,7 @@ class TestOrdinaryKiloNativeConfig:
             "databricks-google": {"whitelist": []},
             "databricks-oss": {"whitelist": []},
             "databricks-openai": {"whitelist": []},
+            "databricks-chat": {"whitelist": []},
         }
 
     def test_the_allow_list_is_withdrawn_when_the_admin_list_is_removed(self):
@@ -2976,6 +2978,7 @@ class TestOrdinaryOpencodeNativeConfig:
                 "databricks-google": {"whitelist": ["system.ai.gemini-3-1-pro"]},
                 "databricks-oss": {"whitelist": ["system.ai.kimi-k3-1-pro"]},
                 "databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]},
+                "databricks-chat": {"whitelist": []},
             },
         }
         assert machine.opencode_allow_list_installed() is True
@@ -3085,6 +3088,7 @@ class TestGlobalOpencode:
                 "databricks-google": {"whitelist": []},
                 "databricks-oss": {"whitelist": []},
                 "databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]},
+                "databricks-chat": {"whitelist": []},
             },
         }
 

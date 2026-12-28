@@ -23,6 +23,7 @@ MANAGED_PROVIDER_IDS = [
     "databricks-google",
     "databricks-oss",
     "databricks-openai",
+    "databricks-chat",
 ]
 
 
@@ -135,6 +136,7 @@ MODELS = {
     "gemini": ["gemini-a"],
     "oss": ["oss-a", "oss-b"],
     "openai": ["gpt-a"],
+    "chat": ["system.ai.grok-4-7"],
 }
 UA = "ucode/1 tool/2 test"
 
@@ -174,6 +176,7 @@ class TestSharedRenderOverlay:
             "gemini": {"context": 3, "output": 4},
             "oss": {"context": 5, "output": 6},
             "openai": {"context": 7, "output": 8},
+            "chat": {"context": 9, "output": 10},
         }
 
         providers = self._render({b: (lambda model, b=b: limits[b]) for b in limits})
@@ -183,6 +186,7 @@ class TestSharedRenderOverlay:
             ("gemini", "databricks-google"),
             ("oss", "databricks-oss"),
             ("openai", "databricks-openai"),
+            ("chat", "databricks-chat"),
         ]:
             for entry in providers[name]["models"].values():
                 assert entry["limit"] == limits[bucket]
