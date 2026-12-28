@@ -37,8 +37,8 @@ Every attempt starts from a fresh home and folder.
   `reported_models` as a hint.
 - `multi_turn` and `streaming` aren't covered yet.
 
-`status` is `PASS` when both checks pass, `PARTIAL` when only the prompt does, `FAIL` when the prompt
-fails, and `NOT RUN` when the prompt couldn't be tested.
+`status` is `PASS` when both checks pass, `PARTIAL` when the prompt passes and `tool_call` fails, `FAIL`
+when the prompt fails, and `NOT RUN` when either check couldn't be tested. `checks` shows which.
 
 ### Tries
 

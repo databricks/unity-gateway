@@ -616,14 +616,11 @@ E2E_MODEL_SKIP_HARNESSES: dict[str, frozenset[str]] = {
     "grok": frozenset({"codex", "copilot", "pi"}),
     # gpt-oss rejects Codex's `parallel_tool_calls` on the Responses API.
     "gpt-oss": frozenset({"codex"}),
-    # These endpoints do not support Copilot's MLflow chat route.
+    # Not yet tried in Copilot on the Responses API.
     "-codex": frozenset({"copilot"}),
-    "gpt-5-5": frozenset({"copilot"}),
-    # Copilot's chat-completions route cannot combine reasoning with function tools for these
-    # models. Pi also fails against the Luna and Sol variants.
-    "gpt-5-6-luna": frozenset({"copilot", "pi"}),
-    "gpt-5-6-sol": frozenset({"copilot", "pi"}),
-    "gpt-5-6-terra": frozenset({"copilot"}),
+    # Pi fails against the Luna and Sol variants.
+    "gpt-5-6-luna": frozenset({"pi"}),
+    "gpt-5-6-sol": frozenset({"pi"}),
     "gpt-6-luna": frozenset({"pi"}),
     "gpt-6-sol": frozenset({"pi"}),
 }
@@ -1240,24 +1237,15 @@ class TestCopilotLaunch:
     def test_incompatible_models_are_skipped(self):
         state = {
             "codex_models": [
-                "databricks-gpt-5-6-luna",
                 "databricks-gpt-5-6-sol",
-                "databricks-gpt-5-6-terra",
-                "databricks-gpt-6-astra",
-                "databricks-gpt-6-luna",
-                "databricks-gpt-6-sol",
-                "databricks-gpt-6-1-sol",
-                "databricks-gpt-5-4",
-                "databricks-gpt-5-6",
+                "databricks-gpt-5-5",
+                "databricks-gpt-5-3-codex",
+                "databricks-grok-4-7",
             ]
         }
         assert self._all_models(state) == [
-            ("codex", "databricks-gpt-6-astra"),
-            ("codex", "databricks-gpt-6-luna"),
-            ("codex", "databricks-gpt-6-sol"),
-            ("codex", "databricks-gpt-6-1-sol"),
-            ("codex", "databricks-gpt-5-4"),
-            ("codex", "databricks-gpt-5-6"),
+            ("codex", "databricks-gpt-5-6-sol"),
+            ("codex", "databricks-gpt-5-5"),
         ]
 
     def test_launch_copilot_per_model(

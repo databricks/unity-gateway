@@ -32,6 +32,11 @@ jobs:
       labels: linux-ubuntu-latest
     # The runner starts nothing new after 200 minutes, which leaves time to finish and upload.
     timeout-minutes: 240
+    # Runs of one harness share the workspace's rate limits, so they take turns. `queue: max` keeps
+    # every waiting run; by default a newer one would cancel it.
+    concurrency:
+      group: model-compatibility-${{ inputs.harness }}
+      queue: max
     env:
       UV_INDEX_URL: https://pypi-proxy.cloud.databricks.com/simple
       NPM_CONFIG_REGISTRY: https://npm-proxy.cloud.databricks.com
@@ -60,7 +65,8 @@ jobs:
         run: |
           # Newer Ubuntu images restrict the user namespaces the sandbox is built on.
           if ! unshare --user --map-root-user true; then
-            echo "RESTORE_USERNS_LIMIT=1" >> "$GITHUB_ENV"
+            limit=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)
+            echo "USERNS_LIMIT=$limit" >> "$GITHUB_ENV"
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
             unshare --user --map-root-user true
           fi
@@ -81,5 +87,5 @@ jobs:
           path: ${{ runner.temp }}/model-compatibility/*.json
           if-no-files-found: warn
       - name: Restore the user namespace limit
-        if: ${{ always() && env.RESTORE_USERNS_LIMIT == '1' }}
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+        if: ${{ always() && env.USERNS_LIMIT != '' }}
+        run: sudo sysctl -w "kernel.apparmor_restrict_unprivileged_userns=$USERNS_LIMIT"
