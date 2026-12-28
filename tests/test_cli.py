@@ -12257,6 +12257,128 @@ class TestConfigureSharedStateCopilotCatalog:
         assert state["copilot_catalog"] == own
 
 
+class TestConfigureSharedStateAntigravityListing:
+    """Antigravity's non-Gemini models come from the model-services listing."""
+
+    WS = "https://antigravity.databricks.com"
+    KEY = "antigravity_listed_models"
+    CHAT = "mlflow/v1/chat/completions"
+    CLAUDE = "system.ai.claude-opus-5-5"
+
+    def _stub(self, monkeypatch, *, listed, previous=None, dest=None):
+        TestConfigureSharedStateSkipDiscovery._stub(monkeypatch)
+        monkeypatch.setattr(
+            cli_mod, "load_state", lambda: {"workspace": self.WS, **(previous or {})}
+        )
+        monkeypatch.setattr(
+            cli_mod, "load_full_state", lambda: {"workspaces": {self.WS: dest or {}}}
+        )
+        if listed is not None:
+            db_mod._MODEL_SERVICES_CACHE[(self.WS, "token")] = [
+                db_mod.ModelServiceEntry(model, (self.CHAT,)) for model in listed
+            ]
+        gemini = ["system.ai.gemini-3-8-flash"]
+        monkeypatch.setattr(
+            cli_mod, "discover_model_services", lambda w, t: ({}, [], gemini, [], None)
+        )
+        monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
+        monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], None))
+
+    def test_configure_saves_the_listed_models(self, monkeypatch):
+        self._stub(monkeypatch, listed=[self.CLAUDE, "system.ai.gemini-3-8-flash"])
+
+        state = cli_mod.configure_shared_state(self.WS, tools=["antigravity"])
+
+        assert state[self.KEY] == {self.CLAUDE: [self.CHAT]}
+
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    def test_configure_modes_save_the_listing_for_a_per_user_agent(self, monkeypatch, scope):
+        from ucode import published_agent_config
+
+        self._stub(monkeypatch, listed=[self.CLAUDE])
+        monkeypatch.setattr(published_agent_config, "sign_in", lambda *a, **kw: "token")
+        monkeypatch.setattr(published_agent_config, "fetch_published", lambda *a, **kw: None)
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **kw: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **kw: True)
+        # The policy read would run the `databricks` CLI, which unit-test runners don't have.
+        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda *a: (None, False))
+        configured = {}
+
+        def configure_selected(state, tools, **kwargs):
+            configured.update(dict.fromkeys(tools, state.get(self.KEY)))
+            return state
+
+        monkeypatch.setattr(cli_mod, "configure_selected_tools", configure_selected)
+        args = ["configure", "--agents", "antigravity", "--workspace", self.WS]
+
+        result = runner.invoke(app, [*args, *([scope] if scope else [])])
+
+        assert result.exit_code == 0, result.output
+        # Antigravity has no machine-wide settings, so `--global` leaves it out.
+        expected = {} if scope == "--global" else {"antigravity": {self.CLAUDE: [self.CHAT]}}
+        assert configured == expected, result.output
+
+    def test_status_shows_the_provider_target_a_launch_starts_on(self):
+        state = {
+            "gemini_models": ["system.ai.gemini-3-8-flash"],
+            "provider_services": {"antigravity": "cat.sch.svc"},
+            "antigravity_provider_model": "gemini-3.1-pro-preview",
+        }
+
+        assert cli_mod._status_default_model("antigravity", state, []) == "gemini-3.1-pro-preview"
+
+    @pytest.mark.parametrize("provider", [None, "cat.sch.svc"])
+    def test_status_lists_only_models_a_launch_accepts(self, provider):
+        state = {
+            "gemini_models": ["system.ai.gemini-3-8-flash"],
+            self.KEY: {self.CLAUDE: [self.CHAT]},
+            "provider_services": {"antigravity": provider} if provider else {},
+        }
+
+        expected = ["system.ai.gemini-3-8-flash", *([] if provider else [self.CLAUDE])]
+        assert cli_mod._status_models("antigravity", state) == expected
+
+    def test_failed_listing_keeps_the_saved_models_and_warns(self, monkeypatch, capsys):
+        saved = {self.CLAUDE: [self.CHAT]}
+        self._stub(monkeypatch, listed=None, previous={self.KEY: saved})
+
+        state = cli_mod.configure_shared_state(self.WS, tools=["antigravity"])
+
+        assert state[self.KEY] == saved
+        assert "Antigravity model discovery failed" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("own", [None, {"system.ai.glm-5-4": ["mlflow/v1/chat/completions"]}])
+    def test_workspace_switch_never_keeps_the_other_workspace_models(self, monkeypatch, own):
+        self._stub(
+            monkeypatch,
+            listed=None,
+            previous={
+                "workspace": "https://other.databricks.com",
+                self.KEY: {self.CLAUDE: [self.CHAT]},
+            },
+            dest={self.KEY: own} if own else None,
+        )
+
+        state = cli_mod.configure_shared_state(self.WS, tools=["antigravity"])
+
+        assert state.get(self.KEY) == own
+
+    def test_live_status_lists_them_and_still_starts_on_gemini(self, monkeypatch):
+        self._stub(monkeypatch, listed=[self.CLAUDE])
+
+        state, freshness = cli_mod._live_status_model_state(
+            {"workspace": self.WS, "profile": "DEFAULT"}, {"antigravity"}
+        )
+        models = cli_mod._status_models("antigravity", state)
+
+        assert freshness == "live"
+        assert models == ["system.ai.gemini-3-8-flash", self.CLAUDE]
+        assert (
+            cli_mod._status_default_model("antigravity", state, models)
+            == "system.ai.gemini-3-8-flash"
+        )
+
+
 class TestConfigureSharedStateSkipPreflight:
     """With skip_preflight (--skip-preflight), a prior configure is trusted:
     no auth login, token fetch, gateway probe, or model discovery runs — but the
