@@ -6847,6 +6847,27 @@ def test_revision_unreadable_controls_keep_v2_fallback(monkeypatch, tmp_path):
     assert _revision_route(payload) is None
 
 
+@pytest.mark.parametrize("revision", ["", "subagent_orch_v0_router_policies_v3"])
+def test_revision_off_router_503_keeps_main_fallback(monkeypatch, tmp_path, caplog, revision):
+    from urllib.error import HTTPError
+
+    _record_test_revision(monkeypatch, tmp_path, revision)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    payload = _incident_spawn(_nested_spawn_incident()["http_503_spawn"])
+    del payload["agent_id"]
+    payload["tool_input"]["subagent_type"] = "general-purpose"
+
+    def fail(request, **_kwargs):
+        raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b"private detail"))
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
+    caplog.set_level("WARNING", logger="ucode.smart_routing.routing")
+    assert _revision_route(payload) is None
+    assert [record.getMessage() for record in caplog.records] == [
+        "Smart Router could not route subagent: router returned HTTP 503; using the original model"
+    ]
+
+
 @pytest.mark.parametrize("audit_decision", [False, True])
 @pytest.mark.parametrize("late_pin", [False, True])
 def test_revision_slow_post_pick_is_denied_and_audited(
