@@ -155,8 +155,11 @@ def test_ug_copilot_one_setup_runs_grok_and_qwen_offered_by_their_listing(live_s
     refused = session.run("copilot", "--model", "system.ai.gpt-oss-120b", ok=False, timeout=120)
     assert set(session.home.glob(".copilot/session-state/*")) == sessions, "Copilot started"
 
-    saved = session.workspace_state()["copilot_catalog"]["models"]
-    assert set(COPILOT_LISTED_TEST_MODELS) <= set(saved)
+    # Compared outside the assertion, which would print every saved model in the public log.
+    missing = set(COPILOT_LISTED_TEST_MODELS).difference(
+        session.workspace_state()["copilot_catalog"]["models"]
+    )
+    assert not missing, f"The saved catalog is missing {sorted(missing)}"
     for model, task in tasks.items():
         task.assert_headless_answer("copilot", results[model])
         assert_completed_task_model(session, "copilot", task.value, model)

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 
-from ucode.agents.copilot import build_copilot_catalog
+from ucode.agents.copilot import SYSTEM_AI_PREFIX, build_copilot_catalog
 from ucode.databricks import (
     get_model_provider_service,
     is_agent_model,
@@ -23,7 +23,7 @@ def _copilot_schema_models(workspace: str, token: str, schema: str) -> tuple[lis
     return [
         model.id
         for model in build_copilot_catalog(entries)
-        if schema == "system.ai" or not model.from_listing
+        if f"{schema}." == SYSTEM_AI_PREFIX or not model.from_listing
     ], reason
 
 
