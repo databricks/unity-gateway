@@ -6780,6 +6780,7 @@ def test_nested_spawn_hook_is_empty_when_routing_off(monkeypatch, tmp_path, even
 
 
 def _revision_route(payload, **kwargs):
+    payload = {"_routing_cutoff_epoch_ms": int(time.time() * 1000) + 60000, **payload}
     kwargs.setdefault("workspace", "https://example.com")
     kwargs.setdefault("token", "token")
     kwargs.setdefault("available_models", ["model"])
@@ -6827,7 +6828,7 @@ def test_revision_incident_503_denied(monkeypatch, tmp_path, role, nested, reaso
     monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     result = _revision_route(payload, audit_decision=True)
-    assert result == {"deny": getattr(orchestrator, reason_name)}
+    assert result == {"deny": getattr(orchestrator, reason_name), "gate": "fail_closed"}
     rows = session_log.read_decisions("claude", payload["session_id"])
     assert [row["rationale"] for row in rows] == ["(denied: router returned no usable pick)"]
 
@@ -6870,7 +6871,7 @@ def test_revision_off_router_503_keeps_main_fallback(monkeypatch, tmp_path, capl
 
 @pytest.mark.parametrize("audit_decision", [False, True])
 @pytest.mark.parametrize("late_pin", [False, True])
-def test_revision_slow_post_pick_is_denied_and_audited(
+def test_revision_slow_post_pick_is_denied_without_late_audit(
     monkeypatch, tmp_path, audit_decision, late_pin
 ):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
@@ -6897,16 +6898,9 @@ def test_revision_slow_post_pick_is_denied_and_audited(
         audit_decision=audit_decision,
         deadline=deadline,
     )
-    assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
-    if audit_decision:
-        record = json.loads(decisions.read_text().strip())
-        assert record["requested_model"] == "model"
-        assert "discarded" in record["rationale"] and "past spawn budget" in record["rationale"]
-        rows = session_log.read_decisions("claude", "slow")
-        assert len(rows) == 1 and "discarded" in rows[0]["rationale"]
-    else:
-        assert not decisions.exists()
-        assert session_log.read_decisions("claude", "slow") == []
+    assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON, "gate": "fail_closed"}
+    assert not decisions.exists()
+    assert session_log.read_decisions("claude", "slow") == []
 
 
 @pytest.mark.parametrize("revision", ["", config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3])
@@ -7151,7 +7145,9 @@ def test_revision_no_pick_without_reason_denies(monkeypatch, tmp_path, hook_outp
 
 @pytest.mark.parametrize("phase", ["attachments", "selection"])
 @pytest.mark.parametrize("audit_decision", [False, True])
-def test_revision_timeout_is_synchronously_audited(monkeypatch, tmp_path, phase, audit_decision):
+def test_revision_timeout_keeps_spawn_without_late_audit(
+    monkeypatch, tmp_path, phase, audit_decision
+):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     release = threading.Event()
     method = (
@@ -7170,14 +7166,8 @@ def test_revision_timeout_is_synchronously_audited(monkeypatch, tmp_path, phase,
         record = json.loads(decisions.read_text().strip()) if decisions.exists() else None
     finally:
         release.set()
-    assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
-    if audit_decision:
-        assert record["router_model"] is None and record["requested_model"] is None
-        assert len(rows) == 1 and rows[0]["selected_model"] is None
-        assert "discarded" in rows[0]["rationale"]
-        assert "no router answer within the spawn budget" in rows[0]["rationale"]
-    else:
-        assert record is None and rows == []
+    assert result is None
+    assert record is None and rows == []
 
 
 @pytest.mark.parametrize("slow", [False, True])
@@ -7549,3 +7539,88 @@ def test_fail_closed_continuations_keep_main_behavior(monkeypatch, tmp_path, eve
     )
     assert result.exit_code == 0
     assert result.stdout == ("{}" if nested else "")
+
+
+def test_timeout_audit_cannot_hold_the_spawn(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    selection_started, release_selection = threading.Event(), threading.Event()
+    audit_started, release_audit, returned = threading.Event(), threading.Event(), threading.Event()
+    results = []
+
+    def selection(*_args, **_kwargs):
+        selection_started.set()
+        release_selection.wait(5)
+        return None, None
+
+    def audit(*_args, **_kwargs):
+        audit_started.set()
+        release_audit.wait(5)
+
+    monkeypatch.setattr(v2, "request_claude_routing_decision", selection)
+    monkeypatch.setattr(routing, "write_decision_record", audit)
+
+    def route():
+        try:
+            results.append(
+                _revision_route(
+                    {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+                    audit_decision=True,
+                    deadline=time.monotonic() + 0.3,
+                )
+            )
+        finally:
+            returned.set()
+
+    worker = threading.Thread(target=route)
+    worker.start()
+    try:
+        assert selection_started.wait(2)
+        completed = returned.wait(2)
+    finally:
+        release_selection.set()
+        release_audit.set()
+        worker.join(5)
+    assert completed
+    assert results == [None]
+
+
+def test_on_time_pick_with_stalled_audit_does_not_hold_spawn(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    audit_started, release_audit, returned = threading.Event(), threading.Event(), threading.Event()
+    results = []
+    monkeypatch.setattr(
+        v2,
+        "request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
+    )
+    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(orchestrator, "record_owner_pick", lambda *_args, **_kwargs: None)
+
+    def audit(*_args, **_kwargs):
+        audit_started.set()
+        release_audit.wait(5)
+
+    monkeypatch.setattr(routing, "write_decision_record", audit)
+
+    def route():
+        try:
+            results.append(
+                _revision_route(
+                    {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+                    audit_decision=True,
+                    deadline=time.monotonic() + 0.4,
+                )
+            )
+        finally:
+            returned.set()
+
+    worker = threading.Thread(target=route)
+    worker.start()
+    try:
+        assert audit_started.wait(2)
+        completed = returned.wait(2)
+    finally:
+        release_audit.set()
+        worker.join(5)
+    assert completed
+    assert results == [{"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON, "gate": "fail_closed"}]
