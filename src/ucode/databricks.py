@@ -2717,6 +2717,16 @@ def build_auth_token_argv(
     return argv
 
 
+def is_mcp_proxy_argv(command: object) -> bool:
+    """Whether ``command`` is one ``build_mcp_proxy_argv`` made, not the public `mcp-proxy` tool."""
+    return (
+        isinstance(command, list)
+        and command[1:2] == ["mcp-proxy"]
+        and "--url" in command
+        and "--host" in command
+    )
+
+
 def build_mcp_proxy_argv(
     url: str, workspace: str, profile: str | None = None, *, use_pat: bool = False
 ) -> list[str]:

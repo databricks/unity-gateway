@@ -19,6 +19,7 @@ from ucode.config_io import (
     backup_existing_file,
     deep_merge_dict,
     parse_dotenv,
+    prepare_revert,
     read_json_safe,
     write_dotenv,
     write_json_file,
@@ -201,6 +202,29 @@ def build_runtime_env(
     return env
 
 
+def _without_ug_entries(env: dict[str, str]) -> dict[str, str]:
+    """``env`` without ug's keys, when it points at the gateway. Otherwise they are the user's."""
+    if "/ai-gateway/" not in env.get("GOOGLE_GEMINI_BASE_URL", ""):
+        return env
+    return {key: value for key, value in env.items() if key not in MANAGED_KEYS}
+
+
+def _has_ug_entries(path: Path) -> bool:
+    env = parse_dotenv(path)
+    return _without_ug_entries(env) != env
+
+
+def prepare_config_revert() -> None:
+    """Leave only the user's own settings for revert to restore; ug's env file holds a token."""
+    prepare_revert(
+        GEMINI_ENV_PATH,
+        GEMINI_BACKUP_PATH,
+        read=parse_dotenv,
+        write=lambda path, env: write_dotenv(path, env, private=True),
+        without_ug_entries=_without_ug_entries,
+    )
+
+
 def write_tool_config(
     state: dict,
     model: str,
@@ -209,7 +233,7 @@ def write_tool_config(
     force_refresh: bool = False,
     provider: str | None = None,
 ) -> tuple[dict, str]:
-    backup_existing_file(GEMINI_ENV_PATH, GEMINI_BACKUP_PATH)
+    backup_existing_file(GEMINI_ENV_PATH, GEMINI_BACKUP_PATH, has_ug_entries=_has_ug_entries)
     if token is None:
         token = get_databricks_token(
             state["workspace"], state_cli_profile(state), force_refresh=force_refresh
@@ -217,7 +241,7 @@ def write_tool_config(
     overlay = render_env_overlay(state["workspace"], model, token, provider=provider)
     existing = parse_dotenv(GEMINI_ENV_PATH)
     existing.update(overlay)
-    write_dotenv(GEMINI_ENV_PATH, existing)
+    write_dotenv(GEMINI_ENV_PATH, existing, private=True)
     if provider:
         # Persist so the token-refresh thread and later bare `ucode gemini` re-emit
         # the routing header; `--provider` on a launch overrides this saved choice.
