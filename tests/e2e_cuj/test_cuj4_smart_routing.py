@@ -1332,8 +1332,9 @@ class TestCujSmartRouting(BaseCujTest):
             session.run(
                 CLAUDE,
                 "--",
-                "--disallowedTools",
-                "ScheduleWakeup,CronCreate",
+                # The spaced form is variadic and takes the prompt after `--bg` as a tool name,
+                # which leaves the background session idle.
+                "--disallowedTools=ScheduleWakeup,CronCreate",
                 "--bg",
                 child_task.prompt,
                 timeout=150,
