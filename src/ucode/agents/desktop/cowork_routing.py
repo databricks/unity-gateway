@@ -229,7 +229,9 @@ def active_orchestrator_context() -> str | None:
     active = orchestrator.active_context("claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE)
     if active is None:
         return None
-    return f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}"
+    return orchestrator.fit_claude_context(
+        f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}", active
+    )
 
 
 def _orchestrator_output(payload: dict, config: dict, controls_config: dict) -> dict:

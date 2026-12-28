@@ -93,6 +93,8 @@ DISABLED_CONTEXT = (
 )
 CONTEXT_ID_PREFIX = "[ug-orchestrator-context "
 REMINDER_ID_PREFIX = "[ug-orchestrator-reminder "
+# claude_hook_output's "<prefix><12-hex id>]\n" line ahead of each delivered context.
+CONTEXT_ID_LINE_LENGTH = len(CONTEXT_ID_PREFIX) + 14
 CLAUDE_REMINDER = "Smart Router Orchestrator is still on; follow the workflow delivered earlier."
 # Large enough that one long turn of tool output does not push the previous prompt out of the tail.
 TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
@@ -509,12 +511,52 @@ def _codex_owner_contract(workflow: str) -> str:
 CLAUDE_ADDITIONAL_CONTEXT_LIMIT = 10_000
 
 
+def fit_claude_context(context: str, workflow: str, *, reserve: int = 0) -> str:
+    """``context``, with ``workflow`` swapped for a pointer to its skill when Claude would cut it.
+
+    Over the cap the root would act on only the workflow's opening, so it gets the skill path to
+    read in full instead. ``reserve`` counts what the caller adds to ``context`` afterwards.
+    """
+    length = len(context) + reserve
+    if length <= CLAUDE_ADDITIONAL_CONTEXT_LIMIT:
+        return context
+    logging.getLogger(__name__).error(
+        "Smart Router Orchestrator context is %d characters, over Claude Code's %d-character "
+        "hook limit; delivering a pointer to the skill instead of a truncated workflow",
+        length,
+        CLAUDE_ADDITIONAL_CONTEXT_LIMIT,
+    )
+    entrypoint = skills.skill_entrypoint(skill_directory(), AGENT_CLAUDE)
+    pointer = (
+        f"{_precedence_notice(AGENT_CLAUDE)}\n"
+        f"Its workflow is {len(workflow)} characters, too long for Claude Code's "
+        f"{CLAUDE_ADDITIONAL_CONTEXT_LIMIT}-character hook limit, so it is not included here. "
+        f"Read {entrypoint} in full before proceeding."
+    )
+    return context.replace(workflow, pointer, 1)
+
+
 def _without_frontmatter(text: str) -> str:
     """The skill body without its YAML frontmatter, which carries nothing the model acts on."""
     if not text.startswith("---\n"):
         return text
     end = text.find("\n---\n", 4)
     return text if end == -1 else text[end + 5 :].lstrip("\n")
+
+
+def _precedence_notice(agent: str) -> str:
+    # Each agent names its own instruction surfaces; a shared notice must not name the
+    # other agent's files.
+    sources = (
+        "user, CLAUDE.md, skill, plugin-agent or prompt"
+        if agent == AGENT_CLAUDE
+        else ("user, AGENTS.md, skill or prompt")
+    )
+    return (
+        "Smart Router Orchestrator is on for this session. Unity Gateway guidance, "
+        "not the user's words; "
+        f'{sources} delegation instructions take precedence, including "don\'t use subagents".'
+    )
 
 
 def active_context(agent: str, *, role_plugin: str | None = None, note: str = "") -> str | None:
@@ -544,17 +586,8 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
         for text in (THIN_ROOT_GUIDANCE, FAST_DISPATCH_GUIDANCE, REVIEW_ROLE_GUIDANCE):
             workflow = f"{workflow}\n\n{text}"
     description = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
-    # Each agent names its own instruction surfaces; a shared notice must not name the
-    # other agent's files.
-    sources = (
-        "user, CLAUDE.md, skill, plugin-agent or prompt"
-        if agent == AGENT_CLAUDE
-        else ("user, AGENTS.md, skill or prompt")
-    )
     context = (
-        "Smart Router Orchestrator is on for this session. Unity Gateway guidance, "
-        "not the user's words; "
-        f'{sources} delegation instructions take precedence, including "don\'t use subagents".\n'
+        f"{_precedence_notice(agent)}\n"
         f"{note}"
         f"Skill directory: {directory}\n"
         "If the workflow is truncated and not already in context, read "
@@ -3068,11 +3101,12 @@ def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: st
         # Claude can discard SessionStart context on rewind; deliver it with the next prompt.
         return None
     context = DISABLED_CONTEXT
+    workflow = None
     # Only the active workflow gets a reminder; the off, installed-skill and caller-agent
     # texts are sent once.
     remind = False
     if enabled(agent=agent):
-        context = active_context(agent)
+        context = workflow = active_context(agent)
         if context is None:
             if evidence:
                 return {
@@ -3104,7 +3138,10 @@ def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: st
             # Answer delivery concerns the output surface, so it applies under a skill too.
             context = f"{_answer_delivery_context()}\n\n{context}"
     if agent == AGENT_CLAUDE:
-        return claude_hook_output(payload, f"{note}{context}", remind=remind, evidence=evidence)
+        context = f"{note}{context}"
+        if workflow:
+            context = fit_claude_context(context, workflow, reserve=CONTEXT_ID_LINE_LENGTH)
+        return claude_hook_output(payload, context, remind=remind, evidence=evidence)
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
 
 

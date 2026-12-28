@@ -2404,3 +2404,20 @@ def test_compaction_restores_the_startup_routing_note_within_claudes_context_cap
         {**session, "hook_event_name": "UserPromptSubmit", "prompt": "Fix it"}, configured
     )
     assert cowork_routing.ROUTING_CONTEXT not in prompt["hookSpecificOutput"]["additionalContext"]
+
+
+def test_an_over_cap_workflow_reaches_cowork_as_a_pointer_to_its_skill(
+    configured, monkeypatch, tmp_path
+):
+    skill = tmp_path / "oversized" / "smart-router-orchestrator"
+    skill.mkdir(parents=True)
+    oversized = "# Orchestration\n\n" + "Delegate the complete outcome to one owner.\n" * 300
+    (skill / "SKILL.claude.md").write_text(oversized, encoding="utf-8")
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: skill)
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    cowork_routing.hook_output(session, configured)
+    compacted = cowork_routing.hook_output({**session, "source": "compact"}, configured)
+    text = compacted["hookSpecificOutput"]["additionalContext"]
+    assert len(text) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    assert str(skill / "SKILL.claude.md") in text
+    assert "Delegate the complete outcome" not in text

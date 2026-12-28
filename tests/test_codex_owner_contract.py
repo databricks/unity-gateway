@@ -196,6 +196,28 @@ def test_claude_context_fits_claude_codes_additional_context_limit(
     assert orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT - len(context) >= 200
 
 
+def test_claude_context_over_the_limit_points_to_the_skill_instead_of_being_cut(
+    monkeypatch, tmp_path, caplog
+):
+    # Claude Code would cut an over-limit context to a 2K preview of the workflow's opening.
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V1)
+    skill = tmp_path / "skills" / "smart-router-orchestrator"
+    skill.mkdir(parents=True)
+    oversized = "# Orchestration\n\n" + "Delegate the complete outcome to one owner.\n" * 300
+    (skill / "SKILL.claude.md").write_text(oversized, encoding="utf-8")
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: skill)
+
+    with caplog.at_level("ERROR", logger=orchestrator.__name__):
+        output = orchestrator.hook_output(_prompt_payload(), agent=AGENT_CLAUDE)
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    assert context.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert str(skill / "SKILL.claude.md") in context
+    assert "Delegate the complete outcome" not in context
+    assert any(record.levelname == "ERROR" for record in caplog.records)
+
+
 def test_claude_context_omits_the_skill_frontmatter(monkeypatch):
     context = _context(monkeypatch, agent=AGENT_CLAUDE, version=config.SUBAGENT_ORCH_V1)
 
