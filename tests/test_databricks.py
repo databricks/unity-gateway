@@ -692,6 +692,38 @@ class TestDiscoverModelServices:
             "system.ai.kimi-k2-7-code",
         ]
 
+    def test_leaves_out_image_and_embedding_models(self, monkeypatch):
+        # Gemini CLI fails on an image model with "Invalid stream: The model returned an empty
+        # response or malformed tool call."
+        payload = {
+            "model_services": [
+                _model_service(f"system.ai.{name}")
+                for name in (
+                    "bge-large-en",
+                    "gemini-3-1-flash-image",
+                    "gemini-3-1-flash-lite",
+                    "gemini-3-8-flash",
+                    "gemini-3-pro-image",
+                    "gemini-embedding-001",
+                    "gemini-nano-banana-2-1",
+                    "gpt-5-4-nano",
+                    "gpt-image-2",
+                    "gte-large-en",
+                )
+            ]
+        }
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, timeout=10: (payload, None)
+        )
+
+        claude, codex, gemini, oss, reason = db_mod.discover_model_services(WS, "token")
+
+        assert reason is None
+        assert gemini == ["system.ai.gemini-3-8-flash", "system.ai.gemini-3-1-flash-lite"]
+        assert codex == ["system.ai.gpt-5-4-nano"]
+        assert claude == {}
+        assert oss == []
+
     def test_oss_allowlist_drops_unsupported_families(self, monkeypatch):
         # Only explicitly supported chat families are retained.
         payload = {
@@ -3238,6 +3270,23 @@ class TestDiscoverGeminiModels:
 
         assert reason is None
         assert models[0] == "databricks-gemini-3-5-flash"
+
+    def test_leaves_out_image_models(self, monkeypatch):
+        names = ["databricks-gemini-3-1-flash-image", "databricks-gemini-3-flash"]
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token: (_foundation_models_payload(names), None)
+        )
+
+        assert db_mod.discover_gemini_models(WS, "token") == (["databricks-gemini-3-flash"], None)
+
+    def test_only_image_models_explains_the_empty_list(self, monkeypatch):
+        payload = _foundation_models_payload(["databricks-gemini-3-1-flash-image"])
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token: (payload, None))
+
+        models, reason = db_mod.discover_gemini_models(WS, "token")
+
+        assert models == []
+        assert reason
 
     def test_codex_discovery_orders_newest_version_first(self, monkeypatch):
         # Codex orders newest model version first (like gemini), so the picker's top choice and
