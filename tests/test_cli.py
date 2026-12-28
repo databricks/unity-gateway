@@ -12281,6 +12281,7 @@ class TestConfigureSharedStateAntigravityListing:
 
         result = runner.invoke(app, [*args, *([scope] if scope else [])])
 
+        assert result.exit_code == 0, result.output
         # Antigravity has no machine-wide settings, so `--global` leaves it out.
         expected = {} if scope == "--global" else {"antigravity": {self.CLAUDE: [self.CHAT]}}
         assert configured == expected, result.output
