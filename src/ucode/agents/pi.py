@@ -107,6 +107,12 @@ def _resolve_model_selector(
     return model
 
 
+def model_selector(model: str) -> str:
+    """The ``<provider>/<model>`` name Pi uses for one model, or the plain name if no family fits."""
+    families = _managed_model_families({"pi_models": [model]})
+    return _resolve_model_selector(model, *families) if families else model
+
+
 def render_overlay(
     model: str,
     api_key: str,

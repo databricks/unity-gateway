@@ -62,8 +62,10 @@ jobs:
             # Checks the download against the SHA-512 stored in scripts/run_integration.py.
             .venv/bin/python -c 'import pathlib, sys; from scripts.run_integration import install_native_agent; install_native_agent("antigravity", sys.argv[1], pathlib.Path(sys.argv[2]))' "$AGENT_PACKAGE" "$RUNNER_TEMP/antigravity"
             echo "$RUNNER_TEMP/antigravity" >> "$GITHUB_PATH"
+            "$RUNNER_TEMP/antigravity/agy" --version
           else
             npm install -g "$AGENT_PACKAGE"
+            "$HARNESS" --version
           fi
       - name: Check that the Codex sandbox can start
         if: ${{ inputs.harness == 'codex' }}

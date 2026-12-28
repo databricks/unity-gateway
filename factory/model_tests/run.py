@@ -532,12 +532,12 @@ class Runner:
             return classify_copilot_model(f"system.ai.{model}") or "completions"
         if self.harness in ("opencode", "kilo"):
             from ucode.agents.opencode_family import resolve_model_selector
-            from ucode.managed_resolve import _bucket_by_provider
+            from ucode.managed_resolve import bucket_by_provider
 
             name = f"system.ai.{model}"
-            provider, slash, _ = resolve_model_selector(
-                name, _bucket_by_provider([name])
-            ).partition("/")
+            provider, slash, _ = resolve_model_selector(name, bucket_by_provider([name])).partition(
+                "/"
+            )
             # ug offers no model it can't place, so the route only matters for the ones it can.
             return provider if slash else "databricks-oss"
         return self.model_argument(model).split("/")[0]
@@ -551,12 +551,11 @@ class Runner:
 
             return codex_model_id(name)
         if rule == "pi":
-            from ucode.databricks import ANTHROPIC_FAMILIES, classify_model_family
+            from ucode.agents.pi import model_selector
 
+            selector = model_selector(name)
             # ug has no Pi provider for open models, so they go through the OpenAI one.
-            kind = classify_model_family(name)
-            provider = "claude" if kind in ANTHROPIC_FAMILIES else kind
-            return f"databricks-{provider if provider in ('claude', 'gemini') else 'openai'}/{name}"
+            return selector if "/" in selector else f"databricks-openai/{name}"
         return rule.replace("{model}", name)
 
     def refused_by_ug(self, model: str, stderr: str) -> bool:
