@@ -58,6 +58,7 @@ from ucode.databricks import (
     cached_model_service_entries,
     classify_model_family,
     get_databricks_token,
+    is_agent_model,
     list_model_service_entries,
     model_token_limits,
 )
@@ -255,7 +256,9 @@ def build_pi_api_key(state: dict) -> str:
 
 
 def _named_model_provider(model: str, workspace: str, token: str) -> str | None:
-    """The provider that serves a live model Pi doesn't list, or None if it isn't live."""
+    """The provider for a live model Pi doesn't list, or None if it isn't live or can't chat."""
+    if not is_agent_model(model):
+        return None
     entries = cached_model_service_entries(workspace, token)
     if entries is None:
         entries, reason = list_model_service_entries(workspace, token)

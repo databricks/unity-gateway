@@ -512,6 +512,7 @@ class TestNamedModel:
         ModelServiceEntry("system.ai.grok-4-7", (CHAT, "openai/v1/responses")),
         ModelServiceEntry("system.ai.meta-llama-3-3-70b-instruct", (CHAT,)),
         ModelServiceEntry("system.ai.untyped-1"),
+        ModelServiceEntry("system.ai.gemini-embedding-9", ("mlflow/v1/embeddings",)),
     ]
 
     @pytest.fixture
@@ -593,10 +594,11 @@ class TestNamedModel:
             "system.ai.grok-4-7" in configured("--model", "system.ai.grok-4-7")["databricks-openai"]
         )
 
-    def test_an_unknown_or_prefixed_name_is_left_to_pi(self, configured):
+    def test_an_unknown_embedding_or_prefixed_name_is_left_to_pi(self, configured):
         listed = configured()
 
         assert configured("--model", "system.ai.not-live") == listed
+        assert configured("--model", "system.ai.gemini-embedding-9") == listed
         assert configured("--model", "databricks-openai/system.ai.grok-4-7") == listed
 
     @pytest.mark.parametrize("allowed", ["system.ai.gpt-6-luna", "system.ai.llama-4-maverick"])
