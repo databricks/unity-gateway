@@ -99,7 +99,9 @@ run the agent and read its output:
 - `errors`: the same kind of rules, for error messages only. If the last match is an error, the launch
   failed, even if the agent exits 0.
 - `direct`: a small request shaped like the agent's own, sent straight to the gateway after a failure.
-  An agent that uses several APIs has one request per API; ug's own rules pick the one for a model.
+  An agent that uses several APIs has one request per API.
+- `direct_route` (with several APIs): which of ug's rules picks the request for a model, `copilot` or
+  `opencode`. Without it, the provider at the start of the model's name does.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
   launch error is judged as usual.
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex` or
@@ -109,8 +111,9 @@ run the agent and read its output:
   downloads that package, and every try has a new home folder. So this job doesn't cover that
   download.
 
-Agents come from npm at their newest version. Antigravity isn't on npm, so its workflow names a build
-whose checksum is stored in `scripts/run_integration.py`. To test a newer build, add its checksum there.
+Agents come from npm at their newest version, or the newest of the major version a workflow names, as
+in `@1`. Antigravity isn't on npm, so its workflow names a build whose checksum is stored in
+`scripts/run_integration.py`. To test a newer build, add its checksum there.
 
 Don't list models in it.
 

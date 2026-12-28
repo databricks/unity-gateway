@@ -8,6 +8,7 @@
     {"where": {"type": "error"}, "text": "error.data.message"},
     {"where": {"type": "error"}, "text": "error.data.responseBody"}
   ],
+  "direct_route": "opencode",
   "direct": {
     "databricks-anthropic": {
       "path": "/ai-gateway/anthropic/v1/messages",
@@ -38,6 +39,15 @@
       }
     },
     "databricks-oss": {
+      "path": "/ai-gateway/mlflow/v1/responses",
+      "body": {
+        "model": "{model}",
+        "max_output_tokens": 2000,
+        "tools": [{"type": "function", "name": "noop", "description": "Do nothing.", "parameters": {"type": "object", "properties": {}}}],
+        "input": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": [{"type": "input_text", "text": "{prompt}"}]}]
+      }
+    },
+    "databricks-chat": {
       "path": "/ai-gateway/mlflow/v1/responses",
       "body": {
         "model": "{model}",

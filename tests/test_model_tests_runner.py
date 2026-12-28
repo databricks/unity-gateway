@@ -451,18 +451,41 @@ def test_scrub(text, expected):
     assert run.scrub(text, WORKSPACE, TOKEN, PUBLIC) == expected
 
 
+def codex_message(kind):
+    return {"type": "item.completed", "item": {"type": kind, "text": "Canberra"}}
+
+
+CLAUDE_ANSWER = {"type": "result", "is_error": False, "result": "Canberra."}
+OPENCODE_ANSWER = [
+    {"type": "step_start", "part": {"type": "step-start"}},
+    {"type": "text", "part": {"type": "text", "text": "Canberra"}},
+    {"type": "step_finish", "part": {"type": "step-finish", "reason": "stop"}},
+]
+
+
 @pytest.mark.parametrize(
-    ("output", "expected"),
+    ("harness", "events", "expected"),
     [
-        ({"type": "result", "is_error": False, "result": "Canberra."}, True),
-        ({"type": "result", "is_error": True, "result": "Canberra."}, False),
-        ({"type": "item.completed", "item": {"type": "agent_message", "text": "Canberra"}}, True),
-        ({"type": "item.completed", "item": {"type": "user_message", "text": "Canberra"}}, False),
-        ({"type": "result", "result": "Sydney"}, False),
+        ("claude", [CLAUDE_ANSWER], True),
+        ("claude", [{"type": "result", "is_error": True, "result": "Canberra."}], False),
+        ("claude", [CLAUDE_ANSWER, {"type": "result", "is_error": True, "result": ""}], False),
+        ("claude", [CLAUDE_ANSWER, {"type": "result", "is_error": True}], False),
+        ("claude", [{"type": "result", "result": "Sydney"}], False),
+        ("codex", [codex_message("agent_message")], True),
+        ("codex", [codex_message("user_message")], False),
+        ("opencode", OPENCODE_ANSWER, True),
+        ("kilo", OPENCODE_ANSWER, True),
+        ("kilo", [*OPENCODE_ANSWER, {"type": "error", "error": {}}], False),
+        ("antigravity", [{"status": "SUCCESS", "response": "Canberra"}], True),
+        ("antigravity", [{"status": "ERROR", "error": "", "response": "Canberra"}], False),
     ],
 )
-def test_answered(output, expected):
-    assert run.answered("not json\n" + json.dumps(output), ANSWERS) is expected
+def test_answered(harness, events, expected):
+    output = "\n".join(["not json", *map(json.dumps, events)])
+    passed = run.answered(output, SPECS[harness]["answers"]) and not run.ended_in_error(
+        output, SPECS[harness]
+    )
+    assert passed is expected
 
 
 @pytest.mark.parametrize("harness", run.HARNESSES)
@@ -568,6 +591,15 @@ def test_an_error_the_agent_recovered_from_does_not_count(monkeypatch, tmp_path)
     row, _ = launch_result(monkeypatch, tmp_path, "pi", (0, output, ""))
 
     assert row["checks"]["prompt"] == "PASS"
+
+
+def test_an_error_without_a_message_after_an_answer_is_a_failure(monkeypatch, tmp_path):
+    events = [CLAUDE_ANSWER, {"type": "result", "is_error": True, "result": ""}]
+    output = "\n".join(json.dumps(event) for event in events)
+    row, _ = launch_result(monkeypatch, tmp_path, "claude", (0, output, ""))
+
+    assert row["status"] == "FAIL"
+    assert row["error_excerpt"] == "The agent reported an error without a message."
 
 
 COPILOT_ANSWER = {"type": "assistant.message", "data": {"content": "Canberra"}}
@@ -679,9 +711,32 @@ def test_direct_call_checks_the_response_not_only_its_status(response, accepted)
     assert run.Runner("codex", gateway, ROOT, PUBLIC, {}).direct_call("gpt-6-1-sol") is accepted
 
 
-@pytest.mark.parametrize("harness", run.HARNESSES)
-@pytest.mark.parametrize("model", ["gpt-6-1-sol", "claude-haiku-5-5", "gemini-9-flash", "glm-9"])
-def test_direct_call_sends_the_model_and_question_on_the_harness_route(harness, model):
+MESSAGES = "/ai-gateway/anthropic/v1/messages"
+RESPONSES = "/ai-gateway/codex/v1/responses"
+GEMINI = "/ai-gateway/gemini/v1beta/models/system.ai.{model}:generateContent"
+OPEN_RESPONSES = "/ai-gateway/mlflow/v1/responses"
+CHAT_COMPLETIONS = "/ai-gateway/mlflow/v1/chat/completions"
+DIRECT_MODELS = ("gpt-6-1-sol", "claude-haiku-5-5", "gemini-9-flash", "glm-9")
+DIRECT_PATHS = {
+    "claude": (MESSAGES,) * 4,
+    "codex": (RESPONSES,) * 4,
+    "antigravity": (GEMINI,) * 4,
+    "copilot": (OPEN_RESPONSES, MESSAGES, CHAT_COMPLETIONS, CHAT_COMPLETIONS),
+    "pi": (RESPONSES, MESSAGES, GEMINI, RESPONSES),
+    "opencode": (RESPONSES, MESSAGES, GEMINI, OPEN_RESPONSES),
+    "kilo": (RESPONSES, MESSAGES, GEMINI, OPEN_RESPONSES),
+}
+
+
+@pytest.mark.parametrize(
+    ("harness", "model", "expected"),
+    [
+        (harness, model, path)
+        for harness in run.HARNESSES
+        for model, path in zip(DIRECT_MODELS, DIRECT_PATHS[harness], strict=True)
+    ],
+)
+def test_direct_call_sends_the_model_and_question_on_the_harness_route(harness, model, expected):
     sent = []
     gateway = run.Gateway.__new__(run.Gateway)
     gateway.request = lambda path, body: sent.append((path, body)) or (200, "{}")
@@ -689,7 +744,9 @@ def test_direct_call_sends_the_model_and_question_on_the_harness_route(harness, 
     assert run.Runner(harness, gateway, ROOT, PUBLIC, {}).direct_call(model)
     [(path, body)] = sent
     text = path + json.dumps(body)
-    assert f"system.ai.{model}" in text and body["tools"]
+    assert path == expected.replace("{model}", model) and body["tools"]
+    if expected != GEMINI:
+        assert body["model"] == f"system.ai.{model}"
     assert run.QUESTION in text and "{prompt}" not in text and "{model}" not in text
 
 

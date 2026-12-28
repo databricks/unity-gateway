@@ -327,7 +327,8 @@ def error_text(output: str, rules: list[dict]) -> str:
 def ended_in_error(output: str, spec: dict) -> bool:
     """Whether the agent's last message is an error, because some exit 0 even then."""
     for line in reversed(output.splitlines()):
-        if any(read_events(line, spec["errors"])):
+        # An error event counts even when its text is empty.
+        if read_events(line, spec["errors"]):
             return True
         if read_events(line, spec["answers"]):
             return False
@@ -335,7 +336,11 @@ def ended_in_error(output: str, spec: dict) -> bool:
 
 
 def excerpt(output: str, rules: list[dict]) -> str:
-    return error_text(output, rules) or "The agent printed no error."
+    if text := error_text(output, rules):
+        return text
+    if read_events(output, rules):
+        return "The agent reported an error without a message."
+    return "The agent printed no error."
 
 
 class Gateway:
@@ -526,11 +531,12 @@ class Runner:
 
     def direct_route(self, model: str) -> str:
         """Which `direct` request fits the model, for an agent that uses several APIs."""
-        if self.harness == "copilot":
+        rule = self.spec.get("direct_route")
+        if rule == "copilot":
             from ucode.agents.copilot import classify_copilot_model
 
             return classify_copilot_model(f"system.ai.{model}") or "completions"
-        if self.harness in ("opencode", "kilo"):
+        if rule == "opencode":
             from ucode.agents.opencode_family import resolve_model_selector
             from ucode.managed_resolve import bucket_by_provider
 
@@ -554,7 +560,8 @@ class Runner:
             from ucode.agents.pi import model_selector
 
             selector = model_selector(name)
-            # ug has no Pi provider for open models, so they go through the OpenAI one.
+            # ug sets up no Pi provider for the other models. The OpenAI one accepts them, but ug
+            # doesn't list them there, so a failure here isn't proof that the model is at fault.
             return selector if "/" in selector else f"databricks-openai/{name}"
         return rule.replace("{model}", name)
 

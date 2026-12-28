@@ -4,6 +4,7 @@
   "not_offered": "Model '{model}' isn't available in ug copilot",
   "answers": [{"where": {"type": "assistant.message"}, "text": "data.content"}],
   "errors": [{"where": {"type": "session.error"}, "text": "data.message"}],
+  "direct_route": "copilot",
   "direct": {
     "anthropic": {
       "path": "/ai-gateway/anthropic/v1/messages",
