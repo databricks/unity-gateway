@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import shlex
+import sys
 from unittest.mock import patch
 
 import pytest
 
 from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import pi
+from ucode.agents.args import LaunchOptions
 from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
@@ -46,23 +48,37 @@ def _overlay(model: str, token: str = "tok", **kwargs):
     )
 
 
-class TestMinimumVersion:
-    def test_an_older_pi_is_told_to_replace_the_renamed_package(self, monkeypatch):
+class TestOutdatedVersion:
+    @pytest.fixture
+    def launch(self, monkeypatch, capfd):
+        def start(installed: str) -> tuple[int, str]:
+            monkeypatch.setattr(pi, "agent_version", lambda _binary: installed)
+            monkeypatch.setattr(pi, "_configure_launch", lambda _state: "tok")
+            command = [sys.executable, "-c", "print('pi started')"]
+            real = pi.subprocess_cross_os.popen
+            monkeypatch.setattr(
+                pi.subprocess_cross_os, "popen", lambda _argv, env: real(command, env=env)
+            )
+            with pytest.raises(SystemExit) as stopped:
+                pi.launch({"workspace": WS}, [], options=LaunchOptions())
+            output = capfd.readouterr()
+            assert output.out.split() == ["pi", "started"]
+            return stopped.value.code, " ".join(output.err.split())
+
+        return start
+
+    def test_an_old_pi_starts_with_the_commands_to_upgrade_it(self, launch):
         # npm won't install the new package over the old one's `pi` command.
-        monkeypatch.setattr(pi, "agent_version", lambda _binary: "0.73.1")
+        code, warning = launch("0.73.1")
 
-        message = pi.minimum_version_error() or ""
-
-        assert "0.74.0 or newer" in message
-        assert message.index("npm uninstall -g @mariozechner/pi-coding-agent") < message.index(
+        assert code == 0
+        assert warning.index("npm uninstall -g @mariozechner/pi-coding-agent") < warning.index(
             "npm install -g @earendil-works/pi-coding-agent"
         )
 
     @pytest.mark.parametrize("installed", ["0.74.0", "1.11.0", "unknown"])
-    def test_a_supported_or_unreadable_version_launches(self, monkeypatch, installed):
-        monkeypatch.setattr(pi, "agent_version", lambda _binary: installed)
-
-        assert pi.minimum_version_error() is None
+    def test_a_current_or_unreadable_version_starts_quietly(self, launch, installed):
+        assert launch(installed) == (0, "")
 
 
 class TestPiSpec:

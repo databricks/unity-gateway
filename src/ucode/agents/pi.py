@@ -55,6 +55,7 @@ from ucode.databricks import (
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ui import print_warning_err
 from ucode.workspace import workspace_headers
 
 from .args import LaunchOptions
@@ -69,8 +70,9 @@ PI_BACKUP_PATH = APP_DIR / "pi-models.backup.json"
 PI_SETTINGS_BACKUP_PATH = APP_DIR / "pi-settings.backup.json"
 
 # The first release published as SPEC["package"]. Older ones came from LEGACY_PACKAGE, whose `pi`
-# command makes npm refuse to install the new package until it is removed.
-MINIMUM_PI_VERSION = (0, 74, 0)
+# command makes npm refuse to install the new package until it is removed. They still work with ug,
+# so an old Pi gets a warning, not the `minimum_version_error` other agents stop on.
+RENAMED_PACKAGE_VERSION = (0, 74, 0)
 LEGACY_PACKAGE = "@mariozechner/pi-coding-agent"
 
 SPEC: ToolSpec = {
@@ -94,15 +96,14 @@ PROVIDER_KEYS: list[list[str]] = [["providers", name] for name in PROVIDER_NAMES
 LEGACY_PROVIDER_NAMES = ("databricks-anthropic", "databricks-codex", "databricks-oss")
 
 
-def minimum_version_error() -> str | None:
-    """Why the installed Pi is too old for ug, or None. An unreadable version passes."""
+def outdated_version_warning() -> str | None:
+    """How to upgrade a Pi installed from the old package, or None."""
     installed = agent_version(SPEC["binary"])
     parsed = parse_version(installed)
-    if parsed is None or parsed >= MINIMUM_PI_VERSION:
+    if parsed is None or parsed >= RENAMED_PACKAGE_VERSION:
         return None
-    required = ".".join(map(str, MINIMUM_PI_VERSION))
     return (
-        f"Pi {installed} is too old. ug requires {required} or newer. Update it with "
+        f"Pi {installed} is outdated, and its npm package has been renamed. Upgrade with "
         f"`npm uninstall -g {LEGACY_PACKAGE}`, then `npm install -g {SPEC['package']}`."
     )
 
@@ -333,6 +334,8 @@ def build_runtime_env(token: str) -> dict[str, str]:
 
 def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
     """Launch Pi; it re-resolves its apiKey command per request, so no refresher."""
+    if warning := outdated_version_warning():
+        print_warning_err(warning)  # Pi's own output owns stdout in print and JSON modes.
     token = _configure_launch(state)
     env = build_runtime_env(token)
 
