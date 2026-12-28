@@ -2043,7 +2043,7 @@ class TestMinimumVersion:
     @pytest.mark.parametrize(
         ("returncode", "stdout", "problem"),
         [
-            (0, "GitHub Copilot CLI 1.0.45.\n", r"1\.0\.45 is older than ug's minimum"),
+            (0, "GitHub Copilot CLI 1.0.45.\n", r"1\.0\.45 is too old"),
             (1, "GitHub Copilot CLI 1.0.129.\n", "Could not read"),
             (0, "", "Could not read"),
             (0, "GitHub Copilot CLI 1.0.91.\n", None),
