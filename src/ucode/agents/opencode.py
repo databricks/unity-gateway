@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
 import sys
+from pathlib import Path
 
 from ucode import metrics
 from ucode.config_io import (
     APP_DIR,
     ToolSpec,
+    read_json_safe,
     write_text_file,
 )
 from ucode.databricks import (
@@ -35,6 +38,20 @@ OPENCODE_AUTH_PLUGIN_PATH = OPENCODE_CONFIG_DIR / "plugin" / "ucode-auth.js"
 OPENCODE_NPM_PACKAGE = "opencode-ai"
 MINIMUM_OPENCODE_VERSION = (1, 0, 220)
 MINIMUM_OPENCODE_VERSION_TEXT = "1.0.220"
+
+# OpenCode installs `@opencode-ai/plugin` (about 100 MB) into every config folder, and waits for it
+# before the first message whenever a local plugin exists. ug's auth plugin is one but doesn't use
+# the package. OpenCode skips the install when `node_modules` exists and `package-lock.json` lists
+# the package. That is undocumented, so ug relies on it only for the versions it was tested with.
+PLUGIN_INSTALL_SKIP_VERSIONS = frozenset({(1, 19, 6)})
+_PLUGIN_PACKAGE = "@opencode-ai/plugin"
+_SKIP_LOCK_TEXT = (
+    json.dumps(
+        {"name": "ug-skip-install", "packages": {"": {"dependencies": {_PLUGIN_PACKAGE: "*"}}}}
+    )
+    + "\n"
+)
+_SKIP_MARKER_NAME = ".ug-skip-install"
 
 # Left after an install that failed or timed out, so an unreachable npm registry costs the extra
 # wait once, not on every launch.
@@ -93,6 +110,44 @@ def write_auth_plugin(state: dict) -> None:
     # OpenCode 2 still discovers the singular `plugin/` directory.
     path = OPENCODE_CONFIG_PATH.parent / "plugin" / OPENCODE_AUTH_PLUGIN_PATH.name
     write_text_file(path, render_auth_plugin(state, v2=_uses_v2_plugin_api()))
+
+
+def _only_ug_files(folder: Path) -> bool:
+    """Whether nothing in OpenCode's private config folder could need the plugin package."""
+    allowed = {OPENCODE_CONFIG_PATH.name, "plugin", ".gitignore"}
+    # The skip's own files, which the caller recognizes by content.
+    allowed |= {"node_modules", "package-lock.json"}
+    if any(path.name not in allowed for path in folder.iterdir()):
+        return False
+    plugins = {path.name for path in (folder / "plugin").iterdir()}
+    return plugins == {OPENCODE_AUTH_PLUGIN_PATH.name} and not read_json_safe(
+        OPENCODE_CONFIG_PATH
+    ).get("plugin")
+
+
+def update_plugin_install_skip() -> None:
+    """Let OpenCode skip its plugin package install while only ug's files need loading.
+
+    A user's own plugin or tool may import the package, so any other file, an untested OpenCode
+    version or an error leaves the normal install in place. ug removes only a lock file it wrote:
+    without it, OpenCode installs the package on this launch.
+    """
+    folder = OPENCODE_CONFIG_PATH.parent
+    lock = folder / "package-lock.json"
+    modules = folder / "node_modules"
+    try:
+        ours = lock.is_file() and lock.read_text(encoding="utf-8") == _SKIP_LOCK_TEXT
+        tested = _parse_version(agent_version(SPEC["binary"])) in PLUGIN_INSTALL_SKIP_VERSIONS
+        if tested and _only_ug_files(folder):
+            if not modules.exists() and (ours or not lock.exists()):
+                # The lock goes first: a lock without `node_modules` still installs normally.
+                lock.write_text(_SKIP_LOCK_TEXT, encoding="utf-8")
+                modules.mkdir()
+                (modules / _SKIP_MARKER_NAME).touch()
+        elif ours:
+            lock.unlink()
+    except (OSError, ValueError):
+        return
 
 
 _resolve_model_selector = opencode_family.resolve_model_selector
@@ -198,7 +253,7 @@ def install_plugin_package(env: dict[str, str], tool_args: list[str]) -> None:
     failure leaves the install to the launch itself.
     """
     folder = OPENCODE_CONFIG_PATH.parent
-    # The files OpenCode itself checks; both exist after a finished install.
+    # The files OpenCode itself checks. Both exist after a finished install, or when ug skips it.
     if (folder / "node_modules").exists() and (folder / "package-lock.json").exists():
         return
     if _INSTALL_FAILED_PATH.exists() or not _in_terminal():
@@ -233,6 +288,7 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     if model is not None:
         model = resolve_explicit_model(model, state)
     token = _configure_launch(state, model)
+    update_plugin_install_skip()
     env = build_runtime_env(token, state)
 
     if model is not None and not has_explicit_model_arg(tool_args):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from copy import deepcopy
 from unittest.mock import patch
@@ -128,6 +129,104 @@ class TestAuthPlugin:
         assert entrypoint in plugin
 
 
+class TestPluginInstallSkip:
+    """OpenCode installs a package ug's plugin never uses; ug skips that only when it is safe."""
+
+    @pytest.fixture
+    def folder(self, tmp_path, monkeypatch):
+        folder = tmp_path / "opencode"
+        (folder / "plugin").mkdir(parents=True)
+        (folder / "plugin" / opencode.OPENCODE_AUTH_PLUGIN_PATH.name).write_text("// ug")
+        (folder / "opencode.json").write_text("{}")
+        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", folder / "opencode.json")
+        self._version(monkeypatch, "1.19.6")
+        return folder
+
+    @staticmethod
+    def _version(monkeypatch, version):
+        monkeypatch.setattr(opencode, "agent_version", lambda binary: version)
+
+    @staticmethod
+    def _skips(folder):
+        """OpenCode's own rule: `node_modules` exists and the lock file lists the package."""
+        lock = folder / "package-lock.json"
+        if not (folder / "node_modules").exists() or not lock.exists():
+            return False
+        root = json.loads(lock.read_text())["packages"][""]
+        return "@opencode-ai/plugin" in root["dependencies"]
+
+    def test_skips_when_only_ug_files_are_present_and_stays_skipped(self, folder):
+        (folder / ".gitignore").write_text("node_modules")
+
+        opencode.update_plugin_install_skip()
+        assert self._skips(folder)
+        opencode.update_plugin_install_skip()
+        assert self._skips(folder)
+
+    def test_restores_the_skip_after_node_modules_is_deleted(self, folder):
+        opencode.update_plugin_install_skip()
+        shutil.rmtree(folder / "node_modules")
+
+        opencode.update_plugin_install_skip()
+
+        assert self._skips(folder)
+
+    @pytest.mark.parametrize(
+        "name", ["tool/mine.ts", "tools/mine.ts", "plugin/mine.js", "plugins/a.js", "package.json"]
+    )
+    @pytest.mark.parametrize("skipped_before", [True, False])
+    def test_a_users_own_file_brings_the_install_back(self, folder, name, skipped_before):
+        if skipped_before:
+            opencode.update_plugin_install_skip()
+        path = folder / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("mine")
+
+        opencode.update_plugin_install_skip()
+
+        assert not self._skips(folder)
+        assert path.read_text() == "mine"
+
+    def test_a_plugin_in_the_config_brings_the_install_back(self, folder):
+        opencode.update_plugin_install_skip()
+        (folder / "opencode.json").write_text('{"plugin": ["some-plugin"]}')
+
+        opencode.update_plugin_install_skip()
+
+        assert not self._skips(folder)
+
+    @pytest.mark.parametrize("version", ["1.19.5", "1.19.7", "2.0.0", "unknown"])
+    def test_an_untested_version_installs_normally(self, folder, monkeypatch, version):
+        opencode.update_plugin_install_skip()
+        self._version(monkeypatch, version)
+
+        opencode.update_plugin_install_skip()
+
+        assert not self._skips(folder)
+
+    def test_a_real_install_is_never_changed(self, folder):
+        package = folder / "node_modules" / "@opencode-ai" / "plugin" / "package.json"
+        package.parent.mkdir(parents=True)
+        package.write_text("{}")
+        lock = folder / "package-lock.json"
+        lock.write_text('{"packages": {"": {"dependencies": {"@opencode-ai/plugin": "1.19.6"}}}}')
+        before = lock.read_text()
+
+        opencode.update_plugin_install_skip()
+        (folder / "tool").mkdir()
+        opencode.update_plugin_install_skip()
+
+        assert lock.read_text() == before
+        assert package.exists()
+
+    def test_an_unreadable_folder_does_not_stop_the_launch(self, folder):
+        shutil.rmtree(folder)
+
+        opencode.update_plugin_install_skip()
+
+        assert not folder.exists()
+
+
 class TestInstallPluginPackage:
     """ug shows a spinner while OpenCode installs its package, before its screen hides the wait."""
 
@@ -193,6 +292,23 @@ class TestInstallPluginPackage:
                 opencode.install_plugin_package({}, [])
 
         assert len(calls) == 2
+
+    def test_no_spinner_when_the_install_is_skipped(self, folder, monkeypatch):
+        (folder / "plugin").mkdir()
+        (folder / "plugin" / opencode.OPENCODE_AUTH_PLUGIN_PATH.name).write_text("// ug")
+        monkeypatch.setattr(opencode, "agent_version", lambda binary: "1.19.6")
+        calls = self._installs(folder, monkeypatch)
+
+        opencode.update_plugin_install_skip()
+        opencode.install_plugin_package({}, [])
+        assert calls == []
+
+        (folder / "tool").mkdir()
+        (folder / "node_modules" / opencode._SKIP_MARKER_NAME).unlink()
+        (folder / "node_modules").rmdir()
+        opencode.update_plugin_install_skip()
+        opencode.install_plugin_package({}, [])
+        assert len(calls) == 1
 
     @pytest.mark.parametrize(
         ("is_terminal", "tool_args"), [(False, []), (True, ["--help"]), (True, ["--version"])]

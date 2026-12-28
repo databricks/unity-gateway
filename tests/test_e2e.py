@@ -1216,6 +1216,65 @@ class TestOpencodeLaunch:
             f"stderr={result.stderr[:500]!r}"
         )
 
+    def test_plugin_install_is_skipped_until_a_user_tool_needs_it(
+        self, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
+    ):
+        """The skip relies on undocumented OpenCode behavior, so check it on the installed version.
+
+        When this passes on a new version, add it to `PLUGIN_INSTALL_SKIP_VERSIONS`."""
+        import ucode.config_io as config_io_mod
+        from ucode.agents import opencode
+
+        _require_binary("opencode")
+        models = self._all_models(e2e_state)
+        if not models:
+            pytest.skip("No OpenCode models available on this workspace")
+
+        xdg = tmp_path / "opencode-xdg"
+        folder = xdg / "opencode"
+        version = opencode._parse_version(opencode.agent_version("opencode"))
+        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
+        monkeypatch.setattr(opencode, "OPENCODE_XDG_CONFIG_HOME", xdg)
+        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", folder / "opencode.json")
+        monkeypatch.setattr(
+            opencode, "OPENCODE_BACKUP_PATH", tmp_path / "opencode-config.backup.json"
+        )
+        monkeypatch.setattr(opencode, "PLUGIN_INSTALL_SKIP_VERSIONS", frozenset({version}))
+        monkeypatch.setattr("ucode.state.save_state", lambda s: None)
+        opencode.write_tool_config(
+            {**e2e_state, "workspace": e2e_workspace}, models[0][1], token=e2e_token
+        )
+        package = folder / "node_modules" / "@opencode-ai" / "plugin"
+
+        def answers() -> None:
+            opencode.update_plugin_install_skip()
+            result = _run_agent(
+                opencode.validate_cmd("opencode"),
+                env=opencode.build_runtime_env(e2e_token),
+                timeout=180,
+            )
+            assert result.returncode == 0 and result.stdout.strip(), (
+                f"rc={result.returncode} stdout={result.stdout[:300]!r} "
+                f"stderr={result.stderr[:500]!r}"
+            )
+
+        answers()
+        assert not package.exists(), "OpenCode installed the package although ug skipped it"
+
+        loaded = tmp_path / "tool-loaded"
+        (folder / "tool").mkdir()
+        (folder / "tool" / "mine.ts").write_text(
+            'import { writeFileSync } from "node:fs"\n'
+            'import { tool } from "@opencode-ai/plugin"\n'
+            f"writeFileSync({json.dumps(str(loaded))}, typeof tool)\n"
+            'export default tool({ description: "Do nothing.", args: {}, '
+            'async execute() { return "ok" } })\n',
+            encoding="utf-8",
+        )
+        answers()
+        assert package.exists(), "OpenCode did not install the package for the user's tool"
+        assert loaded.read_text(encoding="utf-8") == "function"
+
 
 class TestCopilotLaunch:
     """Run Copilot on every catalog model through one session registry.
