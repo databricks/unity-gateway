@@ -90,6 +90,10 @@ class TestClassifyCopilotModel:
         wire, reason = copilot.classify_model("system.ai.gemini-4-hydrogen", [chat])
         assert wire is None and "anthropic/v1/messages" in (reason or "")
 
+    @pytest.mark.parametrize("model", ["gemini-3-pro-image", "gemini-embedding-001"])
+    def test_gemini_models_for_images_or_embeddings_are_left_out(self, model):
+        assert copilot.build_copilot_catalog([f"system.ai.{model}"]) == []
+
     @pytest.mark.parametrize(
         ("model", "reason"),
         [

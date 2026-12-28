@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 import time
+import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
@@ -20,9 +21,9 @@ from ucode import metrics
 from ucode.constants import ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR
 from ucode.databricks import (
     build_shared_base_urls,
-    cached_model_service_entries,
     discover_model_services,
     get_databricks_token,
+    list_model_service_entries,
 )
 from ucode.ui import normalize_workspace_url
 
@@ -750,13 +751,11 @@ def e2e_state_for(workspace: str) -> dict:
         opencode_models["gemini"] = gemini_models
 
     # Copilot offers only the Gemini models listed with the API it uses for them.
-    entries = cached_model_service_entries(workspace, token)
-    if entries is None:
-        raise RuntimeError(
-            "The model listing wasn't cached, so Copilot's Gemini cases are unknown."
-        )
+    entries, reason = list_model_service_entries(workspace, token)
+    if not entries:
+        warnings.warn(f"No live Copilot cases for Gemini: {reason}", stacklevel=2)
     copilot_gemini_models = [
-        model.id for model in build_copilot_catalog(entries) if is_gemini_model(model.id)
+        model.id for model in build_copilot_catalog(entries or []) if is_gemini_model(model.id)
     ]
 
     return {

@@ -81,6 +81,7 @@ from ucode.databricks import (
     build_copilot_base_url,
     build_tool_base_url,
     get_model_service,
+    is_agent_model,
     is_copilot_seat_relay,
     list_anthropic_model_catalog,
     list_provider_service_models,
@@ -272,8 +273,10 @@ def is_open_model(model: str) -> bool:
 
 
 def is_gemini_model(model: str) -> bool:
-    """Whether ``model`` is named like a Gemini model."""
-    return "gemini-" in bare_model_name(model)
+    """Whether ``model`` is named like a Gemini model a coding agent can use, so not one for images
+    or embeddings."""
+    name = bare_model_name(model)
+    return "gemini-" in name and is_agent_model(name)
 
 
 def uses_responses_api(model: str) -> bool:
