@@ -394,7 +394,7 @@ def test_native_usage_returns_the_session_url_when_a_base_url_is_configured(
     }
 
 
-@pytest.mark.parametrize("base_url", [None, "", "0"])
+@pytest.mark.parametrize("base_url", [None, "", "0", "http://savings.example"])
 def test_native_usage_keeps_accounting_without_an_http_base_url(
     native_router, inline_feedback, base_url
 ):

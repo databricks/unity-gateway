@@ -465,7 +465,7 @@ views use that preview. Creating a new session log removes other session logs la
 modified more than 30 days ago.
 
 `/smart-router usage` shows estimated costs and savings, with request and model tables. When
-`SMART_ROUTER_USAGE_BASE_URL` is an http(s) URL at configure time, it returns
+`SMART_ROUTER_USAGE_BASE_URL` starts with `https://` at configure time, it returns
 `<base-url>/sessions/<session-id>` instead.
 Routed children use the parent model at launch as their baseline; unrouted work uses its
 own rate. Usage persists under `~/.ucode/cowork-savings/` across task restarts. An unreadable

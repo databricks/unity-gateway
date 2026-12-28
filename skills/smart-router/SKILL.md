@@ -14,7 +14,7 @@ names unless the user asks about the implementation. Native off commands require
 no feedback text. Relay their result without asking a follow-up question. The CLI
 fallback retains its feedback rules below.
 
-In Claude, Claude Desktop (Cowork) and Codex, a non-empty http(s)
+In Claude, Claude Desktop (Cowork) and Codex, an `https://`
 `SMART_ROUTER_USAGE_BASE_URL` value makes `usage` return `<base-url>/sessions/<session-id>`
 (with trailing slashes removed from the base URL). Otherwise, in Claude, it opens the native
 Smart Routing usage pane when routing and savings are enabled. The pane shows cached cost totals,

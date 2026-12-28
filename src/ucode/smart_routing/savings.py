@@ -45,11 +45,11 @@ def usage_directory(app_dir: Path, workspace: str, *, agent: str = AGENT_CLAUDE)
 
 
 def session_usage_url(base_url: str | None, session_id: str | None) -> str | None:
-    """The session's savings page when the launch base URL is http(s); None otherwise.
+    """The session's savings page when the launch base URL is https; None otherwise.
 
     Routing-off launches write "0" to the key, so only real URLs count.
     """
-    if not base_url or not session_id or not base_url.lower().startswith(("http://", "https://")):
+    if not base_url or not session_id or not base_url.startswith("https://"):
         return None
     return f"{base_url.rstrip('/')}/sessions/{session_id}"
 

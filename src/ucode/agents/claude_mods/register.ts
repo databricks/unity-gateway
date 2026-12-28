@@ -2557,7 +2557,7 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
     if (e.args.trim().toLowerCase() !== 'usage') return next(e);
     const baseUrl = options.SMART_ROUTER_USAGE_BASE_URL as string | undefined;
     // Routing-off launches write "0" to this key; accept only real URLs.
-    if (baseUrl && /^https?:\/\//i.test(baseUrl)) {
+    if (baseUrl && baseUrl.startsWith('https://')) {
       try {
         const sessionId = await $.session.id();
         if (sessionId) return { text: `${baseUrl.replace(/\/+$/, '')}/sessions/${sessionId}` };

@@ -2248,7 +2248,11 @@ def test_native_display_trace_write_failure_preserves_delegation(configured, tmp
 
 @pytest.mark.parametrize(
     ("base_url", "expected"),
-    [("https://savings.example/", "https://savings.example/sessions/session"), ("0", None)],
+    [
+        ("https://savings.example/", "https://savings.example/sessions/session"),
+        ("0", None),
+        ("http://savings.example", None),
+    ],
 )
 def test_desktop_usage_returns_the_session_url_from_the_configured_base(
     configured, tmp_path, monkeypatch, base_url, expected

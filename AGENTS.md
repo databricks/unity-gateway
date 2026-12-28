@@ -231,12 +231,12 @@ Every new `smart_routing` or `smart_router` environment variable must be registe
 `SMART_ROUTING_ENV_KEYS` in the same change, including orchestration controls.
 Every `/smart-router usage` variant must receive `SMART_ROUTER_USAGE_BASE_URL`
 (`SMART_ROUTER_USAGE_BASE_URL_ENV_VAR` in `src/ucode/constants.py`) and return
-`<base>/sessions/<session-id>` when it is an http(s) URL, with trailing slashes removed from the base.
+`<base>/sessions/<session-id>` when it starts with `https://`, with trailing slashes removed from the base.
 The value is a full origin including the scheme and no path, for example
 `SMART_ROUTER_USAGE_BASE_URL=https://smart-router-savings-1965859176160743.aws.databricksapps.com`,
 which yields `https://smart-router-savings-1965859176160743.aws.databricksapps.com/sessions/<session-id>`.
-Both `http://` and `https://` are accepted (case-insensitive); a value without a scheme, such as a bare
-host or the `"0"` that routing-off launches write, is ignored and usage falls back to its normal output.
+Only `https://` is accepted; any other value, such as `http://`, a bare host or the `"0"` that
+routing-off launches write, is ignored and usage falls back to its normal output.
 Today that is Claude Code (`claude_mods/register.ts`, fed by `_claude_mod_launch_options` in
 `smart_routing/v2.py`), Claude Desktop Cowork (`cowork_display.ts` calls the `NativeUsage` hook in
 `agents/desktop/cowork_routing.py`, which reads `usage_base_url` captured at configure time), and

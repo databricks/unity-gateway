@@ -1271,7 +1271,7 @@ For Auto with savings
 on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
 `subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
 in Auto, including a saved static-catalog choice. It leaves Codex routing off.
-A non-empty http(s) `SMART_ROUTER_USAGE_BASE_URL` launch value makes `/smart-router usage`
+An `https://` `SMART_ROUTER_USAGE_BASE_URL` launch value makes `/smart-router usage`
 in Claude, Claude Desktop (Cowork) and `$smart-router usage` in Codex return
 `<base-url>/sessions/<session-id>` (trailing base-URL slashes are removed). Claude
 otherwise shows costs, savings and the request log; `/usage` keeps Claude's original screen.
