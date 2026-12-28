@@ -12278,8 +12278,9 @@ class TestConfigureSharedStateAntigravityListing:
                 db_mod.ModelServiceEntry(model, (self.CHAT,)) for model in listed
             ]
         gemini = ["system.ai.gemini-3-8-flash"]
+        reason = "listing timed out" if listed is None else None
         monkeypatch.setattr(
-            cli_mod, "discover_model_services", lambda w, t: ({}, [], gemini, [], None)
+            cli_mod, "discover_model_services", lambda w, t: ({}, [], gemini, [], reason)
         )
         monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
         monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], None))
@@ -12345,7 +12346,7 @@ class TestConfigureSharedStateAntigravityListing:
         state = cli_mod.configure_shared_state(self.WS, tools=["antigravity"])
 
         assert state[self.KEY] == saved
-        assert "Antigravity model discovery failed" in capsys.readouterr().out
+        assert "Antigravity model discovery failed (listing timed out);" in capsys.readouterr().out
 
     @pytest.mark.parametrize("own", [None, {"system.ai.glm-5-4": ["mlflow/v1/chat/completions"]}])
     def test_workspace_switch_never_keeps_the_other_workspace_models(self, monkeypatch, own):
