@@ -613,17 +613,19 @@ def _desktop_session(payload: dict, diagnostic: dict | None = None) -> bool:
     # A running Desktop app may still be connected to the previous workspace.
     diagnostic["stage"] = "usage_session_freshness"
     started = datetime.fromisoformat(meta["timestamp"])
-    if started.tzinfo is None or any(
-        path and path.exists() and path.stat().st_mtime > started.timestamp()
-        for path in (
-            codex_admin.policy_path(),
-            codex.codex_managed_config_path(),
-            home / "hooks.json",
-            codex.codex_system_config_path(),
-            home / "config.toml",
-        )
-    ):
+    if started.tzinfo is None:
         return False
+    for name, path in (
+        ("policy", codex_admin.policy_path()),
+        ("managed", codex.codex_managed_config_path()),
+        ("hooks", home / "hooks.json"),
+        ("system", codex.codex_system_config_path()),
+        ("user", home / "config.toml"),
+    ):
+        if path and path.exists() and (modified := path.stat().st_mtime) > started.timestamp():
+            diagnostic["stage"] = f"usage_session_freshness_{name}"
+            diagnostic["config_changed_after_ms"] = round((modified - started.timestamp()) * 1000)
+            return False
     diagnostic["stage"] = "usage_session_project"
     cwd = Path(payload["cwd"])
     return cwd.is_absolute() and not any(
