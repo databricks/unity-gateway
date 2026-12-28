@@ -1383,12 +1383,17 @@ def test_claude_mod_halves_run_every_test_once_within_their_own_budgets():
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))["ci"]["claude-mod"]
     assert set(budgets) == {f"Claude mod · {v} · {half}/2" for v in versions for half in (1, 2)}
 
+    # This test runs in a unit-test shard, whose own settings must not reach the inner runs.
+    environment = {
+        name: value for name, value in os.environ.items() if not name.startswith(("UG_", "PYTEST_"))
+    }
+
     def collected(shard):
         command = [sys.executable, "-m", "pytest", "tests/native_claude", "--collect-only", "-q"]
         result = subprocess.run(
             [*command, "-n", "0"],
             cwd=ROOT,
-            env={**os.environ, "UG_NATIVE_SHARD": shard},
+            env={**environment, "UG_NATIVE_SHARD": shard},
             capture_output=True,
             text=True,
         )
