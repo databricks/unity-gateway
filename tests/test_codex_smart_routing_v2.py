@@ -201,6 +201,29 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
 
 
 class TestLaunchCodex:
+    def test_nested_codex_clears_ug_owned_summary_flag_before_launch(self, monkeypatch):
+        flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+        marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+        monkeypatch.setenv(flag, "1")
+        monkeypatch.setenv(marker, "null")
+        seen = []
+
+        def stop(*_args):
+            seen.append((os.environ.get(flag), os.environ.get(marker)))
+            raise RuntimeError("stop at token boundary")
+
+        monkeypatch.setattr(v2, "launch_token", stop)
+        with pytest.raises(RuntimeError, match="stop at token boundary"):
+            v2.launch_codex(
+                {"workspace": "https://example.com"},
+                [],
+                binary="codex",
+                start_model="model",
+                render_overlay=lambda *_args: {},
+            )
+        assert seen == [(None, None)]
+        assert os.environ[flag] == "1" and os.environ[marker] == "null"
+
     @pytest.mark.parametrize(
         ("installed_version", "accept_upgrade", "upgraded_version", "auto_upgrade"),
         [

@@ -79,7 +79,7 @@ from ucode.databricks import (
     custom_model_services,
     get_model_provider_service,
 )
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import exec_or_spawn, restore_inherited_summary_setting
 from ucode.managed_files import (
     CODEX_MODEL_CATALOG_NAME,
     CODEX_REQUIREMENTS_FILE,
@@ -2811,6 +2811,7 @@ def _otel_token_provider(state: dict, workspace: str) -> Callable[[bool], str]:
     return lambda force: _launch_token(state, workspace, force_refresh=force)
 
 
+@restore_inherited_summary_setting()
 def _launch_codex_with_otel_proxy(
     state: dict,
     base_argv: list[str],

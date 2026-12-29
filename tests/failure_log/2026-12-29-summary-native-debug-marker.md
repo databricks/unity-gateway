@@ -3,4 +3,4 @@
 - kind: test bug
 - PR: #2784
 
-The controlled foreground host did not emit the optional progress-summary debug marker. The smoke instead checks the recorded Messages requests for the summary prompt.
+The foreground fixture did not enable the SDK summary path, so the marker never fired. It now enables that path and requires the native suppression marker.

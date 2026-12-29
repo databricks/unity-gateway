@@ -1430,8 +1430,9 @@ They also cover the `subagent_orch_v2` alias of the V1 mapping, Claude's preserv
 mapping, unknown-selector no-op behavior, routing/environment restoration, and the distinct
 legacy and revision gates for per-prompt routing and routed effort. Compact-root tests pin the
 default and require a native routed child and decision row, with controlled upstream responses.
-The compact-root v1 launch check covers the Claude-only summary flag across revisions; its native
-smoke checks for a routed child and absence of progress-summary requests.
+The compact-root v1 launch check covers the Claude-only summary flag and nested-launch isolation;
+its native smoke requires a routed child and native suppression marker. The one-off timer A/B is
+`/ephemeral/ug-lanes/2784-summary-ab.py` (controlled upstream, not live inference).
 
 The Codex orchestration component suite is `test_codex_owner_contract.py`. It covers the
 forwarding instruction the orchestrator hook appends when the bundled skill carries

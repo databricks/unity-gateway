@@ -2,17 +2,54 @@
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
 
 from ucode import metrics
 from ucode.os_compatibility import subprocess_cross_os
 
+CLAUDE_SUMMARIES_FLAG = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+CLAUDE_SUMMARIES_ORIGINAL = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
 
+
+@contextmanager
+def restore_inherited_summary_setting() -> Iterator[None]:
+    marker = os.environ.get(CLAUDE_SUMMARIES_ORIGINAL)
+    if marker is None:
+        yield
+        return
+    try:
+        original = json.loads(marker)
+    except ValueError:
+        yield
+        return
+    if original is not None and not isinstance(original, str):
+        yield
+        return
+    inherited = os.environ.get(CLAUDE_SUMMARIES_FLAG)
+    os.environ.pop(CLAUDE_SUMMARIES_ORIGINAL)
+    if inherited == "1":
+        if original is None:
+            os.environ.pop(CLAUDE_SUMMARIES_FLAG, None)
+        else:
+            os.environ[CLAUDE_SUMMARIES_FLAG] = original
+    try:
+        yield
+    finally:
+        if inherited is None:
+            os.environ.pop(CLAUDE_SUMMARIES_FLAG, None)
+        else:
+            os.environ[CLAUDE_SUMMARIES_FLAG] = inherited
+        os.environ[CLAUDE_SUMMARIES_ORIGINAL] = marker
+
+
+@restore_inherited_summary_setting()
 def exec_or_spawn(argv: list[str]) -> None:
     """Hand the terminal to ``argv``, then exit with its status.
 

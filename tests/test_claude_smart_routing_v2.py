@@ -2476,7 +2476,10 @@ class TestV2Launch:
         user_settings.write_text(json.dumps({"model": "opus", "theme": "dark"}))
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
-        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, revision)
+        if revision is None:
+            monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        else:
+            monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, revision)
         refresh_prices = Mock()
         monkeypatch.setattr(v2, "_start_savings_price_refresh", refresh_prices)
         state = {"workspace": "https://example.com", "workspace_id": "111"}
@@ -2535,23 +2538,47 @@ class TestV2Launch:
         }
 
     @pytest.mark.parametrize(
-        ("revision", "expected"),
+        ("revision", "inherited", "owner", "expected"),
         [
-            (
-                revision,
-                "1" if revision == "subagent_orch_v0_router_policies_v3_compact_root_v1" else None,
-            )
-            for revision in config._VERSIONS
+            (None, None, None, None),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, None, None, None),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, None, None, "1"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, "0", None, "1"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, "", None, "1"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, "1", None, "1"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, "1", "null", "1"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED, None, None, None),
+            (None, "1", None, "1"),
+            (None, "0", None, "0"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, "1", "null", None),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, "1", '"0"', "0"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, "1", '""', ""),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, "0", "null", "0"),
         ],
     )
     def test_progress_summary_opt_in_is_launch_scoped(
-        self, tmp_path, monkeypatch, revision, expected
+        self, tmp_path, monkeypatch, revision, inherited, owner, expected
     ):
         flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
-        monkeypatch.delenv(flag, raising=False)
-        harness = self._v2_launch_harness(tmp_path, monkeypatch, revision=revision)
+        marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+        for key, value in ((flag, inherited), (marker, owner)):
+            if value is None:
+                monkeypatch.delenv(key, raising=False)
+            else:
+                monkeypatch.setenv(key, value)
+        handoff = []
+        harness = self._v2_launch_harness(
+            tmp_path,
+            monkeypatch,
+            revision=revision,
+            on_handoff=lambda: handoff.append((os.environ.get(flag), os.environ.get(marker))),
+        )
         with config.version_scope():
-            previous = config.apply_config(agent=AGENT_CLAUDE)
+            previous = (
+                config.apply_enabled_version(agent=AGENT_CLAUDE)
+                if revision is None
+                else config.apply_config(agent=AGENT_CLAUDE)
+            )
             try:
                 with pytest.raises(SystemExit):
                     v2.launch_claude(
@@ -2567,8 +2594,13 @@ class TestV2Launch:
             finally:
                 v2.restore_smart_routing_env(previous)
         launch_env = harness["launch_settings"][0]["env"]
-        assert launch_env.get(flag) == expected
-        assert flag not in os.environ
+        assert launch_env.get(flag, handoff[0][0]) == expected
+        assert os.environ.get(flag) == inherited and os.environ.get(marker) == owner
+        if revision == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1:
+            baseline = json.loads(owner) if owner is not None and inherited == "1" else inherited
+            assert launch_env.get(marker) == (None if baseline == "1" else json.dumps(baseline))
+        else:
+            assert marker not in launch_env and handoff[0][1] is None
 
     @requires_pty
     @pytest.mark.parametrize(

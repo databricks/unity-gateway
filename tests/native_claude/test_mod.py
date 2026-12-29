@@ -1446,6 +1446,8 @@ def test_native_process_inherits_settings_and_runs_python_cli(native_binary, tmp
         "import os, sys; "
         "assert os.environ['ENABLE_SMART_ROUTING_V2'] == '0'; "
         "assert os.environ['OAUTH_TOKEN'] == 'fixture-dummy-token'; "
+        "assert os.environ['CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES'] == '1'; "
+        "assert os.environ['UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL'] == 'null'; "
         "os.execv(sys.executable, [sys.executable, '-m', 'ucode.cli', "
         "'claude-router-hook', 'route-subagent-mod', '--host', 'https://example.com'])"
     )
@@ -1456,6 +1458,8 @@ def test_native_process_inherits_settings_and_runs_python_cli(native_binary, tmp
             "ENABLE_SMART_ROUTING_V2": "0",
             "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
             "OAUTH_TOKEN": "fixture-dummy-token",
+            "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES": "1",
+            "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL": "null",
         },
         route_command=[sys.executable, "-c", script],
     ) as session:
@@ -2613,7 +2617,7 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
     route_command.append("route-subagent-mod")
     routes = []
     received = []
-    headers = []
+    debug_file = tmp_path / "claude-debug.log"
 
     def route(request):
         routes.append(request)
@@ -2651,7 +2655,7 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
         return {"content": content, "usage": {"input_tokens": 7, "output_tokens": 2}}
 
     with (
-        messages_api(reply, route=route, headers=headers) as (api, requests),
+        messages_api(reply, route=route) as (api, requests),
         Session(
             native_binary,
             tmp_path / "run",
@@ -2659,6 +2663,10 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
             api=api,
             plugin_root=plugin,
             hooks=hooks["hooks"],
+            extra_process_env={"CLAUDE_CODE_AGENT_PROGRESS_SUMMARIES": "1"}
+            if summaries_off
+            else None,
+            debug_file=debug_file if summaries_off else None,
             route_command=[*route_command, "--host", api, "--model", selected],
         ) as session,
     ):
@@ -2715,9 +2723,4 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
     assert any(route["task"]["prompt"] == "Return child result." for route in routes)
     assert any(request["model"] == selected for request in requests[1:])
     if summaries_off:
-        assert not any(
-            header.get("x-claude-code-request-class") == "auxiliary"
-            and "Describe your most recent action in 3-5 words"
-            in json.dumps(request["messages"][-1:])
-            for header, request in zip(headers, requests, strict=True)
-        )
+        assert "No progress summaries" in debug_file.read_text()

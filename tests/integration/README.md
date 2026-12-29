@@ -951,8 +951,8 @@ complete per-agent validation, session precedence, and preserving the preset sel
 until managed-default agent selection. They also cover the runtime opt-in's Codex-only value.
 These checks do not establish live agent coverage. The compact-root revision also has a
 native Claude Messages/real-hook component test with controlled model and router responses;
-it requires a routed child and decision row, not live inference. The v1 summary-off check also
-requires no recorded progress-summary requests; it does not establish live model behavior.
+it requires a routed child and decision row. The v1 summary-off check requires the native
+suppression marker; these checks do not establish live model behavior.
 
 The shared request recorder and native compatibility-retry checks live in
 `utils/request_recorder.py`. The CUJ adapter keeps its existing

@@ -1138,8 +1138,11 @@ same routing settings and revision capabilities as `subagent_orch_v0_router_poli
 The opt-in `subagent_orch_v0_router_policies_v3_compact_root_v0` keeps those routing
 settings but shortens Claude's root Agent tool description and standing hook context. Codex
 and the default revision are unchanged. Its opt-in `subagent_orch_v0_router_policies_v3_compact_root_v1`
-revision also sets `CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES=1` in Claude's launch settings,
-turning off subagent progress summaries and their model requests; Codex remains unchanged.
+revision sets `CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES=1` only in routed Claude Code CLI
+launch settings, turning off subagent progress summaries and their model requests. A private
+`UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL` marker restores the setting that preceded the v1
+launch for nested agents. A nested re-export of the same `1` cannot be distinguished from
+inheritance; a changed value is preserved. Codex and Cowork do not set the flag.
 Legacy per-model plugin entries remain available to legacy routing hooks.
 
 <a id="fail-closed"></a>`subagent_orch_v0_router_policies_v2_fail_closed` keeps V2's routing, routed effort, and attachment context. While routing is on, Claude handles spawns as follows:

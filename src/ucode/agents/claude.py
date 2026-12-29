@@ -82,7 +82,7 @@ from ucode.databricks import (
     ug_binary,
 )
 from ucode.env import env_bool
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import exec_or_spawn, restore_inherited_summary_setting
 from ucode.managed_config import refresh_managed_config
 from ucode.managed_files import (
     OS,
@@ -3964,6 +3964,7 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
         client.close()
 
 
+@restore_inherited_summary_setting()
 def _launch_relayed(
     state: dict,
     binary: str,

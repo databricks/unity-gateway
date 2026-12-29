@@ -72,7 +72,12 @@ from ucode.databricks import (
     list_anthropic_models,
     maybe_add_gpt_1m_suffix,
 )
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import (
+    CLAUDE_SUMMARIES_FLAG,
+    CLAUDE_SUMMARIES_ORIGINAL,
+    exec_or_spawn,
+    restore_inherited_summary_setting,
+)
 from ucode.managed_files import published_agent_config_used
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import (
@@ -1929,6 +1934,7 @@ class _ClaudeModelSettingGuard:
                 self._lock = None
 
 
+@restore_inherited_summary_setting()
 def launch_claude(
     state: dict,
     tool_args: list[str],
@@ -2119,7 +2125,10 @@ def launch_claude(
     if not isinstance(env, dict):
         raise RuntimeError("Claude settings 'env' must be an object for smart routing.")
     if selected_version() == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1:
-        env["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] = "1"
+        original = env.get(CLAUDE_SUMMARIES_FLAG, os.environ.get(CLAUDE_SUMMARIES_FLAG))
+        if original != "1":
+            env[CLAUDE_SUMMARIES_ORIGINAL] = json.dumps(original)
+        env[CLAUDE_SUMMARIES_FLAG] = "1"
     env.pop("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", None)
     env[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] = "1" if auto_mode_enabled() else "0"
     env[ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR] = (
@@ -2572,6 +2581,7 @@ def _run_codex_tui(argv: list[str], *, env: dict[str, str] | None = None) -> int
         return tui.wait()
 
 
+@restore_inherited_summary_setting()
 def launch_codex(
     state: dict,
     tool_args: list[str],
