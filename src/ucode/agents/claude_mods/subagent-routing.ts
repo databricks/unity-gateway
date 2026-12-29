@@ -644,10 +644,10 @@ export async function readRoutingEnvironment(io: { v2: () => Promise<string | un
 export async function sessionRoutingEnabled(io: {
   controls: () => Promise<Record<string, string | undefined>>
   environment: () => Promise<Record<string, string | undefined>>
-}): Promise<boolean> {
+}): Promise<boolean | undefined> {
   let controls
-  // An existing session file that cannot be read leaves the spawn unguarded.
-  try { controls = await io.controls() } catch { return false }
+  // An existing session file that cannot be read is undefined: the hook decides with its own read.
+  try { controls = await io.controls() } catch { return undefined }
   return isRoutingEnabled({ ...await io.environment(), ...controls })
 }
 
@@ -764,12 +764,14 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   }
   if (tool_use_id) attempted.add(tool_use_id)
   let guarded = false
+  let hookDecides = false
   if (guardDeadline) {
-    // Routing state that is not read by the cutoff, or whose read throws, leaves the call unguarded.
+    // Routing state not read by the cutoff leaves the call unguarded; a failed read lets the hook decide.
     try {
       const value = await Promise.race([guardDeadline, typeof $.sessionRoutingEnabled === 'function'
         ? $.sessionRoutingEnabled() : $.routingEnabled()])
       guarded = value === true
+      hookDecides = value === undefined
     } catch {}
     if (!guarded) guardTimer?.cancel()
   }
@@ -840,7 +842,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       : undefined
     if (guarded && cutoffPassed) throw new Error('Routing released at the cutoff')
     const run = $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs, _guarded: guarded }),
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs, _guarded: hookDecides ? undefined : guarded }),
       timeoutMs: timeoutMs + HOOK_STARTUP_ALLOWANCE_MS,
     })
     // The spawn is released at its cutoff even if the hook is still starting; the hook's later

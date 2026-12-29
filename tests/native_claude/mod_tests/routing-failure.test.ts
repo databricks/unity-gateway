@@ -241,6 +241,37 @@ test('a failed final redraw keeps a guarded refusal and cancels its cutoff', asy
   expect(logs.some(text => text.includes('spawn was denied'))).toBe(true);
 });
 
+// A session file the mod cannot read, such as one locked by an atomic replace.
+const lockedEngine = (run: (command: any, init: any) => Promise<any>, after = (_ms: number, _fire: () => void) => ({ cancel() {} })) => ({ ...baseEngine(),
+  env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+  fs: { read: async () => { throw new Error('EBUSY: resource busy or locked'); }, exists: async () => true },
+  clock: { now: () => 0, every: () => ({ cancel() {} }), after },
+  process: { run },
+});
+
+test('a failed controls read lets the hook decide, and its deny is kept', async () => {
+  let sent: any;
+  const engine = lockedEngine(async (_command, { stdin }) => {
+    sent = JSON.parse(stdin);
+    return { exitCode: 0, stdout: JSON.stringify({ deny: incident.router_reason }), stderr: '' };
+  });
+  expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'transient', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ deny: incident.router_reason });
+  expect('_guarded' in sent).toBe(false);
+});
+
+for (const [failure, run] of [['stalls', () => new Promise(() => {})], ['crashes', async () => ({ exitCode: 1, stdout: '', stderr: '' })]] as const) {
+  test(`a hook left to decide that ${failure} releases the spawn by the cutoff`, async () => {
+    const timers: { ms: number; fire: () => void }[] = [];
+    const engine = lockedEngine(run, (ms, fire) => { timers.push({ ms, fire }); return { cancel() {} }; });
+    const call = toolHook()(engine, { tool: 'Agent', tool_use_id: `hook-${failure}`, prompt: 'inspect' }, async () => ({ result: 'launched' }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    for (const timer of timers) if (timer.ms <= routingModule.SPAWN_ROUTE_BUDGET_MS) timer.fire();
+    const unreleased = new Promise(resolve => setTimeout(() => resolve('not released'), 1000));
+    expect(await Promise.race([call, unreleased])).toEqual({ result: 'launched' });
+  });
+}
+
 // Each routing state x router outcome row, shared with test_claude_smart_routing_v2.py; the
 // reply is the hook's, and the offset moves the clock past (or just inside) the spawn's cutoff.
 const PICK = { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' };
@@ -270,7 +301,14 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
           : state in incident.parity.wrong_shapes ? JSON.stringify(incident.parity.wrong_shapes[state])
           : state === 'on' ? '{}' : state === 'file_unreadable' ? '{not json' : Promise.reject(new Error('EISDIR: illegal operation on a directory')),
         exists: async () => state !== 'file_missing' },
-        process: { run: async (_command: any, { stdin }: any) => { if (offset) now = routingModule.SPAWN_ROUTE_BUDGET_MS + offset; return state === 'off' ? { ...PICK, stdout: '' } : reply(JSON.parse(stdin)._guarded !== false); } },
+        process: { run: async (_command: any, { stdin }: any) => {
+          if (offset) now = routingModule.SPAWN_ROUTE_BUDGET_MS + offset;
+          // Left to decide, the hook guards on its own read, which succeeds only after a transient failure.
+          const sent = JSON.parse(stdin), hookGuards = sent._guarded ?? state === 'read_transient';
+          const hookPick = outcome === 'explicit_model' || (sent.tool_use_id && ['pick_on_time', 'pick_just_in_time'].includes(outcome));
+          if (hookGuards && sent._guarded === undefined && !hookPick) return { exitCode: 0, stdout: JSON.stringify({ deny: incident.router_reason }), stderr: '' };
+          return state === 'off' ? { ...PICK, stdout: '' } : reply(hookGuards);
+        } },
         // The spawn's cutoff, its first timer, overtakes a stalled read.
         clock: { now: () => now, every: () => ({ cancel() {} }), after: (_ms: number, fire: () => void) => {
           if (state === 'read_stalls' && !stalled) { stalled = true; setTimeout(fire, 0); }

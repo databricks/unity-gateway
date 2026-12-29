@@ -460,7 +460,7 @@ def effective_environment(
 def controls_unreadable(*, agent: str) -> bool:
     """Whether the session's controls file exists but cannot be read; a missing file is not."""
     try:
-        effective_environment(agent=agent, strict=True, retry=False)
+        effective_environment(agent=agent, strict=True)
     except FileNotFoundError:
         return False
     except (OSError, UnicodeError, ValueError):

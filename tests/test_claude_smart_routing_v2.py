@@ -6868,8 +6868,8 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     if state in ("off", "file_unreadable") or state in _PARITY["wrong_shapes"]:
         shape = _PARITY["wrong_shapes"].get(state, off)
         controls.write_text("{not json" if state == "file_unreadable" else json.dumps(shape))
-    # The hook reads a stalled file once the mod gives up on it, and is told the call is unguarded.
-    elif state not in ("on", "read_stalls"):
+    # The hook reads a stalled file once the mod gives up on it, and a transiently failed one again.
+    elif state not in ("on", "read_stalls", "read_transient"):
         controls.unlink()
         if state == "read_throws":
             controls.mkdir()
@@ -6888,7 +6888,9 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     payload = {"session_id": "parity", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
     payload["tool_input"].update({"model": "haiku"} if outcome == "explicit_model" else {})
     payload.update({"tool_use_id": "call-parity"} if with_id else {})
-    payload["_guarded"] = (kind := _PARITY["states"][state]) == "guarded"
+    kind = _PARITY["states"][state]
+    if state not in _PARITY["mod_read_fails"]:  # A mod whose read failed leaves the hook to decide.
+        payload["_guarded"] = kind == "guarded"
     result = CliRunner().invoke(
         cli.app,
         ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"]
@@ -6904,6 +6906,21 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     assert decision == expected
     assert bool(rows := session_log.read_decisions("claude", "parity")) == (expected != "keep")
     assert unrecordable == any(r["rationale"].startswith(v2._UNRECORDABLE_MARKER) for r in rows)
+
+
+def test_locked_controls_are_read_again_before_the_spawn_is_left_unguarded(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    read, failed = session_env._read, []
+
+    def locked_once(path):
+        if not failed:
+            failed.append(path)
+            raise PermissionError("locked by an atomic replace")
+        return read(path)
+
+    monkeypatch.setattr(session_env, "_read", locked_once)
+    monkeypatch.setattr(session_env, "CONTROLS_READ_RETRY_SECONDS", 0)
+    assert not session_env.controls_unreadable(agent=v2.AGENT_CLAUDE)
 
 
 @pytest.mark.parametrize("audit_decision", [False, True])
