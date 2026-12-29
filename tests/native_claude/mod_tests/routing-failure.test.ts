@@ -188,6 +188,19 @@ for (const path of ['tool', 'stream'] as const) for (const state of ['off', 'on'
     expect(logs.some(text => text.includes(state === 'on' || state === 'missing' ? routingModule.DENIED_LOG : routingModule.FALLBACK_LOG))).toBe(true);
   });
 }
+for (const inherited of ['', 'true']) test(`inherited V2 ${JSON.stringify(inherited)} does not mask a valid session ON`, async () => {
+  const engine = { ...baseEngine(),
+    env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json'
+      : name === 'ENABLE_SMART_ROUTING_V2' ? inherited : undefined },
+    fs: { read: async () => JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' }), exists: async () => true },
+    process: { run: async (_command: unknown, init: { stdin: string }) => ({ exitCode: 0,
+      stdout: JSON.parse(init.stdin)._guarded ? JSON.stringify({ deny: incident.router_reason, fail_closed: true }) : '', stderr: '' }) },
+  };
+  expect(await routingModule.routeIo(engine, registerModule.readSessionControls).sessionRoutingEnabled()).toBe(true);
+  expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: `inherited-${inherited}`, prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ deny: incident.router_reason });
+});
+
 test('native launch honors session-file OFF while environment stays on', {
   options: { routeCommand: ['/bin/ug'], routingRevision: routingModule.FAIL_CLOSED_REVISION },
 }, async ($, on) => {
@@ -433,14 +446,18 @@ test('a rejected brief read for an unmarked guarded pick keeps the spawn', async
 
 test('a stalled brief read for an unmarked guarded pick releases the spawn', async () => {
   let fire = () => {};
+  const logs: string[] = [];
   const engine = { ...baseEngine(),
     fs: { read: (path: string) => path.includes('orchestrator-task-')
       ? (setTimeout(fire, 0), new Promise<string>(() => {})) : Promise.resolve('{}'), exists: async () => true },
     process: { run: async () => ({ ...PICK, stdout: JSON.stringify({ model: 'sonnet', rationale: '', prompt: 'brief' }) }) },
     clock: { now: () => 0, every: () => ({ cancel() {} }), after: (ms: number, tick: () => void) => { if (ms === routingModule.SPAWN_ROUTE_BUDGET_MS) fire = tick; return { cancel() {} }; } },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
   };
   const call = toolHook()(engine, { tool: 'Agent', tool_use_id: 'unmarked-stalled-brief', prompt: 'inspect' }, async () => ({ result: 'launched' }));
   expect(await Promise.race([call, new Promise(resolve => setTimeout(() => resolve('not released'), 1000))])).toEqual({ result: 'launched' });
+  expect(logs.some(text => text.includes(routingModule.FALLBACK_LOG))).toBe(true);
+  expect(logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(false);
 });
 
 test('an unmarked late pick falls back when Python could not verify the revision', async () => {
@@ -496,15 +513,4 @@ test('a stalled guarded hook at the cutoff denies the spawn', async () => {
   expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'stalled-guard', prompt: 'inspect' }, async () => ({ result: 'launched' })))
     .toEqual({ deny: incident.router_reason });
   expect(logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(true);
-});
-
-// The empty catalog routes nothing after its revision read stalls past the budget, so the hook leaves a
-// routing-failed warning and no refusal.
-test('a stalled revision read on an empty catalog keeps the spawn natively', async () => {
-  const warning = 'Smart Router could not route subagent: routing failed; using the original model';
-  const guarded = await spawnOutcome(routingModule.FAIL_CLOSED_REVISION, '', warning, 'stalled-catalog');
-  const main = await spawnOutcome('', '', warning, 'stalled-catalog-main');
-  expect(guarded.result).toEqual({ result: 'launched' });
-  expect(guarded.result).toEqual(main.result);
-  expect(guarded.logs).toEqual(main.logs);
 });

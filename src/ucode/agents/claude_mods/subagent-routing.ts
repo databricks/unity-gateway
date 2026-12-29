@@ -650,10 +650,9 @@ export async function sessionRoutingEnabled(io: {
 }): Promise<boolean | undefined> {
   let controls
   try { controls = await io.controls() } catch { return undefined }
-  const environment = { ...await io.environment(), ...controls }
   const recognized = (value: string | undefined) => value === undefined || value === '0' || value === '1'
-  if (!recognized(environment[SMART_ROUTING_KEY]) || !recognized(environment[SUBAGENT_ONLY_KEY])) return undefined
-  return isRoutingEnabled(environment)
+  if (!recognized(controls[SMART_ROUTING_KEY]) || !recognized(controls[SUBAGENT_ONLY_KEY])) return undefined
+  return isRoutingEnabled({ ...await io.environment(), ...controls })
 }
 
 // Refusals are honored as the hook sent them. The hook is the only source of a gated refusal, and
@@ -886,8 +885,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       && Object.keys(parsedValue).length === 0
     // A gated denial counts only from a positive ON read; without one, the call takes main's fallback.
     const unverifiedGate = parsedValue?.fail_closed === true && !guarded
-    const parsed = unverifiedGate ? undefined
-      : nestedForkOrResume ? refusalOnly(parsedValue) : emptyGuardedReply ? undefined : parsedValue
+    let parsed = parsedValue
+    if (unverifiedGate || emptyGuardedReply) parsed = undefined
+    else if (nestedForkOrResume) parsed = refusalOnly(parsedValue)
     const routerRefusal = typeof parsed?.deny === 'string' && Boolean(parsed.deny)
     const routerWarning = ROUTER_WARNING.test(result.stderr)
     route = classifyRoute(parsed, late) === 'discard' ? undefined : parsed
@@ -950,6 +950,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         task = typeof route.prompt === 'string'
           ? guarded ? await Promise.race([guardDeadline!, $.readTask()]) : await $.readTask()
           : undefined
+        if (task === expired) throw new Error('Routing released at the cutoff')
       } catch (error) {
         if (!guarded) throw error
         $.ui.log(FALLBACK_LOG)
@@ -957,9 +958,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       }
       if (route) {
         const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, task) : undefined
-        // Re-check cutoffPassed after the awaited clock read; the timer may have fired.
-        const releasedAtCutoff = () => guarded && cutoffPassed
-        if (!releasedAtCutoff() && await cutoffHolds($, budgetStart) && !releasedAtCutoff()) {
+        const holds = await cutoffHolds($, budgetStart)
+        if (holds && !(guarded && cutoffPassed)) {
           records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
         }
       }
