@@ -152,7 +152,12 @@ class TestBuildCopilotCatalog:
             "list_provider_service_models",
             lambda *a, **k: (["deepseek.v3.2"], "Claude listing: HTTP 403 Forbidden"),
         )
-        saved = [f"{bedrock}.anthropic.claude-opus-5-5", f"{bedrock}.deepseek.v3.2"]
+        # The service has since dropped GLM; only the Claude half, which failed, keeps its models.
+        saved = [
+            f"{bedrock}.anthropic.claude-opus-5-5",
+            f"{bedrock}.deepseek.v3.2",
+            f"{bedrock}.zai.glm-5",
+        ]
 
         models, live = model_sources.resolve_model_sources(
             [source], "copilot", WS, "token", fallbacks={source: saved}

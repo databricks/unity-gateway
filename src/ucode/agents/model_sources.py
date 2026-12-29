@@ -59,6 +59,10 @@ def is_model_source_wildcard(source: str) -> bool:
     return len(parts) in (3, 4) and parts[-1] == "*" and all(p and "*" not in p for p in parts[:-1])
 
 
+def _is_claude_target(model: str) -> bool:
+    return "claude" in model.lower()
+
+
 def _expand_wildcard_source(
     source: str, tool: str, workspace: str, token: str
 ) -> tuple[list[str], str | None]:
@@ -110,9 +114,15 @@ def resolve_model_sources(
                 targets, reason = [], str(exc)
             if targets:
                 if reason:
-                    # Keep what the last configure listed, so a passing failure isn't saved as
-                    # the next fallback without the models it hid.
-                    kept = (fallbacks or {}).get(source) or []
+                    # Only a Bedrock service's Claude or other-model listing can fail while the
+                    # other lists models, so the models listed come from the half that worked.
+                    # The failed half keeps what the last configure listed for it.
+                    listed_halves = {_is_claude_target(target) for target in targets}
+                    kept = [
+                        model
+                        for model in (fallbacks or {}).get(source) or []
+                        if _is_claude_target(model) not in listed_halves
+                    ]
                     targets = list(dict.fromkeys([*targets, *kept]))
                     print_warning(
                         f"Some models of {source} may be missing: {reason}."

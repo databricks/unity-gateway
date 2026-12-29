@@ -5801,6 +5801,8 @@ def list_codex_schema_models(
     return _codex_listing(workspace, token, CodexCatalogSource.PARENT_SCHEMA, schema)
 
 
+_ProviderListing = tuple[list[str], str | None]
+
 # Agents whose providers speak both the Anthropic and the OpenAI APIs, so they list every model
 # of a Bedrock service rather than one API's.
 EVERY_API_PROVIDER_LISTING_TOOLS = frozenset({"copilot", "vscode"})
@@ -5825,19 +5827,23 @@ def list_provider_service_models(
     """
 
     if every_api and provider_type in BEDROCK_PROVIDER_TYPES:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            claude_listing = pool.submit(
-                list_anthropic_provider_models, workspace, token, service_name
-            )
-            others_listing = pool.submit(
+        listings: list[Callable[[], _ProviderListing]] = [
+            functools.partial(list_anthropic_provider_models, workspace, token, service_name),
+            functools.partial(
                 list_codex_provider_models,
                 workspace,
                 token,
                 service_name,
                 missing_route_is_empty=True,
-            )
-            claude, claude_reason = claude_listing.result()
-            others, others_reason = others_listing.result()
+            ),
+        ]
+        # Each listing runs in a copy of this context, so metrics and request headers carry over.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(contextvars.copy_context().run, listing) for listing in listings]
+            # Context.run's result type doesn't reach the Future, so restore it here.
+            (claude, claude_reason), (others, others_reason) = [
+                cast("_ProviderListing", job.result()) for job in jobs
+            ]
         reasons = [
             f"{api} listing: {reason}"
             for api, reason in (("Claude", claude_reason), ("other models'", others_reason))

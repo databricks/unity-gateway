@@ -2334,6 +2334,26 @@ class TestListProviderServiceModels:
         assert "HTTP 403" in reason
         assert "HTTP 503" not in reason
 
+    def test_every_api_listings_see_the_callers_context(self, monkeypatch):
+        import contextvars
+
+        marker = contextvars.ContextVar("marker", default=None)
+        seen = []
+
+        def listing(*a, **k):
+            seen.append(marker.get())
+            return [], None
+
+        monkeypatch.setattr(db_mod, "list_anthropic_provider_models", listing)
+        monkeypatch.setattr(db_mod, "list_codex_provider_models", listing)
+        marker.set("launch")
+
+        db_mod.list_provider_service_models(
+            WS, "token", "main.a.b", "amazon_bedrock", every_api=True
+        )
+
+        assert seen == ["launch", "launch"]
+
     def test_every_api_treats_a_missing_codex_route_as_no_other_models(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
