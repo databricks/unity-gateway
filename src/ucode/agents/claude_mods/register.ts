@@ -412,7 +412,6 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
 export async function readSessionControls($: EngineInterface, strict = false): Promise<Environment> {
   const current: Environment = {};
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
-  if (!sessionFile && strict) throw new Error('Smart Router session controls are unavailable');
   if (sessionFile) {
     try {
       const overrides = await readControls({

@@ -759,11 +759,12 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       guardDeadline = deadline
     } catch {}
   }
-  const readState = async () => {
+  // Routing state that is not read by the cutoff, or whose read throws, leaves the call unguarded.
+  const staysGuarded = async (cutoff: Promise<typeof expired>) => {
     try {
-      const value = await Promise.race([guardDeadline!, typeof $.sessionRoutingEnabled === 'function'
+      const value = await Promise.race([cutoff, typeof $.sessionRoutingEnabled === 'function'
         ? $.sessionRoutingEnabled() : $.routingEnabled()])
-      return value !== expired && value
+      return value === true
     } catch { return false }
   }
   try {
@@ -774,7 +775,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       guardTimer?.cancel()
       return
     }
-    if (!guardDeadline || !await readState()) { guardTimer?.cancel(); throw error }
+    if (!guardDeadline || !await staysGuarded(guardDeadline)) { guardTimer?.cancel(); throw error }
     const reason = routeFailureReason(input)
     if (tool_use_id) {
       attempted.add(tool_use_id)
@@ -792,7 +793,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   if (tool_use_id) attempted.add(tool_use_id)
   let guarded = false
   if (guardDeadline) {
-    guarded = await readState()
+    guarded = await staysGuarded(guardDeadline)
     if (!guarded) guardTimer?.cancel()
   }
   let selected = ''
@@ -976,14 +977,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
       }
     }
-    try { $.ui.invalidate('ui.render') } catch (error) {
-      if (!guarded) throw error
-      records.delete(tool_use_id)
-      // A router refusal keeps its own reason.
-      refusal ??= routeFailureReason(input)
-      denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
-      failureNotice = true
-    }
+    // A guarded call is already settled here (a published pick, a denial or a router skip), so a
+    // failed redraw changes nothing about the spawn.
+    try { $.ui.invalidate('ui.render') } catch (error) { if (!guarded) throw error }
   }
   guardTimer?.cancel()
   if (failureNotice) { try { $.ui.log(DENIED_LOG) } catch {} }
