@@ -119,6 +119,18 @@ test('a clock lost after the start keeps an on-time guarded pick', async () => {
     .toEqual({ result: 'launched' });
 });
 
+for (const during of ['readTask', 'the record clock read'] as const) test(`a cutoff during ${during} denies a guarded pick and records nothing`, async () => {
+  let cutoff = () => {}, reads = -Infinity, child: any = {}; const hook = toolHook(), id = `cutoff-${during}`;
+  const engine = { ...baseEngine(), env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+    fs: { read: async (path: string) => path.includes('orchestrator-task-') ? (cutoff(), 'inspect') : '{}', exists: async () => true },
+    process: { run: async () => { reads = 0; return { ...PICK, stdout: JSON.stringify({ model: 'sonnet', rationale: '', ...(during === 'readTask' ? { prompt: 'brief' } : {}) }) }; } },
+    // The second clock read after the reply is the record's own, once `late` has cleared the pick.
+    clock: { now: () => { if (++reads === 2 && during !== 'readTask') cutoff(); return 0; }, every: () => ({ cancel() {} }), after: (ms: number, fire: () => void) => { if (ms === routingModule.SPAWN_ROUTE_BUDGET_MS) cutoff = fire; return { cancel() {} }; } },
+  };
+  expect(await hook(engine, { tool: 'Agent', tool_use_id: id, prompt: 'inspect' }, async () => ({ result: 'launched' }))).toEqual({ deny: incident.router_reason });
+  await hook.spawn(engine, { tool_use_id: id, parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } }, async (input: any) => { child = input; return { agentId: 'c' }; }).catch(() => {}); expect(child.model).not.toBe('sonnet');
+});
+
 test('a failed redraw does not deny a guarded spawn', async () => {
   let redraws = 0;
   const engine = { ...baseEngine(),

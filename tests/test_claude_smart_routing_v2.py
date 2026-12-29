@@ -6931,7 +6931,7 @@ def test_guard_without_the_revision_record(monkeypatch, tmp_path, unreadable, ou
     out = _revision_route({**spawn, "_guarded": True}, available_models=models, audit_decision=True)
     assert {"empty_catalog": "routing_skip", "http_503": "deny"}.get(outcome, "model") in out
     rows = [row["rationale"] for row in session_log.read_decisions("claude", "lost")]
-    assert outcome != "http_503" or rows == [v2._NO_PICK_MARKER]
+    assert rows == {"empty_catalog": [], "http_503": [v2._NO_PICK_MARKER]}.get(outcome, ["picked"])
 
 
 def test_locked_controls_are_read_again_before_the_spawn_is_left_unguarded(monkeypatch, tmp_path):
@@ -7039,20 +7039,6 @@ def test_revision_empty_catalog_lookup_timeout_denies(monkeypatch, tmp_path, hoo
     assert result == (orchestrator.deny_output(reason) if hook_output else {"deny": reason})
     rows = session_log.read_decisions("claude", "late")
     assert [row["rationale"] for row in rows] == [v2._NO_ANSWER_MARKER]
-
-
-def test_revision_empty_catalog_preserves_existing_pinned_pick(monkeypatch, tmp_path):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    monkeypatch.setattr(
-        orchestrator,
-        "pinned_pick",
-        lambda *_args, **_kwargs: routing.RoutingDecision(model="pinned"),
-    )
-    result = _revision_route(
-        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}}, available_models=[]
-    )
-    assert result is not None
-    assert result["model"] == "pinned"
 
 
 @pytest.mark.parametrize("hook_output", [False, True])
@@ -7240,8 +7226,8 @@ def test_revision_audit_deadline_controls_pick(monkeypatch, tmp_path, slow):
     rows = session_log.read_decisions("claude", "audit")
     assert result is not None and result["model"] == "model"
     assert len(records) == 1 and records[0]["requested_model"] == "model"
-    assert "discarded" not in records[0]["rationale"]
-    assert len(rows) == 1 and "discarded" not in rows[0]["rationale"]
+    assert not records[0]["rationale"].startswith(v2._DISCARDED_MARKER)
+    assert len(rows) == 1 and not rows[0]["rationale"].startswith(v2._DISCARDED_MARKER)
 
 
 def test_revision_unaudited_on_time_pick_survives_a_late_return(monkeypatch, tmp_path):

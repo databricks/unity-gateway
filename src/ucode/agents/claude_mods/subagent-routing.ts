@@ -929,9 +929,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     if (route && guarded) {
       try {
         const task = typeof route.prompt === 'string' ? await Promise.race([guardDeadline!, $.readTask()]) : undefined
-        if (task === expired) throw new Error('Routing released at the cutoff')
+        if (cutoffPassed) throw new Error('Routing released at the cutoff')
         const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, task) : undefined
-        // Published only once the brief is ready, so no card shows a pick the catch below denies.
+        // Published only once the brief is ready and past the last await, so a cutoff during the reads denies.
         records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
       } catch {
         refusal = routeFailureReason(input)
