@@ -569,7 +569,7 @@ audit; that event can omit its model. Existing records are not backfilled.
 
 ## Savings estimate
 
-Savings accounting is available in every smart-routed session. The
+Savings accounting is enabled by default in smart-routed Claude sessions. The
 `subagent_orch_savings_v0_blind_subagent_model` preset uses blinded subagent routing
 and orchestration; its v1 variant adds the router policy layer.
 `subagent_auto_savings_v0_claude_only` enables Auto for Claude and leaves Codex unrouted;

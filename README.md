@@ -1300,8 +1300,8 @@ In Claude, `/smart-router usage` shows costs, savings and the request log; `/usa
 keeps Claude's original screen. Codex shows the estimate in the existing Smart
 Router footer and offers the same report through `$smart-router usage`. The Codex
 report covers completed turns and excludes its own command. Both use accepted
-token usage and cached endpoint prices. Savings accounting is available in every
-smart-routed session, regardless of the selected preset.
+token usage and cached endpoint prices. Savings accounting is enabled by default wherever supported, regardless of
+the selected routing preset.
 
 Each Claude launch has its own controls and price files, removed on normal exit.
 Usage totals persist per workspace and native session for `ug claude --resume`.

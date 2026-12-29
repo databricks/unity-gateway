@@ -252,7 +252,7 @@ Manual model selection turns session routing off through the existing feedback c
 
 Claude Auto is enabled by `subagent_auto_v0`, `subagent_auto_savings_v0`, the legacy
 `subagent_auto_v0_claude_only`, or `subagent_auto_savings_v0_claude_only`. The Claude-only
-versions leave Codex routing off. Savings accounting is available for all routed sessions.
+versions leave Codex routing off. Savings accounting is enabled by default in supported routed sessions.
 `ENABLE_SMART_ROUTER_AUTO_MODE` is an internal derived flag: that version sets it to
 `"1"` for Claude, and the shared Auto versions also set it for Codex. Other versions set
 it to `"0"`. Setting the flag directly,
