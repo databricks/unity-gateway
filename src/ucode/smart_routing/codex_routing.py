@@ -359,14 +359,39 @@ def record_session_start(payload: dict[str, Any]) -> None:
     routing.record_session_start(CANARY_PATH, payload)
 
 
-def record_subagent_start(payload: dict[str, Any]) -> dict[str, Any]:
+def record_subagent_start(payload: dict[str, Any], *, claim_notice: bool = True) -> dict[str, Any]:
     """Append the model Codex actually selected for a routed subagent."""
-    return routing.record_subagent_start(DECISIONS_PATH, AUDIT_PATH, payload)
+    return routing.record_subagent_start(
+        DECISIONS_PATH, AUDIT_PATH, payload, claim_notice=claim_notice
+    )
+
+
+def record_subagent_result(payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not is_spawn_agent_tool(payload.get("tool_name")):
+        return None
+    return routing.record_subagent_result(DECISIONS_PATH, AUDIT_PATH, payload)
+
+
+def record_subagent_hook_output(
+    event: str, payload: dict[str, Any], environment: Mapping[str, str]
+) -> dict[str, str] | None:
+    from ucode.smart_routing.config import subagent_model_visible
+
+    record = (
+        record_subagent_start(payload)
+        if event == "record-subagent"
+        else record_subagent_result(payload)
+    )
+    return routing.subagent_hook_output(
+        record, agent_name="Codex", show_model=subagent_model_visible(environment)
+    )
 
 
 def clear_routing_artifacts() -> None:
-    """Remove ucode-owned routing canary and audit files."""
-    routing.clear_artifacts((CANARY_PATH, AUDIT_PATH, DECISIONS_PATH))
+    """Remove ucode-owned routing canary, audit, lock, and decision files."""
+    routing.clear_artifacts(
+        (CANARY_PATH, AUDIT_PATH, routing.audit_lock_path(AUDIT_PATH), DECISIONS_PATH)
+    )
 
 
 def catalog_is_bundled(*, provider: str | None, model_location: str | None) -> bool:

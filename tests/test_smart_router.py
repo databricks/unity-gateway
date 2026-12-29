@@ -469,7 +469,7 @@ def test_record_session_root_model_clears_when_the_orchestrator_is_off(tmp_path,
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_subagent_audit_mismatch_is_silent(monkeypatch, caplog, agent):
-    caplog.set_level("DEBUG", logger="ucode.cli")
+    caplog.set_level("DEBUG", logger="ucode")
     audit = Mock(
         return_value={
             "matches_router_decision": False,

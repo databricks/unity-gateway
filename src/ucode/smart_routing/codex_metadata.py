@@ -43,6 +43,26 @@ def stamp_spawn(payload: dict, enabled: bool, output: dict | None = None) -> dic
     return result
 
 
+def native_subagent_start(params: dict) -> dict | None:
+    """Keep the native v2 activity's call, child and model attribution together."""
+    item = params.get("item")
+    if (
+        not isinstance(item, dict)
+        or item.get("type") != "subAgentActivity"
+        or item.get("kind") != "started"
+    ):
+        return None
+    fields = {
+        "session_id": params.get("threadId"),
+        "tool_use_id": item.get("id"),
+        "agent_id": item.get("agentThreadId"),
+        "model": item.get("model"),
+    }
+    return {
+        key: value if isinstance(value, str) and value else None for key, value in fields.items()
+    }
+
+
 class RoutingMetadata:
     def __init__(self, controls: Path, log: Callable[[str], None]):
         self.controls = controls

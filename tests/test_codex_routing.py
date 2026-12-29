@@ -570,6 +570,7 @@ def test_decision_is_reconciled_with_actual_subagent_model(tmp_path, monkeypatch
     codex_routing.route_pre_tool_use(
         {
             "session_id": "s1",
+            "tool_use_id": "call-1",
             "tool_name": "collaborationspawn_agent",
             "tool_input": {"task_name": "glm-task", "message": "encrypted"},
         },
@@ -578,8 +579,17 @@ def test_decision_is_reconciled_with_actual_subagent_model(tmp_path, monkeypatch
         available_models=["system.ai.gpt-5-6-luna", "system.ai.gpt-5-6-sol"],
         audit_decision=True,
     )
-    record = codex_routing.record_subagent_start(
-        {"session_id": "s1", "agent_id": "a1", "model": "gpt-5.6-luna"}
+    codex_routing.record_subagent_start(
+        {"session_id": "a1", "agent_id": "a1", "model": "gpt-5.6-luna"}
+    )
+    record = codex_routing.record_subagent_result(
+        {
+            "session_id": "s1",
+            "tool_use_id": "call-1",
+            "tool_name": "collaborationspawn_agent",
+            "hook_event_name": "PostToolUse",
+            "tool_response": json.dumps({"agent_id": "a1"}),
+        }
     )
 
     assert record["router_model"] == "system.ai.gpt-5-6-luna"

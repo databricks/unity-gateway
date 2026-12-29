@@ -277,7 +277,7 @@ def test_decision_is_reconciled_with_actual_subagent_model(
     )
     routing.write_decision_record(
         decisions,
-        {"session_id": "s1"},
+        {"session_id": "s1", "tool_use_id": "call-1"},
         task,
         decision,
         decision.model,
@@ -296,8 +296,17 @@ def test_decision_is_reconciled_with_actual_subagent_model(
     assert saved["rationale"] == decision.rationale
     assert saved["raw_rationale"] == decision.raw_rationale
 
-    record = claude_routing.record_subagent_start(
+    claude_routing.record_subagent_start(
         {"session_id": "s1", "agent_id": "a1", "model": "system.ai.claude-opus-4-8"}
+    )
+    record = claude_routing.record_subagent_result(
+        {
+            "session_id": "s1",
+            "tool_use_id": "call-1",
+            "tool_name": "Agent",
+            "hook_event_name": "PostToolUse",
+            "tool_response": {"agentId": "a1", "resolvedModel": "system.ai.claude-opus-4-8"},
+        }
     )
 
     assert record["router_model"] == "system.ai.claude-opus-4-8"
@@ -307,8 +316,7 @@ def test_decision_is_reconciled_with_actual_subagent_model(
 
 def test_subagent_start_without_model_reports_unknown_not_mismatch(tmp_path, monkeypatch):
     # Claude Code's SubagentStart event does not include the subagent's model,
-    # so reconciliation can't verify the match — record None (unknown) rather
-    # than a false mismatch. The PreToolUse hook already injected the model.
+    # so the start alone cannot identify or verify the routed decision.
     decisions = tmp_path / "decisions.jsonl"
     audit = tmp_path / "audit.jsonl"
     monkeypatch.setattr(claude_routing, "DECISIONS_PATH", decisions)
@@ -320,8 +328,126 @@ def test_subagent_start_without_model_reports_unknown_not_mismatch(tmp_path, mon
         {"session_id": "s2", "agent_id": "a2", "model": None}
     )
 
-    assert record["requested_model"] == "system.ai.claude-sonnet-5"
-    assert record["matches_router_decision"] is None
+    assert "decision_id" not in record
+    assert record.get("matches_router_decision") is None
+
+
+@pytest.mark.parametrize("actual_model", [None, "unknown-model", "same-model"])
+def test_concurrent_starts_without_unique_identity_leave_decisions_unmatched(
+    tmp_path, actual_model
+):
+    decisions = tmp_path / "decisions.jsonl"
+    audit = tmp_path / "audit.jsonl"
+    for name in ("first", "second"):
+        model = "same-model" if actual_model == "same-model" else name + "-model"
+        routing.write_decision_record(
+            decisions,
+            {"session_id": "s1", "tool_use_id": name},
+            name,
+            routing.RoutingDecision(model=model),
+            model,
+        )
+
+    for name in ("second", "first"):
+        record = routing.record_subagent_start(
+            decisions, audit, {"session_id": "s1", "agent_id": name, "model": actual_model}
+        )
+        assert "decision_id" not in record
+        assert record["agent_id"] == name
+        assert record["model"] == actual_model
+        # An unidentified start may be unrouted; it cannot prove a routing failure.
+        assert record.get("matches_router_decision") is None
+
+    saved = [json.loads(line) for line in audit.read_text().splitlines()]
+    assert [row["agent_id"] for row in saved] == ["second", "first"]
+    assert all(row["model"] == actual_model and "decision_id" not in row for row in saved)
+
+    # Unidentified starts must leave both decisions available for their own children.
+    by_tool = {
+        row["tool_use_id"]: row["decision_id"]
+        for row in map(json.loads, decisions.read_text().splitlines())
+    }
+    for name in ("second", "first"):
+        model = "same-model" if actual_model == "same-model" else name + "-model"
+        record = routing.record_subagent_start(
+            decisions,
+            audit,
+            {"session_id": "s1", "agent_id": name, "tool_use_id": name, "model": model},
+        )
+        assert record["decision_id"] == by_tool[name]
+        assert record["matches_router_decision"] is True
+
+
+@pytest.mark.parametrize("actual_model", [None, "same-model", "different-model"])
+def test_subagent_start_correlates_exact_tool_id_before_model(tmp_path, actual_model):
+    decisions = tmp_path / "decisions.jsonl"
+    audit = tmp_path / "audit.jsonl"
+    for name in ("first", "second"):
+        routing.write_decision_record(
+            decisions,
+            {"session_id": "s1", "tool_use_id": name},
+            name,
+            routing.RoutingDecision(model="same-model"),
+            "same-model",
+        )
+    by_tool = {
+        row["tool_use_id"]: row for row in map(json.loads, decisions.read_text().splitlines())
+    }
+
+    for name in ("second", "first"):
+        record = routing.record_subagent_start(
+            decisions,
+            audit,
+            {"session_id": "s1", "agent_id": name, "tool_use_id": name, "model": actual_model},
+        )
+        assert record["decision_id"] == by_tool[name]["decision_id"]
+        assert record["matches_router_decision"] is (
+            None if actual_model is None else actual_model == "same-model"
+        )
+
+
+@pytest.mark.parametrize(
+    "decision_identity", [{"tool_use_id": "known"}, {}], ids=["known-id", "no-id"]
+)
+def test_unknown_tool_id_does_not_claim_another_pending_decision(tmp_path, decision_identity):
+    decisions = tmp_path / "decisions.jsonl"
+    audit = tmp_path / "audit.jsonl"
+    routing.write_decision_record(
+        decisions,
+        {"session_id": "s1", **decision_identity},
+        "review",
+        routing.RoutingDecision(model="same-model"),
+        "same-model",
+    )
+
+    record = routing.record_subagent_start(
+        decisions,
+        audit,
+        {"session_id": "s1", "agent_id": "other", "tool_use_id": "unknown", "model": "same-model"},
+    )
+
+    assert "decision_id" not in record
+
+
+def test_legacy_decisions_without_call_ids_do_not_match_by_model(tmp_path):
+    decisions = tmp_path / "decisions.jsonl"
+    audit = tmp_path / "audit.jsonl"
+    for model in ("first-model", "second-model"):
+        routing.write_decision_record(
+            decisions,
+            {"session_id": "s1"},
+            model,
+            routing.RoutingDecision(model=model),
+            model,
+        )
+
+    for model in ("second-model", "first-model"):
+        record = routing.record_subagent_start(
+            decisions, audit, {"session_id": "s1", "model": model}
+        )
+        assert record["model"] == model
+        assert "decision_id" not in record
+        assert record.get("matches_router_decision") is None
 
 
 def test_capped_route_models_prefers_aliased_claude_families_over_the_limit():
