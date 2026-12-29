@@ -1,0 +1,90 @@
+"""Privacy and failure-artifact checks for Copilot app lifecycle evidence."""
+
+import json
+import subprocess
+import time
+from collections import deque
+
+from tests.integration.utils.copilot_app import AppDesktop
+
+
+class ArtifactSession:
+    def __init__(self, path, *, fail_lifecycle=False):
+        self.artifacts = path / "test_ug_configure_copilot_app_adds_databricks_models"
+        self.artifacts.mkdir()
+        self.fail_lifecycle = fail_lifecycle
+
+    def record(self, name, value):
+        if name == "copilot-app-lifecycle.json" and self.fail_lifecycle:
+            raise OSError("artifact unavailable")
+        (self.artifacts / name).write_text(json.dumps(value))
+
+
+class DesktopForArtifactCheck(AppDesktop):
+    def __init__(self, session):
+        self.session = session
+        self.platform = "darwin"
+        self.started = time.monotonic()
+        self.lifecycle = deque(maxlen=128)
+        self.versions = ["1.8.0"]
+        self.launched = []
+        self.actions = []
+
+    def screenshot(self, name):
+        pass
+
+    def _stop(self):
+        pass
+
+
+def test_ax_failure_metadata_reaches_artifact_without_private_labels(tmp_path):
+    desktop = DesktopForArtifactCheck(ArtifactSession(tmp_path))
+    desktop._observe("launch", pid=123, app_version="1.8.0")
+    result = subprocess.CompletedProcess(
+        [],
+        0,
+        stdout="private user label",
+        stderr=(
+            'AX diagnostics: {"ax_trusted": true, "windowserver_windows": 0, '
+            '"private": "private account name"}\n'
+            "AX error: private app contents\n"
+        ),
+    )
+    desktop._observe_mac_tree(time.monotonic(), 123, result, None)
+    desktop.__exit__(AssertionError, AssertionError("original failure"), None)
+
+    artifact = (desktop.session.artifacts / "copilot-app-lifecycle.json").read_text()
+    evidence = json.loads(artifact)
+    assert "private" not in artifact
+    assert evidence["test_id"] == desktop.session.artifacts.name
+    assert evidence["app_version"] == "1.8.0"
+    assert [event["event"] for event in evidence["events"]] == ["launch", "tree", "exit"]
+    tree = evidence["events"][1]
+    assert tree["pid"] == 123
+    assert tree["helper_returncode"] == 0
+    assert tree["ax_trusted"] is True
+    assert tree["windowserver_windows"] == 0
+    assert tree["windowserver_onscreen_windows"] is None
+    assert tree["ax_error_count"] == 1
+    assert evidence["events"][-1]["error_type"] == "AssertionError"
+
+
+def test_artifact_write_failure_does_not_replace_original_failure(tmp_path):
+    desktop = DesktopForArtifactCheck(ArtifactSession(tmp_path, fail_lifecycle=True))
+    try:
+        raise AssertionError("original failure")
+    except AssertionError as error:
+        assert desktop.__exit__(type(error), error, error.__traceback__) is None
+        assert str(error) == "original failure"
+
+
+def test_malformed_ax_metadata_is_recorded_without_raw_stderr(tmp_path):
+    desktop = DesktopForArtifactCheck(ArtifactSession(tmp_path))
+    result = subprocess.CompletedProcess([], 1, stdout="", stderr="AX diagnostics: private value")
+    desktop._observe_mac_tree(time.monotonic(), 321, result, None)
+    desktop.__exit__(AssertionError, AssertionError("original failure"), None)
+    artifact = (desktop.session.artifacts / "copilot-app-lifecycle.json").read_text()
+    assert "private value" not in artifact
+    tree = json.loads(artifact)["events"][0]
+    assert tree["metadata_invalid"] is True
+    assert tree["helper_returncode"] == 1
