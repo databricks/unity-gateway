@@ -351,10 +351,14 @@ lock for relayed and tracing setups). On Windows, Codex writes native requiremen
 config. ug keeps its own providers and model out of those files. When the managed config lists
 models, ug also writes each `provider.databricks-*` entry's `whitelist` there (the listed models
 for that provider, or an empty list when none is listed; when the list names only models the agent
-can't serve, every provider gets an empty list; when the list is a whole model provider service's
-`<service>.*`, the providers that serve it get none, so its new models stay usable), so developers
-can't use other Databricks models through ug's Databricks providers (note: OpenCode v2 ignores `provider.*.whitelist`, while OpenCode
-v1 and Kilo enforce it). ug removes these keys once the workspace stops enabling the agent or drops
+can't serve, every provider gets an empty list), so developers can't use other Databricks models
+through ug's Databricks providers (note: OpenCode v2 ignores `provider.*.whitelist`, while OpenCode
+v1 and Kilo enforce it). Under a `model_provider_service`, a list that names the service's models
+gives exactly those ids to `databricks-anthropic`, `databricks-openai` and `databricks-oss`, the
+providers a provider launch uses, and `databricks-google` and `databricks-grok` get empty lists.
+When the list allows the whole service (`<service>.*`), those three providers get no `whitelist`,
+since a list of ids can't name models the service adds later: the gateway's permissions decide
+which of the service's models a developer can call. ug removes these keys once the workspace stops enabling the agent or drops
 the list. `ug configure --global` writes those files too. Reconfigure refreshes
 these settings, preserves unrelated settings, and drops values the admin removed; `ug revert`
 removes them. Machines already provisioned with `--global` continue to use their installed policy;

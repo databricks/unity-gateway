@@ -85,7 +85,7 @@ from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ui import print_warning_err, spinner
 from ucode.workspace import workspace_headers
 
-from .args import LaunchOptions, explicit_model_arg_value
+from .args import LaunchOptions, explicit_model_arg_value, with_model_arg
 from .opencode_family import parse_version
 from .provider_models import PI_THINKING_SUFFIX
 from .request_tags import request_tags_header_value
@@ -564,18 +564,8 @@ def _select_provider_service_model(
         level = PI_THINKING_SUFFIX.search(value)
         return selector + level.group() if level else selector
 
-    rewritten: list[str] = []
-    args = iter(tool_args)
-    for arg in args:
-        if arg == "--":
-            return [*rewritten, arg, *args]
-        if arg == "--model" and (value := next(args, None)) is not None:
-            rewritten += [arg, value if value.startswith("-") else full_name(value)]
-        elif arg.startswith("--model="):
-            rewritten += ["--model", full_name(arg.partition("=")[2])]
-        else:
-            rewritten.append(arg)
-    return rewritten
+    model = explicit_model_arg_value(tool_args)
+    return tool_args if model is None else with_model_arg(tool_args, full_name(model))
 
 
 def build_runtime_env(token: str) -> dict[str, str]:

@@ -825,6 +825,8 @@ class TestProviderService:
             (["--model", f"{CLAUDE}:low"], CLAUDE, ["--model", f"databricks-claude/{CLAUDE}:low"]),
             (["--model", "sonnet:high"], CLAUDE, ["--model", f"databricks-claude/{CLAUDE}:high"]),
             ([f"--model=databricks-chat/{CHAT}"], CHAT, ["--model", f"databricks-chat/{CHAT}"]),
+            (["-m", CHAT, "-p", "hi"], CHAT, ["-p", "hi", "--model", f"databricks-chat/{CHAT}"]),
+            ([f"-m{CLAUDE}:low"], CLAUDE, ["--model", f"databricks-claude/{CLAUDE}:low"]),
             (["-p", "--", "--model", "x"], CHAT, ["-p", "--", "--model", "x"]),
             (["-p", "hi", "--model"], CHAT, ["-p", "hi", "--model"]),
         ],

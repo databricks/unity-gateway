@@ -7493,6 +7493,31 @@ class TestAutoConfigureOnFirstRun:
 
         mock_configure.assert_called_once_with("claude", MINIMAL_STATE, provider=expected_provider)
 
+    @pytest.mark.parametrize("provider", [None, "main.default.other"])
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_auto_configure_uses_the_managed_provider_service(self, tool, provider):
+        managed = {
+            "enabled_agents": {
+                tool: {"model_config": {"model_provider_service": "main.default.mps"}}
+            }
+        }
+        with (
+            patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+            patch("ucode.cli.configure_shared_state", return_value=MINIMAL_STATE),
+            patch(
+                "ucode.cli._fetch_managed_config",
+                return_value=ManagedConfigResult(managed, False),
+            ),
+            # The workspace has no Databricks models for the agent, only the admin's service.
+            patch("ucode.agents.check_gateway_endpoint", return_value=False),
+            patch("ucode.agents._configure_one", side_effect=lambda t, s, *a, **k: s) as one,
+            patch("ucode.agents.save_state"),
+            patch("ucode.cli._print_first_run_summary"),
+        ):
+            cli_mod._auto_configure_tool(tool, provider=provider)
+
+        assert one.call_args.args[2] == "main.default.mps"
+
     def test_skipped_when_already_configured(self):
         """Auto-configure is skipped when workspace and tool are already set up."""
         with (
@@ -9139,6 +9164,31 @@ class TestConfigureAgentsSelection:
         install_ai_tools.assert_called_once_with(
             ["copilot"], state, force_refresh=not apply_managed
         )
+
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_single_agent_configure_takes_the_managed_provider_service(self, monkeypatch, tool):
+        state = dict(MINIMAL_STATE)
+        managed = {
+            "enabled_agents": {
+                tool: {"model_config": {"model_provider_service": "main.default.mps"}}
+            }
+        }
+        monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
+        monkeypatch.setattr(cli_mod, "_read_policy_for_other_agent", lambda *a: (managed, False))
+        providers = []
+
+        def configure(tool_, configured, **kwargs):
+            providers.append(cli_mod.get_provider_service(configured, tool_))
+            return configured
+
+        monkeypatch.setattr(cli_mod, "configure_single_tool", configure)
+        monkeypatch.setattr(cli_mod, "_configure_managed_mcp_servers", lambda *_a: None)
+        monkeypatch.setattr(cli_mod, "_configure_managed_skills", lambda *_a: False)
+        monkeypatch.setattr(cli_mod, "install_databricks_ai_tools_for_agents", lambda *a, **k: None)
+
+        cli_mod._setup_single_agent([("https://w.com", None)], tool, apply_managed=True)
+
+        assert providers == ["main.default.mps"]
 
     def test_single_codex_switch_reconciles_managed_mcps_before_restoring_saved_entries(
         self, monkeypatch

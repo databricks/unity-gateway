@@ -80,8 +80,9 @@ def model_api(
 ) -> tuple[str | None, str | None]:
     """The API to call ``model`` on, or None and why it can't be used.
 
-    ``declared`` is the APIs the service lists for the model. The name decides first, because a
-    service can list an API its provider rejects and leave out one that works."""
+    ``declared`` is the APIs the service lists for the model. Among those, the name decides, because
+    a service can list an API its provider rejects for the model. When the service lists APIs that
+    leave out the name's, or the name says nothing, one of the listed APIs is used."""
     declared = tuple(declared)
     usable = [api for api, types in _API_TYPES.items() if set(types) & set(declared)]
     name = bare_model_name(model)
@@ -91,16 +92,23 @@ def model_api(
         return None, "it isn't a chat model"
     if declared and not usable:
         return None, f"it isn't a chat model (it serves {', '.join(declared)})"
-    if "claude" in name:
-        return MESSAGES, None
-    if (name.startswith("gpt-") and "gpt-oss" not in name) or _O_SERIES_PATTERN.match(name):
-        return RESPONSES, None
-    if provider_type == ANTHROPIC_PROVIDER_TYPE:
-        return MESSAGES, None
+    by_name = _api_by_name(name, provider_type)
+    if by_name is not None and (not usable or by_name in usable):
+        return by_name, None
     for api in (CHAT, RESPONSES, MESSAGES):
         if api in usable:
             return api, None
     return CHAT, None
+
+
+def _api_by_name(name: str, provider_type: str) -> str | None:
+    if "claude" in name:
+        return MESSAGES
+    if (name.startswith("gpt-") and "gpt-oss" not in name) or _O_SERIES_PATTERN.match(name):
+        return RESPONSES
+    if provider_type == ANTHROPIC_PROVIDER_TYPE:
+        return MESSAGES
+    return None
 
 
 def provider_model_ids(listed: Iterable[str], service_name: str) -> list[str]:

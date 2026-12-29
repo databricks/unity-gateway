@@ -1453,10 +1453,18 @@ def _setup_single_agent(
             state = resolve_state(managed, state, tool)
             if not managed_provider_service(managed, tool):
                 parent_schema = managed_unity_catalog_location(managed, tool)
-    elif apply_managed and tool in PROVIDER_BUCKET_TOOLS and managed is not None:
+    elif (
+        apply_managed
+        and managed is not None
+        and (
+            tool in PROVIDER_BUCKET_TOOLS
+            or (tool in PROVIDER_MODELS_TOOLS and managed_provider_service(managed, tool))
+        )
+    ):
         # Kilo and OpenCode's machine-wide allow-lists and provider buckets come from the resolved
         # managed state. Skipping this would hand the writer no list, and the write would withdraw
-        # the allow-list an earlier bare configure installed.
+        # the allow-list an earlier bare configure installed. Pi takes the admin's provider service
+        # from it.
         managed, live_expansions = _expand_managed_model_sources(managed, state, tool)
         state = resolve_state(managed, state, tool)
     _reject_managed_model_source(managed, model_location=model_location, provider=provider)
@@ -4626,12 +4634,18 @@ def _auto_configure_tool(
     service that can't list its models needs.
     """
     state = _first_run_workspace(tool, custom_oauth)
-    # A managed config rejects --provider later in the launch; resolving it here would replace that
-    # error with a lookup failure.
-    if provider is not None:
+    managed = None
+    if provider is not None or tool in PROVIDER_MODELS_TOOLS:
         managed, _ = _fetch_managed_config(state)
-        if managed is not None:
-            provider = None
+    if managed is not None:
+        # A managed config rejects --provider later in the launch; resolving it here would replace
+        # that error with a lookup failure.
+        provider = None
+        if tool in PROVIDER_MODELS_TOOLS and managed_provider_service(managed, tool):
+            # The launch uses the admin's provider service, which a workspace without Databricks
+            # models for the agent must also be configured with.
+            managed, _ = _expand_managed_model_sources(managed, state, tool)
+            state = resolve_state(managed, state, tool)
 
     model_kwargs = {"requested_model": requested_model} if requested_model else {}
     state = configure_single_tool(tool, state, provider=provider, **model_kwargs)
@@ -5454,7 +5468,7 @@ def _launch_tool(
         # Pi takes `--model` itself, so it is always in ctx.args. A forwarded `--model` wins, as it
         # does when the agent starts.
         requested_provider_model = (
-            explicit_model_arg_value(ctx.args) or model if tool in PROVIDER_MODELS_TOOLS else None
+            (explicit_model_arg_value(ctx.args) or model) if tool in PROVIDER_MODELS_TOOLS else None
         )
         # `--model` is exposed by the claude and gemini launch commands. Under a provider it selects
         # which of the service's targets/tiers to launch on, rather than being rejected — see the

@@ -103,6 +103,18 @@ def test_the_name_decides_the_api(model, api):
 
 
 @pytest.mark.parametrize(
+    ("model", "declared", "api"),
+    [
+        ("gpt-6-luna", ("openai/v1/chat/completions",), CHAT),
+        ("claude-sonnet-5-5", ("openai/v1/chat/completions",), CHAT),
+        ("gpt-6-luna", ("openai/v1/chat/completions", "openai/v1/responses"), RESPONSES),
+    ],
+)
+def test_the_name_picks_only_among_the_declared_apis(model, declared, api):
+    assert model_api(model, declared, provider_type="microsoft_foundry") == (api, None)
+
+
+@pytest.mark.parametrize(
     ("declared", "provider_type", "api"),
     [
         ((), "microsoft_foundry", CHAT),
