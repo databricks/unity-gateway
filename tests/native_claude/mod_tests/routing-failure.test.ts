@@ -447,6 +447,7 @@ for (const kind of ['helper-failure', 'late-pick'] as const) {
 }
 
 for (const state of ['environment-unreadable', 'file-off-environment-unreadable', 'file-unreadable'] as const) {
+  // An unreadable control read stays guarded under the fail-closed revision; a session-file OFF does not.
   test(`gated failure respects ${state}`, async () => {
     const logs: string[] = [];
     const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
@@ -466,8 +467,10 @@ for (const state of ['environment-unreadable', 'file-off-environment-unreadable'
       ui: { invalidate() {}, log: (text: string) => logs.push(text) },
     };
     const result = await hook(engine, { tool: 'Agent', tool_use_id: state, prompt: 'inspect' }, async () => ({ result: 'launched' }));
-    expect(result).toEqual({ result: 'launched' });
-    expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
+    const off = state === 'file-off-environment-unreadable';
+    expect(result).toEqual(off ? { result: 'launched' } : { deny: incident.router_reason });
+    expect(logs).toEqual([off ? 'Smart Router could not route this subagent; using its original settings.'
+      : 'Smart Router could not route this subagent; the spawn was denied.']);
   });
 }
 
@@ -505,7 +508,7 @@ test('native launch honors session-file OFF while environment stays on', {
   expect(logs).toContain('Smart Router could not route this subagent; using its original settings.');
 });
 
-for (const state of ['environment', 'session-control']) for (const path of ['tool', 'stream']) test(`a stalled ${state} read releases the ${path} spawn at the cutoff`, async () => {
+for (const state of ['environment', 'session-control']) for (const path of ['tool', 'stream']) test(`a stalled ${state} read keeps the ${path} spawn guarded and denies it at the cutoff`, async () => {
   let now = 0;
   let releaseRead!: (value: string) => void;
   let timer: (() => void) | undefined;
@@ -529,7 +532,7 @@ for (const state of ['environment', 'session-control']) for (const path of ['too
     expect(timer).toBeDefined();
     now = 10001;
     timer!();
-    expect(await call).toEqual({ result: 'launched' });
+    expect(await call).toEqual({ deny: incident.router_reason });
   } finally { releaseRead('{}'); await call; }
 });
 

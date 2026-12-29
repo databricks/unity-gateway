@@ -756,12 +756,14 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       guardDeadline = deadline
     } catch {}
   }
+  // Under the fail-closed revision a control read that fails or misses the cutoff stays guarded;
+  // only a definite OFF (or invalid session-file values) lifts the guard.
   const readState = async () => {
     try {
       const value = await Promise.race([guardDeadline!, typeof $.sessionRoutingEnabled === 'function'
         ? $.sessionRoutingEnabled() : $.routingEnabled()])
-      return value !== expired && value
-    } catch { return false }
+      return value === expired || value
+    } catch { return true }
   }
   try {
     await routing.waitForRoot?.($)
