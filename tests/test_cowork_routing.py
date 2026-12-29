@@ -2422,4 +2422,4 @@ def test_an_over_cap_workflow_reaches_cowork_as_a_pointer_to_its_skill(
     assert str(skill / "SKILL.claude.md") in text
     assert cowork_routing.ORCHESTRATOR_NOTE in text
     assert "`ug-smart-router:<role>`; here they are `ug:<role>`" in text
-    assert "Spawn ug-smart-router:worker" not in text
+    assert "Spawn ug:worker" not in text
