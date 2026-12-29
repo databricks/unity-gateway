@@ -1,32 +1,39 @@
 name: pi-model-compatibility
-run-name: Pi model compatibility · ${{ inputs.request_id || github.run_id }}
+run-name: Bedrock provider listing check · ${{ inputs.request_id || github.run_id }}
 
-# Tests `ug pi` against `system.ai` models; see factory/model_tests/README.md.
-# Only people with write access can start it.
+# Temporary, on a test branch only: lists the models each Bedrock provider service offers the
+# agents. Makes no inference requests.
 on:
   workflow_dispatch:
     inputs:
-      models:
-        description: "`families` (the newest model per family), `all`, or live model names, comma-separated. Public: never type an unreleased name"
-        default: families
       request_id:
         description: Your own ID for this run, shown in its name (public)
-        default: ''
-      version:
-        description: Exact agent version to test, such as 1.2.3. Empty tests the newest
         default: ''
 
 permissions:
   contents: read
 
 jobs:
-  pi:
-    name: Pi
-    uses: ./.github/workflows/model-compatibility.yml
-    with:
-      harness: pi
-      package: '@earendil-works/pi-coding-agent@latest'
-      version: ${{ inputs.version }}
-    secrets:
-      UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-      DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+  listing:
+    name: Listing
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_INDEX_URL: https://pypi-proxy.cloud.databricks.com/simple
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-test-tools
+        with:
+          uv: 'true'
+          uv-version: 0.13.5
+      - name: Install ug
+        run: uv sync --locked --no-dev
+      - name: List the Bedrock services' models
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: .venv/bin/python factory/model_tests/listing_check.py
