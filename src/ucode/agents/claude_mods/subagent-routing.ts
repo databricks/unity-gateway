@@ -743,9 +743,16 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   const eligible = options?.routingRevision === FAIL_CLOSED_REVISION && failsClosedOnRouteError(input)
   const expired = Symbol('routing cutoff')
   let guardTimer: { cancel: () => void } | undefined
-  const guardDeadline = eligible ? new Promise<typeof expired>(resolve => {
-    guardTimer = $.clock.after(SPAWN_ROUTE_BUDGET_MS, () => resolve(expired))
-  }) : undefined
+  let guardDeadline: Promise<typeof expired> | undefined
+  if (eligible) {
+    // A clock that cannot schedule the cutoff drops only the timer; the call runs unguarded.
+    try {
+      let fire = () => {}
+      const deadline = new Promise<typeof expired>(resolve => { fire = () => resolve(expired) })
+      guardTimer = $.clock.after(SPAWN_ROUTE_BUDGET_MS, () => fire())
+      guardDeadline = deadline
+    } catch {}
+  }
   await routing.waitForRoot?.($)
   // Reserve the call before another waiter can resume.
   if (tool_use_id && (records.has(tool_use_id) || attempted.has(tool_use_id))) {
@@ -812,14 +819,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     try {
       spinner = $.clock.every(SPINNER_INTERVAL_MS, () => $.ui.invalidate('ui.render'))
     } catch {}
-    try { $.ui.invalidate('ui.render') } catch (error) {
-      if (!guarded) throw error
-      guardTimer?.cancel(); spinner?.cancel(); pending.delete(tool_use_id)
-      const reason = routeFailureReason(input)
-      denials.set(tool_use_id, { reason, owner: agentId ?? '' })
-      $.ui.log(DENIED_LOG)
-      return reason
-    }
+    // A failed redraw cannot deny a guarded spawn the router has not been asked about yet.
+    try { $.ui.invalidate('ui.render') } catch (error) { if (!guarded) throw error }
   }
   try {
     const session_id = await $.session.id()

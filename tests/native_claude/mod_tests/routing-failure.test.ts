@@ -100,6 +100,34 @@ test('an on-time pick without a tool_use_id keeps the original settings', async 
     .toEqual({ result: 'launched' });
 });
 
+test('a refusal without a tool_use_id is denied without the fallback log', async () => {
+  const logs: string[] = [];
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ deny: 'refused' }), stderr: '' }) },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+  };
+  expect((await toolHook()(engine, { tool: 'Agent', prompt: 'inspect' }, async () => ({ result: 'launched' }))).deny).toBe('refused');
+  expect(logs.some(text => text.includes('original settings'))).toBe(false);
+});
+
+test('a clock that cannot schedule the cutoff leaves the call unguarded', async () => {
+  const engine = { ...baseEngine(),
+    clock: { now: () => 0, after: () => { throw new Error('clock unavailable'); }, every: () => ({ cancel() {} }) },
+  };
+  expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'no-clock', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ result: 'launched' });
+});
+
+test('a failed redraw does not deny a guarded spawn', async () => {
+  let redraws = 0;
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' }) },
+    ui: { invalidate() { if (!redraws++) throw new Error('redraw failed'); }, log() {} },
+  };
+  expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'no-redraw', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ result: 'launched' });
+});
+
 for (const [input, reason] of [
   [{ subagent_type: 'ug-smart-router:reviewer' }, incident.reviewer_reason],
   [{ agent_type: 'reviewer' }, incident.reviewer_reason],
