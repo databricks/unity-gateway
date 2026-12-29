@@ -210,6 +210,14 @@ LIVE_LANES = [
         "marker": "live and copilot and not anthropic_mps",
     },
     {"id": "vscode", "agent": "vscode", "os": [UBUNTU], "marker": "live and vscode"},
+    {
+        "id": "copilot-app",
+        "agent": "copilot",
+        "os": ["macos-latest", WINDOWS],
+        "marker": "live and copilot_app",
+        "module": "test_ug_copilot_app.py",
+        "desktop_app": True,
+    },
 ]
 # The managed lanes install both agent CLIs against the managed e2e workspace, so they
 # share their own step list instead of the live-steps action.
@@ -438,7 +446,11 @@ def route_integration(
                 )
                 if deselected:
                     continue  # the Windows lanes deselect these modules and nodes
-            if lane["id"] not in desktop_ids and module in DESKTOP_APP_MODULES:
+            if (
+                module in DESKTOP_APP_MODULES
+                and lane["id"] not in desktop_ids
+                and not lane.get("desktop_app")
+            ):
                 continue  # desktop-app journeys run only in the desktop lanes
             legs.setdefault(str(lane["id"]), []).append(os_name)
     return legs

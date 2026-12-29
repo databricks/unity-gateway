@@ -434,7 +434,7 @@ jobs:
   # lane's own environment: same runner, versions, marker (shown for the log; the ids
   # file overrides the selection) and secrets.
   flaky-integration:
-    name: Flaky integration · ${{ matrix.lane }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
+    name: Flaky integration · ${{ matrix.lane }} · ${{ matrix.os == 'windows-latest' && 'Windows' || matrix.os == 'macos-latest' && 'macOS' || 'Linux' }}
     needs: flaky-plan
     if: ${{ needs.flaky-plan.outputs.integration_count != '0' }}
     runs-on: ${{ fromJSON(matrix.runner) }}
@@ -458,6 +458,8 @@ jobs:
       DATABRICKS_CLIENT_SECRET: ${{ matrix.workspace == 'staging' && secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET || '' }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.oauth && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
       CODEX_ACCESS_TOKEN: ${{ matrix.lane == 'codex-relay' && secrets.CODEX_OAUTH_TOKEN || '' }}
+      COPILOT_APP_LOGIN: ${{ matrix.lane == 'copilot-app' && secrets.COPILOT_APP_LOGIN || '' }}
+      DESKTOP_APP: ${{ matrix.lane == 'copilot-app' && 'true' || '' }}
       PACKAGE_INDEX: ${{ matrix.proxy && 'https://pypi-proxy.cloud.databricks.com/simple' || 'https://pypi.org/simple' }}
       NPM_REGISTRY: ${{ matrix.proxy && 'https://npm-proxy.cloud.databricks.com' || 'https://registry.npmjs.org' }}
     steps:
@@ -477,7 +479,56 @@ jobs:
         with:
           name: flaky-plan
           path: ${{ runner.temp }}/flaky-plan
+      # Mirror integration.yml's Copilot app release and digest verification.
+      - name: Resolve the latest GitHub Copilot app release
+        if: ${{ matrix.lane == 'copilot-app' }}
+        id: app
+        shell: bash
+        env:
+          APP_ASSET: ${{ matrix.os == 'windows-latest' && 'GitHub-Copilot-windows-x64-setup.exe' || 'GitHub-Copilot-darwin-arm64.zip' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release=$(gh api repos/github/app/releases/latest --jq '[.tag_name, ([.assets[] | select(.name == env.APP_ASSET) | .digest] | first // "")] | @tsv')
+          IFS=$'\t' read -r tag digest <<< "$release"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The latest GitHub Copilot app release has no $APP_ASSET with a SHA-256 digest: $release"
+            exit 1
+          fi
+          {
+            echo "version=${tag#v}"
+            echo "sha256=${digest#sha256:}"
+          } >> "$GITHUB_OUTPUT"
+          echo "GitHub Copilot app under test: $tag ($APP_ASSET, $digest)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Cache the GitHub Copilot app release
+        if: ${{ matrix.lane == 'copilot-app' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/copilot-app
+          key: copilot-app-${{ steps.app.outputs.sha256 }}
+      - name: Download the GitHub Copilot app release
+        if: ${{ matrix.lane == 'copilot-app' }}
+        shell: bash
+        env:
+          APP_ASSET: ${{ matrix.os == 'windows-latest' && 'GitHub-Copilot-windows-x64-setup.exe' || 'GitHub-Copilot-darwin-arm64.zip' }}
+          APP_VERSION: ${{ steps.app.outputs.version }}
+          APP_SHA256: ${{ steps.app.outputs.sha256 }}
+        run: |
+          file="$RUNNER_TEMP/copilot-app/$APP_SHA256-$APP_ASSET"
+          mkdir -p "$RUNNER_TEMP/copilot-app"
+          if [ ! -f "$file" ]; then
+            curl -fsSL --retry 3 -o "$file" "https://github.com/github/app/releases/download/v$APP_VERSION/$APP_ASSET"
+          fi
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "$APP_SHA256  $file" | sha256sum -c
+          else
+            echo "$APP_SHA256  $file" | shasum -a 256 -c
+          fi
       - uses: ./.ug-ci-trusted/.github/actions/live-steps
+        env:
+          UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app
+          UG_INTEGRATION_COPILOT_APP_VERSION: ${{ steps.app.outputs.version }}
+          UG_INTEGRATION_COPILOT_APP_SHA256: ${{ steps.app.outputs.sha256 }}
+          UG_INTEGRATION_COPILOT_APP_REPLACE: ${{ matrix.lane == 'copilot-app' && '1' || '' }}
         with:
           ids_file: ${{ runner.temp }}/flaky-plan/${{ matrix.ids_file }}
 
