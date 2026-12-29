@@ -65,6 +65,12 @@ def test_stalled_request():
         server.server_close()
         server_thread.join(10)
     assert not worker.is_alive()
+    recorded = len(json.loads(server.diagnostics())["server_events"])
+    for _ in range(65):
+        server.record("request_received")
+    bounded = json.loads(server.diagnostics())
+    assert len(bounded["server_events"]) == 64
+    assert bounded["dropped_events"] == recorded + 1
     assert False, evidence
 """,
         encoding="utf-8",
@@ -107,5 +113,7 @@ def test_stalled_request():
     assert "{" in message and "}" in message, message + process.stdout + process.stderr
     evidence = json.loads(message[message.index("{") : message.rindex("}") + 1])
     events = [event for event, _ in evidence["server_events"]]
-    assert {"connection_accepted", "headers_received", "request_received"} <= set(events)
+    assert {"connection_accepted_unclassified", "headers_received", "request_received"} <= set(
+        events
+    )
     assert "response_ended" not in events
