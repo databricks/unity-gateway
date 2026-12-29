@@ -1327,6 +1327,43 @@ def test_a_direct_request_is_not_repeated_without_time_or_budget(
     assert len(requests) == 1
 
 
+@pytest.mark.parametrize("busy", [(429, "slow down"), (503, "busy")])
+def test_a_direct_request_is_repeated_after_a_passing_error(listed, monkeypatch, tmp_path, busy):
+    runner = stub_runner(tmp_path, "codex", external=True)
+    replies = [busy, answer_by_path("/ai-gateway/openai/v1/responses")]
+
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.Gateway, "request", lambda self, *args: replies.pop(0))
+    answer = runner.external_call(LUNA, "responses", "case")
+
+    assert answer[1] == 200 and not replies
+
+
+def test_ugs_list_of_a_services_models_is_left_out(listed, monkeypatch, tmp_path):
+    refusal = SPECS["copilot"]["not_offered"].replace("{model}", LUNA.model)
+    row, _, _ = external_result(
+        monkeypatch,
+        tmp_path,
+        "copilot",
+        LUNA,
+        (1, "", f"ERROR {refusal} Available models: gpt-9-secret,\nclaude-hidden-1"),
+        answer_by_path,
+    )
+
+    assert row["error_excerpt"] == " ".join(refusal.split())
+    assert "Available" not in row["error_excerpt"] and "secret" not in row["error_excerpt"]
+
+
+def test_a_model_on_two_services_of_one_provider_has_two_names():
+    rows = [
+        {"provider": "openai", "provider_service": service, "model": "gpt-6-luna"}
+        for service in ("main.ucode.a", "main.ucode.b")
+    ]
+
+    assert len({run.row_name(row) for row in rows}) == 2
+    assert run.row_name({"model": "system.ai.x"}) == "system.ai.x"
+
+
 def test_the_time_limit_is_checked_between_direct_requests(listed, monkeypatch, tmp_path):
     runner = stub_runner(tmp_path, "codex", external=True)
     requests = []
