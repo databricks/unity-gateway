@@ -6779,6 +6779,59 @@ def test_nested_spawn_hook_is_empty_when_routing_off(monkeypatch, tmp_path, even
     token_lookup.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("skip", "marker"),
+    [
+        ("no-host", v2.HOOK_NO_HOST_MARKER),
+        ("routing-off", v2.HOOK_ROUTING_OFF_MARKER),
+        ("no-token", v2.HOOK_NO_TOKEN_MARKER),
+    ],
+    ids=["no-host", "routing-off", "no-token"],
+)
+@pytest.mark.parametrize("guarded", [True, False, None], ids=["guarded", "unguarded", "absent"])
+def test_silent_hook_records_a_denial_row_only_for_a_guarded_spawn(
+    monkeypatch, tmp_path, skip, marker, guarded
+):
+    from ucode import cli
+
+    _enable_hook_session(monkeypatch, tmp_path)
+    monkeypatch.setenv(session_env.CLAUDE_SESSION_ID_ENV_VAR, "silent-hook")  # The hook adopts it.
+    if skip == "routing-off":
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "0")
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
+    monkeypatch.setattr(cli, "_router_hook_token", Mock(return_value=None))
+    payload = {
+        "session_id": "silent-hook",
+        "tool_use_id": "call-silent",
+        "tool_name": "Agent",
+        "tool_input": {"prompt": "Inspect the parser.", "subagent_type": "general-purpose"},
+        **({} if guarded is None else {"_guarded": guarded}),
+    }
+    host = [] if skip == "no-host" else ["--host", "https://routing.invalid"]
+    result = CliRunner().invoke(
+        cli.app, ["claude-router-hook", "route-subagent-mod", *host], input=json.dumps(payload)
+    )
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    rows = session_log.read_decisions("claude", "silent-hook")
+    if guarded is True:
+        (row,) = rows
+        assert row["selected_model"] is None
+        assert row["rationale"] == marker
+        assert row["tool_use_id"] == "call-silent"
+    else:
+        assert rows == []
+
+
+def test_guarded_hook_denial_row_write_failure_is_swallowed(monkeypatch):
+    monkeypatch.setattr(
+        session_log, "append_decision", Mock(side_effect=RuntimeError("log unavailable"))
+    )
+    payload = {"session_id": "s1", "tool_input": {"prompt": "task"}, "_guarded": True}
+    v2.audit_guarded_hook_skip("route-subagent-mod", payload, v2.HOOK_NO_TOKEN_MARKER)
+    session_log.append_decision.assert_called_once()
+
+
 def _revision_route(payload, **kwargs):
     payload = {"tool_use_id": "call-test", **payload}  # The mod applies a pick by its tool_use_id.
     kwargs.setdefault("workspace", "https://example.com")

@@ -4472,6 +4472,9 @@ def claude_router_hook_cmd(
     if event != ROUTE_VALIDATION_MOD_EVENT and not smart_routing_v2.smart_routing_enabled(
         environment, default=False, agent=AGENT_CLAUDE
     ):
+        smart_routing_v2.audit_guarded_hook_skip(
+            event, payload, smart_routing_v2.HOOK_ROUTING_OFF_MARKER
+        )
         return
 
     from ucode.smart_routing.claude_routing import (
@@ -4525,7 +4528,12 @@ def claude_router_hook_cmd(
         # When matched is None the harness didn't report the subagent model —
         # routing already injected the selected model, so emit nothing.
         return
-    if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
+    if event != "route-subagent" and event not in MOD_EVENTS:
+        return
+    if not host:
+        smart_routing_v2.audit_guarded_hook_skip(
+            event, payload, smart_routing_v2.HOOK_NO_HOST_MARKER
+        )
         return
     if event == "route-subagent":
         from ucode.smart_routing import orchestrator
@@ -4557,6 +4565,9 @@ def claude_router_hook_cmd(
             # The mod's attempt owns this call even without a token, so a retained legacy
             # hook does not start a second routing wait for it.
             smart_routing_v2.note_mod_attempt(payload)
+        smart_routing_v2.audit_guarded_hook_skip(
+            event, payload, smart_routing_v2.HOOK_NO_TOKEN_MARKER
+        )
         return
     if event == ROUTE_VALIDATION_MOD_EVENT:
         result = smart_routing_v2.validate_claude_model_list(
