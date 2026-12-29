@@ -1,3 +1,0 @@
--r requirements-ci.txt
-ruff==0.17.3
-zizmor==1.31.1

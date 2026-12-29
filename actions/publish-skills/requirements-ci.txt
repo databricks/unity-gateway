@@ -1,3 +1,0 @@
-pytest==9.2.0
-pytest-rerunfailures==16.7
-pip-audit==2.10.1

@@ -1,1 +1,0 @@
-"""Desktop application configuration adapters."""
