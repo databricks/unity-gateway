@@ -162,6 +162,13 @@ class TestStartModel:
         assert resolve(state=state, managed_default=DEEPSEEK).start == DEEPSEEK
         assert resolve(CLAUDE, state=state).start == CLAUDE
 
+    def test_a_model_named_with_its_service_is_the_providers_model(self, workspace):
+        warnings = workspace([CLAUDE, GPT])
+        # Without the service stripped, GPT would be unknown and the launch would pick Sonnet.
+        assert resolve(state={"opencode_default_model": f"{SERVICE}.{GPT}"}).start == GPT
+        assert resolve(f"{SERVICE}.{GPT}").start == GPT
+        assert warnings == []
+
     def test_a_managed_default_the_service_lacks_is_reported_and_skipped(self, workspace):
         warnings = workspace([CLAUDE])
         assert resolve(state={"opencode_default_model": GPT}).start == CLAUDE
@@ -188,7 +195,8 @@ class TestServiceThatAllowsEveryModel:
 
     def test_leaves_out_listed_models_that_do_not_chat(self, workspace):
         warnings = workspace(allow_all=True, listed=[CLAUDE, "cohere.embedding-v4"])
-        assert resolve().messages == (CLAUDE,)
+        models = resolve()
+        assert (models.messages, models.responses, models.chat) == ((CLAUDE,), (), ())
         assert warnings == []
 
 

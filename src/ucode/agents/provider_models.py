@@ -108,9 +108,13 @@ def provider_model_ids(listed: Iterable[str], service_name: str) -> list[str]:
     return [i for i in ids if not i.startswith(SYSTEM_AI_PREFIX) and not i.endswith(".*")]
 
 
-def _requested_id(tool: str, requested: str | None, offered: Iterable[str]) -> str | None:
-    """The provider's model id in a `--model` value, without the parts the agent adds to it."""
+def _requested_id(
+    tool: str, requested: str | None, offered: Iterable[str], service_name: str
+) -> str | None:
+    """The provider's model id in a `--model` or managed default, without the parts the agent
+    adds to it. An admin can name a model as `<service>.<model>`, as in a managed model list."""
     model = _UG_PROVIDER_PREFIX.sub("", (requested or "").strip())
+    model = model.removeprefix(f"{service_name}.")
     if tool == "pi" and model not in offered:
         model = _PI_THINKING_SUFFIX.sub("", model)
     return model or None
@@ -167,10 +171,10 @@ def resolve_provider_models_by_api(
                 f"workspace's managed configuration for {agent}: {', '.join(managed_list)}."
             )
 
-    named = _requested_id(tool, requested, offered)
+    named = _requested_id(tool, requested, offered, service_name)
     managed_default = managed_default or state.get(f"{tool}_default_model")
     default = _requested_id(
-        tool, managed_default if isinstance(managed_default, str) else None, offered
+        tool, managed_default if isinstance(managed_default, str) else None, offered, service_name
     )
     families = map_claude_family_models(offered)
     if failure:
