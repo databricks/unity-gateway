@@ -84,7 +84,7 @@ class TestClassifyCopilotModel:
     @pytest.mark.parametrize(
         ("model", "reason"),
         [
-            ("system.ai.gemini-3-flash", "Gemini"),
+            ("system.ai.gemini-3-flash", "tool calling"),
             ("system.ai.gpt-oss-120b", "tool calls get lost"),
             ("system.ai.gpt-oss-20b", "tool calls get lost"),
             ("system.ai.gemma-3-12b", "fails coding tasks"),
@@ -280,7 +280,8 @@ class TestCatalogFromListings:
             ModelServiceEntry("system.ai.unknown-tools-1", chat),
             ModelServiceEntry("system.ai.other-route-1", ("openai/v1/responses",), True),
             ModelServiceEntry("system.ai.gpt-oss-120b", chat, True),
-            ModelServiceEntry("system.ai.gemini-3-flash", chat, True),
+            ModelServiceEntry("system.ai.gemini-3-8-flash", chat, True),
+            ModelServiceEntry("system.ai.gemini-3-pro-image", chat, True),
         ]
 
         for models in (
@@ -291,6 +292,7 @@ class TestCatalogFromListings:
                 (SONNET, "anthropic"),
                 ("system.ai.glm-5-2", "completions"),
                 ("system.ai.amazon-ergo-1-0", "completions"),
+                ("system.ai.gemini-3-8-flash", "completions"),
                 ("system.ai.grok-4-7", "completions"),
             ]
 
@@ -504,7 +506,7 @@ class TestResolveCopilotModel:
             copilot.resolve_copilot_model("system.ai.gemini-3-flash", self.MODELS)
 
         message = str(error.value)
-        assert "Gemini" in message
+        assert "tool calling" in message
         assert f"databricks: databricks-claude-opus-4-7, {SONNET}" in message
         assert f"databricks-responses: {GPT}" in message
 

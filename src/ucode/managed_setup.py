@@ -63,7 +63,7 @@ _AGENT_MODEL_FAMILIES: dict[str, tuple[str, ...]] = {
     "opencode": ("claude", "codex", "gemini", "oss"),
     "kilo": ("claude", "codex", "gemini", "oss"),
     "pi": ("claude", "codex", "gemini", "oss"),
-    "copilot": ("claude", "codex", "oss"),
+    "copilot": ("claude", "codex", "gemini", "oss"),
 }
 
 

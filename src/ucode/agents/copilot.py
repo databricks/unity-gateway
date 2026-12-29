@@ -8,8 +8,7 @@ wire: Claude on the gateway's Anthropic endpoint (with Copilot's catalog id as `
 Copilot sends Claude request settings), GPT 5+ on Responses (Copilot sends `temperature: 0` on Chat
 Completions, which those models reject), older GPT on Chat Completions. GLM, Kimi and DeepSeek
 models use Chat Completions, the one chat API all of them serve, and so does any other model whose
-listing shows Chat Completions and tool calling. Gemini models are excluded: Databricks' Gemini
-translation of Chat Completions rejects the `tool_choice` Copilot sends for them.
+listing shows Chat Completions and tool calling, Gemini included.
 
 `ug copilot --provider` registers a Model Provider Service's models instead: its Claude models on
 the Anthropic endpoint, its other chat models on the gateway's native OpenAI route, with every
@@ -82,6 +81,7 @@ from ucode.databricks import (
     build_copilot_base_url,
     build_tool_base_url,
     get_model_service,
+    is_agent_model,
     is_copilot_seat_relay,
     list_anthropic_model_catalog,
     list_provider_service_models,
@@ -261,8 +261,6 @@ def classify_model(
             return wire, None
         return (WIRE_RESPONSES if wire == WIRE_RESPONSES else WIRE_COMPLETIONS), None
     if wire is None:
-        if "gemini-" in tail:
-            return None, "the gateway rejects the requests Copilot sends to Gemini models"
         if tail in _FAILING_MODELS:
             return None, _FAILING_MODELS[tail]
         if not (listed or _OPEN_MODEL_PATTERN.match(tail)):
@@ -287,12 +285,14 @@ def _wire_from_name(name: str) -> str | None:
 
 
 def _tool_calling_chat_models(entries: Iterable[ModelServiceEntry | str]) -> set[str]:
-    """The ids whose listing shows Chat Completions and tool calling, which Copilot needs."""
+    """The ids whose listing shows Chat Completions and tool calling, which Copilot needs. Image and
+    embedding models are left out, whatever their listing shows."""
     return {
         entry.id
         for entry in entries
         if not isinstance(entry, str)
         and entry.tool_calling
+        and is_agent_model(entry.id)
         and set(entry.api_types) & set(_WIRE_ROUTES[WIRE_COMPLETIONS])
     }
 

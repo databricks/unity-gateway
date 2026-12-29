@@ -126,8 +126,8 @@ def test_ug_copilot_one_setup_runs_glm_kimi_and_deepseek_on_chat_completions(
 
 
 def test_ug_copilot_one_setup_runs_models_offered_by_their_listing(live_session, workspace):
-    """Scenario: configure Copilot once, run headless tasks on a Grok, a Qwen and an Amazon
-    Ergo model, each named by its catalog id, then try a `gpt-oss` model.
+    """Scenario: configure Copilot once, run headless tasks on a Gemini, a Grok, a Qwen and
+    an Amazon Ergo model, each named by its catalog id, then try a `gpt-oss` model.
 
     Expected: the saved catalog lists every model, each completed answer contains its fixture value
     and was sent as the requested model, and every session started on `databricks-completions`.
