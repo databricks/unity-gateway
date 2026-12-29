@@ -6,6 +6,7 @@ import pytest
 
 from ucode import databricks
 from ucode.agents import model_sources, provider_models
+from ucode.agents.opencode_family import provider_model_selector
 from ucode.agents.provider_models import (
     CHAT,
     MESSAGES,
@@ -246,7 +247,7 @@ class TestManagedWholeService:
 
     @pytest.fixture
     def configure(self, monkeypatch):
-        def configure(tool, *, listed=(), listing_error=None):
+        def configure(tool, *, listed=(), listing_error=None, strict=False):
             managed = {
                 "enabled_agents": {
                     tool: {
@@ -268,7 +269,9 @@ class TestManagedWholeService:
                 lambda *a: (list(listed), listing_error),
             )
             monkeypatch.setattr(model_sources, "print_warning", lambda *a: None)
-            expanded, _ = expand_managed_model_sources(managed, tool, WS, lambda: "tok")
+            expanded, _ = expand_managed_model_sources(
+                managed, tool, WS, lambda: "tok", strict=strict
+            )
             return expanded, resolve_state(expanded, {"workspace": WS}, tool)
 
         return configure
@@ -280,21 +283,24 @@ class TestManagedWholeService:
         models = resolve(DEEPSEEK, tool=tool, state=state)
 
         assert (models.messages, models.chat, models.start) == ((CLAUDE,), (DEEPSEEK,), DEEPSEEK)
-        # The machine-wide allow-list still names only the listed model.
-        assert set(map(tuple, opencode_family_provider_allow_lists(managed, tool).values())) == {
-            (CLAUDE,)
-        }
+        # Nor does the machine-wide allow-list hide it.
+        provider_id = provider_model_selector(models).partition("/")[0]
+        assert provider_id not in opencode_family_provider_allow_lists(managed, tool)
 
     def test_a_failed_listing_still_takes_a_named_model(self, tool, workspace, configure):
         workspace(allow_all=True, listing_error="HTTP 500")
         managed, state = configure(tool, listing_error="HTTP 500")
 
-        assert resolve(DEEPSEEK, tool=tool, state=state).start == DEEPSEEK
+        models = resolve(DEEPSEEK, tool=tool, state=state)
+        assert models.start == DEEPSEEK
+        provider_id = provider_model_selector(models).partition("/")[0]
+        assert provider_id not in opencode_family_provider_allow_lists(managed, tool)
         with pytest.raises(RuntimeError, match=f"ug {tool} --provider {SERVICE} --model"):
             resolve(tool=tool, state=state)
-        assert all(
-            ids == [] for ids in opencode_family_provider_allow_lists(managed, tool).values()
-        )
+
+    def test_a_failed_listing_fails_a_strict_configure(self, tool, configure):
+        with pytest.raises(RuntimeError, match="HTTP 500"):
+            configure(tool, listing_error="HTTP 500", strict=True)
 
 
 class TestUnusable:
