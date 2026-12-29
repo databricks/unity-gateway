@@ -45,8 +45,8 @@ def test_writes():
     )
     env = {**os.environ, "HOME": str(real), "USERPROFILE": str(real), "PYTHONPATH": str(ROOT)}
     env.update(CLAUDE_CONFIG_DIR=str(real / ".claude"), CODEX_HOME=str(real / ".codex"))
-    env.pop("UCODE_TEST_WORKSPACE", None)
-    env.pop("UG_TEST_KEEP_HOME", None)
+    for name in ("UCODE_TEST_WORKSPACE", "UG_TEST_KEEP_HOME", "UG_TEST_REAL_HOME"):
+        env.pop(name, None)
 
     result = subprocess.run(
         [
@@ -115,6 +115,9 @@ def test_does_not_see_it():
         "os.close(os.open(path, os.O_WRONLY | os.O_CREAT))",
         "os.replace(other, path)",
         "path.unlink()",
+        "shutil.rmtree(path.parent)",
+        "shutil.rmtree(path.parent.parent)",
+        "path.parent.rmdir()",
     ],
 )
 def test_a_write_to_the_real_agent_folders_fails_and_changes_nothing(tmp_path, write):
@@ -122,7 +125,7 @@ def test_a_write_to_the_real_agent_folders_fails_and_changes_nothing(tmp_path, w
     result, _ = _run_suite(
         tmp_path,
         f"""
-import os
+import os, shutil
 from pathlib import Path
 
 def test_writes(tmp_path):
@@ -138,6 +141,28 @@ def test_writes(tmp_path):
     assert result.returncode == 1, result.stdout + result.stderr
     assert "tried to write to the real home folder" in result.stdout
     assert not profile.exists()
+    assert profile.parent.is_dir()
+
+
+def test_a_test_can_delete_its_own_folders(tmp_path):
+    result, _ = _run_suite(
+        tmp_path,
+        """
+import shutil
+from pathlib import Path
+
+def test_deletes(tmp_path, monkeypatch):
+    # `rmtree` deletes the files by name inside an open folder, whatever the current folder is.
+    monkeypatch.chdir("/")
+    for folder in (tmp_path / "etc", Path.home() / ".codex"):
+        (folder / "etc").mkdir(parents=True)
+        (folder / "etc" / "passwd").write_text("test")
+        shutil.rmtree(folder)
+        assert not folder.exists()
+""",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.skipif(os.name == "nt", reason="ug uses sudo and /etc only on macOS and Linux")
@@ -171,9 +196,11 @@ def test_changes():
     [
         ({"UCODE_TEST_WORKSPACE": "https://example.databricks.com"}, ["pytest"]),
         ({}, ["pytest", "tests/connector_behavior", "--profile", "me"]),
+        ({}, ["pytest", "-q", "tests/connector_behavior/test_a.py::test_b"]),
     ],
 )
-def test_a_live_run_keeps_its_home(live, argv):
+def test_a_live_run_keeps_its_home(live, argv, monkeypatch):
+    monkeypatch.chdir(ROOT)
     environ = {**live, "HOME": "/home/me"}
 
     assert home_isolation.use_temporary_home(environ, argv) is None
@@ -182,11 +209,21 @@ def test_a_live_run_keeps_its_home(live, argv):
     assert environ["HOME"] == "/home/me"
 
 
-def test_leaving_out_the_live_suite_keeps_the_protection():
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--ignore=tests/connector_behavior"],
+        ["--ignore", "tests/connector_behavior"],
+        ["--deselect", "tests/connector_behavior/test_a.py::test_b"],
+        ["-k", "not connector_behavior"],
+        ["-k", "connector_behavior"],
+    ],
+)
+def test_leaving_out_the_live_suite_keeps_the_protection(options, monkeypatch):
+    monkeypatch.chdir(ROOT)
     environ = {}
-    argv = ["pytest", "tests", "--ignore=tests/connector_behavior"]
 
-    assert home_isolation.use_temporary_home(environ, argv) is not None
+    assert home_isolation.use_temporary_home(environ, ["pytest", "tests", *options]) is not None
     assert "UG_TEST_KEEP_HOME" not in environ
 
 
@@ -202,5 +239,9 @@ def test_uv_and_npm_keep_the_developers_downloads_and_registry(tmp_path, monkeyp
 
     assert environ["NPM_CONFIG_USERCONFIG"] == str(tmp_path / ".npmrc")
     assert environ["HOME"] == environ["USERPROFILE"] == str(home) != str(tmp_path)
-    if os.name != "nt":
+    if os.name == "nt":
+        assert environ["UV_CACHE_DIR"] == str(tmp_path / "AppData" / "Local" / "uv" / "cache")
+        assert environ["LOCALAPPDATA"] == str(home / "AppData" / "Local")
+        assert environ["APPDATA"] == str(home / "AppData" / "Roaming")
+    else:
         assert environ["UV_CACHE_DIR"] == str(tmp_path / ".cache" / "uv")

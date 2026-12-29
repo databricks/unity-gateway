@@ -205,7 +205,7 @@ def test_windows_desktop_session_records_sandbox_selection_on_teardown(
     from tests.integration import conftest as integration_fixtures
 
     # Teardown removes the real file with sudo when the machine has one.
-    monkeypatch.setattr(integration_fixtures, "WORKSPACE_POLICY_PATH", tmp_path / "policy.json")
+    monkeypatch.setattr(integration_fixtures, "UNITY_GATEWAY_POLICY_PATH", tmp_path / "policy.json")
 
     monkeypatch.setenv("UG_INTEGRATION_RUN_DIR", str(tmp_path))
     monkeypatch.delenv("UG_MODEL_LEDGER", raising=False)
@@ -238,7 +238,7 @@ def test_staging_session_ledger_uses_staging_workspace(tmp_path, monkeypatch):
     from tests.integration import conftest as integration_fixtures
 
     # Teardown removes the real file with sudo when the machine has one.
-    monkeypatch.setattr(integration_fixtures, "WORKSPACE_POLICY_PATH", tmp_path / "policy.json")
+    monkeypatch.setattr(integration_fixtures, "UNITY_GATEWAY_POLICY_PATH", tmp_path / "policy.json")
 
     monkeypatch.setenv("UG_INTEGRATION_RUN_DIR", str(tmp_path))
     monkeypatch.setenv("UG_MODEL_LEDGER", "staging")

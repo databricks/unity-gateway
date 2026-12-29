@@ -81,10 +81,11 @@ else:
 
 
 @pytest.fixture
-def launch(monkeypatch, tmp_path, capsys):
+def launch(monkeypatch, tmp_path, capsys, request):
     """Run ``main`` for one or more models with stub executables in the given mode."""
 
     waits: list[float] = []
+    request.addfinalizer(agent_version.cache_clear)  # Don't leave a stub's version for later tests.
 
     def start(
         mode: str,

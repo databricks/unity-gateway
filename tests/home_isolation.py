@@ -8,10 +8,12 @@ before any `ucode` module. Programs that a test starts inherit the same folder.
 - A test that still reaches the real agent folders, for example through an absolute path, fails
   before it writes. This covers the test process, not the programs it starts.
 - A test that runs `sudo` or writes under `/etc` fails too: ug keeps machine-wide settings there.
-  Programs that a test starts find a `sudo` that always fails.
+  Programs that a test starts find a `sudo` on PATH that always fails. That doesn't stop one that runs
+  `/usr/bin/sudo`, as ug does.
 
 Live suites sign in with the real home folder, so a run with `UCODE_TEST_WORKSPACE`, or of
-`tests/connector_behavior`, keeps it.
+`tests/connector_behavior`, keeps it. So does any run that inherits `UG_TEST_KEEP_HOME`, which is how
+the connector suite tells its pytest-xdist workers.
 """
 
 import atexit
@@ -48,9 +50,17 @@ _AGENT_FOLDERS = (
     ".genie",
     ".pi",
     ".ucode",
+    *(
+        f"{folder}/{name}"
+        for folder in (".config", "Library/Application Support", "AppData/Local", "AppData/Roaming")
+        for name in ("Claude-3p", "Code/User", "Code - Insiders/User")
+    ),
 )
+# pytest options whose value can name the live suite without running it.
+_FILTERS = ("-k", "-m", "--deselect", "--ignore", "--ignore-glob")
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 _CHECKOUT = Path(__file__).resolve().parent.parent
+_LIVE_SUITE = _CHECKOUT / "tests" / "connector_behavior"
 
 
 class RealHomeWrite(BaseException):
@@ -61,14 +71,26 @@ class MachineWideWrite(BaseException):
     """A test ran `sudo` or tried to write under `/etc`."""
 
 
-def _written_paths(event: str, args: tuple) -> tuple:
+def _written_paths(event: str, args: tuple) -> list[str]:
+    """The full paths an audit event changes."""
     if event == "open":
         path, mode, flags = args
         writes = any(c in mode for c in "wax+") if isinstance(mode, str) else flags & _WRITE_FLAGS
-        return (path,) if writes else ()
-    if event == "os.rename":
-        return args[:2]
-    return args[:1] if event == "os.remove" else ()
+        changes = [(path, -1)] if writes else []
+    elif event == "os.rename":
+        changes = [(args[0], args[2]), (args[1], args[3])]
+    elif event in ("os.remove", "os.rmdir", "shutil.rmtree"):
+        changes = [args]
+    else:
+        return []
+    return [
+        os.path.abspath(os.fsdecode(path))
+        for path, folder in changes
+        # Skip an already open file, and a name inside an open folder: `shutil.rmtree` deletes that
+        # way, after its own event has named the whole folder.
+        if isinstance(path, str | bytes | os.PathLike)
+        and (folder in (None, -1) or os.path.isabs(os.fsdecode(path)))
+    ]
 
 
 def forbid_writes_to(home: Path) -> None:
@@ -78,12 +100,16 @@ def forbid_writes_to(home: Path) -> None:
 
     def check(event: str, args: tuple) -> None:
         for path in _written_paths(event, args):
-            if not isinstance(path, str | bytes | os.PathLike):
-                continue  # An already open file.
-            full = os.path.normcase(os.path.abspath(os.fsdecode(path)))
+            full = os.path.normcase(path)
             if full.startswith(checkout):
                 continue  # The checkout itself can be in one of these folders.
-            if any(full == folder or full.startswith(folder + os.sep) for folder in folders):
+            # Moving or deleting a parent folder takes the agent's folder with it.
+            if any(
+                full == folder
+                or full.startswith(folder + os.sep)
+                or (event != "open" and folder.startswith(full.rstrip(os.sep) + os.sep))
+                for folder in folders
+            ):
                 raise RealHomeWrite(f"a test tried to write to the real home folder: {full}")
 
     sys.addaudithook(check)
@@ -100,10 +126,8 @@ def forbid_machine_wide_changes(environ=os.environ) -> None:
                 if program and os.path.basename(os.fsdecode(program)) == "sudo":
                     raise MachineWideWrite(f"a test tried to run sudo: {command}")
         for path in _written_paths(event, args):
-            if isinstance(path, str | bytes | os.PathLike):
-                full = os.path.abspath(os.fsdecode(path))
-                if full.startswith("/etc/"):
-                    raise MachineWideWrite(f"a test tried to write to {full}")
+            if path.startswith("/etc/"):
+                raise MachineWideWrite(f"a test tried to write to {path}")
 
     sys.addaudithook(check)
     stubs = Path(tempfile.mkdtemp(prefix="ug-test-bin-"))
@@ -113,20 +137,31 @@ def forbid_machine_wide_changes(environ=os.environ) -> None:
     environ["PATH"] = f"{stubs}{os.pathsep}{environ.get('PATH', '')}"
 
 
+def _runs_live_suite(argv: list[str]) -> bool:
+    """Whether a path argument names the live suite, or a test in it."""
+    return any(
+        not argument.startswith("-")
+        and previous not in _FILTERS
+        and Path(argument.split("::")[0]).resolve().is_relative_to(_LIVE_SUITE)
+        for previous, argument in zip(["", *argv], argv, strict=False)
+    )
+
+
 def use_temporary_home(environ=os.environ, argv=sys.argv) -> Path | None:
     if environ.get("UCODE_TEST_WORKSPACE", "").strip() or environ.get("UG_TEST_KEEP_HOME"):
         return None
-    # Not an option such as `--ignore=tests/connector_behavior`.
-    if any("connector_behavior" in argument and argument[0] != "-" for argument in argv):
+    if _runs_live_suite(argv):
         environ["UG_TEST_KEEP_HOME"] = "1"  # For pytest-xdist workers, which have other arguments.
         return None
     real = Path.home()
-    if os.name != "nt":
-        # uv finds its downloads and Python versions from the home folder. Don't fetch them again.
-        environ.setdefault("UV_CACHE_DIR", str(real / ".cache" / "uv"))
-        environ.setdefault(
-            "UV_PYTHON_INSTALL_DIR", str(real / ".local" / "share" / "uv" / "python")
-        )
+    local = Path(environ.get("LOCALAPPDATA") or real / "AppData" / "Local")
+    roaming = Path(environ.get("APPDATA") or real / "AppData" / "Roaming")
+    windows = os.name == "nt"
+    # uv finds its downloads and Python versions from these folders. Don't fetch them again.
+    uv_cache = local / "uv" / "cache" if windows else real / ".cache" / "uv"
+    uv_python = (roaming if windows else real / ".local" / "share") / "uv" / "python"
+    environ.setdefault("UV_CACHE_DIR", str(uv_cache))
+    environ.setdefault("UV_PYTHON_INSTALL_DIR", str(uv_python))
     if (npmrc := real / ".npmrc").is_file():
         # It can name the only registry this machine reaches.
         environ.setdefault("NPM_CONFIG_USERCONFIG", str(npmrc))
@@ -135,6 +170,9 @@ def use_temporary_home(environ=os.environ, argv=sys.argv) -> Path | None:
     home = Path(tempfile.mkdtemp(prefix="ug-test-home-")).resolve()
     atexit.register(shutil.rmtree, home, ignore_errors=True)
     environ["HOME"] = environ["USERPROFILE"] = str(home)
+    if windows:
+        environ["LOCALAPPDATA"] = str(home / "AppData" / "Local")
+        environ["APPDATA"] = str(home / "AppData" / "Roaming")
     return home
 
 

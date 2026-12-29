@@ -20,10 +20,13 @@ from utils import model_names
 from utils.desktop import desktop_config_library
 from utils.evidence import fresh_id
 from utils.harness import UserSession
-from utils.managed import MANAGED_CONFIGS_PATH, assert_no_managed_config
+from utils.managed import (
+    MANAGED_CONFIGS_PATH,
+    UNITY_GATEWAY_POLICY_PATH,
+    assert_no_managed_config,
+)
 
 AGENT_BINARIES = {"antigravity": "agy", "vscode": "code"}
-WORKSPACE_POLICY_PATH = Path("/etc/unitygateway/managed-settings.json")
 
 
 def pytest_configure(config):
@@ -279,12 +282,12 @@ def session(request, installed_binary):
                 # Backstop: `ug revert` removes the workspace policy, but it can fail or be
                 # skipped, and a later fresh-home case or the next run's preflight must start clean.
                 sudo = shutil.which("sudo")
-                if os.name == "posix" and WORKSPACE_POLICY_PATH.exists() and sudo:
+                if os.name == "posix" and UNITY_GATEWAY_POLICY_PATH.exists() and sudo:
                     user.run(
                         "-n",
                         "rm",
                         "-f",
-                        str(WORKSPACE_POLICY_PATH),
+                        str(UNITY_GATEWAY_POLICY_PATH),
                         binary=Path(sudo),
                         timeout=30,
                         ok=False,
