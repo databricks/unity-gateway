@@ -793,6 +793,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   let sessionId: string | undefined
   let refusal: string | undefined
   let expectedRouterFailure = false
+  let hookExpired = false
   let failureNotice = false
   let spinner: { cancel: () => void } | undefined
   if (tool_use_id) {
@@ -837,7 +838,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const cutoffEpochMs = budgetStart !== undefined && sentAt !== undefined
       ? Date.now() + (budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt)
       : undefined
-    if (guarded && cutoffPassed) throw new Error('Routing released at the cutoff')
+    if (guarded && cutoffPassed) { hookExpired = true; throw new Error('Routing released at the cutoff') }
     const run = $.process.run(command, {
       stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs, _guarded: guarded }),
       timeoutMs: timeoutMs + HOOK_STARTUP_ALLOWANCE_MS,
@@ -861,7 +862,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     try {
       result = guarded && guardDeadline ? await Promise.race([guardDeadline, run])
         : released ? await Promise.race([run, released]) : await run
-      if (result === expired) throw new Error('Routing released at the cutoff')
+      if (result === expired) { hookExpired = true; throw new Error('Routing released at the cutoff') }
     } finally {
       releaseTimer?.cancel()
     }
@@ -887,9 +888,14 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const routerRefusal = typeof parsed?.deny === 'string' && Boolean(parsed.deny)
     const routerWarning = ROUTER_WARNING.test(result.stderr)
     route = classifyRoute(parsed, late) === 'discard' ? undefined : parsed
-    failureNotice = guarded && routerRefusal
+    failureNotice = guarded && routerRefusal && parsed?.fail_closed === true
+    if (guarded && late && !route && !parsed?.routing_skip && typeof parsed?.model === 'string'
+        && parsed.model && typeof parsed.rationale === 'string') {
+      refusal = routeFailureReason(input)
+      if (tool_use_id) denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
+    }
     // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
-    if (late && !routerRefusal && parsed !== undefined && !routerWarning) $.ui.log(FALLBACK_LOG)
+    if (late && !routerRefusal && !refusal && parsed !== undefined && !routerWarning) $.ui.log(FALLBACK_LOG)
     if (typeof route?.deny === 'string' && route.deny) {
       refusal = route.deny
       if (tool_use_id) denials.set(tool_use_id, { reason: route.deny, owner: agentId ?? '' })
@@ -910,7 +916,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     if (guarded && route && !tool_use_id) throw new Error('Unrecordable routing pick')
   } catch {
     route = undefined
-    if (guarded) {
+    if (guarded && !hookExpired) {
       refusal = routeFailureReason(input)
       if (tool_use_id) denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
       failureNotice = true

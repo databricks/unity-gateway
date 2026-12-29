@@ -7183,6 +7183,7 @@ def _run_503_hook(
 
     Returns the CLI result and the URLs the router was asked, so a test can show the 503 arrived.
     """
+    from types import SimpleNamespace
     from urllib.error import HTTPError
 
     from ucode import cli
@@ -7190,8 +7191,17 @@ def _run_503_hook(
     root.mkdir(exist_ok=True)
     _record_test_revision(monkeypatch, root, revision)
     prepare()
-    # The router's retry backoff is wall-clock time; the attempts still run, without the wait.
-    monkeypatch.setattr(routing.time, "sleep", lambda _seconds: None)
+    # Replace only the router's time reference, not the shared stdlib module.
+    monkeypatch.setattr(
+        routing,
+        "time",
+        SimpleNamespace(
+            perf_counter=time.perf_counter,
+            monotonic=time.monotonic,
+            time=time.time,
+            sleep=lambda _: None,
+        ),
+    )
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", orchestrator_on)
     monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
     asked = []

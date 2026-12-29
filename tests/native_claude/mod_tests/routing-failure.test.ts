@@ -97,7 +97,7 @@ test('a refusal without a tool_use_id is denied without the fallback log', async
     ui: { invalidate() {}, log: (text: string) => logs.push(text) },
   };
   expect((await toolHook()(engine, { tool: 'Agent', prompt: 'inspect' }, async () => ({ result: 'launched' }))).deny).toBe('refused');
-  expect(logs.some(text => text.includes(routingModule.FALLBACK_LOG))).toBe(false);
+  expect(logs.some(text => text.includes(routingModule.FALLBACK_LOG) || text.includes(routingModule.DENIED_LOG))).toBe(false);
 });
 test('a mod registered without a controls reader never denies a spawn', async () => {
   expect(await toolHook(routingModule.FAIL_CLOSED_REVISION, null)(baseEngine(), { tool: 'Agent', tool_use_id: 'no-reader', prompt: 'inspect' },
@@ -364,7 +364,7 @@ for (const [failure, run] of [['stalls', () => new Promise(() => {})], ['crashes
 
 const PICK = { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' };
 const parityReplies: Record<string, [number, (hookGuards: boolean) => typeof PICK]> = {
-  pick_on_time: [0, () => PICK], pick_late: [1, hookGuards => hookGuards ? { exitCode: 0, stdout: JSON.stringify({ deny: incident.router_reason, fail_closed: true }), stderr: '' } : PICK], pick_just_in_time: [-1, () => PICK],
+  pick_on_time: [0, () => PICK], pick_late: [1, () => PICK], pick_just_in_time: [-1, () => PICK],
   timeout: [0, () => { throw new Error('hook timed out'); }],
   // A guarded router failure reaches the mod as the hook's gated denial, marker included.
   http_503: [0, hookGuards => ({ exitCode: 0, stdout: hookGuards ? JSON.stringify({ deny: incident.router_reason, fail_closed: true }) : '', stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' })],
@@ -438,6 +438,19 @@ test('a verdict the hook rejected for an unknown revision record takes main fall
   expect(guarded.result).toEqual(main.result);
   expect(guarded.logs).toEqual(main.logs);
   expect(guarded.logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(false);
+});
+
+test('a stalled hook at the guard cutoff falls back without denying', async () => {
+  let fire = () => {};
+  const logs: string[] = [];
+  const engine = { ...baseEngine(),
+    clock: { now: () => 0, every: () => ({ cancel() {} }), after: (ms: number, tick: () => void) => { if (ms === routingModule.SPAWN_ROUTE_BUDGET_MS) fire = tick; return { cancel() {} }; } },
+    process: { run: () => { setTimeout(fire, 0); return new Promise<never>(() => {}); } },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+  };
+  expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'stalled-guard', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ result: 'launched' });
+  expect(logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(false);
 });
 
 // The empty catalog routes nothing after its revision read stalls past the budget, so the hook leaves a
