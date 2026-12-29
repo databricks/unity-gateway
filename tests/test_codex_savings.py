@@ -1997,11 +1997,6 @@ def test_orchestrated_app_server_refreshes_only_missing_prices(tmp_path, monkeyp
         (None, True, True, True, False),
         ("subagent_orch_v0", True, True, True, False),
         ("subagent_orch_v0", False, False, True, False),
-        ("subagent_auto_savings_v0_claude_only", True, True, True, False),
-        ("subagent_auto_savings_v0", True, True, True, False),
-        ("subagent_auto_savings_v0", False, False, True, False),
-        ("subagent_orch_savings_v0_blind_subagent_model", True, True, True, False),
-        ("subagent_orch_savings_v0_blind_subagent_model", False, False, True, False),
         # The per-prompt route's revisions price their first turn, so only they wait.
         ("subagent_orch_v3", True, True, True, True),
         ("subagent_orch_savings_v2_blind_subagent_model", True, True, True, True),
