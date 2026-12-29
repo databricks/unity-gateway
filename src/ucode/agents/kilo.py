@@ -210,7 +210,7 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     provider_models = options.provider_models
     if provider_models is not None:
         tool_args, model = opencode_family.provider_launch_model(
-            "kilo", "Kilo", tool_args, model, provider_models
+            _SETTINGS, tool_args, model, provider_models
         )
     elif model is not None:
         model = resolve_explicit_model(model, state)

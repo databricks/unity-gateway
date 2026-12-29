@@ -210,7 +210,9 @@ class TestServiceThatAllowsEveryModel:
 
     def test_a_failed_listing_needs_a_requested_model(self, workspace):
         warnings = workspace(allow_all=True, listing_error="HTTP 500")
-        with pytest.raises(RuntimeError, match="HTTP 500.*ug opencode --model"):
+        with pytest.raises(
+            RuntimeError, match=f"HTTP 500.*ug opencode --provider {SERVICE} --model"
+        ):
             resolve()
         with pytest.raises(RuntimeError, match="HTTP 500"):
             resolve("opus")
@@ -294,3 +296,28 @@ def test_a_name_that_is_not_a_service_is_explained(workspace):
 
     with pytest.raises(RuntimeError, match=r"takes a Model Provider Service .*'databricks-openai'"):
         resolve_provider_models_by_api("pi", {"workspace": WS}, "databricks-openai")
+
+
+@pytest.mark.parametrize("tool", PROVIDER_MODELS_TOOLS)
+def test_configure_writes_the_agents_config_from_the_services_models(monkeypatch, tool):
+    from ucode import agents
+
+    models = provider_models.ProviderModels(SERVICE, (CLAUDE,), (), (), CLAUDE, {}, {})
+    calls = []
+    # The writer's own output is covered by each agent's tests; this checks which one is called.
+    monkeypatch.setattr(
+        getattr(agents, tool),
+        "write_tool_config",
+        lambda state, model, **kw: calls.append((model, kw)) or (state, "tok"),
+    )
+
+    assert agents.configure_tool(tool, {"workspace": WS}, models_by_api=models) == {"workspace": WS}
+    assert calls == [(CLAUDE, {"provider_models": models})]
+
+
+def test_configure_refuses_a_services_models_for_another_agent():
+    from ucode import agents
+
+    models = provider_models.ProviderModels(SERVICE, (CLAUDE,), (), (), CLAUDE, {}, {})
+    with pytest.raises(RuntimeError, match="Gemini CLI can't use a provider service's models"):
+        agents.configure_tool("gemini", {"workspace": WS}, models_by_api=models)

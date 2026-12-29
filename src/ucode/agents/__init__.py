@@ -803,9 +803,20 @@ def configure_tool(
             raise RuntimeError(f"A {tool} model must be selected before configuration.")
         result = copilot.write_tool_config(state, model)
     elif models_by_api is not None:
-        # Only the `PROVIDER_MODELS_TOOLS` writers take `provider_models`.
-        write: Callable[..., dict | tuple[dict, str]] = _MODULES[tool].write_tool_config
-        result = write(state, models_by_api.start, provider_models=models_by_api)
+        if tool == "opencode":
+            result = opencode.write_tool_config(
+                state, models_by_api.start, provider_models=models_by_api
+            )
+        elif tool == "kilo":
+            result = kilo.write_tool_config(
+                state, models_by_api.start, provider_models=models_by_api
+            )
+        elif tool == "pi":
+            result = pi.write_tool_config(state, models_by_api.start, provider_models=models_by_api)
+        else:
+            raise RuntimeError(
+                f"{TOOL_SPECS[tool]['display']} can't use a provider service's models."
+            )
     else:
         # Every tool in this branch needs a model — including gemini under a provider,
         # which still pins the service's target model in the URL.
