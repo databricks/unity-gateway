@@ -232,7 +232,9 @@ class TuiRequestRecorder:
         with self._condition:
             return [row.copy() for row in self._stream_timings.values()]
 
-    def chat_tool_diagnostics(self, after: int, model: str, value: str) -> list[dict]:
+    def chat_tool_diagnostics(
+        self, after: int, model: str, value: str, *, response_wait: float = 1
+    ) -> list[dict]:
         """Report whether a tool message reached this recorder, without recording content."""
         with self._condition:
             requests = [
@@ -243,7 +245,7 @@ class TuiRequestRecorder:
                 and request.path == "/ai-gateway/mlflow/v1/chat/completions"
             ]
         result = []
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + response_wait
         for request in requests:
             response = self.recorded_response(request, timeout=max(0, deadline - time.monotonic()))
             try:

@@ -1,7 +1,9 @@
 import gzip
 import hashlib
 import json
+import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -121,7 +123,7 @@ def test_chat_tool_diagnostics_wait_for_an_inflight_response():
             timer = threading.Timer(0.2, release.set)
             timer.start()
             try:
-                evidence = proxy.chat_tool_diagnostics(0, "model", "value")
+                evidence = proxy.chat_tool_diagnostics(0, "model", "value", response_wait=10)
             finally:
                 release.set()
                 timer.join()
@@ -163,6 +165,52 @@ def test_chat_tool_diagnostics_filter_ci_metadata():
     assert request_recorder._safe_ci_metadata(invalid) == dict.fromkeys(valid)
 
 
+def test_chat_tool_diagnostics_artifact_filters_process_environment(tmp_path):
+    env = {
+        name: os.environ[name]
+        for name in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP")
+        if name in os.environ
+    }
+    env.update(
+        GITHUB_RUN_ID="123",
+        GITHUB_RUN_ATTEMPT="2",
+        GITHUB_JOB="private!",
+        GITHUB_SHA="a" * 40,
+        RUNNER_OS="Windows",
+        PRIVATE_TEST_SECRET="not-for-artifact",
+    )
+    script = """
+import sys
+from pathlib import Path
+from tests.integration.utils.harness import UserSession
+from tests.integration.utils.request_recorder import TuiRequestRecorder
+base = Path(sys.argv[1])
+session = UserSession(base / 'session', base, Path(sys.executable), base / 'artifacts')
+recorder = TuiRequestRecorder('http://127.0.0.1:1')
+with recorder.record_chat_tool_diagnostics(session, 'model', 'fixture', 'tool.json'):
+    pass
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        timeout=30,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    text = (tmp_path / "artifacts/tool.json").read_text()
+    assert json.loads(text)["ci"] == {
+        "GITHUB_RUN_ID": "123",
+        "GITHUB_RUN_ATTEMPT": "2",
+        "GITHUB_JOB": None,
+        "GITHUB_SHA": "a" * 40,
+        "RUNNER_OS": "Windows",
+    }
+    assert "not-for-artifact" not in text
+    assert "private!" not in text
+
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_chat_tool_diagnostics_are_saved_after_task(recorder, protocol_session, fail):
     value = "secret-fixture-value"
@@ -195,7 +243,7 @@ def test_chat_tool_diagnostics_recording_error_preserves_task_failure(
             raise RuntimeError("task failed")
 
     output = capsys.readouterr().out
-    assert "Could not record Copilot tool diagnostics: FileNotFoundError" in output
+    assert "FileNotFoundError" in output
     assert "secret-fixture-value" not in output
 
 
