@@ -2485,6 +2485,15 @@ def status() -> int:
         if isinstance(base_url, dict):
             base_url = ", ".join(str(url) for url in base_url.values())
         rows.append(("Endpoint", str(base_url or "not configured")))
+        managed_file = None
+        if tool == "claude":
+            managed_file = claude_agent.managed_settings_status(state)
+        elif tool == "codex":
+            managed_file = codex_agent.managed_config_status(state)
+        if managed_file:
+            # A machine-wide file also applies to a bare `claude` or `codex`, so say if it's there.
+            path, file_status, _ = managed_file
+            rows.append(("OS-managed settings", f"{file_status} ({path})" if path else file_status))
         _print_status_panel(_agent_label(tool), rows)
 
     if AGENT_COPILOT not in configured_tools:
