@@ -26,6 +26,7 @@ from tests.conftest import (
     metric_observations,
     release_first_response_when_retry_starts,
 )
+from tests.validation_trace import ValidationTrace
 from ucode import databricks, metrics
 from ucode.constants import AGENT_CODEX, ROUTER_HARNESS_CLAUDE_CODE
 from ucode.smart_routing import route_validation as validation
@@ -109,7 +110,9 @@ def real_transport(monkeypatch):
         "ALL_PROXY",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(validation, "_http_post_json", databricks._http_post_json)
+    trace = ValidationTrace()
+    monkeypatch.setattr(validation, "_http_post_json", trace.post)
+    return trace
 
 
 def _wait_for_result(path):
@@ -354,13 +357,17 @@ def _retried_validate(url, monkeypatch):
     )
 
 
-def test_retried_check_timeouts_twice_without_a_verdict(stallable_router, monkeypatch):
+def test_retried_check_timeouts_twice_without_a_verdict(
+    stallable_router, monkeypatch, real_transport
+):
     requests, url, stalls = stallable_router
     # Both responses trickle past both deadlines without answering in time, so no real
     # verdict exists inside the retry budget and it stays a timeout.
     stalls["validations"] = [0.05, 0.05]
     result = _retried_validate(url, monkeypatch)
-    assert len([path for path in requests if path.endswith("routes:validate")]) == 2
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 2, (
+        real_transport.diagnostics(stalls["validation_events"])
+    )
     assert isinstance(result.pop("validation_ms"), int)
     assert "validation_diagnostics" in result
     result.pop("validation_diagnostics")
