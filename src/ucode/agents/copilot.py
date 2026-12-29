@@ -315,7 +315,7 @@ def is_open_model(model: str) -> bool:
     return bool(_OPEN_MODEL_PATTERN.match(bare_model_name(model)))
 
 
-def _is_gemini_model(model: str) -> bool:
+def is_gemini_model(model: str) -> bool:
     return "gemini-" in bare_model_name(model)
 
 
@@ -551,7 +551,7 @@ def _catalog_sort_key(model: CopilotModel) -> tuple:
     version_key = model_version_sort_key(sort_name)
     # Gemini models use the Anthropic route, but come after Claude, GPT and open models.
     return (
-        _is_gemini_model(model.id),
+        is_gemini_model(model.id),
         tuple(PROVIDER_NAMES).index(model.wire),
         model.from_listing,
         is_open_model(model.id),
@@ -807,7 +807,7 @@ def catalog_from_listings(
     gateway_models = [
         m for m in (gateway_catalog(gateway) if gateway else []) if not is_open_model(m.id)
     ]
-    if any(not _is_gemini_model(model.id) for model in gateway_models):
+    if any(not is_gemini_model(model.id) for model in gateway_models):
         known = {model.id for model in gateway_models}
         other_gpt = [m for m in catalog if m.wire == WIRE_RESPONSES and m.id not in known]
         return sorted([*gateway_models, *other_gpt, *open_models], key=_catalog_sort_key)
@@ -820,7 +820,7 @@ def catalog_from_listings(
     families = {
         model.wire == WIRE_ANTHROPIC
         for model in catalog
-        if model not in open_models and not _is_gemini_model(model.id)
+        if model not in open_models and not is_gemini_model(model.id)
     }
     missing = [
         model for model in fallback_catalog if (model.wire == WIRE_ANTHROPIC) not in families
