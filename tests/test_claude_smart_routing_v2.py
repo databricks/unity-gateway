@@ -7122,7 +7122,12 @@ def _invoke_503_hook(monkeypatch, tmp_path, event, payload):
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
 @pytest.mark.parametrize(
     "shape",
-    [{"fork": True}, {"subagentType": "fork"}, {"subagent_type": "fork"}, {"resume": "prior-child"}],
+    [
+        {"fork": True},
+        {"subagentType": "fork"},
+        {"subagent_type": "fork"},
+        {"resume": "prior-child"},
+    ],
 )
 def test_revision_root_fork_resume_503_is_not_denied(monkeypatch, tmp_path, event, shape):
     payload = _incident_spawn(_nested_spawn_incident()["http_503_spawn"])
