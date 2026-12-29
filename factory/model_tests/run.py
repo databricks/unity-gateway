@@ -132,9 +132,23 @@ MODEL_NAME = re.compile(
     re.I,
 )
 
-# An external service can serve models that aren't public, so any other word shaped like a model ID,
-# such as `vendor.name-2`, is removed. A bare number between dots is a JSON path, not a version.
-UNLISTED_MODEL = re.compile(r"\b(?=[\w.:-]*(?:[a-z]\d|-\d))[a-z]\w*(?:[.:-]\w+)+", re.I)
+# An external service can serve models that aren't public and that no listing names, so every other
+# word shaped like a model ID is removed, such as `vendor.name-2` or `secret-model`. The only
+# exceptions are the terms below, which real errors use.
+UNLISTED_MODEL = re.compile(
+    r"\b(?=[\w.:-]*(?:[a-z]\d|-\d))[a-z]\w*(?:[.:-]\w+)+|(?<![\w-])[a-z]\w*(?:[.-]\w+)+", re.I
+)
+NOT_A_MODEL = re.compile(
+    r"e\.g|i\.e|served-entity"
+    r"|aws-marketplace|aws-bedrock(?:-mantle)?|google-cloud-vertex-ai|microsoft-foundry",
+    re.I,
+)
+# A name of one plain word can only be told from its place, as in `model 'codename'`.
+QUOTED_MODEL = re.compile(
+    r"(\b(?:model|deployment)s?\b[\s:=\\\"'`]*[\"'`])(?!s\b|projects/)\w+", re.I
+)
+
+PROVIDER_SERVICES = "/api/2.1/unity-catalog/model-provider-services"
 
 
 class SetupError(Exception):
@@ -212,16 +226,36 @@ def list_live_models(workspace: str, token: str) -> list[tuple[str, tuple[str, .
     return [(entry.id.removeprefix("system.ai."), entry.api_types) for entry in entries]
 
 
-def unlisted_provider_names(workspace: str, token: str) -> set[str]:
-    """Every provider service this login can see and each model they name, except the listed ones."""
-    from ucode.databricks import list_model_provider_services
+def unlisted_provider_names(gateway: Gateway) -> set[str]:
+    """Every provider service this login can see and each model they name, except the listed ones.
 
-    with open(os.devnull, "w") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
-        services, _ = list_model_provider_services(workspace, token)
-    if not services:
-        raise SetupError("Couldn't list the workspace's provider services.")
-    names = {name for service in services for name in (service["name"], *service["targets"])}
-    return names - {name for one in EXTERNAL_MODELS for name in (one.service, one.model)}
+    ug's own listing returns the pages it has when a later one fails, which would leave names out.
+    """
+    names: set[str] = set()
+    page = ""
+    seen: set[str] = set()
+    while page not in seen:
+        seen.add(page)
+        query = urllib.parse.urlencode({"page_size": 100, **({"page_token": page} if page else {})})
+        for wait in (5, 20, None):
+            status, body = gateway.request(f"{PROVIDER_SERVICES}?{query}")
+            if status == 200 or wait is None:
+                break
+            time.sleep(wait)
+        try:
+            answer = json.loads(body) if status == 200 else {}
+            for service in answer.get("model_provider_services") or []:
+                names.add(service["name"].split("/", 1)[-1])
+                targets = (service.get("config") or {}).get("targets") or []
+                names.update(target["model"] for target in targets if target.get("model"))
+            page = answer.get("next_page_token") or ""
+        except (ValueError, KeyError, TypeError, AttributeError):
+            status = 0
+        if status != 200:
+            break
+        if not page and names:
+            return names - {name for one in EXTERNAL_MODELS for name in (one.service, one.model)}
+    raise SetupError("Couldn't list all of the workspace's provider services.")
 
 
 def discover(workspace: str, token: str) -> Discovery:
@@ -299,24 +333,41 @@ def select_external(provider: str, requested: str) -> list[External]:
     return [one for one in listed if one.model in names]
 
 
+def any_spelling(name: str) -> str:
+    return "(?i:" + re.escape(name).replace(r"\-", "[-._ ]") + ")"
+
+
 def scrub_external(
     text: str, workspace: str, token: str, public: set[str], private: Iterable[str] = ()
 ) -> str:
     """Like ``scrub``, but keep the listed services and models and remove every other model ID."""
     listed = {name for one in EXTERNAL_MODELS for name in (one.service, one.model)}
-    names = "|".join(re.escape(name) for name in sorted(listed, key=len, reverse=True))
+    # Only whole names: a longer one that starts with a listed name, as in `name:tag`, isn't listed.
+    rules = {name: rf"(?<![\w.-]){re.escape(name)}(?![\w/@-]|[.:]\w)" for name in listed}
+    for name in set(private) - listed:
+        rules[name] = rf"(?<![\w-]){any_spelling(name)}(?![\w-])"
     kept: list[str] = []
 
     def keep(match: re.Match[str]) -> str:
-        kept.append(match.group(0))
+        if match[0] not in listed:
+            return "<model>"
+        kept.append(match[0])
         return f"\0{len(kept) - 1}\0"
 
-    # Only whole names: a longer one that starts with a listed name isn't listed.
-    text = re.sub(rf"(?<![\w.-])(?:{names})(?![\w-]|\.\w)", keep, text.replace("\0", ""))
+    # One pass, longest first, so a private name that contains a listed one is removed whole.
+    names = "|".join(
+        rules[name] for name in sorted(rules, key=lambda n: (-len(n), n not in listed))
+    )
+    text = re.sub(names, keep, text.replace("\0", ""))
     # A provider's permission error can name the AWS role.
     text = re.sub(r"\barn:aws[\w-]*:[^\s\"'<>),]+", "<arn>", text)
     text = scrub(text, workspace, token, public, private)
-    text = UNLISTED_MODEL.sub("<model>", text)
+    text = UNLISTED_MODEL.sub(
+        lambda match: match[0] if NOT_A_MODEL.fullmatch(match[0]) else "<model>", text
+    )
+    text = QUOTED_MODEL.sub(r"\1<model>", text)
+    # What follows a removed name is part of it, as in `name:tag`.
+    text = re.sub(r"<model>(?:[:/@][\w.-]*\w)+", "<model>", text)
     return re.sub(r"\0(\d+)\0", lambda match: kept[int(match.group(1))], text)
 
 
@@ -345,8 +396,7 @@ def scrub(
 
     # The live names that aren't public, in any spelling a gateway or agent might use.
     for name in sorted(private, key=len, reverse=True):
-        spelling = re.escape(name).replace(r"\-", "[-._ ]")
-        text = re.sub(rf"(?<![\w-]){spelling}(?![\w-])", "<model>", text, flags=re.I)
+        text = re.sub(rf"(?<![\w-]){any_spelling(name)}(?![\w-])", "<model>", text)
     text = MODEL_NAME.sub(model, text)
     # Unity Catalog names and long identifiers can name internal objects.
     text = re.sub(r"\b(?!system\.ai\.)[a-z]\w*\.\w+\.[\w-]*[a-z][\w-]*", "<name>", text, flags=re.I)
@@ -691,7 +741,8 @@ class Runner:
             time.sleep(wait)
         verdict, response = self.judge_direct(status, response)
         # The gateway can answer 200 in another API's format, which the agent can't read.
-        if verdict == "accepted" and not json.loads(response).get(answer_field):
+        answer = json.loads(response).get(answer_field) if verdict == "accepted" else None
+        if verdict == "accepted" and not (isinstance(answer, list) and answer):
             return "refused", status, f"The answer isn't in the {api} format."
         return verdict, status, response
 
@@ -1154,7 +1205,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         runner.private = found.private
         if external:
-            runner.private |= unlisted_provider_names(gateway.workspace, gateway.token)
+            runner.private |= unlisted_provider_names(gateway)
         rows = []
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             for future in concurrent.futures.as_completed(
