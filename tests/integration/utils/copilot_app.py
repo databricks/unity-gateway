@@ -1140,9 +1140,18 @@ def search_term(model: str) -> str:
 def _search_models(desktop: AppDesktop, text: str) -> None:
     """Type ``text`` into the Model submenu's search and wait until its rows stop changing."""
     for attempt in range(2):
-        desktop.press("entry", r"^Search models$")
         if attempt:
-            desktop.key("Control+A")
+            current = desktop.wait("entry", r"^Search models$")[0]["labels"][-1]
+            if current:
+                desktop.press("button", r"^Clear model search$")
+                if not _wait_until(
+                    lambda: any(
+                        row["labels"][-1] == "" for row in desktop.find("entry", r"^Search models$")
+                    ),
+                    5,
+                ):
+                    desktop.fail("The model search did not clear before retyping")
+        desktop.press("entry", r"^Search models$")
         desktop.type_text(text)
         if _wait_until(lambda: desktop.find("entry", f"^{re.escape(text)}$"), 5):
             break
