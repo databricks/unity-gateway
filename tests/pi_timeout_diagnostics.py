@@ -232,6 +232,14 @@ def run_pi_validation(command, env, timeout, family, model):
 
 def run_pi(command, env, timeout, family, model):
     started = time.monotonic()
+    if env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_TEMP"):
+        observer = Path(__file__).with_name("pi_http_diagnostics.cjs").as_posix()
+        env = {
+            **env,
+            "NODE_OPTIONS": f"{env.get('NODE_OPTIONS', '')} --require={json.dumps(observer)}",
+            "UG_PI_HTTP_DIAGNOSTICS_DIR": env["RUNNER_TEMP"],
+            "UG_PI_HTTP_CASE_ID": _case_id(env) or "unavailable",
+        }
     try:
         process = subprocess_cross_os.popen(
             command,
