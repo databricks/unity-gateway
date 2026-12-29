@@ -935,6 +935,26 @@ def opencode_allow_list_installed() -> bool:
     return _opencode_family_allow_list_installed("opencode")
 
 
+def opencode_family_model_hidden_by(agent: str, selector: str) -> Path | None:
+    """The machine-wide config whose allow-list hides ``selector`` (``provider/model``), or None.
+
+    The agent drops a model missing from its provider's ``whitelist`` and then reports it as not
+    found, without naming the file. A launch doesn't rewrite that file, so the list may also be left
+    from another workspace.
+    """
+    path = opencode_family_system_config_path(agent)
+    provider_id, _, model = selector.partition("/")
+    try:
+        text = read_managed_file(path) if path is not None else None
+        doc = _parse_kilo_managed_config(text) if text is not None else {}
+    except RuntimeError:
+        return None
+    providers = doc.get("provider")
+    provider = providers.get(provider_id) if isinstance(providers, dict) else None
+    allowed = provider.get("whitelist") if isinstance(provider, dict) else None
+    return path if isinstance(allowed, list) and model not in allowed else None
+
+
 def _reconcile_opencode_family_native_config(
     agent: str, state: dict, *, announce: bool = True
 ) -> bool:
