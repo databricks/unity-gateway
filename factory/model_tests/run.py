@@ -47,7 +47,10 @@ APIS = {
     "messages": ("/messages", "content"),
     "responses": ("/responses", "output"),
     "chat_completions": ("/chat/completions", "choices"),
+    "generate_content": (":generateContent", "candidates"),
 }
+# Harnesses whose files together have an example request for every API.
+EXAMPLES = ("copilot", "antigravity")
 CHECKS = ("prompt", "tool_call", "right_model", "multi_turn", "streaming")
 QUESTION = "What is the capital of Australia? Reply with the city name."
 TASK = "Read `input.txt`, fix the bug in `calc.py`, run the test."
@@ -645,14 +648,17 @@ class Runner:
     def external_call(self, external: External, api: str, case_id: str) -> tuple[str, int, str]:
         """Like ``direct_call``, for one API of a provider service, with the HTTP status."""
         ending, answer_field = APIS[api]
-        own = self.spec["direct"]
-        if not own.get("path", "").endswith(ending):
-            # Copilot uses all three APIs, so its file has a request for each.
-            shared = json.loads((SPECS / "copilot.json").read_text(encoding="utf-8"))["direct"]
-            own = next(one for one in shared.values() if one["path"].endswith(ending))
+        # The harness's own request if it has one; the other two files cover every API.
+        shared = [json.loads((SPECS / f"{name}.json").read_text()) for name in EXAMPLES]
+        own = next(
+            one
+            for spec in (self.spec, *shared)
+            for one in ([spec["direct"]] if "path" in spec["direct"] else spec["direct"].values())
+            if one["path"].endswith(ending)
+        )
         body = json.dumps(own["body"]).replace("{model}", external.model)
         # The gateway serves providers on its `openai` route, as ug does; `mlflow` refuses them.
-        path = own["path"].replace("/mlflow/", "/openai/")
+        path = own["path"].replace("/mlflow/", "/openai/").replace("{model}", external.model)
         headers = {
             "Databricks-Model-Provider-Service": external.service,
             "Databricks-Ai-Gateway-Request-Tags": json.dumps(
@@ -698,6 +704,19 @@ class Runner:
                 row["suspected_layer"] = "test-setup"
                 return problem
         return ""
+
+    def api_not_served(self, external: External, row: dict) -> bool:
+        """Whether the gateway refused the harness's API for a model that has another one."""
+        if row["api"] in (None, external.api):
+            return False
+        from ucode.databricks import tool_supports_provider_type
+
+        provider_type = UG_PROVIDER_TYPES.get(external.provider, external.provider)
+        if not tool_supports_provider_type(self.harness, provider_type):
+            return False  # ug refuses it too, before any model request, and says why.
+        first = next(one for one in row["direct_checks"] if one["api"] == row["api"])
+        status = first["http_status"]
+        return not first["ok"] and (status == 200 or 400 <= status < 500 and status != 429)
 
     def direct_route(self, model: str) -> str:
         """Which `direct` request fits the model, for an agent that uses several APIs."""
@@ -819,6 +838,16 @@ class Runner:
             return
         if external and (problem := self.check_external(external, row)):
             row["reason"] = problem
+            return
+        if external and self.api_not_served(external, row):
+            first = next(one for one in row["direct_checks"] if one["api"] == row["api"])
+            row["status"] = "NOT SUPPORTED"
+            row["suspected_layer"] = "gateway"
+            row["error_excerpt"] = first["error"]
+            row["reason"] = (
+                f"API not served: the gateway refused a direct {row['api']} request for this model "
+                f"(HTTP {first['http_status']}), so the harness wasn't started."
+            )
             return
         problem = self._check("prompt", QUESTION, model, row)
         if row["checks"]["prompt"] != "PASS":

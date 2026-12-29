@@ -1073,17 +1073,21 @@ def test_shared_job_uploads_results_even_after_a_failure():
 LUNA = run.External("openai", "main.ucode.test_openai", "gpt-6-luna", "responses")
 GLM = run.External("bedrock_runtime", "main.ucode.test_runtime", "zai.glm-5", "chat_completions")
 GLM_MANTLE = run.External("bedrock_mantle", "main.ucode.test_mantle", GLM.model, GLM.api)
+FLASH = run.External(
+    "gemini_enterprise", "main.ucode.test_gemini", "gemini-3.8-flash", "generate_content"
+)
 
 
 @pytest.fixture
 def listed(monkeypatch):
-    monkeypatch.setattr(run, "EXTERNAL_MODELS", [LUNA, GLM, GLM_MANTLE])
+    monkeypatch.setattr(run, "EXTERNAL_MODELS", [LUNA, GLM, GLM_MANTLE, FLASH])
 
 
 ANSWERED = {
     "messages": json.dumps({"content": [{"type": "text", "text": "4"}]}),
     "responses": json.dumps({"output": [{"type": "message"}]}),
     "chat_completions": json.dumps({"choices": [{"message": {"content": "4"}}]}),
+    "generate_content": json.dumps({"candidates": [{"content": {"parts": [{"text": "4"}]}}]}),
 }
 
 
@@ -1188,12 +1192,50 @@ def test_a_refused_direct_check_is_not_sent_again(listed, monkeypatch, tmp_path,
         return (400, error) if path.endswith("/responses") else answer_by_path(path)
 
     row, _, requests = external_result(
-        monkeypatch, tmp_path, "codex", GLM, (1, "", "it broke"), reply
+        monkeypatch, tmp_path, "codex", LUNA, (1, "", "it broke"), reply
     )
 
     assert row["status"] == "FAIL" and row["suspected_layer"] == "gateway"
-    assert [one["ok"] for one in row["direct_checks"]] == [False, True]
-    assert [path.rsplit("/", 1)[1] for path, _, _ in requests] == ["responses", "completions"]
+    assert [one["ok"] for one in row["direct_checks"]] == [False]
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("refusal", [(400, "no"), (404, ""), (200, ANSWERED["chat_completions"])])
+def test_a_harness_is_not_started_on_an_api_the_gateway_refuses(
+    listed, monkeypatch, tmp_path, refusal
+):
+    def reply(path):
+        return refusal if path.endswith("/responses") else answer_by_path(path)
+
+    row, launches, _ = external_result(monkeypatch, tmp_path, "codex", GLM, (0, "", ""), reply)
+
+    assert row["status"] == "NOT SUPPORTED" and row["suspected_layer"] == "gateway"
+    assert row["reason"].startswith("API not served: ") and f"HTTP {refusal[0]}" in row["reason"]
+    assert row["checks"]["prompt"] == "NOT RUN" and not launches
+
+
+@pytest.mark.parametrize("status", [0, 429, 503])
+def test_a_passing_error_on_the_direct_check_still_starts_the_harness(
+    listed, monkeypatch, tmp_path, status
+):
+    def reply(path):
+        return (status, "busy") if path.endswith("/responses") else answer_by_path(path)
+
+    _, launches, _ = external_result(
+        monkeypatch, tmp_path, "codex", GLM, (1, "", "it broke"), reply
+    )
+
+    assert launches
+
+
+def test_a_gemini_model_is_named_in_the_path_of_its_direct_request(listed, monkeypatch, tmp_path):
+    row, launches, requests = external_result(
+        monkeypatch, tmp_path, "antigravity", FLASH, (1, "", "it broke"), answer_by_path
+    )
+
+    assert launches[0][:4] == ["ug", "antigravity", "--provider", FLASH.service]
+    assert requests[0][0].endswith(f"/models/{FLASH.model}:generateContent")
+    assert row["direct_checks"][0]["ok"] and row["api"] == "generate_content"
 
 
 def test_a_budget_that_runs_out_during_an_external_case_is_not_a_failure(
