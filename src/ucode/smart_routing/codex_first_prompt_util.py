@@ -27,6 +27,7 @@ from ucode import config_io
 from ucode.constants import (
     AGENT_CODEX,
     ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
     UG_HEADERS_ENV_VAR,
 )
@@ -67,6 +68,8 @@ def write_routing_file(state: dict, available_models: list[str]) -> None:
     if not path or not first_prompt_routing_enabled(agent=AGENT_CODEX):
         return
     environment = resolve_environment(agent=AGENT_CODEX)
+    if environment.get(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR) == "0":
+        environment.pop(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR)
     routing = {
         "version": ROUTING_FILE_VERSION,
         # This interpreter, not `ug` on PATH, so the command runs the ug that launched Codex,

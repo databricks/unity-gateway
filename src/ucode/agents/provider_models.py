@@ -26,6 +26,7 @@ from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
     ANTHROPIC_FAMILIES,
     ANTHROPIC_PROVIDER_TYPE,
+    EVERY_API_PROVIDER_LISTING_TOOLS,
     bare_model_name,
     build_tool_base_url,
     get_databricks_token,
@@ -170,7 +171,11 @@ def resolve_provider_models_by_api(
     limited = bool(managed_list) and "*" not in allowed
     if allow_all and not limited:
         listed, failure = list_provider_service_models(
-            workspace, token, service_name, provider_type
+            workspace,
+            token,
+            service_name,
+            provider_type,
+            every_api=tool in EVERY_API_PROVIDER_LISTING_TOOLS,
         )
     offered = list(dict.fromkeys([*targets, *listed]))
     if limited:
@@ -191,12 +196,17 @@ def resolve_provider_models_by_api(
     if failure:
         # Without the listing, a family name such as `opus` may have no model to stand for.
         unknown_family = named in ANTHROPIC_FAMILIES and named not in families
-        if unknown_family or not (targets or named or default):
+        if unknown_family or not (targets or listed or named or default):
             raise RuntimeError(
                 f"Could not list the models of '{service_name}': {failure}. "
                 f"Name the one to start on with `ug {tool} --provider {service_name} --model <id>`."
             )
-        print_warning(f"Could not list the models of {service_name}: {failure}.")
+        # A Bedrock service's Claude and other models are listed apart, and one listing can fail.
+        print_warning(
+            f"Some models of {service_name} may be missing: {failure}."
+            if listed
+            else f"Could not list the models of {service_name}: {failure}."
+        )
     if named in ANTHROPIC_FAMILIES:
         named = resolve_provider_launch_model(named, families)
     if default in ANTHROPIC_FAMILIES:

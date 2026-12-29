@@ -181,8 +181,9 @@ switch between them mid-session. Claude
 models use the Anthropic Messages API, GPT-5 and newer use Responses, and older
 GPT models use Chat Completions. GLM, Kimi and DeepSeek models are listed too, and so is any other
 model the workspace lists with Chat Completions and tool calling, such as Grok, Llama 3.3,
-Qwen and Amazon Ergo. Gemini, `gpt-oss`, Gemma 3 12B and Llama 4 Maverick models aren't offered;
-`--model-location` (below) can reach some of them.
+Qwen and Amazon Ergo. Gemini models come last, on the Anthropic Messages API, when the workspace
+lists them with it; the GitHub Copilot app doesn't get them. Other Gemini models, `gpt-oss`, Gemma 3 12B and Llama 4 Maverick models aren't
+offered; `--model-location` (below) can reach some of them.
 `ug copilot --model claude-opus-5-5` (or `system.ai.claude-opus-5-5`, or Copilot's
 own `databricks/claude-opus-5-5`) picks the model a session starts on;
 an unknown or unsupported model fails before Copilot starts and lists the
@@ -208,8 +209,8 @@ a new session a new one that ug passes to Copilot as `--session-id`. A session p
 `session-id`.
 
 `ug copilot --provider <catalog>.<schema>.<name>` routes the session through a Model Provider
-Service instead, and `/model` lists that service's models: Claude models of an Anthropic or
-Bedrock service, and the chat models of an OpenAI, Azure OpenAI or Microsoft Foundry service. For a service that
+Service instead, and `/model` lists that service's models: Claude models of an Anthropic service,
+and the chat models of an OpenAI, Azure OpenAI, Microsoft Foundry or Bedrock service. For a service that
 allows every model, `/model` lists the models the gateway reports for it, which the provider
 account may not serve; name the one to start on with `--model`. Services that relay a Claude subscription work only with Claude Code. Interactive
 `ug configure` offers the matching services under **External Models**, and a managed workspace
@@ -221,8 +222,9 @@ the rest go through the gateway's Anthropic endpoint, as for Claude Code.
 `ug pi --provider ...` offer only the chat models of an Anthropic, Amazon Bedrock, Bedrock Mantle,
 OpenAI, Azure OpenAI or Microsoft Foundry service. Claude models use Anthropic Messages, GPT models
 OpenAI Responses, and other models, such as DeepSeek or Kimi, Chat Completions. `--model` takes the
-service's own model id, such as `deepseek.v3.2`. A service that allows every model may serve one it
-doesn't list; name it with `--model`. Pi has a `--provider` option of its own: ug takes a value
+service's own model id, such as `deepseek.v3.2`. For an Amazon Bedrock or Bedrock Mantle service
+that allows every model, they list both its Claude models and its other models. A service that allows
+every model may serve one it doesn't list; name it with `--model`. Pi has a `--provider` option of its own: ug takes a value
 shaped like `<catalog>.<schema>.<name>` and passes any other value, such as `databricks-openai`, to
 Pi. To give Pi a value with that shape, put it after `--`: `ug pi -- --provider <name>`.
 
@@ -958,11 +960,20 @@ version is still unknown, managed routing warns and launches without routing;
 explicit routing requests stop and ask you to check `codex --version`. Neither case
 offers or runs an update. `--disable-smart-routing` also bypasses this routing version check.
 
-For a routed launch, UG's `-c` overrides take precedence over saved values for
-`features.multi_agent_v2.non_code_mode_only` (set to `false`),
-`features.multi_agent_v2.root_agent_usage_hint_text`, and
-`features.multi_agent_v2.subagent_usage_hint_text` (set to UG's collaboration guidance).
-Custom values for these fields do not apply during that session. The saved config
+For a routed launch, UG applies these overrides.
+
+| Codex field | Routed behavior |
+| --- | --- |
+| Native v2 collaboration | `non_code_mode_only=false` overrides the saved value only when the flag is off. UG always overrides the root and subagent usage hints with its collaboration guidance. |
+| Codex Desktop smart routing | Desktop enables eligible generated v2 catalogs when routing is on. CLI session catalogs are overridden only when the flag is off. |
+
+A managed catalog is used unchanged, and one with an entry set to `false` blocks routing when the flag is off.
+`ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS=1` keeps native code mode for the routed root: the
+saved `non_code_mode_only` applies, UG-generated catalog entries keep their own
+`multi_agent_tools_in_code_mode`, and that managed catalog no longer blocks routing. The hint
+texts stay forced. Presets own the flag and default it to `"0"`; a preset at `"0"` removes
+the key from the launched environment, even if the shell exported `"1"`. Set it to `"1"`
+in a preset to enable it. Without a selector, a shell value retains its legacy behavior. The saved config
 files are unchanged, as are native delegation-mode controls. Requests use the
 configured Databricks provider directly. Routed terminal launches, including fresh positional
 prompts, retain the app-server interposer for native session controls, current user-instruction
