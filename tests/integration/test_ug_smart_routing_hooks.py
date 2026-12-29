@@ -230,6 +230,7 @@ def _toggle_with_skill(
             "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
             "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "0",
             "ENABLE_SMART_ROUTING_EFFORT": "0",
+            "ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS": "0",
             # The flag-style wholesale clear includes the policy version key.
             "ROUTER_POLICIES_VERSION": "0",
         }
