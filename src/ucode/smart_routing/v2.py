@@ -126,6 +126,7 @@ from ucode.smart_routing.config import (
     resolve_environment,
     routed_effort_accepted,
     selected_version,
+    spawn_failure_denial_enabled,
 )
 from ucode.smart_routing.deadline import commit
 from ucode.smart_routing.session_env import (
@@ -138,6 +139,7 @@ from ucode.smart_routing.session_env import (
     effective_environment,
     mark_codex_app_server_session,
     prune_stale_codex_app_server_sessions,
+    readable_environment,
     record_session_revision,
     session_env_path,
     session_revision,
@@ -476,6 +478,7 @@ def _claude_mod_launch_options(
     return {
         **{key: source.get(key, "") for key in SMART_ROUTING_CONFIG_KEYS},
         SMART_ROUTER_USAGE_BASE_URL_ENV_VAR: source.get(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR, ""),
+        **({"routingRevision": version} if spawn_failure_denial_enabled(version) else {}),
         # Native plugin options cannot represent null; preserve absent versus empty values.
         "unset": [key for key in SMART_ROUTING_CONFIG_KEYS if key not in source],
         "routeCommand": [],
@@ -1006,6 +1009,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
             "description": "Launch-scoped agents for Unity Gateway smart routing.",
             "author": {"name": "Databricks"},
             "userConfig": {
+                "routingRevision": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Routing revision",
+                    "description": "Set by ucode at launch; not user configurable.",
+                },
                 "autoPicker": {
                     "type": "string",
                     "default": "",
@@ -1318,6 +1327,19 @@ def validate_claude_model_list(
     )
 
 
+EMPTY_CATALOG_SKIP = "empty_catalog"
+
+
+_DISCARDED_MARKER = "(discarded: past spawn budget)"
+_UNRECORDABLE_MARKER = "(denied: pick could not be recorded without a tool_use_id)"
+_NO_ANSWER_MARKER = "(discarded: no router answer within the spawn budget)"
+_NO_PICK_MARKER = "(denied: router returned no usable pick)"
+
+
+def _marked(marker: str, rationale: str) -> str:
+    return f"{marker} {rationale}" if rationale else marker
+
+
 def _refusal(reason: str, hook_output: bool) -> dict:
     return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
 
@@ -1420,6 +1442,16 @@ def route_claude_subagent(
         )
 
 
+def _spawn_fails_closed(payload: dict) -> bool:
+    """``_guarded`` False opts out, True opts in, anything else follows the session revision."""
+    return (
+        (guard := payload.get("_guarded")) is not False
+        and (guard is True or spawn_failure_denial_enabled(session_revision()))
+        and (controls := readable_environment(agent=AGENT_CLAUDE)) is not None
+        and smart_routing_enabled(controls, default=False, agent=AGENT_CLAUDE)
+    )
+
+
 def _route_claude_subagent(
     payload: dict,
     *,
@@ -1449,12 +1481,36 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     accepted = False
+    fail_closed = _spawn_fails_closed(payload)
+    guarded = payload.get("_guarded") is True
+    settled: list[str | None] = []
+
+    def router_missed() -> bool:
+        return fail_closed and bool(settled) and settled[-1] is not None
+
+    def failure_reason() -> str:
+        return (
+            orchestrator.REVIEW_ROUTER_FAILURE_REASON
+            if "reviewer" in orchestrator.spawn_roles(payload)
+            else orchestrator.ROUTER_SPAWN_FAILURE_REASON
+        )
 
     def complete(output: dict | None, *, refusal: bool = False) -> dict | None:
         if not hook_output:
             note_mod_attempt(payload)
         # A refusal and an accepted pick are never dropped late; other outcomes need the budget.
         return output if refusal or accepted else commit(deadline, lambda: output)
+
+    def audit_unselected(routing_ms: int) -> None:
+        if audit_decision:
+            timed_out = not settled or settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON
+            logged = routing.UnselectedRoutingDecision(
+                rationale=_NO_ANSWER_MARKER if timed_out else _NO_PICK_MARKER
+            )
+            task = routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
+            session_log.append_decision(
+                AGENT_CLAUDE, payload, task or "", logged, None, routing_ms=routing_ms
+            )
 
     request_cache: dict[str, str | None] = {}
     payload = orchestrator.with_verbatim_brief(
@@ -1484,9 +1540,40 @@ def _route_claude_subagent(
     routing_failure: str | None = None
     selected_decision: routing.RoutingDecision | None = None
     explorer_root_fallback = False
+    preselected: routing.RoutingDecision | None = None
+    if (
+        fail_closed
+        and not claude_route_options(available_models)
+        and routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool) is None
+    ):
+
+        def existing_pick():
+            pinned = orchestrator.pinned_pick(
+                payload, agent=AGENT_CLAUDE, request_cache=request_cache
+            )
+            if pinned is not None:
+                return pinned, False
+            return orchestrator.explorer_root_pick(
+                payload, available_models, agent=AGENT_CLAUDE
+            ), True
+
+        found = routing.run_within(deadline, existing_pick)
+        if found is None:
+            # A lookup that misses the budget is a fail-closed miss, not an empty catalog.
+            audit_unselected(round((time.monotonic() - started) * 1000))
+            return complete(_refusal(failure_reason(), hook_output), refusal=True)
+        preselected, explorer_root_fallback = found
+        if preselected is None:
+            if hook_output:
+                return None
+            note_mod_attempt(payload)
+            return {"routing_skip": EMPTY_CATALOG_SKIP}
 
     def select_spawn(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         nonlocal routing_attempted, routing_failure, selected_decision, explorer_root_fallback
+        if preselected is not None:
+            selected_decision = preselected
+            return preselected, None
         pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE, request_cache=request_cache)
         if pinned is None:
             pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
@@ -1536,8 +1623,16 @@ def _route_claude_subagent(
         decision_fn=select_spawn,
         model_id_mapper=lambda model: model,
         deadline=deadline,
+        **({"settled": settled.append} if fail_closed else {}),
     )
     routing_ms = round((time.monotonic() - started) * 1000)
+
+    fail_closed_miss = route is None and (
+        router_missed() or (fail_closed and routing_attempted and not answered)
+    )
+    if fail_closed_miss:
+        audit_unselected(routing_ms)
+        return complete(_refusal(failure_reason(), hook_output), refusal=True)
     if route is None and routing_attempted and not answered:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
         return complete(None)
@@ -1575,7 +1670,15 @@ def _route_claude_subagent(
                 return complete(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
-        return complete(None)
+        if fail_closed:
+            reason = routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool)
+            if reason is None:
+                audit_unselected(routing_ms)
+                return complete(_refusal(failure_reason(), hook_output), refusal=True)
+            if not hook_output:
+                note_mod_attempt(payload)
+                return {"routing_skip": reason}
+        return complete({"routing_skip": "router_miss"} if guarded and not hook_output else None)
     decline = (
         None
         if explorer_root_fallback
@@ -1603,7 +1706,7 @@ def _route_claude_subagent(
             persist_guarded=payload.get("tool_input") is not brief_input,
             deadline=deadline,
         )
-        if pinned is not None:
+        if pinned is not None and (not fail_closed or time.monotonic() < deadline):
             explicit_effort = any(
                 isinstance(route.tool_input.get(field), str) and route.tool_input[field]
                 for field in ("effort", "reasoning_effort")
@@ -1630,28 +1733,32 @@ def _route_claude_subagent(
                 ),
             ),
         )
+    unrecordable = not hook_output and not payload.get("tool_use_id")
+    discarded = fail_closed and not decline and (unrecordable or time.monotonic() >= deadline)
     decision_id = None
     explanation = None
+    if fail_closed and not audit_decision and not decline and not discarded:
+        # Accept now: a deadline passing before complete() must deny, not run unrouted.
+        accepted = commit(deadline, lambda: True) is not None
+        discarded = not accepted
     if audit_decision:
         audit_task = (
             routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
         )
         # A declined pick is still audited, marked, so the router call it cost is visible.
+        denial = _UNRECORDABLE_MARKER if unrecordable else _DISCARDED_MARKER
+        marker = denial if discarded else "(declined)" if decline else ""
         logged = (
-            replace(route.decision, rationale="(declined) " + route.decision.rationale)
-            if decline
+            replace(route.decision, rationale=_marked(marker, route.decision.rationale))
+            if marker
             else route.decision
         )
         if payload.get("tool_input") is not brief_input:
-            logged = replace(
-                logged,
-                rationale="(declined)" if decline else "",
-                raw_rationale=None,
-                explanation=None,
-            )
+            logged = replace(logged, rationale=marker, raw_rationale=None, explanation=None)
 
         def audit(deadline_s: float | None) -> tuple[dict[str, Any] | None, str | None]:
-            routing.write_decision_record(
+            # A discarded pick starts no subagent, so SubagentStart must never reconcile against it.
+            discarded or routing.write_decision_record(
                 claude_routing.DECISIONS_PATH,
                 payload,
                 audit_task or "",
@@ -1668,15 +1775,22 @@ def _route_claude_subagent(
                 deadline=deadline_s,
             )
 
-        if decline:
+        if discarded or decline:
             explanation, decision_id = audit(None)
         else:
             # Accept inside the budget first; the audit row then waits no longer than the budget left.
             audited: list[tuple[dict[str, Any] | None, str | None]] = []
             if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
-                return complete(None)
-            accepted = True
-            explanation, decision_id = audited[0]
+                if not fail_closed:
+                    return complete(None)
+                discarded = True
+                logged = replace(logged, rationale=_marked(_DISCARDED_MARKER, logged.rationale))
+                explanation, decision_id = audit(None)
+            else:
+                accepted = True
+                explanation, decision_id = audited[0]
+    if discarded:
+        return complete(_refusal(failure_reason(), hook_output), refusal=True)
     if decline:
         return complete(
             _refusal(decline, hook_output),

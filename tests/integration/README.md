@@ -1012,7 +1012,7 @@ or construct ug state files. The normal test suite checks these boundaries.
 
 The Claude mod entry point has separate native component checks in
 `../native_claude/test_mod.py`. Claude 2.1.323 validates the module and runs its
-TypeScript event-forwarding and launch-option tests in a dedicated CI job. The
+TypeScript event-forwarding and launch-option tests in a dedicated CI job. Component tests cover unreadable per-session controls and missing-file fallback on both mod paths. The
 existing Claude skill-toggle journeys check the live recipe payload field (launch recipe at launch and after off/on, DISABLED after off).
 See the [routing-off feedback coverage](../README.md#routing-off-feedback-coverage) for native
 component checks, including capture setup diagnostics, rejected control processes and

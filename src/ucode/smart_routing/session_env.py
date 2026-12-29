@@ -457,6 +457,16 @@ def effective_environment(
     return effective
 
 
+def readable_environment(*, agent: str) -> dict[str, str] | None:
+    """One strict read of the session's environment; None when its controls cannot be read."""
+    try:
+        return effective_environment(agent=agent, strict=True)
+    except FileNotFoundError:
+        return resolve_environment(None, agent=agent)
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
 def set_session_environment(
     values: Mapping[str, str], *, env: Mapping[str, str] | None = None
 ) -> bool:

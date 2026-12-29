@@ -234,9 +234,14 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         expected = preset
         unset = []
     isaac = shutil.which("isaac")
+    fail_closed = version == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
+    revision = version if fail_closed else None
+    explicit = v2._claude_mod_launch_options({}, config_version=version)
+    assert explicit.get("routingRevision") == revision
     assert v2._claude_mod_launch_options(env) == {
         **expected,
         SMART_ROUTER_USAGE_BASE_URL_ENV_VAR: env[SMART_ROUTER_USAGE_BASE_URL_ENV_VAR],
+        **({"routingRevision": revision} if revision else {}),
         "unset": unset,
         "routeCommand": [],
         "logsCommand": [],

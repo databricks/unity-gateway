@@ -332,6 +332,20 @@ class RoutingDecision:
 
 
 @dataclass(frozen=True)
+class UnselectedRoutingDecision:
+    """An audit observation where no model was selected."""
+
+    rationale: str
+    model: None = None
+    route_options: tuple[tuple[str, str | None], ...] = ()
+    router_name: str = ""
+    raw_rationale: None = None
+    explanation: None = None
+    reasoning_effort: None = None
+    canonical_model: None = None
+
+
+@dataclass(frozen=True)
 class SpawnRoute:
     tool_input: dict[str, Any]
     task: str
@@ -1108,6 +1122,21 @@ def run_within[T](deadline: float, fn: Callable[[], T]) -> T | None:
     return run_with_deadline(fn, deadline, message=None, clock=time.monotonic)
 
 
+def spawn_skip_reason(payload: dict[str, Any], is_spawn_agent: Callable[[Any], bool]) -> str | None:
+    """Why ``resolve_spawn_route`` leaves this payload unrouted, or None when it routes it."""
+    if not is_spawn_agent(payload.get("tool_name")):
+        return "not_a_spawn"
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return "invalid_input"
+    if explicit_spawn_model(tool_input.get("model")) is not None:
+        return "explicit_model"
+    # Agent names and encrypted messages carry no assignment the router can judge.
+    if spawn_assignment(tool_input) is None:
+        return "no_assignment"
+    return None
+
+
 def resolve_spawn_route(
     payload: dict[str, Any],
     *,
@@ -1124,23 +1153,12 @@ def resolve_spawn_route(
     failed selection. ``settled``, once the boundary has decided, receives the reason the
     spawn settled on: the timeout reason for a miss, otherwise the selection's own reason.
     """
-    if not is_spawn_agent(payload.get("tool_name")):
+    if (skip := spawn_skip_reason(payload, is_spawn_agent)) is not None:
+        logging.getLogger(__name__).debug("Smart Router skipped subagent: %s", skip)
         return None
-    tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        return None
-    # A model the caller named is an explicit choice; keep it instead of routing.
-    if (named_model := explicit_spawn_model(tool_input.get("model"))) is not None:
-        logging.getLogger(__name__).debug(
-            "Smart Router skipped subagent: caller named model %r", named_model
-        )
-        return None
-    # Agent names and encrypted messages carry no assignment the router can judge.
+    tool_input = payload["tool_input"]
     task = spawn_assignment(tool_input)
-    if task is None:
-        logging.getLogger(__name__).debug(
-            "Smart Router skipped subagent: no plaintext assignment text"
-        )
+    if task is None:  # Narrows the type; spawn_skip_reason has already ruled this out.
         return None
     with metrics.subagent_routing():
         if deadline is None:

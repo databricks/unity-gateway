@@ -14,7 +14,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { endSubagentRoutingTurn, promoteBriefRetry, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, promoteBriefRetry, readRoutingEnvironment, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel, sessionControlsIo, sessionRoutingEnabled } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -37,7 +37,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, discardFeedbackTargetUnlessManualReportActive, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult, SESSION_CHANGED_MESSAGE } from './isaac-feedback.ts';
-import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled, readControls } from './routing-state.ts';
+import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled, readControls, SessionControlsReadError } from './routing-state.ts';
 import { registerSmartRouterDebug } from './smart-router-debug.ts';
 import {
   AUTO_RETRY_HINT,
@@ -407,7 +407,7 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
   };
 }
 
-async function readSessionControls($: EngineInterface): Promise<Environment> {
+export async function readSessionControls($: EngineInterface, strict = false): Promise<Environment> {
   const current: Environment = {};
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (sessionFile) {
@@ -417,12 +417,17 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
         directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
         sessionId: () => $.session.id(),
         read: (path: string) => $.fs.read(path),
+        exists: (path: string) => $.fs.exists(path),
+        strict,
       });
+      if (strict && (!overrides || typeof overrides !== 'object' || Array.isArray(overrides) || [...ROUTING_CONTROL_KEYS, 'ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT']
+        .some(key => key in overrides && typeof overrides[key] !== 'string'))) throw new Error('invalid session environment');
       for (const key of ROUTING_CONTROL_KEYS) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }
-    } catch {
+    } catch (error) {
       // Match the routing hooks' inherited-environment fallback for unreadable controls.
+      if (strict && (error instanceof SessionControlsReadError || await $.fs.exists(sessionFile).catch(() => true))) throw error;
     }
   }
   return current;
@@ -831,19 +836,23 @@ function scheduleAutoFallback($: EngineInterface, auto: AutoPicker, state: Routi
   });
 }
 
-// The stream router takes the few calls it needs. Claude's mod validator lets `$`
-// pass only into functions declared in this file, so this io is declared here and
-// must stay in sync with subagent-routing's `routeIo`.
+// The stream router takes the few calls it needs. The mod validator lets `$` pass into
+// a function declared in the mod's own files, and must stay in sync with `routeIo`.
 export function streamRouteIo($: any) {
+  const environment = () => readRoutingEnvironment({
+    v2: () => $.env.get('ENABLE_SMART_ROUTING_V2'),
+    subagent: () => $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+  });
   return {
     session: {id: () => $.session.id(), model: () => $.session.model()},
     settings: {read: () => $.settings.read()},
     readTask: () => readSessionUserTask({
       sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
     }),
-    routingEnabled: async () => isRoutingEnabled({
-      ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
-      ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+    routingEnabled: async () => isRoutingEnabled(await environment()),
+    sessionRoutingEnabled: () => sessionRoutingEnabled({
+      controls: () => readSessionControls(sessionControlsIo($) as EngineInterface, true),
+      environment,
     }),
     process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
     clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick)},
@@ -1807,7 +1816,7 @@ export function register(on: On, options: PluginOptions): void {
     return {text: enabled ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY};
   });
   registerStatusBand(on, auto, options);
-  registerSubagentRouting(on, options, auto, ($) => waitForRootPublication($, rootPublication.pending));
+  registerSubagentRouting(on, options, auto, ($) => waitForRootPublication($, rootPublication.pending), readSessionControls);
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
     await completeBackgroundWait($, backgroundWait, e.agentId, e.isAborted).catch(() => {});
