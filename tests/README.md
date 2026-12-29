@@ -3440,8 +3440,9 @@ The new command leaves routing controls unchanged and works in Auto mode. Clear 
 cannot show the previous session's total. Opening the command does not save or reprice
 usage; missing or malformed breakdowns cannot display dollar amounts. Native placement and
 keyboard navigation need separate TUI validation.
-Routing-off launches retain native Usage; the command reports routing is off and keeps
-the optional session link. Native and file-based off toggles close an open pane, including after prices expire, and
+Routing-off launches retain native Usage; `/smart-router usage` reports the estimate is
+unavailable and keeps the optional session link. Native and file-based off toggles close
+an open pane, including after prices expire, and
 suppress its routing content even if closing is denied. Re-enabling routing restores
 the pane on the next `/smart-router usage`, with amounts only while its estimate is valid.
 Native-binary cases also check that a routing-off turn creates no usage snapshot.

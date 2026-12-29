@@ -688,7 +688,7 @@ test('/smart-router usage never waits for pending pricing or reports the previou
 });
 
 const disabledRoutingOptions = { ...options, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' };
-test('/smart-router usage reports routing is off and keeps native usage', { options: disabledRoutingOptions }, async ($, on) => {
+test('/smart-router usage stays unavailable while routing is off', { options: disabledRoutingOptions }, async ($, on) => {
   const native = { text: 'native usage' };
   on('command.run', { command: 'usage' }, (_, e) => {
     expect(e.args).toBe('');
@@ -696,7 +696,7 @@ test('/smart-router usage reports routing is off and keeps native usage', { opti
   });
   const { state, row } = await savingsFixture($, on, { launchOptions: disabledRoutingOptions, expectEstimate: false });
   expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({
-    text: `Smart Routing is off for this session. Use /usage for Claude usage and limits.\n\n${linkLine}`,
+    text: `A Smart Routing usage estimate is not available yet. Use /usage for Claude usage and limits.\n\n${linkLine}`,
   });
   expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
   expect(state.openedPanes).toBe(0);
@@ -736,7 +736,7 @@ for (const change of ['command', 'session controls', 'denied close', 'expired es
     expect(state.closedPanes).toBeGreaterThan(0);
     expect(JSON.stringify(await row.drawn())).not.toContain('Smart Routing');
     expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text)
-      .toBe('Smart Routing is off for this session. Use /usage for Claude usage and limits.');
+      .toBe('A Smart Routing usage estimate is not available yet. Use /usage for Claude usage and limits.');
     expect(state.prices).toBe(prices);
     expect(state.writes).toBe(writes);
     expect(state.logs).toEqual([]);
