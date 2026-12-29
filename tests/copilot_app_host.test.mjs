@@ -7,6 +7,7 @@ import { test } from "node:test";
 import {
   CLIENT_ID_ENV,
   SANDBOX_MARKER_ENV,
+  SDK_PATH_ENV,
   ancestorsOf,
   hostDecision,
   parsePidTable,
@@ -86,7 +87,7 @@ test("runningUnderApp uses one process listing on macOS and Windows, and the mar
     via: "ancestry",
   });
   assert.deepEqual(calls, [["ps", "-axo"], ["powershell.exe", "-NoProfile"]]);
-  // An app that gave its runtime no client id is still found, by the listing.
+  // An app known by neither its client id nor its SDK is still found, by the listing.
   const unnamed = { [SANDBOX_MARKER_ENV]: "0" };
   assert.deepEqual(await runningUnderApp({ home: homeWithAppPid(300), env: unnamed, platform: "win32", pid: 302, run: table }), {
     app: true,
@@ -105,7 +106,12 @@ test("runningUnderApp uses one process listing on macOS and Windows, and the mar
 
 test("runningUnderApp knows the app's sessions without listing the processes", async () => {
   const unused = async () => assert.fail("listed the processes");
+  const appSdk = (path) => [{ [SDK_PATH_ENV]: path, [SANDBOX_MARKER_ENV]: "0" }, "sdk path"];
   const cases = [
+    // An app build that sets the marker but gives its runtime no client id.
+    appSdk("/Applications/GitHub Copilot.app/Contents/Resources/copilot-sdk"),
+    appSdk("\\\\?\\C:\\Users\\me\\AppData\\Local\\Programs\\GitHub Copilot\\copilot-sdk"),
+    appSdk("/usr/lib/GitHub Copilot/copilot-sdk"),
     [{ [CLIENT_ID_ENV]: APP_CLIENT_ID, [SANDBOX_MARKER_ENV]: "0" }, "client id"],
     [{ [CLIENT_ID_ENV]: APP_CLIENT_ID, [SANDBOX_MARKER_ENV]: "1" }, "client id"],
     [{ [SANDBOX_MARKER_ENV]: "1" }, "sandbox marker"],
@@ -121,10 +127,14 @@ test("runningUnderApp knows the app's sessions without listing the processes", a
 });
 
 test("a CLI session whose runtime sets the marker to 0 isn't the app, whether or not the app is open", async () => {
-  const env = { [SANDBOX_MARKER_ENV]: "0" };
+  const sdks = {
+    darwin: "/Users/me/Library/Caches/copilot/pkg/darwin-arm64/1.0.106/copilot-sdk",
+    win32: "C:\\Users\\me\\AppData\\Local\\copilot\\pkg\\win32-x64\\1.0.106\\copilot-sdk",
+  };
   const table = async () => "1 0\n300 1\n400 1\n401 400\n402 401\n";
   const unused = async () => assert.fail("listed the processes");
-  for (const platform of ["darwin", "win32"]) {
+  for (const [platform, sdk] of Object.entries(sdks)) {
+    const env = { [SANDBOX_MARKER_ENV]: "0", [SDK_PATH_ENV]: sdk };
     assert.deepEqual(await runningUnderApp({ home: homeWithAppPid(300), env, platform, pid: 402, run: table }), {
       app: false,
       via: "ancestry",

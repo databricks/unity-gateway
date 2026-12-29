@@ -40,7 +40,7 @@ const PLUGIN_FILES = [
 const CLAUDE = "11111111-1111-5111-8111-111111111111";
 const LOGIN_HINT = "Run `databricks auth login` and restart the app.";
 // Variables a Copilot CLI session running these tests would pass on, which change the extension's mode.
-const INHERITED_ENV = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "COPILOT_EXTENSION_SANDBOXED", "COPILOT_CLI_BINARY_VERSION", "COPILOT_MCP_CIMD_CLIENT_ID_URL"];
+const INHERITED_ENV = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "COPILOT_EXTENSION_SANDBOXED", "COPILOT_CLI_BINARY_VERSION", "COPILOT_MCP_CIMD_CLIENT_ID_URL", "COPILOT_SDK_PATH"];
 
 const FAKE_SDK = `
 import { appendFileSync } from "node:fs";

@@ -8,11 +8,14 @@ import { windowsTool } from "./app-windows.mjs";
 // The Copilot CLI and VS Code's Copilot runtime read the same settings file as the desktop app,
 // so with Copilot's experimental features on they start this extension too. Only the app's own
 // sessions get ug's rows, restart and redirect: in a CLI session they would replace the session's
-// models. The app's sessions carry its client id; without one, the app has to be an ancestor
-// process. Of the sandbox marker's values only "1" counts, for a hidden process tree: the CLI
-// sets "0" too.
+// models. The app's sessions carry its client id and load the SDK from its install; without either,
+// the app has to be an ancestor process. Of the sandbox marker's values only "1" counts, for a
+// hidden process tree: the CLI sets "0" too.
 export const CLIENT_ID_ENV = "COPILOT_MCP_CIMD_CLIENT_ID_URL";
 const APP_CLIENT_ID_PREFIX = "https://github.com/copilot/desktop/";
+export const SDK_PATH_ENV = "COPILOT_SDK_PATH";
+// The CLI loads the SDK from its own cache folder.
+const APP_SDK_PATH = /[\\/]GitHub Copilot(\.app[\\/]Contents[\\/]Resources)?[\\/]copilot-sdk[\\/]?$/i;
 export const SANDBOX_MARKER_ENV = "COPILOT_EXTENSION_SANDBOXED";
 export const MAX_ANCESTORS = 12;
 // A cold PowerShell with endpoint security can take several seconds to list the processes.
@@ -96,6 +99,7 @@ export function ancestorsOf(pid, parentOf, limit = MAX_ANCESTORS) {
 // What the environment alone settles, or null.
 function environmentDecision(env) {
   if (env[CLIENT_ID_ENV]?.startsWith(APP_CLIENT_ID_PREFIX)) return { app: true, via: "client id" };
+  if (APP_SDK_PATH.test(env[SDK_PATH_ENV] ?? "")) return { app: true, via: "sdk path" };
   if (env[SANDBOX_MARKER_ENV] === "1") return { app: true, via: "sandbox marker" };
   return null;
 }
@@ -137,6 +141,7 @@ export async function runningUnderApp({
     home,
     ancestors,
     clientId: env[CLIENT_ID_ENV] ?? null,
+    sdkPath: env[SDK_PATH_ENV] ?? null,
     sandboxMarker: env[SANDBOX_MARKER_ENV] ?? null,
     ...details,
     ...decision,
