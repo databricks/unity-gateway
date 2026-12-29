@@ -592,18 +592,16 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
 
     directory = skill_directory()
     try:
-        if agent == AGENT_CLAUDE:
-            # fit_claude_context finds this exact text to swap, so both build it one way.
-            entrypoint, workflow = claude_workflow(role_plugin)
-        else:
-            entrypoint = skills.skill_entrypoint(directory, agent)
-            workflow = entrypoint.read_text(encoding="utf-8")
+        entrypoint = skills.skill_entrypoint(directory, agent)
+        workflow = entrypoint.read_text(encoding="utf-8")
         appendix = _codex_owner_contract(workflow) if agent == AGENT_CODEX else ""
     except (OSError, UnicodeError, ValueError):
         # An unreadable skill or corrupt owner-contract markers never activate a
         # half-trusted workflow.
         return None
-    if agent != AGENT_CLAUDE and role_plugin:
+    if agent == AGENT_CLAUDE:
+        workflow = _without_frontmatter(workflow)
+    if role_plugin:
         workflow = workflow.replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{role_plugin}:")
     # The verbatim-brief rules describe context only a routed delegate turn attaches, so
     # they ride with the route hook's delegate instruction, never the standing context:

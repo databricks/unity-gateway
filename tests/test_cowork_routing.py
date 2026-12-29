@@ -2426,9 +2426,6 @@ def test_an_over_cap_workflow_reaches_cowork_as_a_pointer_to_its_skill(
     configured, monkeypatch, tmp_path
 ):
     skill = _oversized_skill(tmp_path, monkeypatch)
-    plugin = tmp_path / "plugin"
-    cowork_routing.write_plugin(plugin, configured, None)
-    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
     text = _compacted_context(configured)
     assert len(text) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
     # The VM loads the plugin's ug:-rewritten copy; it cannot read the host install path.
@@ -2448,26 +2445,3 @@ def test_plugin_ships_the_orchestrator_skill_with_cowork_role_names(
     shipped = (plugin / "skills/smart-router-orchestrator/SKILL.md").read_text(encoding="utf-8")
     assert "Spawn ug:worker" in shipped
     assert "ug-smart-router:" not in shipped
-
-
-@pytest.mark.parametrize("plugin_copy", ["stale", "missing"])
-def test_an_over_cap_cowork_workflow_without_a_current_plugin_copy_names_the_install_path(
-    configured, monkeypatch, tmp_path, plugin_copy
-):
-    # After an upgrade without a reconfigure, the copy from configure time no longer matches.
-    skill = _oversized_skill(tmp_path, monkeypatch)
-    plugin = tmp_path / "plugin"
-    cowork_routing.write_plugin(plugin, configured, None)
-    if plugin_copy == "stale":
-        (skill / "SKILL.claude.md").write_text(
-            (skill / "SKILL.claude.md").read_text(encoding="utf-8") + "Delegate more.\n",
-            encoding="utf-8",
-        )
-        monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
-    else:
-        monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
-    text = _compacted_context(configured)
-    assert "ug:smart-router-orchestrator" not in text
-    assert str(skill / "SKILL.claude.md") in text
-    assert "`ug-smart-router:<role>`; here they are `ug:<role>`" in text
-    assert "Spawn ug:worker" not in text

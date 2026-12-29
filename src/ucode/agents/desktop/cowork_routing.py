@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import shutil
 import sys
@@ -164,31 +163,23 @@ def hook_argv(workspace: str) -> list[str]:
     ]
 
 
-def _plugin_workflow() -> str:
-    """The orchestrator skill as the plugin ships it, with its roles under this plugin's name."""
+def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
     from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
 
-    return (
-        skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CLAUDE)
-        .read_text(encoding="utf-8")
-        .replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{PLUGIN_NAME}:")
-    )
-
-
-def _plugin_workflow_path(plugin_root: Path) -> Path:
-    return plugin_root / "skills" / skills.SMART_ROUTER_ORCHESTRATOR_SKILL / "SKILL.md"
-
-
-def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
     config_io.atomic_write_json(plugin_root / CONFIG_FILENAME, config)
     shutil.copytree(
         orchestrator.skill_directory() / "agents", plugin_root / "agents", dirs_exist_ok=True
     )
     # The Cowork VM reads the plugin, not the host install, so an over-cap workflow's pointer
     # names this skill copy, with its roles under this plugin's name.
-    workflow = _plugin_workflow_path(plugin_root)
-    workflow.parent.mkdir(parents=True, exist_ok=True)
-    workflow.write_text(_plugin_workflow(), encoding="utf-8")
+    workflow = plugin_root / "skills" / skills.SMART_ROUTER_ORCHESTRATOR_SKILL
+    workflow.mkdir(parents=True, exist_ok=True)
+    (workflow / "SKILL.md").write_text(
+        skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CLAUDE)
+        .read_text(encoding="utf-8")
+        .replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{PLUGIN_NAME}:"),
+        encoding="utf-8",
+    )
     skill = plugin_root / "skills/smart-router"
     skill.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(__file__).with_name("cowork_smart_router.md"), skill / "SKILL.md")
@@ -254,27 +245,10 @@ def active_orchestrator_context() -> str | None:
     fitted = orchestrator.fit_claude_context(
         context,
         role_plugin=PLUGIN_NAME,
-        skill=f"{PLUGIN_NAME}:{skills.SMART_ROUTER_ORCHESTRATOR_SKILL}"
-        if _plugin_workflow_current()
-        else None,
+        skill=f"{PLUGIN_NAME}:{skills.SMART_ROUTER_ORCHESTRATOR_SKILL}",
     )
     orchestrator.log_oversized_context(context, fitted)
     return fitted
-
-
-def _plugin_workflow_current() -> bool:
-    """Whether the plugin's skill copy matches the installed workflow.
-
-    The plugin is written at configure time, so after an upgrade without a reconfigure its copy
-    is stale and the pointer names the install path instead.
-    """
-    root = os.environ.get("CLAUDE_PLUGIN_ROOT")
-    if not root:
-        return False
-    try:
-        return _plugin_workflow_path(Path(root)).read_text(encoding="utf-8") == _plugin_workflow()
-    except (OSError, UnicodeError):
-        return False
 
 
 def _orchestrator_output(payload: dict, config: dict, controls_config: dict) -> dict:
