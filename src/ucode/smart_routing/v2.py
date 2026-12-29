@@ -47,6 +47,7 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
@@ -2358,6 +2359,16 @@ def _v2_hooks(state: dict, available_models: list[str], *, prompt_route_launch: 
     return doc["hooks"]
 
 
+def _codex_root_native_tools() -> bool:
+    """Whether the routed Codex root keeps native code-mode behavior instead of UG's forced one."""
+    return (
+        resolve_environment(agent=AGENT_CODEX).get(
+            ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR
+        )
+        == "1"
+    )
+
+
 def _codex_routing_catalog(
     binary: str,
     catalog_path: str | Path | None,
@@ -2386,8 +2397,11 @@ def _codex_routing_catalog(
         or not all(isinstance(m, dict) for m in entries)
     ):
         raise RuntimeError("Cannot load the Codex model catalog for plaintext task routing.")
+    native_tools = _codex_root_native_tools()
     if managed_catalog:
-        if any(model.get("multi_agent_tools_in_code_mode") is False for model in entries):
+        if not native_tools and any(
+            model.get("multi_agent_tools_in_code_mode") is False for model in entries
+        ):
             refresh = (
                 "Ask your administrator to run `sudo ug configure --global` "
                 "to refresh the published agent configuration."
@@ -2402,9 +2416,10 @@ def _codex_routing_catalog(
                 "Launch will preserve the managed catalog and skip routing encrypted assignments."
             )
         return str(catalog_path)
-    # Native model metadata otherwise overrides the launch's code-mode setting.
-    for model in entries:
-        model["multi_agent_tools_in_code_mode"] = True
+    if not native_tools:
+        # Native model metadata otherwise overrides the launch's code-mode setting.
+        for model in entries:
+            model["multi_agent_tools_in_code_mode"] = True
     write_json_file(output, catalog)
     return str(output)
 
@@ -2535,7 +2550,8 @@ def launch_codex(
     # The settings default, resolved by the caller; never the start model or a caller pick.
     report_default_model(overlay, configured_model)
     overlay["features.hooks"] = True
-    overlay["features.multi_agent_v2.non_code_mode_only"] = False
+    if not _codex_root_native_tools():
+        overlay["features.multi_agent_v2.non_code_mode_only"] = False
     overlay["features.multi_agent_v2.root_agent_usage_hint_text"] = (
         "You are /root, the primary agent coordinating the user's task.\n\n"
         + CODEX_V2_COLLABORATION_GUIDANCE

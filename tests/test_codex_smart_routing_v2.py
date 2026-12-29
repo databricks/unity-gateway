@@ -16,6 +16,7 @@ from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.constants import (
     AGENT_CODEX,
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
@@ -75,6 +76,55 @@ def test_plaintext_catalog_preserves_source_menu_and_other_metadata(tmp_path):
         model["multi_agent_tools_in_code_mode"] = True
     assert json.loads(output.read_text()) == expected
     assert source.read_bytes() == before
+
+
+@pytest.mark.parametrize("native_tools", [False, True])
+def test_plaintext_catalog_forces_code_mode_unless_root_keeps_native_tools(
+    tmp_path, monkeypatch, native_tools
+):
+    if native_tools:
+        monkeypatch.setenv(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, "1")
+    source = tmp_path / "user.json"
+    source.write_text(
+        json.dumps(
+            {
+                "models": [
+                    {
+                        "slug": "a",
+                        "multi_agent_version": "v2",
+                        "multi_agent_tools_in_code_mode": False,
+                    },
+                    {"slug": "b", "multi_agent_version": "v2"},
+                ]
+            }
+        )
+    )
+    output = tmp_path / "session.json"
+    v2._codex_routing_catalog(
+        "codex", str(source), [], output, workspace=WS, get_token=lambda: "token"
+    )
+    modes = [
+        m.get("multi_agent_tools_in_code_mode") for m in json.loads(output.read_text())["models"]
+    ]
+    assert modes == ([False, None] if native_tools else [True, True])
+
+
+def test_managed_catalog_that_disables_code_mode_is_kept_when_root_keeps_native_tools(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, "1")
+    source = tmp_path / "admin.json"
+    source.write_text(
+        json.dumps({"models": [{"slug": "admin-model", "multi_agent_tools_in_code_mode": False}]})
+    )
+    before = source.read_bytes()
+    (tmp_path / "managed.toml").write_text('model_catalog_json = "admin.json"\n')
+    output = tmp_path / "session.json"
+    assert v2._codex_routing_catalog(
+        "codex", tmp_path / "ignored-user.json", [], output, workspace=WS, get_token=lambda: "token"
+    ) == str(source)
+    assert source.read_bytes() == before
+    assert not output.exists()
 
 
 def test_plaintext_catalog_uses_native_builder_without_existing_catalog(tmp_path, monkeypatch):
@@ -533,6 +583,9 @@ class TestLaunchCodex:
                 assert path.read_text() == content
         assert codex.settings_default_model({"codex_default_model": "admin"}) == "admin"
 
+    @pytest.mark.parametrize(
+        "native_tools", [False, True], ids=["forced-code-mode", "native-tools"]
+    )
     @pytest.mark.parametrize("omnigent", [False, True], ids=["cli", "omnigent"])
     @pytest.mark.parametrize("platform_name", ["posix", "nt"])
     @pytest.mark.parametrize("first_prompt", [False, True])
@@ -547,7 +600,7 @@ class TestLaunchCodex:
         ids=["default-model", "split-model", "equals-model", "short-model"],
     )
     def test_owns_app_server_interposer_and_tui_lifecycle(
-        self, tmp_path, monkeypatch, platform_name, first_prompt, model_args, omnigent
+        self, tmp_path, monkeypatch, platform_name, first_prompt, model_args, omnigent, native_tools
     ):
         processes = []
         interposer_args = {}
@@ -589,6 +642,8 @@ class TestLaunchCodex:
         monkeypatch.setattr(v2.route_validation, "_http_post_json", validate)
         if omnigent:
             monkeypatch.setenv(ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE)
+        if native_tools:
+            monkeypatch.setenv(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, "1")
         user_config = tmp_path / "config.toml"
         saved_config = (
             b"[features.multi_agent_v2]\nnon_code_mode_only = true\n"
@@ -713,8 +768,12 @@ class TestLaunchCodex:
         # caller passes.
         assert "default_model" not in config["responses_api_metadata"]
         native_overrides = config["features"]["multi_agent_v2"]
-        assert native_overrides["non_code_mode_only"] is False
-        assert "features.multi_agent_v2.non_code_mode_only=false" in config_values
+        if native_tools:
+            # The saved config's own value stays in effect for the routed root.
+            assert "non_code_mode_only" not in native_overrides
+        else:
+            assert native_overrides["non_code_mode_only"] is False
+            assert "features.multi_agent_v2.non_code_mode_only=false" in config_values
         for key, role in (
             ("root_agent_usage_hint_text", "You are /root,"),
             ("subagent_usage_hint_text", "You are a child agent"),
@@ -977,6 +1036,7 @@ class TestLaunchCodex:
             "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
             "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1",
             "ENABLE_SMART_ROUTING_EFFORT": "0",
+            "ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS": "0",
             "SMART_ROUTER_NAME": "router-m8",
             "UCODE_SESSION_ENV_FILE": launched_env[0]["UCODE_SESSION_ENV_FILE"],
             "UG_HEADERS": "X-Request-Tags: automation",
