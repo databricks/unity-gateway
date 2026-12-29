@@ -1059,7 +1059,17 @@ def test_shared_job_uploads_results_even_after_a_failure():
     }
 
 
-LUNA = next(one for one in run.EXTERNAL_MODELS if one.provider == "openai")
+# Made-up entries, so that changing providers.json never breaks these tests.
+LUNA = run.External("openai", "main.ucode.test_openai", "gpt-6-luna", "responses")
+GLM = run.External("bedrock_runtime", "main.ucode.test_runtime", "zai.glm-5", "chat_completions")
+GLM_MANTLE = run.External("bedrock_mantle", "main.ucode.test_mantle", GLM.model, GLM.api)
+
+
+@pytest.fixture
+def listed(monkeypatch):
+    monkeypatch.setattr(run, "EXTERNAL_MODELS", [LUNA, GLM, GLM_MANTLE])
+
+
 ANSWERED = {
     "messages": json.dumps({"content": [{"type": "text", "text": "4"}]}),
     "responses": json.dumps({"output": [{"type": "message"}]}),
@@ -1097,7 +1107,7 @@ def answer_by_path(path):
     return 200, ANSWERED[api]
 
 
-def test_an_external_model_is_launched_through_its_provider(monkeypatch, tmp_path):
+def test_an_external_model_is_launched_through_its_provider(listed, monkeypatch, tmp_path):
     row, launches, requests = external_result(
         monkeypatch, tmp_path, "codex", LUNA, (1, "", "it broke"), answer_by_path
     )
@@ -1118,7 +1128,7 @@ def test_an_external_model_is_launched_through_its_provider(monkeypatch, tmp_pat
     assert tags["ug_factory_case"] == row["case_id"]
 
 
-def test_ugs_refusal_of_a_provider_is_quoted_and_not_retried(monkeypatch, tmp_path):
+def test_ugs_refusal_of_a_provider_is_quoted_and_not_retried(listed, monkeypatch, tmp_path):
     refusal = (
         f"ERROR Model provider service '{LUNA.service}' is a 'openai' provider,\n"
         "which claude can't route to (supported: anthropic)."
@@ -1134,7 +1144,7 @@ def test_ugs_refusal_of_a_provider_is_quoted_and_not_retried(monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize("status", [401, 403, 404])
-def test_a_service_the_login_cannot_use_is_a_setup_problem(monkeypatch, tmp_path, status):
+def test_a_service_the_login_cannot_use_is_a_setup_problem(listed, monkeypatch, tmp_path, status):
     row, launches, _ = external_result(
         monkeypatch, tmp_path, "codex", LUNA, (0, "", ""), lambda path: (status, "no access")
     )
@@ -1143,13 +1153,12 @@ def test_a_service_the_login_cannot_use_is_a_setup_problem(monkeypatch, tmp_path
     assert f"HTTP {status}" in row["reason"] and not launches
 
 
-def test_an_answer_in_another_apis_format_is_not_ok(monkeypatch, tmp_path):
-    glm = next(one for one in run.EXTERNAL_MODELS if one.model == "zai.glm-5")
+def test_an_answer_in_another_apis_format_is_not_ok(listed, monkeypatch, tmp_path):
     row, _, requests = external_result(
         monkeypatch,
         tmp_path,
         "claude",
-        glm,
+        GLM,
         (1, "", "it broke"),
         lambda path: (200, ANSWERED["chat_completions"]),
     )
@@ -1161,21 +1170,21 @@ def test_an_answer_in_another_apis_format_is_not_ok(monkeypatch, tmp_path):
     assert requests[1][0].endswith("/openai/v1/chat/completions")
 
 
-def test_only_listed_external_names_are_published():
+def test_only_listed_external_names_are_published(listed):
     text = (
-        f"{LUNA.service} gpt-6-luna. us.openai.gpt-5.6-terra {LUNA.service}_private "
+        f"{LUNA.service} gpt-6-luna. zai.glm-5 {LUNA.service}_private "
         "secretvendor.hidden-2 secretmodel"
     )
     shown = run.scrub_external(text, WORKSPACE, TOKEN, PUBLIC, ["secretmodel"])
 
-    assert shown.startswith(f"{LUNA.service} gpt-6-luna. us.openai.gpt-5.6-terra ")
+    assert shown.startswith(f"{LUNA.service} gpt-6-luna. zai.glm-5 ")
     assert "_private" not in shown and "hidden" not in shown and "secretmodel" not in shown
 
 
-def test_external_models_are_selected_by_provider_and_exact_id():
+def test_external_models_are_selected_by_provider_and_exact_id(listed):
     assert run.select_external("external", "families") == run.EXTERNAL_MODELS
     assert run.select_external("openai", "all") == [LUNA]
-    assert len(run.select_external("external", "zai.glm-5")) == 2
+    assert run.select_external("external", "zai.glm-5") == [GLM, GLM_MANTLE]
     with pytest.raises(run.SetupError) as error:
         run.select_external("openai", "gpt-6-luna, secretmodel-7")
     assert "secretmodel" not in str(error.value)
@@ -1192,11 +1201,10 @@ def test_an_agent_without_a_provider_option_refuses_one(monkeypatch, tmp_path, c
     ("rule", "expected"), [("listed", "chat_completions"), ("responses", "responses")]
 )
 def test_a_new_harness_takes_providers_through_its_json_file(rule, expected):
-    glm = next(one for one in run.EXTERNAL_MODELS if one.model == "zai.glm-5")
     runner = run.Runner.__new__(run.Runner)
     runner.spec = {**SPECS["pi"], "provider_api": rule}
 
-    assert runner.external_api(glm) == expected
+    assert runner.external_api(GLM) == expected
 
 
 @pytest.mark.parametrize("harness", run.PROVIDER_HARNESSES)
