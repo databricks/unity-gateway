@@ -4021,6 +4021,7 @@ _MULTI_API_PROVIDER_TYPES = (
     "azure_openai",
     "microsoft_foundry",
 )
+GEMINI_ENTERPRISE_PROVIDER_TYPE = "gemini_enterprise"
 # MPS routes preserve each tool's native API; custom providers must expose that same API.
 _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
     "claude": ("anthropic", "amazon_bedrock", "bedrock_mantle", "microsoft_foundry", "custom"),
@@ -4036,7 +4037,9 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
     "antigravity": ("gemini_enterprise",),
     "copilot": (*_MULTI_API_PROVIDER_TYPES, "github_copilot"),
     # These agents speak every API their providers serve; see `agents/provider_models.py`.
-    **dict.fromkeys(("opencode", "kilo", "pi"), _MULTI_API_PROVIDER_TYPES),
+    **dict.fromkeys(("opencode", "kilo"), _MULTI_API_PROVIDER_TYPES),
+    # Pi also calls a Vertex service's Gemini models on generateContent.
+    "pi": (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE),
 }
 # Copilot Chat in VS Code can use the same provider types as Copilot CLI.
 _TOOL_PROVIDER_TYPES["vscode"] = _TOOL_PROVIDER_TYPES["copilot"]
