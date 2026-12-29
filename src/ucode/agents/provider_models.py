@@ -186,7 +186,7 @@ def resolve_provider_models_by_api(
         if unknown_family or not (targets or named or default):
             raise RuntimeError(
                 f"Could not list the models of '{service_name}': {failure}. "
-                f"Name the one to start on with `ug {tool} --model <id>`."
+                f"Name the one to start on with `ug {tool} --provider {service_name} --model <id>`."
             )
         print_warning(f"Could not list the models of {service_name}: {failure}.")
     if named in ANTHROPIC_FAMILIES:
@@ -233,7 +233,11 @@ def resolve_provider_models_by_api(
         raise RuntimeError(
             f"Model provider service '{service_name}' has no models {agent} can use."
             + (f" {reported}." if reported else "")
-            + (f" Name one it serves with `ug {tool} --model <id>`." if allow_all else "")
+            + (
+                f" Name one it serves with `ug {tool} --provider {service_name} --model <id>`."
+                if allow_all
+                else ""
+            )
         )
     if reported:
         print_warning(f"Skipping models of {service_name} that {agent} can't use: {reported}.")

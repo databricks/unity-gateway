@@ -400,8 +400,7 @@ def provider_model_selector(provider_models: ProviderModels) -> str:
 
 
 def provider_launch_model(
-    tool: str,
-    display: str,
+    settings: FamilySettings,
     tool_args: list[str],
     model: str | None,
     provider_models: ProviderModels,
@@ -413,10 +412,11 @@ def provider_launch_model(
 
     # `start` is the requested model, already checked against the provider service.
     selector = provider_model_selector(provider_models)
+    tool = settings.tool
     path = opencode_family_model_hidden_by(tool, selector)
     if path is not None:
         raise RuntimeError(
-            f"{display} can't use '{provider_models.start}' of '{provider_models.service}': it "
+            f"{settings.display} can't use '{provider_models.start}' of '{provider_models.service}': it "
             f"isn't on the list of allowed models in {path}. If that list is from another "
             f"workspace, run `ug configure --agent {tool}` to update it. Otherwise ask your "
             "administrator to add the model."
