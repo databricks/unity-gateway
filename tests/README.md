@@ -31,6 +31,12 @@ bundle contains a compatible runtime or that its UI command journey passes.
 Native command failures retain focused turn/UI diagnostics while preserving the
 original receipt assertion. Evidence-reader tests exclude reasoning, developer
 context and uncorrelated tool output from the diagnostic projection.
+The macOS command journey reports routing, history-ID and settings checks as
+pytest subtests after native task completion, so later independent controls and
+chat isolation can still run. Exact saved settings are checked before and after
+chat isolation. Every failed check fails the run. Incomplete tasks
+and command receipts still stop immediately; missing history IDs fail their check
+and cannot count as a completed detail lookup.
 Task UI/completion failures reread the native rollouts at failure time. Bounded
 public parent/child results and delegation status metadata exclude prompts,
 reasoning, developer context, tool arguments and raw tool outputs. Inherited

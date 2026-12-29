@@ -24,6 +24,13 @@ switching between two chats. Logs must reproduce the native report exactly in a 
 It retains UI trees, native rollouts and UTC/thread/turn phase evidence. Local evidence-parser
 and workflow checks do not establish a native pass or usage-table attribution; those need
 the pinned macOS job and correlated usage rows. The Windows command journey is not yet added.
+After a native task completes, routing, history-ID and settings checks report
+separate pytest subtest failures while later independent controls and chat
+isolation continue. These failures still fail CI. Incomplete tasks or command
+receipts stop the journey; no functional task is retried. A missing history ID
+fails its prerequisite check, so the dependent detail lookup is not claimed.
+The exact saved-settings comparison runs again after chat isolation, and this
+journey disables pytest's functional rerun rather than replaying native prompts.
 The current pinned V2 runtime supplies protected child assignments. Component
 checks preserve those messages while stamping bound child-state metadata, but
 the router still requires readable assignment text and never routes from a task

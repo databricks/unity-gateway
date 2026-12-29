@@ -287,14 +287,17 @@ def test_ug_codex_desktop_macos_personal_opt_in_routes_a_completed_subagent(
 
 
 @pytest.mark.codex_smart_routing
-def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
+@pytest.mark.flaky(reruns=0)
+def test_ug_codex_desktop_macos_session_commands(live_session, workspace, subtests):
     """Scenario: launch the pinned Desktop through ug, then use its installed Smart Router skill.
 
     Expected: real composer sends complete status/logs/on/off/on turns in one native thread.
     Routed children complete before and after off, an explicitly requested child completes
     without a decision while off, and logs retain history and exact native reports. Repeated
     toggles preserve settings and parent model. Another native thread starts on and stays on
-    while switching back confirms the first remains off. Local collection is not a GUI pass.
+    while switching back confirms the first remains off. Routing and settings failures remain
+    failures while later independent checks continue; incomplete native tasks stop the journey.
+    Local collection is not a GUI pass.
     """
     session = live_session
     use_smart_routing_fixture(session, "codex", workspace)
@@ -449,11 +452,12 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
             task.assert_completed(session, "codex", child=True)
             assert_completed_task_model(session, "codex", task.value, SMART_ROUTING_CODEX_MODEL)
             after = routing_decisions(session, root)
-            if phase == "off":
-                assert after == before, "Off-phase child created a new router decision"
-            else:
-                assert_subagent_routed(session, "codex", task)
-                assert len(after) > len(before), f"No new decision in {phase} phase"
+            with subtests.test(check="routing", phase=phase):
+                if phase == "off":
+                    assert after == before, "Off-phase child created a new router decision"
+                else:
+                    assert_subagent_routed(session, "codex", task)
+                    assert len(after) > len(before), f"No new decision in {phase} phase"
             journey.append(
                 {
                     "phase": phase,
@@ -467,8 +471,11 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
             session.record("smart-router-journey.json", journey)
             log_result = command("$smart-router logs")
             if phase == "on":
-                decision_id = latest_log_id(log_result["report"])
-                command(f"$smart-router logs --id {decision_id}")
+                decision_id = None
+                with subtests.test(check="logs-detail-id"):
+                    decision_id = latest_log_id(log_result["report"])
+                if decision_id is not None:
+                    command(f"$smart-router logs --id {decision_id}")
                 command("$smart-router off")
                 command("$smart-router status", state=False)
                 command("$smart-router off")
@@ -481,14 +488,19 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
         command("$smart-router off")
         command("$smart-router status", state=False)
         command("$smart-router logs")
-        current_settings = {path: path.read_bytes() for path in settings}
-        settings_match = current_settings == settings
-        if not settings_match:
-            session.record(
-                "smart-router-settings-failure.json",
-                {"files": settings_diagnostics(settings, current_settings)},
-            )
-        assert settings_match, "Saved Codex settings bytes changed during the command journey"
+
+        def assert_settings_unchanged():
+            current_settings = {path: path.read_bytes() for path in settings}
+            settings_match = current_settings == settings
+            if not settings_match:
+                session.record(
+                    "smart-router-settings-failure.json",
+                    {"files": settings_diagnostics(settings, current_settings)},
+                )
+            assert settings_match, "Saved Codex settings bytes changed during the command journey"
+
+        with subtests.test(check="settings"):
+            assert_settings_unchanged()
 
         def shortcut(key, modifiers):
             script = (
@@ -517,6 +529,8 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
         shortcut("tab", "control down")
         command("$smart-router status", thread_id=other_root, state=True)
         session.record("agent-sessions.json", agent_sessions(session, "codex"))
+        with subtests.test(check="settings-after-isolation"):
+            assert_settings_unchanged()
 
 
 def test_ug_codex_desktop_macos_skill_calls_mcp(live_session, workspace):
