@@ -216,7 +216,35 @@ def test_claude_context_over_the_limit_points_to_the_skill_instead_of_being_cut(
     assert str(skill / "SKILL.claude.md") in context
     assert orchestrator.CLAUDE_AGENT_DESCRIPTION in context
     assert "Delegate the complete outcome" not in context
-    assert any(record.levelname == "ERROR" for record in caplog.records)
+    assert [record.levelname for record in caplog.records] == ["ERROR"]
+
+    # Once the pointer is in the transcript, the next prompt gets a reminder and logs nothing.
+    transcript = tmp_path / "transcript.jsonl"
+    entries = [
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "hook_additional_context",
+                "hookEvent": "UserPromptSubmit",
+                "content": [context],
+            },
+        },
+        {"type": "assistant", "message": {"content": []}},
+    ]
+    parent = None
+    with transcript.open("w", encoding="utf-8") as file:
+        for index, entry in enumerate(entries):
+            file.write(json.dumps({"parentUuid": parent, **entry, "uuid": f"e{index}"}) + "\n")
+            parent = f"e{index}"
+    caplog.clear()
+    with caplog.at_level("ERROR", logger=orchestrator.__name__):
+        reminded = orchestrator.hook_output(
+            {**_prompt_payload(), "transcript_path": str(transcript)}, agent=AGENT_CLAUDE
+        )
+    assert reminded["hookSpecificOutput"]["additionalContext"].startswith(
+        orchestrator.REMINDER_ID_PREFIX
+    )
+    assert not caplog.records
 
     # An edit that keeps the workflow's length still changes what the root must read.
     (skill / "SKILL.claude.md").write_text(oversized.replace("Delegate", "Delegatx"), "utf-8")
@@ -245,6 +273,11 @@ def test_fit_claude_context_swaps_the_workflow_only_over_the_cap(monkeypatch, tm
             at_cap + "x", orchestrator.fit_claude_context(at_cap + "x")
         )
     assert str(limit + 1) in caplog.text
+    # A workflow edited since the context was built is not in it, so nothing is swapped or logged.
+    stale = "y" * (limit + 1)
+    assert orchestrator.fit_claude_context(stale) == stale
+    (skill / "SKILL.claude.md").write_text("", encoding="utf-8")
+    assert orchestrator.fit_claude_context(stale) == stale
 
 
 def test_claude_context_omits_the_skill_frontmatter(monkeypatch):

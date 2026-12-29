@@ -2426,26 +2426,22 @@ def test_an_over_cap_workflow_reaches_cowork_as_a_pointer_to_its_skill(
     configured, monkeypatch, tmp_path
 ):
     skill = _oversized_skill(tmp_path, monkeypatch)
-    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
     text = _compacted_context(configured)
     assert len(text) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
-    assert str(skill / "SKILL.claude.md") in text
-    assert cowork_routing.ORCHESTRATOR_NOTE in text
-    assert "`ug-smart-router:<role>`; here they are `ug:<role>`" in text
-    assert "Spawn ug:worker" not in text
-
-
-def test_an_over_cap_cowork_workflow_points_at_its_copy_in_the_plugin(
-    configured, monkeypatch, tmp_path
-):
-    skill = _oversized_skill(tmp_path, monkeypatch)
-    plugin = tmp_path / "plugin"
-    cowork_routing.write_plugin(plugin, configured, None)
-    copy = plugin / cowork_routing.WORKFLOW_FILENAME
-    assert "Spawn ug:worker" in copy.read_text(encoding="utf-8")
-    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
-    text = _compacted_context(configured)
-    assert str(copy) in text
+    # The VM loads the plugin's ug:-rewritten copy; it cannot read the host install path.
+    assert "Load the `ug:smart-router-orchestrator` skill" in text
     assert str(skill / "SKILL.claude.md") not in text
     assert cowork_routing.ORCHESTRATOR_NOTE in text
+    assert orchestrator.CLAUDE_AGENT_DESCRIPTION in text
     assert "Spawn ug:worker" not in text
+
+
+def test_plugin_ships_the_orchestrator_skill_with_cowork_role_names(
+    configured, monkeypatch, tmp_path
+):
+    _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    shipped = (plugin / "skills/smart-router-orchestrator/SKILL.md").read_text(encoding="utf-8")
+    assert "Spawn ug:worker" in shipped
+    assert "ug-smart-router:" not in shipped

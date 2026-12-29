@@ -528,14 +528,14 @@ def fit_claude_context(
     *,
     role_plugin: str | None = None,
     reserve: int = 0,
-    workflow_copy: Path | None = None,
+    skill: str | None = None,
 ) -> str:
-    """``context``, with the skill workflow swapped for a pointer to its file if Claude would cut it.
+    """``context``, with the skill workflow swapped for a pointer if Claude would cut it.
 
-    Over the cap the root would act on only the workflow's opening, so it gets the file to read in
-    full instead: ``workflow_copy`` (a ``claude_workflow(role_plugin)`` copy the caller shipped
-    where its session can read it) or else the skill entrypoint. The rest of the context stays.
-    ``reserve`` counts what the caller adds to ``context`` afterwards.
+    Over the cap the root would act on only the workflow's opening, so it gets the skill to read in
+    full instead: ``skill`` (a ``claude_workflow(role_plugin)`` copy the caller ships as a skill its
+    session can load) or else the skill entrypoint. The rest of the context stays. ``reserve``
+    counts what the caller adds to ``context`` afterwards.
     """
     if len(context) + reserve <= CLAUDE_ADDITIONAL_CONTEXT_LIMIT:
         return context
@@ -543,13 +543,20 @@ def fit_claude_context(
         entrypoint, workflow = claude_workflow(role_plugin)
     except (OSError, UnicodeError, ValueError):
         return context
+    if not workflow or workflow not in context:
+        return context
     digest = hashlib.sha256(workflow.encode("utf-8")).hexdigest()[:12]
     pointer = (
         f"The workflow ({len(workflow)} characters, sha256 {digest}) is too long for "
         f"Claude Code's {CLAUDE_ADDITIONAL_CONTEXT_LIMIT}-character hook limit, so it is not "
-        f"included here. Read {workflow_copy or entrypoint} in full before proceeding."
+        "included here. "
+        + (
+            f"Load the `{skill}` skill and follow it in full before proceeding."
+            if skill
+            else f"Read {entrypoint} in full before proceeding."
+        )
     )
-    if role_plugin and workflow_copy is None:
+    if role_plugin and skill is None:
         from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
 
         pointer += (

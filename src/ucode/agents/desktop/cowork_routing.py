@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import shutil
 import sys
@@ -15,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from ucode import claude_answer_delivery, config_io, metrics
+from ucode import claude_answer_delivery, config_io, metrics, skills
 from ucode.agents.desktop import claude_config
 from ucode.agents.desktop.claude import active_gateway_profile
 from ucode.constants import (
@@ -66,9 +65,6 @@ ROUTING_CONTEXT = (
     "keep their original behavior."
 )
 CONFIG_FILENAME = "cowork-routing.json"
-# The orchestrator workflow, role-swapped, beside the plugin's agents (which Cowork loads), for
-# when the workflow is over Claude's hook-context cap and its pointer needs a readable file.
-WORKFLOW_FILENAME = "orchestrator-workflow.md"
 HOOK_COMMAND = "cowork-router-hook"
 PLUGIN_NAME = "ug"
 ROUTE_TIMEOUT_SECONDS = routing.SPAWN_ROUTE_BUDGET_S
@@ -168,12 +164,21 @@ def hook_argv(workspace: str) -> list[str]:
 
 
 def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
+    from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
+
     config_io.atomic_write_json(plugin_root / CONFIG_FILENAME, config)
     shutil.copytree(
         orchestrator.skill_directory() / "agents", plugin_root / "agents", dirs_exist_ok=True
     )
-    (plugin_root / WORKFLOW_FILENAME).write_text(
-        orchestrator.claude_workflow(PLUGIN_NAME)[1], encoding="utf-8"
+    # The Cowork VM reads the plugin, not the host install, so an over-cap workflow's pointer
+    # names this skill copy, with its roles under this plugin's name.
+    workflow = plugin_root / "skills" / skills.SMART_ROUTER_ORCHESTRATOR_SKILL
+    workflow.mkdir(parents=True, exist_ok=True)
+    (workflow / "SKILL.md").write_text(
+        skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CLAUDE)
+        .read_text(encoding="utf-8")
+        .replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{PLUGIN_NAME}:"),
+        encoding="utf-8",
     )
     skill = plugin_root / "skills/smart-router"
     skill.mkdir(parents=True, exist_ok=True)
@@ -237,12 +242,10 @@ def active_orchestrator_context() -> str | None:
     if active is None:
         return None
     context = f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}"
-    plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
-    workflow_copy = Path(plugin_root, WORKFLOW_FILENAME) if plugin_root else None
     fitted = orchestrator.fit_claude_context(
         context,
         role_plugin=PLUGIN_NAME,
-        workflow_copy=workflow_copy if workflow_copy and workflow_copy.is_file() else None,
+        skill=f"{PLUGIN_NAME}:{skills.SMART_ROUTER_ORCHESTRATOR_SKILL}",
     )
     orchestrator.log_oversized_context(context, fitted)
     return fitted
