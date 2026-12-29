@@ -43,6 +43,7 @@ export async function readControls(io: {
   sessionId: () => Promise<unknown>;
   read: (path: string) => Promise<string>;
   exists: (path: string) => Promise<boolean>;
+  strict?: boolean;
 }): Promise<any> {
   let own: string | undefined;
   if (typeof io.directory === 'string' && io.directory) {
@@ -50,7 +51,7 @@ export async function readControls(io: {
   }
   let text: string | undefined;
   if (own) { try { text = await io.read(own); } catch (error) {
-    if ((error as any)?.code !== 'ENOENT' && ((error as any)?.code || await io.exists(own).catch(() => true))) throw new SessionControlsReadError('unreadable session controls', { cause: error });
+    if (io.strict && (error as any)?.code !== 'ENOENT' && ((error as any)?.code || await io.exists(own).catch(() => true))) throw new SessionControlsReadError('unreadable session controls', { cause: error });
     own = undefined;
   } }
   return JSON.parse(own ? text! : await io.read(io.launchFile));

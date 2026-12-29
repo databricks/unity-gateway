@@ -2,6 +2,7 @@ import { expect, mock, test } from 'claude-code/testing';
 import { registerSubagentRouting, routeAgentStream } from '../hooks/subagent-routing.ts';
 import * as routingModule from '../hooks/subagent-routing.ts';
 import * as registerModule from '../hooks/register.ts';
+import { readControls } from '../hooks/routing-state.ts';
 import { incident } from './routing-failure-fixture.ts';
 
 const baseEngine = () => ({
@@ -119,11 +120,10 @@ for (const during of ['readTask', 'the record clock read'] as const) test(`a cut
   const engine = { ...baseEngine(), env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
     fs: { read: async (path: string) => path.includes('orchestrator-task-') ? (cutoff(), 'inspect') : '{}', exists: async () => true },
     process: { run: async () => { reads = 0; return { ...PICK, stdout: JSON.stringify({ model: 'sonnet', rationale: '', ...(during === 'readTask' ? { prompt: 'brief' } : {}) }) }; } },
-    // The second clock read after the reply is the record's own, once `late` has cleared the pick.
     clock: { now: () => { if (++reads === 2 && during !== 'readTask') cutoff(); return 0; }, every: () => ({ cancel() {} }), after: (ms: number, fire: () => void) => { if (ms === routingModule.SPAWN_ROUTE_BUDGET_MS) cutoff = fire; return { cancel() {} }; } },
   };
   expect(await hook(engine, { tool: 'Agent', tool_use_id: id, prompt: 'inspect' }, async () => ({ result: 'launched' }))).toEqual({ deny: incident.router_reason });
-  await hook.spawn(engine, { tool_use_id: id, parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } }, async (input: any) => { child = input; return { agentId: 'c' }; }).catch(() => {}); expect(child.model).not.toBe('sonnet');
+  await hook.spawn(engine, { tool_use_id: id, parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } }, async (input: any) => { child = input; return { agentId: 'c' }; }); expect(child.tool_use_id).toBe(id); expect(child.model).not.toBe('sonnet');
 });
 test('a failed redraw does not deny a guarded spawn', async () => {
   let redraws = 0;
@@ -242,6 +242,13 @@ test('a failed final redraw keeps a guarded refusal and cancels its cutoff', asy
   expect(logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(true);
 });
 
+test('a non-strict controls read falls back to the launch file when the own file is busy', async () => {
+  const read = async (path: string) => { if (path.endsWith('s1.json')) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return '{"A":"1"}'; };
+  const io = { launchFile: '/l.json', directory: '/d', sessionId: async () => 's1', read, exists: async () => true };
+  expect(await readControls(io)).toEqual({ A: '1' });
+  await expect(readControls({ ...io, strict: true })).rejects.toThrow('unreadable session controls');
+});
+
 const lockedEngine = (run: (command: any, init: any) => Promise<any>, after = (_ms: number, _fire: () => void) => ({ cancel() {} })) => ({ ...baseEngine(),
   env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
   fs: { read: async () => { throw new Error('EBUSY: resource busy or locked'); }, exists: async () => true },
@@ -273,7 +280,6 @@ for (const [failure, run] of [['stalls', () => new Promise(() => {})], ['crashes
   });
 }
 
-// Rows shared with test_claude_smart_routing_v2.py; replies are the hook's, offsets move the clock past (or just inside) the cutoff.
 const PICK = { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' };
 const parityReplies: Record<string, [number, (hookGuards: boolean) => typeof PICK]> = {
   pick_on_time: [0, () => PICK], pick_late: [1, () => PICK], pick_just_in_time: [-1, () => PICK],
@@ -299,7 +305,6 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
         exists: async () => state !== 'file_missing' },
         process: { run: async (_command: any, { stdin }: any) => {
           if (offset) now = routingModule.SPAWN_ROUTE_BUDGET_MS + offset;
-          // Left to decide, the hook guards on its own read, which succeeds only after a transient failure.
           const sent = JSON.parse(stdin), hookGuards = sent._guarded ?? state === 'read_transient';
           return state === 'off' ? { ...PICK, stdout: '' } : reply(hookGuards);
         } },

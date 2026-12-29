@@ -418,6 +418,7 @@ export async function readSessionControls($: EngineInterface, strict = false): P
         sessionId: () => $.session.id(),
         read: (path: string) => $.fs.read(path),
         exists: (path: string) => $.fs.exists(path),
+        strict,
       });
       if (strict && (!overrides || typeof overrides !== 'object' || Array.isArray(overrides) || [...ROUTING_CONTROL_KEYS, 'ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT']
         .some(key => key in overrides && typeof overrides[key] !== 'string'))) throw new Error('invalid session environment');
@@ -835,9 +836,8 @@ function scheduleAutoFallback($: EngineInterface, auto: AutoPicker, state: Routi
   });
 }
 
-// The stream router takes the few calls it needs. Claude's mod validator lets `$`
-// pass only into functions declared in this file, so this io is declared here and
-// must stay in sync with subagent-routing's `routeIo`.
+// The stream router takes the few calls it needs. The mod validator lets `$` pass into
+// a function declared in the mod's own files, and must stay in sync with `routeIo`.
 export function streamRouteIo($: any) {
   const environment = () => readRoutingEnvironment({
     v2: () => $.env.get('ENABLE_SMART_ROUTING_V2'),

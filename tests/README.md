@@ -338,7 +338,7 @@ and subagent routing with provider catalogs and managed static lists. Component 
 verify subscription credential and provider isolation, default user-scope and MCP arguments,
 provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
 `test_revision_off_empty_catalog_matches_main` checks that non-fail-closed revisions keep main's fallback.
-`fixtures/spawn_routing_parity.json` maps routing states and outcomes to decisions (apply, keep or deny; all but keep write a session-log row).
+`fixtures/spawn_routing_parity.json` maps routing states and outcomes to decisions (apply, keep or deny; all but keep write a session-log row, except a deny for an empty reply).
 `test_spawn_routing_parity_table` runs it against the hook and
 `routing-failure.test.ts` against the mod, via `test_mod.py`'s `_routing_failure_fixture`. Unreadable per-session controls defer to the hook; missing controls fall back to launch defaults on both mod paths. Other
 `test_revision_*` cases cover reviewer refusals, empty catalogs (keep unless lookup times out), forks, resumes, and nested-fork/resume denial.

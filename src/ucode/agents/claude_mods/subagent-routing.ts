@@ -646,7 +646,6 @@ export async function sessionRoutingEnabled(io: {
   environment: () => Promise<Record<string, string | undefined>>
 }): Promise<boolean | undefined> {
   let controls
-  // An existing session file that cannot be read is undefined: the hook decides with its own read.
   try { controls = await io.controls() } catch { return undefined }
   return isRoutingEnabled({ ...await io.environment(), ...controls })
 }
@@ -714,7 +713,6 @@ export function routeIo($: any, readControls?: (io: any, strict: boolean) => Pro
       sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: (path: string) => $.fs.read(path),
     }),
     routingEnabled: async () => isRoutingEnabled(await environment()),
-    // Without a controls reader a `/smart-router off` is unknowable, so the call stays unguarded.
     sessionRoutingEnabled: () => readControls ? sessionRoutingEnabled({
       controls: () => readControls(sessionControlsIo($), true),
       environment,
@@ -748,7 +746,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   let guardDeadline: Promise<typeof expired> | undefined
   let cutoffPassed = false
   if (eligible) {
-    // A clock that cannot schedule the cutoff drops only the timer; the call runs unguarded.
     try {
       let fire = () => {}
       const deadline = new Promise<typeof expired>(resolve => { fire = () => resolve(expired) })
@@ -766,7 +763,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   let guarded = false
   let hookDecides = false
   if (guardDeadline) {
-    // Routing state not read by the cutoff leaves the call unguarded; a failed read lets the hook decide.
     const value = await Promise.race([guardDeadline, $.sessionRoutingEnabled()]).catch(() => undefined)
     guarded = value === true
     hookDecides = value === undefined
@@ -820,7 +816,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     try {
       spinner = $.clock.every(SPINNER_INTERVAL_MS, () => $.ui.invalidate('ui.render'))
     } catch {}
-    // A failed redraw cannot deny a guarded spawn the router has not been asked about yet.
     try { $.ui.invalidate('ui.render') } catch (error) { if (!guarded) throw error }
   }
   try {
@@ -872,7 +867,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
     // A pick is applied only if it arrives inside the spawn's budget. A call with no start clock
     // cannot check arrival, so its pick is kept.
-    // A guarded call that loses its clock uses its cutoff timer, so an on-time pick is kept.
     const current = budgetStart === undefined ? undefined : await now($)
     const late = budgetStart !== undefined && (current === undefined ? !guarded || cutoffPassed : current - budgetStart > SPAWN_ROUTE_BUDGET_MS)
     // An empty response means routing is disabled or no model could be selected.
@@ -899,7 +893,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
     if (!route) {
       const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
-      // A guarded deny keeps the router's cause; its fallback clause no longer applies.
       if (warning) $.ui.log(failureNotice ? warning[0].replace(/; using the original model$/, '') : warning[0])
       // The hook got no routing time, so it only marked the call.
       else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS
@@ -910,7 +903,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         typeof route.rationale !== 'string')) {
       throw new Error('Invalid routing response')
     }
-    // No record can carry a pick without a tool_use_id, so it is denied, as the hook audits it.
     if (guarded && route && !tool_use_id) throw new Error('Unrecordable routing pick')
   } catch {
     route = undefined
@@ -946,7 +938,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
       }
     }
-    // A failed redraw cannot drop a guarded call's refusal or leave its cutoff timer running.
     try { $.ui.invalidate('ui.render') } catch (error) { if (!guarded) throw error }
   }
   guardTimer?.cancel()

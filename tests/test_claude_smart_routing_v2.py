@@ -6854,7 +6854,6 @@ _PARITY_ROUTER = {
         for state, kind in _PARITY["states"].items()
         for outcome in _PARITY["outcomes"]
         for with_id in (True, False)
-        # An unguarded mod drops a pick it cannot record, so only its own table half covers that row.
         if with_id or kind == "guarded"
     ],
 )
@@ -6871,7 +6870,6 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
         "file_unreadable": lambda: controls.write_text("{not json"),
         "file_missing": controls.unlink,
         "read_throws": lambda: (controls.unlink(), controls.mkdir()),
-        # The hook reads a stalled file once the mod gives up on it, and a transiently failed one again.
         **dict.fromkeys(("on", "read_stalls", "read_transient"), lambda: None),
     }
     setups[state]()  # A fixture state without a setup here raises KeyError.
@@ -6998,7 +6996,6 @@ def test_subagent_start_after_a_denial_reconciles_the_real_pick(monkeypatch, tmp
     spawn = {"session_id": "s1", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
     assert "deny" in _revision_route(spawn, audit_decision=True)
     assert _revision_route(spawn, audit_decision=True)["model"] == "model"
-    # Claude may not report the child's model, so reconciliation falls back to a pending row.
     record = v2.claude_routing.record_subagent_start({"session_id": "s1", "agent_id": "child"})
     assert record["router_model"] == "model" and record["requested_model"] == "model"
 
