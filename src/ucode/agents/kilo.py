@@ -123,6 +123,8 @@ def write_tool_config(
     state: dict,
     model: str,
     token: str | None = None,
+    *,
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, str]:
     result = opencode_family.write_tool_config(
         _SETTINGS,
@@ -136,6 +138,7 @@ def write_tool_config(
         write_auth_plugin=write_auth_plugin,
         save_state=save_state,
         build_base_urls=build_opencode_base_urls,
+        provider_models=provider_models,
     )
     if explicit_managed_writes():
         # Local import: published_agent_config imports the agents package while it loads.
@@ -178,12 +181,44 @@ def default_model(state: dict) -> str | None:
     return opencode_family.default_model(_SETTINGS, state)
 
 
-def _configure_launch(state: dict, model: str | None = None) -> str:
-    model = model or default_model(state)
+def _configure_launch(
+    state: dict, model: str | None = None, provider_models: ProviderModels | None = None
+) -> str:
+    model = provider_models.start if provider_models else model or default_model(state)
     if not model:
         raise RuntimeError("No Kilo model is configured.")
-    _, token = write_tool_config(state, model)
+    _, token = write_tool_config(state, model, provider_models=provider_models)
     return token
+
+
+def _require_allowed_model(selector: str, provider_models: ProviderModels) -> None:
+    """Stop a provider launch whose model Kilo's machine-wide allow-list hides."""
+    # Local import: published_agent_config imports the agents package while it loads.
+    from ucode.published_agent_config import opencode_family_model_hidden_by
+
+    path = opencode_family_model_hidden_by("kilo", selector)
+    if path is not None:
+        raise RuntimeError(
+            f"Kilo can't use '{provider_models.start}' of '{provider_models.service}': it isn't on "
+            f"the list of allowed models in {path}. If that list is from another workspace, run "
+            "`ug configure --agent kilo` to update it. Otherwise ask your administrator to add "
+            "the model."
+        )
+
+
+def _with_model_arg(tool_args: list[str], selector: str) -> list[str]:
+    """``tool_args`` with every ``--model`` before ``--`` replaced by one for ``selector``."""
+    end = tool_args.index("--") if "--" in tool_args else len(tool_args)
+    kept: list[str] = []
+    index = 0
+    while index < end:
+        arg = tool_args[index]
+        if arg in {"--model", "-m"}:
+            index += 1 if index + 1 < end and not tool_args[index + 1].startswith("-") else 0
+        elif not arg.startswith(("--model=", "-m")):
+            kept.append(arg)
+        index += 1
+    return [*kept, "--model", selector, *tool_args[end:]]
 
 
 def build_runtime_env(token: str, state: dict | None = None) -> dict[str, str]:
@@ -202,9 +237,17 @@ def build_runtime_env(token: str, state: dict | None = None) -> dict[str, str]:
 def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
     """Launch Kilo with the selected model and on-demand token refresh."""
     model = explicit_model_arg_value(tool_args) or options.user_pinned_model
-    if model is not None:
+    provider_models = options.provider_models
+    if provider_models is not None:
+        # `start` is the requested model, already checked against the provider service.
+        selector = opencode_family.provider_model_selector(provider_models)
+        _require_allowed_model(selector, provider_models)
+        if model is not None:
+            # A forwarded `--model` holds the provider's own id, which Kilo would misread.
+            tool_args = _with_model_arg(tool_args, selector)
+    elif model is not None:
         model = resolve_explicit_model(model, state)
-    token = _configure_launch(state, model)
+    token = _configure_launch(state, model, provider_models)
     env = build_runtime_env(token, state)
 
     if model is not None and not has_explicit_model_arg(tool_args):
