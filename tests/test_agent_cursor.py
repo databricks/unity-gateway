@@ -520,13 +520,35 @@ class TestManagedMcpEmptyBatchSkipsOAuthProbe:
 
         assert mcp_mod.reconcile_managed_mcp_servers({}, {"cursor"}) == []
 
-    def test_cursor_cli_version_uses_bounded_timeout(self, monkeypatch):
-        seen: dict[str, object] = {}
+    def test_cursor_cli_version_keeps_default_timeout_while_supports_cimd_bounds_probes(
+        self, tmp_path, monkeypatch
+    ):
+        from ucode.agents.desktop import cursor_ide
+
+        seen: list[object] = []
 
         def fake_run(argv, **kwargs):
-            seen["timeout"] = kwargs["timeout"]
+            seen.append((argv[0], kwargs["timeout"]))
             return SimpleNamespace(returncode=0, stdout="2026.02.27-abc")
 
         monkeypatch.setattr(cursor.subprocess_cross_os, "run", fake_run)
         assert cursor.cursor_cli_version("/opt/cursor-agent") == (2026, 2, 27)
-        assert seen["timeout"] == 2
+        assert seen == [("/opt/cursor-agent", 10)]
+
+        # Best-effort CIMD detection bounds both CLI and IDE probes to 2s.
+        seen.clear()
+        ide_bin = tmp_path / "cursor"
+        ide_bin.write_text("", encoding="utf-8")
+        monkeypatch.setattr(cursor_ide.sys, "platform", "linux")
+        monkeypatch.setattr(cursor_ide, "find_cursor_ide_binary", lambda: ide_bin)
+
+        def fake_cimd_run(argv, **kwargs):
+            if argv[0] == os.fspath(ide_bin):
+                seen.append(("ide", kwargs["timeout"]))
+                return SimpleNamespace(returncode=0, stdout="3.35.0\n")
+            seen.append(("cli", kwargs["timeout"]))
+            return SimpleNamespace(returncode=1, stdout="")
+
+        monkeypatch.setattr(cursor.subprocess_cross_os, "run", fake_cimd_run)
+        assert cursor.supports_cimd() is True
+        assert seen == [("cli", 2), ("ide", 2)]

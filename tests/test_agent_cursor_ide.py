@@ -66,7 +66,7 @@ class TestIdeVersionDetection:
 
         monkeypatch.setattr(cursor_ide.subprocess_cross_os, "run", fake_run)
         assert cursor_ide.cursor_ide_version(binary) == (3, 35, 2)
-        assert seen["timeout"] == 2
+        assert seen["timeout"] == 10
 
     def test_require_gateway_ide_version_accepts_3_34_and_newer(self, tmp_path, monkeypatch):
         binary = _make_macos_cursor_app(tmp_path, "3.34.0")

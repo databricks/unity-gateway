@@ -132,7 +132,7 @@ def _version_from_macos_plist(binary: Path) -> tuple[int, ...] | None:
     return _version_from_package_json(contents_dir / "Resources" / "app" / "package.json")
 
 
-def cursor_ide_version(binary: Path) -> tuple[int, ...] | None:
+def cursor_ide_version(binary: Path, *, timeout: float = 10) -> tuple[int, ...] | None:
     """Detect the installed Cursor IDE version without launching the GUI when possible."""
     if sys.platform == "darwin":
         if parsed := _version_from_macos_plist(binary):
@@ -152,7 +152,7 @@ def cursor_ide_version(binary: Path) -> tuple[int, ...] | None:
             check=False,
             capture_output=True,
             text=True,
-            timeout=2,
+            timeout=timeout,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
