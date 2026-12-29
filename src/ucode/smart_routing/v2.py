@@ -1767,15 +1767,17 @@ def _route_claude_subagent(
         if discarded or decline:
             explanation, decision_id = audit(None)
         elif fail_closed:
-            if time.monotonic() >= deadline:
+            # Accept inside the budget first, as below; only a late pick is denied and audited marked.
+            audited = []
+            if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
                 discarded = True
                 logged = replace(
                     logged, rationale=f"(discarded: past spawn budget) {logged.rationale}"
                 )
-            # One pre-write row is kept even if a slow audit later forces denial.
-            explanation, decision_id = audit(None)
-            accepted = not discarded
-            discarded = discarded or time.monotonic() >= deadline
+                explanation, decision_id = audit(None)
+            else:
+                accepted = True
+                explanation, decision_id = audited[0]
         else:
             # Accept inside the budget first; the audit row then waits no longer than the budget left.
             audited: list[tuple[dict[str, Any] | None, str | None]] = []

@@ -7152,28 +7152,25 @@ def test_revision_audit_deadline_controls_pick(monkeypatch, tmp_path, slow):
     decisions = tmp_path / "audit.jsonl"
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions)
     original = routing.write_decision_record
-    calls = []
+    now = [1000.0]
+    deadline = now[0] + 10
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
     def audit(*args, **kwargs):
-        calls.append(True)
         original(*args, **kwargs)
-        if slow and len(calls) == 1:
-            time.sleep(0.1)
+        if slow:
+            # The audit write itself outlasts the budget after an on-time pick.
+            now[0] = deadline + 1
 
     monkeypatch.setattr(routing, "write_decision_record", audit)
     result = _revision_route(
         {"session_id": "audit", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
         audit_decision=True,
-        deadline=time.monotonic() + (0.05 if slow else 2),
+        deadline=deadline,
     )
     records = [json.loads(row) for row in decisions.read_text().splitlines()]
     rows = session_log.read_decisions("claude", "audit")
-    if slow:
-        assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
-        assert len(records) == 1 and "discarded" not in records[0]["rationale"]
-        assert len(rows) == 1 and "discarded" not in rows[0]["rationale"]
-    else:
-        assert result is not None and result["model"] == "model"
-        assert len(records) == 1 and records[0]["requested_model"] == "model"
-        assert "discarded" not in records[0]["rationale"]
-        assert len(rows) == 1 and "discarded" not in rows[0]["rationale"]
+    assert result is not None and result["model"] == "model"
+    assert len(records) == 1 and records[0]["requested_model"] == "model"
+    assert "discarded" not in records[0]["rationale"]
+    assert len(rows) == 1 and "discarded" not in rows[0]["rationale"]
