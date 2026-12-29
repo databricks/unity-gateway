@@ -115,7 +115,8 @@ COPILOT_PROXY_LOG_PATH = APP_DIR / "logs" / "copilot-proxy.log"
 _REGISTRY_PREFIX = "ug-providers-"
 _REGISTRY_LOCK_NAME = "ug-providers.lock"
 
-MINIMUM_COPILOT_VERSION = (1, 0, 91)
+# Older versions send `temperature: 0` to models they do not know, which Amazon Ergo rejects.
+MINIMUM_COPILOT_VERSION = (1, 0, 106)
 
 SPEC: ToolSpec = {
     "binary": "copilot",
@@ -174,9 +175,6 @@ _FAILING_MODELS = {
     "gpt-oss-20b": "its tool calls get lost, so it can't finish coding tasks",
     "gemma-3-12b": "it often fails coding tasks",
     "llama-4-maverick": "it often writes its tool calls as text, so it can't finish coding tasks",
-    # Copilot 1.0.91 sends `temperature: 0`; 1.0.129 sends none. Remove once
-    # MINIMUM_COPILOT_VERSION is a version that doesn't, or the gateway accepts it.
-    "amazon-ergo-1-0": "it rejects the temperature setting some Copilot versions send",
 }
 _GATEWAY_ALIAS_PREFIX = "anthropic-aigw-"
 SYSTEM_AI_PREFIX = "system.ai."
@@ -1161,10 +1159,10 @@ def minimum_version_error(installed: str | None = None) -> str | None:
     parsed = _parse_version(installed)
     if parsed is None or parsed >= MINIMUM_COPILOT_VERSION:
         return None
-    required = ".".join(str(part) for part in MINIMUM_COPILOT_VERSION)
+    found, required = (".".join(map(str, v)) for v in (parsed, MINIMUM_COPILOT_VERSION))
     return (
-        f"GitHub Copilot CLI {installed} is too old. ug requires {required} or newer for "
-        f"Databricks model switching. Update it with `npm install -g {SPEC['package']}`."
+        f"GitHub Copilot CLI {found} is too old. ug requires {required} or newer for "
+        f"Databricks models. Update it with `npm install -g {SPEC['package']}`."
     )
 
 

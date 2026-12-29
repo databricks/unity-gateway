@@ -85,7 +85,13 @@ def test_ug_mcp_add_copilot_registers_server_in_copilot_config(live_session, wor
 
     with TerminalProcess(session, "ug", [str(session.binary), "revert"], "revert") as terminal:
         terminal.finish()
-    assert set(_copilot_mcp_servers(session)) == {USER_SERVER}
+    # Copilot 1.0.106 on Windows also lists a server of its own, `computer-use`.
+    left = {
+        name
+        for name, entry in _copilot_mcp_servers(session).items()
+        if entry["source"] != "builtin"
+    }
+    assert left == {USER_SERVER}
     assert json.loads(user_config.read_text(encoding="utf-8")) == {
         "mcpServers": {USER_SERVER: USER_ENTRY}
     }

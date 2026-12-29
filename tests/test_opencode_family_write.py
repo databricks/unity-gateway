@@ -261,3 +261,33 @@ class TestMcpWriters:
         assert removed == {"gone"}
         assert json.loads(config.read_text())["mcp"] == {"keep": {}, "new": {"type": "local"}}
         assert json.loads(backup.read_text())["mcp"] == {"gone": {}, "keep": {}}
+
+    @pytest.mark.parametrize(
+        ("change", "left"),
+        [
+            pytest.param(
+                lambda agent: agent.write_mcp_server_config("new", ARGV),
+                {"gone", "keep", "new"},
+                id="write",
+            ),
+            pytest.param(
+                lambda agent: agent.remove_mcp_server_config("gone"), {"keep"}, id="remove"
+            ),
+            pytest.param(
+                lambda agent: agent.write_user_mcp_servers({"new": {}}, {"gone"}),
+                {"keep", "new"},
+                id="batch",
+            ),
+        ],
+    )
+    def test_changes_keep_the_rest_of_a_config_with_comments(
+        self, agent, tool, paths, change, left
+    ):
+        config, _ = paths
+        config.write_text('{\n  // mine\n  "model": "m",\n  "mcp": {"gone": {}, "keep": {}},\n}\n')
+
+        change(agent)
+
+        written = json.loads(config.read_text())
+        assert written["model"] == "m"
+        assert set(written["mcp"]) == left

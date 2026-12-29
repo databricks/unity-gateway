@@ -79,7 +79,7 @@ def test_e2e_groups_follow_ci_ymls_launch_lanes(test_id, group):
             "codex": "@openai/codex",
             "gemini": "@google/gemini-cli",
             "opencode": "opencode-ai@1",
-            "copilot": "@github/copilot@1.0.91",
+            "copilot": "@github/copilot@1.0.106",
             "pi": "@earendil-works/pi-coding-agent",
             "gateway": "",
         }[group]
