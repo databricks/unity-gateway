@@ -68,6 +68,8 @@ def test_stalled_request():
         "PYTHONPATH": str(root),
         "PYTEST_ADDOPTS": "",
         "NO_PROXY": "*",
+        "no_proxy": "*",
+        "UG_TLS_TRUST_STORE": "os",
         "TOKEN": "private-token",
         "BODY": "private-body",
     }
@@ -78,7 +80,6 @@ def test_stalled_request():
         "http_proxy",
         "https_proxy",
         "all_proxy",
-        "UG_TLS_TRUST_STORE",
         "UG_NO_POOLED_HTTP",
     ):
         env.pop(key, None)
@@ -108,6 +109,7 @@ def test_stalled_request():
     failure = ET.fromstring(xml).find(".//failure")
     assert failure is not None
     message = failure.get("message", "")
+    assert "{" in message and "}" in message, message + process.stdout + process.stderr
     evidence = json.loads(message[message.index("{") : message.rindex("}") + 1])
     events = [event for _, event, _ in evidence["events"]]
     assert "probe_entered" in events
