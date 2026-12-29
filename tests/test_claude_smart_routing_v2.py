@@ -6865,7 +6865,7 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     controls = tmp_path / "session.env"
     off = {"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}
-    if state in ("off", "file_unreadable") or state in _PARITY["wrong_shapes"]:
+    if state in ("off", "file_unreadable", "read_locked_off") or state in _PARITY["wrong_shapes"]:
         shape = _PARITY["wrong_shapes"].get(state, off)
         controls.write_text("{not json" if state == "file_unreadable" else json.dumps(shape))
     # The hook reads a stalled file once the mod gives up on it, and a transiently failed one again.
@@ -6873,6 +6873,10 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
         controls.unlink()
         if state == "read_throws":
             controls.mkdir()
+    if state == "read_locked_off":  # Locked through the hook's first read and clear by its second.
+        locked = [PermissionError("locked")] * session_env.CONTROLS_READ_ATTEMPTS
+        monkeypatch.setattr(session_env, "_read", Mock(side_effect=[*locked, *[off] * 99]))
+        monkeypatch.setattr(session_env, "CONTROLS_READ_RETRY_SECONDS", 0)
     now = [1000.0]
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
     offset, reply = _PARITY_ROUTER[outcome]
@@ -6920,7 +6924,7 @@ def test_locked_controls_are_read_again_before_the_spawn_is_left_unguarded(monke
 
     monkeypatch.setattr(session_env, "_read", locked_once)
     monkeypatch.setattr(session_env, "CONTROLS_READ_RETRY_SECONDS", 0)
-    assert not session_env.controls_unreadable(agent=v2.AGENT_CLAUDE)
+    assert session_env.readable_environment(agent=v2.AGENT_CLAUDE) is not None
 
 
 @pytest.mark.parametrize("audit_decision", [False, True])

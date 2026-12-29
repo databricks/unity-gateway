@@ -137,10 +137,10 @@ from ucode.smart_routing.session_env import (
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
     codex_app_server_session_directory,
-    controls_unreadable,
     effective_environment,
     mark_codex_app_server_session,
     prune_stale_codex_app_server_sessions,
+    readable_environment,
     record_session_revision,
     session_env_path,
     session_revision,
@@ -1483,11 +1483,12 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     accepted = False
-    # A call the mod left unguarded, or an unreadable controls file, keeps v2's fallback.
+    # An unguarded call, or controls one read finds unreadable or off, keeps v2's fallback.
     fail_closed = (
         spawn_failure_denial_enabled(session_revision())
         and payload.get("_guarded", True) is not False
-        and not controls_unreadable(agent=AGENT_CLAUDE)
+        and (controls := readable_environment(agent=AGENT_CLAUDE)) is not None
+        and smart_routing_enabled(controls, default=False, agent=AGENT_CLAUDE)
     )
     settled: list[str | None] = []
 
@@ -1508,7 +1509,6 @@ def _route_claude_subagent(
         return output if refusal or accepted else commit(deadline, lambda: output)
 
     def audit_unselected(routing_ms: int) -> None:
-        # Every fail-closed denial without a pick, settled or not, writes one marked audit row.
         if audit_decision:
             timed_out = not settled or settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON
             logged = routing.UnselectedRoutingDecision(
@@ -1634,7 +1634,6 @@ def _route_claude_subagent(
     )
     routing_ms = round((time.monotonic() - started) * 1000)
 
-    # Fail-closed, a router call that fails, times out or picks nothing is denied and audited.
     if route is None and (router_missed() or (fail_closed and routing_attempted and not answered)):
         audit_unselected(routing_ms)
         return complete(_refusal(failure_reason(), hook_output), refusal=True)

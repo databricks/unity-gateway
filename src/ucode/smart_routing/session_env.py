@@ -457,15 +457,14 @@ def effective_environment(
     return effective
 
 
-def controls_unreadable(*, agent: str) -> bool:
-    """Whether the session's controls file exists but cannot be read; a missing file is not."""
+def readable_environment(*, agent: str) -> dict[str, str] | None:
+    """One strict read of the session's environment; None when its controls cannot be read."""
     try:
-        effective_environment(agent=agent, strict=True)
+        return effective_environment(agent=agent, strict=True)
     except FileNotFoundError:
-        return False
+        return resolve_environment(None, agent=agent)
     except (OSError, UnicodeError, ValueError):
-        return True
-    return False
+        return None
 
 
 def set_session_environment(
