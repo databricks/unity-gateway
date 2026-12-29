@@ -160,7 +160,7 @@ _HAND_BACK_POINTER = re.compile(
     r"SubagentHandback call\)(?P<flagged>, under a SECURITY WARNING from auto mode \u2014 the "
     r"warning above the report says why)?\. Read it there; it is not repeated here\.\n?"
 )
-_LATER_REPORT_REFUSED = "\nThis agent called SubagentHandback again after that report"
+_LATER_REPORT_REFUSED = "This agent called SubagentHandback again after that report"
 
 
 def _match_summary(
@@ -186,7 +186,7 @@ def _match_summary(
         )
         text = text[end + 2 :]
     if (pointer := _HAND_BACK_POINTER.match(text)) and pointer["sender"] in senders:
-        rest = text[pointer.end() :]
+        rest = text[pointer.end() :].lstrip("\n")
         if rest and not rest.startswith(_LATER_REPORT_REFUSED):
             return None
         if pointer["flagged"] or pointer["sender"] != agent_id or rest:
@@ -251,7 +251,7 @@ def _resolve_child(
         senders.add(html.escape(tool_input["name"], quote=False))
     tool_id = root_tool_id
     pending_resume = None
-    resumed, started, failed, blank_tail = False, True, False, False
+    resumed, started, failed, blank_tail, partial = False, True, False, False, False
     answer = hand_back = None
     child_blocks: list[str] = []
     source = match = ""
@@ -268,7 +268,7 @@ def _resolve_child(
                 ):
                     pending_resume = block["id"]
                     answer = hand_back = None
-                    child_blocks, blank_tail = [], False
+                    child_blocks, blank_tail, partial = [], False, False
                     resumed, started, background = True, False, True
         if event.get("type") == "system" and event.get("task_id") == agent_id:
             if event.get("subtype") == "task_started":
@@ -280,7 +280,7 @@ def _resolve_child(
                     raise ValueError("selected child resume is not an owned root SendMessage")
                 tool_id, pending_resume = pending_resume, None
                 answer = hand_back = None
-                child_blocks, blank_tail = [], False
+                child_blocks, blank_tail, partial = [], False, False
                 started, failed = True, False
             elif (
                 event.get("subtype") == "task_notification"
@@ -293,10 +293,18 @@ def _resolve_child(
                     if not started:
                         raise ValueError("selected child notification arrived before it started")
                     summary = event.get("summary")
+                    if not isinstance(summary, str):
+                        summary = ""
                     matched = (
                         _match_summary(summary, child_blocks, agent_id, senders)
-                        if isinstance(summary, str)
+                        if summary
                         else None
+                    )
+                    partial = (
+                        "G-partial" in matched[0]
+                        if matched is not None
+                        # Native escapes this note inside reports, so it is never report text.
+                        else _TURN_LIMIT_NOTE in summary
                     )
                     if matched is not None and matched[1] is None and hand_back is None:
                         raise ValueError(_missing_hand_back(agent_id))
@@ -315,11 +323,11 @@ def _resolve_child(
                     elif hand_back is not None or child_blocks:
                         # The child's own report is the source of truth when native's summary
                         # differs in a way the documented transforms do not explain.
-                        match = "child_text_fallback"
+                        match = "child_text_fallback" if summary else "summary_missing"
                         answer, source = (
-                            (hand_back, "background_subagent_handback")
+                            (hand_back, "background_subagent_handback_unverified")
                             if hand_back is not None
-                            else ("".join(child_blocks), "child_text_fallback")
+                            else ("".join(child_blocks), "background_task_notification_unverified")
                         )
                     else:
                         repeats = " (its notification repeats the Agent description)"
@@ -327,6 +335,9 @@ def _resolve_child(
                             "selected child ended without a text report"
                             + (repeats if summary and summary == description else "")
                         )
+                    if partial:
+                        # A turn-limit note marks the report as cut short by the turn limit.
+                        source += "_partial"
         if event.get("type") == "user":
             result = event.get("tool_use_result")
             if not isinstance(result, dict) or result.get("agentId") != agent_id:
@@ -398,7 +409,9 @@ def _resolve_child(
                     and isinstance(tool_input.get("message"), str)
                     and tool_input["message"]
                 ):
-                    hand_back = tool_input["message"]
+                    # Native accepts one hand-back per run and refuses any later call.
+                    if hand_back is None:
+                        hand_back = tool_input["message"]
                     if background:
                         answer = None
     if failed or not answer:
@@ -412,6 +425,7 @@ def _resolve_child(
         "source_session_id": session_id,
         "answer_sha256": _sha256(answer),
         **({"summary_match": match} if match else {}),
+        **({"partial": True} if partial else {}),
     }
 
 
@@ -459,6 +473,9 @@ def _resolve_selection(selection: Any, events: list[dict], session_id: str) -> t
             }
             for part in parts
         ],
+        **(
+            {"partial": True} if any(child[1].get("partial") for child in children.values()) else {}
+        ),
     }
 
 

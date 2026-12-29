@@ -462,14 +462,6 @@ def test_an_exact_summary_records_an_exact_match():
     assert _deliver(_transcript(_hand_back_child()))[1][0]["summary_match"] == "exact"
 
 
-def test_an_unexplained_summary_delivers_the_childs_own_text():
-    children = _child(background=True)
-    children[-1]["summary"] = "partial answer"
-    events, receipts, failed = _deliver(_transcript(children))
-    assert not failed and events[-1]["result"] == "answer a"
-    assert receipts[0]["source"] == receipts[0]["summary_match"] == "child_text_fallback"
-
-
 @pytest.mark.parametrize(
     "children",
     [
@@ -489,26 +481,167 @@ def test_a_child_without_text_or_that_never_started_is_rejected(children):
 def test_a_description_only_summary_names_the_missing_report():
     """Case C: native reports the Agent description when the child wrote no text."""
     _, receipts, failed = _deliver(_transcript(_background("review the diff", [_TOOL_ONLY])))
-    assert failed and receipts[0]["reason"] == (
-        "selected child ended without a text report (its notification repeats the Agent description)"
-    )
+    assert failed and "repeats the Agent description" in receipts[0]["reason"]
 
 
-def test_a_recognized_pointer_without_a_captured_hand_back_is_rejected():
-    children = _background(_POINTER.format(sender="a", flag=""), _text_blocks("narration"))
-    _, receipts, failed = _deliver(_transcript(children))
-    assert failed
-    assert receipts[0]["reason"] == "hand-back pointer for a but no SubagentHandback captured"
+_REFUSED_LATER = (
+    "This agent called SubagentHandback again after that report and was refused (one report per "
+    "result), so anything new in that call has not reached you through it.\n"
+)
+_LATER_HAND_BACK = {
+    "type": "tool_use",
+    "id": "hb-2",
+    "name": "SubagentHandback",
+    "input": {"message": "refused later report"},
+}
+_TURN_LIMIT = (
+    "NOTE: this agent stopped at its 30-turn limit before finishing. The text below is PARTIAL "
+    "output; treat it as incomplete.\n\n"
+)
+_PLAIN_POINTER = _POINTER.format(sender="a", flag="")
 
 
-def test_an_unrecognized_pointer_falls_back_to_the_captured_hand_back():
-    children = _background(
-        _POINTER.format(sender="b", flag=""), _text_blocks("narration"), _HAND_BACK
-    )
+@pytest.mark.parametrize(
+    ("children", "answer", "source", "match"),
+    [
+        pytest.param(
+            _child(background=True), "answer a", "background_task_notification", "exact", id="none"
+        ),
+        pytest.param(
+            _background(_PLAIN_POINTER, _HAND_BACK),
+            "hand-back report",
+            "background_subagent_handback",
+            "exact",
+            id="one-accepted-hand-back",
+        ),
+        pytest.param(
+            _background(_PLAIN_POINTER + "\n" + _REFUSED_LATER, _HAND_BACK, [_LATER_HAND_BACK]),
+            "hand-back report",
+            "background_subagent_handback",
+            "normalized-H",
+            id="accepted-then-refused-native-join",
+        ),
+        pytest.param(
+            _background(_PLAIN_POINTER + _REFUSED_LATER, _HAND_BACK, [_LATER_HAND_BACK]),
+            "hand-back report",
+            "background_subagent_handback",
+            "normalized-H",
+            id="accepted-then-refused-single-newline",
+        ),
+        pytest.param(
+            _background(
+                _POINTER.format(sender="b", flag=""), _text_blocks("narration"), _HAND_BACK
+            ),
+            "hand-back report",
+            "background_subagent_handback_unverified",
+            "child_text_fallback",
+            id="foreign-sender",
+        ),
+        pytest.param(
+            _background(_PLAIN_POINTER + "\nmore text", _text_blocks("narration"), _HAND_BACK),
+            "hand-back report",
+            "background_subagent_handback_unverified",
+            "child_text_fallback",
+            id="pointer-with-other-trailing-text",
+        ),
+        pytest.param(
+            _background("", _text_blocks("answer a")),
+            "answer a",
+            "background_task_notification_unverified",
+            "summary_missing",
+            id="empty-summary-child-text",
+        ),
+        pytest.param(
+            _background(None, _text_blocks("answer a")),
+            "answer a",
+            "background_task_notification_unverified",
+            "summary_missing",
+            id="non-string-summary-child-text",
+        ),
+        pytest.param(
+            _background("", _text_blocks("narration"), _HAND_BACK),
+            "hand-back report",
+            "background_subagent_handback_unverified",
+            "summary_missing",
+            id="empty-summary-hand-back",
+        ),
+        pytest.param(
+            _background(7, _HAND_BACK),
+            "hand-back report",
+            "background_subagent_handback_unverified",
+            "summary_missing",
+            id="non-string-summary-hand-back",
+        ),
+        pytest.param(
+            _background(_TURN_LIMIT + "answer a", _text_blocks("answer a")),
+            "answer a",
+            "background_task_notification_partial",
+            "normalized-G-partial",
+            id="turn-limit-partial",
+        ),
+        pytest.param(
+            _background(_TURN_LIMIT + "earlier draft", _text_blocks("answer a")),
+            "answer a",
+            "background_task_notification_unverified_partial",
+            "child_text_fallback",
+            id="turn-limit-partial-unmatched",
+        ),
+        pytest.param(
+            _background("[A future harness note]\n\nanswer a", _text_blocks("answer a")),
+            "answer a",
+            "background_task_notification_unverified",
+            "child_text_fallback",
+            id="unknown-note",
+        ),
+        pytest.param(
+            _background("partial answer", _text_blocks("answer a")),
+            "answer a",
+            "background_task_notification_unverified",
+            "child_text_fallback",
+            id="unexplained-summary",
+        ),
+    ],
+)
+def test_summary_and_hand_back_paths_deliver_the_childs_report(children, answer, source, match):
     events, receipts, failed = _deliver(_transcript(children))
-    assert not failed and events[-1]["result"] == "hand-back report"
-    assert receipts[0]["source"] == "background_subagent_handback"
-    assert receipts[0]["summary_match"] == "child_text_fallback"
+    assert not failed, receipts
+    assert events[-1]["result"] == answer
+    assert (receipts[0]["source"], receipts[0]["summary_match"]) == (source, match)
+    assert receipts[0].get("partial", False) == source.endswith("_partial")
+
+
+@pytest.mark.parametrize("join", ["\n", ""], ids=["native-join", "single-newline"])
+def test_a_pointer_with_the_refused_later_note_is_a_hand_back_pointer(join):
+    children = _background(_PLAIN_POINTER + join + _REFUSED_LATER, _HAND_BACK)
+    receipt = _deliver(_transcript(children))[1][0]
+    assert (receipt["source"], receipt["summary_match"]) == (
+        "background_subagent_handback",
+        "normalized-H",
+    )
+
+
+@pytest.mark.parametrize(
+    ("children", "reason"),
+    [
+        pytest.param(
+            _background(_PLAIN_POINTER, _text_blocks("narration")),
+            "a but no SubagentHandback captured",
+            id="recognized-pointer-without-hand-back",
+        ),
+        pytest.param(
+            _background("", [_TOOL_ONLY]), "without a text report", id="empty-summary-no-report"
+        ),
+        pytest.param(
+            _background(None, _text_blocks(" \n")),
+            "without a text report",
+            id="non-string-summary-blank-text",
+        ),
+    ],
+)
+def test_summary_paths_without_a_report_are_rejected(children, reason):
+    events, receipts, failed = _deliver(_transcript(children))
+    assert failed and reason in receipts[0]["reason"]
+    assert events[-1]["result"] == ""
 
 
 @pytest.mark.parametrize(
