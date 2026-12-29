@@ -14,6 +14,16 @@ const baseEngine = () => ({
   ui: { invalidate() {}, log() {} },
 });
 
+// Route one streamed Agent call through routeAgentStream and drain its output.
+async function drainStream(io: any, input: { tool_use_id: string; prompt: string }) {
+  async function* source() {
+    yield { kind: 'tool', index: 0, id: input.tool_use_id, name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: input.prompt }) };
+    yield { kind: 'stop' };
+  }
+  for await (const _chunk of routeAgentStream(io, {}, source())) { /* drain */ }
+}
+
 function toolHook(revision = incident.fail_closed_revision, controls?: any, wait?: () => Promise<void>) {
   let hook: any;
   (registerSubagentRouting as any)(((event: string, ...args: any[]) => {
@@ -310,27 +320,34 @@ test('native launch options enable revision-gated denial', {
 test('an on-time pick survives the cutoff while its brief is read', async () => {
   let hook: any;
   let spawn: any;
-  let now = 0;
+  let cutoff: (() => void) | undefined, fired = false;
+  let finishRead!: (value: string) => void;
+  const stalledRead = new Promise<string>(resolve => { finishRead = resolve; });
   registerSubagentRouting(((event: string, ...args: any[]) => {
     if (event === 'tool.call') hook = args.at(-1);
     if (event === 'agent.spawn') spawn = args.at(-1);
   }) as any, { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision } as any);
   const engine = { ...baseEngine(),
     env: { get: async (name: string) => name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : name === 'UCODE_SESSION_ENV_FILE' ? '/tmp/session.env' : undefined },
-    fs: { read: async () => { now = 10500; return 'another task'; } },
+    // The task read stalls and the spawn's cutoff fires while it is still running.
+    fs: { read: async () => { cutoff!(); fired = true; return stalledRead; } },
     process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '', prompt: 'task\n\nParent note: inspect' }), stderr: '' }) },
-    clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+    clock: { now: () => 0, after: (ms: number, fire: () => void) => { if (ms >= 9000) cutoff = fire; return { cancel() {} }; }, every: () => ({ cancel() {} }) },
   };
-  const result = await hook(engine, { tool: 'Agent', tool_use_id: 'slow-brief', prompt: 'inspect' },
-    async () => ({ result: 'launched' }));
-  expect(result).toEqual({ result: 'launched' });
-  let child: any;
-  await spawn(engine, { tool_use_id: 'slow-brief', parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } },
-    async (input: any) => { child = input; return { agentId: 'child-1' }; });
-  expect(child.model).toBe('sonnet');
+  try {
+    const result = await hook(engine, { tool: 'Agent', tool_use_id: 'slow-brief', prompt: 'inspect' },
+      async () => ({ result: 'launched' }));
+    expect(fired).toBe(true);
+    expect(result).toEqual({ result: 'launched' });
+    let child: any;
+    await spawn(engine, { tool_use_id: 'slow-brief', parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } },
+      async (input: any) => { child = input; return { agentId: 'child-1' }; });
+    expect(child.model).toBe('sonnet');
+    expect(child.prompt).toBe('inspect');
+  } finally { finishRead('task'); }
 });
 
-for (const failure of ['pre-router-ui', 'post-pick-read', 'stalled-task']) test(`streamed ${failure} persists a denial`, async () => {
+for (const failure of ['pre-router-ui', 'post-pick-read', 'stalled-task']) test(`streamed ${failure} ${failure === 'stalled-task' ? 'keeps the on-time pick' : 'persists a denial'}`, async () => {
   let launched = false, first = true, timer: (() => void) | undefined, finish!: (value: string) => void, started!: () => void;
   const pending = new Promise<string>(resolve => { finish = resolve; });
   const reading = new Promise<void>(resolve => { started = resolve; });
@@ -343,16 +360,18 @@ for (const failure of ['pre-router-ui', 'post-pick-read', 'stalled-task']) test(
     process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '', prompt: 'task\n\nParent note: inspect' }), stderr: '' }) },
     ui: { invalidate() { if (failure === 'pre-router-ui' && first) { first = false; throw new Error('unavailable'); } }, log: (text: string) => logs.push(text) },
   };
-  async function* source() {
-    yield { kind: 'tool', index: 0, id: 'stream-read-fail', name: 'Agent' };
-    yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: 'inspect' }) };
-    yield { kind: 'stop' };
-  }
-  const stream = (async () => { for await (const _chunk of routeAgentStream(engine, {}, source())) { /* drain */ } })();
+  const stream = drainStream(engine, { tool_use_id: 'stream-read-fail', prompt: 'inspect' });
   try { if (failure === 'stalled-task') { await reading; expect(timer).toBeDefined(); timer!(); } await stream; }
   finally { finish('task'); await stream; }
   const result = await hook(engine, { tool: 'Agent', tool_use_id: 'stream-read-fail', prompt: 'inspect' },
     async () => { launched = true; return { result: 'launched' }; });
+  if (failure === 'stalled-task') {
+    // A task read still running at the cutoff drops only the optional brief.
+    expect(result).toEqual({ result: 'launched' });
+    expect(launched).toBe(true);
+    expect(logs).not.toContain('Smart Router could not route this subagent; the spawn was denied.');
+    return;
+  }
   expect(result.deny).toBe(incident.router_reason);
   expect(launched).toBe(false);
   expect(logs).toContain('Smart Router could not route this subagent; the spawn was denied.');
@@ -516,12 +535,7 @@ for (const state of ['environment', 'session-control']) test(`a ${state} read st
   const call = (async () => {
     if (path === 'stream') {
       const io = { ...registerModule.streamRouteIo(engine), reviewableSpawn: async () => true };
-      async function* source() {
-        yield { kind: 'tool', index: 0, id: input.tool_use_id, name: 'Agent' };
-        yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: input.prompt }) };
-        yield { kind: 'stop' };
-      }
-      for await (const _chunk of routeAgentStream(io, {}, source())) { /* drain */ }
+      await drainStream(io, input);
     }
     return hook(engine, input, async () => ({ result: 'launched' }));
   })();
@@ -652,12 +666,7 @@ for (const state of ['unresolved', 'unreadable', 'malformed', 'invalid-value'] a
       const input = { tool: 'Agent', tool_use_id: `unknown-${state}-${path}`, prompt: 'inspect' };
       if (path === 'stream') {
         const io = { ...registerModule.streamRouteIo(engine), reviewableSpawn: async () => true };
-        async function* source() {
-          yield { kind: 'tool', index: 0, id: input.tool_use_id, name: 'Agent' };
-          yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: input.prompt }) };
-          yield { kind: 'stop' };
-        }
-        for await (const _chunk of routeAgentStream(io, {}, source())) { /* drain */ }
+        await drainStream(io, input);
       }
       const result = await hook(engine, input, async () => ({ result: 'launched' }));
       expect(result).toEqual({ result: 'launched' });
@@ -728,12 +737,7 @@ for (const stage of ['root-wait', 'post-route-ui'] as const) for (const path of 
     const input = { tool: 'Agent', tool_use_id: `exception-${stage}-${path}`, prompt: 'inspect' };
     if (path === 'stream') {
       const io = { ...registerModule.streamRouteIo(engine), reviewableSpawn: async () => true };
-      async function* source() {
-        yield { kind: 'tool', index: 0, id: input.tool_use_id, name: 'Agent' };
-        yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: input.prompt }) };
-        yield { kind: 'stop' };
-      }
-      for await (const _chunk of routeAgentStream(io, {}, source())) { /* drain */ }
+      await drainStream(io, input);
     }
     expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ deny: incident.router_reason });
     if (path === 'stream') expect(waits).toBe(1);
