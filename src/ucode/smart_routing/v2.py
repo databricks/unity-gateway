@@ -1341,20 +1341,6 @@ def validate_claude_model_list(
 EMPTY_CATALOG_SKIP = "empty_catalog"
 
 
-def _spawn_skip_reason(payload: dict) -> str | None:
-    """Why ``routing.resolve_spawn_route`` would skip this payload, or None if it routes."""
-    tool_input = payload.get("tool_input")
-    if not claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
-        return "not_a_spawn"
-    if not isinstance(tool_input, dict):
-        return "invalid_input"
-    if routing.explicit_spawn_model(tool_input.get("model")):
-        return "explicit_model"
-    if routing.spawn_assignment(tool_input) is None:
-        return "no_assignment"
-    return None
-
-
 def _refusal(reason: str, hook_output: bool) -> dict:
     return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
 
@@ -1540,7 +1526,7 @@ def _route_claude_subagent(
     if (
         fail_closed
         and not claude_route_options(available_models)
-        and _spawn_skip_reason(payload) is None
+        and routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool) is None
     ):
 
         def existing_pick():
@@ -1670,7 +1656,8 @@ def _route_claude_subagent(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
         if fail_closed and not hook_output:
-            if (reason := _spawn_skip_reason(payload)) is None:
+            reason = routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool)
+            if reason is None:
                 return complete(_refusal(failure_reason(), hook_output), refusal=True)
             note_mod_attempt(payload)
             return {"routing_skip": reason}
@@ -1771,23 +1758,18 @@ def _route_claude_subagent(
 
         if discarded or decline:
             explanation, decision_id = audit(None)
-        elif fail_closed:
-            # Accept inside the budget first, as below; only a late pick is denied and audited marked.
-            audited = []
+        else:
+            # Accept inside the budget first; the audit row then waits no longer than the budget left.
+            audited: list[tuple[dict[str, Any] | None, str | None]] = []
             if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
+                if not fail_closed:
+                    return complete(None)
+                # Fail-closed denies only a late pick, and audits it marked.
                 discarded = True
                 logged = replace(
                     logged, rationale=f"(discarded: past spawn budget) {logged.rationale}"
                 )
                 explanation, decision_id = audit(None)
-            else:
-                accepted = True
-                explanation, decision_id = audited[0]
-        else:
-            # Accept inside the budget first; the audit row then waits no longer than the budget left.
-            audited: list[tuple[dict[str, Any] | None, str | None]] = []
-            if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
-                return complete(None)
             else:
                 accepted = True
                 explanation, decision_id = audited[0]

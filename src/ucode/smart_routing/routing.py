@@ -1115,6 +1115,22 @@ def run_within[T](deadline: float, fn: Callable[[], T]) -> T | None:
     return run_with_deadline(fn, deadline, message=None, clock=time.monotonic)
 
 
+def spawn_skip_reason(payload: dict[str, Any], is_spawn_agent: Callable[[Any], bool]) -> str | None:
+    """Why ``resolve_spawn_route`` leaves this payload unrouted, or None when it routes it."""
+    if not is_spawn_agent(payload.get("tool_name")):
+        return "not_a_spawn"
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return "invalid_input"
+    # A model the caller named is an explicit choice; keep it instead of routing.
+    if explicit_spawn_model(tool_input.get("model")) is not None:
+        return "explicit_model"
+    # Agent names and encrypted messages carry no assignment the router can judge.
+    if spawn_assignment(tool_input) is None:
+        return "no_assignment"
+    return None
+
+
 def resolve_spawn_route(
     payload: dict[str, Any],
     *,
@@ -1131,24 +1147,11 @@ def resolve_spawn_route(
     failed selection. ``settled``, once the boundary has decided, receives the reason the
     spawn settled on: the timeout reason for a miss, otherwise the selection's own reason.
     """
-    if not is_spawn_agent(payload.get("tool_name")):
+    if (skip := spawn_skip_reason(payload, is_spawn_agent)) is not None:
+        logging.getLogger(__name__).debug("Smart Router skipped subagent: %s", skip)
         return None
-    tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        return None
-    # A model the caller named is an explicit choice; keep it instead of routing.
-    if (named_model := explicit_spawn_model(tool_input.get("model"))) is not None:
-        logging.getLogger(__name__).debug(
-            "Smart Router skipped subagent: caller named model %r", named_model
-        )
-        return None
-    # Agent names and encrypted messages carry no assignment the router can judge.
+    tool_input = payload["tool_input"]
     task = spawn_assignment(tool_input)
-    if task is None:
-        logging.getLogger(__name__).debug(
-            "Smart Router skipped subagent: no plaintext assignment text"
-        )
-        return None
     with metrics.subagent_routing():
         if deadline is None:
             decision, reason = decision_fn(task)
