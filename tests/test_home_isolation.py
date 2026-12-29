@@ -76,6 +76,8 @@ from ucode.agents.codex import CODEX_BACKUP_PATH
 def test_leaves_a_backup():
     CODEX_BACKUP_PATH.parent.mkdir(parents=True)
     CODEX_BACKUP_PATH.write_text("test")
+    CODEX_BACKUP_PATH.chmod(0o400)
+    CODEX_BACKUP_PATH.parent.chmod(0o500)
 
 def test_does_not_see_it():
     assert not CODEX_BACKUP_PATH.exists()
@@ -83,6 +85,26 @@ def test_does_not_see_it():
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_file_that_cannot_be_deleted_fails_the_test_that_left_it(tmp_path):
+    result, _ = _run_suite(
+        tmp_path,
+        """
+import shutil
+from pathlib import Path
+
+def rmtree(path):
+    raise PermissionError(f"cannot delete {path}")
+
+def test_leaves_a_folder():
+    (Path.home() / "left").mkdir()
+    shutil.rmtree = rmtree  # The cleanup runs after monkeypatch has put its changes back.
+""",
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "1 passed, 1 error" in result.stdout, result.stdout + result.stderr
 
 
 def _run_changes(tmp_path, changes: list[str], error: str) -> Path:
@@ -122,6 +144,11 @@ def test_a_write_to_the_real_settings_fails_and_changes_nothing(tmp_path):
         "shutil.rmtree(REAL)",
         "path.parent.rmdir()",
         "(REAL / '.databrickscfg').write_text('test')",
+        "(path.parent / 'skills').mkdir()",
+        "path.symlink_to(other)",
+        "os.link(other, path)",
+        "os.truncate(path, 0)",
+        "path.parent.chmod(0o500)",
     ]
 
     real = _run_changes(tmp_path, changes, "tried to write to the real home folder")
@@ -174,7 +201,11 @@ def test_a_machine_wide_change_fails(tmp_path):
         "subprocess.run(['sudo', '-n', 'true'])",
         "subprocess.run(['/usr/bin/sudo', '-n', 'true'])",
         "Path('/etc/ug-test/settings.json').write_text('test')",
+        "Path('/etc/ug-test').mkdir()",
     ]
+    if sys.platform == "darwin":
+        folder = "/Library/Application Support/ClaudeCode"
+        changes.append(f"Path('{folder}/ug-test.json').write_text('test')")
 
     _run_changes(tmp_path, changes, "a test tried to")
 

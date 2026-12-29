@@ -6,9 +6,10 @@ before any `ucode` module. Programs that a test starts inherit the same folder.
 - The folder is emptied after each test. A test once left a Codex backup that a later revert test
   restored over the developer's real profile.
 - A test that still reaches the real agent folders, for example through an absolute path, fails
-  before it writes. This covers the test process, not the programs it starts.
-- A test that runs `sudo` or writes to machine-wide settings (`/etc`, or ug's folders in Program Files
-  and ProgramData) fails too.
+  before it writes. This covers the test process, not the programs it starts, and it goes by the path
+  the test used: it doesn't follow links or see a path relative to an open folder.
+- A test that runs `sudo` or writes to machine-wide settings (`/etc`, or ug's folders in
+  `/Library/Application Support`, Program Files and ProgramData) fails too.
   Programs that a test starts find a `sudo` on PATH that always fails. That doesn't stop one that runs
   `/usr/bin/sudo`, as ug does.
 
@@ -22,6 +23,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -60,7 +62,12 @@ _AGENT_FOLDERS = (
         for name in ("Claude-3p", "Code/User", "Code - Insiders/User")
     ),
 )
-# Where ug keeps machine-wide settings on Windows: the environment variable and the folders in it.
+# Where ug keeps machine-wide settings on macOS, besides /etc.
+_MACOS_MACHINE_FOLDERS = tuple(
+    f"/Library/Application Support/{name}"
+    for name in ("Claude", "ClaudeCode", "GitHubCopilot", "kilo", "opencode", "UnityGateway")
+)
+# The same on Windows: the environment variable and the folders in it.
 _WINDOWS_MACHINE_FOLDERS = {
     "ProgramFiles": ("Claude", "ClaudeCode", "GitHubCopilot", "UnityGateway"),
     "ProgramData": ("kilo", "OpenAI", "opencode", "UnityGateway"),
@@ -90,6 +97,14 @@ def _written_paths(event: str, args: tuple) -> list[str]:
         changes = [(args[0], args[2]), (args[1], args[3])]
     elif event in ("os.remove", "os.rmdir", "shutil.rmtree"):
         changes = [args]
+    elif event == "os.mkdir":
+        changes = [] if os.path.isdir(args[0]) else [(args[0], args[2])]
+    elif event == "os.chmod":
+        changes = [(args[0], args[2])]
+    elif event == "os.truncate":
+        changes = [(args[0], -1)]
+    elif event in ("os.symlink", "os.link"):
+        changes = [(args[1], args[-1])]
     else:
         return []
     return [
@@ -127,7 +142,7 @@ def forbid_writes_to(home: Path) -> None:
 def forbid_machine_wide_changes(environ=os.environ) -> None:
     """Fail any `sudo` or write to machine-wide settings. `sudo` can work without a password."""
     # Read now: a test can point these variables at its own folder.
-    folders = ["/etc"]
+    folders = ["/etc", *(_MACOS_MACHINE_FOLDERS if sys.platform == "darwin" else ())]
     if os.name == "nt":
         folders = [
             os.path.join(environ[root], name)
@@ -145,7 +160,7 @@ def forbid_machine_wide_changes(environ=os.environ) -> None:
                 if program and os.path.basename(os.fsdecode(program)) == "sudo":
                     raise MachineWideWrite(f"a test tried to run sudo: {command}")
         for path in _written_paths(event, args):
-            if os.path.normcase(path).startswith(prefixes):
+            if (os.path.normcase(path) + os.sep).startswith(prefixes):
                 raise MachineWideWrite(f"a test tried to write to {path}")
 
     sys.addaudithook(check)
@@ -208,15 +223,34 @@ if HOME is not None:
     forbid_machine_wide_changes()
 
 
-@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def _empty(home: Path) -> None:
+    home.mkdir(exist_ok=True)  # The test can have deleted it.
+    home.chmod(0o700)
+    for folder, folders, files in os.walk(home):
+        # A test can leave folders it made read-only. Windows won't delete a read-only file either.
+        for name in folders + (files if os.name == "nt" else []):
+            path = Path(folder, name)
+            if not (path.is_symlink() or path.is_junction()):
+                path.chmod(0o700)
+    for child in home.iterdir():
+        if child.is_dir() and not (child.is_symlink() or child.is_junction()):
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown():
     """Empty the temporary home once the test and its fixtures are done."""
-    yield
-    if HOME is None:
-        return
-    HOME.mkdir(exist_ok=True)  # The test can have deleted it.
-    for child in HOME.iterdir():
-        if child.is_dir() and not child.is_symlink():
-            shutil.rmtree(child, ignore_errors=True)
-        else:
-            child.unlink(missing_ok=True)
+    try:
+        return (yield)
+    finally:
+        # A program the test started can still be writing there, or hold a file open on Windows.
+        for attempt in range(10) if HOME else ():
+            try:
+                _empty(HOME)
+                break
+            except OSError:
+                if attempt == 9:
+                    raise  # The next test would see what is left.
+                time.sleep(0.2)
