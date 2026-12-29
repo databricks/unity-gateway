@@ -157,7 +157,7 @@ run the agent and read its output:
 - `provider_api` (optional): turns on [external providers](#external-providers) for an agent whose
   ug command takes `--provider`. It says which API the agent uses for an external model: `messages`,
   `responses`, `chat_completions` or `generate_content` if it's always the same one, `listed` for
-  the model's own API in `providers.json`, or `copilot` for ug's Copilot rule. The agent's workflow
+  the model's own API in `providers.json`, or `copilot` or `antigravity` for that agent's ug rule. The agent's workflow
   also needs the `provider` input; copy it from `codex-model-compatibility.yml`, with the
   `provider:` line under `with:`.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other

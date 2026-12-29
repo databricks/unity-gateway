@@ -710,6 +710,23 @@ class Runner:
             provider_type = UG_PROVIDER_TYPES.get(external.provider, external.provider)
             wire, _ = classify_model(external.model, provider_type=provider_type)
             return {"anthropic": "messages", "completions": "chat_completions"}.get(wire, wire)
+        if rule == "antigravity":
+            from ucode import constants
+            from ucode.agents.antigravity import WIRE_GENAI, provider_wire
+
+            declared = {
+                "messages": constants.API_ANTHROPIC_MESSAGES,
+                "responses": constants.API_OPENAI_RESPONSES,
+                "chat_completions": constants.API_OPENAI_CHAT_COMPLETIONS,
+            }.get(external.api)
+            service = {
+                "provider_type": UG_PROVIDER_TYPES.get(external.provider, external.provider),
+                "target_api_types": {external.model: (declared,) if declared else ()},
+            }
+            wire, _ = provider_wire(service, external.model)
+            if wire is None:
+                return None
+            return "generate_content" if wire == WIRE_GENAI else "chat_completions"
         return rule
 
     def external_call(self, external: External, api: str, case_id: str) -> tuple[str, int, str]:

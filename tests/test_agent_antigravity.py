@@ -479,6 +479,53 @@ class TestMcpConfig:
         assert removed == {"a"}
 
 
+GEMINI_SERVICE = {
+    "name": "cat.sch.svc",
+    "provider_type": "gemini_enterprise",
+    "targets": ["gemini-3.1-pro-preview"],
+}
+BEDROCK_SERVICE = {
+    "name": "cat.sch.bedrock",
+    "provider_type": "amazon_bedrock",
+    "targets": ["openai.gpt-oss-120b-1:0", "us.anthropic.claude-sonnet-4-6", "openai.gpt-5-5"],
+    "target_api_types": {
+        "openai.gpt-oss-120b-1:0": ("openai/v1/chat/completions", "openai/v1/responses"),
+        "us.anthropic.claude-sonnet-4-6": ("anthropic/v1/messages",),
+        "openai.gpt-5-5": ("openai/v1/responses",),
+    },
+}
+
+
+def _provider_service(monkeypatch, service):
+    monkeypatch.setattr(antigravity, "launch_token", lambda state, workspace, **kw: "tok")
+    monkeypatch.setattr(
+        antigravity, "resolve_provider_service", lambda tool, name, ws, token: (service, None)
+    )
+
+
+class TestProviderWire:
+    @pytest.mark.parametrize(
+        ("service", "model", "wire"),
+        [
+            (GEMINI_SERVICE, "gemini-3.1-pro-preview", antigravity.WIRE_GENAI),
+            (BEDROCK_SERVICE, "openai.gpt-oss-120b-1:0", antigravity.WIRE_OPENAI),
+            (BEDROCK_SERVICE, "us.anthropic.claude-sonnet-4-6", None),
+            (BEDROCK_SERVICE, "openai.gpt-5-5", None),
+            (BEDROCK_SERVICE, "cohere.embed-english-v3", None),
+        ],
+    )
+    def test_follows_the_api_the_provider_serves_the_model_on(self, service, model, wire):
+        got, reason = antigravity.provider_wire(service, model)
+
+        assert got == wire
+        assert (reason is None) == (wire is not None)
+
+    def test_names_the_api_it_cant_speak(self):
+        _, reason = antigravity.provider_wire(BEDROCK_SERVICE, "openai.gpt-5-5")
+
+        assert "OpenAI Responses" in reason
+
+
 def _launch(monkeypatch, state, tool_args, options=None):
     captured: dict = {}
     options = options or LaunchOptions()
@@ -580,6 +627,7 @@ class TestLaunch:
         assert captured["argv"] == ["/opt/bin/agy", "mcp", "list"]
 
     def test_provider_launch_routes_to_pinned_target(self, monkeypatch):
+        _provider_service(monkeypatch, GEMINI_SERVICE)
         state = _state(
             provider_services={"antigravity": "cat.sch.svc"},
             **{antigravity.PROVIDER_MODEL_STATE_KEY: "gemini-3.1-pro-preview"},
@@ -589,7 +637,37 @@ class TestLaunch:
 
         assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.1-pro-low-thinking"]
         assert captured["env"]["AGY_LLM_GATEWAY_MODELS"] == "gemini-3.1-pro-preview"
+        assert captured["env"]["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == antigravity.WIRE_GENAI
         assert captured["proxy"]["added_headers"][MODEL_PROVIDER_SERVICE_HEADER] == "cat.sch.svc"
+        assert captured["proxy"]["allowed_path_prefixes"] == (antigravity.GEMINI_GATEWAY_PATH,)
+
+    def test_provider_launch_on_a_chat_model_uses_the_openai_route(self, monkeypatch):
+        _provider_service(monkeypatch, BEDROCK_SERVICE)
+        state = _state(
+            provider_services={"antigravity": "cat.sch.bedrock"},
+            **{antigravity.PROVIDER_MODEL_STATE_KEY: "openai.gpt-oss-120b-1:0"},
+        )
+
+        captured = _launch(monkeypatch, state, [])
+
+        assert captured["env"]["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == antigravity.WIRE_OPENAI
+        assert captured["env"]["AGY_LLM_GATEWAY_URL"].endswith("/ai-gateway/openai/v1")
+        assert captured["proxy"]["allowed_path_prefixes"] == (
+            antigravity.PROVIDER_CHAT_GATEWAY_PATH,
+        )
+        assert captured["proxy"]["added_headers"][MODEL_PROVIDER_SERVICE_HEADER] == (
+            "cat.sch.bedrock"
+        )
+
+    def test_provider_launch_refuses_a_model_served_only_on_messages(self, monkeypatch):
+        _provider_service(monkeypatch, BEDROCK_SERVICE)
+        state = _state(
+            provider_services={"antigravity": "cat.sch.bedrock"},
+            **{antigravity.PROVIDER_MODEL_STATE_KEY: "us.anthropic.claude-sonnet-4-6"},
+        )
+
+        with pytest.raises(RuntimeError, match="is not configured: its provider serves it on"):
+            _launch(monkeypatch, state, [])
 
     def _failing_launch(self, monkeypatch, wait=None, popen_error=None):
         server, cache, client = MagicMock(), MagicMock(), MagicMock()

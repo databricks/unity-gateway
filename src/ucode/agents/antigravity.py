@@ -53,12 +53,18 @@ from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
 )
 from ucode.custom_oauth import launch_token
-from ucode.databricks import ModelServiceEntry, bare_model_name, is_agent_model
+from ucode.databricks import (
+    ModelServiceEntry,
+    bare_model_name,
+    is_agent_model,
+    resolve_provider_service,
+)
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import get_provider_service, mark_tool_managed, save_state, set_provider_service
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 
 from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
+from .provider_models import CHAT, MESSAGES, RESPONSES, model_api
 from .request_tags import request_tags_header_value
 
 AGY_BINARY = "agy"
@@ -87,6 +93,10 @@ PROVIDER_MODEL_STATE_KEY = "antigravity_provider_model"
 GEMINI_GATEWAY_PATH = "/ai-gateway/gemini/"
 # Antigravity appends `/chat/completions` to a gateway URL that ends in `/v1`.
 CHAT_GATEWAY_PATH = "/ai-gateway/mlflow/v1/"
+# The gateway serves provider services on its `openai` route; its `mlflow` route refuses them.
+PROVIDER_CHAT_GATEWAY_PATH = "/ai-gateway/openai/v1/"
+# Provider services of this type serve Gemini on the Gemini API, which Antigravity speaks natively.
+GEMINI_ENTERPRISE_PROVIDER_TYPE = "gemini_enterprise"
 WIRE_GENAI = "genai"
 WIRE_OPENAI = "openai"
 # Antigravity abandons and retries a request that gets no response headers within 60 s, and a
@@ -315,6 +325,52 @@ def _resolve_chat_model(requested: str, state: dict) -> str | None:
 def default_model(state: dict) -> str | None:
     """The Databricks model `ug antigravity` starts on: the newest discovered Gemini model."""
     return next(iter(model_catalog(state).values()), None)
+
+
+_PROVIDER_API_NAMES = {MESSAGES: "Anthropic Messages", RESPONSES: "OpenAI Responses"}
+
+
+def provider_wire(service: dict, model: str) -> tuple[str | None, str | None]:
+    """The wire protocol Antigravity calls ``model`` of provider ``service`` on, or None and why
+    it can't use the model.
+
+    The gateway passes provider requests through without translating them, so the model must be
+    served on an API Antigravity speaks: Gemini on a Gemini Enterprise service, and otherwise Chat
+    Completions, by the same rule the other agents' provider launches follow."""
+    provider_type = service.get("provider_type") or ""
+    if provider_type == GEMINI_ENTERPRISE_PROVIDER_TYPE:
+        return WIRE_GENAI, None
+    declared = (service.get("target_api_types") or {}).get(model) or ()
+    api, reason = model_api(model, declared, provider_type=provider_type)
+    if api == CHAT:
+        return WIRE_OPENAI, None
+    if api is None:
+        return None, reason
+    return None, (
+        f"its provider serves it on {_PROVIDER_API_NAMES[api]}, and Antigravity CLI speaks only "
+        "Chat Completions and the Gemini API"
+    )
+
+
+def provider_refusal(model: str, reason: str) -> str:
+    """The error for a provider-service model Antigravity can't use."""
+    return f"Antigravity model '{model}' is not configured: {reason}. Pick another model with `--model`."
+
+
+def _provider_launch_wire(state: dict, provider: str, model: str | None) -> str:
+    """The wire protocol for a provider-service launch on ``model``; RuntimeError if unusable."""
+    if not model:
+        return WIRE_GENAI
+    workspace = state["workspace"]
+    service, error = resolve_provider_service(
+        "antigravity", provider, workspace, launch_token(state, workspace)
+    )
+    if error or service is None:
+        raise RuntimeError(error or f"Model provider service '{provider}' was not found.")
+    wire, reason = provider_wire(service, model)
+    if wire is None:
+        raise RuntimeError(provider_refusal(model, reason or "it isn't a chat model"))
+    return wire
 
 
 def persisted_provider_model(state: dict) -> str | None:
@@ -630,13 +686,20 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
         start = _catalog_name(_resolve_launch_model(default, catalog), catalog)
     models = list(dict.fromkeys([*([start] if start else []), *catalog]))
     binary = resolve_binary() or SPEC["binary"]
+    if provider:
+        wire_protocol = _provider_launch_wire(state, provider, selected or start)
+        gateway_path = (
+            GEMINI_GATEWAY_PATH if wire_protocol == WIRE_GENAI else PROVIDER_CHAT_GATEWAY_PATH
+        )
+    else:
+        wire_protocol = WIRE_OPENAI if chat_model else WIRE_GENAI
+        gateway_path = CHAT_GATEWAY_PATH if chat_model else GEMINI_GATEWAY_PATH
 
     # Only Antigravity launches need the proxy (and its `httpx` import).
     from ucode import gateway_proxy
 
     workspace = state["workspace"]
     session_secret = secrets.token_urlsafe(32)
-    gateway_path = CHAT_GATEWAY_PATH if chat_model else GEMINI_GATEWAY_PATH
     server, cache, client = gateway_proxy.start_gateway_auth_proxy(
         workspace,
         _token_provider(state),
@@ -654,7 +717,6 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     try:
         port = server.server_address[1]
         proxy_url = f"http://{LOOPBACK_HOST}:{port}{gateway_path.rstrip('/')}"
-        wire_protocol = WIRE_OPENAI if chat_model else WIRE_GENAI
         env = build_runtime_env(proxy_url, session_secret, models, wire_protocol)
         launch_model = selected or start
         if launch_model and not _is_subcommand(tool_args):
