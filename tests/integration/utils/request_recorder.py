@@ -8,7 +8,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -87,6 +87,19 @@ def safe_request_id(headers: list[tuple[bytes, bytes]]) -> str | None:
         ),
         None,
     )
+
+
+def _safe_ci_metadata(environ: Mapping[str, str]) -> dict[str, str | None]:
+    return {
+        name: value if re.fullmatch(pattern, value := environ.get(name, "")) else None
+        for name, pattern in (
+            ("GITHUB_RUN_ID", r"[0-9]{1,32}"),
+            ("GITHUB_RUN_ATTEMPT", r"[0-9]{1,8}"),
+            ("GITHUB_JOB", r"[A-Za-z0-9_-]{1,100}"),
+            ("GITHUB_SHA", r"[0-9a-f]{40}"),
+            ("RUNNER_OS", r"[A-Za-z]{1,16}"),
+        )
+    }
 
 
 @dataclass(frozen=True)
@@ -219,17 +232,19 @@ class TuiRequestRecorder:
             return [row.copy() for row in self._stream_timings.values()]
 
     def chat_tool_diagnostics(self, after: int, model: str, value: str) -> list[dict]:
-        """Report whether a generated fixture reached a tool message, without recording content."""
+        """Report whether a tool message reached this recorder, without recording content."""
         with self._condition:
-            exchanges = [
-                (request, self._responses.get(request.sequence))
+            requests = [
+                request
                 for request in self._requests
                 if request.sequence > after
                 and request.method == "POST"
                 and request.path == "/ai-gateway/mlflow/v1/chat/completions"
             ]
         result = []
-        for request, response in exchanges:
+        deadline = time.monotonic() + 1
+        for request in requests:
+            response = self.recorded_response(request, timeout=max(0, deadline - time.monotonic()))
             try:
                 payload = request.payload
             except (ValueError, UnicodeDecodeError):
@@ -283,18 +298,7 @@ class TuiRequestRecorder:
                     filename,
                     {
                         "model": model,
-                        "ci": {
-                            name: env_value
-                            if re.fullmatch(pattern, env_value := os.environ.get(name, ""))
-                            else None
-                            for name, pattern in (
-                                ("GITHUB_RUN_ID", r"[0-9]{1,32}"),
-                                ("GITHUB_RUN_ATTEMPT", r"[0-9]{1,8}"),
-                                ("GITHUB_JOB", r"[A-Za-z0-9_-]{1,100}"),
-                                ("GITHUB_SHA", r"[0-9a-f]{40}"),
-                                ("RUNNER_OS", r"[A-Za-z]{1,16}"),
-                            )
-                        },
+                        "ci": _safe_ci_metadata(os.environ),
                         "requests": self.chat_tool_diagnostics(checkpoint, model, value),
                     },
                 )

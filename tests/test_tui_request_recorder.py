@@ -108,6 +108,81 @@ def test_chat_tool_diagnostics_follow_forwarded_requests_without_disclosing_cont
     assert "different" not in json.dumps(evidence)
 
 
+def test_chat_tool_diagnostics_wait_for_an_inflight_response():
+    started = threading.Event()
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            started.set()
+            release.wait(5)
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.send_header("x-request-id", "delayed-response")
+            self.end_headers()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with request_recorder.TuiRequestRecorder(
+                f"http://127.0.0.1:{server.server_port}"
+            ) as proxy:
+                with ThreadPoolExecutor() as executor:
+                    sent = executor.submit(
+                        httpx.post,
+                        f"{proxy.url}/ai-gateway/mlflow/v1/chat/completions",
+                        json={"model": "model", "messages": []},
+                    )
+                    assert started.wait(5)
+                    timer = threading.Timer(0.2, release.set)
+                    timer.start()
+                    try:
+                        evidence = proxy.chat_tool_diagnostics(0, "model", "value")
+                    finally:
+                        release.set()
+                        timer.join()
+                    assert sent.result(timeout=5).status_code == 200
+                    assert evidence[0]["status"] == 200
+                    assert evidence[0]["response_request_id"] == "delayed-response"
+        finally:
+            release.set()
+            server.shutdown()
+            thread.join()
+
+
+def test_chat_tool_diagnostics_filter_ci_metadata():
+    valid = {
+        "GITHUB_RUN_ID": "123",
+        "GITHUB_RUN_ATTEMPT": "2",
+        "GITHUB_JOB": "copilot-job",
+        "GITHUB_SHA": "a" * 40,
+        "RUNNER_OS": "Windows",
+    }
+    assert request_recorder._safe_ci_metadata({**valid, "SECRET": "private"}) == valid
+    invalid = dict.fromkeys(valid, "private!")
+    assert request_recorder._safe_ci_metadata(invalid) == dict.fromkeys(valid)
+
+
+def test_chat_tool_diagnostics_are_saved_on_success(recorder, protocol_session):
+    value = "secret-fixture-value"
+    with recorder.record_chat_tool_diagnostics(
+        protocol_session, "example-model", value, "tool.json"
+    ):
+        httpx.post(
+            f"{recorder.url}/ai-gateway/mlflow/v1/chat/completions",
+            json={"model": "example-model", "messages": [{"role": "tool", "content": value}]},
+        )
+
+    text = (protocol_session.artifacts / "tool.json").read_text()
+    assert json.loads(text)["requests"][0]["fixture_in_tool_result"] is True
+    assert value not in text
+
+
 def test_chat_tool_diagnostics_are_saved_on_task_failure(recorder, protocol_session):
     value = "secret-fixture-value"
     path = "/ai-gateway/mlflow/v1/chat/completions"
