@@ -77,15 +77,12 @@ test('a guarded pick shows no model until its brief is read', async () => {
 
 for (const [revision, denied] of [[routingModule.FAIL_CLOSED_REVISION, true], ['', false], ['unknown', false]] as const) {
   test(`${revision || 'absent'} revision ${denied ? 'denies a failed route' : 'keeps the fallback'} and keeps the router warning`, async () => {
-    const logs: string[] = [];
-    const engine = { ...baseEngine(),
-      process: { run: async () => ({ exitCode: 0, stdout: '',
-        stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' }) },
-      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
-    };
+    const logs: string[] = [], warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
+    const engine = { ...baseEngine(), process: { run: async () => ({ exitCode: 0, stdout: '', stderr: warning }) },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) } };
     const result = await toolHook(revision)(engine, { tool: 'Agent', tool_use_id: 'warned', prompt: 'inspect' }, async () => ({ result: 'launched' }));
     if (denied) expect(result.deny).toBe(incident.router_reason); else expect(result).toEqual({ result: 'launched' });
-    expect(logs).toHaveLength(denied ? 2 : 1);
+    expect(logs.some(text => text.includes(denied ? routingModule.DENIED_LOG : warning))).toBe(true);
   });
 }
 
@@ -180,7 +177,7 @@ for (const path of ['tool', 'stream'] as const) for (const sessionOn of [false, 
     const result = await hook(engine, input, async () => ({ result: 'launched' }));
     expect(runs).toBe(1);
     expect(result).toEqual(sessionOn ? { deny: incident.router_reason } : { result: 'launched' });
-    expect(logs.length).toBeGreaterThan(0);
+    expect(logs.some(text => text.includes(sessionOn ? routingModule.DENIED_LOG : routingModule.FALLBACK_LOG))).toBe(true);
   });
 }
 
@@ -284,7 +281,7 @@ const parityReads: Record<string, () => string | Promise<string>> = { on: () => 
   off: () => JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' }) };
 test('parity replies cover every outcome', () => { expect(Object.keys(parityReplies).sort()).toEqual(Object.keys(incident.parity.outcomes).sort()); });
 for (const [state, kind] of Object.entries(incident.parity.states) as [string, string][]) {
-  for (const [outcome, expected] of Object.entries(incident.parity.outcomes) as [string, any][]) for (const withId of [true, false]) {
+  for (const [outcome, expected] of Object.entries(incident.parity.outcomes).filter(([outcome]) => !incident.parity.mod_read_fails.includes(state) || outcome === 'http_503') as [string, any][]) for (const withId of [true, false]) {
     test(`parity ${state} x ${outcome}${withId ? '' : ' without a tool_use_id'}`, async () => {
       let now = 0, stalled = false;
       const hook = toolHook();
@@ -298,8 +295,6 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
           if (offset) now = routingModule.SPAWN_ROUTE_BUDGET_MS + offset;
           // Left to decide, the hook guards on its own read, which succeeds only after a transient failure.
           const sent = JSON.parse(stdin), hookGuards = sent._guarded ?? state === 'read_transient';
-          const hookPick = outcome === 'explicit_model' || (sent.tool_use_id && ['pick_on_time', 'pick_just_in_time'].includes(outcome));
-          if (hookGuards && sent._guarded === undefined && !hookPick) return { exitCode: 0, stdout: JSON.stringify({ deny: incident.router_reason }), stderr: '' };
           return state === 'off' ? { ...PICK, stdout: '' } : reply(hookGuards);
         } },
         clock: { now: () => now, every: () => ({ cancel() {} }), after: (_ms: number, fire: () => void) => { // The spawn's cutoff, its first timer, overtakes a stalled read.

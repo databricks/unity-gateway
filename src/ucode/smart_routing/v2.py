@@ -1454,6 +1454,16 @@ def route_claude_subagent(
         )
 
 
+def _spawn_fails_closed(payload: dict) -> bool:
+    """``_guarded`` False opts out, True opts in, anything else follows the session revision."""
+    return (
+        (guard := payload.get("_guarded")) is not False
+        and (guard is True or spawn_failure_denial_enabled(session_revision()))
+        and (controls := readable_environment(agent=AGENT_CLAUDE)) is not None
+        and smart_routing_enabled(controls, default=False, agent=AGENT_CLAUDE)
+    )
+
+
 def _route_claude_subagent(
     payload: dict,
     *,
@@ -1483,13 +1493,7 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     accepted = False
-    # An unguarded call, or controls one read finds unreadable or off, keeps v2's fallback.
-    fail_closed = (
-        (guard := payload.get("_guarded")) is not False
-        and (guard is True or spawn_failure_denial_enabled(session_revision()))
-        and (controls := readable_environment(agent=AGENT_CLAUDE)) is not None
-        and smart_routing_enabled(controls, default=False, agent=AGENT_CLAUDE)
-    )
+    fail_closed = _spawn_fails_closed(payload)
     settled: list[str | None] = []
 
     def router_missed() -> bool:

@@ -1142,10 +1142,8 @@ attachment context. While routing is on, a Claude spawn is handled as follows:
 - No `tool_use_id`: the mod cannot apply a pick, so the spawn is denied and the pick is audited
   as unrecordable; a routing failure is denied as well.
 - Codex ignores failure denial and behaves as V2.
-
-Routing state is read before routing. Unreadable controls, including a read past the cutoff, keep the spawn (V2's
-fallback); readable and on, a routing failure denies it, even for a mod-guarded spawn whose revision record is lost.
-The hook reads a locked session file again and denies a routing failure if routing is on; a missing one falls back to the launch environment.
+- Routing state Smart Router can't read, or can't read in time: the spawn keeps its original settings.
+- Routing state that reads as on: a routing failure denies the spawn.
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
