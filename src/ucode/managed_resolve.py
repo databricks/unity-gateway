@@ -29,7 +29,7 @@ from ucode.agents.model_sources import (
     is_model_source_wildcard,
     resolve_model_sources,
 )
-from ucode.agents.provider_models import provider_model_ids
+from ucode.agents.provider_models import PROVIDER_MODELS_TOOLS, provider_model_ids
 from ucode.databricks import ANTHROPIC_FAMILIES, classify_model_family
 from ucode.state import MANAGED_OVERLAY_KEY
 
@@ -144,9 +144,10 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
                 overrides["opencode_models"] = buckets
         else:
             overrides[f"{tool}_models"] = models
-    if tool in SCHEMA_MODEL_CATALOGS:
+    limits_provider = tool in PROVIDER_MODELS_TOOLS and managed_provider_service(managed, tool)
+    if tool in SCHEMA_MODEL_CATALOGS or limits_provider:
         static_models = managed_static_models(managed, tool)
-        if tool in PROVIDER_BUCKET_TOOLS and managed_provider_service(managed, tool):
+        if limits_provider:
             # The legacy `models` list limits a provider service's models too.
             static_models = static_models or _manifest_models(managed, tool)
         if static_models:
@@ -235,6 +236,9 @@ def managed_unservable_models(managed: dict, tool: str, *, state: dict | None = 
         usable = build_copilot_catalog(listed, listed=discovered_models(state or {}))
         return [] if usable else listed
     if tool not in ("opencode", "kilo", "pi") or managed_provider_service(managed, tool):
+        # A provider service's models are checked against the service when the agent starts.
+        return []
+    if tool in PROVIDER_MODELS_TOOLS and managed_provider_service(managed, tool):
         # A provider service's models are checked against the service when the agent starts.
         return []
     models = _manifest_models(managed, tool)

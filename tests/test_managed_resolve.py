@@ -1174,4 +1174,25 @@ def test_a_provider_services_list_is_not_sorted_by_model_name(tool, key):
     assert all(models == allowed for models in lists.values())
     assert managed_unservable_models(managed, tool) == []
     # The launch reads the same list from state.
-    assert managed_state_overrides(managed, tool)[f"{tool}_static_models"]
+    assert managed_state_overrides(managed, tool)[f"{tool}_static_models"] == [
+        "deepseek.v3.2",
+        f"{service}.us.anthropic.claude-sonnet-5-5",
+    ]
+
+
+@pytest.mark.parametrize("key", ["sources", "models"])
+def test_pi_keeps_the_admins_list_for_a_provider_service(key):
+    """Pi has no machine-wide allow-list, so the launch is what holds it to the admin's models."""
+    managed = {
+        "enabled_agents": {
+            "pi": {
+                "model_config": {
+                    "model_provider_service": "main.default.bedrock",
+                    key: ["deepseek.v3.2"],
+                }
+            }
+        }
+    }
+
+    assert managed_unservable_models(managed, "pi") == []
+    assert managed_state_overrides(managed, "pi")["pi_static_models"] == ["deepseek.v3.2"]
