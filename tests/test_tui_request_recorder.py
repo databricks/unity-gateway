@@ -79,6 +79,55 @@ def test_route_diagnostics_include_every_recorded_prompt_without_disclosing_it(r
         assert prompt not in json.dumps(item)
 
 
+def test_chat_tool_diagnostics_follow_forwarded_requests_without_disclosing_content(recorder):
+    path = "/ai-gateway/mlflow/v1/chat/completions"
+    value = "secret-fixture-value"
+    model = "example-model"
+    httpx.post(f"{recorder.url}{path}", json={"model": model, "messages": []})
+    checkpoint = recorder.checkpoint()
+    for messages in (
+        [{"role": "user", "content": value}],
+        [{"role": "tool", "content": value}],
+        [{"role": "tool", "content": "different"}],
+        [{"role": "tool", "content": [{"text": value}]}],
+    ):
+        httpx.post(f"{recorder.url}{path}", json={"model": model, "messages": messages})
+    httpx.post(f"{recorder.url}{path}", content=b"not json")
+    httpx.post(f"{recorder.url}/unrelated", json={"model": model})
+
+    evidence = recorder.chat_tool_diagnostics(checkpoint, model, value)
+    assert [item["fixture_in_tool_result"] for item in evidence] == [False, True, False, None, None]
+    assert [item["tool_messages"] for item in evidence] == [0, 1, 1, 1, None]
+    assert [item["requested_model_matches"] for item in evidence] == [True, True, True, True, None]
+    assert all(
+        item["status"] == 200 and item["response_request_id"] == "test-request-id"
+        for item in evidence
+    )
+    assert all(item["timestamp"] for item in evidence)
+    assert value not in json.dumps(evidence)
+    assert "different" not in json.dumps(evidence)
+
+
+def test_chat_tool_diagnostics_are_saved_on_task_failure(recorder, protocol_session):
+    value = "secret-fixture-value"
+    path = "/ai-gateway/mlflow/v1/chat/completions"
+    with pytest.raises(RuntimeError, match="task failed"):
+        with recorder.record_chat_tool_diagnostics(
+            protocol_session, "example-model", value, "tool.json"
+        ):
+            httpx.post(
+                f"{recorder.url}{path}",
+                json={"model": "example-model", "messages": [{"role": "tool", "content": value}]},
+            )
+            raise RuntimeError("task failed")
+
+    text = (protocol_session.artifacts / "tool.json").read_text()
+    evidence = json.loads(text)
+    assert evidence["requests"][0]["fixture_in_tool_result"] is True
+    assert evidence["requests"][0]["status"] == 200
+    assert value not in text
+
+
 def test_records_request_and_response(recorder):
     path = "/test/requests"
     checkpoint = recorder.checkpoint()

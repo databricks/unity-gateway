@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import threading
 import time
@@ -216,6 +217,89 @@ class TuiRequestRecorder:
         """Snapshot body-chunk timing without recording request or response content."""
         with self._condition:
             return [row.copy() for row in self._stream_timings.values()]
+
+    def chat_tool_diagnostics(self, after: int, model: str, value: str) -> list[dict]:
+        """Report whether a generated fixture reached a tool message, without recording content."""
+        with self._condition:
+            exchanges = [
+                (request, self._responses.get(request.sequence))
+                for request in self._requests
+                if request.sequence > after
+                and request.method == "POST"
+                and request.path == "/ai-gateway/mlflow/v1/chat/completions"
+            ]
+        result = []
+        for request, response in exchanges:
+            try:
+                payload = request.payload
+            except (ValueError, UnicodeDecodeError):
+                payload = None
+            messages = payload.get("messages") if isinstance(payload, dict) else None
+            tools = (
+                [
+                    message
+                    for message in messages
+                    if isinstance(message, dict) and message.get("role") == "tool"
+                ]
+                if isinstance(messages, list)
+                and all(isinstance(message, dict) for message in messages)
+                else None
+            )
+            contents = [message.get("content") for message in tools] if tools is not None else None
+            matching = (
+                any(value in content for content in contents)
+                if contents is not None and all(isinstance(content, str) for content in contents)
+                else None
+            )
+            headers = (
+                [(key.encode(), item.encode()) for key, item in response.headers.items()]
+                if response
+                else []
+            )
+            result.append(
+                {
+                    "sequence": request.sequence,
+                    "timestamp": request.timestamp,
+                    "requested_model_matches": payload.get("model") == model
+                    if isinstance(payload, dict)
+                    else None,
+                    "tool_messages": len(tools) if tools is not None else None,
+                    "fixture_in_tool_result": matching,
+                    "status": response.status_code if response else None,
+                    "response_request_id": safe_request_id(headers),
+                }
+            )
+        return result
+
+    @contextmanager
+    def record_chat_tool_diagnostics(self, session, model: str, value: str, filename: str):
+        """Keep a redacted snapshot even if the launched task fails."""
+        checkpoint = self.checkpoint()
+        try:
+            yield
+        finally:
+            try:
+                session.record(
+                    filename,
+                    {
+                        "model": model,
+                        "ci": {
+                            name: env_value
+                            if re.fullmatch(pattern, env_value := os.environ.get(name, ""))
+                            else None
+                            for name, pattern in (
+                                ("GITHUB_RUN_ID", r"[0-9]{1,32}"),
+                                ("GITHUB_RUN_ATTEMPT", r"[0-9]{1,8}"),
+                                ("GITHUB_JOB", r"[A-Za-z0-9_-]{1,100}"),
+                                ("GITHUB_SHA", r"[0-9a-f]{40}"),
+                                ("RUNNER_OS", r"[A-Za-z]{1,16}"),
+                            )
+                        },
+                        "requests": self.chat_tool_diagnostics(checkpoint, model, value),
+                    },
+                )
+            except Exception as error:
+                print(f"Could not record Copilot tool diagnostics: {type(error).__name__}")
 
     def record_evidence(self, session, failure: BaseException | None) -> None:
         """Write stream timing and protocol evidence without masking `failure`."""
