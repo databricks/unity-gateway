@@ -13,6 +13,10 @@ on:
         description: The agent's npm package and version, or Antigravity's build, which isn't on npm
         type: string
         required: true
+      version:
+        description: Exact npm version to install instead of the one in `package`
+        type: string
+        default: ''
     secrets:
       UCODE_TEST_WORKSPACE:
         required: true
@@ -55,6 +59,7 @@ jobs:
       - name: Install ug and the agent
         env:
           AGENT_PACKAGE: ${{ inputs.package }}
+          AGENT_VERSION: ${{ inputs.version }}
         run: |
           uv sync --locked --no-dev
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
@@ -64,6 +69,14 @@ jobs:
             echo "$RUNNER_TEMP/antigravity" >> "$GITHUB_PATH"
             "$RUNNER_TEMP/antigravity/agy" --version
           else
+            if [ -n "$AGENT_VERSION" ]; then
+              # npm also accepts tags, aliases and URLs here, which could install something else.
+              if ! [[ "$AGENT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                echo "::error::version must be an exact release, such as 1.2.3."
+                exit 1
+              fi
+              AGENT_PACKAGE="${AGENT_PACKAGE%@*}@$AGENT_VERSION"
+            fi
             npm install -g "$AGENT_PACKAGE"
             "$HARNESS" --version
           fi
