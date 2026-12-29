@@ -49,7 +49,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   const { incompleteUsage = false, pendingSteps = 0, legacyBaseline = false, legacyChild = false, legacySession = false, usageFile, invalidSavedUsage } = fixture;
   const state = {
     prompts: [] as string[],
-    controls: {} as Record<string, string>, failWrites: false, writes: 0, prices: 0,
+    controls: {} as Record<string, string>, failWrites: false, writes: 0, prices: 0, statuslineWrites: 0,
     usage: null as any, sessionId: 'session', usageReads: 0, amount: '$0.18',
     failControls: false, denyEnvironmentRead: false,
     denySessionPathRead: false, denySubagentRead: false,
@@ -90,6 +90,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     return { value: env[e.name] };
   });
   on('env.set', (_, e) => {
+    if (e.name === 'UCODE_CLAUDE_SAVINGS') state.statuslineWrites += 1;
     if (state.denyStatuslineWrites && e.name === 'UCODE_CLAUDE_SAVINGS') return { deny: 'status line unavailable' };
     if (state.denyRoutingWrites && e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY') return { deny: 'routing write denied' };
     env[e.name] = e.value;
@@ -313,7 +314,7 @@ for (const [base, link] of [['https://savings.example/', sessionLink], ['http://
   });
 }
 
-const unconfiguredOptions = { ...options, savings_pricer: [], SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' };
+const unconfiguredOptions = { ...options, savings_pricer: [], savings_statusline_receipt: '/session/env.savings-rendered.json', SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' };
 test('/smart-router usage adds the session link when accounting is unavailable', {
   options: unconfiguredOptions,
 }, async ($, on) => {
@@ -327,6 +328,10 @@ test('/smart-router usage adds the session link when accounting is unavailable',
   expect(state.openedPanes).toBe(0);
   expect(state.prices).toBe(0);
   expect(state.writes).toBe(0);
+  const publications = state.statuslineWrites;
+  expect((await $.command.run({ command: 'smart-router', args: 'on' })).text).toBe('Smart Router is on');
+  await clock.advance(1);
+  expect(state.statuslineWrites).toBe(publications);
 });
 
 test('/smart-router usage adds the session link line when the pane cannot open', {
@@ -695,7 +700,7 @@ test('/smart-router usage never waits for pending pricing or reports the previou
 });
 
 const disabledRoutingOptions = { ...options, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' };
-test('/smart-router usage stays unavailable while routing is off', { options: disabledRoutingOptions }, async ($, on) => {
+test('/smart-router usage reports not enabled when routing was off at launch', { options: disabledRoutingOptions }, async ($, on) => {
   const native = { text: 'native usage' };
   on('command.run', { command: 'usage' }, (_, e) => {
     expect(e.args).toBe('');
@@ -703,7 +708,7 @@ test('/smart-router usage stays unavailable while routing is off', { options: di
   });
   const { state, row } = await savingsFixture($, on, { launchOptions: disabledRoutingOptions, expectEstimate: false });
   expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({
-    text: `A Smart Routing usage estimate is not available yet. Use /usage for Claude usage and limits.\n\n${linkLine}`,
+    text: `Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.\n\n${linkLine}`,
   });
   expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
   expect(state.openedPanes).toBe(0);
@@ -712,10 +717,25 @@ test('/smart-router usage stays unavailable while routing is off', { options: di
   expect(state.logs).toEqual([]);
 });
 
-test('routing OFF retains baseline metadata without recording usage', { options: disabledRoutingOptions }, async ($, on) => {
+test('routing OFF at launch does not write usage or metadata', { options: disabledRoutingOptions }, async ($, on) => {
   const { state, clock } = await savingsFixture($, on, {
     launchOptions: disabledRoutingOptions, usageFile: 'missing', expectEstimate: false,
   });
+  await $.prompt.submit({ text: 'hello' });
+  await $.turn.step({ turnId: 'off', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage).toBe(null);
+  expect(state.prices).toBe(0);
+  expect(state.writes).toBe(0);
+});
+
+test('routing OFF after launch retains metadata without recording usage', { options }, async ($, on) => {
+  const { state, clock } = await savingsFixture($, on, { usageFile: 'missing', expectEstimate: false });
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+  await clock.advance(1);
+  const prices = state.prices;
+  const writes = state.writes;
   await $.prompt.submit({ text: 'hello' });
   await $.turn.step({ turnId: 'off', index: 0, messageCount: 1, model: state.selectedModel }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
@@ -724,8 +744,8 @@ test('routing OFF retains baseline metadata without recording usage', { options:
   expect(state.usage.entries).toEqual([]);
   expect(state.usage.requests).toEqual([]);
   expect(state.usage.pending_steps).toBe(0);
-  expect(state.prices).toBe(0);
-  expect(state.writes).toBe(2);
+  expect(state.prices).toBe(prices);
+  expect(state.writes).toBeGreaterThan(writes);
 });
 
 for (const change of ['command', 'session controls', 'denied close', 'expired estimate'] as const) {

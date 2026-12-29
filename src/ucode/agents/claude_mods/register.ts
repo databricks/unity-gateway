@@ -628,7 +628,7 @@ async function applyRouting(
       ? await writeControls()
       : { kind: 'transition', changed: isRoutingEnabled(previous) !== enabled };
     savingsControlRevision += 1;
-    setSavingsActive($, isRoutingEnabled(environment));
+    setSavingsActive($, savingsConfigured && isRoutingEnabled(environment));
     $.ui.invalidate('tool.describe');
     return result;
   } catch (error) {
@@ -2568,12 +2568,16 @@ async function usageLinkUrl($: EngineInterface, options: PluginOptions): Promise
 }
 
 function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | undefined, rootPublication: RootPublicationState): void {
+  const launchedWithRouting = isRoutingEnabled(options);
   // Handle usage before the routing controls, including when routing is off.
   // Claude's native /usage command remains unchanged.
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
     if (e.args.trim().toLowerCase() !== 'usage') return next(e);
     const url = await usageLinkUrl($, options);
     const withLink = (text: string) => ({ text: url ? `${text}\n\n${USAGE_LINK_LABEL} ${USAGE_LINK_NOTE}: ${url}` : text });
+    if (!launchedWithRouting) {
+      return withLink('Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.');
+    }
     let attemptedPane = false;
     try {
       if (await ready($)) {
@@ -2612,34 +2616,38 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
   });
 
   // Native confirmations retain switches away and back between model requests.
-  on('session.append', { door: 'command' }, async ($, e, next) => {
-    const content = e.message?.content;
-    const modelText = Array.isArray(content) ? content.find(block =>
-      block && block.type === 'text' && typeof block.text === 'string' && block.text.startsWith(MODEL_SET_PREFIX))?.text : undefined;
-    const setModel = typeof modelText === 'string';
-    const selectedText = setModel ? modelText.slice(MODEL_SET_PREFIX.length) : '';
-    const confirmedModel = /^(`+)([^`\n]+)\1/.exec(selectedText)?.[2]
-      ?? /^[^<\n]+/.exec(selectedText)?.[0]?.trim();
-    let finishAppend: (() => void) | undefined;
-    if (!e.agentId && setModel && options.orchestratorInstructions) {
-      if (confirmedModel && /^[a-z0-9][a-z0-9._:/\[\]-]*$/.test(confirmedModel)) {
-        scheduleRootPublication($, auto, rootPublication, confirmedModel);
-      } else {
-        const settled = new Promise<void>((resolve) => { finishAppend = resolve; });
-        scheduleRootPublication($, auto, rootPublication, undefined, settled);
+  if (launchedWithRouting || options.orchestratorInstructions) {
+    on('session.append', { door: 'command' }, async ($, e, next) => {
+      const content = e.message?.content;
+      const modelText = Array.isArray(content) ? content.find(block =>
+        block && block.type === 'text' && typeof block.text === 'string' && block.text.startsWith(MODEL_SET_PREFIX))?.text : undefined;
+      const setModel = typeof modelText === 'string';
+      const selectedText = setModel ? modelText.slice(MODEL_SET_PREFIX.length) : '';
+      const confirmedModel = /^(`+)([^`\n]+)\1/.exec(selectedText)?.[2]
+        ?? /^[^<\n]+/.exec(selectedText)?.[0]?.trim();
+      let finishAppend: (() => void) | undefined;
+      if (!e.agentId && setModel && options.orchestratorInstructions) {
+        if (confirmedModel && /^[a-z0-9][a-z0-9._:/\[\]-]*$/.test(confirmedModel)) {
+          scheduleRootPublication($, auto, rootPublication, confirmedModel);
+        } else {
+          const settled = new Promise<void>((resolve) => { finishAppend = resolve; });
+          scheduleRootPublication($, auto, rootPublication, undefined, settled);
+        }
       }
-    }
-    let result;
-    try {
-      result = await next(e);
-    } finally {
-      finishAppend?.();
-    }
-    if (!e.agentId && setModel) {
-      await recordSavingsModelSwitch($, auto);
-    }
-    return result;
-  });
+      let result;
+      try {
+        result = await next(e);
+      } finally {
+        finishAppend?.();
+      }
+      if (!e.agentId && setModel && launchedWithRouting) {
+        await recordSavingsModelSwitch($, auto);
+      }
+      return result;
+    });
+  }
+
+  if (!launchedWithRouting) return;
 
   const raw = options as Record<string, unknown>;
   pricer =

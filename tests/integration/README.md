@@ -3378,16 +3378,17 @@ complete, including off feedback, and checks that the later report preserves the
 updated routing state. Component checks also preserve the footer after a report-only
 failure, recover reporting after a failed save, and restore the footer after the
 usage turn completes. This does not establish live command responsiveness.
-CUJ4 invokes the native Codex skill before and after a live routed task, as described below.
+CUJ4 invokes the native Codex skill before and after a live routed task under the default
+preset, as described below.
 Footer polling tolerates transient Windows read-sharing errors within the existing four-second
 deadline; persistent permissions and invalid JSON remain failures. Thread/value checks share one snapshot.
 The selected-credential catalog component case controls its clock; the separate
 deadline case still verifies lookup suppression after the shared budget expires.
 
-CUJ4 runs the complete correlated parent/child file-task journey with
-`subagent_auto_savings_v0` and `subagent_orch_savings_v0_blind_subagent_model` for Claude
-and Codex, and uses the Auto preset for both Auto picker journeys. Claude first opens
-an empty usage pane and verifies that the command makes no inference request.
+CUJ4 runs the correlated parent/child file-task journey across the named presets and the
+managed default for Claude and Codex, and uses `subagent_auto_v0` for both Auto picker
+journeys. Under the default preset, Claude first opens an empty usage pane and verifies
+that the command makes no inference request.
 After the child and parent complete, the Claude journey opens
 `/smart-router usage` and requires numeric actual/baseline costs, savings, request
 history and the native Usage button, then closes the pane. Request rows must name

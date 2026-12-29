@@ -369,9 +369,9 @@ workspace; regression checks cover recovery, workspace isolation, and separate m
 cache entries.
 
 Component tests in `test_smart_routing_config.py`, `test_codex_smart_routing_v2.py`,
-and `test_codex_savings.py` cover `subagent_auto_savings_v0`: both agents receive
-Auto routing and savings, Codex gets its launch-only picker, and terminal launches
-prepare savings prices. Live TUI inference with this preset has not been run locally.
+and `test_codex_savings.py` cover `subagent_auto_v0`: both agents receive Auto routing,
+Codex gets its launch-only picker, and routed terminal launches prepare savings prices.
+Live TUI inference with this preset has not been run locally.
 The pricing and Codex component tests also keep dotted provider-source keys distinct from
 hosted lookalikes and verify a version-3 price cache is refetched. They do not establish
 live endpoint-rate coverage.
@@ -2523,7 +2523,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_sources_{claude,codex}_discovers_mixed_models_and_uses_custom_default` in CUJ9 | Configure mixed model sources, inspect native discovery, and complete a TUI task on the custom default | Exact Claude/Codex picker inventories without an Auto row under the managed default, Codex model/list, native completed answers and paired exact-model HTTP 200 responses; Claude's per-prompt `routes:select` for the task is answered and the custom default still serves it |
 | `test_sources_copilot_discovers_mixed_models_and_uses_service_default` in CUJ9 | Configure mixed model sources, inspect the live registry, and complete a TUI task on the hosted GPT default | Exact active registry IDs and wire providers, a native completed answer, paired exact-model HTTP 200 inference, and registry removal on exit |
 | `test_sources_{claude,codex,copilot}_inference_on_each_source_model` in CUJ9 | Run an explicit headless file task on every expanded source model | Each provider deep link, custom service, schema wildcard and provider wildcard contribution serves a hidden-value task; Codex and Copilot never route |
-| `test_sources_{claude,codex}_smart_router_usage` in CUJ9 | Run a TUI file task on each source with savings enabled, then open native Smart Router usage | Completed exact-model inference and native usage without an unavailable estimate |
+| `test_sources_{claude,codex}_smart_router_usage` in CUJ9 | Run a TUI file task on each source with Smart Routing on, then open native Smart Router usage | Completed exact-model inference and native usage without an unavailable estimate |
 | `test_sources_claude_routing_response_selects_an_expanded_source` in CUJ9 | Delegate a real TUI task with Claude-only managed smart routing | At least one routing request; every `routes:select` request names the task, offers Claude models from the expanded catalog, and has its own HTTP 200 response selecting one offered model. Native recovery may issue additional requests; the child and parent must complete their answers |
 | `test_cuj_configuration`, `test_cuj_codex_inference`, `test_cuj_claude_inference`, `test_cuj_claude_mps_smart_routing_header` in `test_cuj2_mps_mcp.py` | Read the permanently preconfigured two-agent MPS/MCP config; run separate configure, Codex TUI, Claude TUI, and Claude smart-routing cases | Configuration verifies both native MPS APIs, generated settings, and sandbox inclusion with web_search excluded; inference cases record the MPS target header, model, paired HTTP 200, and completed greeting. The smart-routing case checks the managed MPS header on first-prompt and delegated-task router requests, their HTTP 200 responses, and completed native turns. The recorder matches the exact greeting prompt, excluding auxiliary session-title requests; offline tests cover both request orderings. Live sandbox execution is deferred because MAS cannot downscope the CI service principal. No workspace config CRUD is performed |
 | `test_ug_configure_claude_databricks` | Configure Databricks Hosted; execute the generated auth helper; launch plain `ug claude`, read a file, and open `/model` | Generated helper invokes `ug` with clean token stdout; assistant returns an unpredictable file value; native discovery caches `system.ai` models and the picker shows a discovered model without an opt-in flag; normal exit; reopen with working keyboard input |
@@ -3442,14 +3442,13 @@ The new command leaves routing controls unchanged and works in Auto mode. Clear 
 cannot show the previous session's total. Opening the command does not save or reprice
 usage; missing or malformed breakdowns cannot display dollar amounts. Native placement and
 keyboard navigation need separate TUI validation.
-Routing-off launches retain native Usage; `/smart-router usage` reports the estimate is
-unavailable and keeps the optional session link. Native and file-based off toggles close
-an open pane, including after prices expire, and
-suppress its routing content even if closing is denied. Re-enabling routing restores
-the pane on the next `/smart-router usage`, with amounts only while its estimate is valid.
-Native-binary cases also check that a routing-off turn records no token usage while
-retaining the baseline metadata needed after routing is enabled. A component case pins
-two metadata writes and no pricing for that turn.
+Routing-off launches retain native Usage; `/smart-router usage` reports that estimates are
+not enabled and keeps the optional session link. These launches write no usage or metadata.
+Native and file-based off toggles close an open pane, including after prices expire, and
+suppress its routing content even if closing is denied. After an enabled launch, an off
+turn retains baseline metadata but records no token usage; its usage command reports an
+unavailable estimate. Re-enabling routing restores the pane on the next `/smart-router usage`,
+with amounts only while its estimate is valid.
 If closing is denied while opening native Usage, the pane keeps watching for routing
 off after its estimate expires, even with the prompt hidden.
 Denied-close cases cover native Usage navigation, unavailable and unplaced panes,

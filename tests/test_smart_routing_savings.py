@@ -669,14 +669,23 @@ class TestPricerCommand:
         usage: Path,
         *,
         first_prompt: bool = False,
+        controls: Path | None = None,
+        routing_on: bool = True,
         snapshot: bytes | None = None,
         no_price: bool = False,
     ):
         argv = savings.pricer_argv(
             python=sys.executable, price_cache=price_cache, baseline_session_start=first_prompt
         )
-        env = {**os.environ, "PYTHONIOENCODING": "ascii"}
+        env = {
+            **os.environ,
+            "PYTHONIOENCODING": "ascii",
+            "ENABLE_SMART_ROUTING_V2": "0",
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1" if routing_on else "0",
+        }
         env.pop("UCODE_SESSION_ENV_FILE", None)
+        if controls is not None:
+            env["UCODE_SESSION_ENV_FILE"] = str(controls)
         if snapshot is not None:
             argv.append("--write-usage")
         if no_price:
@@ -757,6 +766,7 @@ class TestPricerCommand:
             python=sys.executable, price_cache=price_cache, baseline_session_start=False
         )
         monkeypatch.delenv("UCODE_SESSION_ENV_FILE", raising=False)
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
 
         assert savings.main([*argv[argv.index("--price-cache") :], "--usage", str(usage)]) == 0
 
@@ -821,6 +831,38 @@ class TestPricerCommand:
 
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout) == {"savings": None}
+
+    @pytest.mark.parametrize("persist", [False, True])
+    def test_pricer_obeys_session_controls(self, tmp_path, price_cache, persist):
+        usage = write_usage(tmp_path, [entry("a1", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
+        snapshot = usage.read_bytes() if persist else None
+        if persist:
+            usage.write_text('{"version":1,"entries":[]}', encoding="utf-8")
+        controls = tmp_path / "session-env.json"
+        for overrides, expected in (
+            ({"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}, None),
+            ({}, saved("$0.18", "60%")),
+            (
+                {"ENABLE_SMART_ROUTING_V2": "1", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
+                saved("$0.18", "60%"),
+            ),
+        ):
+            controls.write_text(json.dumps(overrides))
+            result = self.run(price_cache, usage, controls=controls, snapshot=snapshot)
+            assert result.returncode == 0, result.stderr
+            assert decoded_savings(result.stdout) == expected
+            if snapshot is not None:
+                assert json.loads(usage.read_bytes()) == json.loads(snapshot)
+
+        controls.write_text("invalid JSON")
+        fallback = self.run(price_cache, usage, controls=controls)
+        assert fallback.returncode == 0, fallback.stderr
+        assert decoded_savings(fallback.stdout) == saved("$0.18", "60%")
+        assert fallback.stderr == b""
+
+        off_at_launch = self.run(price_cache, usage, routing_on=False)
+        assert off_at_launch.returncode == 0, off_at_launch.stderr
+        assert json.loads(off_at_launch.stdout) == {"savings": None}
 
 
 @pytest.mark.parametrize("earlier_model", [OPUS_ID, SONNET_ID])

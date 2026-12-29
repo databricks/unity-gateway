@@ -578,7 +578,7 @@ audit; that event can omit its model. Existing records are not backfilled.
 
 Savings accounting runs whenever Smart Routing is on in Claude; turning routing off
 stops accounting. Routed launches refresh rates using the existing workspace token and
-persist accepted usage. The former savings-only opt-out no longer disables accounting.
+persist accepted usage.
 The `subagent_orch_v0_blind_subagent_model` preset uses blinded subagent routing
 and orchestration; its policy variant adds the router policy layer.
 `subagent_auto_v0_claude_only` enables Auto for Claude and leaves Codex unrouted;
@@ -612,9 +612,10 @@ Before the first task, the pane shows that there are no completed requests yet,
 alongside available native session figures and the button for Claude's Usage screen.
 It fills in costs after completed responses are priced. Pending, incomplete or expired
 usage keeps the pane available but hides dollar amounts.
-Without routing or readable session state, `/smart-router usage` reports that usage
-is unavailable and points to `/usage`.
-A panel-opening failure also points to `/usage`. The command does not change routing settings.
+If routing was off at launch, `/smart-router usage` says estimates are not enabled.
+If routing is turned off later or session state cannot be read, it reports that the
+estimate is unavailable. Both responses point to `/usage`, as does a panel-opening failure.
+The command does not change routing settings.
 UG requests full-window placement; Claude chooses
 the supported layout and scrolls overflowing content.
 

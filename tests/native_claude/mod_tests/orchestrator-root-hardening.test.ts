@@ -62,7 +62,7 @@ test('a launch without orchestration instructions records nothing', async () => 
   const capture = ((event: string, filter: any, handler: any) => {
     if (event === 'session.append' && filter?.door === 'command') hooks.push(handler);
   }) as any;
-  register(capture, {});
+  register(capture, { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' });
   // Savings and feedback each register one command-append hook.
   expect(hooks.length).toBe(2);
   const runs: { argv: readonly string[]; stdin: unknown }[] = [];
