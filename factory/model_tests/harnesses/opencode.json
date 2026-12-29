@@ -5,6 +5,7 @@
     ".ucode/opencode-xdg/opencode/node_modules/.keep": "",
     ".ucode/opencode-xdg/opencode/package-lock.json": "{\"packages\": {\"\": {\"dependencies\": {\"@opencode-ai/plugin\": \"*\"}}}}\n"
   },
+  "provider_api": "listed",
   "not_offered": "OpenCode model '{model}' is not configured",
   "answers": [{"where": {"type": "text"}, "text": "part.text"}],
   "errors": [
