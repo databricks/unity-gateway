@@ -170,10 +170,10 @@ def hook_argv(workspace: str) -> list[str]:
 
 def _plugin_workflow() -> str:
     """The workflow skill the plugin ships: out of the slash menu, loaded only when pointed to."""
+    _, body = orchestrator.claude_workflow(PLUGIN_NAME)
     return (
         f"---\nname: {WORKFLOW_SKILL}\ndescription: Load only when this session's Unity Gateway "
-        "context names this skill.\nuser-invocable: false\n---\n"
-        + orchestrator.claude_workflow(PLUGIN_NAME)[1]
+        "context names this skill.\nuser-invocable: false\n---\n" + body
     )
 
 
@@ -247,7 +247,9 @@ def _enabled(config: dict, payload: dict) -> bool:
     )
 
 
-def active_orchestrator_context(plugin_root: Path | None = None) -> str | None:
+def active_orchestrator_context(
+    plugin_root: Path | None = None, missing_marker: Path | None = None
+) -> str | None:
     """The orchestrator context the Cowork hook delivers while routing is on."""
     active = orchestrator.active_context("claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE)
     if active is None:
@@ -260,22 +262,29 @@ def active_orchestrator_context(plugin_root: Path | None = None) -> str | None:
     )
     if fitted == context:
         return context
-    if plugin_root is not None and not _ensure_plugin_workflow(plugin_root):
+    if plugin_root is not None and not _ensure_plugin_workflow(plugin_root, missing_marker):
         # A pointer to a skill the plugin lacks leaves no workflow; Claude's preview keeps some.
         return context
     orchestrator.log_oversized_context(context, fitted)
     return fitted
 
 
-def _ensure_plugin_workflow(plugin_root: Path) -> bool:
-    """Whether a skill copy exists, rewriting it once stale. Root-owned MDM keeps a stale copy."""
+def _ensure_plugin_workflow(plugin_root: Path, missing_marker: Path | None) -> bool:
+    """Whether this session listed a skill copy, rewriting it once stale. Skills are listed at
+    session start, so a missing copy is written for the next session; ``missing_marker`` keeps
+    this one on the full context and logs a failure once. Root-owned MDM keeps a stale copy."""
+    if missing_marker is not None and missing_marker.exists():
+        return False
     path = _plugin_workflow_path(plugin_root)
-    if path.is_file() and not os.access(path.parent, os.W_OK):
+    listed = path.is_file()
+    if listed and not os.access(path.parent, os.W_OK):
         return True
     try:
         workflow = _plugin_workflow()
-        if path.is_file() and path.read_text(encoding="utf-8") == workflow:
+        if listed and path.read_text(encoding="utf-8") == workflow:
             return True
+        if not listed and missing_marker is not None:
+            missing_marker.touch()
         path.parent.mkdir(parents=True, exist_ok=True)
         # plugin.json keeps the registered source's version; configure's native update owns it.
         config_io.atomic_write_text(path, workflow)
@@ -283,7 +292,7 @@ def _ensure_plugin_workflow(plugin_root: Path) -> bool:
         logging.getLogger(__name__).error(
             "Could not refresh the Cowork plugin's orchestrator skill at %s: %s", path, exc
         )
-    return path.is_file()
+    return listed
 
 
 def _orchestrator_output(
@@ -297,11 +306,12 @@ def _orchestrator_output(
     if (
         config.get("models")
         and inputs is not None
+        and path is not None
         and verdict.get("routing_inputs_key") == inputs.stem
         and _enabled(controls_config, payload)
         and verdict.get("routing_disabled") is False
     ):
-        active = active_orchestrator_context(plugin_root)
+        active = active_orchestrator_context(plugin_root, path.with_suffix(".workflow.json"))
         if active is None:
             return {}
         context = active
