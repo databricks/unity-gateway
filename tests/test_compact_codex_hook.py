@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 from decimal import Decimal
@@ -37,6 +38,9 @@ FACTS = (
     "does not delegate",
     "evidence obligations",
     "execution contract",
+    "same execution contract when working directly",
+    "Luna",
+    "schema without overrides",
     "sources, a deadline or request budget",
     "explicit model choices",
     "exact model",
@@ -52,7 +56,7 @@ FACTS = (
 )
 
 
-def _run_hook(tmp_path, revision, *, delegate):
+def _run_hook(monkeypatch, tmp_path, revision, *, delegate):
     env = dict(os.environ)
     env[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = revision
     session_env.start_session(env, directory=tmp_path)
@@ -60,9 +64,12 @@ def _run_hook(tmp_path, revision, *, delegate):
     config.apply_config(env, agent=AGENT_CODEX)
     # Disable prompt-time selection to exercise the real non-network delegate path.
     session_env.set_session_environment({"ENABLE_SMART_ROUTER_PROMPT_ROUTE": "0"}, env=env)
-    command = [sys.executable, "-m", "ucode.smart_routing.orchestrator", "--agent", "codex"]
-    if delegate:
-        command += ["--host", "https://example.com"]
+    hooks = {}
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, revision)
+    orchestrator.sync_hooks(
+        hooks, agent=AGENT_CODEX, launch={"host": "https://example.com"} if delegate else None
+    )
+    command = shlex.split(hooks["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"])
     result = subprocess.run(
         command,
         input=json.dumps(
@@ -79,7 +86,14 @@ def _run_hook(tmp_path, revision, *, delegate):
 
 def test_compact_codex_revision_preserves_v3_capabilities():
     assert config.known_revision(REVISION)
-    assert config._VERSIONS[REVISION] == config._VERSIONS[config.DEFAULT_ENABLED_VERSION]
+    for agent in (AGENT_CLAUDE, AGENT_CODEX):
+        assert config.resolve_environment(
+            {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: REVISION}, agent=agent
+        ) == (
+            config.resolve_environment(
+                {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.DEFAULT_ENABLED_VERSION}, agent=agent
+            )
+        )
     assert config.routed_effort_accepted(REVISION, {})
     assert config.attachment_context_accepted(REVISION, {})
     assert orchestrator.claude_agent_description(REVISION) == orchestrator.claude_agent_description(
@@ -91,10 +105,13 @@ def test_compact_codex_revision_preserves_v3_capabilities():
 
 
 @pytest.mark.parametrize("delegate", [True, False])
-def test_compact_codex_hook_fits_and_keeps_routing_contract(tmp_path, delegate):
-    stdout, context = _run_hook(tmp_path, REVISION, delegate=delegate)
+def test_compact_codex_hook_fits_and_keeps_routing_contract(monkeypatch, tmp_path, delegate):
+    stdout, context = _run_hook(monkeypatch, tmp_path, REVISION, delegate=delegate)
     assert len(stdout.encode()) <= 9000
     assert len(context.encode()) <= 9000
+    # Codex 0.171.0 counts ceil(UTF-8 bytes / 4) and spills above 2,500 per context.
+    assert (len(context.encode()) + 3) // 4 <= 2500
+    assert "Warning: truncated output" not in context
     assert context.splitlines()[-1].startswith("Full workflow: ")
     for fact in FACTS if delegate else FACTS[5:]:
         assert fact in context
@@ -109,7 +126,21 @@ def test_compact_codex_hook_fits_and_keeps_routing_contract(tmp_path, delegate):
     assert contract in context
 
 
-def test_routed_codex_hook_keeps_compact_context(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize(
+    ("path_bytes", "component", "full_path"),
+    [(0, "x", True), (1450, "x", True), (2300, "x", False), (1000, "é", False)],
+)
+def test_routed_codex_hook_keeps_compact_context(
+    monkeypatch, tmp_path, capsys, path_bytes, component, full_path
+):
+    if path_bytes:
+        skill = orchestrator.skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CODEX)
+        directory = tmp_path
+        while len(str(directory).encode()) < path_bytes:
+            directory /= component * (120 if component == "x" else 60)
+        directory.mkdir(parents=True)
+        (directory / "SKILL.codex.md").write_bytes(skill.read_bytes())
+        monkeypatch.setattr(orchestrator, "skill_directory", lambda: directory)
     env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: REVISION}
     session_env.start_session(env, directory=tmp_path)
     session_env.record_session_revision(REVISION, env=env)
@@ -142,9 +173,22 @@ def test_routed_codex_hook_keeps_compact_context(monkeypatch, tmp_path, capsys):
     stdout = capsys.readouterr().out
     context = json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
     assert context.startswith(orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX])
-    assert context.splitlines()[-1] == (
-        f"Full workflow: {orchestrator.skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CODEX)}"
-    )
+    if full_path:
+        assert context.splitlines()[-1] == (
+            f"Full workflow: {orchestrator.skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CODEX)}"
+        )
+    else:
+        pointer = context.splitlines()[-1]
+        assert pointer.startswith("Full workflow: resolve the installed path with ")
+        script = pointer.split(' and -c "', 1)[1].removesuffix('"')
+        resolved = subprocess.run(
+            [env[session_env.SESSION_PYTHON_ENV_VAR], "-c", script],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=20,
+        )
+        assert resolved.stdout.strip() == str(skill)
     assert len(context.encode()) <= 9000
     assert len(stdout.encode()) <= 9000
     for fact in FACTS:
@@ -153,13 +197,15 @@ def test_routed_codex_hook_keeps_compact_context(monkeypatch, tmp_path, capsys):
 
 def test_other_codex_revisions_keep_full_context():
     expected = orchestrator.active_context(AGENT_CODEX)
-    for revision in config._VERSIONS:
-        if revision != REVISION:
+    for revision in vars(config).values():
+        if isinstance(revision, str) and config.known_revision(revision) and revision != REVISION:
             assert orchestrator.active_context(AGENT_CODEX, revision=revision) == expected
 
 
-def test_default_codex_hook_is_unchanged(tmp_path):
-    stdout, context = _run_hook(tmp_path, config.DEFAULT_ENABLED_VERSION, delegate=True)
+def test_default_codex_hook_is_unchanged(monkeypatch, tmp_path):
+    stdout, context = _run_hook(
+        monkeypatch, tmp_path, config.DEFAULT_ENABLED_VERSION, delegate=True
+    )
     assert context == (
         orchestrator.UNROUTED_DELEGATE_CONTEXT
         + orchestrator.CODEX_ONE_OWNER_NOTE

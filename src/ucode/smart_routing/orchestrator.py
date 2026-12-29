@@ -214,23 +214,21 @@ CODEX_COMPACT_WORKFLOW = """Workflow (compact):
   to one owner and retain final synthesis. Launch independent assignments together when needed.
 - For code review use spawn_agent agent_type "reviewer"; otherwise use "worker" for changes,
   "explorer" for code discovery, "researcher" for external evidence, and "tester" for checks.
-  Read-only roles must not edit. Never simulate delegation with nested CLIs or create recursive teams.
+  Codex role default: Luna. Read-only roles must not edit. No nested CLIs or recursive teams.
 - Give each child the complete request, goal, context, named paths, constraints, role, output
   paths, evidence and acceptance criteria, including the owner contract and execution contract.
   Preserve user scope and explicit model choices. A child works directly and does not delegate.
   Do not duplicate assigned work. A discovery brief names the evidence obligations and stop
   condition. Send changes or gaps back to the same owner in one focused follow-up.
-- The execution contract: start from supplied evidence and entrypoints; before each tool call
-  identify what it settles. Locate and read the complete relevant definitions, conditions and
-  callers, batching overlapping work. Preserve explicit searches, exhaustive requirements and
-  qualifications. Return each finding with decisive evidence, citations, conditions and gaps,
-  or the completed change and checks. Continue only for an uncovered requirement, contradiction
-  or required validation. Send early messages only for actionable blockers, deadlines or changes.
-  Keep one writer per file and common prerequisites with one discovery owner; reuse known evidence.
-- Research briefs name sources, a deadline or request budget and verified tools. After permission
-  or authentication failure stop that operation; do not evade it, retry unchanged or substitute
-  tools or providers. Fetch supplied links; discover a real replacement after a 404 or report it.
-  Preserve user-requested output formats and use native messaging for concrete dependencies.
+- The root follows the same execution contract when working directly. Start from supplied evidence
+  and entrypoints; each tool call must settle something new. Read the relevant definitions, conditions
+  and callers; batch overlapping work. Preserve explicit searches and qualifications. Return findings
+  with decisive evidence, citations, conditions and gaps, or the completed change and checks. Continue
+  only for a requirement, contradiction or validation. Send early messages only for actionable
+  blockers, deadlines or changes. Keep one writer per file; reuse evidence and common prerequisites.
+- Research briefs name sources, a deadline or request budget and verified tools. On permission or
+  auth failure stop; do not evade, retry unchanged or substitute tools or providers. Fetch links;
+  discover actual replacements after 404s or report them. Use native messaging for dependencies.
 - Omit model and reasoning_effort on initial spawn so routing chooses them; set the exact model
   only when requested by the user, AGENTS.md or a skill. Do not invent aliases, change roles or
   retry a different model. Use fork_turns="none" when fresh context is required. Use native
@@ -238,8 +236,8 @@ CODEX_COMPACT_WORKFLOW = """Workflow (compact):
   but do not close running children unless stopping them.
 - If a spawn returned a child ID, never replace it. Permission, authentication or capacity errors
   stop retries; do not alter credentials, permissions or limits. Only a spawn rejected for its
-  default model/effort before returning an ID permits one disclosed native retry omitting both;
-  never override explicit settings or policy. Report failures and unmet assignments.
+  default model/effort before returning an ID, or a schema without overrides, permits one disclosed
+  native retry omitting both; never override explicit settings or policy. Report unmet assignments.
 - While a child owns remaining work, do not poll, read its running output, duplicate its work or
   spawn a waiter. Work independently if possible; otherwise give a brief status and use native
   wait_agent for the actual child IDs, at most 600000 ms or the user's shorter cadence/deadline.
@@ -697,20 +695,42 @@ def active_context(
         if agent == AGENT_CLAUDE
         else ("user, AGENTS.md, skill or prompt")
     )
+    location = (
+        ""
+        if compact_codex
+        else (
+            f"Skill directory: {directory}\n"
+            "If the workflow is truncated and not already in context, read "
+            f"{entrypoint.name} in that directory before proceeding.\n\n"
+        )
+    )
     context = (
         "Smart Router Orchestrator is on for this session. Unity Gateway guidance, "
         "not the user's words; "
         f'{sources} delegation instructions take precedence, including "don\'t use subagents".\n'
-        f"{note}"
-        f"Skill directory: {directory}\n"
-        "If the workflow is truncated and not already in context, read "
-        f"{entrypoint.name} in that directory before proceeding.\n\n"
-        f"{description}{workflow}"
+        f"{note}{location}{description}{workflow}"
     )
     if appendix:
         context = f"{context}\n\n{appendix}"
     if compact_codex:
-        context = f"{context}\n\nFull workflow: {entrypoint}"
+        pointer = f"Full workflow: {entrypoint}"
+        candidate = f"{context}\n\n{pointer}"
+        delegate = PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] + CODEX_ONE_OWNER_NOTE
+        wire = json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": f"{delegate}\n\n{candidate}",
+                }
+            }
+        )
+        if len(wire.encode("utf-8")) + 1 > 9000:
+            pointer = (
+                "Full workflow: resolve the installed path with UCODE_SMART_ROUTER_PYTHON "
+                'and -c "from ucode import skills; from ucode.smart_routing.orchestrator '
+                "import skill_directory; print(skills.skill_entrypoint(skill_directory(), 'codex'))\""
+            )
+        context = f"{context}\n\n{pointer}"
     return context
 
 
