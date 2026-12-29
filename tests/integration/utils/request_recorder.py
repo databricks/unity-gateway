@@ -498,10 +498,9 @@ class TuiRequestRecorder:
                         == "text/event-stream"
                     )
                 if request.path == ROUTE_VALIDATION_PATH:
-                    request_id = safe_request_id(response.headers.raw)
                     with self._condition:
                         self._validation_timings[request.sequence].update(
-                            status_code=response.status_code, request_id=request_id
+                            status_code=response.status_code, request_id=upstream_request_id
                         )
                 rewrite = (
                     self.response_rewrites.get(request.path) if request.method == "GET" else None

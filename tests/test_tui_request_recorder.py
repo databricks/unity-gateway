@@ -193,7 +193,7 @@ def test_chat_tool_diagnostics_preserve_headers_after_truncated_response():
                 with httpx.stream(
                     "POST", proxy.url + path, json={"model": "model", "messages": []}, timeout=10
                 ) as response:
-                    assert response.status_code in (200, 502)
+                    assert response.status_code == 200
                 evidence = proxy.chat_tool_diagnostics(0, "model", "value", response_wait=10)
         finally:
             server.shutdown()
