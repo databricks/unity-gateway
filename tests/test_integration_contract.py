@@ -163,17 +163,24 @@ def _unit_deadline_runner(tmp_path):
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])
-def test_unit_deadline_preserves_exit_status_and_output(tmp_path, capfd, exit_code):
+@pytest.mark.parametrize("newline_mode", ["native", "crlf"])
+def test_unit_deadline_preserves_exit_status_and_output(tmp_path, capfd, exit_code, newline_mode):
     run = _unit_deadline_runner(tmp_path)
+    newline_setup = (
+        "sys.stdout.reconfigure(newline='\\r\\n'); sys.stderr.reconfigure(newline='\\r\\n'); "
+        if newline_mode == "crlf"
+        else ""
+    )
     code = (
-        "import sys; print('unit stdout', flush=True); "
+        f"import sys; {newline_setup}print('unit stdout', flush=True); "
         "print('unit stderr', file=sys.stderr, flush=True); "
         f"raise SystemExit({exit_code})"
     )
     assert run([sys.executable, "-c", code], time.time() + 10) == exit_code
     captured = capfd.readouterr()
-    assert captured.out == "unit stdout\n"
-    assert captured.err == "unit stderr\n"
+    newline = "\r\n" if newline_mode == "crlf" else os.linesep
+    assert captured.out == f"unit stdout{newline}"
+    assert captured.err == f"unit stderr{newline}"
 
 
 def test_unit_deadline_exhausted_by_setup_fails_without_starting_tests(tmp_path, capfd):
