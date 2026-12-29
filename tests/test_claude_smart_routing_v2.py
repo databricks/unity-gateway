@@ -2462,7 +2462,7 @@ class TestV2Launch:
         assert captured["settings"]["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV not in captured["settings"]["env"]
 
-    def _v2_launch_harness(self, tmp_path, monkeypatch, *, revision: str, on_handoff=None) -> dict:
+    def v2_launch_harness(self, tmp_path, monkeypatch, *, revision: str, on_handoff=None) -> dict:
         """The shared stubs of an orchestrated Claude launch, with its hook recorder.
 
         Settings files, workspace state, the token and catalog stubs, and the
@@ -2521,7 +2521,8 @@ class TestV2Launch:
         # A print launch hands Claude to the answer-delivery runner instead of
         # the PTY, and a subagent-routing revision spawns Claude directly: stub
         # all three so no claude binary is needed and the exit code is pinned.
-        monkeypatch.setattr(claude_pty, "run_claude_pty", fake_run)
+        if sys.platform != "win32":
+            monkeypatch.setattr(claude_pty, "run_claude_pty", fake_run)
         monkeypatch.setattr(v2.claude_answer_delivery, "run", fake_run)
 
         def fake_popen(argv, **_kwargs):
@@ -2537,6 +2538,7 @@ class TestV2Launch:
             "refresh_prices": refresh_prices,
         }
 
+    @requires_pty
     @pytest.mark.parametrize(
         ("revision", "inherited", "owner", "expected"),
         [
@@ -2568,7 +2570,7 @@ class TestV2Launch:
             else:
                 monkeypatch.setenv(key, value)
         handoff = []
-        harness = self._v2_launch_harness(
+        harness = self.v2_launch_harness(
             tmp_path,
             monkeypatch,
             revision=revision,
@@ -2621,7 +2623,7 @@ class TestV2Launch:
         # closes the gate (a V2 first-prompt revision keeps the hold's options
         # on pin, which test_pinned_launches_preserve_shipped_revision_behavior
         # covers).
-        harness = self._v2_launch_harness(
+        harness = self.v2_launch_harness(
             tmp_path, monkeypatch, revision=config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL
         )
         hook_commands = harness["hook_commands"]
@@ -2670,7 +2672,7 @@ class TestV2Launch:
         from ucode.smart_routing import attachment_context
 
         handoff_notices = []
-        harness = self._v2_launch_harness(
+        harness = self.v2_launch_harness(
             tmp_path,
             monkeypatch,
             revision=config.SUBAGENT_ORCH_V3,

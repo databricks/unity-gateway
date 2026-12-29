@@ -7,19 +7,22 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
 from ucode import metrics
+from ucode.constants import CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL
 from ucode.os_compatibility import subprocess_cross_os
-
-CLAUDE_SUMMARIES_FLAG = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
-CLAUDE_SUMMARIES_ORIGINAL = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
 
 
 @contextmanager
-def restore_inherited_summary_setting() -> Iterator[None]:
+def restore_inherited_summary_setting(
+    *, retain: Callable[[], bool] | None = None
+) -> Iterator[None]:
+    if retain is not None and retain():
+        yield
+        return
     marker = os.environ.get(CLAUDE_SUMMARIES_ORIGINAL)
     if marker is None:
         yield

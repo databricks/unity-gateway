@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Callable, Iterator, Mapping, MutableMapping
@@ -11,6 +12,8 @@ from contextvars import ContextVar
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
+    CLAUDE_SUMMARIES_FLAG,
+    CLAUDE_SUMMARIES_ORIGINAL,
     ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
@@ -406,6 +409,9 @@ _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3] = {
 _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
 }
+_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0],
+}
 _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
 }
@@ -551,7 +557,7 @@ _VERSIONS = {
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
     },
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1: {
-        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0],
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
     },
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED: {
@@ -782,6 +788,14 @@ def apply_config(
                 return {ROUTER_POLICIES_VERSION_ENV_VAR: value}
         return {}
     previous = {key: target.get(key) for key in _RESTORE_KEYS}
+    if agent == AGENT_CLAUDE and version == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1:
+        previous.update(
+            {key: target.get(key) for key in (CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL)}
+        )
+        original = target.get(CLAUDE_SUMMARIES_FLAG)
+        if original != "1":
+            target[CLAUDE_SUMMARIES_ORIGINAL] = json.dumps(original)
+        target[CLAUDE_SUMMARIES_FLAG] = "1"
     target.update(preset)
     target.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, None)
     return previous
@@ -838,7 +852,8 @@ def apply_enabled_version(
     if not known_version(target):
         target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = DEFAULT_ENABLED_VERSION
     version = target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR].strip()
-    apply_config(target, agent=agent)
+    applied_previous = apply_config(target, agent=agent)
+    previous.update({key: value for key, value in applied_previous.items() if key not in previous})
     if target is os.environ:
         # apply_config consumes the selector, so record the applied version for the enclosing
         # version_scope; otherwise a launch that fell back to the default would report none.

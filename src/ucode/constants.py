@@ -22,6 +22,9 @@ COWORK_HARNESS = "cowork"
 # The Gateway reports Claude route options under this harness name.
 ROUTER_HARNESS_CLAUDE_CODE = "claude_code"
 
+CLAUDE_SUMMARIES_FLAG = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+CLAUDE_SUMMARIES_ORIGINAL = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+
 # `ug configure --mdm` telemetry: the exported variable and its value when the machine is not MDM.
 MDM_OS_ENV = "MDM_OS"
 MDM_OS_NONE = "None"

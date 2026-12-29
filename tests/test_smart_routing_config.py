@@ -339,6 +339,16 @@ def test_smart_routing_config_precedence(agent, legacy_values, SMART_ROUTER_CONF
     applied = source.copy()
     previous = config.apply_config(applied, agent=agent)
 
+    if (
+        agent == AGENT_CLAUDE
+        and SMART_ROUTER_CONFIG_VERSION
+        == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1
+    ):
+        expected = {
+            **expected,
+            "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES": "1",
+            "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL": "null",
+        }
     assert applied == expected
     v2.restore_smart_routing_env(previous, applied)
     assert applied == original
@@ -567,7 +577,18 @@ def test_enabled_version_keeps_a_known_version(agent, version):
 
     previous = config.apply_enabled_version(applied, agent=agent)
 
-    assert applied == config.resolve_environment(inherited, agent=agent)
+    expected = config.resolve_environment(inherited, agent=agent)
+    if (
+        agent == AGENT_CLAUDE
+        and version == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1
+    ):
+        expected.update(
+            {
+                "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES": "1",
+                "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL": "null",
+            }
+        )
+    assert applied == expected
     assert applied[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] == (
         "1"
         if (version, agent)
@@ -1329,6 +1350,74 @@ def test_compact_root_revision_changes_only_claude_root_description(tmp_path):
     assert config.known_revision(revision)
     assert config.attachment_context_accepted(revision, {})
     assert config.routed_effort_accepted(revision, {})
+
+
+@pytest.mark.parametrize("original", [None, "", "0", "1"])
+def test_compact_v1_apply_config_materializes_and_restores_summary_flag(original):
+    flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+    marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+    revision = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1
+    env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: revision}
+    if original is not None:
+        env[flag] = original
+    before = env.copy()
+    previous = config.apply_config(env, agent=AGENT_CLAUDE)
+    assert env[flag] == "1"
+    assert revision in config._BASE_VERSIONS
+    assert env.get(marker) == (None if original == "1" else json.dumps(original))
+    assert flag not in SMART_ROUTING_CONFIG_KEYS and marker not in SMART_ROUTING_CONFIG_KEYS
+    v2.restore_smart_routing_env(previous, env)
+    assert env == before
+
+
+def test_compact_v1_keeps_parent_summary_ownership():
+    flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+    marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+    env = {
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
+        flag: "1",
+        marker: "null",
+    }
+    before = env.copy()
+    previous = config.apply_config(env, agent=AGENT_CLAUDE)
+    assert env[flag] == "1" and env[marker] == "null"
+    v2.restore_smart_routing_env(previous, env)
+    assert env == before
+
+
+@pytest.mark.parametrize("original", [None, "0", "1"])
+def test_enabled_compact_v1_restores_summary_environment(original):
+    flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+    marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+    env = {
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1
+    }
+    if original is not None:
+        env[flag] = original
+    before = env.copy()
+    previous = config.apply_enabled_version(env, agent=AGENT_CLAUDE)
+    assert env[flag] == "1"
+    assert env.get(marker) == (None if original == "1" else json.dumps(original))
+    v2.restore_smart_routing_env(previous, env)
+    assert env == before
+
+
+@pytest.mark.parametrize(
+    ("agent", "revision"),
+    [
+        (AGENT_CLAUDE, config.DEFAULT_ENABLED_VERSION),
+        (AGENT_CLAUDE, config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0),
+        (AGENT_CLAUDE, config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED),
+        (AGENT_CODEX, config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1),
+    ],
+)
+def test_other_preset_applications_do_not_add_summary_flag(agent, revision):
+    env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: revision}
+    previous = config.apply_config(env, agent=agent)
+    assert "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES" not in env
+    assert "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL" not in env
+    v2.restore_smart_routing_env(previous, env)
+    assert env == {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: revision}
 
 
 def test_failure_denial_revision_routes_exactly_like_v2():

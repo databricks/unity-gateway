@@ -2573,12 +2573,64 @@ def test_off_uses_native_session_control_writer(native_binary, tmp_path, mode, s
         shutil.rmtree(controls.parent)
 
 
+def capture_summary_launch_environment(tmp_path, monkeypatch, revision):
+    from tests.test_claude_smart_routing_v2 import TestV2Launch
+    from ucode import workspace
+    from ucode.smart_routing import v2
+
+    launch_dir = tmp_path / "launch-capture"
+    launch_dir.mkdir()
+    with monkeypatch.context() as scoped:
+        for key in (
+            "OAUTH_TOKEN",
+            "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY",
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+            "UCODE_SESSION_ENV_FILE",
+            "UCODE_SMART_ROUTER_PYTHON",
+            "UCODE_CLAUDE_ORCHESTRATOR_EPOCH",
+        ):
+            scoped.setenv(key, os.environ.get(key, ""))
+        for key in (
+            "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES",
+            "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL",
+        ):
+            scoped.delenv(key, raising=False)
+        scoped.setattr(workspace, "activate_state", lambda _state: None)
+        scoped.setattr(v2.route_validation, "is_route_validation_enabled", lambda _env: False)
+        harness = TestV2Launch().v2_launch_harness(launch_dir, scoped, revision=revision)
+        with config.version_scope():
+            previous = config.apply_config(agent="claude")
+            try:
+                with pytest.raises(SystemExit) as exc:
+                    v2.launch_claude(
+                        harness["state"],
+                        [],
+                        binary="claude",
+                        user_settings_path=harness["user_settings"],
+                        launch_model=None,
+                        compose_settings=claude._compose_v2_settings,
+                        launch_model_args=claude._launch_model_args,
+                        model_name=claude._maybe_add_1m_suffix,
+                    )
+                assert exc.value.code == 0
+            finally:
+                v2.restore_smart_routing_env(previous)
+        launch_env = harness["launch_settings"][0]["env"]
+        return {
+            key: launch_env[key]
+            for key in (
+                "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES",
+                "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL",
+            )
+        }
+
+
 @pytest.mark.parametrize(
     "revision",
     [
         config.DEFAULT_ENABLED_VERSION,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
-        "subagent_orch_v0_router_policies_v3_compact_root_v1",
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
     ],
 )
 def test_root_menu_and_routed_spawn_at_native_messages_boundary(
@@ -2594,9 +2646,9 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost",
     }
-    summaries_off = revision.endswith("compact_root_v1")
+    summaries_off = revision == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1
     if summaries_off:
-        env["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] = "1"
+        env.update(capture_summary_launch_environment(tmp_path, monkeypatch, revision))
     assert config.known_revision(revision)
     controls = tmp_path / "controls"
     controls.mkdir()
@@ -2724,3 +2776,7 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
     assert any(request["model"] == selected for request in requests[1:])
     if summaries_off:
         assert "No progress summaries" in debug_file.read_text()
+        assert not any(
+            "most recent action in 3-5 words" in json.dumps(request["messages"][-1:])
+            for request in requests
+        )
