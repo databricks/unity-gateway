@@ -41,7 +41,8 @@ Add `--ref <branch>` to test a branch before it merges.
 - `providers.json` lists the services and their models, by the API that serves each one. `families`
   and `all` both mean every listed model, and `models` also takes exact listed IDs. The logs and
   results are public, so list only names that are already public. Every other service and model name
-  that the login can list is removed from errors.
+  that the login can list is removed from errors, and so is any other word shaped like a model name.
+  The run stops if that list is incomplete.
 - Only `ug claude`, `ug codex` and `ug copilot` are tested this way. `ug antigravity` takes only
   services with a Gemini model, and none is listed. `ug opencode`, `ug kilo` and `ug pi` have no
   `--provider` option.
