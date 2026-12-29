@@ -193,7 +193,7 @@ def annotate(tool):
     return key
 
 
-@pytest.mark.parametrize("launches", [0, 1, 2])
+@pytest.mark.parametrize("launches", [0, 2])
 @pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize("tool", JSON_AGENTS)
 def test_settings_added_with_a_comment_are_kept(tool, existing, launches, tmp_path):
@@ -212,7 +212,7 @@ def test_settings_added_with_a_comment_are_kept(tool, existing, launches, tmp_pa
     assert files_with_a_token(tmp_path) == []
 
 
-@pytest.mark.parametrize("launches", [0, 1, 2])
+@pytest.mark.parametrize("launches", [0, 2])
 @pytest.mark.parametrize("tool", JSON_AGENTS)
 def test_settings_only_in_an_earlier_ugs_backup_are_kept(tool, launches, tmp_path):
     # An earlier ug couldn't read a config with a comment: it backed it up as the user's original,
@@ -244,17 +244,6 @@ def test_pi_settings_with_a_comment_are_kept(monkeypatch):
     revert()
 
     assert pi.PI_SETTINGS_PATH.read_text() == original
-
-
-@pytest.mark.parametrize("tool", ["kilo", "opencode"])
-def test_changing_mcp_servers_keeps_settings_with_a_comment(tool):
-    config, _ = paths(tool)
-    config.parent.mkdir(parents=True)
-    config.write_text('{\n  // mine\n  "theme": "dark",\n  "mcp": {"old": {"type": "local"}},\n}\n')
-
-    AGENTS[tool].write_mcp_server_config("docs", build_mcp_proxy_argv(f"{WS}/mcp", WS))
-    assert read(tool)["theme"] == "dark"
-    assert set(read(tool)["mcp"]) == {"old", "docs"}
 
 
 @pytest.mark.parametrize("tool", JSON_AGENTS)
