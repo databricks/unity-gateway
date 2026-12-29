@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Iterator, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, KeysView, Mapping, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -226,9 +226,14 @@ def spawn_failure_denial_enabled(revision: str) -> bool:
     return revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
 
 
+def known_revisions() -> KeysView[str]:
+    """The registered version selectors."""
+    return _VERSIONS.keys()
+
+
 def known_revision(revision: object) -> bool:
     """Whether ``revision`` names a registered version."""
-    return isinstance(revision, str) and revision in _VERSIONS
+    return isinstance(revision, str) and revision in known_revisions()
 
 
 def attachment_context_accepted(revision: str, env: Mapping[str, str]) -> bool:
