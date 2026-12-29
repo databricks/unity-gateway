@@ -217,6 +217,10 @@ LIVE_LANES = [
         "marker": "live and copilot_app",
         "module": "test_ug_copilot_app.py",
         "desktop_app": True,
+        "app_asset": {
+            "macos-latest": "GitHub-Copilot-darwin-arm64.zip",
+            WINDOWS: "GitHub-Copilot-windows-x64-setup.exe",
+        },
     },
 ]
 # The managed lanes install both agent CLIs against the managed e2e workspace, so they
@@ -711,6 +715,7 @@ def main(argv: list[str] | None = None) -> int:
                         "model_ledger": lane.get("model_ledger", ""),
                         "codex_version": lane.get("codex_version", ""),
                         "proxy": bool(lane.get("proxy")),
+                        "app_asset": lane.get("app_asset", {}).get(os_name, ""),
                     }
                 )
         elif lane_id in managed_ids:

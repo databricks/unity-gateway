@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -163,41 +162,29 @@ def test_route_integration_respects_windows_deselection_and_desktop_modules():
     assert legs == {"codex-desktop-macos": ["macos-latest"]}
 
 
-def test_copilot_app_quarantine_routes_to_both_desktop_legs(tmp_path):
+def test_copilot_app_quarantine_routes_to_both_desktop_legs(tmp_path, monkeypatch):
     test_id = (
         "tests/integration/test_ug_copilot_app.py::"
         "test_ug_configure_copilot_app_adds_databricks_models"
     )
     missing_id = "tests/integration/test_ug_copilot_app.py::test_missing"
-    listing = tmp_path / "quarantine.json"
-    listing.write_text(json.dumps({"tests": [_entry(test_id), _entry(missing_id)]}))
-    output = tmp_path / "output"
-    plan = tmp_path / "plan"
-    subprocess.run(
-        [
-            sys.executable,
-            str(REPO_ROOT / "scripts/flaky_plan.py"),
-            str(listing),
-            "--plan-dir",
-            str(plan),
-        ],
-        cwd=REPO_ROOT,
-        env={**os.environ, "GITHUB_OUTPUT": str(output)},
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    entries, plan, _ = _run_plan(tmp_path, [_entry(test_id), _entry(missing_id)], monkeypatch)
     summary = json.loads((plan / "plan.json").read_text())
     assert summary["integration"] == {"copilot-app": [test_id]}
     assert summary["unrouted"] == [missing_id]
-    matrix = json.loads(output.read_text().split("integration_matrix<<EOF\n")[1].split("\nEOF")[0])
-    assert {(leg["lane"], leg["os"]) for leg in matrix} == {
-        ("copilot-app", "macos-latest"),
-        ("copilot-app", "windows-latest"),
+    matrix = json.loads(entries["integration_matrix"])
+    assert {(leg["lane"], leg["os"], leg["app_asset"]) for leg in matrix} == {
+        ("copilot-app", "macos-latest", "GitHub-Copilot-darwin-arm64.zip"),
+        ("copilot-app", "windows-latest", "GitHub-Copilot-windows-x64-setup.exe"),
     }
     for leg in matrix:
         assert (plan / leg["ids_file"]).read_text() == f"{test_id}\n"
+
+
+def test_copilot_app_assets_mirror_integration_yml_legs():
+    lane = next(item for item in flaky_plan.LIVE_LANES if item["id"] == "copilot-app")
+    legs = _integration_job_legs(_integration_yml_jobs()["copilot-app"])
+    assert lane["app_asset"] == {leg["os"]: leg["app_asset"] for leg in legs}
 
 
 def test_route_integration_headless_node_runs_in_the_headless_lane():

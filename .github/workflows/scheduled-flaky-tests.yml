@@ -485,7 +485,7 @@ jobs:
         id: app
         shell: bash
         env:
-          APP_ASSET: ${{ matrix.os == 'windows-latest' && 'GitHub-Copilot-windows-x64-setup.exe' || 'GitHub-Copilot-darwin-arm64.zip' }}
+          APP_ASSET: ${{ matrix.app_asset }}
           GH_TOKEN: ${{ github.token }}
         run: |
           release=$(gh api repos/github/app/releases/latest --jq '[.tag_name, ([.assets[] | select(.name == env.APP_ASSET) | .digest] | first // "")] | @tsv')
@@ -509,7 +509,7 @@ jobs:
         if: ${{ matrix.lane == 'copilot-app' }}
         shell: bash
         env:
-          APP_ASSET: ${{ matrix.os == 'windows-latest' && 'GitHub-Copilot-windows-x64-setup.exe' || 'GitHub-Copilot-darwin-arm64.zip' }}
+          APP_ASSET: ${{ matrix.app_asset }}
           APP_VERSION: ${{ steps.app.outputs.version }}
           APP_SHA256: ${{ steps.app.outputs.sha256 }}
         run: |
