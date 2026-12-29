@@ -3435,7 +3435,9 @@ actual total used for savings, including an unrouted child's unchanged baseline.
 Fresh sessions open the pane before the first task and populate it after a response
 is priced. Incomplete, expired and pending data keep the pane available without dollar
 amounts. Unreadable controls produce an unavailable message that points to `/usage`;
-denied or unplaced panes identify a panel-opening failure.
+denied or unplaced panes identify a panel-opening failure. A missing pricer opens no pane
+and performs no pricing or writes. With the routing band hidden, mounting or redrawing
+without an estimate reads no session controls.
 The new command leaves routing controls unchanged and works in Auto mode. Clear closes the pane and
 cannot show the previous session's total. Opening the command does not save or reprice
 usage; missing or malformed breakdowns cannot display dollar amounts. Native placement and
@@ -3445,7 +3447,8 @@ unavailable and keeps the optional session link. Native and file-based off toggl
 an open pane, including after prices expire, and
 suppress its routing content even if closing is denied. Re-enabling routing restores
 the pane on the next `/smart-router usage`, with amounts only while its estimate is valid.
-Native-binary cases also check that a routing-off turn creates no usage snapshot.
+Native-binary cases also check that a routing-off turn records no token usage while
+retaining the baseline metadata needed after routing is enabled.
 If closing is denied while opening native Usage, the pane keeps watching for routing
 off after its estimate expires, even with the prompt hidden.
 Denied-close cases cover native Usage navigation, unavailable and unplaced panes,

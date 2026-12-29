@@ -38,10 +38,10 @@ wrapper buffers, including ones that opted out of the wait; launches reading
 status, and plain headless launches without the orchestrator do not run the
 wrapper at all.
 
-Managed routing and `--enable-smart-routing` default to
-`subagent_orch_v0_router_policies_v3`, with savings on and Auto off.
-Select `subagent_auto_savings_v0` explicitly for Auto with savings. `subagent_auto_v0` enables Auto without savings. The older
-`subagent_auto_v0_claude_only` version remains supported for Claude.
+Managed routing and `--enable-smart-routing` select
+`subagent_orch_v0_router_policies_v3`, with Auto off. Select `subagent_auto_v0` or
+`subagent_auto_savings_v0` for Auto on both agents. Claude-only Auto selectors remain
+supported and leave Codex routing off.
 The launcher derives its internal Auto flag and supplies the picker only for these Auto versions.
 An inherited Auto flag, managed routing, or a saved Auto row cannot enable the feature.
 
@@ -613,8 +613,8 @@ Before the first task, the pane shows that there are no completed requests yet,
 alongside available native session figures and the button for Claude's Usage screen.
 It fills in costs after completed responses are priced. Pending, incomplete or expired
 usage keeps the pane available but hides dollar amounts.
-Without routing, enabled savings or readable session state, `/smart-router usage`
-reports that usage is unavailable and points to `/usage`.
+Without routing or readable session state, `/smart-router usage` reports that usage
+is unavailable and points to `/usage`.
 A panel-opening failure also points to `/usage`. The command does not change routing settings.
 UG requests full-window placement; Claude chooses
 the supported layout and scrolls overflowing content.

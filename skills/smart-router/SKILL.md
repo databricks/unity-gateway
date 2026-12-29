@@ -19,7 +19,7 @@ In Claude, Claude Desktop and Codex, an `https://` `SMART_ROUTER_USAGE_BASE_URL`
 `usage` output, which Codex relays as part of the report.
 
 In Claude, `/smart-router usage` opens the native Smart Routing usage pane when
-routing and savings are enabled. It shows cached cost totals, savings and the latest
+routing is enabled. It shows cached cost totals, savings and the latest
 request log without changing routing. Before the first task, the pane explains
 that no requests have completed yet. `/usage` keeps Claude's original screen. If
 `usage` reaches this skill fallback in Claude, ask the user to restart with an updated
@@ -30,8 +30,8 @@ In Codex, for `$smart-router usage`, call the native `ug_smart_router` tool with
 returned `report` exactly, with no text before or after it. Preserve every row and
 amount; do not recalculate, summarize, or run other tools. The report covers completed
 turns and excludes the current command. If the native tool does not offer `usage`,
-ask the user to start a new session through an updated Unity Gateway with savings
-enabled. Do not run an on/off command or estimate costs yourself.
+ask the user to start a new session through an updated Unity Gateway. Do not run an
+on/off command or estimate costs yourself.
 
 In Codex, only the explicit `$smart-router off` skill command may start the off
 flow. A natural-language request must leave routing unchanged; tell the user to

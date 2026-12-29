@@ -313,13 +313,20 @@ for (const [base, link] of [['https://savings.example/', sessionLink], ['http://
   });
 }
 
+const unconfiguredOptions = { ...options, savings_pricer: [], SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' };
 test('/smart-router usage adds the session link when accounting is unavailable', {
-  options: { ...options, savings_pricer: [], SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' },
+  options: unconfiguredOptions,
 }, async ($, on) => {
-  on('session.id', () => ({ value: 'session' }));
+  const { state, clock } = await savingsFixture($, on, { launchOptions: unconfiguredOptions, expectEstimate: false });
   expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({
     text: `A Smart Routing usage estimate is not available yet. Use /usage for Claude usage and limits.\n\n${linkLine}`,
   });
+  await $.turn.step({ turnId: 'unconfigured', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.openedPanes).toBe(0);
+  expect(state.prices).toBe(0);
+  expect(state.writes).toBe(0);
 });
 
 test('/smart-router usage adds the session link line when the pane cannot open', {
@@ -703,6 +710,20 @@ test('/smart-router usage stays unavailable while routing is off', { options: di
   expect(JSON.stringify(await row.drawn())).not.toContain('Smart Routing');
   expect(state.prices).toBe(0);
   expect(state.logs).toEqual([]);
+});
+
+test('routing OFF retains baseline metadata without recording usage', { options: disabledRoutingOptions }, async ($, on) => {
+  const { state, clock } = await savingsFixture($, on, {
+    launchOptions: disabledRoutingOptions, usageFile: 'missing', expectEstimate: false,
+  });
+  await $.prompt.submit({ text: 'hello' });
+  await $.turn.step({ turnId: 'off', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.first_prompt_seen).toBe(true);
+  expect(state.usage.entries).toEqual([]);
+  expect(state.usage.requests).toEqual([]);
+  expect(state.usage.pending_steps).toBe(0);
 });
 
 for (const change of ['command', 'session controls', 'denied close', 'expired estimate'] as const) {
@@ -1831,8 +1852,14 @@ for (const model of ['claude-sonnet-4-6', 'claude-haiku-4-5']) {
 
 test('drawing without an estimate does not read session controls', { options }, async ($, on) => {
   const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true, expectEstimate: false });
+  // The visible routing band independently reads controls; finish its turn first.
+  await $.prompt.submit({ text: 'hello' });
+  await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
   const reads = state.controlReads;
+  const another = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'AbovePrompt', props: {} });
+  await clock.advance(1);
+  expect(JSON.stringify(await another.drawn())).not.toContain('$0.18');
   expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
   expect(state.controlReads).toBe(reads);
 });

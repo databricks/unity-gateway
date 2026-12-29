@@ -789,12 +789,11 @@ SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug configure --agent claude
 SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug claude
 ```
 
-Use an Auto version for both configure and launch. `subagent_auto_v0_claude_only`
-also supports Claude. `subagent_auto_savings_v0` adds the savings estimate for both
-Claude and Codex; `subagent_auto_savings_v0_claude_only` enables it for Claude only.
-The version derives
-`ENABLE_SMART_ROUTER_AUTO_MODE` internally; setting that flag directly does not enable Auto.
-Managed smart routing and `--enable-smart-routing` select `subagent_orch_v0_router_policies_v3` when no known version is set; savings, routed effort, the prompt route, the router policy layer and attachment context are on, the subagent model stays visible, and Auto is off.
+Use an Auto version for both configure and launch. The `subagent_auto_v0` and
+`subagent_auto_savings_v0` selectors enable Auto for both agents; their Claude-only
+variants leave Codex routing off. The version derives `ENABLE_SMART_ROUTER_AUTO_MODE`
+internally; setting that flag directly does not enable Auto.
+Managed smart routing and `--enable-smart-routing` select `subagent_orch_v0_router_policies_v3` when no known version is set; routed effort, the prompt route, the router policy layer and attachment context are on, the subagent model stays visible, and Auto is off.
 
 With the Auto version and managed Claude smart routing, configure keeps
 `replaceBuiltInOptions=true` on the UG-owned static catalog and serves Auto from
@@ -1292,10 +1291,9 @@ refreshes and `cowork-smart-routing on`; a later configure with the flag unset k
 opt-out, and exporting a true value clears it; `ug revert` removes the saved opt-out, and `ug cowork-smart-routing status` reports it. Older Cowork configurations without a
 revision send no attachment context; reconfigure to select the new behavior.
 
-For Auto with savings
-on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
-`subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
-in Auto, including a saved static-catalog choice. It leaves Codex routing off.
+For Auto on both agents, use `subagent_auto_v0` or `subagent_auto_savings_v0`.
+The Claude-only Auto selectors leave Codex routing off. Claude's baseline is the real
+main model selected in Auto, including a saved static-catalog choice.
 An `https://` `SMART_ROUTER_USAGE_BASE_URL` adds a `Full session breakdown` link
 (`<base-url>/sessions/<session-id>`) just above the requests table of every smart-router usage command's output (Claude,
 Claude Desktop, Codex).
@@ -1305,9 +1303,11 @@ Router footer and offers the same report through `$smart-router usage`. The Code
 report covers completed turns and excludes its own command. Both use accepted
 token usage and cached endpoint prices. In supported sessions, savings accounting
 follows routing: an unrouted agent, including Codex under a Claude-only preset, does not
-record savings. Turning routing off stops accounting; the former savings-only opt-out no
-longer disables it. Routed launches refresh rates using the existing workspace token and
-persist accepted usage.
+record savings. Turning routing off stops accounting.
+
+**Upgrade note:** After upgrading, routed launches that previously opted out of savings
+record accepted usage and refresh rates using the existing workspace token. The former
+savings-only opt-out no longer disables accounting.
 
 Each Claude launch has its own controls and price files, removed on normal exit.
 Usage totals persist per workspace and native session for `ug claude --resume`.

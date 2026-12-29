@@ -1173,7 +1173,11 @@ def test_savings_does_not_record_when_routing_is_off(native_binary, tmp_path, va
     ):
         assert session.send("Reply with done.")["result"] == "done"
     assert requests
-    assert not Path(options["savings_usage_dir"]).exists()
+    snapshot = _recorded_usage(Path(options["savings_usage_dir"]), 0)
+    assert snapshot["entries"] == []
+    assert snapshot["requests"] == []
+    assert snapshot["pending_steps"] == 0
+    assert snapshot["first_prompt_seen"] is True
 
 
 def test_orchestrator_instructions_follow_native_toggles(native_binary, tmp_path):

@@ -87,8 +87,7 @@ SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY = (
     "subagent_orch_v0_blind_subagent_model_claude_only"
 )
 
-# Historical selector names remain supported; savings is no longer a preset distinction.
-# Blinded subagent orchestration.
+# Historical selector for blinded subagent orchestration.
 SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v0_blind_subagent_model"
 
 # The original savings revision with the
@@ -381,7 +380,7 @@ _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2] = {
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
 }
-# The default selector is retained for compatibility; its settings now match v2.
+# Preserve the established default selector.
 _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
 }
