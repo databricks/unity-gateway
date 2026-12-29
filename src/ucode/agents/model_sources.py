@@ -73,7 +73,11 @@ def _expand_wildcard_source(
         targets, reason = PROVIDER_MODEL_CATALOGS[tool](workspace, token, source_name)
     else:
         targets, reason = list_provider_service_models(
-            workspace, token, source_name, service.get("provider_type", "")
+            workspace,
+            token,
+            source_name,
+            service.get("provider_type", ""),
+            every_api=tool in ("copilot", "vscode"),
         )
     return [
         target if target.startswith(f"{source_name}.") else f"{source_name}.{target}"

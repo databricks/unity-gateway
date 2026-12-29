@@ -639,7 +639,9 @@ def provider_service_catalog(
         start = _without_registry_prefix(requested) if requested else None
         managed_default = state.get("copilot_default_model")
         start = start or (managed_default if isinstance(managed_default, str) else None)
-        listed, reason = list_provider_service_models(workspace, token, service_name, provider_type)
+        listed, reason = list_provider_service_models(
+            workspace, token, service_name, provider_type, every_api=True
+        )
         if reason and not start:
             raise RuntimeError(
                 f"Could not list the models of '{service_name}': {reason}."

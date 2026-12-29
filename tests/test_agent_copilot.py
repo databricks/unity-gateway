@@ -133,7 +133,7 @@ class TestBuildCopilotCatalog:
         monkeypatch.setattr(
             model_sources,
             "list_provider_service_models",
-            lambda workspace, token, name, provider: (services[name][1], None),
+            lambda workspace, token, name, provider, **_: (services[name][1], None),
         )
         models, _ = model_sources.resolve_model_sources(
             [SONNET, *(f"{service}.*" for service in services)], "copilot", WS, "token"
@@ -769,8 +769,9 @@ def _stub_provider_service(monkeypatch, service, *, listed=(), listing_error=Non
         seen["resolve"] = (tool, name, workspace, token)
         return (dict(service, name=name), None) if service else (None, f"'{name}' was not found.")
 
-    def list_models(workspace, token, service_name, provider_type):
+    def list_models(workspace, token, service_name, provider_type, *, every_api=False):
         seen["listing"] = (service_name, provider_type)
+        seen["every_api"] = every_api
         return list(listed), listing_error
 
     monkeypatch.setattr(copilot, "resolve_provider_service", resolve)
@@ -810,6 +811,8 @@ class TestProviderCatalog:
             "us.anthropic.claude-sonnet-4-6",
         ]
         assert seen["listing"] == (MPS, "amazon_bedrock")
+        # Copilot speaks Messages and OpenAI APIs, so it takes every catalog's models.
+        assert seen["every_api"] is True
 
     @pytest.mark.parametrize("tool", ["copilot", "vscode"])
     def test_allow_all_adds_the_managed_default_for_the_cli_and_vscode(self, monkeypatch, tool):

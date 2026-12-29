@@ -2062,13 +2062,13 @@ class TestResolveProviderService:
         assert error is None
         assert service["provider_type"] == "openai"
 
-    def test_copilot_rejects_bedrock_without_claude(self, monkeypatch):
+    def test_copilot_accepts_bedrock_without_claude(self, monkeypatch):
         self._patch(monkeypatch)
         service, error = db_mod.resolve_provider_service(
             "copilot", "main.schema2.bedrock-titan-svc", WS, "token"
         )
-        assert service is None
-        assert "no compatible models for copilot" in error
+        assert error is None
+        assert service["provider_type"] == "amazon_bedrock"
 
     def test_copilot_rejects_a_subscription_relay(self, monkeypatch):
         payload = {
@@ -2290,6 +2290,46 @@ class TestListProviderServiceModels:
             db_mod.list_provider_service_models(WS, "token", "main.a.b", provider_type) == expected
         )
 
+    @pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
+    def test_every_api_lists_a_bedrock_services_claude_and_other_models(
+        self, monkeypatch, provider_type
+    ):
+        monkeypatch.setattr(
+            db_mod,
+            "list_anthropic_provider_models",
+            lambda *a: (["anthropic.claude-opus-5-5"], None),
+        )
+        monkeypatch.setattr(
+            db_mod, "list_codex_provider_models", lambda *a: (["deepseek.v3.2"], None)
+        )
+
+        assert db_mod.list_provider_service_models(
+            WS, "token", "main.a.b", provider_type, every_api=True
+        ) == (["anthropic.claude-opus-5-5", "deepseek.v3.2"], None)
+        assert db_mod.list_provider_service_models(WS, "token", "main.a.b", provider_type) == (
+            ["anthropic.claude-opus-5-5"],
+            None,
+        )
+
+    def test_every_api_reports_a_failure_only_when_neither_listing_works(self, monkeypatch):
+        codex = {"result": ([], "HTTP 503 Service Unavailable")}
+        monkeypatch.setattr(
+            db_mod, "list_anthropic_provider_models", lambda *a: ([], "HTTP 403 Forbidden")
+        )
+        monkeypatch.setattr(db_mod, "list_codex_provider_models", lambda *a: codex["result"])
+
+        ids, reason = db_mod.list_provider_service_models(
+            WS, "token", "main.a.b", "amazon_bedrock", every_api=True
+        )
+        assert ids == []
+        assert "HTTP 403" in reason
+        assert "HTTP 503" in reason
+
+        codex["result"] = (["deepseek.v3.2"], None)
+        assert db_mod.list_provider_service_models(
+            WS, "token", "main.a.b", "amazon_bedrock", every_api=True
+        ) == (["deepseek.v3.2"], None)
+
     def test_reports_a_codex_listing_failure(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -2349,6 +2389,22 @@ def test_provider_targets_preserve_other_tool_combinations(tool, provider_type):
     }
 
     assert db_mod.provider_targets_for_tool(tool, service) == targets
+
+
+@pytest.mark.parametrize("tool", ["copilot", "vscode"])
+@pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
+def test_a_bedrock_service_without_claude_targets_is_usable_in_copilot(tool, provider_type):
+    service = {
+        "name": "main.a.b",
+        "provider_type": provider_type,
+        "targets": ["openai.gpt-5.6-sol", "deepseek.v3.2"],
+    }
+
+    assert db_mod.provider_targets_for_tool(tool, service) == [
+        "openai.gpt-5.6-sol",
+        "deepseek.v3.2",
+    ]
+    assert db_mod.service_usable_for_tool(tool, service)
 
 
 @pytest.mark.parametrize(
@@ -2418,10 +2474,6 @@ class TestServiceUsableForTool:
             ("claude", "custom"),
             ("claude", "amazon_bedrock"),
             ("claude", "bedrock_mantle"),
-            ("copilot", "amazon_bedrock"),
-            ("copilot", "bedrock_mantle"),
-            ("vscode", "amazon_bedrock"),
-            ("vscode", "bedrock_mantle"),
         ],
     )
     def test_missing_compatible_targets_error(self, tool, provider_type):
@@ -2506,7 +2558,7 @@ class TestServiceUsableForTool:
         }
         assert not db_mod.service_usable_for_tool("claude", service)
         assert db_mod.service_usable_for_tool("codex", service)
-        assert not db_mod.service_usable_for_tool("copilot", service)
+        assert db_mod.service_usable_for_tool("copilot", service)
 
     @pytest.mark.parametrize(
         "provider_type",

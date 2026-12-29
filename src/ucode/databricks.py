@@ -4645,8 +4645,6 @@ def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
         api_type = API_ANTHROPIC_MESSAGES if tool == "claude" else API_OPENAI_RESPONSES
         target_api_types = service.get("target_api_types") or {}
         return [target for target in targets if api_type in (target_api_types.get(target) or ())]
-    if tool in ("copilot", "vscode") and service.get("provider_type") in BEDROCK_PROVIDER_TYPES:
-        return [target for target in targets if _bedrock_target_family(target) is not None]
     return targets
 
 
@@ -5791,14 +5789,27 @@ def list_codex_schema_models(
 
 
 def list_provider_service_models(
-    workspace: str, token: str, service_name: str, provider_type: str
+    workspace: str,
+    token: str,
+    service_name: str,
+    provider_type: str,
+    *,
+    every_api: bool = False,
 ) -> tuple[list[str], str | None]:
     """The models the gateway lists for Model Provider Service ``service_name``, and why listing
     failed. An empty listing is not a failure.
 
-    Anthropic-API providers use the Anthropic catalog; other providers use the Codex catalog.
+    Anthropic-API providers use the Anthropic catalog; other providers use the Codex catalog. A
+    Bedrock service's Anthropic catalog has only its Claude models, and its Codex catalog the
+    others, so ``every_api``, for an agent that speaks both APIs, lists both. Then a failure is
+    reported only when neither listing worked.
     """
 
+    if every_api and provider_type in BEDROCK_PROVIDER_TYPES:
+        claude, claude_reason = list_anthropic_provider_models(workspace, token, service_name)
+        others, others_reason = list_codex_provider_models(workspace, token, service_name)
+        failed = claude_reason is not None and others_reason is not None
+        return [*claude, *others], f"{claude_reason}; {others_reason}" if failed else None
     if provider_type in ANTHROPIC_API_PROVIDER_TYPES:
         return list_anthropic_provider_models(workspace, token, service_name)
     return list_codex_provider_models(workspace, token, service_name)
