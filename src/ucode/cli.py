@@ -1546,7 +1546,8 @@ def _restore_mcp_after_workspace_switch(previous_workspace: str | None, state: d
     if previous_workspace != state_workspace_key(state) or user_mcp_reconcile_pending():
         # Managed reconciliation updates the persisted state, not the configure snapshot.
         # Its freshly delivered names must take precedence over saved user selections.
-        restore_workspace_mcp_servers(load_state(), set(MCP_CLIENTS))
+        with metrics.measure(metrics.MCP_RESTORE_DURATION_MS):
+            restore_workspace_mcp_servers(load_state(), set(MCP_CLIENTS))
         set_user_mcp_reconcile_pending(False)
 
 
@@ -3058,6 +3059,7 @@ def _not_installed_message(agents: list[str]) -> str:
     return f"Not installed or not set up: {names}. Install the CLI on PATH, then rerun."
 
 
+@metrics.timed(metrics.CLAUDE_COWORK_PLUGIN_SYNC_DURATION_MS)
 def _sync_claude_cowork_plugin(
     state: dict | None = None,
     *,
@@ -5108,7 +5110,8 @@ def _configure_managed_mcp_servers(
             agents.add("cursor")
         agents.update(extra_agents or ())
     try:
-        registered = reconcile_managed_mcp_servers(managed, agents)
+        with metrics.measure(metrics.MANAGED_MCP_RECONCILE_DURATION_MS):
+            registered = reconcile_managed_mcp_servers(managed, agents)
     except McpServiceListingRateLimited:
         # A transient 429 while discovering the workspace's MCP services: skip MCP setup for this
         # run (existing servers are left untouched) with an info note instead of a hard failure, so
@@ -5149,7 +5152,8 @@ def _configure_managed_skills(managed: dict | None) -> bool:
             )
         return False
     try:
-        written, removed = reconcile_managed_skills(managed or {})
+        with metrics.measure(metrics.MANAGED_SKILLS_CONFIGURE_DURATION_MS):
+            written, removed = reconcile_managed_skills(managed or {})
     except (RuntimeError, OSError) as exc:
         print_warning(f"Could not sync your workspace's skills: {exc}")
         return False

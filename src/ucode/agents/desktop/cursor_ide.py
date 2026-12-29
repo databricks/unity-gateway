@@ -28,6 +28,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from ucode import metrics
 from ucode.agents import cursor
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import get_databricks_token, resolve_pat_token
@@ -136,13 +137,14 @@ def cursor_ide_version(binary: Path) -> tuple[int, ...] | None:
             return parsed
 
     try:
-        result = subprocess_cross_os.run(
-            [os.fspath(binary), "--version"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        with metrics.probe(metrics.CURSOR_IDE_VERSION_OPERATION):
+            result = subprocess_cross_os.run(
+                [os.fspath(binary), "--version"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
