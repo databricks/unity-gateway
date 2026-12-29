@@ -669,7 +669,6 @@ class TestPricerCommand:
         usage: Path,
         *,
         first_prompt: bool = False,
-        controls: Path | None = None,
         snapshot: bytes | None = None,
         no_price: bool = False,
     ):
@@ -678,8 +677,6 @@ class TestPricerCommand:
         )
         env = {**os.environ, "PYTHONIOENCODING": "ascii"}
         env.pop("UCODE_SESSION_ENV_FILE", None)
-        if controls is not None:
-            env["UCODE_SESSION_ENV_FILE"] = str(controls)
         if snapshot is not None:
             argv.append("--write-usage")
         if no_price:

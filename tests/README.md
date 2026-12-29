@@ -3440,10 +3440,11 @@ The new command leaves routing controls unchanged and works in Auto mode. Clear 
 cannot show the previous session's total. Opening the command does not save or reprice
 usage; missing or malformed breakdowns cannot display dollar amounts. Native placement and
 keyboard navigation need separate TUI validation.
-Routing-off launches retain native Usage. Native
-and file-based off toggles close an open pane, including after prices expire, and
+Routing-off launches retain native Usage; the command reports routing is off and keeps
+the optional session link. Native and file-based off toggles close an open pane, including after prices expire, and
 suppress its routing content even if closing is denied. Re-enabling routing restores
 the pane on the next `/smart-router usage`, with amounts only while its estimate is valid.
+Native-binary cases also check that a routing-off turn creates no usage snapshot.
 If closing is denied while opening native Usage, the pane keeps watching for routing
 off after its estimate expires, even with the prompt hidden.
 Denied-close cases cover native Usage navigation, unavailable and unplaced panes,
@@ -3563,21 +3564,18 @@ also completes the usage turn and checks that the footer returns. Root-only hist
 and worker cases run once because they do not exercise collaboration protocols.
 A native Codex skill invocation with live model calls remains unverified.
 
-CUJ4 runs the complete correlated parent/child file-task journey with
-`subagent_auto_savings_v0` and `subagent_orch_savings_v0_blind_subagent_model` for Claude
-and Codex, and uses the Auto preset for both Auto picker journeys. Claude first opens
-an empty usage pane and verifies that the command makes no inference request.
-After the child and parent complete, the Claude journey opens
-`/smart-router usage` and requires numeric actual/baseline costs, savings, request
-history and the native Usage button, then closes the pane. Request rows must name
-the routed models, and the report must show zero savings when routing keeps the main model.
-The check accepts a pane beside the conversation and reads its contents independently
-so transcript model names cannot satisfy the request-history checks.
-Codex invokes `$smart-router usage` before and after the tasks, requiring new native
-tool results and a completed answer that reproduces the report. The first report
-has no dollar amounts; the second has costs, savings, requests and routed-model usage.
-The command itself is model-mediated and excludes its current turn. Codex still
-requires a footer estimate only when routing changed a model.
+CUJ4 runs the complete correlated parent/child file-task journey across the routing
+presets for Claude and Codex, and uses Auto for both picker journeys. Only the current
+default preset checks usage. Claude first opens an empty usage pane and verifies that the
+command makes no inference request. After the child and parent complete, the pane must
+show numeric actual/baseline costs, savings, request history and the native Usage button.
+Request rows must name the routed models, and the report must show zero savings when
+routing keeps the main model. The check reads the pane independently so transcript model
+names cannot satisfy it. Codex invokes `$smart-router usage` before and after the tasks,
+requiring new native tool results and a completed answer reproducing each report. The
+first report has no dollar amounts; the second has costs, savings, requests and routed-model
+usage. The command is model-mediated and excludes its current turn. Codex requires a footer
+estimate only when routing changed a model.
 Offline negative controls reject the old Claude
 banner, quoted panes at a prompt, missing routed models, false savings for unchanged
 models, incomplete reports and malformed amounts. The journey retains native ANSI

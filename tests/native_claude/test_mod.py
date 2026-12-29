@@ -1152,6 +1152,30 @@ def test_default_model_reaches_the_gateway_request_body(
         assert switched_models == {"system.ai.claude-haiku-4-5"}
 
 
+@pytest.mark.parametrize("value", [None, "", "0"])
+def test_savings_does_not_record_when_routing_is_off(native_binary, tmp_path, value):
+    root = tmp_path / "session"
+    options = _savings_options(root)
+    env = (
+        {}
+        if value is None
+        else {"ENABLE_SMART_ROUTING_V2": value, "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": value}
+    )
+    replies = [
+        {
+            "content": [{"type": "text", "text": "done"}],
+            "usage": {"input_tokens": 7, "output_tokens": 5},
+        }
+    ]
+    with (
+        messages_api(replies) as (api, requests),
+        Session(native_binary, root, env, api=api, options=options) as session,
+    ):
+        assert session.send("Reply with done.")["result"] == "done"
+    assert requests
+    assert not Path(options["savings_usage_dir"]).exists()
+
+
 def test_orchestrator_instructions_follow_native_toggles(native_binary, tmp_path):
     """Native and CLI toggles update request guidance without changing the Agent schema.
 

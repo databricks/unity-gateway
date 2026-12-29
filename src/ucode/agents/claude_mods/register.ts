@@ -2605,9 +2605,12 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
       // An unavailable pane must not reach the routing controls.
     }
     if (usagePaneOpen) await closeUsagePane($);
-    const reason = attemptedPane
-      ? 'The Smart Routing usage panel could not be opened.'
-      : 'A Smart Routing usage estimate is not available yet.';
+    const routingOff = savingsConfigured && await readSavingsState($) === false;
+    const reason = routingOff
+      ? 'Smart Routing is off for this session.'
+      : attemptedPane
+        ? 'The Smart Routing usage panel could not be opened.'
+        : 'A Smart Routing usage estimate is not available yet.';
     return withLink(`${reason} Use /usage for Claude usage and limits.`);
   });
 

@@ -1121,6 +1121,9 @@ versions disable routing for Codex:
 | `subagent_auto_savings_v0` |  | Claude, Codex | On | Off | On | On | Hidden | Off | Off | Off |
 | `subagent_auto_savings_v0_claude_only` |  | Claude | On | Off | On | On | Hidden | Off | Off | Off |
 
+Preset names containing `_savings_` remain supported for compatibility; savings no longer
+changes between presets. Their other routing and display settings remain distinct.
+
 For Codex Auto, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
 `subagent_auto_v0` also enables Auto.
@@ -1300,8 +1303,11 @@ In Claude, `/smart-router usage` shows costs, savings and the request log; `/usa
 keeps Claude's original screen. Codex shows the estimate in the existing Smart
 Router footer and offers the same report through `$smart-router usage`. The Codex
 report covers completed turns and excludes its own command. Both use accepted
-token usage and cached endpoint prices. Savings accounting is enabled by default wherever supported, regardless of
-the selected routing preset.
+token usage and cached endpoint prices. In supported sessions, savings accounting
+follows routing: an unrouted agent, including Codex under a Claude-only preset, does not
+record savings. Turning routing off stops accounting; the former savings-only opt-out no
+longer disables it. Routed launches refresh rates using the existing workspace token and
+persist accepted usage.
 
 Each Claude launch has its own controls and price files, removed on normal exit.
 Usage totals persist per workspace and native session for `ug claude --resume`.

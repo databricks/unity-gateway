@@ -662,7 +662,7 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_savings_preset_launch_and_session_off_restore_the_baseline(agent, tmp_path):
+def test_routing_override_restores_preset_and_session_controls_take_precedence(agent, tmp_path):
     source = {
         SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
     }

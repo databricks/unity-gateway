@@ -2001,7 +2001,7 @@ that model at spawn without rewriting the reviewed tool input. Native task-heade
 rendering is outside that CLI-contract check.
 
 The unit/component `../test_smart_routing_config.py` checks unset, disabled, enabled, and
-conflicting routing, orchestration, runtime, display, and savings flags against the supported presets for both agents. It independently
+conflicting routing, orchestration, runtime, and display flags against the supported presets for both agents. It independently
 hardcodes preset values and asserts exact
 `resolve_environment` and `apply_config` settings, true-unset omission, unrelated-key and
 input preservation, valid-selector consumption, and environment restoration.

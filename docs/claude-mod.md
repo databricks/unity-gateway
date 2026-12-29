@@ -577,8 +577,10 @@ audit; that event can omit its model. Existing records are not backfilled.
 
 ## Savings estimate
 
-Savings accounting is enabled by default in smart-routed Claude sessions. The
-`subagent_orch_savings_v0_blind_subagent_model` preset uses blinded subagent routing
+Savings accounting runs whenever Smart Routing is on in Claude; turning routing off
+stops accounting. Routed launches refresh rates using the existing workspace token and
+persist accepted usage. The former savings-only opt-out no longer disables accounting.
+The `subagent_orch_savings_v0_blind_subagent_model` preset uses blinded subagent routing
 and orchestration; its v1 variant adds the router policy layer.
 `subagent_auto_savings_v0_claude_only` enables Auto for Claude and leaves Codex unrouted;
 `subagent_auto_savings_v0` enables Auto for both agents. `--enable-smart-routing` and
@@ -591,7 +593,7 @@ negative savings use yellow. Sub-cent request costs keep six decimal places (amo
 below one millionth of a dollar are labeled). The table wraps model names and uses
 labeled rows in narrow terminals. A green summary row shows savings;
 extra cost uses yellow. These figures cover completed work while Smart Routing
-and savings were enabled. A separate context row shows Claude's cached token count,
+was on. A separate context row shows Claude's cached token count,
 window size and percentage used when available; it describes the current context,
 not cumulative usage. **Session elapsed** uses Claude's session start time, including
 time away before a resume; `/clear` resets it. It is not active time or API duration.

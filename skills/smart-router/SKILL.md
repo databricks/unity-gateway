@@ -115,7 +115,9 @@ native tools and normal harness model selection, without Smart Router Orchestrat
 Existing children can finish. When turned on, apply the `smart-router-orchestrator`
 skill to further work only if the session was launched with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`.
 For Claude launches, off/on also disables/restores savings tracking and its usage pane.
-Savings accounting is enabled by default for supported smart-routed sessions. Presets include
+Savings accounting runs while routing is on in supported sessions; there is no separate
+savings-only opt-out. Historical `_savings_` preset names remain supported for compatibility;
+their other routing settings vary. These presets include
 `subagent_orch_savings_v0_blind_subagent_model` for blinded subagent routing with orchestration,
 `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` for the same with the routed
 reasoning effort applied on Codex (Claude's legacy hook only records it; the native

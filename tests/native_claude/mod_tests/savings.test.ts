@@ -313,6 +313,15 @@ for (const [base, link] of [['https://savings.example/', sessionLink], ['http://
   });
 }
 
+test('/smart-router usage adds the session link when accounting is unavailable', {
+  options: { ...options, savings_pricer: [], SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' },
+}, async ($, on) => {
+  on('session.id', () => ({ value: 'session' }));
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({
+    text: `A Smart Routing usage estimate is not available yet. Use /usage for Claude usage and limits.\n\n${linkLine}`,
+  });
+});
+
 test('/smart-router usage adds the session link line when the pane cannot open', {
   options: { ...options, SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' },
 }, async ($, on) => {
@@ -678,15 +687,17 @@ test('/smart-router usage never waits for pending pricing or reports the previou
   expect(cleared).not.toContain('$');
 });
 
-const disabledRoutingOptions = { ...options, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };
-test('/smart-router usage leaves routing off even with savings enabled', { options: disabledRoutingOptions }, async ($, on) => {
+const disabledRoutingOptions = { ...options, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' };
+test('/smart-router usage reports routing is off and keeps native usage', { options: disabledRoutingOptions }, async ($, on) => {
   const native = { text: 'native usage' };
   on('command.run', { command: 'usage' }, (_, e) => {
     expect(e.args).toBe('');
     return native;
   });
   const { state, row } = await savingsFixture($, on, { launchOptions: disabledRoutingOptions, expectEstimate: false });
-  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({
+    text: `Smart Routing is off for this session. Use /usage for Claude usage and limits.\n\n${linkLine}`,
+  });
   expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
   expect(state.openedPanes).toBe(0);
   expect(JSON.stringify(await row.drawn())).not.toContain('Smart Routing');
@@ -718,13 +729,14 @@ for (const change of ['command', 'session controls', 'denied close', 'expired es
     if (change === 'command') {
       await $.command.run({ command: 'smart-router', args: 'off' });
     } else {
-      // Routing OFF wins even if the optional savings flag remains ON.
+      // A saved routing OFF applies without changing the launch environment.
       state.controls = { ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };
     }
     await clock.advance(1000);
     expect(state.closedPanes).toBeGreaterThan(0);
     expect(JSON.stringify(await row.drawn())).not.toContain('Smart Routing');
-    expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+    expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text)
+      .toBe('Smart Routing is off for this session. Use /usage for Claude usage and limits.');
     expect(state.prices).toBe(prices);
     expect(state.writes).toBe(writes);
     expect(state.logs).toEqual([]);
@@ -1365,6 +1377,7 @@ test('native routing toggles preserve accounting and rollback', { options }, asy
     expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(action === 'on' ? '1' : '0');
     expect(env.ENABLE_SMART_ROUTER_ORCHESTRATOR).toBe(action === 'on' ? '1' : '0');
     if (action === 'off') {
+      // With no saved override, the live routing environment still keeps accounting off.
       state.controls = {};
       await clock.advance(1000);
       const rendered = JSON.stringify(await banner.drawn());
@@ -1815,6 +1828,14 @@ for (const model of ['claude-sonnet-4-6', 'claude-haiku-4-5']) {
     expect(entries.find((entry: any) => entry.served === model).usage.input_tokens).toBe(model === 'claude-sonnet-4-6' ? 101 : 1);
   });
 }
+
+test('drawing without an estimate does not read session controls', { options }, async ($, on) => {
+  const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true, expectEstimate: false });
+  await clock.advance(1);
+  const reads = state.controlReads;
+  expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+  expect(state.controlReads).toBe(reads);
+});
 
 test('the usage report leaves routing confirmations and warnings in the native band', { options }, async ($, on) => {
   const { state, clock, row, banner } = await savingsFixture($, on);

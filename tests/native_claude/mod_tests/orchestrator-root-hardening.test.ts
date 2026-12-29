@@ -62,12 +62,7 @@ test('a launch without orchestration instructions records nothing', async () => 
   const capture = ((event: string, filter: any, handler: any) => {
     if (event === 'session.append' && filter?.door === 'command') hooks.push(handler);
   }) as any;
-  const baseline: any[] = [];
-  register(((event: string, filter: any, handler: any) => {
-    if (event === 'session.append' && filter?.door === 'command') baseline.push(handler);
-  }) as any, {});
   register(capture, {});
-  expect(hooks.length).toBe(baseline.length);
   expect(hooks.length).toBeGreaterThan(0);
   const runs: { argv: readonly string[]; stdin: unknown }[] = [];
   const engine = {

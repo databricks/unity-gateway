@@ -37,7 +37,7 @@ plain footer.
 Savings appear as `est. saved $… (…% vs main model)` in the footer in green, or
 `est. extra cost $… (…% vs main model)` in yellow.
 Select `subagent_auto_savings_v0` explicitly to enable Auto. Savings accounting
-is enabled by default in interactive smart-routed Codex sessions.
+runs while routing is on in interactive Codex sessions; there is no separate savings opt-out.
 The row wraps at the terminal width and gives routing warnings priority.
 
 Use `$smart-router usage` to see actual and baseline estimated costs, savings or
