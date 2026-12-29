@@ -224,6 +224,7 @@ def test_a_program_a_test_starts_finds_a_sudo_that_fails():
 def test_a_machine_wide_change_fails_on_windows(tmp_path):
     changes = [
         "Path(os.environ['ProgramFiles'], 'ClaudeCode', 'ug-test.json').write_text('test')",
+        "Path(os.environ['ProgramW6432'], 'ClaudeCode', 'ug-test.json').write_text('test')",
         "Path(os.environ['ProgramData'], 'UnityGateway', 'ug-test.json').write_text('test')",
     ]
 

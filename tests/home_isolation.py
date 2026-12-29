@@ -55,9 +55,11 @@ _MACOS_MACHINE_FOLDERS = tuple(
     f"/Library/Application Support/{name}"
     for name in ("Claude", "ClaudeCode", "GitHubCopilot", "kilo", "opencode", "UnityGateway")
 )
+_PROGRAM_FOLDERS = ("Claude", "ClaudeCode", "GitHubCopilot", "UnityGateway")
 # The same on Windows: the environment variable and the folders in it.
 _WINDOWS_MACHINE_FOLDERS = {
-    "ProgramFiles": ("Claude", "ClaudeCode", "GitHubCopilot", "UnityGateway"),
+    "ProgramFiles": _PROGRAM_FOLDERS,
+    "ProgramW6432": _PROGRAM_FOLDERS,  # What ug uses. It differs only in a 32-bit Python.
     "ProgramData": ("kilo", "OpenAI", "opencode", "UnityGateway"),
 }
 # pytest options whose value can name the live suite without running it.
