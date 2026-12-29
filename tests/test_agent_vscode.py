@@ -885,6 +885,18 @@ class TestCopilotModels:
             _printed(capsys)
         )
 
+    def test_a_gemini_model_discovery_found_comes_last_on_the_anthropic_route(self, code):
+        state = self._state()
+        state[copilot.CATALOG_STATE_KEY]["models"].insert(0, "system.ai.gemini-3-6-flash")
+
+        assert vscode.configure(state)
+
+        assert [(model["id"], model["api"]) for model in code.config["models"]] == [
+            (self.SONNET, "anthropic"),
+            (self.GPT, "responses"),
+            ("system.ai.gemini-3-6-flash", "anthropic"),
+        ]
+
     def test_a_traced_workspace_gets_one_trace_receiver_across_configures(self, code):
         state = self._state(copilot_otel_tracing=True)
 
