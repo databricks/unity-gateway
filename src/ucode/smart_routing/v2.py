@@ -1589,10 +1589,12 @@ def _route_claude_subagent(
                 payload, available_models, agent=AGENT_CLAUDE
             ), True
 
+        # The gate is read first: a lookup that uses the whole budget leaves none for it.
+        gate_enabled()
         found = routing.run_within(deadline, existing_pick)
         if found is None:
             # A lookup that misses the budget is a fail-closed miss, not an empty catalog.
-            return complete(_refusal(failure_reason(), hook_output), refusal=True)
+            return complete(gated_refusal(), refusal=True)
         preselected, explorer_root_fallback = found
         if preselected is None:
             if hook_output:

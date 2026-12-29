@@ -6975,8 +6975,38 @@ def test_revision_empty_catalog_lookup_timeout_denies(monkeypatch, tmp_path, hoo
         hook_output=hook_output,
         deadline=time.monotonic() - 1,
     )
+    # No budget is left to confirm the gate, so the hook denies nothing; a guarded mod still
+    # denies the spawn itself on the empty reply.
+    assert result is None
+
+
+@pytest.mark.parametrize("hook_output", [False, True])
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_revision_empty_catalog_lookup_timeout_uses_the_gate(
+    monkeypatch, tmp_path, confirmed, hook_output
+):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    if not confirmed:
+        (tmp_path / "session.env").write_text(
+            json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "invalid"}), encoding="utf-8"
+        )
+
+    def stalled_lookup(*_args, **_kwargs):
+        time.sleep(2)
+
+    monkeypatch.setattr(orchestrator, "pinned_pick", stalled_lookup)
+    result = _revision_route(
+        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        available_models=[],
+        hook_output=hook_output,
+        deadline=time.monotonic() + 1,
+    )
+    # Only confirmed controls deny; the mod's deny carries the gate marker it strips.
     reason = orchestrator.ROUTER_SPAWN_FAILURE_REASON
-    assert result == (orchestrator.deny_output(reason) if hook_output else {"deny": reason})
+    expected = (
+        orchestrator.deny_output(reason) if hook_output else {"deny": reason, "gate": "fail_closed"}
+    )
+    assert result == (expected if confirmed else None)
 
 
 def test_revision_empty_catalog_preserves_existing_pinned_pick(monkeypatch, tmp_path):
