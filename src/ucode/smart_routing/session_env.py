@@ -230,21 +230,30 @@ def record_session_revision(name: str, *, env: Mapping[str, str] | None = None) 
         pass
 
 
-def revision_state(env: Mapping[str, str] | None = None) -> tuple[str | None, str]:
-    """The launch's recorded revision and the revision this session runs.
+def recorded_session_revision() -> str | None:
+    """The launch's recorded revision; None when its record is missing, empty, or unreadable."""
+    try:
+        return _read_record(revision_record_path(session_env_path())).strip() or None
+    except (RuntimeError, OSError, UnicodeError):
+        return None
 
-    The recorded revision is None when its record is missing, empty or unreadable. One record read
-    serves both values, so a spawn reads the record once.
+
+def session_revision(env: Mapping[str, str] | None = None) -> str:
+    """The revision this session runs.
+
+    The launch's record beside the controls comes first; a live selector is
+    visible only before the launch consumes it; the launch's scoped context
+    (``selected_version``) covers the window after the consume and before the
+    record exists. Hook subprocesses see none of those, so the record is theirs.
     """
     source = os.environ if env is None else env
-    recorded: str | None = None
     try:
         path = session_env_path(source)
-        recorded = _read_record(revision_record_path(path)).strip() or None
+        recorded = _read_record(revision_record_path(path)).strip()
+        if recorded:
+            return recorded
     except (RuntimeError, OSError, UnicodeError):
-        recorded = None
-    if recorded is not None:
-        return recorded, recorded
+        pass
     from ucode.smart_routing.config import (
         SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
         scoped_version,
@@ -256,12 +265,7 @@ def revision_state(env: Mapping[str, str] | None = None) -> tuple[str | None, st
     # read without the process environment, so an ambient selector it never
     # chose cannot grant capabilities.
     selector = source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
-    return None, selector or (selected_version() if env is None else scoped_version())
-
-
-def session_revision(env: Mapping[str, str] | None = None) -> str:
-    """The revision this session runs; see ``revision_state``."""
-    return revision_state(env)[1]
+    return selector or (selected_version() if env is None else scoped_version())
 
 
 def session_env_path(env: Mapping[str, str] | None = None) -> Path:
