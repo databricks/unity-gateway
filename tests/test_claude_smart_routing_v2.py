@@ -6880,13 +6880,13 @@ def test_revision_slow_post_pick_is_denied_with_marked_audit(
     )
     assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON, "gate": "fail_closed"}
     rows = session_log.read_decisions("claude", "slow")
+    # A denied spawn never writes a decision record a later child could reconcile to.
+    assert not decisions.exists()
     if audit_decision:
-        # The paid router call stays in the audit, marked as discarded.
-        records = [json.loads(row) for row in decisions.read_text().splitlines()]
-        assert len(records) == 1 and records[0]["rationale"].startswith("(discarded:")
+        # The paid router call stays in the session log, marked as discarded.
         assert len(rows) == 1 and rows[0]["rationale"].startswith("(discarded:")
     else:
-        assert not decisions.exists() and rows == []
+        assert rows == []
 
 
 @pytest.mark.parametrize("revision", ["", config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3])
@@ -7156,11 +7156,11 @@ def test_revision_timeout_keeps_spawn_with_marked_audit(
     finally:
         release.set()
     assert result is None
+    assert record is None
     if audit_decision:
-        assert record is not None and record["rationale"].startswith("(discarded:")
         assert len(rows) == 1 and rows[0]["rationale"].startswith("(discarded:")
     else:
-        assert record is None and rows == []
+        assert rows == []
 
 
 @pytest.mark.parametrize("slow", [False, True])
@@ -7550,7 +7550,7 @@ def test_timeout_audit_cannot_hold_the_spawn(monkeypatch, tmp_path):
         release_audit.wait(5)
 
     monkeypatch.setattr(v2, "request_claude_routing_decision", selection)
-    monkeypatch.setattr(routing, "write_decision_record", audit)
+    monkeypatch.setattr(session_log, "append_decision", audit)
 
     def route():
         try:
@@ -7580,7 +7580,7 @@ def test_timeout_audit_cannot_hold_the_spawn(monkeypatch, tmp_path):
 
 def test_pick_past_deadline_still_writes_discarded_row(monkeypatch, tmp_path):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    records = []
+    records, rows = [], []
     deadline = time.monotonic() + 0.3
 
     def late_selection(*_args, **_kwargs):
@@ -7593,16 +7593,17 @@ def test_pick_past_deadline_still_writes_discarded_row(monkeypatch, tmp_path):
     monkeypatch.setattr(v2, "request_claude_routing_decision", late_selection)
     monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(orchestrator, "record_owner_pick", late_pick)
-    monkeypatch.setattr(
-        routing, "write_decision_record", lambda _path, _payload, _task, logged, _model: records.append(logged)
-    )
+    monkeypatch.setattr(routing, "write_decision_record", lambda *args, **_kw: records.append(args))
+    monkeypatch.setattr(session_log, "append_decision", lambda *args, **_kw: rows.append(args[3]))
     result = _revision_route(
         {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
         audit_decision=True,
         deadline=deadline,
     )
     assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON, "gate": "fail_closed"}
-    assert len(records) == 1 and records[0].rationale.startswith("(discarded: past spawn budget)")
+    # The denied pick is logged for the session but leaves no record a later child can claim.
+    assert records == []
+    assert len(rows) == 1 and rows[0].rationale.startswith("(discarded: past spawn budget)")
 
 
 def test_on_time_pick_with_stalled_audit_does_not_hold_spawn(monkeypatch, tmp_path):
