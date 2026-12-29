@@ -1,4 +1,5 @@
 {
+  "provider_api": "messages",
   "command": ["ug", "claude", "--workspace", "{workspace}", "--model", "{model}", "--", "-p", "{prompt}", "--allowedTools", "Read,Edit,Write,Bash", "--output-format", "json"],
   "env": {"DISABLE_AUTOUPDATER": "1"},
   "answers": [{"where": {"type": "result", "is_error": false}, "text": "result"}],
