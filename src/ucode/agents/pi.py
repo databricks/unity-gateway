@@ -17,6 +17,10 @@ Pi refuses a plain model name that isn't registered, so a live model named with
 `--model` is added for that launch (`_named_model_provider`). The picker otherwise
 keeps one Claude model per family.
 
+A Model Provider Service launch (`--provider`) registers only that service's models,
+in the same providers but on its own URLs and with its routing header: the gateway
+refuses `/ai-gateway/mlflow/v1` for these services.
+
 Per-provider `compat` flags work around fields the gateway translators reject:
 
 - claude: `supportsEagerToolInputStreaming: false` — the Anthropic translator
@@ -41,6 +45,7 @@ import re
 import shlex
 import signal
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ucode import metrics
 from ucode.config_io import (
@@ -83,6 +88,9 @@ from ucode.workspace import workspace_headers
 from .args import LaunchOptions, explicit_model_arg_value
 from .opencode_family import parse_version
 from .request_tags import request_tags_header_value
+
+if TYPE_CHECKING:
+    from .provider_models import ProviderModels
 
 PI_UCODE_HOME = APP_DIR / "pi-home"
 PI_CONFIG_DIR = PI_UCODE_HOME / ".pi" / "agent"
@@ -147,6 +155,7 @@ def _resolve_model_selector(
     claude_models: dict[str, str],
     codex_models: list[str],
     gemini_models: list[str],
+    chat_models: list[str] | None = None,
 ) -> str:
     """Return a Pi model selector in `<provider>/<model>` form when possible."""
     for name in PROVIDER_NAMES:
@@ -158,6 +167,8 @@ def _resolve_model_selector(
         return f"databricks-openai/{model}"
     if model in gemini_models:
         return f"databricks-gemini/{model}"
+    if model in (chat_models or []):
+        return f"databricks-chat/{model}"
     return model
 
 
@@ -183,11 +194,13 @@ def render_overlay(
     codex_models: list[str],
     gemini_models: list[str],
     chat_models: list[str] | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for Pi's private agent config.
 
     ``api_key`` is a pi config value, not necessarily a literal bearer: see
-    ``build_pi_api_key`` for the `!command` form every provider gets."""
+    ``build_pi_api_key`` for the `!command` form every provider gets.
+    ``extra_headers`` go on every provider."""
     providers: dict = {}
     keys: list[list[str]] = [["model"]]
     # Pi expands header values that match an env var name. Our UA contains
@@ -201,6 +214,7 @@ def render_overlay(
     gateway_url = next(iter(pi_base_urls.values()), None)
     if gateway_url:
         ua_headers.update(workspace_headers(gateway_url))
+    ua_headers.update(extra_headers or {})
 
     claude_ids = list(dict.fromkeys(claude_models.values()))
     if claude_ids:
@@ -347,17 +361,40 @@ def prepare_config_revert() -> None:
         )
 
 
-def write_tool_config(
-    state: dict,
-    model: str,
-    token: str | None = None,
-    *,
-    named_model: str | None = None,
-) -> tuple[dict, str]:
-    """Write Pi's config for a launch on ``model``. ``named_model`` is the user's own ``--model``."""
-    backup_existing_file(PI_CONFIG_PATH, PI_BACKUP_PATH, has_ug_entries=_has_ug_entries)
-    if token is None:
-        token = get_databricks_token(state["workspace"], state_cli_profile(state))
+def _provider_service_selector(provider_models: ProviderModels) -> str:
+    """The ``<provider>/<model>`` name of the service's start model.
+
+    Pi has built-in providers that list some of the same ids, so a plain id could pick theirs."""
+    return _resolve_model_selector(
+        provider_models.start,
+        {model: model for model in provider_models.messages},
+        list(provider_models.responses),
+        [],
+        list(provider_models.chat),
+    )
+
+
+def _provider_service_overlay(
+    state: dict, provider_models: ProviderModels
+) -> tuple[dict, list[list[str]]]:
+    """Pi's config for a Model Provider Service: its models only, none of the workspace's."""
+    urls = provider_models.base_urls
+    return render_overlay(
+        _provider_service_selector(provider_models),
+        build_pi_api_key(state),
+        {"claude": urls["messages"], "openai": urls["responses"], "chat": urls["chat"]},
+        {model: model for model in provider_models.messages},
+        list(provider_models.responses),
+        [],
+        list(provider_models.chat),
+        extra_headers=provider_models.headers,
+    )
+
+
+def _workspace_overlay(
+    state: dict, model: str, token: str, named_model: str | None
+) -> tuple[dict, list[list[str]]]:
+    """Pi's config for the workspace's own models, or its admin's list."""
     pi_base_urls = state.get("base_urls", {}).get("pi") or build_pi_base_urls(state["workspace"])
     managed_families = _managed_model_families(state)
     claude_models, codex_models, gemini_models = managed_families or (
@@ -390,7 +427,7 @@ def write_tool_config(
             gemini_models = [*gemini_models, named]
         elif provider == "chat":
             chat_models = [named]
-    overlay, managed_keys = render_overlay(
+    return render_overlay(
         model,
         build_pi_api_key(state),
         pi_base_urls,
@@ -399,6 +436,27 @@ def write_tool_config(
         gemini_models,
         chat_models,
     )
+
+
+def write_tool_config(
+    state: dict,
+    model: str,
+    token: str | None = None,
+    *,
+    named_model: str | None = None,
+    provider_models: ProviderModels | None = None,
+) -> tuple[dict, str]:
+    """Write Pi's config for a launch on ``model``. ``named_model`` is the user's own ``--model``.
+
+    With ``provider_models``, the config holds only that Model Provider Service's models and starts
+    on its ``start`` model instead."""
+    backup_existing_file(PI_CONFIG_PATH, PI_BACKUP_PATH, has_ug_entries=_has_ug_entries)
+    if token is None:
+        token = get_databricks_token(state["workspace"], state_cli_profile(state))
+    if provider_models is not None:
+        overlay, managed_keys = _provider_service_overlay(state, provider_models)
+    else:
+        overlay, managed_keys = _workspace_overlay(state, model, token, named_model)
     existing = read_jsonc_safe(PI_CONFIG_PATH)
     providers = existing.get("providers")
     if isinstance(providers, dict):
@@ -478,12 +536,43 @@ def default_model(state: dict) -> str | None:
     return next(iter([*claude_models.values(), *(state.get("oss_models") or [])]), None)
 
 
-def _configure_launch(state: dict, named_model: str | None = None) -> str:
-    model = default_model(state)
+def _configure_launch(
+    state: dict,
+    named_model: str | None = None,
+    provider_models: ProviderModels | None = None,
+) -> str:
+    model = provider_models.start if provider_models else default_model(state)
     if not model:
         raise RuntimeError("No Pi model is available on this workspace.")
-    _, token = write_tool_config(state, model, named_model=named_model)
+    _, token = write_tool_config(
+        state, model, named_model=named_model, provider_models=provider_models
+    )
     return token
+
+
+def _select_provider_service_model(
+    tool_args: list[str], provider_models: ProviderModels
+) -> list[str]:
+    """``tool_args`` with ``--model`` naming the service's model by its full selector."""
+    selector = _provider_service_selector(provider_models)
+
+    def full_name(value: str) -> str:
+        # What follows the id is a thinking level, as in `model:high`; ids can hold colons too.
+        _, found, level = value.rpartition(provider_models.start)
+        return selector + level if found else selector
+
+    rewritten: list[str] = []
+    args = iter(tool_args)
+    for arg in args:
+        if arg == "--":
+            return [*rewritten, arg, *args]
+        if arg == "--model" and (value := next(args, None)) is not None:
+            rewritten += [arg, value if value.startswith("-") else full_name(value)]
+        elif arg.startswith("--model="):
+            rewritten += ["--model", full_name(arg.partition("=")[2])]
+        else:
+            rewritten.append(arg)
+    return rewritten
 
 
 def build_runtime_env(token: str) -> dict[str, str]:
@@ -497,7 +586,10 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     """Launch Pi; it re-resolves its apiKey command per request, so no refresher."""
     if warning := outdated_version_warning():
         print_warning_err(warning)  # Pi's own output owns stdout in print and JSON modes.
-    token = _configure_launch(state, explicit_model_arg_value(tool_args))
+    provider_models = options.provider_models
+    token = _configure_launch(state, explicit_model_arg_value(tool_args), provider_models)
+    if provider_models:
+        tool_args = _select_provider_service_model(tool_args, provider_models)
     env = build_runtime_env(token)
 
     metrics.agent_handoff()
