@@ -8,7 +8,9 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -959,6 +961,60 @@ def test_harness_workflow_is_manual_and_names_its_run(harness):
     assert "inputs.request_id" in workflow.split("\non:\n", 1)[0]
     assert "uses: ./.github/workflows/model-compatibility.yml" in workflow
     assert f"harness: {harness}\n" in workflow
+
+
+def installed_package(tmp_path, package, version):
+    """Run the shared job's install step with stub commands: (exit code, what npm was asked for)."""
+    workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
+    step = workflow.split("      - name: Install ug and the agent\n", 1)[1]
+    script = step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
+    script = textwrap.dedent(script)
+    for name, body in {"uv": "", "kilo": "", "npm": 'echo "$3" > "$NPM_LOG"'}.items():
+        stub = tmp_path / name
+        stub.write_text(f"#!/bin/sh\n{body}\n")
+        stub.chmod(0o755)
+    log = tmp_path / "npm.log"
+    env = {
+        "PATH": f"{tmp_path}:/usr/bin:/bin",
+        "GITHUB_PATH": str(tmp_path / "path"),
+        "NPM_LOG": str(log),
+        "HARNESS": "kilo",
+        "AGENT_PACKAGE": package,
+        "AGENT_VERSION": version,
+    }
+    code = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True).returncode
+    return code, log.read_text().strip() if log.exists() else None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the job runs on Linux")
+@pytest.mark.parametrize(
+    ("package", "version", "expected"),
+    [
+        ("@kilocode/cli@7", "", "@kilocode/cli@7"),
+        ("@kilocode/cli@7", "7.10.0", "@kilocode/cli@7.10.0"),
+        ("opencode-ai@1", "1.19.5", "opencode-ai@1.19.5"),
+    ],
+)
+def test_a_run_can_ask_for_an_exact_agent_version(tmp_path, package, version, expected):
+    assert installed_package(tmp_path, package, version) == (0, expected)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the job runs on Linux")
+@pytest.mark.parametrize(
+    "version", ["latest", "npm:other@1.0.0", "1.2.3; true", "https://a.example/x"]
+)
+def test_anything_but_an_exact_version_installs_nothing(tmp_path, version):
+    assert installed_package(tmp_path, "@kilocode/cli@7", version) == (1, None)
+
+
+@pytest.mark.parametrize("harness", sorted(set(run.HARNESSES) - {"antigravity"}))
+def test_npm_agents_pass_the_requested_version_on(harness):
+    workflow = (ROOT / f".github/workflows/{harness}-model-compatibility.yml").read_text()
+
+    trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+
+    assert re.search(r"(?m)^      version:\n(        .+\n)*?        default: ''$", trigger)
+    assert "      version: ${{ inputs.version }}\n" in workflow
 
 
 def test_runs_of_one_harness_queue_without_cancelling_each_other():

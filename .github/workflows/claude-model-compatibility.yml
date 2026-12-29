@@ -12,6 +12,9 @@ on:
       request_id:
         description: Your own ID for this run, shown in its name (public)
         default: ''
+      version:
+        description: Exact agent version to test, such as 1.2.3. Empty tests the newest
+        default: ''
 
 permissions:
   contents: read
@@ -23,6 +26,7 @@ jobs:
     with:
       harness: claude
       package: '@anthropic-ai/claude-code@latest'
+      version: ${{ inputs.version }}
     secrets:
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
