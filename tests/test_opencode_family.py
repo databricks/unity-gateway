@@ -208,14 +208,13 @@ class TestDiscoveredClaudeModels:
     NEWEST = {"opus": "system.ai.claude-opus-5-5", "sonnet": "system.ai.claude-sonnet-4-6"}
 
     def _anthropic(self, ids: list[str]) -> list[str]:
-        return opencode_family.discovered_models(self.NEWEST, [], [], [], listed=ids)[
-            "anthropic"
-        ]
+        return opencode_family.discovered_models(self.NEWEST, [], [], [], listed=ids)["anthropic"]
 
     def test_older_models_follow_the_newest_of_each_family(self):
         ids = [
             "system.ai.claude-sonnet-4-5",
             "system.ai.claude-sonnet-4-6",
+            "system.ai.claude-opus-4-1",
             "system.ai.claude-opus-4-8",
             "system.ai.claude-opus-5-5",
             "system.ai.gpt-5",
@@ -225,6 +224,7 @@ class TestDiscoveredClaudeModels:
             "system.ai.claude-opus-5-5",
             "system.ai.claude-sonnet-4-6",
             "system.ai.claude-opus-4-8",
+            "system.ai.claude-opus-4-1",
             "system.ai.claude-sonnet-4-5",
         ]
 
@@ -232,11 +232,11 @@ class TestDiscoveredClaudeModels:
         "older",
         [
             "system.ai.claude-sonnet-4",
-            "system.ai.claude-opus-4-1",
+            "system.ai.claude-opus-4",
             "system.ai.claude-sonnet-4-20250514",
         ],
     )
-    def test_models_before_4_5_are_not_added(self, older):
+    def test_models_before_4_1_are_not_added(self, older):
         assert self._anthropic([older]) == list(self.NEWEST.values())
 
     def test_no_claude_families_means_no_claude_models(self):
@@ -246,3 +246,19 @@ class TestDiscoveredClaudeModels:
             )
             == {}
         )
+
+    @pytest.mark.parametrize(
+        "settings", [opencode._SETTINGS, kilo._SETTINGS], ids=["opencode", "kilo"]
+    )
+    def test_an_older_model_can_be_launched_and_never_becomes_the_default(self, settings):
+        older = "system.ai.claude-opus-4-8"
+        state = {
+            "opencode_models": opencode_family.discovered_models(
+                self.NEWEST, [], [], [], listed=[older, *self.NEWEST.values()]
+            )
+        }
+
+        launched = opencode_family.resolve_explicit_model(settings, older, state)
+
+        assert launched == f"databricks-anthropic/{older}"
+        assert opencode_family.default_model(settings, state) == self.NEWEST["opus"]

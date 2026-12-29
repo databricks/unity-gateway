@@ -319,11 +319,12 @@ _CLAUDE_VERSION = re.compile(
 def _older_claude_models(newest: list[str], listed: Sequence[str]) -> list[str]:
     """The listed Claude models beyond each family's newest that can still call tools.
 
-    Models before 4.5 refuse tool calls through the gateway, so they are left out."""
+    Opus 4.1 is the oldest known to complete tool calls in these agents, so models before 4.1 are
+    left out."""
 
     def supported(model: str) -> bool:
         match = _CLAUDE_VERSION.search(model)
-        return match is not None and (int(match[1]), int(match[2] or 0)) >= (4, 5)
+        return match is not None and (int(match[1]), int(match[2] or 0)) >= (4, 1)
 
     return sorted(
         (m for m in listed if m not in newest and supported(m)), key=model_version_sort_key
