@@ -15,6 +15,19 @@ on:
       version:
         description: Exact agent version to test, such as 1.2.3. Empty tests the newest
         default: ''
+      provider:
+        description: Who serves the models. `external` is every provider except Databricks
+        type: choice
+        default: databricks
+        options:
+          - databricks
+          - external
+          - anthropic
+          - openai
+          - azure_openai
+          - microsoft_foundry
+          - bedrock_runtime
+          - bedrock_mantle
 
 permissions:
   contents: read
@@ -27,6 +40,7 @@ jobs:
       harness: pi
       package: '@earendil-works/pi-coding-agent@latest'
       version: ${{ inputs.version }}
+      provider: ${{ inputs.provider }}
     secrets:
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
