@@ -86,6 +86,11 @@ Reuse complete instructions already received and recover only missing portions.
 Brief each owner on the caller's deliverables, context, authority, role constraints,
 acceptance criteria, and established evidence. Preserve the caller's scope without
 adding optional inventories, background surveys, or speculative requirements.
+For a quick or approximate question, preserve that depth and urgency in the brief:
+seek the smallest useful sourced answer and state its coverage and uncertainty.
+Do not add broader time windows, regional breakdowns or a long research budget
+unless needed to answer the question. Deliver that answer before offering optional
+deeper research. Explicit completeness and correctness requirements still apply.
 For a discovery assignment, turn those acceptance criteria into a finite obligation
 map before spawning: each obligation has a source or evidence target and a
 completion condition. If the request uses open-ended terms such as "thorough",
