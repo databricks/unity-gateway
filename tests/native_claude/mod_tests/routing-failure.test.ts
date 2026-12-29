@@ -123,7 +123,7 @@ for (const during of ['readTask', 'the record clock read'] as const) test(`a cut
   let cutoff = () => {}, reads = -Infinity, child: any = {}; const hook = toolHook(), id = `cutoff-${during}`;
   const engine = { ...baseEngine(), env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
     fs: { read: async (path: string) => path.includes('orchestrator-task-') ? (cutoff(), 'inspect') : '{}', exists: async () => true },
-    process: { run: async () => { reads = 0; return { ...PICK, stdout: JSON.stringify({ model: 'sonnet', rationale: '', ...(during === 'readTask' ? { prompt: 'brief' } : {}) }) }; } },
+    process: { run: async () => { reads = 0; return { ...PICK, stdout: JSON.stringify({ model: 'sonnet', rationale: '', gate_verified: true, ...(during === 'readTask' ? { prompt: 'brief' } : {}) }) }; } },
     clock: { now: () => { if (++reads === 2 && during !== 'readTask') cutoff(); return 0; }, every: () => ({ cancel() {} }), after: (ms: number, fire: () => void) => { if (ms === routingModule.SPAWN_ROUTE_BUDGET_MS) cutoff = fire; return { cancel() {} }; } },
   };
   expect(await hook(engine, { tool: 'Agent', tool_use_id: id, prompt: 'inspect' }, async () => ({ result: 'launched' }))).toEqual({ deny: incident.router_reason });
@@ -363,8 +363,9 @@ for (const [failure, run] of [['stalls', () => new Promise(() => {})], ['crashes
 }
 
 const PICK = { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' };
+const parityPick = (hookGuards: boolean) => hookGuards ? { ...PICK, stdout: JSON.stringify({ model: 'sonnet', rationale: '', gate_verified: true }) } : PICK;
 const parityReplies: Record<string, [number, (hookGuards: boolean) => typeof PICK]> = {
-  pick_on_time: [0, () => PICK], pick_late: [1, () => PICK], pick_just_in_time: [-1, () => PICK],
+  pick_on_time: [0, parityPick], pick_late: [1, parityPick], pick_just_in_time: [-1, parityPick],
   timeout: [0, () => { throw new Error('hook timed out'); }],
   // A guarded router failure reaches the mod as the hook's gated denial, marker included.
   http_503: [0, hookGuards => ({ exitCode: 0, stdout: hookGuards ? JSON.stringify({ deny: incident.router_reason, fail_closed: true }) : '', stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' })],
@@ -408,6 +409,16 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
   }
 }
 
+test('an unmarked late pick falls back when Python could not verify the revision', async () => {
+  let now = 0;
+  const engine = { ...baseEngine(),
+    process: { run: async () => { now = routingModule.SPAWN_ROUTE_BUDGET_MS + 1; return PICK; } },
+    clock: { now: () => now, every: () => ({ cancel() {} }), after: () => ({ cancel() {} }) },
+  };
+  expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'late-unverified', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ result: 'launched' });
+});
+
 test('a verified mod whose hook answers empty keeps the spawn: the hook never routed', async () => {
   // The hook's controls read saw OFF after the mod's ON: it returns nothing, and no router failure is reported.
   const logs: string[] = [];
@@ -440,7 +451,7 @@ test('a verdict the hook rejected for an unknown revision record takes main fall
   expect(guarded.logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(false);
 });
 
-test('a stalled hook at the guard cutoff falls back without denying', async () => {
+test('a stalled guarded hook at the cutoff denies the spawn', async () => {
   let fire = () => {};
   const logs: string[] = [];
   const engine = { ...baseEngine(),
@@ -449,8 +460,8 @@ test('a stalled hook at the guard cutoff falls back without denying', async () =
     ui: { invalidate() {}, log: (text: string) => logs.push(text) },
   };
   expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'stalled-guard', prompt: 'inspect' }, async () => ({ result: 'launched' })))
-    .toEqual({ result: 'launched' });
-  expect(logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(false);
+    .toEqual({ deny: incident.router_reason });
+  expect(logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(true);
 });
 
 // The empty catalog routes nothing after its revision read stalls past the budget, so the hook leaves a

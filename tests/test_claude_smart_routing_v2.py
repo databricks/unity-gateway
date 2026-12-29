@@ -7732,6 +7732,25 @@ def test_revision_unaudited_on_time_pick_survives_a_late_return(monkeypatch, tmp
     assert result is not None and result["model"] == "model"
 
 
+@pytest.mark.parametrize("recorded", [True, False])
+def test_mod_pick_marks_only_verified_revision(monkeypatch, tmp_path, recorded):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    if not recorded:
+        session_env.revision_record_path(tmp_path / "session.env").unlink()
+    monkeypatch.setattr(
+        v2,
+        "request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
+    )
+    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(orchestrator, "record_owner_pick", lambda *_args, **_kwargs: None)
+    result = _revision_route(
+        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}, "_guarded": True}
+    )
+    assert result["model"] == "model"
+    assert result.get("gate_verified") is (True if recorded else None)
+
+
 @pytest.mark.parametrize("state", ["missing", "empty", "unreadable"])
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
 def test_forged_verdict_without_a_revision_record_matches_main(monkeypatch, tmp_path, event, state):
