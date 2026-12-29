@@ -58,15 +58,6 @@ def format_ide_version(version: tuple[int, ...]) -> str:
     return ".".join(str(part) for part in version)
 
 
-def _is_remote_cli_shim(path: Path) -> bool:
-    """True when ``path`` points into a remote-SSH Cursor server rather than a desktop IDE."""
-    try:
-        parts = set(path.parts) | set(path.resolve().parts)
-    except OSError:
-        parts = set(path.parts)
-    return ".cursor-server" in parts and "remote-cli" in parts
-
-
 def find_cursor_ide_binary(*, home: Path | None = None) -> Path | None:
     """Locate the installed Cursor desktop application binary, or ``None`` if absent."""
     override = os.environ.get(CURSOR_IDE_BIN_ENV, "").strip()
@@ -90,9 +81,7 @@ def find_cursor_ide_binary(*, home: Path | None = None) -> Path | None:
             candidates.append(Path(found))
     else:
         if found := shutil.which("cursor"):
-            candidate = Path(found)
-            if not _is_remote_cli_shim(candidate):
-                candidates.append(candidate)
+            candidates.append(Path(found))
         candidates.extend(
             [
                 Path("/usr/share/cursor/cursor"),
@@ -132,7 +121,7 @@ def _version_from_macos_plist(binary: Path) -> tuple[int, ...] | None:
     return _version_from_package_json(contents_dir / "Resources" / "app" / "package.json")
 
 
-def cursor_ide_version(binary: Path, *, timeout: float = 10) -> tuple[int, ...] | None:
+def cursor_ide_version(binary: Path) -> tuple[int, ...] | None:
     """Detect the installed Cursor IDE version without launching the GUI when possible."""
     if sys.platform == "darwin":
         if parsed := _version_from_macos_plist(binary):
@@ -152,7 +141,7 @@ def cursor_ide_version(binary: Path, *, timeout: float = 10) -> tuple[int, ...] 
             check=False,
             capture_output=True,
             text=True,
-            timeout=timeout,
+            timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None

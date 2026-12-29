@@ -64,9 +64,7 @@ def format_cli_version(version: tuple[int, int, int]) -> str:
     return f"{version[0]:04d}.{version[1]:02d}.{version[2]:02d}"
 
 
-def cursor_cli_version(
-    binary: str | None = None, *, timeout: float = 10
-) -> tuple[int, int, int] | None:
+def cursor_cli_version(binary: str | None = None) -> tuple[int, int, int] | None:
     """Return the installed ``cursor-agent`` date version, or ``None`` if unavailable."""
     cmd = binary or shutil.which(CURSOR_BINARY) or CURSOR_BINARY
     try:
@@ -75,7 +73,7 @@ def cursor_cli_version(
             check=False,
             capture_output=True,
             text=True,
-            timeout=timeout,
+            timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -86,7 +84,7 @@ def cursor_cli_version(
 
 def supports_cimd() -> bool:
     """Older Cursor builds ignore auth.CLIENT_ID and attempt unsupported DCR."""
-    version = cursor_cli_version(timeout=2)
+    version = cursor_cli_version()
     if version is not None:
         return version >= MINIMUM_CIMD_VERSION
     from ucode.agents.desktop import cursor_ide
@@ -94,7 +92,7 @@ def supports_cimd() -> bool:
     ide_bin = cursor_ide.find_cursor_ide_binary()
     if ide_bin is None:
         return False
-    ide_version = cursor_ide.cursor_ide_version(ide_bin, timeout=2)
+    ide_version = cursor_ide.cursor_ide_version(ide_bin)
     return ide_version is not None and ide_version[:2] >= cursor_ide.MINIMUM_GATEWAY_IDE_VERSION
 
 
