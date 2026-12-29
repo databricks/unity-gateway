@@ -6780,7 +6780,12 @@ def test_nested_spawn_hook_is_empty_when_routing_off(monkeypatch, tmp_path, even
 
 
 def _revision_route(payload, **kwargs):
-    payload = {"tool_use_id": "call-test", **payload}  # The mod applies a pick by its tool_use_id.
+    # The mod applies a pick by its tool_use_id and sends its start clock with every spawn.
+    payload = {
+        "tool_use_id": "call-test",
+        "_routing_cutoff_epoch_ms": (time.time() + 60) * 1000,
+        **payload,
+    }
     kwargs.setdefault("workspace", "https://example.com")
     kwargs.setdefault("token", "token")
     kwargs.setdefault("available_models", ["model"])
@@ -6890,6 +6895,7 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     payload = {"session_id": "parity", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
+    payload["_routing_cutoff_epoch_ms"] = (time.time() + 60) * 1000
     payload["tool_input"].update({"model": "haiku"} if outcome == "explicit_model" else {})
     payload.update({"tool_use_id": "call-parity"} if with_id else {})
     kind = _PARITY["states"][state]
@@ -7010,6 +7016,7 @@ def test_revision_empty_catalog_keeps_spawn(monkeypatch, tmp_path, caplog, hook_
     monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
     caplog.set_level("WARNING", logger="ucode.smart_routing.routing")
     payload = {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
+    payload["_routing_cutoff_epoch_ms"] = (time.time() + 60) * 1000
     expected = None if hook_output else {"routing_skip": v2.EMPTY_CATALOG_SKIP}
     assert _revision_route(payload, available_models=models, hook_output=hook_output) == expected
     event = "route-subagent" if hook_output else "route-subagent-mod"
@@ -7095,7 +7102,10 @@ def _invoke_503_hook(monkeypatch, tmp_path, event, payload):
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
 
+    calls = []
+
     def fail(request, **_kwargs):
+        calls.append(request.full_url)
         raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b"unavailable"))
 
     monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
@@ -7105,17 +7115,20 @@ def _invoke_503_hook(monkeypatch, tmp_path, event, payload):
         input=json.dumps(payload),
     )
     assert result.exit_code == 0
+    assert calls, "the spawn never reached the router"
     return result.stdout
 
 
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
-@pytest.mark.parametrize("shape", ["fork", "resume"])
+@pytest.mark.parametrize(
+    "shape",
+    [{"fork": True}, {"subagentType": "fork"}, {"subagent_type": "fork"}, {"resume": "prior-child"}],
+)
 def test_revision_root_fork_resume_503_is_not_denied(monkeypatch, tmp_path, event, shape):
     payload = _incident_spawn(_nested_spawn_incident()["http_503_spawn"])
     del payload["agent_id"]
-    payload["tool_input"]["subagent_type"] = "fork" if shape == "fork" else "general-purpose"
-    if shape == "resume":
-        payload["tool_input"]["resume"] = "prior-child"
+    payload["tool_input"]["subagent_type"] = "general-purpose"
+    payload["tool_input"].update(shape)
     if event == "route-subagent-mod":
         payload.update(_guarded=True, _routing_cutoff_epoch_ms=(time.time() + 60) * 1000)
     assert "deny" not in _invoke_503_hook(monkeypatch, tmp_path, event, payload)
