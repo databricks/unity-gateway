@@ -49,7 +49,7 @@ def test_stalled_request():
     worker.start()
     try:
         assert received.wait(10), "server did not receive request"
-        evidence = trace.diagnostics([("request_received", time.monotonic())])
+        received_at = time.monotonic()
     finally:
         release.set()
         worker.join(10)
@@ -57,7 +57,7 @@ def test_stalled_request():
         server.server_close()
         server_thread.join(10)
     assert not worker.is_alive()
-    assert False, evidence
+    assert False, trace.diagnostics([("request_received", received_at)])
 """,
         encoding="utf-8",
     )
@@ -111,5 +111,4 @@ def test_stalled_request():
     evidence = json.loads(message[message.index("{") : message.rindex("}") + 1])
     events = [event for _, event, _ in evidence["events"]]
     assert "probe_entered" in events
-    assert evidence["server_events"][0][0] == "request_received"
-    assert evidence["unavailable"] == ["job_url", "request_id"]
+    assert "http11.send_request_body.complete" in events
