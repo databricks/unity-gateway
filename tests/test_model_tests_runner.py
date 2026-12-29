@@ -1312,6 +1312,15 @@ def test_only_listed_external_names_are_published(listed):
     assert "_private" not in shown and "hidden" not in shown and "secretmodel" not in shown
 
 
+def test_a_providers_aws_role_and_account_are_not_published(listed):
+    text = "User: arn:aws:sts::123456789012:assumed-role/some-role/me in 123456789012 can't use zai.glm-5"
+
+    shown = run.scrub_external(text, WORKSPACE, TOKEN, PUBLIC)
+
+    assert "123456789012" not in shown and "some-role" not in shown
+    assert shown.endswith("can't use zai.glm-5")
+
+
 def test_external_models_are_selected_by_provider_and_exact_id(listed):
     assert run.select_external("external", "families") == run.EXTERNAL_MODELS
     assert run.select_external("openai", "all") == [LUNA]

@@ -301,6 +301,8 @@ def scrub_external(
 
     # Only whole names: a longer one that starts with a listed name isn't listed.
     text = re.sub(rf"(?<![\w.-])(?:{names})(?![\w-]|\.\w)", keep, text.replace("\0", ""))
+    # A provider's permission error can name the AWS role.
+    text = re.sub(r"\barn:aws[\w-]*:[^\s\"'<>),]+", "<arn>", text)
     text = scrub(text, workspace, token, public, private)
     text = UNLISTED_MODEL.sub("<model>", text)
     return re.sub(r"\0(\d+)\0", lambda match: kept[int(match.group(1))], text)
