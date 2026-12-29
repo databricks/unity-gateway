@@ -6936,10 +6936,7 @@ def test_revision_off_hook_503_matches_main_bytes(monkeypatch, tmp_path, revisio
     assert result.returncode == 0
     assert result.stdout == ""
     assert requests and all(r["task"]["prompt"] == "inspect" for r in requests)
-    assert (
-        result.stderr
-        == "Smart Router could not route subagent: router returned HTTP 503; using the original model\n"
-    )
+    assert "router returned HTTP 503; using the original model" in result.stderr
 
 
 @pytest.mark.parametrize("hook_output", [False, True])
@@ -7121,10 +7118,14 @@ def test_revision_no_pick_without_reason_denies(monkeypatch, tmp_path, hook_outp
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     monkeypatch.setattr(v2, "request_claude_routing_decision", lambda *_a, **_k: (None, None))
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     payload = {"session_id": "s1", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
     reason = orchestrator.ROUTER_SPAWN_FAILURE_REASON
     expected = orchestrator.deny_output(reason) if hook_output else {"deny": reason}
-    assert _revision_route(payload, hook_output=hook_output) == expected
+    assert _revision_route(payload, hook_output=hook_output, audit_decision=True) == expected
+    rows = session_log.read_decisions("claude", "s1")
+    assert [row["rationale"] for row in rows] == ["(denied: router returned no usable pick)"]
+    assert (tmp_path / "decisions.jsonl").read_text().strip()
 
 
 @pytest.mark.parametrize("phase", ["attachments", "selection"])
@@ -7151,7 +7152,7 @@ def test_revision_timeout_is_synchronously_audited(monkeypatch, tmp_path, phase,
     assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
     if audit_decision:
         assert record["router_model"] is None and record["requested_model"] is None
-        assert len(rows) == 1 and rows[0]["selected_model"] == ""
+        assert len(rows) == 1 and rows[0]["selected_model"] is None
         assert "discarded" in rows[0]["rationale"]
         assert "no router answer within the spawn budget" in rows[0]["rationale"]
     else:

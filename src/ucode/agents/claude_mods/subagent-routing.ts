@@ -765,11 +765,11 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   if (tool_use_id) attempted.add(tool_use_id)
   let guarded = false
   if (guardDeadline) {
-    // A read that misses the cutoff counts as on; a read that throws leaves the call unguarded.
+    // Routing state that is not read by the cutoff, or whose read throws, leaves the call unguarded.
     try {
       const value = await Promise.race([guardDeadline, typeof $.sessionRoutingEnabled === 'function'
         ? $.sessionRoutingEnabled() : $.routingEnabled()])
-      guarded = value === expired || value
+      guarded = value === true
     } catch {}
     if (!guarded) guardTimer?.cancel()
   }

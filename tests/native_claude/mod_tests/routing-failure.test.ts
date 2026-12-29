@@ -289,16 +289,17 @@ test('native launch honors session-file OFF while environment stays on', {
   expect(logs).toContain('Smart Router could not route this subagent; using its original settings.');
 });
 
-for (const state of ['environment', 'session-control']) test(`a stalled ${state} read cannot outlive the spawn cutoff`, async () => {
+for (const state of ['environment', 'session-control']) test(`a ${state} read stalled past the cutoff leaves the spawn unguarded`, async () => {
   let now = 0;
   let releaseRead!: (value: string) => void;
   let timer: (() => void) | undefined;
+  let guardCancelled = false;
   const blocked = new Promise<string>(resolve => { releaseRead = resolve; });
   const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
   const engine = { ...baseEngine(),
     env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : state === 'environment' ? blocked : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : '0' },
     fs: { read: async () => state === 'session-control' ? blocked : '{}' },
-    clock: { now: () => now, after: (_ms: number, fire: () => void) => { timer = fire; return { cancel() {} }; }, every: () => ({ cancel() {} }) },
+    clock: { now: () => now, after: (_ms: number, fire: () => void) => { const first = !timer; timer ??= fire; return { cancel() { if (first) guardCancelled = true; } }; }, every: () => ({ cancel() {} }) },
   };
   const call = hook(engine, { tool: 'Agent', tool_use_id: 'stalled-controls', prompt: 'inspect' }, async () => ({ result: 'launched' }));
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -306,24 +307,25 @@ for (const state of ['environment', 'session-control']) test(`a stalled ${state}
     expect(timer).toBeDefined();
     now = 10001;
     timer!();
-    expect(await call).toEqual({ deny: incident.router_reason });
+    expect(await call).toEqual({ result: 'launched' });
+    expect(guardCancelled).toBe(true);
   } finally { releaseRead('{}'); await call; }
 });
 
-for (const stage of ['root wait', 'controls read'] as const) test(`a cutoff during the ${stage} denies without running the hook`, async () => {
+for (const stage of ['root wait', 'controls read'] as const) test(`a cutoff during the ${stage} leaves the spawn unguarded`, async () => {
   let timer: (() => void) | undefined;
-  let runs = 0;
+  const logs: string[] = [];
   const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls,
     stage === 'root wait' ? async () => { timer!(); } : undefined);
   const engine = { ...baseEngine(),
     env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
     fs: { read: async () => { if (stage === 'controls read') timer!(); return '{}'; }, exists: async () => true },
-    process: { run: async () => { runs++; return { exitCode: 1, stdout: '', stderr: '' }; } },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
     clock: { now: () => 0, after: (_ms: number, tick: () => void) => { timer ??= tick; return { cancel() {} }; }, every: () => ({ cancel() {} }) },
   };
   expect(await hook(engine, { tool: 'Agent', tool_use_id: `cutoff-${stage}`, prompt: 'inspect' }, async () => ({ result: 'launched' })))
-    .toEqual({ deny: incident.router_reason });
-  expect(runs).toBe(0);
+    .toEqual({ result: 'launched' });
+  expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
 });
 
 test('a failed final redraw keeps a guarded refusal and cancels its cutoff', async () => {

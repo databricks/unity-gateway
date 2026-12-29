@@ -1620,7 +1620,9 @@ def _route_claude_subagent(
         **({"settled": settled.append} if fail_closed else {}),
     )
     routing_ms = round((time.monotonic() - started) * 1000)
-    if route is None and router_missed():
+
+    def audit_unselected() -> None:
+        # Every fail-closed denial without a pick writes this one marked audit row.
         if audit_decision:
             timed_out = settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON
             logged = routing.UnselectedRoutingDecision(
@@ -1633,6 +1635,9 @@ def _route_claude_subagent(
             session_log.append_decision(
                 AGENT_CLAUDE, payload, task or "", logged, None, routing_ms=routing_ms
             )
+
+    if route is None and router_missed():
+        audit_unselected()
         return complete(None)
     if route is None and routing_attempted and not answered:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
@@ -1675,6 +1680,7 @@ def _route_claude_subagent(
             # Both output formats deny a failed spawn; only the mod names an intentional skip.
             reason = routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool)
             if reason is None:
+                audit_unselected()
                 return complete(_refusal(failure_reason(), hook_output), refusal=True)
             if not hook_output:
                 note_mod_attempt(payload)

@@ -157,8 +157,7 @@ def append_decision(
                 "model": original.get("model"),
                 "subagent_type": original.get("subagent_type"),
             },
-            # The logs views list only string models, so an unselected row records an empty one.
-            "selected_model": decision.model or "",
+            "selected_model": decision.model,
             **({"canonical_model": decision.canonical_model} if decision.canonical_model else {}),
             "requested_model": requested_model,
             **({"effort": decision.reasoning_effort} if decision.reasoning_effort else {}),
