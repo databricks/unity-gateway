@@ -6905,6 +6905,16 @@ class TestInstallAiTools:
         assert len(warnings) == 1
         assert "copilot: cli-not-on-path: could not resolve copilot" in warnings[0]
 
+    def test_failure_text_with_a_stray_closing_tag_is_shown_and_non_fatal(
+        self, monkeypatch, capsys
+    ):
+        # Brackets in the CLI's error must not turn a warning into a failed install.
+        err = subprocess.CalledProcessError(1, "databricks")
+        err.stderr = "HTTP 500 [/x]"
+        self._capture_run(monkeypatch, raises=err)
+        install_ai_tools(["claude-code"])
+        assert "Could not install Databricks AI Tools: HTTP 500 [/x]" in capsys.readouterr().out
+
 
 class TestClassifyModelFamily:
     """Recovers the bucket a model would land in from discovery, so a managed config's flat list
