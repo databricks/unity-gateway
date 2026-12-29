@@ -183,8 +183,8 @@ CODEX_INTERPOSER_TOKEN_ENV_VAR = "UG_CODEX_INTERPOSER_TOKEN"
 HEALTH_REQUEST_TIMEOUT_SECONDS = 1
 HEALTH_POLL_INTERVAL_SECONDS = 0.25
 CLAUDE_ROUTE_SELECTION_TIMEOUT_S = 20.0
-# Time a row for a timed-out or discarded pick may take once the spawn budget is spent, so a
-# paid router call stays in the audit without holding the hook open.
+# Time an accepted pick's audit row may take past the spawn budget, so a pick accepted just
+# before the cutoff still writes its row; the row stays optional and never takes the pick back.
 POST_DEADLINE_AUDIT_S = 0.5
 CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
 # Omnigent matches the "ug-smart-router" plugin name exactly; update Omnigent if it changes.
@@ -1508,42 +1508,6 @@ def _route_claude_subagent(
             else orchestrator.ROUTER_SPAWN_FAILURE_REASON
         )
 
-    gate_state: bool | None = None
-
-    def gate_enabled() -> bool:
-        nonlocal gate_state
-        if gate_state is None:
-            cutoff = payload.get("_routing_cutoff_epoch_ms")
-            if not fail_closed or (
-                not hook_output
-                and (not isinstance(cutoff, (int, float)) or isinstance(cutoff, bool))
-            ):
-                gate_state = False
-            else:
-                try:
-                    # Read only on a deny path, so it never spends an on-time pick's budget;
-                    # past the deadline it still gets the post-deadline allowance.
-                    environment = routing.run_within(
-                        max(deadline, time.monotonic() + POST_DEADLINE_AUDIT_S),
-                        lambda: effective_environment(
-                            agent=AGENT_CLAUDE, strict=True, spawn_gate=True
-                        ),
-                    )
-                    gate_state = environment is not None and smart_routing_enabled(
-                        environment, default=False, agent=AGENT_CLAUDE
-                    )
-                except (OSError, RuntimeError, UnicodeError, ValueError):
-                    gate_state = False
-        return gate_state
-
-    def gated_refusal() -> dict | None:
-        if not gate_enabled():
-            return None
-        output = _refusal(failure_reason(), hook_output)
-        if not hook_output:
-            output["gate"] = "fail_closed"
-        return output
-
     def complete(output: dict | None, *, refusal: bool = False) -> dict | None:
         if not hook_output:
             note_mod_attempt(payload)
@@ -1675,42 +1639,11 @@ def _route_claude_subagent(
         **({"settled": settled.append} if fail_closed else {}),
     )
     routing_ms = round((time.monotonic() - started) * 1000)
-    if route is None and router_missed():
-        if settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON:
-            if audit_decision:
-                logged = routing.UnselectedRoutingDecision(rationale=_NO_ANSWER_MARKER)
-                task = (
-                    routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
-                )
-                audit_by = time.monotonic() + POST_DEADLINE_AUDIT_S
 
-                # Session log only: a decision record would let the session's next real
-                # child reconcile to this spawn, which never starts a routed child.
-                def audit_timeout() -> None:
-                    session_log.append_decision(
-                        AGENT_CLAUDE,
-                        payload,
-                        task or "",
-                        logged,
-                        None,
-                        routing_ms=routing_ms,
-                        deadline=audit_by,
-                    )
-
-                try:
-                    routing.run_within(audit_by, audit_timeout)
-                except (OSError, ValueError) as exc:
-                    # The audit is optional: a failed write drops only its row.
-                    logging.getLogger(__name__).debug(
-                        "Smart Router could not audit a timed-out spawn: %s", exc
-                    )
-            # A guarded timeout denies on both hooks, as the spawn's own cutoff does.
-            return complete(_refusal(failure_reason(), hook_output), refusal=True)
-        if gate_enabled():
-            audit_unselected(routing_ms)
-            return complete(gated_refusal(), refusal=True)
-    if route is None and fail_closed and routing_attempted and not answered:
-        # A router that never answers inside the budget denies a fail-closed spawn, as a timeout does.
+    fail_closed_miss = route is None and (
+        router_missed() or (fail_closed and routing_attempted and not answered)
+    )
+    if fail_closed_miss:
         audit_unselected(routing_ms)
         return complete(_refusal(failure_reason(), hook_output), refusal=True)
     if route is None and routing_attempted and not answered:
@@ -1817,9 +1750,8 @@ def _route_claude_subagent(
     discarded = fail_closed and not decline and (unrecordable or time.monotonic() >= deadline)
     decision_id = None
     explanation = None
-    if fail_closed and not decline and not discarded:
-        # Accept now, before any audit: a deadline passing before complete() must deny, not run
-        # unrouted, and the optional audit below can never take back an accepted pick.
+    if fail_closed and not audit_decision and not decline and not discarded:
+        # Accept now: a deadline passing before complete() must deny, not run unrouted.
         accepted = commit(deadline, lambda: True) is not None
         discarded = not accepted
     if audit_decision:
@@ -1838,17 +1770,14 @@ def _route_claude_subagent(
             logged = replace(logged, rationale=marker, raw_rationale=None, explanation=None)
 
         def audit(deadline_s: float | None) -> tuple[dict[str, Any] | None, str | None]:
-            # A discarded or declined pick is denied, so it gets no decision record a later
-            # child could reconcile to (as in codex_routing); the session log still shows the
-            # paid router call.
-            if not discarded and not decline:
-                routing.write_decision_record(
-                    claude_routing.DECISIONS_PATH,
-                    payload,
-                    audit_task or "",
-                    logged,
-                    route.routed_model,
-                )
+            # A discarded pick starts no subagent, so SubagentStart must never reconcile against it.
+            discarded or routing.write_decision_record(
+                claude_routing.DECISIONS_PATH,
+                payload,
+                audit_task or "",
+                logged,
+                route.routed_model,
+            )
             return logged.explanation, session_log.append_decision(
                 AGENT_CLAUDE,
                 payload,
@@ -1859,27 +1788,33 @@ def _route_claude_subagent(
                 deadline=deadline_s,
             )
 
-        if decline:
+        if discarded or decline:
             explanation, decision_id = audit(None)
-        elif fail_closed:
-            # The audit is optional: a failed or stalled write drops only its row, never the
-            # accepted pick. Every row gets a bounded allowance past the deadline, so a pick
-            # accepted just before the cutoff still has time to write its row.
-            audit_by = max(deadline, time.monotonic()) + POST_DEADLINE_AUDIT_S
-            try:
-                audit_row = routing.run_within(audit_by, lambda: audit(audit_by))
-            except (OSError, ValueError) as exc:
-                logging.getLogger(__name__).debug(
-                    "Smart Router could not audit a routed spawn: %s", exc
-                )
-                audit_row = None
-            if audit_row is not None:
-                explanation, decision_id = audit_row
         else:
             # Accept inside the budget first; the audit row then waits no longer than the budget left.
             audited: list[tuple[dict[str, Any] | None, str | None]] = []
-            if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
-                return complete(None)
+
+            def audit_window(budget_end: float | None) -> float | None:
+                # The pick is already accepted, so its row may run past the cutoff by the allowance.
+                return (
+                    None
+                    if budget_end is None
+                    else max(budget_end, time.monotonic()) + POST_DEADLINE_AUDIT_S
+                )
+
+            if (
+                commit(
+                    deadline,
+                    lambda: True,
+                    record=lambda _, t: audited.append(audit(audit_window(t))),
+                )
+                is None
+            ):
+                if not fail_closed:
+                    return complete(None)
+                discarded = True
+                logged = replace(logged, rationale=_marked(_DISCARDED_MARKER, logged.rationale))
+                explanation, decision_id = audit(None)
             else:
                 accepted = True
                 explanation, decision_id = audited[0]

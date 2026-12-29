@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import json
-import logging
 import os
 import re
 import socket
@@ -12,7 +11,6 @@ import sys
 import threading
 import time
 from contextlib import nullcontext
-from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7095,55 +7093,10 @@ def test_revision_empty_catalog_lookup_timeout_denies(monkeypatch, tmp_path, hoo
         audit_decision=True,
         deadline=time.monotonic() - 1,
     )
-    # The gate is read with the post-deadline allowance, so confirmed controls still deny.
     reason = orchestrator.ROUTER_SPAWN_FAILURE_REASON
-    expected = (
-        orchestrator.deny_output(reason) if hook_output else {"deny": reason, "gate": "fail_closed"}
-    )
-    assert result == expected
-
-
-@pytest.mark.parametrize("hook_output", [False, True])
-@pytest.mark.parametrize("confirmed", [True, False])
-def test_revision_empty_catalog_lookup_timeout_uses_the_gate(
-    monkeypatch, tmp_path, confirmed, hook_output
-):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    if not confirmed:
-        (tmp_path / "session.env").write_text(
-            json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "invalid"}), encoding="utf-8"
-        )
-
-    def stalled_lookup(*_args, **_kwargs):
-        time.sleep(2)
-
-    monkeypatch.setattr(orchestrator, "pinned_pick", stalled_lookup)
-    result = _revision_route(
-        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
-        available_models=[],
-        hook_output=hook_output,
-        deadline=time.monotonic() + 1,
-    )
-    # Only confirmed controls deny; the mod's deny carries the gate marker it strips.
-    reason = orchestrator.ROUTER_SPAWN_FAILURE_REASON
-    expected = (
-        orchestrator.deny_output(reason) if hook_output else {"deny": reason, "gate": "fail_closed"}
-    )
-    assert result == (expected if confirmed else None)
-
-
-def test_revision_empty_catalog_preserves_existing_pinned_pick(monkeypatch, tmp_path):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    monkeypatch.setattr(
-        orchestrator,
-        "pinned_pick",
-        lambda *_args, **_kwargs: routing.RoutingDecision(model="pinned"),
-    )
-    result = _revision_route(
-        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}}, available_models=[]
-    )
-    assert result is not None
-    assert result["model"] == "pinned"
+    assert result == (orchestrator.deny_output(reason) if hook_output else {"deny": reason})
+    rows = session_log.read_decisions("claude", "late")
+    assert [row["rationale"] for row in rows] == [v2._NO_ANSWER_MARKER]
 
 
 @pytest.mark.parametrize("hook_output", [False, True])
@@ -7325,9 +7278,7 @@ def test_revision_intentional_keep_has_explicit_native_skip(
 
 @pytest.mark.parametrize("phase", ["attachments", "selection"])
 @pytest.mark.parametrize("audit_decision", [False, True])
-def test_revision_timeout_keeps_spawn_with_marked_audit(
-    monkeypatch, tmp_path, phase, audit_decision
-):
+def test_revision_timeout_is_synchronously_audited(monkeypatch, tmp_path, phase, audit_decision):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     release = threading.Event()
     method = (
@@ -7345,10 +7296,11 @@ def test_revision_timeout_keeps_spawn_with_marked_audit(
         rows = session_log.read_decisions("claude", "timeout")
     finally:
         release.set()
-    assert result is None
+    assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
     assert not decisions.exists()
     if audit_decision:
-        assert len(rows) == 1 and rows[0]["rationale"].startswith("(discarded:")
+        assert len(rows) == 1 and rows[0]["selected_model"] is None
+        assert rows[0]["rationale"] == v2._NO_ANSWER_MARKER
     else:
         assert rows == []
 
@@ -7406,25 +7358,19 @@ def test_pick_accepted_just_before_cutoff_gets_a_bounded_audit_allowance(monkeyp
     monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(orchestrator, "record_owner_pick", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "allowance.jsonl")
-    audit_deadline = deadline + v2.POST_DEADLINE_AUDIT_S
-    original_run_within = routing.run_within
-    audit_windows = []
+    audit_deadlines = []
 
-    def stalled_audit(window, fn):
-        # The stalled writer gets the allowance past the cutoff, then yields no row.
-        if window == audit_deadline:
-            audit_windows.append(window)
-            return None
-        return original_run_within(window, fn)
+    def append_decision(*_args, **kwargs):
+        audit_deadlines.append(kwargs["deadline"])
 
-    monkeypatch.setattr(routing, "run_within", stalled_audit)
+    monkeypatch.setattr(session_log, "append_decision", append_decision)
     result = _revision_route(
         {"session_id": "allowance", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
         audit_decision=True,
         deadline=deadline,
     )
-    # The optional audit never takes back an accepted pick.
-    assert audit_windows == [audit_deadline]
+    # The audit gets the post-deadline allowance, and the accepted pick is kept.
+    assert audit_deadlines == [deadline + v2.POST_DEADLINE_AUDIT_S]
     assert result is not None and result["model"] == "model"
 
 
@@ -7452,548 +7398,3 @@ def test_revision_unaudited_on_time_pick_survives_a_late_return(monkeypatch, tmp
         deadline=deadline,
     )
     assert result is not None and result["model"] == "model"
-
-
-def test_unselected_decision_supports_replace():
-    decision = replace(routing.UnselectedRoutingDecision(rationale="timed out"), explanation=None)
-    assert decision.rationale == "timed out" and decision.explanation is None
-
-
-def _fail_router_503(monkeypatch):
-    from urllib.error import HTTPError
-
-    def fail(request, **_kwargs):
-        raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b""))
-
-    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
-
-
-@pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
-@pytest.mark.parametrize("control", ["unresolved", "missing", "malformed", "invalid-value"])
-def test_unknown_controls_keep_real_hook_503_fallback(monkeypatch, tmp_path, event, control):
-    import http.server
-
-    from ucode import cli
-
-    calls = []
-
-    class Unavailable(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            calls.append(self.rfile.read(int(self.headers["Content-Length"])))
-            self.send_response(503)
-            self.end_headers()
-
-        def log_message(self, _format, *_args):
-            pass
-
-    _enable_hook_session(monkeypatch, tmp_path)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
-    controls = tmp_path / "session.env"
-    if control == "unresolved":
-        monkeypatch.delenv("UCODE_SESSION_ENV_FILE")
-    elif control == "missing":
-        controls.unlink()
-    elif control == "malformed":
-        controls.write_text("{")
-    else:
-        controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "not-a-flag"}))
-    revision = [""]
-    monkeypatch.setattr(v2, "session_revision", lambda: revision[0])
-    monkeypatch.setattr(session_env, "session_revision", lambda _env=None: revision[0])
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Unavailable)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        payload = {
-            "tool_name": "Agent",
-            "tool_input": {"prompt": "inspect"},
-            "_routing_cutoff_epoch_ms": int(time.time() * 1000) + 60000,
-        }
-        args = [
-            "claude-router-hook",
-            event,
-            "--host",
-            f"http://127.0.0.1:{server.server_port}",
-            "--model",
-            "system.ai.claude-sonnet-5-5",
-        ]
-        baseline = CliRunner().invoke(cli.app, args, input=json.dumps(payload))
-        revision[0] = _FAIL_CLOSED_REVISION
-        actual = CliRunner().invoke(cli.app, args, input=json.dumps(payload))
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
-    assert len(calls) >= 2
-    assert baseline.exit_code == actual.exit_code == 0
-    assert actual.stdout == baseline.stdout == ""
-    assert actual.stderr == baseline.stderr
-
-
-@pytest.mark.parametrize(
-    ("inherited", "session", "routed"),
-    [
-        ({"ENABLE_SMART_ROUTING_V2": "", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"}, {}, True),
-        ({"ENABLE_SMART_ROUTING_V2": "yes", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}, {}, False),
-        (
-            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"},
-            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "yes"},
-            None,
-        ),
-    ],
-)
-def test_spawn_gate_matches_the_mod_session_routing_check(tmp_path, inherited, session, routed):
-    # The same table as the mod's sessionRoutingEnabled test: only session-file values must be
-    # 0/1 (None: rejected), and inherited ones are read as the routing check reads them.
-    controls = tmp_path / "session.env"
-    controls.write_text(json.dumps(session), encoding="utf-8")
-    env = {**inherited, "UCODE_SESSION_ENV_FILE": str(controls)}
-    if routed is None:
-        with pytest.raises(ValueError):
-            session_env.effective_environment(env, agent=AGENT_CLAUDE, strict=True, spawn_gate=True)
-        return
-    effective = session_env.effective_environment(
-        env, agent=AGENT_CLAUDE, strict=True, spawn_gate=True
-    )
-    assert v2.smart_routing_enabled(effective, default=False, agent=AGENT_CLAUDE) is routed
-
-
-def test_failed_audit_is_logged_and_drops_only_its_row(monkeypatch, tmp_path, caplog):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    monkeypatch.setattr(
-        v2,
-        "request_claude_routing_decision",
-        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
-    )
-    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(orchestrator, "record_owner_pick", lambda *_args, **_kwargs: None)
-
-    def failed_write(*_args, **_kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(routing, "write_decision_record", failed_write)
-    with caplog.at_level(logging.DEBUG, logger=v2.__name__):
-        result = _revision_route(
-            {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
-            audit_decision=True,
-            deadline=time.monotonic() + 5,
-        )
-    assert result is not None and result["model"] == "model"
-    assert "could not audit a routed spawn" in caplog.text
-
-
-def test_on_time_pick_survives_a_stalled_gate_read(monkeypatch, tmp_path):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    monkeypatch.setattr(
-        v2,
-        "request_claude_routing_decision",
-        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
-    )
-    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(orchestrator, "record_owner_pick", lambda *_args, **_kwargs: None)
-    real = v2.effective_environment
-
-    def stalled_gate(*args, **kwargs):
-        if kwargs.get("spawn_gate"):
-            time.sleep(1.5)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(v2, "effective_environment", stalled_gate)
-    result = _revision_route(
-        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
-        deadline=time.monotonic() + 1,
-    )
-    # The gate is read only on a deny path, so a slow read never costs an on-time pick.
-    assert result is not None and result["model"] == "model"
-
-
-def test_native_hook_denies_a_fail_closed_timeout(monkeypatch, tmp_path):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    release = threading.Event()
-    monkeypatch.setattr(
-        v2, "request_claude_routing_decision", lambda *_args, **_kwargs: (release.wait(5), None)
-    )
-    try:
-        result = _revision_route(
-            {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
-            hook_output=True,
-            deadline=time.monotonic() + 0.3,
-        )
-    finally:
-        release.set()
-    # The native hook has no mod cutoff behind it, so it denies the timeout itself.
-    assert result == orchestrator.deny_output(orchestrator.ROUTER_SPAWN_FAILURE_REASON)
-
-
-@pytest.mark.parametrize("control", ["unresolved", "missing", "invalid-value"])
-def test_spawn_gate_environment_rejects_unknown_routing_controls(tmp_path, control):
-    controls = tmp_path / "session.env"
-    env = {"ENABLE_SMART_ROUTING_V2": "1", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}
-    if control != "unresolved":
-        env["UCODE_SESSION_ENV_FILE"] = str(controls)
-    if control == "invalid-value":
-        controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "invalid"}))
-    with pytest.raises((RuntimeError, OSError, ValueError)):
-        session_env.effective_environment(env, agent=AGENT_CLAUDE, strict=True, spawn_gate=True)
-    if control != "missing":
-        # Other strict readers (statusline, prompt hook) keep their launch-env behaviour.
-        session_env.effective_environment(env, agent=AGENT_CLAUDE, strict=True)
-
-
-def test_mod_without_cutoff_skips_failure_gate_read(monkeypatch, tmp_path):
-    from ucode import cli
-
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
-    _fail_router_503(monkeypatch)
-    strict_reads = []
-    original = v2.effective_environment
-
-    def track(*args, **kwargs):
-        if kwargs.get("strict"):
-            strict_reads.append(True)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(v2, "effective_environment", track)
-    result = CliRunner().invoke(
-        cli.app,
-        [
-            "claude-router-hook",
-            "route-subagent-mod",
-            "--host",
-            "https://example.com",
-            "--model",
-            "model",
-        ],
-        input=json.dumps({"tool_name": "Agent", "tool_input": {"prompt": "inspect"}}),
-    )
-    assert result.exit_code == 0 and result.stdout == ""
-    assert strict_reads == []
-
-
-def test_post_failure_control_read_stalled_past_deadline_keeps_spawn(monkeypatch, tmp_path):
-    from ucode import cli
-
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
-    _fail_router_503(monkeypatch)
-    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
-    original = v2.effective_environment
-
-    def stalled(*args, **kwargs):
-        if kwargs.get("strict"):
-            entered.set()
-            try:
-                release.wait(5)
-            finally:
-                finished.set()
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(v2, "effective_environment", stalled)
-    try:
-        result = CliRunner().invoke(
-            cli.app,
-            [
-                "claude-router-hook",
-                "route-subagent",
-                "--host",
-                "https://example.com",
-                "--model",
-                "model",
-            ],
-            input=json.dumps(
-                {
-                    "tool_name": "Agent",
-                    "tool_input": {"prompt": "inspect"},
-                    "_routing_cutoff_epoch_ms": int(time.time() * 1000) + 1500,
-                }
-            ),
-        )
-        assert result.exit_code == 0 and result.stdout == ""
-        assert entered.is_set()
-    finally:
-        release.set()
-        if entered.is_set():
-            assert finished.wait(5)
-
-
-def test_empty_catalog_selector_dropped_at_boundary_keeps_spawn(monkeypatch, tmp_path):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
-    calls = []
-
-    def changing_catalog(_models):
-        calls.append(True)
-        if len(calls) == 1:
-            return [("model", "model")]
-        entered.set()
-        try:
-            release.wait(5)
-            return []
-        finally:
-            finished.set()
-
-    monkeypatch.setattr(v2, "claude_route_options", changing_catalog)
-    try:
-        result = _revision_route(
-            {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
-            available_models=[],
-            deadline=time.monotonic() + 0.3,
-        )
-        assert entered.is_set()
-        assert result is None
-    finally:
-        release.set()
-        assert finished.wait(5)
-
-
-def test_fresh_launch_session_denies_nested_503(monkeypatch, tmp_path):
-    from ucode import cli
-
-    env = dict(os.environ)
-    controls = session_env.start_session(env, directory=tmp_path)
-    for key in (session_env.SESSION_ENV_VAR, session_env.SESSION_PYTHON_ENV_VAR):
-        monkeypatch.setenv(key, env[key])
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    session_env.record_session_revision(_FAIL_CLOSED_REVISION)
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
-    _fail_router_503(monkeypatch)
-    payload = {
-        "agent_id": "child",
-        "tool_name": "Agent",
-        "tool_input": {"prompt": "inspect"},
-        "_routing_cutoff_epoch_ms": int(time.time() * 1000) + 60000,
-    }
-    result = CliRunner().invoke(
-        cli.app,
-        [
-            "claude-router-hook",
-            "route-subagent-mod",
-            "--host",
-            "https://example.com",
-            "--model",
-            "model",
-        ],
-        input=json.dumps(payload),
-    )
-    assert json.loads(controls.read_text()) == {}
-    assert result.exit_code == 0
-    assert json.loads(result.stdout) == {
-        "deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON,
-        "gate": "fail_closed",
-    }
-
-
-def test_unreadable_controls_keep_main_reviewer_price_refusal(monkeypatch, tmp_path):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    (tmp_path / "session.env").write_text("{")
-    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
-    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
-    price = pricing.ModelPrice(
-        input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
-    )
-    pricing.write_price_cache(
-        pricing.price_cache_path(tmp_path, "https://example.com"), {"system.ai.root": price}
-    )
-    _fail_router_503(monkeypatch)
-    payload = {
-        "session_id": "s1",
-        "root_model": "system.ai.root",
-        "tool_name": "Agent",
-        "tool_input": {"subagent_type": "ug-smart-router:reviewer", "prompt": "review"},
-    }
-    assert _revision_route(payload) == {"deny": orchestrator.REVIEW_ROUTER_FAILURE_REASON}
-
-
-def test_codex_strict_controls_keep_main_behavior_under_claude_gate(monkeypatch, tmp_path):
-    controls = tmp_path / "session.env"
-    controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "invalid"}))
-    monkeypatch.setattr(session_env, "session_revision", lambda _env=None: _FAIL_CLOSED_REVISION)
-    env = {"UCODE_SESSION_ENV_FILE": str(controls), "ENABLE_SMART_ROUTING_V2": "1"}
-    result = session_env.effective_environment(env, agent="codex", strict=True)
-    assert result["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "invalid"
-
-
-@pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
-@pytest.mark.parametrize("nested", [False, True])
-@pytest.mark.parametrize(
-    "shape",
-    [
-        {"fork": True},
-        {"subagentType": "fork"},
-        {"subagent_type": "fork"},
-        {"resume": "prior-child"},
-    ],
-)
-def test_fail_closed_continuations_keep_main_behavior(monkeypatch, tmp_path, event, nested, shape):
-    from ucode import cli
-
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
-    _fail_router_503(monkeypatch)
-    payload = {
-        "tool_name": "Agent",
-        "tool_input": {"prompt": "inspect", **shape},
-        "_routing_cutoff_epoch_ms": int(time.time() * 1000) + 60000,
-    }
-    if nested:
-        payload["agent_id"] = "child"
-    result = CliRunner().invoke(
-        cli.app,
-        ["claude-router-hook", event, "--host", "https://example.com", "--model", "model"],
-        input=json.dumps(payload),
-    )
-    assert result.exit_code == 0
-    assert result.stdout == ("{}" if nested else "")
-
-
-def test_timeout_audit_cannot_hold_the_spawn(monkeypatch, tmp_path):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    selection_started, release_selection = threading.Event(), threading.Event()
-    audit_started, release_audit, returned = threading.Event(), threading.Event(), threading.Event()
-    results = []
-
-    def selection(*_args, **_kwargs):
-        selection_started.set()
-        release_selection.wait(5)
-        return None, None
-
-    def audit(*_args, **_kwargs):
-        audit_started.set()
-        release_audit.wait(5)
-
-    monkeypatch.setattr(v2, "request_claude_routing_decision", selection)
-    monkeypatch.setattr(session_log, "append_decision", audit)
-
-    def route():
-        try:
-            results.append(
-                _revision_route(
-                    {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
-                    audit_decision=True,
-                    deadline=time.monotonic() + 0.3,
-                )
-            )
-        finally:
-            returned.set()
-
-    worker = threading.Thread(target=route)
-    worker.start()
-    try:
-        assert selection_started.wait(2)
-        completed = returned.wait(2)
-    finally:
-        release_selection.set()
-        release_audit.set()
-        worker.join(5)
-    assert completed
-    assert audit_started.is_set()
-    assert results == [None]
-
-
-def test_pick_past_deadline_still_writes_discarded_row(monkeypatch, tmp_path):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    records, rows = [], []
-    now = [1000.0]
-    deadline = now[0] + 10
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
-
-    def late_selection(*_args, **_kwargs):
-        return routing.RoutingDecision(model="model"), None
-
-    def late_pick(*_args, **_kwargs):
-        # Selection answered in time; the owner-pick write then runs past the budget.
-        now[0] = deadline + 1
-
-    monkeypatch.setattr(v2, "request_claude_routing_decision", late_selection)
-    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(orchestrator, "record_owner_pick", late_pick)
-    monkeypatch.setattr(routing, "write_decision_record", lambda *args, **_kw: records.append(args))
-    monkeypatch.setattr(session_log, "append_decision", lambda *args, **_kw: rows.append(args[3]))
-    result = _revision_route(
-        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
-        audit_decision=True,
-        deadline=deadline,
-    )
-    assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON, "gate": "fail_closed"}
-    # The denied pick is logged for the session but leaves no record a later child can claim.
-    assert records == []
-    assert len(rows) == 1 and rows[0].rationale.startswith("(discarded: past spawn budget)")
-
-
-def test_declined_pick_writes_no_reconcilable_decision_record(monkeypatch, tmp_path):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    records, rows = [], []
-    now = [1000.0]
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(
-        v2,
-        "request_claude_routing_decision",
-        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
-    )
-    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: "too costly")
-    monkeypatch.setattr(routing, "write_decision_record", lambda *args, **_kw: records.append(args))
-    monkeypatch.setattr(session_log, "append_decision", lambda *args, **_kw: rows.append(args[3]))
-    result = _revision_route(
-        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
-        audit_decision=True,
-        deadline=now[0] + 10,
-    )
-    assert result == {"deny": "too costly"}
-    # A declined spawn never starts, so a decision record would let the session's next real
-    # child reconcile to it; only the marked session-log row is kept.
-    assert records == []
-    assert len(rows) == 1 and rows[0].rationale.startswith("(declined)")
-
-
-def test_on_time_pick_with_stalled_audit_does_not_hold_spawn(monkeypatch, tmp_path):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    audit_started, release_audit, returned = threading.Event(), threading.Event(), threading.Event()
-    results = []
-    now = [1000.0]
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(
-        v2,
-        "request_claude_routing_decision",
-        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
-    )
-    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(orchestrator, "record_owner_pick", lambda *_args, **_kwargs: None)
-
-    def audit(*_args, **_kwargs):
-        audit_started.set()
-        release_audit.wait(5)
-
-    monkeypatch.setattr(routing, "write_decision_record", audit)
-
-    def route():
-        try:
-            results.append(
-                _revision_route(
-                    {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
-                    audit_decision=True,
-                    # Frozen clock: only the audit's bounded wait (0.4 s) runs in real time,
-                    # so a slow runner cannot push selection past the budget.
-                    deadline=now[0] + 0.4,
-                )
-            )
-        finally:
-            returned.set()
-
-    worker = threading.Thread(target=route)
-    worker.start()
-    try:
-        assert audit_started.wait(2)
-        completed = returned.wait(2)
-    finally:
-        release_audit.set()
-        worker.join(5)
-    assert completed
-    # The stalled audit drops only its row; the on-time pick is still returned.
-    assert len(results) == 1 and results[0]["model"] == "model" and "deny" not in results[0]
