@@ -2462,7 +2462,9 @@ class TestV2Launch:
         assert captured["settings"]["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV not in captured["settings"]["env"]
 
-    def v2_launch_harness(self, tmp_path, monkeypatch, *, revision: str, on_handoff=None) -> dict:
+    def v2_launch_harness(
+        self, tmp_path, monkeypatch, *, revision: str | None, on_handoff=None
+    ) -> dict:
         """The shared stubs of an orchestrated Claude launch, with its hook recorder.
 
         Settings files, workspace state, the token and catalog stubs, and the
@@ -2598,6 +2600,7 @@ class TestV2Launch:
         assert launch_env.get(flag, handoff[0][0]) == expected
         assert os.environ.get(flag) == inherited and os.environ.get(marker) == owner
         if revision == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1:
+            assert launch_env[flag] == "1"
             baseline = json.loads(owner) if owner is not None and inherited == "1" else inherited
             assert launch_env.get(marker) == (None if baseline == "1" else json.dumps(baseline))
         else:

@@ -241,6 +241,8 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
 
 class TestLaunchCodex:
     def test_nested_codex_clears_ug_owned_summary_flag_before_launch(self, monkeypatch, tmp_path):
+        from ucode.smart_routing import config
+
         flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
         marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
         monkeypatch.setenv(flag, "1")
@@ -279,17 +281,21 @@ class TestLaunchCodex:
             raise SystemExit(0)
 
         monkeypatch.setattr(v2, "exec_or_spawn", handoff)
-        with pytest.raises(SystemExit) as exc:
-            v2.launch_codex(
-                {"workspace": "https://example.com"},
-                ["exec", "task"],
-                binary="codex",
-                start_model="model",
-                render_overlay=lambda *_args: {},
-                launch_config={},
-                available_models=["model"],
-            )
-        assert exc.value.code == 0 and seen == [[None, None]]
+        previous = config.apply_config(agent=AGENT_CODEX)
+        try:
+            with pytest.raises(SystemExit) as exc:
+                v2.launch_codex(
+                    {"workspace": "https://example.com"},
+                    ["exec", "task"],
+                    binary="codex",
+                    start_model="model",
+                    render_overlay=lambda *_args: {},
+                    launch_config={},
+                    available_models=["model"],
+                )
+            assert exc.value.code == 0 and seen == [[None, None]]
+        finally:
+            v2.restore_smart_routing_env(previous)
         assert os.environ[flag] == "1" and os.environ[marker] == "null"
 
     @pytest.mark.parametrize(

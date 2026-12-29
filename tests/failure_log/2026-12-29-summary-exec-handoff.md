@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2784
 
-A normal Codex handoff inherited the parent Claude session's UG-owned flag. The handoff now restores only marked settings, preserving user exports.
+A normal Codex handoff inherited the parent Claude session's UG-owned flag. Direct agent dispatch now clears marked values before the handoff, preserving user exports.

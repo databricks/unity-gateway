@@ -64,7 +64,6 @@ def restore_inherited_summary_setting(
             target[CLAUDE_SUMMARIES_ORIGINAL] = marker
 
 
-@restore_inherited_summary_setting()
 def exec_or_spawn(argv: list[str]) -> None:
     """Hand the terminal to ``argv``, then exit with its status.
 

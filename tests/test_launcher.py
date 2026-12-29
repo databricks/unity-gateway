@@ -17,6 +17,8 @@ class TestExecOrSpawn:
         [("null", None), (None, "1"), ("{}", "1"), ('"bad\\u0000value"', None)],
     )
     def test_codex_handoff_clears_only_ug_owned_summary_flag(self, monkeypatch, marker, expected):
+        from ucode import agents
+
         flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
         owner = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
         monkeypatch.setenv(flag, "1")
@@ -27,7 +29,10 @@ class TestExecOrSpawn:
         observed = []
         monkeypatch.setattr(launcher.os, "name", "posix")
         monkeypatch.setattr(launcher.os, "execvp", lambda *_: observed.append(os.environ.get(flag)))
-        launcher.exec_or_spawn(["codex"])
+        monkeypatch.setattr(
+            agents.codex, "launch", lambda *_args, **_kwargs: launcher.exec_or_spawn(["codex"])
+        )
+        agents.launch("codex", {}, [], options=agents.LaunchOptions())
         assert observed == [expected]
         assert os.environ.get(flag) == "1" and os.environ.get(owner) == marker
 
@@ -129,7 +134,8 @@ class TestExecOrSpawn:
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_relay_child_launch_drops_ug_owned_summary_flag(monkeypatch, agent):
+def test_relay_child_launch_respects_outer_summary_policy(monkeypatch, agent):
+    from ucode import agents
     from ucode.agents import claude, codex
 
     flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
@@ -144,16 +150,21 @@ def test_relay_child_launch_drops_ug_owned_summary_flag(monkeypatch, agent):
 
     if agent == "claude":
         monkeypatch.setattr(claude, "_claude_launch_argv", stop)
+        monkeypatch.setattr(
+            claude, "launch", lambda *_args, **_kwargs: claude._launch_relayed({}, "claude", [])
+        )
     else:
         monkeypatch.setattr(codex.metrics, "agent_handoff", stop)
-    with pytest.raises(RuntimeError, match="stop at launch boundary"):
-        if agent == "claude":
-            claude._launch_relayed({}, "claude", [])
-        else:
-            codex._launch_codex_with_otel_proxy(
+        monkeypatch.setattr(
+            codex,
+            "launch",
+            lambda *_args, **_kwargs: codex._launch_codex_with_otel_proxy(
                 {}, ["codex"], [], "https://example.com", otel_tracing=False, relay=None
-            )
-    assert observed == [(None, None)]
+            ),
+        )
+    with pytest.raises(RuntimeError, match="stop at launch boundary"):
+        agents.launch(agent, {}, [], options=agents.LaunchOptions())
+    assert observed == ([("1", "null")] if agent == "claude" else [(None, None)])
     assert os.environ[flag] == "1" and os.environ[marker] == "null"
 
 

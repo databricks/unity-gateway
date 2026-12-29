@@ -2603,7 +2603,6 @@ def _run_codex_tui(argv: list[str], *, env: dict[str, str] | None = None) -> int
         return tui.wait()
 
 
-@restore_inherited_summary_setting()
 def launch_codex(
     state: dict,
     tool_args: list[str],

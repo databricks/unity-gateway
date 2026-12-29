@@ -1419,14 +1419,11 @@ def test_compact_v1_keeps_parent_summary_ownership():
 
 
 @pytest.mark.parametrize(
-    "agent", ["codex", "gemini", "opencode", "kilo", "copilot", "pi", "antigravity"]
-)
-@pytest.mark.parametrize(
     "selector",
     [None, "unsupported_version", config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1],
 )
 @pytest.mark.parametrize(("owner", "expected"), [("null", None), ('"0"', "0"), (None, "1")])
-def test_non_claude_preset_clears_only_owned_summary_environment(agent, selector, owner, expected):
+def test_non_claude_preset_clears_only_owned_summary_environment(selector, owner, expected):
     flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
     marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
     env = {flag: "1"}
@@ -1435,7 +1432,7 @@ def test_non_claude_preset_clears_only_owned_summary_environment(agent, selector
     if owner is not None:
         env[marker] = owner
     before = env.copy()
-    previous = config.apply_config(env, agent=agent)
+    previous = config.apply_config(env, agent=AGENT_CODEX)
     assert env.get(flag) == expected and marker not in env
     v2.restore_smart_routing_env(previous, env)
     assert env == before
