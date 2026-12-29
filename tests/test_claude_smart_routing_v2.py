@@ -6913,6 +6913,7 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     assert decision == expected
     rows = session_log.read_decisions("claude", "parity")
     assert bool(rows) == (expected != "keep")
+    assert all((r.get("unselected") is True) == (r["selected_model"] is None) for r in rows)
     assert unrecordable == any(r["rationale"].startswith(v2._UNRECORDABLE_MARKER) for r in rows)
 
 
@@ -6998,6 +6999,56 @@ def test_subagent_start_after_a_denial_reconciles_the_real_pick(monkeypatch, tmp
     # Claude may not report the child's model, so reconciliation falls back to a pending row.
     record = v2.claude_routing.record_subagent_start({"session_id": "s1", "agent_id": "child"})
     assert record["router_model"] == "model" and record["requested_model"] == "model"
+
+
+@pytest.mark.parametrize("revision", ["", config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3])
+def test_revision_off_hook_503_keeps_original_model(monkeypatch, tmp_path, revision):
+    import http.server
+    import subprocess
+
+    requests = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(503)
+            self.end_headers()
+            self.wfile.write(b"private detail")
+
+        def log_message(self, _format, *_args):
+            pass
+
+    _record_test_revision(monkeypatch, tmp_path, revision)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setenv("DATABRICKS_BEARER", "test-token")
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ucode.cli",
+                "claude-router-hook",
+                "route-subagent-mod",
+                "--host",
+                f"http://127.0.0.1:{server.server_port}",
+                "--model",
+                "system.ai.claude-sonnet-5-5",
+            ],
+            input=json.dumps({"tool_name": "Agent", "tool_input": {"prompt": "inspect"}}),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert result.returncode == 0
+    assert result.stdout == ""
+    assert requests and all(r["task"]["prompt"] == "inspect" for r in requests)
 
 
 @pytest.mark.parametrize("hook_output", [False, True])

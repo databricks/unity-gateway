@@ -45,7 +45,9 @@ type Decision = {
   decision_id: string;
   at: number;
   preview: string | null;
-  selected_model: string;
+  // A fail-closed denial row names no model and carries `unselected: true`.
+  selected_model: string | null;
+  unselected?: boolean;
   selected_model_display_name?: unknown;
   routing_ms: number;
   effort?: string;
@@ -58,6 +60,7 @@ type Detail = {
   preview: string | null;
   subagent: string | null;
   selected: string;
+  denied?: boolean;
   selectedDisplayName?: unknown;
   // The selected service id, when the canonical name is shown in place of it.
   modelSource?: string;
@@ -76,11 +79,13 @@ type Detail = {
 const modelName = (model: string, displayName?: unknown): string =>
   typeof displayName === 'string' && displayName.trim() ? displayName : model;
 
+const isSelection = (d: { selected_model?: unknown; unselected?: unknown }): boolean =>
+  typeof d.selected_model === 'string' || (d.unselected === true && d.selected_model === null);
+
 const isDecision = (d: Decision): boolean =>
   Boolean(d) && typeof d.decision_id === 'string' && Boolean(d.decision_id) &&
   Number.isFinite(d.at) && Number.isFinite(new Date(d.at * 1000).getTime()) &&
-  (d.preview === null || typeof d.preview === 'string') && typeof d.selected_model === 'string' &&
-  Number.isFinite(d.routing_ms);
+  (d.preview === null || typeof d.preview === 'string') && isSelection(d) && Number.isFinite(d.routing_ms);
 
 const isNullableString = (value: unknown): boolean => value === null || typeof value === 'string';
 
@@ -128,14 +133,15 @@ function parseDecision(raw: string, id: string): Detail {
     candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate) &&
     typeof (candidate as { model?: unknown }).model === 'string');
   if (data?.v !== 1 || !d || d.decision_id !== id || !validPrompt || !validOriginal ||
-    typeof d.selected_model !== 'string' || !Number.isFinite(d.routing_ms) ||
+    !isSelection(d) || !Number.isFinite(d.routing_ms) ||
     (d.rationale !== null && typeof d.rationale !== 'string') || !validCandidates) {
     throw new Error('invalid decision response');
   }
   const offeredModels = candidates.map(candidate => (candidate as { model: string }).model);
+  const selected = typeof d.selected_model === 'string' ? d.selected_model : '';
   const explanation = d.explanation === undefined ? undefined : parseRoutingExplanation(
     d.explanation,
-    d.selected_model,
+    selected,
     typeof d.session_id === 'string' ? d.session_id : undefined,
     typeof d.tool_use_id === 'string' ? d.tool_use_id : undefined,
     offeredModels,
@@ -148,7 +154,8 @@ function parseDecision(raw: string, id: string): Detail {
     // would contradict the selected model, so only other subagent types are shown.
     subagent: typeof original?.subagent_type === 'string' && !/(^|:)ucode-route-/.test(original.subagent_type)
       ? original.subagent_type : null,
-    selected: d.selected_model,
+    selected,
+    denied: d.selected_model === null,
     selectedDisplayName: d.selected_model_display_name,
     modelSource: typeof d.selected_model_source === 'string' && d.selected_model_source
       ? d.selected_model_source : undefined,
@@ -162,6 +169,17 @@ function parseDecision(raw: string, id: string): Detail {
     explanationModel: explanation?.selectedModel,
     showNumbers: false,
   };
+}
+
+// Drops one pair of parentheses that encloses all of `text`, such as the no-pick marker.
+function unwrapParens(text: string): string {
+  if (!(text.startsWith('(') && text.endsWith(')'))) return text;
+  let depth = 0;
+  for (const char of text.slice(1, -1)) {
+    depth += Number(char === '(') - Number(char === ')');
+    if (depth < 0) return text;
+  }
+  return depth === 0 ? text.slice(1, -1).trim() : text;
 }
 
 function failedDetail(id: string): Detail {
@@ -503,6 +521,9 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
       if (detail.failed) {
         children.push(Text({ children: ['Could not load this routing decision.'] }));
         if (detail.hint) children.push(Text({ dimColor: true, children: [detail.hint.slice(0, columns)] }));
+      } else if (detail.denied) {
+        const rationale = unwrapParens((detail.rationale ?? '').split(/\s+/).filter(Boolean).join(' ')).replace(/^denied:\s*/, '');
+        children.push(Text({ children: [`denied: no model selected${rationale ? ` (${rationale})` : ''}`] }));
       } else {
         // The label column is the longest label plus a one-space gutter, so no label wraps.
         const labelWidth = Math.max('Prompt preview: '.length, 'Launched Effort: '.length) + 1;
@@ -538,7 +559,8 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
       if (cliError) children.push(Text({ dimColor: true, children: [cliError.slice(0, columns)] }));
       return Box({ flexDirection: 'column', children });
     }
-    const children = [Text({ dimColor: true, children: [`${rows.length} routed prompt${rows.length === 1 ? '' : 's'} this session`] })];
+    const routed = rows.filter(row => row.selected_model !== null).length;
+    const children = [Text({ dimColor: true, children: [`${routed} routed prompt${routed === 1 ? '' : 's'} this session`] })];
     if (!rows.length) children.push(Text({ dimColor: true, children: ['No routed subagents in this session yet.'] }));
     const entries: (Decision | RouteValidation)[] = [...rows, ...validations].sort((a, b) => b.at - a.at);
     for (const row of entries) {
@@ -555,7 +577,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         }));
         continue;
       }
-      const name = modelName(row.selected_model, row.selected_model_display_name);
+      const name = row.selected_model === null ? 'denied' : modelName(row.selected_model ?? '', row.selected_model_display_name);
       // The routed level trails the model, so the row reads "model · effort".
       const routedEffort = claudeEffort(row.effort);
       const effortSuffix = routedEffort ? ` · ${routedEffort}` : '';
