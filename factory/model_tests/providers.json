@@ -47,7 +47,10 @@
         "gpt-5.4-nano",
         "gpt-5.5-pro"
       ]
-    }
+    },
+    "on_request": [
+      "gpt-5.5-pro"
+    ]
   },
   {
     "provider": "azure_openai",
