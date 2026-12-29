@@ -530,7 +530,8 @@ It also checks Agent/Task descriptions in those requests: orchestrator instructi
 active phases, native guidance otherwise, without the conflicting native advice to avoid
 spawning when unsure.
 
-The `Claude mod · 2.1.323` CI job validates the packaged module and checks event
+The two `Claude mod · 2.1.323` CI jobs take turns through the test list (`UG_NATIVE_SHARD`).
+Together they validate the packaged module and check event
 forwarding and launch-local options. Native request-construction checks cover description
 changes across native and CLI on/off/on toggles, a resume input containing a saved
 prompt snapshot, retained lifecycle guidance, an unchanged Agent schema, and
