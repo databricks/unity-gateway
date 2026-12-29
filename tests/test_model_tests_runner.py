@@ -1083,6 +1083,8 @@ FLASH = run.External(
     "gemini_enterprise", "main.ucode.test_gemini", "gemini-3.8-flash", "generate_content"
 )
 HAIKU = run.External("anthropic", "main.ucode.test_anthropic", "claude-haiku-5-5", "messages")
+OTHER = run.External("azure_openai", "main.ucode.test_azure", "gpt-4.1", "chat_completions")
+SERVICE = f"Model provider service '{LUNA.service}'"
 
 
 @pytest.fixture
@@ -1092,7 +1094,9 @@ def listed(monkeypatch):
 
 ANSWERED = {
     "messages": json.dumps({"content": [{"type": "text", "text": "4"}]}),
-    "responses": json.dumps({"output": [{"type": "message"}]}),
+    "responses": json.dumps(
+        {"output": [{"type": "message", "content": [{"type": "output_text", "text": "4"}]}]}
+    ),
     "chat_completions": json.dumps({"choices": [{"message": {"content": "4"}}]}),
     "generate_content": json.dumps({"candidates": [{"content": {"parts": [{"text": "4"}]}}]}),
 }
@@ -1139,19 +1143,47 @@ def test_an_external_model_is_launched_through_its_provider(listed, monkeypatch,
     assert tags["ug_factory_case"] == row["case_id"]
 
 
-def test_ugs_refusal_of_a_provider_is_quoted_and_not_retried(listed, monkeypatch, tmp_path):
-    refusal = (
-        f"ERROR Model provider service '{LUNA.service}' is a 'openai' provider,\n"
-        "which claude can't route to (supported: anthropic)."
-    )
+@pytest.mark.parametrize(
+    ("harness", "refusal"),
+    [
+        (
+            "claude",
+            f"{SERVICE} is a 'openai' provider,\nwhich claude can't route to (supported: x).",
+        ),
+        ("claude", f"{SERVICE} exposes no compatible\nmodels for claude."),
+        ("claude", f"{SERVICE} has no models Claude Code\ncan use."),
+        ("copilot", SPECS["copilot"]["not_offered"].replace("{model}", LUNA.model)),
+    ],
+)
+def test_ugs_refusal_of_a_provider_is_quoted_and_not_retried(
+    listed, monkeypatch, tmp_path, harness, refusal
+):
     row, launches, _ = external_result(
-        monkeypatch, tmp_path, "claude", LUNA, (1, "", refusal), answer_by_path
+        monkeypatch, tmp_path, harness, LUNA, (1, "", f"ERROR {refusal}"), answer_by_path
     )
 
     assert row["status"] == "NOT SUPPORTED" and row["suspected_layer"] == "ug"
     assert row["api"] is None and len(launches) == 1
-    assert [check["api"] for check in row["direct_checks"]] == ["messages", "responses"]
-    assert "'openai' provider, which claude can't route to" in row["error_excerpt"]
+    assert {check["api"] for check in row["direct_checks"]} >= {"responses"}
+    assert row["error_excerpt"] == " ".join(refusal.split())
+
+
+@pytest.mark.parametrize(
+    ("external", "path"),
+    [
+        (HAIKU, "/ai-gateway/anthropic/v1/messages"),
+        (LUNA, "/ai-gateway/openai/v1/responses"),
+        (OTHER, "/ai-gateway/openai/v1/chat/completions"),
+    ],
+    ids=["messages", "responses", "chat completions"],
+)
+def test_copilot_uses_the_api_that_ug_picks(listed, monkeypatch, tmp_path, external, path):
+    row, _, requests = external_result(
+        monkeypatch, tmp_path, "copilot", external, (1, "", "it broke"), answer_by_path
+    )
+
+    assert row["api"] == external.api and {one[0] for one in requests} == {path}
+    assert requests[0][2]["Databricks-Model-Provider-Service"] == external.service
 
 
 @pytest.mark.parametrize("status", [401, 403, 404])
@@ -1164,14 +1196,17 @@ def test_a_service_the_login_cannot_use_is_a_setup_problem(listed, monkeypatch, 
     assert f"HTTP {status}" in row["reason"] and not launches
 
 
-def test_an_answer_in_another_apis_format_is_not_ok(listed, monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "first", [ANSWERED["chat_completions"], '{"content": "x"}', '{"content": []}']
+)
+def test_an_answer_in_another_apis_format_is_not_ok(listed, monkeypatch, tmp_path, first):
     row, _, requests = external_result(
         monkeypatch,
         tmp_path,
         "claude",
         GLM,
         (1, "", "it broke"),
-        lambda path: (200, ANSWERED["chat_completions"]),
+        lambda path: (200, first) if path.endswith("/messages") else answer_by_path(path),
     )
 
     assert [(one["api"], one["ok"]) for one in row["direct_checks"]] == [
@@ -1307,8 +1342,9 @@ def test_the_time_limit_is_checked_between_direct_requests(listed, monkeypatch, 
     assert len(requests) == 1
 
 
+@posix_only
 def test_an_external_run_writes_its_own_results(listed, launch, monkeypatch, tmp_path):
-    monkeypatch.setattr(run, "unlisted_provider_names", lambda workspace, token: set())
+    monkeypatch.setattr(run, "unlisted_provider_names", lambda gateway: set())
     code, rows, _, _ = launch("good", provider="anthropic")
 
     assert code == 0 and [row["status"] for row in rows] == ["PASS"]
@@ -1319,23 +1355,87 @@ def test_an_external_run_writes_its_own_results(listed, launch, monkeypatch, tmp
     assert (summary["provider"], summary["discovered"], summary["tested"]) == ("anthropic", 1, 1)
 
 
-def test_an_unlisted_deployment_without_a_number_is_not_published(listed, launch, monkeypatch):
-    services = [{"name": HAIKU.service, "targets": [HAIKU.model, "secret-model"]}]
-    monkeypatch.setattr(
-        "ucode.databricks.list_model_provider_services", lambda workspace, token: (services, None)
+def provider_pages(monkeypatch, *answers):
+    """Answer the listing's requests in order, and return the paths it asked for."""
+    left, paths = list(answers), []
+
+    def request(self, path, body=None, headers=None):
+        paths.append(path)
+        status, answer = left.pop(0)
+        return status, json.dumps(answer)
+
+    monkeypatch.setattr(run.Gateway, "request", request)
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    return paths
+
+
+def provider_page(service, *models, token=""):
+    targets = [{"model": model} for model in models]
+    entry = {"name": f"model-provider-services/{service}", "config": {"targets": targets}}
+    return 200, {"model_provider_services": [entry], "next_page_token": token}
+
+
+def test_names_to_hide_come_from_every_page(listed, monkeypatch, tmp_path):
+    paths = provider_pages(
+        monkeypatch,
+        provider_page(HAIKU.service, HAIKU.model, "codename", token="a b"),
+        (503, {}),
+        provider_page("main.x.private", "other"),
     )
+    names = run.unlisted_provider_names(stub_runner(tmp_path, "claude", external=True).gateway)
+
+    assert names == {"codename", "main.x.private", "other"}
+    assert paths[-1].endswith("page_token=a+b")
+
+
+@pytest.mark.parametrize(
+    "rest",
+    [
+        [(500, {})] * 3,
+        [(200, ["not a page"])],
+        [provider_page("main.x.private", token="next")],
+    ],
+    ids=["failed page", "unreadable page", "repeated page"],
+)
+def test_an_incomplete_list_of_names_to_hide_stops_the_run(listed, monkeypatch, tmp_path, rest):
+    provider_pages(monkeypatch, provider_page(HAIKU.service, token="next"), *rest)
+    with pytest.raises(run.SetupError, match="provider services"):
+        run.unlisted_provider_names(stub_runner(tmp_path, "claude", external=True).gateway)
+
+
+@posix_only
+def test_an_external_run_needs_the_names_it_must_hide(listed, launch):
+    # The stub gateway answers `{}`, which names no service.
+    code, rows, public, _ = launch("good", provider="anthropic")
+
+    assert code == 3 and not rows and "provider services" in public
+
+
+@posix_only
+def test_an_unlisted_deployment_without_a_number_is_not_published(listed, launch, monkeypatch):
+    monkeypatch.setattr(run, "unlisted_provider_names", lambda gateway: set())
     _, rows, public, _ = launch("broken", provider="anthropic")
 
     assert rows[0]["error_excerpt"] and "secret-model" not in public
 
 
-def test_an_external_run_needs_the_names_it_must_hide(listed, launch, monkeypatch):
-    monkeypatch.setattr(
-        "ucode.databricks.list_model_provider_services", lambda workspace, token: ([], "HTTP 500")
-    )
-    code, rows, public, _ = launch("good", provider="anthropic")
-
-    assert code == 3 and not rows and "provider services" in public
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("try secret-model or vendor.codename", "try <model> or <model>"),
+        ("model 'codename' not found", "model '<model>' not found"),
+        ('{\\"model\\": \\"codename\\"}', '{\\"model\\": \\"<model>\\"}'),
+        ("model 'gpt-6-luna' not found", "model 'gpt-6-luna' not found"),
+        ("aws-marketplace:Subscribe is denied", "aws-marketplace:Subscribe is denied"),
+        ("the model is not found", "the model is not found"),
+        ("gpt-6-luna:private failed", "<model> failed"),
+        ("gpt-6-luna: not found", "gpt-6-luna: not found"),
+        ("the model's limit", "the model's limit"),
+        ("unknown option --max-turns", "unknown option --max-turns"),
+    ],
+)
+def test_an_external_model_that_no_listing_names_is_removed(listed, text, expected):
+    assert run.scrub_external(text, WORKSPACE, TOKEN, PUBLIC) == expected
 
 
 def test_one_model_out_of_budget_on_two_services_stops_the_run(listed, monkeypatch, tmp_path):
@@ -1378,6 +1478,22 @@ def test_a_providers_aws_role_and_account_are_not_published(listed):
 
     assert "123456789012" not in shown and "some-role" not in shown
     assert shown.endswith("can't use zai.glm-5")
+
+
+@pytest.mark.parametrize(
+    "private",
+    [
+        "gpt-6-luna:codename",
+        "codename/gpt-6-luna",
+        "gpt-6-luna codename",
+        f"{LUNA.service}.codename",
+    ],
+)
+def test_a_private_name_that_contains_a_listed_one_is_removed_whole(listed, private):
+    text = f"tried {private} and gpt-6-luna"
+    shown = run.scrub_external(text, WORKSPACE, TOKEN, PUBLIC, [private, "gpt-6"])
+
+    assert shown == "tried <model> and gpt-6-luna"
 
 
 def test_external_models_are_selected_by_provider_and_exact_id(listed):
