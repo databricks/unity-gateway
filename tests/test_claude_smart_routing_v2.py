@@ -6912,6 +6912,24 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     assert unrecordable == any(r["rationale"].startswith(v2._UNRECORDABLE_MARKER) for r in rows)
 
 
+@pytest.mark.parametrize("unreadable", [False, True])
+@pytest.mark.parametrize("outcome", ["empty_catalog", "http_503", "pick_on_time"])
+def test_guard_without_the_revision_record(monkeypatch, tmp_path, unreadable, outcome):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    (record := session_env.revision_record_path(tmp_path / "session.env")).unlink()
+    if unreadable:
+        record.mkdir()
+    reply = _PARITY_ROUTER.get(outcome, (0, None))[1]
+    monkeypatch.setattr(v2, "request_claude_routing_decision", lambda *_args, **_kwargs: reply)
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+    spawn = {"session_id": "lost", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
+    models = [] if outcome == "empty_catalog" else [_PARITY_PICK.model]
+    out = _revision_route({**spawn, "_guarded": True}, available_models=models, audit_decision=True)
+    assert {"empty_catalog": "routing_skip", "http_503": "deny"}.get(outcome, "model") in out
+    rows = [row["rationale"] for row in session_log.read_decisions("claude", "lost")]
+    assert outcome != "http_503" or rows == [v2._NO_PICK_MARKER]
+
+
 def test_locked_controls_are_read_again_before_the_spawn_is_left_unguarded(monkeypatch, tmp_path):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     read, failed = session_env._read, []
