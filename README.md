@@ -1586,6 +1586,10 @@ not write saved settings. V2 uses `task_name` and `fork_turns`: its default `all
 inherits conversation history; `none` starts fresh. V1's `fork_context` argument
 does not apply. Pinned native UI and usage checks must verify these fork semantics
 and child attribution; component checks alone do not establish native acceptance.
+For a verified bound child, UG stamps only the public task name when the assignment
+is protected. It preserves the protected message and native model choice and makes
+no routing request. Task names are not a substitute for readable assignments;
+the pinned V2 runtime's protected messages remain ineligible for task-aware routing.
 
 This launch uses Desktop's undocumented `CODEX_CLI_PATH` executable override and
 requires a bundled runtime exposing native dynamic tools and

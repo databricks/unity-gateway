@@ -790,21 +790,40 @@ def configure(*, opt_in: bool = False) -> None:
         save_state({**state, ENABLED_STATE_KEY: True})
 
 
+def _supported_spawn_tool(tool_name: str, settings: dict) -> bool:
+    v2 = settings.get("features", {}).get("multi_agent_v2")
+    namespace = (
+        v2.get("tool_namespace", "collaboration") if isinstance(v2, dict) else "collaboration"
+    )
+    return tool_name in ("spawn_agent", "multi_agent_v1.spawn_agent", f"{namespace}spawn_agent")
+
+
 def _desktop_spawn(
     payload: dict,
     binding: _DesktopBinding | None = None,
     diagnostics: AdapterDiagnostics | None = None,
 ) -> bool:
     tool_input = payload.get("tool_input")
+    can_stamp_bound_child = (
+        binding is not None
+        and isinstance(tool_input, dict)
+        and isinstance(tool_input.get("message"), str)
+        and bool(tool_input["message"].strip())
+        and isinstance(tool_input.get("task_name"), str)
+        and bool(tool_input["task_name"].strip())
+    )
     if (
         payload.get("hook_event_name") != "PreToolUse"
         or not codex_routing.is_spawn_agent_tool(payload.get("tool_name"))
         or not isinstance(tool_input, dict)
         or not isinstance(tool_input.get("message"), str)
-        or not routing.spawn_assignment(tool_input)
+        or not (routing.spawn_assignment(tool_input) or can_stamp_bound_child)
         or not payload.get("session_id")
     ):
         record_spawn_hook(diagnostics, "payload", "invalid_payload", success=False)
+        return False
+    if binding is not None and not _supported_spawn_tool(payload["tool_name"], binding.settings):
+        record_spawn_hook(diagnostics, "preflight", "unsupported_tool", success=False)
         return False
     home = _home()
     path = Path(payload["transcript_path"]).resolve()
@@ -909,6 +928,10 @@ def _route(
     if routing.explicit_spawn_model(payload["tool_input"].get("model")):
         record_spawn_hook(diagnostics, "preflight", "explicit_model", success=False)
         return None
+    if routing.spawn_assignment(payload["tool_input"]) is None:
+        diagnostic["stage"] = "no_assignment"
+        record_spawn_hook(diagnostics, "payload", "invalid_payload", success=False)
+        return None
     managed_files.set_config_scope(load_config_scope())
     state = _desktop_state()
     if managed_cli is None and workspace_id != state.get("workspace_id"):
@@ -941,15 +964,7 @@ def _route(
         diagnostic["stage"] = "scope_mismatch"
         record_spawn_hook(diagnostics, "preflight", "managed_scope", success=False)
         return None
-    v2 = settings.get("features", {}).get("multi_agent_v2")
-    namespace = (
-        v2.get("tool_namespace", "collaboration") if isinstance(v2, dict) else "collaboration"
-    )
-    if payload["tool_name"] not in (
-        "spawn_agent",
-        "multi_agent_v1.spawn_agent",
-        f"{namespace}spawn_agent",
-    ):
+    if not _supported_spawn_tool(payload["tool_name"], settings):
         diagnostic["stage"] = "tool_mismatch"
         record_spawn_hook(diagnostics, "preflight", "unsupported_tool", success=False)
         return None

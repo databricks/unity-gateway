@@ -592,6 +592,69 @@ def test_session_control_stamps_every_new_child_without_changing_explicit_models
         assert not gateway
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("explicit_model", [None, "caller-model"])
+def test_bound_child_attribution_preserves_protected_assignment_without_routing(
+    home, integrated_desktop, monkeypatch, capsys, gateway, enabled, explicit_model
+):
+    from ucode.agents.desktop import codex_app_server
+    from ucode.smart_routing import session_env
+
+    controller, payload = integrated_desktop
+    controls = codex_app_server.thread_controls(controller.root, payload["session_id"])
+    if not enabled:
+        session_env.disable_session_routing(env={session_env.SESSION_ENV_VAR: str(controls)})
+    payload["tool_input"]["message"] = "gAAAAAprotected_assignment_sentinel"
+    payload["tool_input"]["fork_turns"] = "all"
+    if explicit_model:
+        payload["tool_input"]["model"] = explicit_model
+    assert routing.spawn_assignment(payload["tool_input"]) is None
+    files = [home / "config.toml", home / "hooks.json", controls]
+    before = {path: path.read_bytes() for path in files}
+    stream = io.StringIO()
+
+    updated = _run(payload, monkeypatch, capsys, diagnostics=desktop.AdapterDiagnostics(stream))
+
+    assert updated == {
+        **payload["tool_input"],
+        "task_name": f"worker__sr_{'on' if enabled else 'off'}",
+    }
+    assert not gateway
+    assert not any(row["stage"] == "selection" for row in _hook_records(stream))
+    assert "protected_assignment_sentinel" not in stream.getvalue()
+    assert {path: path.read_bytes() for path in files} == before
+
+
+@pytest.mark.parametrize(
+    "failure", ["unbound", "critical_config", "transcript", "blank", "tool", "missing_name"]
+)
+def test_protected_child_metadata_keeps_binding_and_payload_guards(
+    home, integrated_desktop, monkeypatch, capsys, gateway, failure
+):
+    from ucode.agents.desktop import codex_app_server
+
+    _, payload = integrated_desktop
+    payload["tool_input"]["message"] = "gAAAAAprotected_assignment_sentinel"
+    if failure == "unbound":
+        monkeypatch.delenv(codex_app_server.SESSION_ROOT_ENV)
+    elif failure == "critical_config":
+        _rewrite_native_after_start(home, payload, {"model_provider": "other"})
+    elif failure == "transcript":
+        transcript = Path(payload["transcript_path"])
+        record = json.loads(transcript.read_text())
+        record["payload"]["id"] = "another-thread"
+        transcript.write_text(json.dumps(record) + "\n")
+    elif failure == "blank":
+        payload["tool_input"]["message"] = "   "
+    elif failure == "tool":
+        payload["tool_name"] = "other_spawn_agent"
+    else:
+        del payload["tool_input"]["task_name"]
+
+    assert _run(payload, monkeypatch, capsys) is None
+    assert not gateway
+
+
 @pytest.mark.parametrize(
     "tool", ["spawn_agent", "multi_agent_v1.spawn_agent", "collaborationspawn_agent"]
 )

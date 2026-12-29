@@ -24,6 +24,11 @@ switching between two chats. Logs must reproduce the native report exactly in a 
 It retains UI trees, native rollouts and UTC/thread/turn phase evidence. Local evidence-parser
 and workflow checks do not establish a native pass or usage-table attribution; those need
 the pinned macOS job and correlated usage rows. The Windows command journey is not yet added.
+The current pinned V2 runtime supplies protected child assignments. Component
+checks preserve those messages while stamping bound child-state metadata, but
+the router still requires readable assignment text and never routes from a task
+label. The macOS routing assertion remains enforced; no native routing or usage
+acceptance is established for this protected-message case.
 
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance

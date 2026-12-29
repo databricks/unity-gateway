@@ -19,6 +19,10 @@ off, unchanged controls and log files, and no authentication or route validation
 arriving during selection: the current child keeps its snapshot and the next
 spawn is off. These checks use controlled gateway responses and do not establish
 native Desktop UI, real outbound request fields, or live usage attribution.
+Protected-message cases stamp only a verified bound child's public task name,
+preserve the message and explicit model, and make no routing or authentication
+request. Invalid bindings, transcripts, tool namespaces and blank payloads still
+return no update. This does not establish task-aware routing for protected messages.
 
 `test_codex_desktop_evidence.py` checks that macOS runtime discovery stays within
 the pinned bundle, selects one executable native Codex file, and refuses missing,
@@ -87,10 +91,14 @@ app-server, while preserving utility and non-stdio passthrough. Regression cases
 cover the observed config-prefixed shape and configuration values that look like
 commands or utility flags.
 
-Unit CI requests thread stacks after sixty seconds. Its test step fails after nine
-minutes within the existing ten-minute job ceiling, leaving time for the existing
-always-upload step to retain JUnit/lifecycle artifacts. Hard job cancellation can
-still prevent upload; the observed Windows shard 23 timeout never reached that step.
+Unit CI requests thread stacks after sixty seconds. A child-process deadline expires
+eight minutes after the job's first step, charging setup time and reserving two
+minutes within the existing ten-minute job ceiling for bounded process-tree cleanup
+and the always-upload step. Timeout exits fail with status 124; normal pytest status
+and output pass through. The nine-minute step timeout remains a fallback. Its
+cancellation did not settle in the observed Windows shard 23 timeout, so upload
+never started despite only twelve seconds of setup. A lost runner or hard job
+cancellation can still prevent upload.
 Selection, assertions and coverage gates remain enforced; diagnostics do not
 establish the cause of that timeout.
 The existing lifecycle artifact also records planned test module/class/function

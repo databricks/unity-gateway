@@ -124,6 +124,7 @@ def test_unit_shards_retain_failure_and_timeout_diagnostics():
     assert "if: ${{ always() }}" in report
     assert "${{ runner.temp }}/junit.xml" in report
     assert "${{ runner.temp }}/unit-lifecycle.jsonl" in report
+    assert "timeout-minutes: 1\n" in report
     run = workflow.split("      - &unit-run\n", 1)[1].split("      - &unit-report\n", 1)[0]
     assert "timeout-minutes: 9\n" in run
     assert "continue-on-error" not in run
@@ -134,6 +135,10 @@ def test_unit_shards_retain_failure_and_timeout_diagnostics():
     ):
         job = workflow.split(f"  {job_name}:\n", 1)[1].split(f"\n  {next_job}:\n", 1)[0]
         assert "    timeout-minutes: 10\n" in job
+        deadline = (
+            "      - &unit-deadline" if job_name == "unit-linux" else "      - *unit-deadline"
+        )
+        assert job.index(deadline) < job.index("      - *checkout")
         assert job.index(
             "      - &unit-run" if job_name == "unit-linux" else "      - *unit-run"
         ) < job.index(
@@ -141,6 +146,120 @@ def test_unit_shards_retain_failure_and_timeout_diagnostics():
         )
     assert "-o faulthandler_timeout=60" in run
     assert "faulthandler_exit_on_timeout" not in run
+    assert "UG_UNIT_DEADLINE=$(($(date +%s) + 480))" in workflow
+    assert 'run_with_deadline(command, float(os.environ["UG_UNIT_DEADLINE"]))' in run
+
+
+def _unit_deadline_source():
+    workflow = _workflow("ci.yml")
+    step = workflow.split("      - &unit-run\n", 1)[1].split("      - &unit-report\n", 1)[0]
+    return textwrap.dedent(step.split("<<'PY'\n", 1)[1].rsplit("          PY\n", 1)[0])
+
+
+def _unit_deadline_runner(tmp_path):
+    path = tmp_path / "unit_deadline.py"
+    path.write_text(_unit_deadline_source(), encoding="utf-8")
+    return runpy.run_path(str(path))["run_with_deadline"]
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_unit_deadline_preserves_exit_status_and_output(tmp_path, capfd, exit_code):
+    run = _unit_deadline_runner(tmp_path)
+    code = (
+        "import sys; print('unit stdout', flush=True); "
+        "print('unit stderr', file=sys.stderr, flush=True); "
+        f"raise SystemExit({exit_code})"
+    )
+    assert run([sys.executable, "-c", code], time.time() + 10) == exit_code
+    captured = capfd.readouterr()
+    assert captured.out == "unit stdout\n"
+    assert captured.err == "unit stderr\n"
+
+
+def test_unit_deadline_exhausted_by_setup_fails_without_starting_tests(tmp_path, capfd):
+    run = _unit_deadline_runner(tmp_path)
+    marker = tmp_path / "started"
+    command = [
+        sys.executable,
+        "-c",
+        "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",
+        str(marker),
+    ]
+    assert run(command, time.time() - 1) == 124
+    assert not marker.exists()
+    assert "::error::Unit shard exceeded its diagnostics deadline." in capfd.readouterr().out
+
+
+def test_unit_deadline_kills_hanging_test_and_descendant(tmp_path, capfd):
+    run = _unit_deadline_runner(tmp_path)
+    heartbeat = tmp_path / "heartbeat"
+    child = tmp_path / "child.py"
+    child.write_text(
+        "import sys, time\nfrom pathlib import Path\n"
+        "path = Path(sys.argv[1])\n"
+        "fixture_deadline = time.monotonic() + 10\n"
+        "while time.monotonic() < fixture_deadline:\n"
+        " path.write_text(str(time.monotonic_ns()))\n time.sleep(0.02)\n",
+        encoding="utf-8",
+    )
+    parent = tmp_path / "parent.py"
+    parent_pid = tmp_path / "parent-pid"
+    parent.write_text(
+        "import os, subprocess, sys, time\nfrom pathlib import Path\n"
+        "Path(sys.argv[3]).write_text(str(os.getpid()))\n"
+        "subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]])\n"
+        "time.sleep(10)\n",
+        encoding="utf-8",
+    )
+    cleaned = False
+    try:
+        started = time.monotonic()
+        command = [sys.executable, str(parent), str(child), str(heartbeat), str(parent_pid)]
+        assert run(command, time.time() + 2) == 124
+        assert time.monotonic() - started < 20
+        assert heartbeat.exists()
+        stopped = heartbeat.read_bytes()
+        time.sleep(0.15)
+        assert heartbeat.read_bytes() == stopped
+        assert "::error::Unit shard exceeded its diagnostics deadline." in capfd.readouterr().out
+        cleaned = True
+    finally:
+        if not cleaned and parent_pid.exists():
+            process_id = int(parent_pid.read_text())
+            if os.name == "nt":
+                from ucode.os_compatibility.system_cross_os import windows_system32_dir
+
+                subprocess.run(
+                    [
+                        str(windows_system32_dir() / "taskkill.exe"),
+                        "/PID",
+                        str(process_id),
+                        "/T",
+                        "/F",
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    check=False,
+                )
+            else:
+                import signal
+
+                try:
+                    os.killpg(process_id, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
+def test_unit_deadline_preserves_pytest_selection_and_uses_bounded_tree_cleanup():
+    source = _unit_deadline_source()
+    assert 'command = [sys.executable, "-m", "pytest", *sys.argv[1:]]' in source
+    assert '"/PID", str(process.pid), "/T", "/F"' in source
+    assert "timeout=10" in source
+    assert "os.killpg(process.pid, signal.SIGKILL)" in source
+    assert "process.wait(timeout=5)" in source
+    assert "stdin=subprocess.DEVNULL" in source
 
 
 def test_quota_diagnostics_emit_only_rate_and_caller_permission_fields():

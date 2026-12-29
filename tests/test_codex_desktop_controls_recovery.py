@@ -85,12 +85,14 @@ class Bridge:
         stream.write(json.dumps(message).encode() + b"\n")
 
     def close(self):
-        for writer in (self.gui_write, self.client_output, self.upstream_input, self.native_write):
+        for writer in (self.gui_write, self.native_write):
             writer.close()
         self.thread.join(timeout=5)
+        assert not self.thread.is_alive()
+        for writer in (self.client_output, self.upstream_input):
+            writer.close()
         for reader in self.reader_threads:
             reader.join(timeout=5)
-        assert not self.thread.is_alive()
         assert all(not reader.is_alive() for reader in self.reader_threads)
         for stream in self.streams:
             stream.close()
