@@ -1,5 +1,6 @@
 import type { On, PluginOptions } from 'claude-code'
 import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
+import { SMART_ROUTING_KEY, SUBAGENT_ONLY_KEY } from './constants.ts'
 import { isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
@@ -641,13 +642,18 @@ export async function readRoutingEnvironment(io: { v2: () => Promise<string | un
   return { ENABLE_SMART_ROUTING_V2: await io.v2(), ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await io.subagent() }
 }
 
+// Undefined when the controls cannot vouch for the routing state, including a malformed flag
+// that an inherited ON on the other flag would otherwise hide.
 export async function sessionRoutingEnabled(io: {
   controls: () => Promise<Record<string, string | undefined>>
   environment: () => Promise<Record<string, string | undefined>>
 }): Promise<boolean | undefined> {
   let controls
   try { controls = await io.controls() } catch { return undefined }
-  return isRoutingEnabled({ ...await io.environment(), ...controls })
+  const environment = { ...await io.environment(), ...controls }
+  const recognized = (value: string | undefined) => value === undefined || value === '0' || value === '1'
+  if (!recognized(environment[SMART_ROUTING_KEY]) || !recognized(environment[SUBAGENT_ONLY_KEY])) return undefined
+  return isRoutingEnabled(environment)
 }
 
 function classifyRoute(parsed: any, late: boolean, warning: boolean, guarded: boolean): 'deny' | 'discard' | 'keep' {
@@ -724,7 +730,8 @@ export function routeIo($: any, readControls?: (io: any, strict: boolean) => Pro
 }
 
 function refusalOnly(parsedValue: unknown): Record<string, unknown> | undefined {
-  if (!isObject(parsedValue) || typeof parsedValue.deny !== 'string') return undefined
+  // A fork or resume is never fail-closed, so a gated denial here is not this call's refusal.
+  if (!isObject(parsedValue) || typeof parsedValue.deny !== 'string' || parsedValue.fail_closed === true) return undefined
   // A valid pick with an empty deny is ignored silently; the inherited settings stay.
   if (!parsedValue.deny && typeof parsedValue.model === 'string' && parsedValue.model
       && typeof parsedValue.rationale === 'string') return undefined
@@ -761,11 +768,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   }
   if (tool_use_id) attempted.add(tool_use_id)
   let guarded = false
-  let hookDecides = false
   if (guardDeadline) {
     const value = await Promise.race([guardDeadline, $.sessionRoutingEnabled()]).catch(() => undefined)
     guarded = value === true
-    hookDecides = value === undefined
     if (value === expired) $.ui.log('Smart Router could not read routing state in time; this subagent spawn is not guarded.')
     if (!guarded) guardTimer?.cancel()
   }
@@ -835,7 +840,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       : undefined
     if (guarded && cutoffPassed) throw new Error('Routing released at the cutoff')
     const run = $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs, _guarded: hookDecides ? undefined : guarded }),
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs, _guarded: guarded }),
       timeoutMs: timeoutMs + HOOK_STARTUP_ALLOWANCE_MS,
     })
     // The spawn is released at its cutoff even if the hook is still starting; the hook's later
@@ -876,7 +881,10 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     // A nested fork/resume keeps its inherited model; only a refusal applies to it.
     const emptyGuardedReply = guarded && parsedValue && typeof parsedValue === 'object' && !Array.isArray(parsedValue)
       && Object.keys(parsedValue).length === 0
-    const parsed = nestedForkOrResume ? refusalOnly(parsedValue) : emptyGuardedReply ? undefined : parsedValue
+    // A gated denial counts only from a positive ON read; without one, the call takes main's fallback.
+    const unverifiedGate = parsedValue?.fail_closed === true && !guarded
+    const parsed = unverifiedGate ? undefined
+      : nestedForkOrResume ? refusalOnly(parsedValue) : emptyGuardedReply ? undefined : parsedValue
     const routerRefusal = typeof parsed?.deny === 'string' && Boolean(parsed.deny)
     const routerWarning = ROUTER_WARNING.test(result.stderr)
     const disposition = classifyRoute(parsed, late, routerWarning, guarded)
