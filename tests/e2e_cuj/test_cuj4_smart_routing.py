@@ -6,6 +6,7 @@ import subprocess
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
@@ -20,7 +21,7 @@ from tests.integration.utils.evidence import (
 )
 from tests.integration.utils.terminal import AgentTerminal
 from ucode.constants import ENABLE_SUBAGENT_ROUTING_ENV_VAR
-from ucode.smart_routing import codex_first_prompt_util, config, orchestrator, routing
+from ucode.smart_routing import codex_first_prompt_util, config, orchestrator, pricing, routing
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
     SUBAGENT_AUTO_SAVINGS_V0,
@@ -888,11 +889,14 @@ class TestCujSmartRouting(BaseCujTest):
         every routed response used the main model. Savings may be zero or negative.
         The agent exits cleanly after closing its panes.
         """
-        with smart_router_preset(cuj, SMART_ROUTER_CONFIG_VERSION) as (
-            session,
-            workspace,
-            recorder,
-            configs,
+        with (
+            smart_router_preset(cuj, SMART_ROUTER_CONFIG_VERSION) as (
+                session,
+                workspace,
+                recorder,
+                configs,
+            ),
+            ExitStack() as launch_stack,
         ):
             flags = _preset_flags(SMART_ROUTER_CONFIG_VERSION, agent)
             subagent_routed = flags.subagent_routed
@@ -909,6 +913,16 @@ class TestCujSmartRouting(BaseCujTest):
                 assert subagent_routed, "The default preset must enable routing for usage checks"
                 assert not (agent == CODEX and first_prompt_routed), (
                     "The default now routes the first prompt; startup usage would consume it"
+                )
+            launch_tmp = None
+            if agent == CODEX and check_usage and per_prompt_routed:
+                launch_tmp = Path(
+                    launch_stack.enter_context(
+                        TemporaryDirectory(prefix="cuj4-launch-", dir=session.home)
+                    )
+                )
+                launch_stack.enter_context(
+                    temporary_session_environment(session, {"TMPDIR": str(launch_tmp)})
                 )
             supported = workspace.model_ids(agent)
             evidence = SessionEvidence(session.home, agent)
@@ -998,6 +1012,14 @@ class TestCujSmartRouting(BaseCujTest):
                         assert_prompt_routes(startup_routes, "$smart-router usage")
                 if check_usage:
                     checkpoint = recorder.checkpoint()
+                priced_root = False
+                if launch_tmp is not None:
+                    caches = list(launch_tmp.glob("ug-session-env-*/model-prices-*.json"))
+                    assert len(caches) <= 1, caches
+                    if caches:
+                        prices = pricing.read_price_cache(caches[0]) or {}
+                        root = configs[agent]["default_models"]["default_model"]
+                        priced_root = pricing.model_key(root) in prices
                 tui.submit(task.prompt)
                 tui.task(evidence, task)
                 requests = recorder.requests_after(checkpoint)
@@ -1008,7 +1030,7 @@ class TestCujSmartRouting(BaseCujTest):
                         for request in routes
                     ), (agent, routes)
                     # Codex can lack a priced root; Claude must route the prompt.
-                    if agent == CLAUDE or routes:
+                    if agent == CLAUDE or priced_root or routes:
                         assert_prompt_routes(recorded_routes(recorder, requests), task.prompt)
                 else:
                     assert len(routes) == int(first_prompt_routed), (agent, routes)
