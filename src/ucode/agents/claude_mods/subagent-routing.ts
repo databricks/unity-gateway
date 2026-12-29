@@ -656,14 +656,11 @@ export async function sessionRoutingEnabled(io: {
   return isRoutingEnabled(environment)
 }
 
-function classifyRoute(parsed: any, late: boolean, warning: boolean, guarded: boolean): 'deny' | 'discard' | 'keep' {
-  const routerRefusal = typeof parsed?.deny === 'string' && Boolean(parsed.deny)
-  const usable = typeof parsed?.model === 'string' && Boolean(parsed.model) && typeof parsed.rationale === 'string'
+// Refusals are honored as the hook sent them. The hook is the only source of a gated refusal, and
+// a warned, empty, or late reply without one takes main's fallback.
+function classifyRoute(parsed: any, late: boolean): 'discard' | 'keep' {
   if (typeof parsed?.routing_skip === 'string' && parsed.routing_skip) return 'discard'
-  if (routerRefusal) return 'keep'
-  // An empty reply is no refusal: the hook answers a gated failure with its own denial, and an
-  // empty reply also means the hook never routed (its controls read OFF), so only a late or warned reply denies.
-  if (guarded && (late || (warning && !usable))) return 'deny'
+  if (typeof parsed?.deny === 'string' && parsed.deny) return 'keep'
   if (late) return 'discard'
   return 'keep'
 }
@@ -889,13 +886,10 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       : nestedForkOrResume ? refusalOnly(parsedValue) : emptyGuardedReply ? undefined : parsedValue
     const routerRefusal = typeof parsed?.deny === 'string' && Boolean(parsed.deny)
     const routerWarning = ROUTER_WARNING.test(result.stderr)
-    const disposition = classifyRoute(parsed, late, routerWarning, guarded)
-    if (disposition === 'deny') route = { deny: routeFailureReason(input) }
-    else if (disposition === 'discard') route = undefined
-    else route = parsed
-    failureNotice = guarded && (disposition === 'deny' || (routerRefusal && routerWarning))
+    route = classifyRoute(parsed, late) === 'discard' ? undefined : parsed
+    failureNotice = guarded && routerRefusal
     // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
-    if (late && !routerRefusal && parsed !== undefined && !guarded && !routerWarning) $.ui.log(FALLBACK_LOG)
+    if (late && !routerRefusal && parsed !== undefined && !routerWarning) $.ui.log(FALLBACK_LOG)
     if (typeof route?.deny === 'string' && route.deny) {
       refusal = route.deny
       if (tool_use_id) denials.set(tool_use_id, { reason: route.deny, owner: agentId ?? '' })
