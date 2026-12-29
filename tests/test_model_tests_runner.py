@@ -1144,6 +1144,22 @@ def test_an_external_model_is_launched_through_its_provider(listed, monkeypatch,
     assert tags["ug_factory_case"] == row["case_id"]
 
 
+@pytest.mark.parametrize("external", [GLM, HAIKU])
+def test_a_listed_harness_calls_each_model_on_its_listed_api(
+    listed, monkeypatch, tmp_path, external
+):
+    row, launches, requests = external_result(
+        monkeypatch, tmp_path, "pi", external, (1, "", "it broke"), answer_by_path
+    )
+
+    assert launches[0][:4] == ["ug", "pi", "--provider", external.service]
+    assert row["api"] == external.api
+    assert [check["api"] for check in row["direct_checks"]] == [external.api]
+    path, body, headers = requests[0]
+    assert path.endswith(run.APIS[external.api][0]) and body["model"] == external.model
+    assert headers["Databricks-Model-Provider-Service"] == external.service
+
+
 @pytest.mark.parametrize(
     ("harness", "refusal"),
     [
