@@ -24,6 +24,7 @@ from ucode import config_io, databricks, managed_config, managed_files, tls, wor
 from ucode.agents import codex, model_sources
 from ucode.agents.codex_catalog import enable_desktop_collaboration, validate_codex_catalog
 from ucode.agents.desktop.codex_diagnostics import (
+    SESSION_ROOT_ENV,
     AdapterDiagnostics,
     DesktopBindingError,
     is_bound_desktop_child,
@@ -1126,7 +1127,6 @@ def main(
                 return
             payload = json.loads(data)
         record_spawn_hook(diagnostics, "payload", "accepted", success=True)
-        from ucode.agents.desktop.codex_app_server import SESSION_ROOT_ENV
 
         session_enabled = None
         binding = None
