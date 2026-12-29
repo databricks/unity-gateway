@@ -464,7 +464,14 @@ def readable_environment(*, agent: str) -> dict[str, str] | None:
     a recognized value: an inherited ON must not mask a malformed session value.
     """
     try:
-        session_env_path()
+        path = session_env_path()
+        # An agent-view session whose id names no controls file is unknown, not the launch's ON.
+        if (
+            agent == AGENT_CLAUDE
+            and keeps_controls_per_session(path)
+            and per_session_controls(path, os.environ.get(CLAUDE_SESSION_ID_ENV_VAR)) is None
+        ):
+            return None
         environment = effective_environment(agent=agent, strict=True)
     except (OSError, RuntimeError, UnicodeError, ValueError):
         return None

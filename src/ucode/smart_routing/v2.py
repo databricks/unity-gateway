@@ -1447,9 +1447,13 @@ def route_claude_subagent(
 
 def _spawn_fails_closed(payload: dict, *, deadline: float) -> bool:
     """``_guarded`` False opts out, True opts in, anything else follows the session revision."""
-    if (guard := payload.get("_guarded")) is False or not (
-        guard is True or spawn_failure_denial_enabled(session_revision())
-    ):
+    guard = payload.get("_guarded")
+    if guard is False:
+        return False
+    if guard is True:
+        # The mod verified ON from its own read; a second read could only spend the spawn budget.
+        return True
+    if not spawn_failure_denial_enabled(session_revision()):
         return False
     # The controls read shares the spawn's deadline; a late read leaves the spawn unguarded.
     controls = routing.run_within(deadline, lambda: readable_environment(agent=AGENT_CLAUDE))
