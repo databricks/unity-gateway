@@ -18,6 +18,7 @@ import pytest
 
 from tests import test_e2e
 from ucode import background_service, custom_oauth
+from ucode import databricks as db_mod
 from ucode.agents import copilot, model_sources
 from ucode.databricks import (
     AnthropicModelCatalog,
@@ -208,6 +209,43 @@ class TestBuildCopilotCatalog:
             if expected[entry["wireModel"]] == "anthropic":
                 assert entry["modelId"].startswith("claude-")
                 assert entry["maxPromptTokens"] == 872_000
+
+    def test_a_managed_bedrock_wildcard_keeps_its_open_models(self, monkeypatch):
+        # Expanded ids are classified after the listing, so they must take the service's provider
+        # type, as `--provider` does, or the generic rules drop DeepSeek, gpt-oss and Gemma.
+        bedrock = "main.default.bedrock"
+        targets = {
+            "anthropic.claude-opus-5-5": "anthropic",
+            "openai.gpt-5.5": "responses",
+            "deepseek.v3.2": "completions",
+            "openai.gpt-oss-120b-1:0": "completions",
+            "google.gemma-3-27b-it": "completions",
+        }
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kw: (
+                {
+                    "name": f"model-provider-services/{bedrock}",
+                    "config": {
+                        "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_AMAZON_BEDROCK",
+                        "allow_all_targets": True,
+                    },
+                },
+                None,
+            ),
+        )
+        monkeypatch.setattr(
+            model_sources, "list_provider_service_models", lambda *a, **k: (list(targets), None)
+        )
+
+        models, _ = model_sources.resolve_model_sources([f"{bedrock}.*"], "copilot", WS, "token")
+        state = {"copilot_static_models": models}
+
+        assert {model.id: model.wire for model in copilot.copilot_catalog(state)} == {
+            f"{bedrock}.{target}": wire for target, wire in targets.items()
+        }
+        assert copilot.unservable_static_models(state) == []
 
     def test_orders_claude_by_family_newest_first_then_gpt(self):
         models = catalog(

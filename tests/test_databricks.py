@@ -2006,6 +2006,30 @@ class TestGetModelProviderService:
             "model-provider-services/main.tien_le.openai_all"
         )
 
+    def test_remembers_the_provider_type_of_the_services_targets(self, monkeypatch):
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kw: (
+                {
+                    "name": "model-provider-services/main.a.Bedrock",
+                    "config": {"provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_AMAZON_BEDROCK"},
+                },
+                None,
+            ),
+        )
+        assert db_mod.fetched_provider_type("main.a.bedrock.deepseek.v3.2") is None
+
+        db_mod.get_model_provider_service("main.a.Bedrock", "https://ws", "tok")
+
+        assert db_mod.fetched_provider_type("main.a.bedrock.deepseek.v3.2") == "amazon_bedrock"
+        # The service itself, another service and a Databricks model aren't its targets.
+        assert db_mod.fetched_provider_type("main.a.bedrock") is None
+        assert db_mod.fetched_provider_type("main.a.other.deepseek.v3.2") is None
+        assert db_mod.fetched_provider_type("system.ai.gpt-5.5") is None
+        db_mod.clear_model_services_cache()
+        assert db_mod.fetched_provider_type("main.a.bedrock.deepseek.v3.2") is None
+
     def test_missing_service_returns_the_reason(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda url, token, **kw: (None, "HTTP 404 Not Found")

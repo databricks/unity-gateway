@@ -83,6 +83,7 @@ from ucode.databricks import (
     bare_model_name,
     build_copilot_base_url,
     build_tool_base_url,
+    fetched_provider_type,
     get_model_service,
     is_copilot_seat_relay,
     list_anthropic_model_catalog,
@@ -248,7 +249,9 @@ def classify_model(
     Bedrock's Claude models, which use Anthropic. ``listed`` is whether a listing shows Copilot can use ``model`` on
     Chat Completions; it decides only for a model whose name doesn't. ``anthropic_route`` is whether
     a listing shows the gateway serves ``model`` on the Anthropic route, the only one on which
-    Copilot can use Gemini models."""
+    Copilot can use Gemini models. A qualified target of a provider service this process fetched,
+    as a managed ``<service>.*`` source expands to, takes that service's type."""
+    provider_type = provider_type or fetched_provider_type(model)
     declared = tuple(api_types)
     tail = bare_model_name(model)
     if provider_type is None:
