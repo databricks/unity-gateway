@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from utils.codex_commands import (
     completed_turn_ids,
+    desktop_settings_preserved,
     latest_log_id,
     record_task_failure,
     root_id_for_answer,
@@ -468,8 +469,6 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
             before = routing_decisions(session, root)
             started = utc_now()
             prompt = task.prompt
-            if phase == "off":
-                prompt += f" Use model {SMART_ROUTING_CODEX_MODEL} explicitly for this child."
             type_prompt(app, prompt)
             app.click("AXButton", "Send")
             wait_for_submitted_prompt(session, prompt)
@@ -489,7 +488,10 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
                 raise
             record_settings("task_after", phase)
             task.assert_completed(session, "codex", child=True)
-            assert_completed_task_model(session, "codex", task.value, SMART_ROUTING_CODEX_MODEL)
+            expected_child_model = (
+                MANAGED_CODEX_MODEL if phase == "off" else SMART_ROUTING_CODEX_MODEL
+            )
+            assert_completed_task_model(session, "codex", task.value, expected_child_model)
             after = routing_decisions(session, root)
             if phase == "off":
                 assert after == before, "Off-phase child created a new router decision"
@@ -524,13 +526,15 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
         command("$smart-router status", state=False)
         command("$smart-router logs")
         current_settings = {path: path.read_bytes() for path in settings}
-        settings_match = current_settings == settings
+        settings_match = desktop_settings_preserved(settings, current_settings)
         if not settings_match:
             session.record(
                 "smart-router-settings-failure.json",
                 {"files": settings_diagnostics(settings, current_settings)},
             )
-        assert settings_match, "Saved Codex settings bytes changed during the command journey"
+        assert settings_match, (
+            "Codex settings changed outside Desktop-owned marketplace/plugin roots"
+        )
 
         def shortcut(key, modifiers):
             script = (

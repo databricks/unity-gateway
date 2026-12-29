@@ -44,6 +44,7 @@ from ucode.smart_routing.session_env import (
 )
 
 TOOL_NAME = "ug_smart_router"
+_DECISION_ID_PATTERN = r"[0-9a-f]{4,32}"
 
 
 class ThreadOwnership(Enum):
@@ -85,7 +86,7 @@ TOOL_SPEC = {
             },
             "decision": {
                 "type": "string",
-                "pattern": "^[0-9a-f]{4,32}$",
+                "pattern": rf"^{_DECISION_ID_PATTERN}$",
                 "minLength": 4,
                 "maxLength": 32,
                 "description": "For logs only: a decision or validation ID from this session's table.",
@@ -456,7 +457,8 @@ class CodexSmartRouter:
         if action == "logs":
             decision = arguments.get("decision")
             if "decision" in arguments and (
-                not isinstance(decision, str) or re.fullmatch(r"[0-9a-f]{4,32}", decision) is None
+                not isinstance(decision, str)
+                or re.fullmatch(_DECISION_ID_PATTERN, decision) is None
             ):
                 raise ValueError(
                     "Use a decision ID from the table (4–32 lowercase hex characters)."

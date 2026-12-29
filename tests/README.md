@@ -8,9 +8,11 @@ These are controlled component checks, without native UI or live inference.
 
 `test_codex_desktop_controls.py` covers per-thread Desktop on/off/on and status,
 unchanged controls, validation failures, exact off authorization, native parent
-binding for descendants, same-launch resume and fork isolation, caller-owned
-dynamic tools, model/permission preservation, static attribution conflicts, and
-macOS/Windows public launcher environment scoping. A real-pipe component test
+binding for descendants, same-launch resume and fork isolation, unmanaged project
+config and older-chat pass-through, nonblocking startup validation, preset-flag
+preservation, bundled-runtime hook approval, caller-owned dynamic tools,
+model/permission preservation, static attribution conflicts, and macOS/Windows
+launcher fallback, detachment, and environment scoping. A real-pipe component test
 drives the stdio adapter and its native control responses through controlled
 app-server messages, including shutdown while GUI input remains open.
 Its logs dispatch case checks per-root overview/detail isolation, retained history after
@@ -34,10 +36,11 @@ parent completions cannot count as completed child turns in that projection.
 Command-journey task waits click the app's visible `Scroll to bottom` control
 before requiring the same exact result text. Scrolling does not satisfy the wait,
 replay a prompt or extend its deadline; other UI waiters retain their behavior.
-Settings-preservation failures retain only fixed file/root-key labels and equality
-flags; byte-for-byte preservation remains required and contents are not exported.
-Labels use 103 roots from the bundled CLI's exact `rust-v0.167.0-alpha.3.2`
-schema plus three published current-schema labels; unknown user keys stay `other`.
+Settings-preservation checks export only fixed file/root labels and equality flags;
+hooks remain byte-identical, and config values remain unchanged except native
+`marketplaces` and `plugins` roots. Contents are not exported. Labels use 103 roots
+from the bundled CLI's exact `rust-v0.167.0-alpha.3.2` schema plus three published
+current-schema labels; unknown user keys stay `other`.
 Diagnostic vocabulary does not establish a pinned runtime capability.
 Before taking the command-journey settings baseline, the harness waits for native
 config/plugin write RPCs already in flight to finish. It requires complete bounded
@@ -66,8 +69,9 @@ categories; arbitrary values and exception text are rejected by the reader.
 Binding diagnostics preserve only fixed guard and file-role labels; reader tests
 reject private, nested, null and mistyped labels without exporting their contents.
 Binding regressions cover native notification, MCP and unrelated settings writes,
-while provider, hook, catalog, attribution, permission and policy changes still
-refuse before routing state or pending thread ownership changes.
+including a post-start Codex Desktop plugin-marketplace rewrite of `config.toml`;
+provider, hook, catalog, attribution, permission and policy changes still refuse
+before routing state or pending thread ownership changes.
 Integrated hook regressions verify a private root binding before accepting benign
 post-start user-config writes. They retain legacy stale-config rejection, other
 stale-file guards, exact child mapping, critical settings/catalog/policy checks

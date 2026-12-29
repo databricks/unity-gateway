@@ -8,6 +8,7 @@ import re
 import subprocess
 import threading
 from contextlib import contextmanager, suppress
+from pathlib import Path
 
 from ucode.agents import codex
 from ucode.os_compatibility import subprocess_cross_os
@@ -29,9 +30,10 @@ _NATIVE_CLIENT_ERRORS = (
 
 
 @contextmanager
-def _native_client(home):
+def _native_client(home, native_cli: Path | None = None):
+    binary = str(native_cli) if native_cli is not None else codex.SPEC["binary"]
     process = subprocess_cross_os.popen(
-        [codex.SPEC["binary"], "app-server", "--stdio"],
+        [binary, "app-server", "--stdio"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -148,10 +150,15 @@ def _reviewable_hook(request, path, matcher, command):
     return hooks[0]
 
 
-def approve(path, matcher: str, command: str) -> None:
+def approve(path, matcher: str, command: str, *, native_cli: Path | None = None) -> None:
     """Trust only the handler identified by Codex for this installation."""
     try:
-        with _native_client(path.parent) as request:
+        client = (
+            _native_client(path.parent)
+            if native_cli is None
+            else _native_client(path.parent, native_cli)
+        )
+        with client as request:
             hook = _reviewable_hook(request, path, matcher, command)
             if hook["trustStatus"] == "trusted":
                 return
@@ -375,12 +382,19 @@ def reconcile_pre_tool_use(
     path,
     obsolete: list[tuple[int, str, str]],
     shifted_groups: dict[int, int],
+    *,
+    native_cli: Path | None = None,
 ):
     """Drop obsolete UG trust records and re-key shifted PreToolUse records around a hooks write."""
     body_failed = False
     verifying = False
     try:
-        with _native_client(path.parent) as request:
+        client = (
+            _native_client(path.parent)
+            if native_cli is None
+            else _native_client(path.parent, native_cli)
+        )
+        with client as request:
             before_hooks = _user_pre_tool_use_hooks(request, path)
             prefix = f"{path}:pre_tool_use:"
             obsolete_keys = _obsolete_hook_keys(before_hooks, obsolete)

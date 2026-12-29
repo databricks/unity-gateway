@@ -562,11 +562,10 @@ def test_main_enters_controls_after_global_options(tmp_path, monkeypatch, capsys
     launch = Mock()
     monkeypatch.setattr(desktop.launcher, "exec_or_spawn", launch)
 
-    with pytest.raises(SystemExit, match="Desktop session controls could not start"):
-        desktop.main()
+    desktop.main()
 
     captured = capsys.readouterr()
-    assert captured.err == ""
+    assert "starting the native" in captured.err
     text = default_log_path().read_text()
     rows = records(io.StringIO(text))
     assert rows[0]["app_server_index"] == rows[0]["command_index"] == 2
@@ -576,7 +575,7 @@ def test_main_enters_controls_after_global_options(tmp_path, monkeypatch, capsys
     assert captured.out == ""
     assert SECRET not in text
     assert str(tmp_path) not in text
-    launch.assert_not_called()
+    launch.assert_called_once_with([str(native), *argv])
 
 
 @pytest.mark.parametrize(
@@ -943,7 +942,6 @@ def test_many_private_setting_changes_obey_existing_process_budget(controller, m
     "method,params,metadata,reason",
     [
         ("thread/start", {"cwd": None}, None, "cwd_missing"),
-        ("thread/resume", {"threadId": ROOT}, None, "unknown_resume"),
         ("thread/fork", {"threadId": ROOT}, None, "unknown_resume"),
         ("thread/start", {}, {"smart_router_state": SECRET}, "static_state"),
         ("thread/start", {}, {"smart_router_recipe_name": SECRET}, "static_recipe"),

@@ -86,6 +86,51 @@ def result(response):
     return json.loads(response["contentItems"][0]["text"])
 
 
+def test_desktop_controls_preserve_selected_preset_routing_flags(controller, tmp_path, monkeypatch):
+    from ucode.smart_routing import config
+
+    preset = config.SUBAGENT_ORCH_V0_CLAUDE_ONLY
+    monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, preset)
+    root = tmp_path / "desktop-controls"
+    root.mkdir(mode=0o700)
+    selected = desktop.DesktopControls(
+        root, controller.state, controller.policy, controller.settings, controller.models
+    )
+    assert selected.revision == preset
+    assert selected.environment[desktop.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "0"
+
+
+def test_startup_validation_does_not_block_native_events_or_first_turn(controller, tmp_path):
+    entered = threading.Event()
+    release = threading.Event()
+
+    def validate():
+        entered.set()
+        if not release.wait(timeout=5):
+            raise TimeoutError("test validation was not released")
+        return {"routing_disabled": False}
+
+    controller.validate = validate
+
+    async def run():
+        try:
+            await asyncio.wait_for(start(controller, tmp_path), timeout=1)
+            assert await asyncio.to_thread(entered.wait, 1)
+            await asyncio.wait_for(
+                controller.observe({"method": "native/notification", "params": {}}),
+                timeout=1,
+            )
+            first_turn = asyncio.create_task(turn(controller, "work"))
+            await asyncio.sleep(0)
+            assert not first_turn.done()
+            release.set()
+            await asyncio.wait_for(first_turn, timeout=2)
+        finally:
+            release.set()
+
+    asyncio.run(run())
+
+
 def test_on_off_on_freezes_command_turn_and_preserves_parent(controller, tmp_path):
     async def run():
         request = await start(controller, tmp_path)
@@ -429,16 +474,67 @@ def test_resume_keeps_explicit_state_in_same_server(controller, tmp_path):
     asyncio.run(run())
 
 
-def test_unknown_resume_never_claims_an_existing_native_tool(controller, tmp_path):
+def test_unknown_resume_passes_through_without_claiming_native_tools(controller, tmp_path):
     async def run():
         request = {
             "id": "resume",
             "method": "thread/resume",
-            "params": {"threadId": ROOT, "cwd": str(tmp_path)},
+            "params": {
+                "threadId": ROOT,
+                "cwd": str(tmp_path),
+                "dynamicTools": [{"name": "ug_smart_router"}],
+            },
         }
-        with pytest.raises(ValueError, match="not started by the current Desktop integration"):
-            await controller.before_client(request)
+        original = copy.deepcopy(request)
+        await controller.before_client(request)
+        assert request == original
+        assert ROOT in controller.foreign
         assert not list(controller.root.iterdir())
+
+    asyncio.run(run())
+
+
+def test_project_override_starts_an_unmanaged_desktop_chat(controller, tmp_path):
+    async def run():
+        project = tmp_path / "workspace"
+        project.mkdir()
+        settings = project / ".codex"
+        settings.mkdir()
+        (settings / "config.toml").write_text('model_provider = "foreign"\n')
+        request = {
+            "id": "project-start",
+            "method": "thread/start",
+            "params": {
+                "cwd": str(project),
+                "dynamicTools": [{"name": "ug_smart_router"}],
+            },
+        }
+        original = copy.deepcopy(request)
+        await controller.before_client(request)
+        assert request == original
+        assert "project-start" in controller.foreign_pending
+
+        await controller.observe(
+            {
+                "id": "project-start",
+                "result": {
+                    "thread": {"id": ROOT},
+                    "modelProvider": "Databricks",
+                    "cwd": str(project),
+                },
+            }
+        )
+        assert ROOT in controller.foreign
+        assert ROOT not in controller.threads
+        assert not list(controller.root.iterdir())
+        followup = {
+            "id": "project-turn",
+            "method": "turn/start",
+            "params": {"threadId": ROOT, "input": []},
+        }
+        original_followup = copy.deepcopy(followup)
+        await controller.before_client(followup)
+        assert followup == original_followup
 
     asyncio.run(run())
 
@@ -736,12 +832,15 @@ def test_public_launch_uses_installed_adapter_and_scoped_environment(
     )
     monkeypatch.setattr(desktop.managed_config, "load_managed_state", lambda _: {})
     monkeypatch.setattr(codex_routing, "_configuration", lambda *a, **k: ({}, [], False))
-    monkeypatch.setattr(codex_routing, "configure_session_hook", Mock())
+    configure_hook = Mock()
+    monkeypatch.setattr(codex_routing, "configure_session_hook", configure_hook)
     monkeypatch.setattr(desktop, "install_skill", Mock())
     before = dict(os.environ)
     launched = []
     monkeypatch.setattr(
-        desktop.launcher, "exec_or_spawn", lambda argv: launched.append((argv, dict(os.environ)))
+        desktop.launcher,
+        "spawn_detached",
+        lambda argv, *, env: launched.append((argv, dict(env))),
     )
     response = CliRunner().invoke(
         cli.app, ["chatgpt-desktop", "--app", str(app), "--native-cli", str(native)]
@@ -750,7 +849,51 @@ def test_public_launch_uses_installed_adapter_and_scoped_environment(
     assert launched[0][0] == [str(app)]
     assert launched[0][1]["CODEX_CLI_PATH"] == str(adapter)
     assert launched[0][1][desktop.NATIVE_CLI_ENV] == str(native)
+    configure_hook.assert_called_once_with(
+        {"workspace": "https://example.com"}, managed=False, native_cli=native
+    )
     assert dict(os.environ) == before
+
+
+def test_public_launch_uses_native_runtime_when_configuration_blocks_controls(
+    tmp_path, monkeypatch
+):
+    app, native = tmp_path / "Codex app", tmp_path / "native codex"
+    app.touch()
+    native.touch()
+    adapter = tmp_path / "ug-codex-desktop"
+    adapter.touch()
+    monkeypatch.setattr(desktop.sys, "platform", "darwin")
+    monkeypatch.setattr(desktop.sysconfig, "get_path", lambda _: str(tmp_path))
+    monkeypatch.setattr(desktop, "verify_runtime", Mock())
+    monkeypatch.setattr(
+        codex_routing,
+        "_desktop_state",
+        lambda: {"workspace": "https://example.com"},
+    )
+    monkeypatch.setattr(desktop.managed_config, "load_managed_state", lambda _: {})
+    monkeypatch.setattr(
+        codex_routing,
+        "_configuration",
+        Mock(side_effect=RuntimeError("Codex hooks are disabled.")),
+    )
+    configure_hook, install = Mock(), Mock()
+    monkeypatch.setattr(codex_routing, "configure_session_hook", configure_hook)
+    monkeypatch.setattr(desktop, "install_skill", install)
+    launched = []
+    monkeypatch.setattr(
+        desktop.launcher,
+        "spawn_detached",
+        lambda argv, *, env: launched.append((argv, dict(env))),
+    )
+
+    desktop.launch(app, native)
+
+    assert launched[0][0] == [str(app)]
+    assert launched[0][1]["CODEX_CLI_PATH"] == str(native)
+    assert launched[0][1][desktop.NATIVE_CLI_ENV] == str(native)
+    configure_hook.assert_not_called()
+    install.assert_not_called()
 
 
 def test_windows_wsl_and_incompatible_launch_fail_actionably(tmp_path, monkeypatch):

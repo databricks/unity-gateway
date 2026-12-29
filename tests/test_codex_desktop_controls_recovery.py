@@ -161,6 +161,7 @@ def test_validation_control_write_failure_never_exposes_an_enabled_root(
             Mock(side_effect=RuntimeError("controls unavailable")),
         )
         await start(controller, tmp_path)
+        await controller.validation_tasks[ROOT]
         assert ROOT not in controller.threads
         assert (await call(controller, "status"))["success"] is False
         with pytest.raises(ValueError, match="context is unavailable"):
@@ -425,7 +426,7 @@ def test_unavailable_root_does_not_claim_namespaced_or_unknown_tools(
     asyncio.run(run())
 
 
-def test_adapter_configuration_failure_is_actionable_and_never_falls_back(
+def test_adapter_configuration_failure_falls_back_to_native_runtime(
     controller, tmp_path, monkeypatch
 ):
     native = tmp_path / "native-codex"
@@ -441,10 +442,9 @@ def test_adapter_configuration_failure_is_actionable_and_never_falls_back(
     spawned, fallback = Mock(), Mock()
     monkeypatch.setattr(desktop.subprocess_cross_os, "popen", spawned)
     monkeypatch.setattr(desktop.launcher, "exec_or_spawn", fallback)
-    with pytest.raises(SystemExit, match="session controls could not start.*hooks are disabled"):
-        desktop.main()
+    desktop.main()
     spawned.assert_not_called()
-    fallback.assert_not_called()
+    fallback.assert_called_once_with([str(native), "app-server", "--stdio"])
 
 
 def test_project_provider_override_added_after_start_is_still_rejected(controller, tmp_path):

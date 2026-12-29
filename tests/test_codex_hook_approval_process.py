@@ -66,9 +66,10 @@ def app_server(monkeypatch, home):
     started = []
     real_popen = subprocess_cross_os.popen
 
-    def serve(mode, exit_before_first_write=False):
+    def serve(mode, exit_before_first_write=False, native_cli=None):
         def popen(args, **kwargs):
-            assert args == [codex.SPEC["binary"], "app-server", "--stdio"]
+            binary = str(native_cli) if native_cli is not None else codex.SPEC["binary"]
+            assert args == [binary, "app-server", "--stdio"]
             assert kwargs["cwd"] == home
             process = real_popen([sys.executable, str(FAKE_APP_SERVER), mode], **kwargs)
             if exit_before_first_write:
@@ -128,6 +129,16 @@ def test_approve_trusts_only_ug_hook_over_real_pipes(home, app_server):
         "mergeStrategy": "upsert",
         "filePath": str(home / "config.toml"),
     }
+    [process] = started
+    _assert_cleaned_up(process, signal.SIGTERM)
+
+
+def test_approve_uses_bundled_native_cli_when_provided(home, app_server):
+    native_cli = home.parent / "bundled-codex"
+    started = app_server("ok", native_cli=native_cli)
+
+    approval.approve(home / "hooks.json", MATCHER, UG_COMMAND, native_cli=native_cli)
+
     [process] = started
     _assert_cleaned_up(process, signal.SIGTERM)
 

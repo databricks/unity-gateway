@@ -468,8 +468,28 @@ def settings_diagnostics(before: dict, after: dict) -> list[dict]:
     return result
 
 
+def desktop_settings_preserved(before: dict, after: dict) -> bool:
+    desktop_owned_roots = {"marketplaces", "plugins"}
+    return all(
+        (
+            row.get("parsed") is True
+            and row.get("critical_roots_equal") is True
+            and set(row.get("changed_root_labels", [])) <= desktop_owned_roots
+            if row["file_role"] == "codex_config"
+            else row.get("bytes_equal") is True
+        )
+        for row in settings_diagnostics(before, after)
+    )
+
+
 def command_evidence(records: list[dict], prompt: str, previous_turns: set[str]) -> dict | None:
-    action = prompt.split()[1]
+    prompt_parts = prompt.split()
+    action = prompt_parts[1]
+    requested_decision = (
+        prompt_parts[prompt_parts.index("--id") + 1]
+        if action == "logs" and "--id" in prompt_parts
+        else None
+    )
     current_turn = None
     command_turns = set()
     calls: dict[str, list[dict]] = {}
@@ -514,6 +534,10 @@ def command_evidence(records: list[dict], prompt: str, previous_turns: set[str])
         item for item in calls.get(turn, []) if item.get("arguments", {}).get("action") == action
     ]
     assert matching, f"Completed {prompt!r} without its native tool result"
+    if requested_decision is not None:
+        assert any(
+            item.get("arguments", {}).get("decision") == requested_decision for item in matching
+        ), f"Detail command did not request {requested_decision}"
     results = []
     for item in matching:
         assert item.get("status") == "completed" and item.get("success") is True, item
@@ -525,6 +549,10 @@ def command_evidence(records: list[dict], prompt: str, previous_turns: set[str])
         if action == "logs":
             report = result.get("report")
             assert isinstance(report, str) and report, result
+            if requested_decision is not None:
+                assert requested_decision in report, (
+                    "Detail report did not match the requested decision"
+                )
             assert answers[turn].strip() == f"```text\n{report}\n```", answers[turn]
         results.append(result)
     assert isinstance(answers[turn], str) and answers[turn].strip(), answers

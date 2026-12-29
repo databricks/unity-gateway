@@ -11,11 +11,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TextIO, cast
+from uuid import UUID
 
 from ucode import config_io
 from ucode.codex_args import codex_command_index
 
 PREFIX = "UG_CODEX_DESKTOP_ADAPTER "
+SESSION_ROOT_ENV = "UG_CODEX_DESKTOP_SESSION_ROOT"
 MAX_RECORDS = 64
 MAX_RECORD_BYTES = 2048
 MAX_FILES = 16
@@ -265,6 +267,17 @@ class DesktopBindingError(ValueError):
         super().__init__(message)
         self.reason = reason if reason in BINDING_REASONS else "other"
         self.target = target if target in BINDING_TARGETS else None
+
+
+def is_bound_desktop_child(thread_id: object) -> bool:
+    root = os.environ.get(SESSION_ROOT_ENV)
+    if not root or not isinstance(thread_id, str):
+        return False
+    try:
+        canonical = str(UUID(thread_id))
+    except ValueError:
+        return False
+    return canonical == thread_id and (Path(root) / canonical / "root.json").is_file()
 
 
 def binding_error_fields(

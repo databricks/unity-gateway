@@ -24,6 +24,7 @@ from ucode.agents.desktop.codex_diagnostics import (
     ACTIONS,
     METHODS,
     ROOT_SETTINGS,
+    SESSION_ROOT_ENV,
     AdapterDiagnostics,
     DesktopControlError,
     SettingsActivity,
@@ -41,9 +42,9 @@ from ucode.smart_routing import config, routing, session_env
 from ucode.smart_routing.codex_metadata import RoutingMetadata
 from ucode.smart_routing.codex_smart_router import CodexSmartRouter, ThreadOwnership
 from ucode.smart_routing.prompt_route import router_hook_token_with_deadline
+from ucode.ui import print_warning_err
 
 NATIVE_CLI_ENV = "UG_CODEX_DESKTOP_NATIVE_CLI"
-SESSION_ROOT_ENV = "UG_CODEX_DESKTOP_SESSION_ROOT"
 _ATTRIBUTION_KEYS = frozenset({"smart_router_state", "smart_router_recipe_name"})
 _THREAD_METHODS = frozenset({"thread/start", "thread/resume", "thread/fork"})
 CLIENT_DRAIN_TIMEOUT_SECONDS = 5
@@ -78,11 +79,6 @@ def controls_for_thread(root: Path, thread_id: object) -> Path:
             "Desktop session context is unavailable; start a new chat through ug.",
         )
     return controls
-
-
-def is_bound_child(thread_id: str) -> bool:
-    root = os.environ.get(SESSION_ROOT_ENV)
-    return bool(root and thread_controls(Path(root), thread_id).with_name("root.json").is_file())
 
 
 def _check_cwd(cwd: object) -> Path:
@@ -141,10 +137,13 @@ class DesktopControls:
         self.unavailable: set[str] = set()
         self.foreign: set[str] = set()
         self.pending: dict[str | int, _PendingThread] = {}
+        self.foreign_pending: set[str | int] = set()
+        self.validation_tasks: dict[str, asyncio.Task[None]] = {}
         self.environment = dict(os.environ)
         self.revision = config.selected_version(self.environment)
         config.apply_config(self.environment, agent="codex")
-        self.environment[ENABLE_SUBAGENT_ROUTING_ENV_VAR] = "1"
+        if not self.revision and ENABLE_SUBAGENT_ROUTING_ENV_VAR not in self.environment:
+            self.environment[ENABLE_SUBAGENT_ROUTING_ENV_VAR] = "1"
         self.recipe = routing.configured_router_name()
         self.diagnostics = diagnostics if diagnostics is not None else AdapterDiagnostics()
         self.client_methods: set[str] = set()
@@ -259,6 +258,25 @@ class DesktopControls:
             source_thread = params.get("threadId")
             if source_thread in self.foreign:
                 return
+            if method == "thread/start":
+                native_cwd = params.get("cwd")
+                if isinstance(native_cwd, str) and Path(native_cwd).is_absolute():
+                    try:
+                        _check_cwd(native_cwd)
+                    except DesktopControlError as exc:
+                        if exc.reason != "project_override":
+                            raise
+                        print_warning_err(
+                            "Codex Desktop is starting this chat with project-level Codex settings; "
+                            "Unity Gateway session controls are unavailable for it."
+                        )
+                        self.foreign_pending.add(request_id)
+                        return
+            if method == "thread/resume" and source_thread not in self.threads:
+                if isinstance(source_thread, str):
+                    self.foreign.add(source_thread)
+                    self.diagnostics.emit("registration", registration="caller", ownership="caller")
+                    return
             tools = params.get("dynamicTools")
             if isinstance(tools, list) and any(
                 isinstance(tool, dict) and tool.get("name") == "ug_smart_router" for tool in tools
@@ -293,7 +311,26 @@ class DesktopControls:
             native_cwd = params.get("cwd")
             if native_cwd is None and source_thread in self.threads:
                 native_cwd = str(self.threads[source_thread].cwd)
-            cwd = _check_cwd(native_cwd)
+            try:
+                cwd = _check_cwd(native_cwd)
+            except DesktopControlError as exc:
+                if exc.reason != "project_override":
+                    raise
+                print_warning_err(
+                    "Codex Desktop is starting this chat with project-level Codex settings; "
+                    "Unity Gateway session controls are unavailable for it."
+                )
+                if method == "thread/start" and isinstance(request_id, (str, int)):
+                    self.foreign_pending.add(request_id)
+                elif isinstance(source_thread, str):
+                    self._forget_binding(source_thread)
+                    self.threads.pop(source_thread, None)
+                    self.children.pop(source_thread, None)
+                    self.unavailable.discard(source_thread)
+                    self.foreign.add(source_thread)
+                else:
+                    raise
+                return
             if params.get("modelProvider") not in (None, "Databricks"):
                 raise DesktopControlError(
                     "model_provider",
@@ -369,6 +406,16 @@ class DesktopControls:
                 "ug chatgpt-desktop and start a new chat. No routing settings changed.",
             )
         self.check_binding()
+        if validation := self.validation_tasks.get(thread_id):
+            await validation
+            self.validation_tasks.pop(thread_id, None)
+            context = self.threads.get(thread_id)
+            if context is None:
+                raise DesktopControlError(
+                    "missing_context",
+                    "Desktop session context is unavailable. Quit Desktop, launch with "
+                    "ug chatgpt-desktop and start a new chat. No routing settings changed.",
+                )
         native_cwd = params.get("cwd")
         if _check_cwd(str(context.cwd) if native_cwd is None else native_cwd) != context.cwd:
             raise DesktopControlError(
@@ -397,6 +444,25 @@ class DesktopControls:
         if not isinstance(parent, str):
             return None
         return parent if parent in self.threads else self.children.get(parent)
+
+    async def _validate_fresh_thread(self, thread_id: str, router: CodexSmartRouter) -> None:
+        try:
+            verdict = await asyncio.to_thread(router.check_model_list, thread_id)
+            if verdict["routing_disabled"] and session_env.session_routing_enabled(router.controls):
+                session_env.disable_session_routing(env=router.environment)
+        except Exception as exc:  # noqa: BLE001 -- Keep validation failures from closing Desktop.
+            self.diagnostics.emit(
+                "error",
+                error_kind=error_kind(exc),
+                error_reason=error_reason(exc),
+                ownership="unavailable",
+            )
+            self._forget_binding(thread_id)
+            self.unavailable.add(thread_id)
+            self.threads.pop(thread_id, None)
+            self.diagnostics.emit(
+                "registration", registration="unavailable", ownership="unavailable"
+            )
 
     async def observe(self, message: dict) -> None:
         self.settings_activity.response(message, self.diagnostics)
@@ -451,6 +517,15 @@ class DesktopControls:
                     self.children[thread["id"]] = root_id
                     self.diagnostics.emit("registration", registration="child", ownership="child")
         request_id = message.get("id")
+        if message.get("method") is None and request_id in self.foreign_pending:
+            self.foreign_pending.remove(request_id)
+            result = message.get("result")
+            thread = result.get("thread") if isinstance(result, dict) else None
+            thread_id = thread.get("id") if isinstance(thread, dict) else None
+            if isinstance(thread_id, str):
+                self.foreign.add(thread_id)
+                self.diagnostics.emit("registration", registration="caller", ownership="caller")
+            return
         if message.get("method") is None and request_id in self.pending:
             pending = self.pending.pop(request_id)
             request, cwd, router = pending.request, pending.cwd, pending.router
@@ -499,16 +574,16 @@ class DesktopControls:
                 router.environment[session_env.SESSION_ENV_VAR] = str(controls)
                 if fresh and self.revision:
                     session_env.record_session_revision(self.revision, env=router.environment)
-                if fresh and session_env.session_routing_enabled(controls):
-                    verdict = await asyncio.to_thread(router.check_model_list, thread_id)
-                    if verdict["routing_disabled"]:
-                        session_env.disable_session_routing(env=router.environment)
                 metadata = RoutingMetadata(controls, lambda _: None)
                 self.check_binding()
                 codex_routing.write_binding_proof(
                     controls, cwd, self.state, self.policy, self.settings, self.models
                 )
                 self.threads[thread_id] = _Thread(router, metadata, cwd)
+                if fresh and session_env.session_routing_enabled(controls):
+                    self.validation_tasks[thread_id] = asyncio.create_task(
+                        self._validate_fresh_thread(thread_id, router)
+                    )
                 self.diagnostics.emit("registration", registration="ready", ownership="adapter")
             return
         for context in self.threads.values():
@@ -676,9 +751,10 @@ async def bridge(
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(readers[1], timeout=CLIENT_DRAIN_TIMEOUT_SECONDS)
     finally:
-        for task in [*readers, *tasks]:
+        validation_tasks = list(controls.validation_tasks.values())
+        for task in [*readers, *tasks, *validation_tasks]:
             task.cancel()
-        await asyncio.gather(*readers, *tasks, return_exceptions=True)
+        await asyncio.gather(*readers, *tasks, *validation_tasks, return_exceptions=True)
 
 
 def is_session_server(argv: list[str]) -> bool:
@@ -750,25 +826,26 @@ def launch(app: Path, native_cli: Path) -> None:
             "Supply the Desktop app executable and its bundled native Codex executable."
         )
     verify_runtime(native_cli)
-    state = codex_routing._desktop_state()
-    policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
-    _, _, managed = codex_routing._configuration(state, policy)
-    codex_routing.configure_session_hook(state, managed=managed)
-    install_skill(SMART_ROUTER_SKILL, "codex", config_io.APP_DIR.parent)
-    overrides = {
-        "CODEX_CLI_PATH": str(adapter.absolute()),
-        NATIVE_CLI_ENV: str(native_cli.absolute()),
-    }
-    previous = {key: os.environ.get(key) for key in overrides}
+    cli_path = adapter
     try:
-        os.environ.update(overrides)
-        launcher.exec_or_spawn([str(app.absolute())])
-    finally:
-        for key, value in previous.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+        state = codex_routing._desktop_state()
+        policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
+        _, _, managed = codex_routing._configuration(state, policy)
+        codex_routing.configure_session_hook(state, managed=managed, native_cli=native_cli)
+        install_skill(SMART_ROUTER_SKILL, "codex", config_io.APP_DIR.parent)
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        print_warning_err(
+            f"Codex Desktop session controls are unavailable ({exc}); starting Desktop natively."
+        )
+        cli_path = native_cli
+    launcher.spawn_detached(
+        [str(app.absolute())],
+        env={
+            **os.environ,
+            "CODEX_CLI_PATH": str(cli_path.absolute()),
+            NATIVE_CLI_ENV: str(native_cli.absolute()),
+        },
+    )
 
 
 def main() -> None:
@@ -792,14 +869,15 @@ def main() -> None:
             workspace.pin(state["workspace"], state["workspace_id"])
         policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
         settings, models, _ = codex_routing._configuration(state, policy)
-    except (OSError, RuntimeError, ValueError) as exc:
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
         diagnostics.emit(
             "error", error_kind=error_kind(exc), error_reason=error_reason(exc), ownership="unknown"
         )
-        raise SystemExit(
-            f"Desktop session controls could not start: {exc} "
-            "Quit Desktop, correct its Unity Gateway configuration, and relaunch through ug."
-        ) from None
+        print_warning_err(
+            f"Desktop session controls could not start ({exc}); starting the native Codex runtime."
+        )
+        launcher.exec_or_spawn([native, *argv])
+        return
     with tempfile.TemporaryDirectory(prefix="ug-codex-desktop-") as directory:
         root = Path(directory)
         controller = DesktopControls(root, state, policy, settings, models, diagnostics=diagnostics)

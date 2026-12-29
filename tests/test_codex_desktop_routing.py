@@ -2081,6 +2081,32 @@ def _rewrite_native_after_start(home, payload, change):
     return path
 
 
+def test_integrated_plugin_marketplace_rewrite_does_not_stop_mid_chat_routing(
+    home, integrated_desktop, monkeypatch, capsys, gateway
+):
+    """A Windows Desktop marketplace sync may rewrite config.toml during a chat."""
+    _, payload = integrated_desktop
+    native = _rewrite_native_after_start(
+        home,
+        payload,
+        {
+            "marketplaces": {"codex-desktop": {"source": "local"}},
+            "plugins": {"codex-desktop": {"enabled": True}},
+        },
+    )
+    session_started = datetime.fromisoformat(
+        json.loads(Path(payload["transcript_path"]).read_text())["payload"]["timestamp"]
+    ).timestamp()
+    assert native.stat().st_mtime > session_started
+
+    updated = _run(payload, monkeypatch, capsys)
+
+    assert updated is not None
+    assert updated["model"] == MODEL
+    assert updated["task_name"] == "worker__sr_on"
+    assert gateway
+
+
 @pytest.mark.parametrize(
     "change",
     [

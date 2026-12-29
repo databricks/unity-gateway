@@ -18,9 +18,12 @@ trust contract without Desktop in the Linux managed-smart lane.
 `test_ug_codex_desktop_macos_session_commands` adds the complete in-session command journey
 through the installed `ug chatgpt-desktop` launcher and real Accessibility composer/Send.
 It requires native completed results for status, empty/populated logs and detail, repeated
-on/off toggles, completed routed children before and after off, an explicit-model child
-with no new decision while off, unchanged settings and parent model, and isolation when
-switching between two chats. Logs must reproduce the native report exactly in a text fence.
+on/off toggles, completed routed children before and after off, a child on the parent
+model with no new decision while off, unchanged critical settings/hooks and parent model,
+and isolation when switching between two chats. Desktop may update only its `marketplaces` and
+`plugins` roots in `config.toml` during marketplace sync. Detail commands must use the ID
+selected from the native overview and return that decision. Logs must reproduce the native
+report exactly in a text fence.
 It retains UI trees, native rollouts and UTC/thread/turn phase evidence. Local evidence-parser
 and workflow checks do not establish a native pass or usage-table attribution; those need
 the pinned macOS job and correlated usage rows. The Windows command journey is not yet added.

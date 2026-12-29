@@ -20,6 +20,7 @@ from tests.integration.utils import codex_desktop, windows_app
 from tests.integration.utils.codex_commands import (
     command_diagnostics,
     command_evidence,
+    desktop_settings_preserved,
     latest_log_id,
     record_task_failure,
     settings_diagnostics,
@@ -99,6 +100,37 @@ def test_settings_failure_distinguishes_formatting_and_hook_values():
     assert hooks_row["file_role"] == "codex_hooks"
     assert hooks_row["changed_root_labels"] == ["hooks"]
     assert "private-" not in json.dumps([config_row, hooks_row])
+
+
+@pytest.mark.parametrize(
+    "config_after,hooks_after,expected",
+    [
+        (
+            b'model_provider = "Databricks"\nmodel = "parent"\n\n'
+            b'[marketplaces]\ncodex = "local"\n\n[plugins]\ncodex = true\n',
+            b'{"hooks":{}}',
+            True,
+        ),
+        (b'model_provider = "foreign"\nmodel = "parent"\n', b'{"hooks":{}}', False),
+        (
+            b'model_provider = "Databricks"\nmodel = "parent"\nunrelated = true\n',
+            b'{"hooks":{}}',
+            False,
+        ),
+        (
+            b'model_provider = "Databricks"\nmodel = "parent"\n',
+            b'{"hooks":{"PreToolUse":[]}}',
+            False,
+        ),
+    ],
+)
+def test_desktop_settings_only_allow_native_marketplace_sync(config_after, hooks_after, expected):
+    config = Path("/private-home/.codex/config.toml")
+    hooks = config.with_name("hooks.json")
+    before = {config: b'model_provider = "Databricks"\nmodel = "parent"\n', hooks: b'{"hooks":{}}'}
+    after = {config: config_after, hooks: hooks_after}
+
+    assert desktop_settings_preserved(before, after) is expected
 
 
 @pytest.mark.parametrize("value", [None, b'private-invalid = "', b"x" * 1_048_577])
@@ -566,6 +598,31 @@ def test_desktop_command_evidence_rejects_model_claims_and_failed_native_calls(f
         records.insert(4, extra)
     with pytest.raises(AssertionError):
         command_evidence(records, "$smart-router status", set())
+
+
+def test_desktop_log_detail_evidence_matches_requested_decision_id():
+    decision_id = "fd02c0f9"
+    prompt = f"$smart-router logs --id {decision_id}"
+    report = f"Routing decision {decision_id} · 1s\nSelected Model: {MODEL}"
+    records = native_command_records(prompt, "logs", {"report": report})
+    records[3]["payload"]["item"]["arguments"]["decision"] = decision_id
+    records[-1]["payload"]["last_agent_message"] = f"```text\n{report}\n```"
+
+    evidence = command_evidence(records, prompt, set())
+
+    assert evidence["results"] == [{"report": report}]
+
+    wrong_call = copy.deepcopy(records)
+    wrong_call[3]["payload"]["item"]["arguments"]["decision"] = "deadbeef"
+    with pytest.raises(AssertionError, match="did not request"):
+        command_evidence(wrong_call, prompt, set())
+
+    wrong_report = copy.deepcopy(records)
+    wrong_report[3]["payload"]["item"]["content_items"][0]["text"] = json.dumps(
+        {"report": "Routing decision deadbeef"}
+    )
+    with pytest.raises(AssertionError, match="did not match the requested decision"):
+        command_evidence(wrong_report, prompt, set())
 
 
 @pytest.mark.parametrize("answer", ["summary", "drop-row", "exact"])

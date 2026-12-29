@@ -15,7 +15,11 @@ from urllib.parse import urlsplit
 import tomlkit
 
 from ucode import managed_files
-from ucode.agents.desktop.codex_diagnostics import AdapterDiagnostics, record_spawn_hook
+from ucode.agents.desktop.codex_diagnostics import (
+    AdapterDiagnostics,
+    is_bound_desktop_child,
+    record_spawn_hook,
+)
 from ucode.os_compatibility import subprocess_cross_os, system_cross_os, windows_machine_paths
 
 MODULE = "ucode.smart_routing.codex_admin"
@@ -466,9 +470,7 @@ def _desktop_payload(diagnostics: AdapterDiagnostics | None = None) -> dict | No
 
 
 def _bound_desktop_child(thread_id: str) -> bool:
-    from ucode.agents.desktop.codex_app_server import is_bound_child
-
-    return is_bound_child(thread_id)
+    return is_bound_desktop_child(thread_id)
 
 
 def main(*, diagnostics: AdapterDiagnostics | None = None) -> None:

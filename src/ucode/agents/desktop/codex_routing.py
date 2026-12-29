@@ -26,6 +26,7 @@ from ucode.agents.codex_catalog import enable_desktop_collaboration, validate_co
 from ucode.agents.desktop.codex_diagnostics import (
     AdapterDiagnostics,
     DesktopBindingError,
+    is_bound_desktop_child,
     record_spawn_hook,
     spawn_hook_errors,
 )
@@ -396,7 +397,12 @@ class HookRemoval(Enum):
     MANAGED_SWITCH = "managed-switch"
 
 
-def _sync_user_hook(group: dict | None, *, removal: HookRemoval = HookRemoval.OFF) -> bool:
+def _sync_user_hook(
+    group: dict | None,
+    *,
+    removal: HookRemoval = HookRemoval.OFF,
+    native_cli: Path | None = None,
+) -> bool:
     path = _home() / "hooks.json"
     if group is None and not path.exists():
         return False
@@ -470,8 +476,15 @@ def _sync_user_hook(group: dict | None, *, removal: HookRemoval = HookRemoval.OF
             from ucode.agents.desktop import codex_hook_approval
 
             write_attempted = False
+            approval = (
+                codex_hook_approval.reconcile_pre_tool_use(path, obsolete, shifted_groups)
+                if native_cli is None
+                else codex_hook_approval.reconcile_pre_tool_use(
+                    path, obsolete, shifted_groups, native_cli=native_cli
+                )
+            )
             try:
-                with codex_hook_approval.reconcile_pre_tool_use(path, obsolete, shifted_groups):
+                with approval:
                     write_attempted = True
                     write_hooks()
             except (OSError, RuntimeError, ValueError) as exc:
@@ -522,11 +535,13 @@ def _sync_user_hook(group: dict | None, *, removal: HookRemoval = HookRemoval.OF
             release_file_lock(lock)
 
 
-def remove_user_hook(*, removal: HookRemoval = HookRemoval.OFF) -> bool:
+def remove_user_hook(
+    *, removal: HookRemoval = HookRemoval.OFF, native_cli: Path | None = None
+) -> bool:
     """Remove UG's hook group from the user's hooks.json."""
     if config_io.is_dry_run() or managed_files.machine_wide_only():
         return False
-    return _sync_user_hook(None, removal=removal)
+    return _sync_user_hook(None, removal=removal, native_cli=native_cli)
 
 
 def _desktop_state() -> dict:
@@ -746,18 +761,23 @@ def _repair_missing_desktop_catalog(state: dict, policy: dict) -> None:
     config_io.write_toml_file(path, editable)
 
 
-def configure_session_hook(state: dict, *, managed: bool) -> None:
+def configure_session_hook(state: dict, *, managed: bool, native_cli: Path | None = None) -> None:
     if managed:
         if not codex_admin.available():
             raise RuntimeError("Cannot verify managed Codex routing hooks.")
-        remove_user_hook(removal=HookRemoval.MANAGED_SWITCH)
+        remove_user_hook(removal=HookRemoval.MANAGED_SWITCH, native_cli=native_cli)
         return
     from ucode.agents.desktop import codex_hook_approval
 
     group = _user_group(state.get("workspace_id"))
-    _sync_user_hook(group)
+    _sync_user_hook(group, native_cli=native_cli)
     command = group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
-    codex_hook_approval.approve(_home() / "hooks.json", group["matcher"], command)
+    if native_cli is None:
+        codex_hook_approval.approve(_home() / "hooks.json", group["matcher"], command)
+    else:
+        codex_hook_approval.approve(
+            _home() / "hooks.json", group["matcher"], command, native_cli=native_cli
+        )
 
 
 def configure(*, opt_in: bool = False) -> None:
@@ -884,9 +904,7 @@ def _discover_models(host: str, token: str) -> list[str]:
 
 
 def _bound_desktop_child(thread_id: str) -> bool:
-    from ucode.agents.desktop.codex_app_server import is_bound_child
-
-    return is_bound_child(thread_id)
+    return is_bound_desktop_child(thread_id)
 
 
 def _route(
