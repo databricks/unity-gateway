@@ -1765,7 +1765,7 @@ def _route_claude_subagent(
             logged = replace(logged, rationale=marker, raw_rationale=None, explanation=None)
 
         def audit(deadline_s: float | None) -> tuple[dict[str, Any] | None, str | None]:
-            # A denied pick starts no subagent, so SubagentStart must never reconcile against it.
+            # A discarded pick starts no subagent, so SubagentStart must never reconcile against it.
             discarded or routing.write_decision_record(
                 claude_routing.DECISIONS_PATH,
                 payload,

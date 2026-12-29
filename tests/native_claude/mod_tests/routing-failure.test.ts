@@ -14,7 +14,7 @@ const baseEngine = () => ({
   ui: { invalidate() {}, log() {} },
 });
 
-function toolHook(revision = incident.fail_closed_revision, controls: any = registerModule.readSessionControls, wait?: () => Promise<void>) {
+function toolHook(revision = routingModule.FAIL_CLOSED_REVISION, controls: any = registerModule.readSessionControls, wait?: () => Promise<void>) {
   let hook: any, spawn: any;
   (registerSubagentRouting as any)(((event: string, ...args: any[]) => {
     if (event === 'tool.call') hook = args.at(-1);
@@ -24,7 +24,7 @@ function toolHook(revision = incident.fail_closed_revision, controls: any = regi
 }
 
 test('mod constants match the incident fixture', () => {
-  expect(routingModule.FAIL_CLOSED_REVISION).toBe(incident.fail_closed_revision);
+  expect(incident.fail_closed_revisions).toEqual([routingModule.FAIL_CLOSED_REVISION]);
   expect(routingModule.ROUTER_SPAWN_FAILURE_REASON).toBe(incident.router_reason); expect(routingModule.REVIEW_ROUTER_FAILURE_REASON).toBe(incident.reviewer_reason);
 });
 
@@ -49,7 +49,7 @@ test('a guarded pick shows no model until its brief is read', async () => {
   registerSubagentRouting(((event: string, ...args: any[]) => {
     if (event === 'tool.call') hook = args.at(-1);
     if (event === 'ui.render' && args[0]?.component === 'ToolUse') row = args.at(-1);
-  }) as any, { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision } as any, undefined, undefined, registerModule.readSessionControls);
+  }) as any, { routeCommand: ['/bin/ug'], routingRevision: routingModule.FAIL_CLOSED_REVISION } as any, undefined, undefined, registerModule.readSessionControls);
   let reading = () => {};
   const read = new Promise<void>(resolve => { reading = resolve; });
   let finishRead = (_task: string) => {};
@@ -75,7 +75,7 @@ test('a guarded pick shows no model until its brief is read', async () => {
   expect(await description()).toContain('sonnet');
 });
 
-for (const [revision, denied] of [[incident.fail_closed_revision, true], ['', false], ['unknown', false]] as const) {
+for (const [revision, denied] of [[routingModule.FAIL_CLOSED_REVISION, true], ['', false], ['unknown', false]] as const) {
   test(`${revision || 'absent'} revision ${denied ? 'denies a failed route' : 'keeps the fallback'} and keeps the router warning`, async () => {
     const logs: string[] = [];
     const engine = { ...baseEngine(),
@@ -84,7 +84,7 @@ for (const [revision, denied] of [[incident.fail_closed_revision, true], ['', fa
       ui: { invalidate() {}, log: (text: string) => logs.push(text) },
     };
     const result = await toolHook(revision)(engine, { tool: 'Agent', tool_use_id: 'warned', prompt: 'inspect' }, async () => ({ result: 'launched' }));
-    expect(result.deny).toBe(denied ? incident.router_reason : undefined);
+    if (denied) expect(result.deny).toBe(incident.router_reason); else expect(result).toEqual({ result: 'launched' });
     expect(logs.some(text => text.includes('HTTP 503') && (denied || text.includes('original model')))).toBe(true);
     expect(logs.some(text => text.includes('spawn was denied'))).toBe(denied);
   });
@@ -101,7 +101,7 @@ test('a refusal without a tool_use_id is denied without the fallback log', async
 });
 
 test('a mod registered without a controls reader never denies a spawn', async () => {
-  expect(await toolHook(incident.fail_closed_revision, null)(baseEngine(), { tool: 'Agent', tool_use_id: 'no-reader', prompt: 'inspect' },
+  expect(await toolHook(routingModule.FAIL_CLOSED_REVISION, null)(baseEngine(), { tool: 'Agent', tool_use_id: 'no-reader', prompt: 'inspect' },
     async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
 });
 
@@ -158,7 +158,7 @@ for (const path of ['tool', 'stream'] as const) for (const sessionOn of [false, 
   test(`session-file ${sessionOn ? 'ON' : 'OFF'} controls the ${path} spawn on helper-failure`, async () => {
     let runs = 0;
     const logs: string[] = [];
-    const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
+    const hook = toolHook(routingModule.FAIL_CLOSED_REVISION, registerModule.readSessionControls);
     const engine = { ...baseEngine(),
       env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' && !sessionOn ? '1' : '0' },
       fs: { read: async (name: string) => name === '/session/env.json' ? JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: sessionOn ? '1' : '0' }) : '' },
@@ -187,7 +187,7 @@ for (const path of ['tool', 'stream'] as const) for (const sessionOn of [false, 
 }
 
 test('native launch honors session-file OFF while environment stays on', {
-  options: { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision },
+  options: { routeCommand: ['/bin/ug'], routingRevision: routingModule.FAIL_CLOSED_REVISION },
 }, async ($, on) => {
   mock.clock(on);
   const logs: string[] = [];
@@ -208,7 +208,7 @@ test('native launch honors session-file OFF while environment stays on', {
 test('a cutoff during the root wait leaves the spawn unguarded', async () => {
   let timer: (() => void) | undefined;
   const logs: string[] = [];
-  const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls, async () => { timer!(); });
+  const hook = toolHook(routingModule.FAIL_CLOSED_REVISION, registerModule.readSessionControls, async () => { timer!(); });
   const engine = { ...baseEngine(),
     env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
     fs: { read: async () => '{}', exists: async () => true },
@@ -223,7 +223,7 @@ test('a cutoff during the root wait leaves the spawn unguarded', async () => {
 test('a root wait that throws cancels its cutoff', async () => {
   let cancelled = false;
   const engine = { ...baseEngine(), clock: { now: () => 0, after: () => ({ cancel() { cancelled = true; } }), every: () => ({ cancel() {} }) } };
-  expect(await toolHook(incident.fail_closed_revision, null, async () => { throw new Error('root'); })(engine, { tool: 'Agent', tool_use_id: 'root-throws', prompt: 'inspect' },
+  expect(await toolHook(routingModule.FAIL_CLOSED_REVISION, null, async () => { throw new Error('root'); })(engine, { tool: 'Agent', tool_use_id: 'root-throws', prompt: 'inspect' },
     async () => ({ result: 'launched' })).catch((error: Error) => error.message)).toBe('root');
   expect(cancelled).toBe(true);
 });
