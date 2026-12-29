@@ -42,6 +42,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
 )
 from ucode.smart_routing.claude_routing import is_queued_peer_prompt, is_spawn_agent_tool
 from ucode.smart_routing.config import (
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
     first_prompt_routing_enabled,
     prompt_route_selected,
     resolve_environment,
@@ -65,11 +66,15 @@ INLINE_TASK_GUIDANCE = (
     "than delegating. Honor explicit no-subagent requests."
 )
 CLAUDE_COMPACT_AGENT_DESCRIPTION = (
-    "Delegate substantive work under the active Smart Router Orchestrator workflow. "
-    "Honor user instructions and use native agent types. Give each worker its goal, context, "
-    "constraints and acceptance criteria; do not duplicate assigned work. A worker executes "
-    "directly. Review its result before answering. Background completion arrives as a host "
-    "notification; do not invent, poll for, or spawn another agent to wait for it."
+    "Delegate substantive complete tasks before reading source; handle simple answers and "
+    "bounded lookups directly. Honor user ownership, no-subagent requests and the latest "
+    "on/off context. Workers execute directly without delegating. Use native input schemas "
+    "and workflow roles and model selection. Brief each worker on the goal, context, "
+    "constraints and acceptance criteria; do not duplicate work. Continue existing agents "
+    "by ID; an Agent call starts a new worker. Background completion arrives as a later "
+    "host notification. Do not fabricate results, poll, read a running worker's output file, "
+    "or spawn a waiter. If no independent work remains, give a brief status and end the turn "
+    "so the host can deliver the notification. Review results before answering."
 )
 CLAUDE_AGENT_DESCRIPTION = f"""Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
 
@@ -588,7 +593,15 @@ def _without_frontmatter(text: str) -> str:
     return text if end == -1 else text[end + 5 :].lstrip("\n")
 
 
-def active_context(agent: str, *, role_plugin: str | None = None, note: str = "") -> str | None:
+def claude_agent_description(revision: str) -> str:
+    if revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0:
+        return CLAUDE_COMPACT_AGENT_DESCRIPTION
+    return CLAUDE_AGENT_DESCRIPTION
+
+
+def active_context(
+    agent: str, *, role_plugin: str | None = None, note: str = "", revision: str = ""
+) -> str | None:
     from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
 
     directory = skill_directory()
@@ -616,7 +629,7 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
     if agent == AGENT_CODEX:
         for text in (THIN_ROOT_GUIDANCE, FAST_DISPATCH_GUIDANCE, REVIEW_ROLE_GUIDANCE):
             workflow = f"{workflow}\n\n{text}"
-    description = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
+    description = f"{claude_agent_description(revision)}\n\n" if agent == AGENT_CLAUDE else ""
     # Each agent names its own instruction surfaces; a shared notice must not name the
     # other agent's files.
     sources = (
@@ -3145,7 +3158,9 @@ def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: st
     # texts are sent once.
     remind = False
     if enabled(agent=agent):
-        context = active_context(agent)
+        context = active_context(
+            agent, revision=session_revision() if agent == AGENT_CLAUDE else ""
+        )
         if context is None:
             if evidence:
                 return {

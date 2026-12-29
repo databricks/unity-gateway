@@ -118,7 +118,6 @@ from ucode.smart_routing.codex_hooks import (
 )
 from ucode.smart_routing.config import (
     CODEX_AUTO_VERSIONS,
-    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
     apply_config,
     apply_enabled_version,
     auto_mode_enabled,
@@ -485,11 +484,7 @@ def _claude_mod_launch_options(
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": (
-            (
-                orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
-                if version == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0
-                else orchestrator.CLAUDE_AGENT_DESCRIPTION
-            )
+            orchestrator.claude_agent_description(version)
             if orchestrator.enabled(source, agent=AGENT_CLAUDE)
             or (
                 # Auto begins with routing off until the native picker resolves.
