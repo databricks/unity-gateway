@@ -66,7 +66,6 @@ class ValidationTrace:
             ]
             return json.dumps(
                 {
-                    "test": "retried_route_validation",
                     "clock": "milliseconds_since_fixture_start",
                     "events": events,
                     "server_events": server_events,

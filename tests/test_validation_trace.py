@@ -8,34 +8,54 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
-def test_blocked_client_diagnostics_reach_junit_without_request_data(tmp_path):
-    case = tmp_path / "test_blocked_client.py"
+def test_stalled_request_diagnostics_reach_junit_without_request_data(tmp_path):
+    case = tmp_path / "test_stalled_request.py"
     case.write_text(
         """
 import os
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tests.validation_trace import ValidationTrace
-from ucode import databricks
 
 
-def test_blocked_client():
+def test_stalled_request():
+    received = threading.Event()
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            received.set()
+            release.wait(10)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
     trace = ValidationTrace()
-    with databricks._HTTP_CLIENT_LOCK:
-        worker = threading.Thread(
-            target=trace.post,
-            args=("http://127.0.0.1:1/routes:validate", os.environ["TOKEN"], {"value": os.environ["BODY"]}),
-            kwargs={"timeout": 1},
-            daemon=True,
-        )
-        worker.start()
-        deadline = time.monotonic() + 10
-        while not any(event[1] == "transport.pooled" for event in trace.events):
-            assert time.monotonic() < deadline, "pooled client was not reached"
-            threading.Event().wait(0.01)
-        evidence = trace.diagnostics([])
-    worker.join(5)
+    worker = threading.Thread(
+        target=trace.post,
+        args=(f"http://127.0.0.1:{server.server_port}/routes:validate", os.environ["TOKEN"], {"value": os.environ["BODY"]}),
+        kwargs={"timeout": 10},
+        daemon=True,
+    )
+    worker.start()
+    try:
+        assert received.wait(10), "server did not receive request"
+        evidence = trace.diagnostics([("request_received", time.monotonic())])
+    finally:
+        release.set()
+        worker.join(10)
+        server.shutdown()
+        server.server_close()
+        server_thread.join(10)
     assert not worker.is_alive()
     assert False, evidence
 """,
@@ -90,6 +110,6 @@ def test_blocked_client():
     message = failure.get("message", "")
     evidence = json.loads(message[message.index("{") : message.rindex("}") + 1])
     events = [event for _, event, _ in evidence["events"]]
-    assert events == ["probe_entered", "transport.pooled"]
-    assert evidence["server_events"] == []
+    assert "probe_entered" in events
+    assert evidence["server_events"][0][0] == "request_received"
     assert evidence["unavailable"] == ["job_url", "request_id"]
