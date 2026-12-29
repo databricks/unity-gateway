@@ -54,6 +54,8 @@ TABLE_MODEL_COLUMN = 3
 TABLE_COLUMN_GAP = 2
 TABLE_MIN_TASK_WIDTH = 12
 TABLE_EMPTY_CELL = "—"
+# The model cell of a fail-closed denial row, which selected no model.
+UNSELECTED_LABEL = "denied"
 ID_PREFIX_CHARS = 8
 MAX_EPOCH_SECONDS = 8.64e12  # largest time a JavaScript Date accepts
 PROMPT_PLACEHOLDER = "(prompt not recorded)"
@@ -158,6 +160,7 @@ def append_decision(
                 "subagent_type": original.get("subagent_type"),
             },
             "selected_model": decision.model,
+            **({"unselected": True} if decision.model is None else {}),
             **({"canonical_model": decision.canonical_model} if decision.canonical_model else {}),
             "requested_model": requested_model,
             **({"effort": decision.reasoning_effort} if decision.reasoning_effort else {}),
@@ -316,6 +319,17 @@ def read_records(
     return records
 
 
+def _is_unselected(record: dict[str, Any]) -> bool:
+    """A fail-closed denial row: it names no model and says so explicitly."""
+    return record.get("unselected") is True and record.get("selected_model") is None
+
+
+def _selected_display(record: dict[str, Any]) -> str:
+    if _is_unselected(record):
+        return UNSELECTED_LABEL
+    return _display_model(record.get("selected_model"), canonical=record.get("canonical_model"))
+
+
 def overview(record: dict[str, Any]) -> dict[str, Any]:
     """Return the summary fields a UI pane shows for one decision record."""
     prompt = record.get("prompt")
@@ -326,9 +340,8 @@ def overview(record: dict[str, Any]) -> dict[str, Any]:
         "kind": record.get("kind"),
         "preview": preview,
         "selected_model": record.get("selected_model"),
-        "selected_model_display_name": _display_model(
-            record.get("selected_model"), canonical=record.get("canonical_model")
-        ),
+        **({"unselected": True} if _is_unselected(record) else {}),
+        "selected_model_display_name": _selected_display(record),
         **({"effort": record.get("effort")} if record.get("effort") else {}),
         "routing_ms": record.get("routing_ms"),
     }
@@ -338,9 +351,7 @@ def with_display_names(record: dict[str, Any]) -> dict[str, Any]:
     """Project decoded CLI names without changing stored IDs or Desktop profile labels."""
     projected = dict(record)
     if record.get("type") == DECISION_TYPE:
-        projected["selected_model_display_name"] = _display_model(
-            record.get("selected_model"), canonical=record.get("canonical_model")
-        )
+        projected["selected_model_display_name"] = _selected_display(record)
         if source := _model_source(record):
             projected["selected_model_source"] = source
     for key in (
@@ -439,7 +450,7 @@ def _is_listed(record: dict[str, Any]) -> bool:
         and _is_number(summary["at"])
         and abs(summary["at"]) <= MAX_EPOCH_SECONDS
         and (preview is None or isinstance(preview, str))
-        and isinstance(summary["selected_model"], str)
+        and (isinstance(summary["selected_model"], str) or summary.get("unselected") is True)
         and _is_number(summary["routing_ms"])
     )
 
@@ -486,7 +497,9 @@ def _table_row(record: dict[str, Any], now: float) -> tuple[str, ...]:
         _short_id(summary["decision_id"]),
         _age(summary["at"], now),
         _clean(" ".join((summary["preview"] or PROMPT_PLACEHOLDER).split())),
-        _display_model(
+        UNSELECTED_LABEL
+        if _is_unselected(record)
+        else _display_model(
             summary["selected_model"],
             record.get("display_model"),
             harness=record.get("harness"),
@@ -535,7 +548,7 @@ def render_table(
     now = time.time() if now is None else now
     shown = records[-TABLE_MAX_ROWS:]
     rows = [_table_row(record, now) for record in shown]
-    decisions = sum(1 for record in records if not _is_validation(record))
+    decisions = sum(not _is_validation(record) and not _is_unselected(record) for record in records)
     headers = ("ID", "WHEN", "TASK", "MODEL", "EFFORT", "ROUTING")
     if markdown:
         return "\n\n".join(
@@ -600,7 +613,7 @@ def _is_detail_record(record: dict[str, Any]) -> bool:
             original is None
             or (_is_object(original) and isinstance(original.get("subagent_type", 0), str | None))
         )
-        and isinstance(record.get("selected_model"), str)
+        and (isinstance(record.get("selected_model"), str) or _is_unselected(record))
         and _is_number(record.get("routing_ms"))
         and isinstance(record.get("rationale", 0), str | None)
         and isinstance(candidates, list)
@@ -618,10 +631,27 @@ def _labeled(label: str, value: str) -> list[str]:
     ) or [label]
 
 
+def _unwrap_parens(text: str) -> str:
+    """Drop one pair of parentheses that encloses all of `text`, such as the no-pick marker."""
+    if not (text.startswith("(") and text.endswith(")")):
+        return text
+    depth = 0
+    for char in text[1:-1]:
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            return text
+    return text[1:-1].strip() if depth == 0 else text
+
+
 def render_detail(
     record: dict[str, Any], *, now: float | None = None, markdown: bool = False
 ) -> str:
     """Render one decision like the Claude logs detail view."""
+    # Rows from releases before the `unselected` marker still render as denials.
+    if record.get("selected_model") is None and _is_detail_record({**record, "selected_model": ""}):
+        rationale = _unwrap_parens(_clean(" ".join((record.get("rationale") or "").split())))
+        rationale = rationale.removeprefix("denied:").lstrip()  # the line already says denied
+        return "denied: no model selected" + (f" ({rationale})" if rationale else "")
     if not _is_detail_record(record):
         raise ValueError("Could not load this routing decision.")
     now = time.time() if now is None else now
