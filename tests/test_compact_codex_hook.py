@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import sys
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -127,11 +128,18 @@ def test_compact_codex_hook_fits_and_keeps_routing_contract(monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize(
-    ("path_bytes", "component", "full_path"),
-    [(0, "x", True), (1450, "x", True), (2300, "x", False), (1000, "é", False)],
+    ("path_bytes", "component", "contract_extra"),
+    [
+        (0, "x", 0),
+        (1450, "x", 0),
+        (2300, "x", 0),
+        (1000, "é", 0),
+        (2300, "x", 1600),
+        (1450, "x", 9000),
+    ],
 )
 def test_routed_codex_hook_keeps_compact_context(
-    monkeypatch, tmp_path, capsys, path_bytes, component, full_path
+    monkeypatch, tmp_path, capsys, path_bytes, component, contract_extra
 ):
     if path_bytes:
         skill = orchestrator.skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CODEX)
@@ -139,8 +147,16 @@ def test_routed_codex_hook_keeps_compact_context(
         while len(str(directory).encode()) < path_bytes:
             directory /= component * (120 if component == "x" else 60)
         directory.mkdir(parents=True)
-        (directory / "SKILL.codex.md").write_bytes(skill.read_bytes())
+        workflow = skill.read_text(encoding="utf-8")
+        workflow = workflow.replace(
+            "<!-- DELEGATED_OWNER_CONTRACT_END -->",
+            "x" * contract_extra + "\n<!-- DELEGATED_OWNER_CONTRACT_END -->",
+        )
+        (directory / "SKILL.codex.md").write_text(workflow, encoding="utf-8")
         monkeypatch.setattr(orchestrator, "skill_directory", lambda: directory)
+        (tmp_path / "ucode.py").write_text("raise RuntimeError('shadow module executed')\n")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: REVISION}
     session_env.start_session(env, directory=tmp_path)
     session_env.record_session_revision(REVISION, env=env)
@@ -173,32 +189,50 @@ def test_routed_codex_hook_keeps_compact_context(
     stdout = capsys.readouterr().out
     context = json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
     assert context.startswith(orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX])
-    if full_path:
-        assert context.splitlines()[-1] == (
-            f"Full workflow: {orchestrator.skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CODEX)}"
-        )
-    else:
-        pointer = context.splitlines()[-1]
-        assert pointer.startswith("Full workflow: resolve the installed path with ")
-        script = pointer.split(' and -c "', 1)[1].removesuffix('"')
-        resolved = subprocess.run(
-            [env[session_env.SESSION_PYTHON_ENV_VAR], "-c", script],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=20,
-        )
-        assert resolved.stdout.strip() == str(skill)
+    assert context.splitlines()[-1] == (
+        f"Full workflow: {orchestrator.skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CODEX)}"
+    )
+    assert "UCODE_SMART_ROUTER_PYTHON" not in context
     assert len(context.encode()) <= 9000
     assert len(stdout.encode()) <= 9000
-    for fact in FACTS:
-        assert fact in context
+    if contract_extra >= 9000:
+        assert "read the owner contract before delegating" in context
+        assert "x" * contract_extra not in context
+    else:
+        if contract_extra:
+            assert "x" * contract_extra in context
+        for fact in FACTS:
+            assert fact in context
+
+
+@pytest.mark.parametrize("event", ["UserPromptSubmit", "SessionStart"])
+def test_compact_hook_supersedes_stale_context_when_unavailable(monkeypatch, tmp_path, event):
+    env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: REVISION}
+    session_env.start_session(env, directory=tmp_path)
+    session_env.record_session_revision(REVISION, env=env)
+    config.apply_config(env, agent=AGENT_CODEX)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(orchestrator, "active_context", lambda *_args, **_kwargs: None)
+    output = orchestrator.hook_output(
+        {"hook_event_name": event, "source": "compact", "session_id": "s1", "prompt": "fix"},
+        agent=AGENT_CODEX,
+    )
+    assert output["hookSpecificOutput"]["hookEventName"] == event
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert "supersedes earlier" in context
+    assert "directly" in context
 
 
 def test_other_codex_revisions_keep_full_context():
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    table = readme.split("| Version | Replaces |", 1)[1].split("\n\n", 1)[0]
+    revisions = [line.split("`", 2)[1] for line in table.splitlines() if line.startswith("| `")]
+    assert REVISION in revisions
     expected = orchestrator.active_context(AGENT_CODEX)
-    for revision in vars(config).values():
-        if isinstance(revision, str) and config.known_revision(revision) and revision != REVISION:
+    for revision in revisions:
+        assert config.known_revision(revision)
+        if revision != REVISION:
             assert orchestrator.active_context(AGENT_CODEX, revision=revision) == expected
 
 

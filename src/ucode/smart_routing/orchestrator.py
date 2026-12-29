@@ -248,6 +248,17 @@ CODEX_COMPACT_WORKFLOW = """Workflow (compact):
   re-read or re-run the child's work. Reopen only a concrete gap, contradiction or required check.
   Integrate every required deliverable; preserve citations, qualifications and limitations in the
   final answer. Report unavailable tools or incomplete work; do not infer model routing from a spawn."""
+CODEX_PATH_BUDGET_WORKFLOW = """Workflow: use the full workflow at the path below for details.
+- Follow user routing controls; keep model, effort, providers, credentials, permissions, sandbox and limits. When routing is off, stop automatic delegation, collect children and honor explicit requests.
+- Dispatch first: do not read files first. Use one owner; do not split except for independent work. An implementation owner owns discovery and tests; for a read-only investigation the owner gathers evidence and the root synthesizes.
+- Use agent_type "reviewer" for reviews, worker for edits, explorer for code, researcher for sources and tester for checks. Role default: Luna. No read-only edits or nested teams.
+- Brief the owner with request, context, paths, constraints, acceptance criteria, owner contract and execution contract. Preserve explicit model choices. A child does not delegate. Name evidence obligations and return gaps to that owner.
+- The root follows the same execution contract when working directly: read sources and return tested evidence. One writer per file.
+- Omit model and reasoning_effort for routing; set the exact model only when requested. Use fork_turns="none" for fresh context; close returned children if slots require it.
+- If a spawn returned an ID, never replace it. Permission, authentication or capacity errors stop retries. Only a spawn rejected before an ID for default model/effort, or a schema without overrides, permits one disclosed retry omitting both.
+- While waiting, do not poll, read output, duplicate work or spawn a waiter. Use wait_agent for at most 600000 ms or the user's shorter deadline. Resume a yielded wait cell; report timeouts and keep waiting.
+- Review required artifacts, edit diffs and tests. Run at most one verification command to check an artifact; do not redo work. Preserve citations, qualifications and limitations; do not infer model routing from a spawn.
+- Research: sources, a deadline or request budget, verified tools. No evasion or retries after denial; fetch links and resolve 404s."""
 # One prompt-time routing decision picks the session's path before the root runs.
 PROMPT_ROUTE_MIN_SHARE = Decimal("0.5")
 # Every delegation text closes with the same acceptance check, so a root never relays an
@@ -713,24 +724,44 @@ def active_context(
     if appendix:
         context = f"{context}\n\n{appendix}"
     if compact_codex:
-        pointer = f"Full workflow: {entrypoint}"
-        candidate = f"{context}\n\n{pointer}"
+        body = CODEX_COMPACT_WORKFLOW
         delegate = PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] + CODEX_ONE_OWNER_NOTE
-        wire = json.dumps(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "UserPromptSubmit",
-                    "additionalContext": f"{delegate}\n\n{candidate}",
+        while True:
+            shortened = context.replace(CODEX_COMPACT_WORKFLOW, body, 1)
+            candidate = f"{shortened}\n\nFull workflow: {entrypoint}"
+            wire = json.dumps(
+                {
+                    "hookSpecificOutput": {
+                        "hookEventName": "UserPromptSubmit",
+                        "additionalContext": f"{delegate}\n\n{candidate}",
+                    }
                 }
-            }
-        )
-        if len(wire.encode("utf-8")) + 1 > 9000:
-            pointer = (
-                "Full workflow: resolve the installed path with UCODE_SMART_ROUTER_PYTHON "
-                'and -c "from ucode import skills; from ucode.smart_routing.orchestrator '
-                "import skill_directory; print(skills.skill_entrypoint(skill_directory(), 'codex'))\""
             )
-        context = f"{context}\n\n{pointer}"
+            if len(wire.encode("utf-8")) + 1 <= 9000:
+                return candidate
+            if body == CODEX_COMPACT_WORKFLOW:
+                body = CODEX_PATH_BUDGET_WORKFLOW
+            elif "\n- " in body:
+                body = body.rsplit("\n- ", 1)[0]
+            else:
+                instruction = (
+                    "The owner contract is too large to include. This supersedes the earlier "
+                    "dispatch-first instruction: read the owner contract before delegating, "
+                    "then include it in each child brief."
+                    if appendix
+                    else "The workflow is too large to include. Read the full workflow before "
+                    "delegating; this supersedes the earlier dispatch-first instruction."
+                )
+                candidate = f"{instruction}\n\nFull workflow: {entrypoint}"
+                wire = json.dumps(
+                    {
+                        "hookSpecificOutput": {
+                            "hookEventName": "UserPromptSubmit",
+                            "additionalContext": f"{delegate}\n\n{candidate}",
+                        }
+                    }
+                )
+                return candidate if len(wire.encode("utf-8")) + 1 <= 9000 else None
     return context
 
 
@@ -3240,8 +3271,23 @@ def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: st
     # texts are sent once.
     remind = False
     if enabled(agent=agent):
-        context = active_context(agent, revision=session_revision())
+        revision = session_revision()
+        context = active_context(agent, revision=revision)
         if context is None:
+            if (
+                agent == AGENT_CODEX
+                and revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0
+            ):
+                return {
+                    "hookSpecificOutput": {
+                        "hookEventName": event,
+                        "additionalContext": (
+                            "Smart Router Orchestrator could not deliver its complete workflow. "
+                            "This supersedes earlier orchestration instructions. Continue directly "
+                            "unless the user explicitly requests subagents."
+                        ),
+                    }
+                }
             if evidence:
                 return {
                     "hookSpecificOutput": {"hookEventName": event, "additionalContext": evidence}

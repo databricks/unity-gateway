@@ -30,8 +30,10 @@ the complete bundled skill on every root turn, except the compact Codex revision
 delivers a compact workflow and the full marked owner contract with a pointer to the full
 skill. When the bundled skill carries delegated-owner markers the hook instructs the parent
 to include the contract in each child brief. Without those markers the hook delivers the
-workflow only and the parent's existing delegation instructions apply. If the full path would
-exceed the hook budget, the pointer gives a command that resolves it with the session's UG Python.
+workflow only and the parent's existing delegation instructions apply. Long paths shorten the
+compact workflow to keep the full path intact. If the owner contract itself cannot fit, the
+hook directs the root to read it from that path before delegating. If even the path cannot fit,
+the hook supersedes earlier orchestration guidance and directs the root to work directly.
 
 `SKILL.claude.md` and `SKILL.codex.md` hold each agent's instructions. UG installs
 the selected file as `SKILL.md` and injects that same version through the hooks.
