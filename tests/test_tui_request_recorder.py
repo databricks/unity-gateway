@@ -128,6 +128,20 @@ def test_chat_tool_diagnostics_are_saved_on_task_failure(recorder, protocol_sess
     assert value not in text
 
 
+def test_chat_tool_diagnostics_recording_error_preserves_task_failure(
+    recorder, protocol_session, capsys
+):
+    with pytest.raises(RuntimeError, match="task failed"):
+        with recorder.record_chat_tool_diagnostics(
+            protocol_session, "example-model", "secret-fixture-value", "missing/tool.json"
+        ):
+            raise RuntimeError("task failed")
+
+    output = capsys.readouterr().out
+    assert "Could not record Copilot tool diagnostics: FileNotFoundError" in output
+    assert "secret-fixture-value" not in output
+
+
 def test_records_request_and_response(recorder):
     path = "/test/requests"
     checkpoint = recorder.checkpoint()
