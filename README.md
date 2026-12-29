@@ -1144,11 +1144,9 @@ attachment context. While routing is on, a Claude spawn is handled as follows:
   as unrecordable; a routing failure is denied as well.
 - Codex ignores failure denial and behaves as V2.
 
-Routing state is read before routing:
-- A read that misses the cutoff leaves the spawn unguarded. A read that fails, such as a locked
-  session file, lets the hook read it again. If it can, a failure the hook reports by the cutoff
-  denies the spawn; if not, a routing failure keeps its original settings.
-- A missing session file falls back to the launch environment.
+Routing state is read before routing. Unreadable controls, including a read past the cutoff,
+take V2's fallback (the spawn is kept); readable and on, a routing failure denies the spawn. A
+locked session file is read again by the hook; a missing one falls back to the launch environment.
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.

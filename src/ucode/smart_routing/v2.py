@@ -1485,7 +1485,7 @@ def _route_claude_subagent(
     accepted = False
     # An unguarded call, or controls one read finds unreadable or off, keeps v2's fallback.
     fail_closed = (
-        spawn_failure_denial_enabled(session_revision())
+        (payload.get("_guarded") is True or spawn_failure_denial_enabled(session_revision()))
         and payload.get("_guarded", True) is not False
         and (controls := readable_environment(agent=AGENT_CLAUDE)) is not None
         and smart_routing_enabled(controls, default=False, agent=AGENT_CLAUDE)
@@ -1738,7 +1738,6 @@ def _route_claude_subagent(
                 ),
             ),
         )
-    # As in the mod, a pick past the cutoff or without a tool_use_id to record it is denied.
     unrecordable = not hook_output and not payload.get("tool_use_id")
     discarded = fail_closed and not decline and (unrecordable or time.monotonic() >= deadline)
     decision_id = None

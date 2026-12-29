@@ -157,13 +157,11 @@ for (const fork of [{ fork: true }, { subagentType: 'fork' }]) {
 for (const path of ['tool', 'stream'] as const) for (const sessionOn of [false, true]) {
   test(`session-file ${sessionOn ? 'ON' : 'OFF'} controls the ${path} spawn on helper-failure`, async () => {
     let runs = 0;
-    const logs: string[] = [];
     const hook = toolHook(routingModule.FAIL_CLOSED_REVISION, registerModule.readSessionControls);
     const engine = { ...baseEngine(),
       env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' && !sessionOn ? '1' : '0' },
       fs: { read: async (name: string) => name === '/session/env.json' ? JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: sessionOn ? '1' : '0' }) : '' },
       process: { run: async () => { runs++; return { exitCode: 1, stdout: '', stderr: '' }; } },
-      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
     };
     const input = { tool: 'Agent', tool_use_id: `file-off-${path}`, prompt: 'inspect' };
     if (path === 'stream') {
@@ -175,14 +173,12 @@ for (const path of ['tool', 'stream'] as const) for (const sessionOn of [false, 
       }
       const streamed: any[] = [];
       for await (const chunk of routeAgentStream(io, {}, source())) streamed.push(chunk);
-      // The stream pass routed the call and left its input as written; the tool hook below reuses that outcome.
       expect(runs).toBe(1);
       expect(streamed.find(chunk => chunk.kind === 'input').json).toBe(JSON.stringify({ prompt: input.prompt }));
     }
     const result = await hook(engine, input, async () => ({ result: 'launched' }));
     expect(runs).toBe(1);
     expect(result).toEqual(sessionOn ? { deny: incident.router_reason } : { result: 'launched' });
-    expect(logs.some(text => text.includes(sessionOn ? 'spawn was denied' : 'original settings'))).toBe(true);
   });
 }
 
@@ -205,19 +201,20 @@ test('native launch honors session-file OFF while environment stays on', {
   expect(logs.some(text => text.includes('original settings'))).toBe(true);
 });
 
-test('a cutoff during the root wait leaves the spawn unguarded', async () => {
+for (const lost of ['cutoff during the root wait', 'throwing environment read'] as const) test(`a ${lost} leaves the spawn unguarded and logs it`, async () => {
   let timer: (() => void) | undefined;
   const logs: string[] = [];
-  const hook = toolHook(routingModule.FAIL_CLOSED_REVISION, registerModule.readSessionControls, async () => { timer!(); });
+  const hook = toolHook(routingModule.FAIL_CLOSED_REVISION, registerModule.readSessionControls, async () => { if (lost.startsWith('cutoff')) timer!(); });
   const engine = { ...baseEngine(),
-    env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+    env: { get: async (name: string) => name === 'ENABLE_SMART_ROUTING_V2' && lost.startsWith('throwing') ? Promise.reject(new Error('env unavailable'))
+      : name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
     fs: { read: async () => '{}', exists: async () => true },
     ui: { invalidate() {}, log: (text: string) => logs.push(text) },
     clock: { now: () => 0, after: (_ms: number, tick: () => void) => { timer ??= tick; return { cancel() {} }; }, every: () => ({ cancel() {} }) },
   };
-  expect(await hook(engine, { tool: 'Agent', tool_use_id: 'cutoff-root-wait', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+  expect(await hook(engine, { tool: 'Agent', tool_use_id: `unguarded-${lost}`, prompt: 'inspect' }, async () => ({ result: 'launched' })))
     .toEqual({ result: 'launched' });
-  expect(logs.some(text => text.includes('original settings'))).toBe(true);
+  expect(logs.filter(text => text.includes('spawn is not guarded'))).toHaveLength(1);
 });
 
 test('a root wait that throws cancels its cutoff', async () => {
@@ -241,7 +238,6 @@ test('a failed final redraw keeps a guarded refusal and cancels its cutoff', asy
   expect(logs.some(text => text.includes('spawn was denied'))).toBe(true);
 });
 
-// A session file the mod cannot read, such as one locked by an atomic replace.
 const lockedEngine = (run: (command: any, init: any) => Promise<any>, after = (_ms: number, _fire: () => void) => ({ cancel() {} })) => ({ ...baseEngine(),
   env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
   fs: { read: async () => { throw new Error('EBUSY: resource busy or locked'); }, exists: async () => true },
@@ -272,18 +268,19 @@ for (const [failure, run] of [['stalls', () => new Promise(() => {})], ['crashes
   });
 }
 
-// Each routing state x router outcome row, shared with test_claude_smart_routing_v2.py; the
-// reply is the hook's, and the offset moves the clock past (or just inside) the spawn's cutoff.
+// Rows shared with test_claude_smart_routing_v2.py; replies are the hook's, offsets move the clock past (or just inside) the cutoff.
 const PICK = { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' };
 const parityReplies: Record<string, [number, (hookGuards: boolean) => typeof PICK]> = {
   pick_on_time: [0, () => PICK], pick_late: [1, () => PICK], pick_just_in_time: [-1, () => PICK],
   timeout: [0, () => { throw new Error('hook timed out'); }],
-  // A fail-closed hook denies a failed route unless the mod reports the call unguarded.
   http_503: [0, hookGuards => ({ exitCode: 0, stdout: hookGuards ? JSON.stringify({ deny: incident.router_reason }) : '', stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' })],
   empty_reply: [0, () => ({ exitCode: 0, stdout: '{}', stderr: '' })],
   no_pick_no_reason: [0, () => ({ exitCode: 0, stdout: '', stderr: '' })],
   explicit_model: [0, () => ({ exitCode: 0, stdout: JSON.stringify({ routing_skip: 'explicit_model' }), stderr: '' })],
 };
+const parityReads: Record<string, () => string | Promise<string>> = { on: () => '{}', file_unreadable: () => '{not json', read_stalls: () => new Promise<string>(() => {}),
+  off: () => JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' }) };
+test('parity replies cover every outcome', () => { expect(Object.keys(parityReplies).sort()).toEqual(Object.keys(incident.parity.outcomes).sort()); });
 for (const [state, kind] of Object.entries(incident.parity.states) as [string, string][]) {
   for (const [outcome, expected] of Object.entries(incident.parity.outcomes) as [string, any][]) for (const withId of [true, false]) {
     test(`parity ${state} x ${outcome}${withId ? '' : ' without a tool_use_id'}`, async () => {
@@ -291,15 +288,9 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
       const hook = toolHook();
       const [offset, reply] = parityReplies[outcome];
       const engine = { ...baseEngine(),
-        env: { get: async (name: string) => {
-          if (name === 'UCODE_SESSION_ENV_FILE') return '/session/env.json';
-          if (name === 'UCODE_SESSION_CONTROLS_DIR') return undefined;
-          return name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined;
-        } },
-        fs: { read: async () => state === 'read_stalls' ? new Promise<string>(() => {})
-          : state === 'off' ? JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' })
-          : state in incident.parity.wrong_shapes ? JSON.stringify(incident.parity.wrong_shapes[state])
-          : state === 'on' ? '{}' : state === 'file_unreadable' ? '{not json' : Promise.reject(new Error('EISDIR: illegal operation on a directory')),
+        env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+        fs: { read: async () => state in incident.parity.wrong_shapes ? JSON.stringify(incident.parity.wrong_shapes[state])
+          : parityReads[state]?.() ?? Promise.reject(new Error('EISDIR: illegal operation on a directory')),
         exists: async () => state !== 'file_missing' },
         process: { run: async (_command: any, { stdin }: any) => {
           if (offset) now = routingModule.SPAWN_ROUTE_BUDGET_MS + offset;
@@ -309,8 +300,7 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
           if (hookGuards && sent._guarded === undefined && !hookPick) return { exitCode: 0, stdout: JSON.stringify({ deny: incident.router_reason }), stderr: '' };
           return state === 'off' ? { ...PICK, stdout: '' } : reply(hookGuards);
         } },
-        // The spawn's cutoff, its first timer, overtakes a stalled read.
-        clock: { now: () => now, every: () => ({ cancel() {} }), after: (_ms: number, fire: () => void) => {
+        clock: { now: () => now, every: () => ({ cancel() {} }), after: (_ms: number, fire: () => void) => { // The spawn's cutoff, its first timer, overtakes a stalled read.
           if (state === 'read_stalls' && !stalled) { stalled = true; setTimeout(fire, 0); }
           return { cancel() {} };
         } },

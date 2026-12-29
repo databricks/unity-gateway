@@ -1333,8 +1333,8 @@ def write_decision_record(
     decisions_path: Path,
     payload: dict[str, Any],
     task_name: str,
-    decision: RoutingDecision | UnselectedRoutingDecision,
-    requested_model: str | None,
+    decision: RoutingDecision,
+    requested_model: str,
     *,
     include_task_text: bool = True,
 ) -> None:
