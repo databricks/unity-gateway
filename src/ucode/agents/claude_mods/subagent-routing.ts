@@ -135,7 +135,7 @@ function hasLegacyRoutingHook(settings: unknown, tool: string): boolean {
 }
 
 // The spawn's routing budget, covering root publication, the settings read and the router.
-const SPAWN_ROUTE_BUDGET_MS = 10000
+export const SPAWN_ROUTE_BUDGET_MS = 10000
 // Time to mark a call so a retained legacy hook cannot route it again.
 const ROUTER_MARK_RESERVE_MS = 2000
 // Interpreter startup, which the hook's own clock does not include.
@@ -648,7 +648,6 @@ export async function sessionRoutingEnabled(io: {
   let controls
   // An existing session file that cannot be read leaves the spawn unguarded.
   try { controls = await io.controls() } catch { return false }
-  if (controls.ENABLE_SMART_ROUTING_V2 === '0' && controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '0') return false
   return isRoutingEnabled({ ...await io.environment(), ...controls })
 }
 
@@ -715,10 +714,11 @@ export function routeIo($: any, readControls?: (io: any, strict: boolean) => Pro
       sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: (path: string) => $.fs.read(path),
     }),
     routingEnabled: async () => isRoutingEnabled(await environment()),
+    // Without a controls reader a `/smart-router off` is unknowable, so the call stays unguarded.
     sessionRoutingEnabled: () => readControls ? sessionRoutingEnabled({
       controls: () => readControls(sessionControlsIo($), true),
       environment,
-    }) : environment().then(isRoutingEnabled),
+    }) : Promise.resolve(false),
     process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
     clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
     ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
@@ -912,11 +912,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         typeof route.rationale !== 'string')) {
       throw new Error('Invalid routing response')
     }
-    if (guarded && route && !tool_use_id) {
-      // No record can carry a pick without a tool_use_id, so the spawn keeps its original settings.
-      route = undefined
-      $.ui.log(FALLBACK_LOG)
-    }
+    // No record can carry a pick without a tool_use_id, so it is denied, as the hook audits it.
+    if (guarded && route && !tool_use_id) throw new Error('Unrecordable routing pick')
   } catch {
     route = undefined
     if (guarded) {

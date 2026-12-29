@@ -1502,8 +1502,6 @@ def _route_claude_subagent(
     def complete(output: dict | None, *, refusal: bool = False) -> dict | None:
         if not hook_output:
             note_mod_attempt(payload)
-        if router_missed() and output is None:
-            return _refusal(failure_reason(), hook_output)
         # A refusal and an accepted pick are never dropped late; other outcomes need the budget.
         return output if refusal or accepted else commit(deadline, lambda: output)
 
@@ -1636,9 +1634,10 @@ def _route_claude_subagent(
                 AGENT_CLAUDE, payload, task or "", logged, None, routing_ms=routing_ms
             )
 
-    if route is None and router_missed():
+    # Fail-closed, a router call that fails, times out or picks nothing is denied and audited.
+    if route is None and (router_missed() or (fail_closed and routing_attempted and not answered)):
         audit_unselected()
-        return complete(None)
+        return complete(_refusal(failure_reason(), hook_output), refusal=True)
     if route is None and routing_attempted and not answered:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
         return complete(None)
@@ -1740,8 +1739,10 @@ def _route_claude_subagent(
                 ),
             ),
         )
-    # The mod's cutoff decides lateness; Python keeps its returned verdict consistent.
-    discarded = fail_closed and not decline and time.monotonic() >= deadline
+    # The mod's cutoff decides lateness; Python keeps its returned verdict consistent. A mod
+    # call without a tool_use_id has no record to carry the pick, so the mod denies it too.
+    unrecordable = not hook_output and not payload.get("tool_use_id")
+    discarded = fail_closed and not decline and (unrecordable or time.monotonic() >= deadline)
     decision_id = None
     explanation = None
     if fail_closed and not audit_decision and not decline and not discarded:

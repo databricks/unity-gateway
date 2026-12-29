@@ -182,15 +182,14 @@ def _spawn_incident_fixture(tmp_path, test_path, monkeypatch):
 
 
 def _routing_failure_fixture(_tmp_path, test_path, _monkeypatch):
-    incident = json.loads(
-        (Path(__file__).parents[1] / "fixtures" / "claude_nested_spawn_incident.json").read_text()
-    )
-    wave = {"wave_one_routes": incident["wave_one_routes"]}
-    wave["reviewer_reason"] = orchestrator.REVIEW_ROUTER_FAILURE_REASON
-    wave["router_reason"] = orchestrator.ROUTER_SPAWN_FAILURE_REASON
-    wave["fail_closed_revision"] = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
+    parity = (Path(__file__).parents[1] / "fixtures" / "spawn_routing_parity.json").read_text()
+    fixture = {"parity": json.loads(parity)}
+    fixture["reviewer_reason"] = orchestrator.REVIEW_ROUTER_FAILURE_REASON
+    fixture["router_reason"] = orchestrator.ROUTER_SPAWN_FAILURE_REASON
+    fixture["fail_closed_revision"] = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
+    fixture["v3_revision"] = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
     (test_path.parent / "routing-failure-fixture.ts").write_text(
-        "export const incident = " + json.dumps(wave) + ";\n"
+        "export const incident = " + json.dumps(fixture) + ";\n"
     )
 
 

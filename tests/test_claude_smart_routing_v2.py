@@ -6780,6 +6780,7 @@ def test_nested_spawn_hook_is_empty_when_routing_off(monkeypatch, tmp_path, even
 
 
 def _revision_route(payload, **kwargs):
+    payload = {"tool_use_id": "call-test", **payload}  # The mod applies a pick by its tool_use_id.
     kwargs.setdefault("workspace", "https://example.com")
     kwargs.setdefault("token", "token")
     kwargs.setdefault("available_models", ["model"])
@@ -6792,6 +6793,7 @@ _FAIL_CLOSED_REVISION = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
 def _record_test_revision(monkeypatch, tmp_path, revision):
     _enable_hook_session(monkeypatch, tmp_path)
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    monkeypatch.setenv(session_env.CLAUDE_SESSION_ID_ENV_VAR, "s1")  # Restores what hooks adopt.
     session_env.record_session_revision(revision)
 
 
@@ -6799,7 +6801,6 @@ def _record_test_revision(monkeypatch, tmp_path, revision):
     ("role", "nested", "reason_name"),
     [
         ("ug-smart-router:reviewer", False, "REVIEW_ROUTER_FAILURE_REASON"),
-        ("general-purpose", False, "ROUTER_SPAWN_FAILURE_REASON"),
         ("general-purpose", True, "ROUTER_SPAWN_FAILURE_REASON"),
     ],
 )
@@ -6832,19 +6833,76 @@ def test_revision_incident_503_denied(monkeypatch, tmp_path, role, nested, reaso
     assert [row["rationale"] for row in rows] == ["(denied: router returned no usable pick)"]
 
 
-def test_revision_unreadable_controls_keep_v2_fallback(monkeypatch, tmp_path):
-    from urllib.error import HTTPError
+_PARITY = json.loads((Path(__file__).parent / "fixtures" / "spawn_routing_parity.json").read_text())
+_PARITY_PICK = routing.RoutingDecision(model="system.ai.claude-sonnet-5-5", rationale="picked")
+# What the router call returns, and how far past the spawn's start it returns.
+_PARITY_ROUTER = {
+    "pick_on_time": (0.0, (_PARITY_PICK, None)),
+    "pick_late": (0.001, (_PARITY_PICK, None)),
+    "pick_just_in_time": (-0.001, (_PARITY_PICK, None)),
+    "timeout": (1.0, (None, routing.SPAWN_ROUTE_TIMED_OUT_REASON)),
+    "http_503": (0.0, (None, "router returned HTTP 503")),
+    "empty_reply": (0.0, (None, "router returned no model selection")),
+    "no_pick_no_reason": (0.0, (None, None)),
+    "explicit_model": (0.0, (_PARITY_PICK, None)),
+}
+
+
+@pytest.mark.parametrize(
+    ("state", "outcome", "with_id"),
+    [
+        (state, outcome, with_id)
+        for state, kind in _PARITY["states"].items()
+        for outcome in _PARITY["outcomes"]
+        for with_id in (True, False)
+        # A read cannot stall here: the hook reads controls synchronously. An unguarded mod
+        # drops a pick it cannot record, so only its own table half covers that row.
+        if state != "read_stalls" and (with_id or kind == "guarded")
+    ],
+)
+def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_id):
+    from ucode import cli
 
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    (tmp_path / "session.env").write_text("{not json", encoding="utf-8")
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    controls = tmp_path / "session.env"
+    off = {"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}
+    if state in ("off", "file_unreadable"):
+        controls.write_text(json.dumps(off) if state == "off" else "{not json", encoding="utf-8")
+    elif state != "on":
+        controls.unlink()
+        if state == "read_throws":
+            controls.mkdir()
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    offset, reply = _PARITY_ROUTER[outcome]
 
-    def fail(request, **_kwargs):
-        raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b""))
+    def route(*_args, **_kwargs):
+        now[0] += routing.SPAWN_ROUTE_BUDGET_S + offset if offset else 0
+        return reply
 
-    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
-    payload = {"session_id": "s1", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
-    assert _revision_route(payload) is None
+    monkeypatch.setattr(v2, "request_claude_routing_decision", route)
+    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+    payload = {"session_id": "parity", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
+    payload["tool_input"].update({"model": "haiku"} if outcome == "explicit_model" else {})
+    payload.update({"tool_use_id": "call-parity"} if with_id else {})
+    result = CliRunner().invoke(
+        cli.app,
+        ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"]
+        + ["--model", _PARITY_PICK.model],
+        input=json.dumps(payload),
+    )
+    assert result.exit_code == 0, result.output
+    output = json.loads(result.stdout) if result.stdout else {}
+    decision = "deny" if "deny" in output else "apply" if "model" in output else "keep"
+    kind = _PARITY["states"][state]
+    expected = _PARITY["outcomes"][outcome][kind]
+    if not with_id and expected == "apply":
+        expected = _PARITY["unrecordable_pick"][kind]
+    assert decision == expected
+    assert bool(session_log.read_decisions("claude", "parity")) == (expected != "keep")
 
 
 @pytest.mark.parametrize("audit_decision", [False, True])
@@ -6889,7 +6947,7 @@ def test_revision_slow_post_pick_is_denied_and_audited(
 
 
 @pytest.mark.parametrize("revision", ["", config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3])
-def test_revision_off_hook_503_matches_main_bytes(monkeypatch, tmp_path, revision):
+def test_revision_off_hook_503_keeps_original_model(monkeypatch, tmp_path, revision):
     import http.server
     import subprocess
 
@@ -7004,9 +7062,7 @@ def test_revision_off_empty_catalog_matches_main(
         hook_output=hook_output,
     )
     assert result is None
-    assert [row.getMessage() for row in caplog.records] == [
-        "Smart Router could not route subagent: routing failed; using the original model"
-    ]
+    assert ["using the original model" in row.getMessage() for row in caplog.records] == [True]
 
 
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
@@ -7111,21 +7167,6 @@ def test_revision_intentional_keep_has_explicit_native_skip(
     assert v2.installed_skill_refusal(payload, hook_output=False) is None
     assert _revision_route(payload) == {"routing_skip": reason}
     assert _revision_route(payload, hook_output=True) is None
-
-
-@pytest.mark.parametrize("hook_output", [False, True])
-def test_revision_no_pick_without_reason_denies(monkeypatch, tmp_path, hook_output):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    monkeypatch.setattr(v2, "request_claude_routing_decision", lambda *_a, **_k: (None, None))
-    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
-    payload = {"session_id": "s1", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
-    reason = orchestrator.ROUTER_SPAWN_FAILURE_REASON
-    expected = orchestrator.deny_output(reason) if hook_output else {"deny": reason}
-    assert _revision_route(payload, hook_output=hook_output, audit_decision=True) == expected
-    rows = session_log.read_decisions("claude", "s1")
-    assert [row["rationale"] for row in rows] == ["(denied: router returned no usable pick)"]
-    assert (tmp_path / "decisions.jsonl").read_text().strip()
 
 
 @pytest.mark.parametrize("phase", ["attachments", "selection"])

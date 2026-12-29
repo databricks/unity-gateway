@@ -1139,8 +1139,8 @@ attachment context. While routing is on, a Claude spawn is handled as follows:
 - Root forks and resumes keep native behavior; nested forks and resumes first run existing refusal
   checks, then keep their inherited or resumed model.
 - Explicit model: the spawn keeps it.
-- No `tool_use_id`: the mod cannot apply a pick, so a successful pick is dropped and the spawn
-  keeps its original settings; a routing failure is still denied.
+- No `tool_use_id`: the mod cannot apply a pick, so the spawn is denied and the pick is audited
+  as discarded; a routing failure is denied as well.
 - Codex ignores failure denial and behaves as V2.
 
 Routing state is read before routing:
