@@ -2460,6 +2460,12 @@ three extra labels come from the immutable current schema at
 [`f70b6e7`](https://github.com/openai/codex/blob/f70b6e7ccc663fff004ce597cfd863d7c40590d1/codex-rs/core/config.schema.json).
 Keys outside that closed public vocabulary stay `other`; labels do not claim
 pinned runtime support. Protection checks are unchanged.
+The one-time command settings baseline follows completion of observed native
+config/plugin write RPCs. A bounded private activity snapshot distinguishes pending
+writes from their matched native replies; IDs and request/config values stay
+private. The setup wait fails if completion cannot be verified within 180 seconds.
+Every later setting remains in the same exact final byte comparison. No write is
+suppressed, no key is excluded, and functional commands are not replayed.
 `test_ug_codex_desktop_macos_usage_schema` reuses the existing CI credential through
 an isolated public CLI profile and resolves the usage fields with `WHERE false`.
 It records the exact workspace/query and structured metadata result, without usage

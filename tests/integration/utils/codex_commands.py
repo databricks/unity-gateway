@@ -354,6 +354,59 @@ def record_task_failure(session, root_id: str, prompt: str, answer: str, phase: 
     )
 
 
+def wait_for_native_settings(session, adapter_pids: set[int], timeout: float = 180) -> None:
+    from .macos_app import codex_adapter_file_diagnostics
+
+    assert adapter_pids, "Desktop adapter process was not observed"
+    started = time.monotonic()
+    deadline = started + timeout
+    observed_pending = False
+    maximum_pending = 0
+    while True:
+        evidence = codex_adapter_file_diagnostics(session.home)
+        selected = [p for p in evidence["processes"] if p["pid"] in adapter_pids]
+        snapshots = []
+        valid = not evidence["read_errors"] and len(selected) == len(adapter_pids)
+        for process in selected:
+            valid = valid and not (
+                process["file_truncated"]
+                or process["invalid_count"]
+                or process["truncated"]
+                or any(r["event"] == "limit" for r in process["records"])
+            )
+            activity = [r for r in process["records"] if r["event"] == "settings_activity"]
+            if not activity:
+                valid = False
+                continue
+            current = activity[-1]
+            snapshots.append({"pid": process["pid"], **current})
+            pending = current.get("pending_count")
+            valid = valid and type(pending) is int and current.get("tracking_complete") is True
+            if type(pending) is int:
+                observed_pending |= pending > 0
+                maximum_pending = max(maximum_pending, pending)
+        ready = valid and all(r.get("pending_count") == 0 for r in snapshots)
+        session.record(
+            "desktop-settings-startup.json",
+            {
+                "at": utc_now(),
+                "elapsed_ms": round((time.monotonic() - started) * 1000),
+                "ready": ready,
+                "tracking_complete": valid,
+                "observed_pending": observed_pending,
+                "maximum_pending": maximum_pending,
+                "processes": snapshots,
+            },
+        )
+        assert valid or time.monotonic() < deadline, (
+            "Desktop native settings activity could not be verified"
+        )
+        if ready:
+            return
+        assert time.monotonic() < deadline, "Desktop native settings writes did not finish"
+        time.sleep(0.25)
+
+
 def settings_diagnostics(before: dict, after: dict) -> list[dict]:
     critical = {
         "model_provider",

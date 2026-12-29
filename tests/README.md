@@ -39,6 +39,11 @@ flags; byte-for-byte preservation remains required and contents are not exported
 Labels use 103 roots from the bundled CLI's exact `rust-v0.167.0-alpha.3.2`
 schema plus three published current-schema labels; unknown user keys stay `other`.
 Diagnostic vocabulary does not establish a pinned runtime capability.
+Before taking the command-journey settings baseline, the harness waits for native
+config/plugin write RPCs already in flight to finish. It requires complete bounded
+activity records from the observed adapter processes, and refuses missing, invalid
+or incomplete tracking. Later settings still require exact byte preservation;
+startup observations neither exempt roots nor replay commands.
 The macOS routing lane separately verifies usage-schema query access in its own CI
 workspace through the public Databricks CLI and the existing runner credential.
 Its metadata-only SELECT returns no rows; actual usage correlation remains required.

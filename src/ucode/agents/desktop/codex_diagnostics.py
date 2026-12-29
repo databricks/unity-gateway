@@ -10,7 +10,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TextIO
+from typing import TextIO, cast
 
 from ucode import config_io
 from ucode.codex_args import codex_command_index
@@ -31,6 +31,7 @@ EVENTS = frozenset(
         "error",
         "limit",
         "spawn_hook",
+        "settings_activity",
     }
 )
 METHODS = frozenset(
@@ -189,6 +190,7 @@ BOOLEAN_FIELDS = frozenset(
         "known_version_flag",
         "experimental_api",
         "success",
+        "tracking_complete",
     }
 )
 INTEGER_FIELDS = {
@@ -197,7 +199,19 @@ INTEGER_FIELDS = {
     "command_index": (-1, 256),
     "tool_count_before": (0, 256),
     "tool_count_after": (0, 256),
+    "pending_count": (0, 16),
 }
+
+SETTINGS_WRITE_METHODS = frozenset(
+    {
+        "config/value/write",
+        "config/batchWrite",
+        "externalAgentConfig/import",
+        "plugin/install",
+        "plugin/uninstall",
+    }
+)
+MAX_PENDING_SETTINGS = 16
 
 
 def _valid_field(key: str, value: object) -> bool:
@@ -321,6 +335,61 @@ def spawn_hook_errors(
             binding_target=binding_target,
         )
         raise
+
+
+class SettingsActivity:
+    def __init__(self):
+        self.pending: dict[str | int, str] = {}
+        self.tracking_complete = True
+        self.initialized = False
+
+    def request(self, message: dict, diagnostics: AdapterDiagnostics) -> None:
+        method = message.get("method")
+        if not isinstance(method, str):
+            return
+        request_id = message.get("id")
+        valid_id = type(request_id) in (str, int)
+        collision = valid_id and request_id in self.pending
+        if method == "initialize" and not self.initialized:
+            self.initialized = True
+            if collision:
+                self.tracking_complete = False
+        elif method in SETTINGS_WRITE_METHODS:
+            if not valid_id or collision or len(self.pending) >= MAX_PENDING_SETTINGS:
+                self.tracking_complete = False
+            else:
+                self.pending[cast(str | int, request_id)] = method
+        elif collision:
+            self.tracking_complete = False
+        else:
+            return
+        diagnostics.emit(
+            "settings_activity",
+            stage="entry",
+            method=method if method in METHODS else "other",
+            pending_count=len(self.pending),
+            tracking_complete=self.tracking_complete,
+        )
+
+    def response(self, message: dict, diagnostics: AdapterDiagnostics) -> None:
+        request_id = message.get("id")
+        if (
+            message.get("method") is not None
+            or type(request_id) not in (str, int)
+            or not ("result" in message or "error" in message)
+        ):
+            return
+        method = self.pending.pop(request_id, None)
+        if method is None:
+            return
+        diagnostics.emit(
+            "settings_activity",
+            stage="return",
+            method=method,
+            pending_count=len(self.pending),
+            tracking_complete=self.tracking_complete,
+            success="result" in message and "error" not in message,
+        )
 
 
 class AdapterDiagnostics:

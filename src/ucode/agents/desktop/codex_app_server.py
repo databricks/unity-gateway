@@ -26,6 +26,7 @@ from ucode.agents.desktop.codex_diagnostics import (
     ROOT_SETTINGS,
     AdapterDiagnostics,
     DesktopControlError,
+    SettingsActivity,
     argument_shape,
     error_kind,
     error_reason,
@@ -147,6 +148,7 @@ class DesktopControls:
         self.recipe = routing.configured_router_name()
         self.diagnostics = diagnostics if diagnostics is not None else AdapterDiagnostics()
         self.client_methods: set[str] = set()
+        self.settings_activity = SettingsActivity()
 
     def _record_client_method(
         self, method: object, *, experimental_api: bool | None = None
@@ -237,6 +239,7 @@ class DesktopControls:
         method, params = message.get("method"), message.get("params")
         if method != "initialize":
             self._record_client_method(method)
+        self.settings_activity.request(message, self.diagnostics)
         if not isinstance(params, dict):
             if method == "initialize":
                 self._record_client_method(method, experimental_api=False)
@@ -396,6 +399,7 @@ class DesktopControls:
         return parent if parent in self.threads else self.children.get(parent)
 
     async def observe(self, message: dict) -> None:
+        self.settings_activity.response(message, self.diagnostics)
         pending = self.pending.get(message.get("id")) if message.get("method") is None else None
         try:
             await self._observe(message)

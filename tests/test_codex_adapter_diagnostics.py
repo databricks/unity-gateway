@@ -51,6 +51,8 @@ SAFE_FIELDS = {
     "hook_reason",
     "binding_reason",
     "binding_target",
+    "pending_count",
+    "tracking_complete",
 }
 
 
@@ -131,6 +133,10 @@ def test_argument_shape_records_presence_without_values_paths_or_unknown_flags()
         {"binding_target": PRIVATE_PATH},
         {"binding_reason": {"private": SECRET}},
         {"binding_target": ["proof"]},
+        {"pending_count": True},
+        {"pending_count": -1},
+        {"pending_count": 17},
+        {"tracking_complete": 1},
         {"sequence": 1},
         {"cwd": PRIVATE_PATH},
         {"method": None},
@@ -195,7 +201,10 @@ def test_controller_records_registration_and_action_without_request_material(con
         assert result(await call(controller, "status"))["enabled"] is True
         rows = records(stream)
         assert any(
-            row.get("method") == "initialize" and row["experimental_api"] is True for row in rows
+            row["event"] == "client_method"
+            and row.get("method") == "initialize"
+            and row["experimental_api"] is True
+            for row in rows
         )
         assert any(
             row["event"] == "tool_injection"
@@ -251,11 +260,244 @@ def test_native_config_methods_preserve_requests_and_hide_parameters(controller,
         assert request == before
         rows = codex_adapter_diagnostics(stream.getvalue())
         assert rows["invalid_count"] == 0
-        assert rows["records"] == [{"event": "client_method", "sequence": 1, "method": method}]
+        expected = [{"event": "client_method", "sequence": 1, "method": method}]
+        if method in SETTINGS_METHODS:
+            expected.extend(
+                {
+                    "event": "settings_activity",
+                    "sequence": sequence,
+                    "stage": "entry",
+                    "method": method,
+                    "pending_count": 1,
+                    "tracking_complete": sequence == 2,
+                }
+                for sequence in (2, 3)
+            )
+        assert rows["records"] == expected
         assert PRIVATE_PATH not in stream.getvalue()
         assert SECRET not in stream.getvalue()
 
     asyncio.run(run())
+
+
+SETTINGS_METHODS = (
+    "config/value/write",
+    "config/batchWrite",
+    "externalAgentConfig/import",
+    "plugin/install",
+    "plugin/uninstall",
+)
+
+
+def settings_records(stream):
+    return [row for row in records(stream) if row["event"] == "settings_activity"]
+
+
+def test_settings_activity_real_pipes_observe_overlapping_native_writes(controller, capsys):
+    stream = io.StringIO()
+    controller.diagnostics = diagnostics.AdapterDiagnostics(stream)
+    bridge = Bridge(controller)
+    try:
+        initialize = {
+            "id": f"{SECRET}-initialize",
+            "method": "initialize",
+            "params": {"capabilities": {"experimentalApi": True}},
+        }
+        bridge.send(bridge.gui_write, initialize)
+        assert bridge.native.get(timeout=5) == initialize
+        requests = [
+            {
+                "id": f"{SECRET}-{index}",
+                "method": method,
+                "params": {PRIVATE_PATH: {"token": SECRET, "prompt": SECRET}},
+            }
+            for index, method in enumerate(SETTINGS_METHODS)
+        ]
+        for request in requests:
+            bridge.send(bridge.gui_write, request)
+            assert bridge.native.get(timeout=5) == request
+        assert [row["pending_count"] for row in settings_records(stream)] == list(range(6))
+        for index, request in enumerate(reversed(requests)):
+            response = {"id": request["id"]}
+            if index == 1:
+                response["error"] = {"code": -1, "message": SECRET, "data": PRIVATE_PATH}
+            else:
+                response["result"] = {"private": SECRET, "path": PRIVATE_PATH}
+            bridge.send(bridge.native_write, response)
+            assert bridge.gui.get(timeout=5) == response
+        rows = settings_records(stream)
+        assert [row["pending_count"] for row in rows] == [*range(6), *range(4, -1, -1)]
+        assert [row["method"] for row in rows] == [
+            "initialize",
+            *SETTINGS_METHODS,
+            *reversed(SETTINGS_METHODS),
+        ]
+        assert [row["stage"] for row in rows] == [*(["entry"] * 6), *(["return"] * 5)]
+        assert [row["success"] for row in rows if row["stage"] == "return"] == [
+            True,
+            False,
+            True,
+            True,
+            True,
+        ]
+        assert all(row["tracking_complete"] is True for row in rows)
+        count = len(rows)
+        for message, sender, receiver in (
+            (initialize, bridge.gui_write, bridge.native),
+            ({"id": f"{SECRET}-unknown", "result": SECRET}, bridge.native_write, bridge.gui),
+            ({"id": requests[0]["id"], "result": None}, bridge.native_write, bridge.gui),
+        ):
+            bridge.send(sender, message)
+            assert receiver.get(timeout=5) == message
+        assert len(settings_records(stream)) == count
+    finally:
+        bridge.close()
+    assert bridge.completed.get(timeout=5) is None
+    assert SECRET not in stream.getvalue()
+    assert PRIVATE_PATH not in stream.getvalue()
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+
+
+@pytest.mark.parametrize("request_id", [None, True, 1.5, [SECRET], {SECRET: PRIVATE_PATH}])
+def test_untrackable_settings_write_stays_incomplete(controller, request_id):
+    stream = io.StringIO()
+    controller.diagnostics = diagnostics.AdapterDiagnostics(stream)
+    bridge = Bridge(controller)
+    try:
+        request = {"id": request_id, "method": "plugin/install", "params": {SECRET: PRIVATE_PATH}}
+        bridge.send(bridge.gui_write, request)
+        assert bridge.native.get(timeout=5) == request
+        initialize = {
+            "id": "init",
+            "method": "initialize",
+            "params": {"capabilities": {"experimentalApi": True}},
+        }
+        bridge.send(bridge.gui_write, initialize)
+        assert bridge.native.get(timeout=5) == initialize
+        rows = settings_records(stream)
+        assert len(rows) == 2
+        assert all(row["pending_count"] == 0 and not row["tracking_complete"] for row in rows)
+        assert SECRET not in stream.getvalue()
+        assert PRIVATE_PATH not in stream.getvalue()
+
+    finally:
+        bridge.close()
+    assert bridge.completed.get(timeout=5) is None
+
+
+@pytest.mark.parametrize("collision_method", ["plugin/install", "config/read", SECRET])
+def test_settings_request_id_collision_never_reports_complete_idle(controller, collision_method):
+    stream = io.StringIO()
+    controller.diagnostics = diagnostics.AdapterDiagnostics(stream)
+    bridge = Bridge(controller)
+    try:
+        for method in ("config/batchWrite", collision_method):
+            request = {"id": SECRET, "method": method, "params": {}}
+            bridge.send(bridge.gui_write, request)
+            assert bridge.native.get(timeout=5) == request
+        response = {"id": SECRET, "result": {"private": PRIVATE_PATH}}
+        bridge.send(bridge.native_write, response)
+        assert bridge.gui.get(timeout=5) == response
+        rows = settings_records(stream)
+        assert [row["pending_count"] for row in rows] == [1, 1, 0]
+        assert [row["tracking_complete"] for row in rows] == [True, False, False]
+        assert rows[1]["method"] == ("other" if collision_method == SECRET else collision_method)
+        assert SECRET not in stream.getvalue()
+        assert PRIVATE_PATH not in stream.getvalue()
+
+    finally:
+        bridge.close()
+    assert bridge.completed.get(timeout=5) is None
+
+
+def test_settings_activity_limit_preserves_sticky_incompleteness(controller):
+    stream = io.StringIO()
+    controller.diagnostics = diagnostics.AdapterDiagnostics(stream)
+    bridge = Bridge(controller)
+    try:
+        for request_id in range(17):
+            request = {"id": request_id, "method": "plugin/install", "params": {}}
+            bridge.send(bridge.gui_write, request)
+            assert bridge.native.get(timeout=5) == request
+        rows = settings_records(stream)
+        assert [row["pending_count"] for row in rows] == [*range(1, 17), 16]
+        assert all(row["tracking_complete"] for row in rows[:-1])
+        assert rows[-1]["tracking_complete"] is False
+        assert len(controller.settings_activity.pending) == 16
+        for request_id in range(17):
+            response = {"id": request_id, "result": None}
+            bridge.send(bridge.native_write, response)
+            assert bridge.gui.get(timeout=5) == response
+        initialize = {
+            "id": "init",
+            "method": "initialize",
+            "params": {"capabilities": {"experimentalApi": True}},
+        }
+        bridge.send(bridge.gui_write, initialize)
+        assert bridge.native.get(timeout=5) == initialize
+        rows = settings_records(stream)
+        assert len(rows) == 34
+        assert rows[-1]["pending_count"] == 0
+        assert all(not row["tracking_complete"] for row in rows[16:])
+        assert controller.settings_activity.pending == {}
+
+    finally:
+        bridge.close()
+    assert bridge.completed.get(timeout=5) is None
+
+
+@pytest.mark.parametrize(
+    "response", [{"result": None}, {"error": None}, {"result": {}, "error": None}]
+)
+def test_settings_response_requires_matching_terminal_message(controller, response):
+    async def run():
+        stream = io.StringIO()
+        controller.diagnostics = diagnostics.AdapterDiagnostics(stream)
+        await controller.before_client({"id": 0, "method": "plugin/install", "params": {}})
+        for message in (
+            {"id": 1, "result": None},
+            {"id": False, "result": None},
+            {"id": 0},
+            {"id": 0, "method": "plugin/list", "params": {}},
+        ):
+            await controller.observe(message)
+            assert len(settings_records(stream)) == 1
+        message = {"id": 0, **response}
+        before = copy.deepcopy(message)
+        await controller.observe(message)
+        assert message == before
+        row = settings_records(stream)[-1]
+        assert row["pending_count"] == 0
+        assert row["tracking_complete"] is True
+        assert row["success"] is ("result" in response and "error" not in response)
+
+    asyncio.run(run())
+
+
+def test_settings_activity_uses_existing_private_sink_and_record_budget(controller, capsys):
+    async def run():
+        await controller.before_client({"id": "init", "method": "initialize", "params": {}})
+        first = settings_records(io.StringIO(default_log_path().read_text()))
+        assert first[0]["pending_count"] == 0
+        assert first[0]["tracking_complete"] is True
+        for index in range(100):
+            request_id = f"{SECRET}-{index}"
+            await controller.before_client(
+                {"id": request_id, "method": "plugin/install", "params": {PRIVATE_PATH: SECRET}}
+            )
+            await controller.observe({"id": request_id, "result": {PRIVATE_PATH: SECRET}})
+        text = default_log_path().read_text()
+        rows = records(io.StringIO(text))
+        assert len(rows) == 64
+        assert rows[-1] == {"event": "limit", "sequence": 64}
+        assert all(row["tracking_complete"] for row in rows if row["event"] == "settings_activity")
+        assert SECRET not in text
+        assert PRIVATE_PATH not in text
+
+    asyncio.run(run())
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
 
 
 def test_registration_error_reports_only_category(controller, tmp_path, monkeypatch):

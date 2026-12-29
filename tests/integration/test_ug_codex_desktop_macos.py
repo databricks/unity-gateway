@@ -18,6 +18,7 @@ from utils.codex_commands import (
     thread_records,
     utc_now,
     wait_for_command,
+    wait_for_native_settings,
 )
 from utils.codex_desktop import (
     MCP_SERVICE,
@@ -361,6 +362,7 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
         app.click("AXButton", "Skip")
         dismiss_skip_setup_dialog(app)
         baseline_completed = False
+        handoff = {}
         try:
             prompt = f"Reply with exactly {baseline} and nothing else."
             type_prompt(app, prompt)
@@ -376,16 +378,23 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
             baseline_completed = True
         finally:
             with suppress(OSError, ValueError, AssertionError, subprocess.SubprocessError):
+                handoff = macos_process_handoff(app.proc.pid, CHATGPT_APP)
                 session.record(
                     "desktop-process-handoff.json",
-                    {
-                        "baseline_completed": baseline_completed,
-                        **macos_process_handoff(app.proc.pid, CHATGPT_APP),
-                    },
+                    {"baseline_completed": baseline_completed, **handoff},
                 )
             if not baseline_completed:
                 with suppress(OSError, ValueError, AssertionError, subprocess.SubprocessError):
                     session.record("desktop-baseline-failure-ui.json", {"tree": app.read_tree()})
+        assert handoff.get("available") and not handoff.get("truncated"), (
+            "Desktop adapter processes could not be verified"
+        )
+        adapter_pids = {
+            row["pid"]
+            for row in handoff["processes"]
+            if row["kind"] == "adapter" or row.get("adapter_argument_present") is True
+        }
+        wait_for_native_settings(session, adapter_pids)
         config_paths = [session.home / ".codex/config.toml", session.home / ".codex/hooks.json"]
         settings = {path: path.read_bytes() for path in config_paths if path.is_file()}
         settings_timeline = []

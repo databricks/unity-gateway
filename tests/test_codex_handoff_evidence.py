@@ -287,3 +287,62 @@ def test_binding_metadata_rejects_private_or_mistyped_fields(field, value):
     assert report["records"] == []
     assert report["invalid_count"] == 1
     assert "private-value" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("state", ["complete", "pending", "lost", "limited", "missing", "invalid"])
+def test_native_settings_baseline_requires_latest_complete_activity(tmp_path, state):
+    from types import SimpleNamespace
+
+    from tests.integration.utils.codex_commands import wait_for_native_settings
+
+    directory = tmp_path / ".ucode/codex-desktop"
+    directory.mkdir(parents=True)
+    records = [
+        {
+            "event": "settings_activity",
+            "sequence": 1,
+            "stage": "entry",
+            "method": "initialize",
+            "pending_count": 0,
+            "tracking_complete": True,
+        },
+        {
+            "event": "settings_activity",
+            "sequence": 2,
+            "stage": "entry",
+            "method": "plugin/install",
+            "pending_count": 1,
+            "tracking_complete": True,
+        },
+    ]
+    if state != "pending":
+        records.append(
+            {
+                "event": "settings_activity",
+                "sequence": 3,
+                "stage": "return",
+                "method": "plugin/install",
+                "pending_count": -1 if state == "invalid" else 0,
+                "tracking_complete": state != "lost",
+                "success": True,
+            }
+        )
+    if state == "limited":
+        records.append({"event": "limit", "sequence": 64})
+    if state == "missing":
+        records = []
+    (directory / "adapter-123.log").write_text(
+        "".join("UG_CODEX_DESKTOP_ADAPTER " + json.dumps(row) + "\n" for row in records)
+    )
+    captured = {}
+    session = SimpleNamespace(
+        home=tmp_path, record=lambda name, value: captured.update({name: value})
+    )
+    if state == "complete":
+        wait_for_native_settings(session, {123}, timeout=0)
+        assert captured["desktop-settings-startup.json"]["ready"] is True
+        assert captured["desktop-settings-startup.json"]["processes"][0]["sequence"] == 3
+    else:
+        with pytest.raises(AssertionError):
+            wait_for_native_settings(session, {123}, timeout=0)
+        assert captured["desktop-settings-startup.json"]["ready"] is False

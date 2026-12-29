@@ -33,6 +33,7 @@ def codex_adapter_diagnostics(log: str) -> dict:
             "entry",
             "dispatch",
             "client_method",
+            "settings_activity",
             "tool_injection",
             "registration",
             "tool_call",
@@ -172,6 +173,7 @@ def codex_adapter_diagnostics(log: str) -> dict:
         "command_index": (-1, 256),
         "tool_count_before": (0, 256),
         "tool_count_after": (0, 256),
+        "pending_count": (0, 16),
     }
     booleans = {
         "known_config_flag",
@@ -184,6 +186,7 @@ def codex_adapter_diagnostics(log: str) -> dict:
         "known_version_flag",
         "experimental_api",
         "success",
+        "tracking_complete",
     }
 
     def valid(record):
