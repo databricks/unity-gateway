@@ -1293,6 +1293,13 @@ def test_a_gemini_model_is_named_in_the_path_of_its_direct_request(listed, monke
     assert launches[0][:4] == ["ug", "antigravity", "--provider", FLASH.service]
     assert requests[0][0].endswith(f"/models/{FLASH.model}:generateContent")
     assert row["direct_checks"][0]["ok"] and row["api"] == "generate_content"
+    _, body, headers = requests[0]
+    assert headers["Databricks-Model-Provider-Service"] == FLASH.service
+    assert json.loads(headers["Databricks-Ai-Gateway-Request-Tags"]) == {
+        "ug_factory_case": row["case_id"],
+        "check": "direct",
+    }
+    assert run.QUESTION in json.dumps(body) and "{prompt}" not in json.dumps(body)
 
 
 def test_a_budget_that_runs_out_during_an_external_case_is_not_a_failure(
@@ -1555,6 +1562,34 @@ def test_external_models_are_selected_by_provider_and_exact_id(listed):
     with pytest.raises(run.SetupError) as error:
         run.select_external("openai", "gpt-6-luna, secretmodel-7")
     assert "secretmodel" not in str(error.value)
+
+
+def test_a_model_on_request_is_tested_only_when_named(monkeypatch):
+    pro = run.External("openai", LUNA.service, "gpt-pro-9", "responses", on_request=True)
+    monkeypatch.setattr(run, "EXTERNAL_MODELS", [LUNA, pro])
+
+    assert run.select_external("external", "families") == [LUNA]
+    assert run.select_external("openai", "") == [LUNA]
+    assert run.select_external("external", "all") == [LUNA, pro]
+    assert run.select_external("openai", pro.model) == [pro]
+
+
+def test_models_on_request_are_models_of_their_service():
+    for entry in json.loads((run.HERE / "providers.json").read_text(encoding="utf-8")):
+        on_request = set(entry.get("on_request", ()))
+        assert on_request <= {model for models in entry["models"].values() for model in models}
+        for one in run.EXTERNAL_MODELS:
+            if one.service == entry["service"]:
+                assert one.on_request == (one.model in on_request)
+
+
+def test_the_daily_external_round_starts_every_harness_that_takes_a_provider():
+    workflow = (ROOT / ".github/workflows/external-model-compatibility.yml").read_text()
+
+    assert "schedule:" in workflow and "workflow_dispatch:" in workflow
+    assert 'has("provider_api")' in workflow and "factory/model_tests/harnesses/*.json" in workflow
+    assert 'gh workflow run "$harness-model-compatibility.yml"' in workflow
+    assert "-f provider=external -f models=families" in workflow
 
 
 def test_an_agent_without_a_provider_option_refuses_one(monkeypatch, tmp_path, capsys):
