@@ -566,7 +566,6 @@ class TestLaunchCodex:
             return prepare_catalog(binary, models, **kwargs)
 
         monkeypatch.setattr(codex_catalog, "prepare_codex_catalog", catalog)
-        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1")
         monkeypatch.setattr(
             v2,
             "_start_savings_price_refresh",
@@ -973,7 +972,6 @@ class TestLaunchCodex:
             "ENABLE_SMART_ROUTING_V2": "1",
             "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
             "ENABLE_SMART_ROUTER_ORCHESTRATOR": "1",
-            "ENABLE_SMART_ROUTING_SAVINGS": "0",
             "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
             "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1",
             "ENABLE_SMART_ROUTING_EFFORT": "0",
