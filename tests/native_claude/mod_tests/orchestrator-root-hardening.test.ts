@@ -63,7 +63,8 @@ test('a launch without orchestration instructions records nothing', async () => 
     if (event === 'session.append' && filter?.door === 'command') hooks.push(handler);
   }) as any;
   register(capture, {});
-  expect(hooks.length).toBeGreaterThan(0);
+  // Savings and feedback each register one command-append hook.
+  expect(hooks.length).toBe(2);
   const runs: { argv: readonly string[]; stdin: unknown }[] = [];
   const engine = {
     session: { id: async () => 'session-1', model: async () => 'switched-model' },

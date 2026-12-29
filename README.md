@@ -785,13 +785,12 @@ a route validation, show their service ids as offered.
 Auto requires an explicit Auto version for both configure and launch, including workspaces with managed smart routing enabled:
 
 ```bash
-SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug configure --agent claude
-SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug claude
+SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug configure --agent claude
+SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug claude
 ```
 
-Use an Auto version for both configure and launch. The `subagent_auto_v0` and
-`subagent_auto_savings_v0` selectors enable Auto for both agents; their Claude-only
-variants leave Codex routing off. The version derives `ENABLE_SMART_ROUTER_AUTO_MODE`
+Use an Auto version for both configure and launch. `subagent_auto_v0` enables Auto
+for both agents; `subagent_auto_v0_claude_only` leaves Codex routing off. The version derives `ENABLE_SMART_ROUTER_AUTO_MODE`
 internally; setting that flag directly does not enable Auto.
 Managed smart routing and `--enable-smart-routing` select `subagent_orch_v0_router_policies_v3` when no known version is set; routed effort, the prompt route, the router policy layer and attachment context are on, the subagent model stays visible, and Auto is off.
 
@@ -1129,8 +1128,7 @@ matching non-savings selector. The default `subagent_orch_v0_router_policies_v3`
 same routing settings and revision capabilities as `subagent_orch_v0_router_policies_v2`.
 
 For Codex Auto, launch with
-`SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
-`subagent_auto_v0` also enables Auto.
+`SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug codex`.
 The native `/model` menu shows Auto first. Selecting it opens a main-model choice followed
 by that model's supported reasoning efforts. Canceling either choice keeps the current model,
 effort, and routing state. Shift+Tab still switches native modes without opening the picker.
@@ -1168,9 +1166,9 @@ Codex's routed-subagent model notice and verification message. Claude's in-progr
 selected subagent models are unchanged. `subagent_orch_v0_blind_subagent_model_claude_only` combines
 that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 
-`subagent_orch_savings_v0_blind_subagent_model` preserves blinded subagent routing
-and orchestration. Its revision
-`subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` adds routed
+`subagent_orch_v0_blind_subagent_model` preserves blinded subagent routing and
+orchestration. The `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0`
+revision adds routed
 reasoning effort. Before a level is applied, it is checked against the selected model's
 levels and clamps to the nearest one listed; a custom endpoint gets none. Codex applies
 the result to its spawned agent. On the Claude route, levels clamp to `low`, `medium` or
@@ -1203,7 +1201,7 @@ beside the launched model, in Codex's routed-subagent notice, and in
 selected model for every harness.
 
 A preset owns the flag at launch, so opting back out means launching the preset
-without the revision — `subagent_orch_savings_v0_blind_subagent_model`. With no
+without the revision — `subagent_orch_v0_blind_subagent_model`. With no
 version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on only for a
 launch whose routing is already on — `ENABLE_SMART_ROUTING_V2` or
 `ENABLE_SMART_ROUTING_SUBAGENT_ONLY` at `1` — unless `--enable-smart-routing`
@@ -1258,8 +1256,8 @@ also carries the per-prompt route, waits for prices. The hook still supplies the
 - `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` applies only to a launch with no revision selector, and
   never to a pinned or headless one.
 
-`subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
-policy layer on subagent selects.
+`subagent_orch_v0_blind_subagent_model_router_policies_v1` adds the `router-policies-v1`
+policy layer to blinded subagent selects.
 
 Attachment context follows the selected revision's Attachment context column above. A capable
 revision sends metadata from an installed resolver at `~/.local/share/attachment-context/resolver.py`
@@ -1296,8 +1294,8 @@ refreshes and `cowork-smart-routing on`; a later configure with the flag unset k
 opt-out, and exporting a true value clears it; `ug revert` removes the saved opt-out, and `ug cowork-smart-routing status` reports it. Older Cowork configurations without a
 revision send no attachment context; reconfigure to select the new behavior.
 
-For Auto on both agents, use `subagent_auto_v0` or `subagent_auto_savings_v0`.
-The Claude-only Auto selectors leave Codex routing off. Claude's baseline is the real
+For Auto on both agents, use `subagent_auto_v0`. `subagent_auto_v0_claude_only`
+leaves Codex routing off. Claude's baseline is the real
 main model selected in Auto, including a saved static-catalog choice.
 An `https://` `SMART_ROUTER_USAGE_BASE_URL` adds a `Full session breakdown` link
 (`<base-url>/sessions/<session-id>`) just above the requests table of every smart-router usage command's output (Claude,
@@ -1310,9 +1308,10 @@ token usage and cached endpoint prices. In supported sessions, savings accountin
 follows routing: an unrouted agent, including Codex under a Claude-only preset, does not
 record savings. Turning routing off stops accounting.
 
-**Upgrade note:** After upgrading, routed launches that previously opted out of savings
-record accepted usage and refresh rates using the existing workspace token. The former
-savings-only opt-out no longer disables accounting.
+**Upgrade note:** The former savings-only opt-out is removed without a deprecation period.
+After upgrading, savings accounting always follows routing in supported sessions: routed
+launches record accepted usage and refresh rates using the existing workspace token. To stop
+accounting, turn routing off.
 
 Each Claude launch has its own controls and price files, removed on normal exit.
 Usage totals persist per workspace and native session for `ug claude --resume`.
@@ -1326,10 +1325,10 @@ Codex costs and savings. Start a new conversation for a fresh estimate. See
 [Codex savings and limits](docs/codex-smart-router-statusline.md#savings-estimate).
 
 ```bash
-SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model ug claude
-SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model ug codex
-SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex
-SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0_claude_only ug claude
+SMART_ROUTER_CONFIG_VERSION=subagent_orch_v0_blind_subagent_model ug claude
+SMART_ROUTER_CONFIG_VERSION=subagent_orch_v0_blind_subagent_model ug codex
+SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug codex
+SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0_claude_only ug claude
 ```
 
 Managed smart routing offers an upgrade when Codex is too old. If the upgrade is declined,

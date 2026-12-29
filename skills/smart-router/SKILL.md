@@ -116,21 +116,7 @@ Existing children can finish. When turned on, apply the `smart-router-orchestrat
 skill to further work only if the session was launched with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`.
 For Claude launches, off/on also disables/restores savings tracking and its usage pane.
 Savings accounting runs while routing is on in supported sessions; there is no separate
-savings-only opt-out. Historical `_savings_` names remain supported for compatibility.
-`subagent_orch_savings_v0_blind_subagent_model` matches `subagent_orch_v0_blind_subagent_model`.
-The routed-effort and v2 blind savings revisions have no matching non-savings selector.
-`subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` uses blinded orchestration with the routed
-reasoning effort applied on Codex (Claude's legacy hook only records it; the native
-mod applies the routed level whenever the call sets no effort of its own and the
-spawn runs the selected model, replacing an inherited effort on any target, GPT
-included. The router proposes only `high` or `max`; each level is checked against
-the selected model's levels first, and on the Claude route it clamps to `low`,
-`medium` or `high`, so `max` arrives as `high`. A custom endpoint gets none. An
-effort in the spawned agent's definition still wins, because Claude Code applies
-it; Cowork never applies it).
-`subagent_orch_savings_v1_blind_subagent_model` matches
-`subagent_orch_v0_blind_subagent_model_router_policies_v1`. The Auto savings names match
-`subagent_auto_v0` and `subagent_auto_v0_claude_only`, respectively.
+savings-only opt-out.
 `--enable-smart-routing` and workspace-managed routing select
 `subagent_orch_v0_router_policies_v3` when no known preset is selected.
 Explicit presets and routing-off controls keep their behavior; this default does not

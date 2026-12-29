@@ -3448,7 +3448,8 @@ an open pane, including after prices expire, and
 suppress its routing content even if closing is denied. Re-enabling routing restores
 the pane on the next `/smart-router usage`, with amounts only while its estimate is valid.
 Native-binary cases also check that a routing-off turn records no token usage while
-retaining the baseline metadata needed after routing is enabled.
+retaining the baseline metadata needed after routing is enabled. A component case pins
+two metadata writes and no pricing for that turn.
 If closing is denied while opening native Usage, the pane keeps watching for routing
 off after its estimate expires, even with the prompt hidden.
 Denied-close cases cover native Usage navigation, unavailable and unplaced panes,

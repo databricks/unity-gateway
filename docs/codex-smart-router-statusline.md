@@ -36,7 +36,7 @@ plain footer.
 `subagent_orch_v0_router_policies_v3`, with Auto off.
 Savings appear as `est. saved $… (…% vs main model)` in the footer in green, or
 `est. extra cost $… (…% vs main model)` in yellow.
-Select `subagent_auto_savings_v0` explicitly to enable Auto. Savings accounting
+Select `subagent_auto_v0` explicitly to enable Auto. Savings accounting
 runs while routing is on in interactive Codex sessions; there is no separate savings opt-out.
 The row wraps at the terminal width and gives routing warnings priority.
 

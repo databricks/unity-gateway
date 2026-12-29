@@ -724,6 +724,8 @@ test('routing OFF retains baseline metadata without recording usage', { options:
   expect(state.usage.entries).toEqual([]);
   expect(state.usage.requests).toEqual([]);
   expect(state.usage.pending_steps).toBe(0);
+  expect(state.prices).toBe(0);
+  expect(state.writes).toBe(2);
 });
 
 for (const change of ['command', 'session controls', 'denied close', 'expired estimate'] as const) {
