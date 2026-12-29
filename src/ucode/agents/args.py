@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
+    from ucode.agents.provider_models import ProviderModels
     from ucode.databricks import AnthropicModelCatalog
 
 
@@ -27,6 +28,8 @@ class LaunchOptions:
         default=None, repr=False, compare=False
     )
     codex_managed_hooks: bool = False
+    # Set when OpenCode, Kilo or Pi launches on a Model Provider Service (`--provider`).
+    provider_models: ProviderModels | None = None
 
 
 def explicit_model_arg_value(tool_args: list[str]) -> str | None:

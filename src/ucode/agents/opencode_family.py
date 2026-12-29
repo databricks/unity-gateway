@@ -16,6 +16,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from ucode.config_io import (
     apply_json_mcp_diff,
@@ -36,6 +37,7 @@ from ucode.databricks import (
 from ucode.state import mark_tool_managed
 from ucode.workspace import workspace_headers
 
+from .provider_models import CHAT, MESSAGES, RESPONSES, ProviderModels
 from .request_tags import request_tags_header_value
 
 # The providers ug writes into the config, and the ones the auth plugin refreshes tokens for.
@@ -382,6 +384,21 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     return next(iter([*grok, *oss]), None)
 
 
+def provider_service_models(provider_models: ProviderModels) -> dict[str, list[str]]:
+    """A Model Provider Service's models in `opencode_models` form: chat models use `oss`."""
+    buckets = {
+        "anthropic": provider_models.messages,
+        "openai": provider_models.responses,
+        "oss": provider_models.chat,
+    }
+    return {bucket: list(models) for bucket, models in buckets.items() if models}
+
+
+def provider_model_selector(provider_models: ProviderModels) -> str:
+    """The `provider/model` selector of the model a provider launch starts on."""
+    return resolve_model_selector(provider_models.start, provider_service_models(provider_models))
+
+
 # Looks up the `limit` entry (context and output) for a model id, or None when there is none.
 LimitsLookup = Callable[[str], dict[str, int] | None]
 
@@ -406,12 +423,21 @@ def render_overlay(
     *,
     user_agent: str,
     limits: Mapping[str, LimitsLookup],
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for the agent's config file.
 
     `user_agent` is the full header value. `limits` maps a provider bucket (`anthropic`,
     `gemini`, `oss`, `openai` or `grok`) to the lookup that supplies its models' `limit`; a bucket
-    that is not in the mapping gets none."""
+    that is not in the mapping gets none. `provider_models` replaces the Databricks models and URLs
+    with those of a Model Provider Service."""
+    if provider_models is not None:
+        opencode_models = provider_service_models(provider_models)
+        opencode_base_urls = {
+            "anthropic": f"{provider_models.base_urls[MESSAGES]}/v1",
+            "openai": provider_models.base_urls[RESPONSES],
+            "oss": provider_models.base_urls[CHAT],
+        }
     auth_headers = {"Authorization": f"Bearer {token}"}
     # OpenCode sets its own `User-Agent` for every provider after the AI SDK merges headers,
     # which overrides the provider-level `headers`. Per-model `headers` are merged after that
@@ -424,6 +450,9 @@ def render_overlay(
     selector = workspace_headers(gateway_url) if gateway_url else {}
     auth_headers.update(selector)
     ua_header.update(selector)
+    if provider_models is not None:
+        auth_headers.update(provider_models.headers)
+        ua_header.update(provider_models.headers)
 
     anthropic_models = opencode_models.get("anthropic") or []
     gemini_models = opencode_models.get("gemini") or []
@@ -467,7 +496,8 @@ def render_overlay(
         keys.append(["provider", "databricks-google"])
     if oss_models:
         providers["databricks-oss"] = {
-            "npm": "@ai-sdk/openai",
+            # `@ai-sdk/openai` calls Responses, which providers don't serve open models on.
+            "npm": "@ai-sdk/openai-compatible" if provider_models else "@ai-sdk/openai",
             "options": {
                 "baseURL": opencode_base_urls["oss"],
                 "apiKey": token,
@@ -505,6 +535,18 @@ def render_overlay(
     return overlay, keys
 
 
+class RenderOverlay(Protocol):
+    def __call__(
+        self,
+        model: str,
+        token: str,
+        opencode_base_urls: dict[str, str],
+        opencode_models: dict[str, list[str]],
+        *,
+        provider_models: ProviderModels | None = None,
+    ) -> tuple[dict, list[list[str]]]: ...
+
+
 def write_tool_config(
     settings: FamilySettings,
     state: dict,
@@ -514,10 +556,11 @@ def write_tool_config(
     config_path: Path,
     backup_path: Path,
     get_token: Callable[[str, str | None], str],
-    render_overlay: Callable[[str, str, dict, dict], tuple[dict, list[list[str]]]],
+    render_overlay: RenderOverlay,
     write_auth_plugin: Callable[[dict], None],
     save_state: Callable[[dict], None],
     build_base_urls: Callable[[str], dict],
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, str]:
     """Write the agent's config file and record it as managed. Returns the new state and token.
 
@@ -535,6 +578,7 @@ def write_tool_config(
         token,
         opencode_base_urls,
         state.get("opencode_models") or {},
+        provider_models=provider_models,
     )
     existing = read_jsonc_safe(config_path)
     write_auth_plugin(state)
