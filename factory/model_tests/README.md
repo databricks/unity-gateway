@@ -40,7 +40,8 @@ Add `--ref <branch>` to test a branch before it merges.
 - `databricks` is the default and tests `system.ai` models. `external` tests every other provider.
 - `providers.json` lists the services and their models, by the API that serves each one. `families`
   and `all` both mean every listed model, and `models` also takes exact listed IDs. The logs and
-  results are public, so list only names that are already public.
+  results are public, so list only names that are already public. Every other service and model name
+  that the login can list is removed from errors.
 - `ug claude`, `ug codex`, `ug copilot` and `ug antigravity` are tested this way. Antigravity takes
   only `gemini_enterprise` services, and the others take none of those. `ug opencode`, `ug kilo` and
   `ug pi` have no `--provider` option.
