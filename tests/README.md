@@ -55,6 +55,7 @@ and concurrent button presses. The native launch-options case checks debug enabl
 in one session and disabled in another. `test_claude_mod.py` checks the packaged
 guide, per-session launch options and matching capture environment capabilities.
 These component tests control the model and Isaac CLI; they do not prove live delivery.
+Saved feedback and session controls carrying retired keys restore without forwarding them.
 Storage-error cases keep the pending question without capture or inference, retain
 unread saved state, and recover through an explicit load retry. Command hints and
 usage include debug only when its preview and Isaac executable are available.
@@ -2418,7 +2419,7 @@ installed Codex discovery instruction requires both coverage and validation, and
 shared `SKILL.md` bundles. These are component checks, not live agent execution.
 
 `test_smart_routing_config.py` checks unset, disabled, enabled, and conflicting routing,
-orchestration, display, and savings flags against the supported presets for both agents. It uses the named
+orchestration and display flags against the supported presets for both agents. It uses the named
 version constants but independently hardcodes each preset's settings and asserts exact
 `resolve_environment` and `apply_config` settings, true-unset omission, unrelated-key and
 input preservation, valid-selector consumption, and environment restoration.
@@ -3429,13 +3430,13 @@ keeps its original arguments and response when savings are available.
 actual total used for savings, including an unrouted child's unchanged baseline.
 Fresh sessions open the pane before the first task and populate it after a response
 is priced. Incomplete, expired and pending data keep the pane available without dollar
-amounts. Disabled savings or unreadable controls produce an unavailable message that
-points to `/usage`; denied or unplaced panes identify a panel-opening failure.
+amounts. Unreadable controls produce an unavailable message that points to `/usage`;
+denied or unplaced panes identify a panel-opening failure.
 The new command leaves routing controls unchanged and works in Auto mode. Clear closes the pane and
 cannot show the previous session's total. Opening the command does not save or reprice
 usage; missing or malformed breakdowns cannot display dollar amounts. Native placement and
 keyboard navigation need separate TUI validation.
-Routing-off launches retain native Usage even when the savings flag is on. Native
+Routing-off launches retain native Usage. Native
 and file-based off toggles close an open pane, including after prices expire, and
 suppress its routing content even if closing is denied. Re-enabling routing restores
 the pane on the next `/smart-router usage`, with amounts only while its estimate is valid.
@@ -3532,8 +3533,8 @@ the foreground catalog lookup.
 preserved native subscriptions, colliding server-request IDs, invalid startup requests
 and continued forwarding while accounting or its controls read stalls. Auto coverage retains
 real served/baseline models and prices GPT cache writes while the TUI displays Auto,
-including a delayed accounting worker. Savings-off cases
-cover each native subscription once, since neither accounting stall applies while disabled.
+including a delayed accounting worker. Routing-off cases cover each native subscription
+while accounting is inactive.
 `test_codex_statusline.py` checks savings/extra-cost colors, amounts and percentages,
 including the main-model comparison label,
 warning priority, toggles, expiry, wrong-thread suppression and a validation update
@@ -3585,7 +3586,7 @@ Launch tests check the reused token/model list, non-GPT aliases, dotted `system.
 service names, workspace-scoped per-launch prices, exit cleanup and durable per-session totals.
 First-prompt and subagent-only launches clear inherited estimates from the child process
 without putting them in settings that native model saves reapply, and restore the
-parent's environment; disabled savings gets no status-line receipt path.
+parent's environment; routed launches receive a status-line receipt path.
 Late price/validation results cannot
 recreate removed launch files. Snapshot tests cover 30-day inactivity retention,
 workspace isolation and write/cleanup failures. Windows read-denial cases preserve
@@ -3594,7 +3595,7 @@ These are component checks; they do not establish new live gateway or video evid
 
 Native savings fixtures cover per-model Auto aliases, saved static-catalog baselines,
 and changing the static main model away and back between requests. They also preserve
-OFF after an optional savings-flag write is denied, version-aware baseline flags on resume,
+routing OFF across native toggles and rollback, version-aware baseline flags on resume,
 and visible toggle confirmations and warnings over cached estimates. The malformed-count
 component matrix runs the real pricer entry point in-process; separate subprocess cases
 retain CLI and snapshot-preservation coverage. Native plugin checks use controlled responses,

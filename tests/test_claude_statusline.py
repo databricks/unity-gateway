@@ -27,7 +27,6 @@ def active(tmp_path):
     }
     env = {
         "UCODE_SESSION_ENV_FILE": str(controls),
-        "ENABLE_SMART_ROUTING_SAVINGS": "1",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
         claude_statusline.ESTIMATE_ENV_VAR: json.dumps(segment),
     }
@@ -105,7 +104,6 @@ def test_unreliable_or_other_session_estimate_is_omitted(active, change):
 @pytest.mark.parametrize(
     "controls_value",
     [
-        '{"ENABLE_SMART_ROUTING_SAVINGS":"0"}',
         '{"ENABLE_SMART_ROUTING_V2":"0","ENABLE_SMART_ROUTING_SUBAGENT_ONLY":"0"}',
         "{",
         "[]",

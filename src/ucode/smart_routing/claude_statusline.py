@@ -19,7 +19,6 @@ from ucode.config_io import atomic_write_json
 from ucode.constants import (
     AGENT_CLAUDE,
     ENABLE_SMART_ROUTING_ENV_VAR,
-    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
 )
 from ucode.smart_routing.session_env import effective_environment, session_env_path
@@ -73,7 +72,7 @@ def render(payload: object, env: Mapping[str, str] | None = None) -> str:
         if not _trusted_segment(segment, session_id, controls, now):
             return ""
         active = effective_environment(source, agent=AGENT_CLAUDE, strict=True)
-        if active.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) != "1" or not any(
+        if not any(
             active.get(key) == "1"
             for key in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
         ):

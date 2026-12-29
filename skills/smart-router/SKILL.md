@@ -1,6 +1,6 @@
 ---
 name: smart-router
-description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in. View opt-in savings with smart-router usage.
+description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in. View savings with smart-router usage.
 allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
 metadata:
   version: "1.15.0"
@@ -114,8 +114,8 @@ Continue in the root unless the user explicitly requests a subagent. Honor that 
 native tools and normal harness model selection, without Smart Router Orchestrator; keep routing off.
 Existing children can finish. When turned on, apply the `smart-router-orchestrator`
 skill to further work only if the session was launched with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`.
-For Claude launches with `ENABLE_SMART_ROUTING_SAVINGS=1`, off/on also disables/restores
-savings tracking and its usage pane. The default preset, `subagent_orch_v0_router_policies_v3`, turns savings on; the other savings presets are
+For Claude launches, off/on also disables/restores savings tracking and its usage pane.
+Savings accounting is available in every smart-routed session. Presets include
 `subagent_orch_savings_v0_blind_subagent_model` for blinded subagent routing with orchestration,
 `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` for the same with the routed
 reasoning effort applied on Codex (Claude's legacy hook only records it; the native
@@ -128,9 +128,9 @@ effort in the spawned agent's definition still wins, because Claude Code applies
 it; Cowork never applies it),
 `subagent_orch_savings_v1_blind_subagent_model` for the same with the router policy layer,
 `subagent_auto_savings_v0` for Claude and Codex Auto,
-and `subagent_auto_savings_v0_claude_only` for Claude Auto only. Other non-default presets disable savings.
+and `subagent_auto_savings_v0_claude_only` for Claude Auto only.
 `--enable-smart-routing` and workspace-managed routing select
-`subagent_orch_v0_router_policies_v3` (savings on) when no known preset is selected.
+`subagent_orch_v0_router_policies_v3` when no known preset is selected.
 Explicit presets and routing-off controls keep their behavior; this default does not
 enable routing in otherwise unrouted sessions.
 In Claude Auto, use the native model picker to control routing; its mod handles savings too.

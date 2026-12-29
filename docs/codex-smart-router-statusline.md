@@ -36,9 +36,8 @@ plain footer.
 `subagent_orch_v0_router_policies_v3`, with savings on and Auto off.
 Savings appear as `est. saved $… (…% vs main model)` in the footer in green, or
 `est. extra cost $… (…% vs main model)` in yellow.
-Select `subagent_auto_savings_v0` explicitly to enable Auto with savings.
-Savings remain off in other Codex presets. Without a preset, set
-`ENABLE_SMART_ROUTING_SAVINGS=1` alongside the legacy routing flags.
+Select `subagent_auto_savings_v0` explicitly to enable Auto. Savings accounting
+is available in every smart-routed session.
 The row wraps at the terminal width and gives routing warnings priority.
 
 Use `$smart-router usage` to see actual and baseline estimated costs, savings or
@@ -55,8 +54,8 @@ The adapter prices `rawResponse/completed` usage with the shared endpoint-price 
 It subtracts cached input from ordinary input and does not count reasoning output twice.
 Routed children use the main model at the start of their turn as the baseline; unrouted
 children add their actual cost to both totals. First-prompt routing keeps the original
-main model as the baseline until a manual model switch. A turn must start with savings
-enabled to count, and responses accepted while routing or savings are off are excluded.
+main model as the baseline until a manual model switch. A turn must start with routing
+enabled to count, and responses accepted while routing is off are excluded.
 Turning routing off hides the estimate immediately.
 If the adapter cannot establish whether earlier work ran with routing enabled,
 it keeps that session's estimate hidden. A new conversation starts fresh accounting.

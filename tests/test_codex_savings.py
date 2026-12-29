@@ -14,7 +14,6 @@ import pytest
 from ucode import databricks, metrics
 from ucode.constants import (
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
-    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
 )
 from ucode.smart_routing import codex_savings, pricing, savings, v2
@@ -816,7 +815,9 @@ def test_usage_report_suppresses_disabled_or_unreliable_accounting(events, condi
     events.child_turn()
     events.start(turn="usage")
     if condition == "off":
-        events.controls.write_text(json.dumps({ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0"}))
+        events.controls.write_text(
+            json.dumps({"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"})
+        )
     elif condition == "pending_child":
         events.start("child", "unfinished")
     elif condition == "unobserved_child":
@@ -1491,7 +1492,6 @@ def test_unknown_and_expired_rates_hide_saved_totals(events):
 
 def test_savings_only_app_server_does_not_block_on_unused_prices(tmp_path, monkeypatch):
     monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
-    monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1")
     monkeypatch.setenv(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "0")
     calls = []
     monkeypatch.setattr(v2, "_refresh_savings_prices", lambda *_a, **_kw: calls.append("refresh"))
@@ -1994,23 +1994,22 @@ def test_orchestrated_app_server_refreshes_only_missing_prices(tmp_path, monkeyp
 @pytest.mark.parametrize(
     "selector,interactive,expected,refresh,rate_wait",
     [
-        (None, True, False, False, False),
-        ("subagent_orch_v0", True, False, True, False),
+        (None, True, True, True, False),
+        ("subagent_orch_v0", True, True, True, False),
         ("subagent_orch_v0", False, False, True, False),
-        ("subagent_auto_savings_v0_claude_only", True, False, False, False),
+        ("subagent_auto_savings_v0_claude_only", True, True, True, False),
         ("subagent_auto_savings_v0", True, True, True, False),
         ("subagent_auto_savings_v0", False, False, True, False),
         ("subagent_orch_savings_v0_blind_subagent_model", True, True, True, False),
         ("subagent_orch_savings_v0_blind_subagent_model", False, False, True, False),
         # The per-prompt route's revisions price their first turn, so only they wait.
-        ("subagent_orch_v3", True, False, True, True),
+        ("subagent_orch_v3", True, True, True, True),
         ("subagent_orch_savings_v2_blind_subagent_model", True, True, True, True),
     ],
 )
 def test_launch_refreshes_prices_for_savings_or_orchestration(
     tmp_path, monkeypatch, selector, interactive, expected, refresh, rate_wait
 ):
-    monkeypatch.delenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, raising=False)
     monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     if selector:
         monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, selector)
@@ -2108,7 +2107,9 @@ def test_launch_refreshes_prices_for_savings_or_orchestration(
 
 
 def test_delayed_controls_read_cannot_enable_past_usage(events):
-    events.controls.write_text(json.dumps({ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0"}))
+    events.controls.write_text(
+        json.dumps({"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"})
+    )
     received_at = events.controls.stat().st_mtime_ns
     events.controls.write_text("{}")
     os.utime(events.controls, ns=(received_at + 1_000_000, received_at + 1_000_000))

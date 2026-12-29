@@ -348,7 +348,7 @@ def _preset_flags(version, agent):
         subagent_routed=subagent_routed,
         first_prompt_routed=v2_enabled and not subagent_only,
         orchestrator_enabled=env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "1" and subagent_routed,
-        savings_enabled=env["ENABLE_SMART_ROUTING_SAVINGS"] == "1" and subagent_routed,
+        savings_enabled=subagent_routed,
     )
 
 
