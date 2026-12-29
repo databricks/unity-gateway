@@ -286,6 +286,45 @@ class TestHelp:
             expected is not None or smart_routing_config.known_version()
         )
 
+    @pytest.mark.parametrize(
+        "launch_args, expected",
+        [(["--enable-smart-routing"], True), (["--disable-smart-routing"], False), ([], False)],
+        ids=["enable", "disable", "neither"],
+    )
+    def test_claude_marks_only_an_explicit_enable(self, launch_args, expected):
+        with (
+            patch("ucode.cli._toggle_current_smart_routing_session", return_value=False),
+            patch("ucode.cli._launch_tool") as launch,
+        ):
+            result = runner.invoke(app, ["claude", *launch_args])
+
+        assert result.exit_code == 0, result.output
+        assert launch.call_args.kwargs["explicit_routing_enable"] is expected
+
+    def test_explicit_enable_reaches_the_launch_options(self):
+        state = dict(MINIMAL_STATE)
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.ensure_provider_state", return_value=state),
+            patch("ucode.cli.configure_shared_state", return_value=state),
+            patch("ucode.cli.resolve_provider_models", return_value=(None, None, False)),
+            patch("ucode.cli.get_databricks_token", return_value="token"),
+            patch(
+                "ucode.cli.list_anthropic_model_catalog",
+                return_value=db_mod.AnthropicModelCatalog(
+                    model_ids=["claude-sonnet-5"], model_id_to_display_name={}
+                ),
+            ),
+            patch("ucode.cli.configure_tool", return_value=state),
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli.launch_agent") as mock_launch,
+        ):
+            result = runner.invoke(app, ["claude", "--enable-smart-routing"])
+
+        assert result.exit_code == 0, result.output
+        assert mock_launch.call_args.kwargs["options"].explicit_routing_enable is True
+
     def test_codex_enable_smart_routing_still_toggles_the_session(self):
         with (
             patch("ucode.cli._toggle_current_smart_routing_session", return_value=True) as toggle,
@@ -3947,6 +3986,41 @@ class TestClaudeModelFlag:
 
         assert result.exit_code == 0, result.output
         assert mock_launch.call_args.args[1]["_claude_launch_provider"] == "main.default.anthropic"
+
+    def test_explicit_enable_is_never_saved_with_the_launch_state(self, monkeypatch):
+        monkeypatch.setattr(state_mod, "APP_DIR", state_mod.STATE_PATH.parent)
+        monkeypatch.setattr("ucode.agents.claude.save_state", real_save_state)
+        state = dict(MINIMAL_STATE)
+
+        def save_like_a_relayed_port_rewrite(*_args, **_kwargs):
+            from ucode.agents import claude as claude_agent
+
+            claude_agent._rewrite_relayed_port(state, 24863)
+
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.ensure_provider_state", return_value=state),
+            patch("ucode.cli.configure_shared_state", return_value=state),
+            patch("ucode.cli.resolve_provider_models", return_value=(None, None, False)),
+            patch("ucode.cli.get_databricks_token", return_value="token"),
+            patch(
+                "ucode.cli.list_anthropic_model_catalog",
+                return_value=db_mod.AnthropicModelCatalog(
+                    model_ids=["claude-sonnet-5"], model_id_to_display_name={}
+                ),
+            ),
+            patch("ucode.cli.configure_tool", return_value=state),
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli.launch_agent", side_effect=save_like_a_relayed_port_rewrite),
+        ):
+            result = runner.invoke(app, ["claude", "--enable-smart-routing"])
+
+        assert result.exit_code == 0, result.output
+        # The next launch loads exactly what the launch saved.
+        saved = json.dumps(json.loads(state_mod.STATE_PATH.read_text()))
+        assert "explicit" not in saved
+        assert "relayed_proxy_port" in saved
 
     def test_provider_sets_transient_codex_launch_marker(self):
         state = dict(MINIMAL_STATE)

@@ -119,6 +119,7 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
   on('session.usage', () => ({ value: { context: { window: 200000, tokens: 0 } } }));
   on('settings.read', () => ({ value: { modelOverrides: { [AUTO_ALIAS]: MAIN } } }));
   on('store.get', () => ({ value: undefined }));
+  on('store.keys', () => ({ value: [] }));
   on('fs.exists', () => ({ value: false }));
   on('fs.read', ($, e) => {
     const value = files[e.path];
@@ -657,7 +658,7 @@ function autoFeedbackSession(settings: {
     env:{get:async (key: string) => env[key], set:async (key: string, value: string) => { env[key] = value; }},
     session:{id:async () => await settings.sessionId?.() ?? 'auto-form-feedback', model:async () => selected},
     settings:{read:async () => ({modelOverrides:{[AUTO_ALIAS]:MAIN}})},
-    store:{get:async () => undefined},
+    store:{get:async () => undefined, keys:async () => []},
     fs:{exists:async () => false, read:async (path: string) => path === RESULT_PATH ? JSON.stringify(validation) : controls},
     command:{register:async () => {}, run:async ({args}: {args: string}) => {
       selected = args;

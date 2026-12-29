@@ -105,6 +105,7 @@ function engine(on: On, model = 'sonnet') {
     if (rejectRead) throw new Error('read denied');
     return { value: saved[e.key] };
   });
+  on('store.keys', () => ({ value: Object.keys(saved) }));
   on('store.set', async ($, e) => {
     if (rejectCheckpoint) { checkpointRejected = true; throw new Error('write denied'); }
     if (initialCheckpointGate && !e.value?.executing && e.value?.context === undefined) {

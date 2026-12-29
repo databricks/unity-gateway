@@ -27,6 +27,8 @@ class LaunchOptions:
         default=None, repr=False, compare=False
     )
     codex_managed_hooks: bool = False
+    # This launch passed --enable-smart-routing; the native mod then skips a saved OFF.
+    explicit_routing_enable: bool = False
 
 
 def explicit_model_arg_value(tool_args: list[str]) -> str | None:
