@@ -164,7 +164,7 @@ for (const path of ['tool', 'stream'] as const) for (const state of ['off', 'on'
     const logs: string[] = [];
     const hook = toolHook(routingModule.FAIL_CLOSED_REVISION, registerModule.readSessionControls);
     const engine = { ...baseEngine(),
-      env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'UCODE_SESSION_CONTROLS_DIR' && (state === 'unreadable' || state === 'missing') ? '/session/controls' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' && state !== 'on' ? '1' : '0' },
+      env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'UCODE_SESSION_CONTROLS_DIR' ? (state === 'unreadable' || state === 'missing' ? '/session/controls' : undefined) : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' && state !== 'on' ? '1' : '0' },
       fs: { read: async (name: string) => { if (name === '/session/controls/s1.json') throw Object.assign(new Error(state), { code: state === 'missing' ? 'ENOENT' : 'EBUSY' }); return name === '/session/env.json' ? JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: state === 'off' ? '0' : '1' }) : ''; }, exists: async () => true },
       process: { run: async (_command: unknown, init: { stdin: string }) => { runs++; guarded = JSON.parse(init.stdin)._guarded; return { exitCode: 1, stdout: '', stderr: '' }; } },
       ui: { invalidate() {}, log: (text: string) => logs.push(text) },
@@ -270,6 +270,20 @@ test('a failed controls read leaves the spawn unguarded and drops a gated deny',
   expect(sent._guarded).toBe(false);
 });
 
+test('an agent-view session whose id names no controls file is unknown, not the launch ON', async () => {
+  const engine = { ...baseEngine(),
+    session: { id: async () => '../escape', model: async () => 'root' },
+    env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json'
+      : name === 'UCODE_SESSION_CONTROLS_DIR' ? '/session/controls' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+    fs: { read: async () => '{}', exists: async () => true },
+    // The hook denies whenever the mod does not say the spawn is unguarded.
+    process: { run: async (_command: unknown, init: { stdin: string }) => ({ exitCode: 0,
+      stdout: JSON.parse(init.stdin)._guarded === false ? '' : JSON.stringify({ deny: incident.router_reason, fail_closed: true }), stderr: '' }) },
+  };
+  expect(await toolHook(routingModule.FAIL_CLOSED_REVISION, registerModule.readSessionControls)(engine,
+    { tool: 'Agent', tool_use_id: 'unresolvable-session', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ result: 'launched' });
+});
 test('an unmarked reviewer refusal is kept when the controls are unreadable', async () => {
   const engine = lockedEngine(async () => ({ exitCode: 0, stdout: JSON.stringify({ deny: incident.reviewer_reason }), stderr: '' }));
   expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'reviewer-refusal', subagent_type: 'ug-smart-router:reviewer', prompt: 'inspect' },

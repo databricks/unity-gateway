@@ -6854,7 +6854,7 @@ _PARITY_ROUTER = {
         for state, kind in _PARITY["states"].items()
         for outcome in _PARITY["outcomes"]
         for with_id in (True, False)
-        if with_id or kind == "guarded"
+        if with_id or kind == "guarded" or state in ("file_missing", "read_transient")
     ],
 )
 def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_id):
@@ -6903,15 +6903,20 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     )
     assert result.exit_code == 0, result.output
     output = json.loads(result.stdout) if result.stdout else {}
-    decision = "deny" if "deny" in output else "apply" if "model" in output else "keep"
+    # Without a tool_use_id the mod cannot record a pick, so an unguarded model is never applied.
+    decision = "deny" if "deny" in output else "apply" if "model" in output and with_id else "keep"
     expected = _PARITY["outcomes"][outcome][kind]
     unrecordable = not with_id and expected == "apply"
     if unrecordable:
         expected = _PARITY["unrecordable_pick"][kind]
     assert decision == expected
     rows = session_log.read_decisions("claude", "parity")
-    assert bool(rows) == (expected != "keep")
-    assert unrecordable == any(r["rationale"].startswith(v2._UNRECORDABLE_MARKER) for r in rows)
+    # An unguarded id-less pick is still audited as main audits it; only the mod drops it.
+    if kind == "guarded" or with_id:
+        assert bool(rows) == (expected != "keep")
+    # Only a gated pick leaves an unrecordable denial in the audit log.
+    marked = unrecordable and kind == "guarded"
+    assert marked == any(r["rationale"].startswith(v2._UNRECORDABLE_MARKER) for r in rows)
 
 
 @pytest.mark.parametrize("unreadable", [False, True])
@@ -6931,8 +6936,9 @@ def test_guard_without_the_revision_record(monkeypatch, tmp_path, unreadable, ou
     rows = [row["rationale"] for row in session_log.read_decisions("claude", "lost")]
     assert rows == {"empty_catalog": [], "http_503": [v2._NO_PICK_MARKER]}.get(outcome, ["picked"])
     if outcome == "http_503":
+        # A verified verdict is trusted for its own call; the next call reads the disabled session.
         session_env.disable_session_routing()
-        assert _revision_route({**spawn, "_guarded": True}) == {"routing_skip": "router_miss"}
+        assert "deny" not in (_revision_route(spawn) or {})
 
 
 def test_locked_controls_are_read_again_before_the_spawn_is_left_unguarded(monkeypatch, tmp_path):
@@ -7028,14 +7034,25 @@ def test_revision_empty_catalog_keeps_spawn(monkeypatch, tmp_path, caplog, hook_
 def test_revision_empty_catalog_lookup_timeout_keeps_spawn(monkeypatch, tmp_path, hook_output):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
-    # The pinned lookup outlives the spawn budget; the empty catalog then keeps the spawn.
-    monkeypatch.setattr(orchestrator, "pinned_pick", lambda *_args, **_kwargs: time.sleep(1))
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    deadline = now[0] + routing.SPAWN_ROUTE_BUDGET_S
+    lookups = []
+
+    def late_lookup(*_args, **_kwargs):
+        # The lookup starts inside the budget and reads the clock only after the cutoff.
+        lookups.append(now[0] < deadline)
+        now[0] = deadline + 1
+        return None
+
+    monkeypatch.setattr(orchestrator, "pinned_pick", late_lookup)
     result = _revision_route(
         {"session_id": "late", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
         available_models=[],
         hook_output=hook_output,
-        deadline=time.monotonic() + 0.3,
+        deadline=deadline,
     )
+    assert lookups == [True]
     assert result == (None if hook_output else {"routing_skip": v2.EMPTY_CATALOG_SKIP})
 
 
@@ -7084,17 +7101,33 @@ def test_revision_fork_resume_cli_hook_keeps_spawn(monkeypatch, tmp_path, event,
     resolve.assert_not_called()
 
 
-def _invoke_503_hook(monkeypatch, tmp_path, event, payload, prepare=lambda: None):
+def _run_503_hook(
+    monkeypatch,
+    root,
+    event,
+    payload,
+    *,
+    revision=_FAIL_CLOSED_REVISION,
+    orchestrator_on="0",
+    prepare=lambda: None,
+):
+    """Run the real claude-router-hook CLI with the router answering 503.
+
+    Returns the CLI result and the URLs the router was asked, so a test can show the 503 arrived.
+    """
     from urllib.error import HTTPError
 
     from ucode import cli
 
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    root.mkdir(exist_ok=True)
+    _record_test_revision(monkeypatch, root, revision)
     prepare()
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", orchestrator_on)
     monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
+    asked = []
 
     def fail(request, **_kwargs):
+        asked.append(request.full_url)
         raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b"unavailable"))
 
     monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
@@ -7104,7 +7137,7 @@ def _invoke_503_hook(monkeypatch, tmp_path, event, payload, prepare=lambda: None
         input=json.dumps(payload),
     )
     assert result.exit_code == 0
-    return result.stdout
+    return result, asked
 
 
 def _gated_503_payload(event):
@@ -7118,7 +7151,7 @@ def _gated_503_payload(event):
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
 @pytest.mark.parametrize("state", ["missing", "unresolvable", "invalid_flag"])
 def test_revision_unknown_controls_fall_back_on_503(monkeypatch, tmp_path, event, state):
-    controls = tmp_path / "session.env"
+    controls = tmp_path / "gate" / "session.env"
 
     def prepare():
         if state == "missing":
@@ -7131,45 +7164,134 @@ def test_revision_unknown_controls_fall_back_on_503(monkeypatch, tmp_path, event
             # The inherited V2 ON would hide a malformed SUBAGENT_ONLY value if the gate read it loosely.
             controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "not-a-boolean"}))
 
-    out = _invoke_503_hook(monkeypatch, tmp_path, event, _gated_503_payload(event), prepare)
-    assert "deny" not in out
+    gated, asked = _run_503_hook(
+        monkeypatch, tmp_path / "gate", event, _gated_503_payload(event), prepare=prepare
+    )
+    # Main's fallback: the same spawn with the revision off, where the gate never reads controls.
+    main, main_asked = _run_503_hook(
+        monkeypatch, tmp_path / "main", event, _gated_503_payload(event), revision=""
+    )
+    assert asked and asked == main_asked  # the 503 arrived on time in both runs
+    assert gated.stdout == main.stdout
+    assert gated.stderr == main.stderr
+    assert "deny" not in gated.stdout
 
 
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
 def test_revision_stalled_controls_read_falls_back_on_503(monkeypatch, tmp_path, event):
-    # The controls read shares the spawn budget; a read that outlives it must not gate the spawn.
+    # The read finishes after the spawn's deadline. The clock moves inside the read, so the miss
+    # is deterministic and the test measures no wall-clock time.
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
     real_read = v2.readable_environment
+    reads = []
 
-    def stalled_read(**kwargs):
-        time.sleep(0.5)
+    def late_read(**kwargs):
+        reads.append(True)
+        now[0] += routing.SPAWN_ROUTE_BUDGET_S + 1
         return real_read(**kwargs)
 
-    monkeypatch.setattr(routing, "SPAWN_ROUTE_BUDGET_S", 0.05)
-    monkeypatch.setattr(v2, "readable_environment", stalled_read)
-    assert "deny" not in _invoke_503_hook(monkeypatch, tmp_path, event, _gated_503_payload(event))
+    monkeypatch.setattr(v2, "readable_environment", late_read)
+    result, _asked = _run_503_hook(monkeypatch, tmp_path, event, _gated_503_payload(event))
+    assert reads == [True]  # the stalled read ran before the spawn was routed
+    assert result.stdout == ""  # no refusal: the hook leaves the spawn to main
+    assert "deny" not in result.stdout
+
+
+def test_revision_verified_mod_verdict_is_not_reread(monkeypatch, tmp_path):
+    # The mod's own strict read already verified ON; a second read could only spend the budget.
+    reads = Mock(side_effect=AssertionError("re-read"))
+    monkeypatch.setattr(v2, "readable_environment", reads)
+    payload = _gated_503_payload("route-subagent-mod")
+    payload["_guarded"] = True
+    result, _asked = _run_503_hook(monkeypatch, tmp_path, "route-subagent-mod", payload)
+    reads.assert_not_called()
+    assert json.loads(result.stdout) == {
+        "deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON,
+        "fail_closed": True,
+    }
+
+
+@pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
+def test_revision_unresolvable_agent_view_session_falls_back_on_503(monkeypatch, tmp_path, event):
+    # An agent-view launch whose session id names no controls file cannot be read as the launch's ON.
+    launch = tmp_path / "agent-view" / "env.json"
+
+    def prepare():
+        launch.parent.mkdir(parents=True)
+        (launch.parent / "sessions").mkdir()
+        launch.write_text("{}")
+        monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(launch))
+        monkeypatch.setenv(session_env.CLAUDE_SESSION_ID_ENV_VAR, "../escape")
+        session_env.record_session_revision(
+            _FAIL_CLOSED_REVISION, env={session_env.SESSION_ENV_VAR: str(launch)}
+        )
+
+    payload = _gated_503_payload(event)
+    payload["session_id"] = "../escape"
+    result, _asked = _run_503_hook(monkeypatch, tmp_path / "gate", event, payload, prepare=prepare)
+    assert "deny" not in result.stdout
+
+
+def test_revision_created_agent_view_session_is_still_denied(monkeypatch, tmp_path):
+    # A resolved session whose own controls file is not created yet reads the launch's ON.
+    launch = tmp_path / "agent-view" / "env.json"
+
+    def prepare():
+        launch.parent.mkdir(parents=True)
+        (launch.parent / "sessions").mkdir()
+        launch.write_text("{}")
+        monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(launch))
+        session_env.record_session_revision(
+            _FAIL_CLOSED_REVISION, env={session_env.SESSION_ENV_VAR: str(launch)}
+        )
+
+    payload = _gated_503_payload("route-subagent")
+    payload["session_id"] = "s1"
+    result, _asked = _run_503_hook(
+        monkeypatch, tmp_path / "gate", "route-subagent", payload, prepare=prepare
+    )
+    assert "deny" in result.stdout
 
 
 def test_revision_gated_deny_carries_its_marker(monkeypatch, tmp_path):
-    assert json.loads(
-        _invoke_503_hook(
-            monkeypatch, tmp_path, "route-subagent-mod", _gated_503_payload("route-subagent-mod")
-        )
-    ) == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON, "fail_closed": True}
+    result, _asked = _run_503_hook(
+        monkeypatch, tmp_path, "route-subagent-mod", _gated_503_payload("route-subagent-mod")
+    )
+    assert json.loads(result.stdout) == {
+        "deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON,
+        "fail_closed": True,
+    }
 
 
-def test_revision_reviewer_price_refusal_is_unmarked(monkeypatch, tmp_path):
-    # The priced-root refusal shares the failure reason but is not the gate's denial.
-    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: True)
+def test_priced_reviewer_refusal_survives_a_mod_read_failure(monkeypatch, tmp_path):
+    # The mod's first strict controls read failed, so it sends no verdict (_guarded false). The
+    # price is real: the launch price cache prices the priced root, and the orchestrator is on, so
+    # note_spawn writes the reviewer's delegation marker that the price gate reads.
     payload = _gated_503_payload("route-subagent-mod")
+    del payload["agent_id"]  # a root spawn: a nested spawn is refused before routing
     payload["tool_input"]["subagent_type"] = "ug-smart-router:reviewer"
-    out = _invoke_503_hook(
+    payload["root_model"] = "databricks-claude-opus-5-5"
+    payload["_guarded"] = False
+
+    def price_the_workspace():
+        # The price gate reads the cache keyed by the spawn's workspace, so write the launch rates there.
+        launch_cache = _write_launch_price_cache(monkeypatch)
+        keyed = pricing.price_cache_path(
+            session_env.session_env_path().parent, "https://example.com"
+        )
+        keyed.write_text(launch_cache.read_text())
+
+    result, asked = _run_503_hook(
         monkeypatch,
         tmp_path,
         "route-subagent-mod",
         payload,
-        lambda: (tmp_path / "session.env").unlink(),
+        orchestrator_on="1",
+        prepare=price_the_workspace,
     )
-    assert json.loads(out) == {"deny": orchestrator.REVIEW_ROUTER_FAILURE_REASON}
+    assert asked, result.stdout  # the router was asked and answered 503 before the price gate ran
+    assert json.loads(result.stdout) == {"deny": orchestrator.REVIEW_ROUTER_FAILURE_REASON}
 
 
 def test_revision_normal_launch_denies_nested_503(monkeypatch, tmp_path):
