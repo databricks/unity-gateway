@@ -213,3 +213,36 @@ class TestUnusable:
         workspace(["claude-sonnet-5-5"], provider_type="anthropic", relayed=True)
         with pytest.raises(RuntimeError, match="relays a Claude subscription"):
             resolve(tool=tool)
+
+
+def test_managed_list_limits_the_services_models(workspace):
+    workspace(allow_all=True, listed=[CLAUDE, GPT])
+    state = {"opencode_static_models": [f"{SERVICE}.{DEEPSEEK}", GPT]}
+
+    models = resolve(state=state)
+
+    assert (models.messages, models.responses, models.chat) == ((), (GPT,), (DEEPSEEK,))
+    with pytest.raises(RuntimeError, match="managed configuration doesn't allow"):
+        resolve(CLAUDE, state=state)
+
+
+def test_managed_list_naming_the_whole_service_limits_nothing(workspace):
+    workspace([CLAUDE, GPT])
+
+    models = resolve(state={"opencode_static_models": [f"{SERVICE}.*"]})
+
+    assert (models.messages, models.responses) == ((CLAUDE,), (GPT,))
+
+
+def test_managed_list_the_service_does_not_serve_is_an_error(workspace):
+    workspace([CLAUDE])
+
+    with pytest.raises(RuntimeError, match="none of the models in your workspace's managed"):
+        resolve(state={"opencode_static_models": [GPT]})
+
+
+def test_a_name_that_is_not_a_service_is_explained(workspace):
+    workspace([CLAUDE])
+
+    with pytest.raises(RuntimeError, match=r"takes a Model Provider Service .*'databricks-openai'"):
+        resolve_provider_models_by_api("pi", {"workspace": WS}, "databricks-openai")

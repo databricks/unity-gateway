@@ -34,6 +34,7 @@ from ucode.databricks import (
     resolve_provider_launch_model,
     resolve_provider_service,
 )
+from ucode.string_utils import is_valid_catalog_schema_name
 from ucode.ui import print_warning
 
 MESSAGES = "messages"
@@ -98,6 +99,12 @@ def model_api(
     return CHAT, None
 
 
+def provider_model_ids(listed: Iterable[str], service_name: str) -> list[str]:
+    """The provider's own ids in an admin's model list, which can name a model as
+    `<service>.<model>`."""
+    return list(dict.fromkeys(model.removeprefix(f"{service_name}.") for model in listed))
+
+
 def _requested_id(tool: str, requested: str | None, offered: Iterable[str]) -> str | None:
     """The provider's model id in a `--model` value, without the parts the agent adds to it."""
     model = _UG_PROVIDER_PREFIX.sub("", (requested or "").strip())
@@ -122,8 +129,14 @@ def resolve_provider_models_by_api(
     # Local import: the agents package imports this module while it loads.
     from ucode.agents import TOOL_SPECS
 
-    workspace = state["workspace"]
     agent = TOOL_SPECS[tool]["display"]
+    if not is_valid_catalog_schema_name(service_name):
+        # Pi has a `--provider` of its own, which takes names like `databricks-openai`.
+        raise RuntimeError(
+            f"`ug {tool} --provider` takes a Model Provider Service "
+            f"(<catalog>.<schema>.<name>), not '{service_name}'."
+        )
+    workspace = state["workspace"]
     token = get_databricks_token(workspace, state_cli_profile(state))
     service, error = resolve_provider_service(tool, service_name, workspace, token)
     if error or service is None:
@@ -133,11 +146,23 @@ def resolve_provider_models_by_api(
     allow_all = bool(service.get("allow_all_targets"))
     listed: list[str] = []
     failure: str | None = None
-    if allow_all:
+    # The managed configuration's model list, when there is one, is all that may be offered.
+    allowed = provider_model_ids(state.get(f"{tool}_static_models") or (), service_name)
+    if "*" in allowed:
+        allowed = []
+    if allow_all and not allowed:
         listed, failure = list_provider_service_models(
             workspace, token, service_name, provider_type
         )
     offered = list(dict.fromkeys([*targets, *listed]))
+    if allowed:
+        offered = [model for model in allowed if allow_all or model in targets]
+        allow_all = False
+        if not offered:
+            raise RuntimeError(
+                f"Model provider service '{service_name}' offers none of the models in your "
+                f"workspace's managed configuration for {agent}: {', '.join(allowed)}."
+            )
 
     named = _requested_id(tool, requested, offered)
     managed_default = managed_default or state.get(f"{tool}_default_model")
@@ -155,8 +180,12 @@ def resolve_provider_models_by_api(
         print_warning(f"Could not list the models of {service_name}: {failure}.")
     if named and named not in offered and not allow_all:
         raise RuntimeError(
-            f"Model provider service '{service_name}' doesn't offer '{named}'. "
-            f"Available models: {', '.join(offered)}."
+            (
+                f"Your workspace's managed configuration doesn't allow '{named}'. "
+                if allowed
+                else f"Model provider service '{service_name}' doesn't offer '{named}'. "
+            )
+            + f"Available models: {', '.join(offered)}."
         )
     if default and default not in offered and not allow_all:
         if not named:
