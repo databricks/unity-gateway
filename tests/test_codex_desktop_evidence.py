@@ -101,7 +101,11 @@ def test_settings_failure_distinguishes_formatting_and_hook_values():
     assert "private-" not in json.dumps([config_row, hooks_row])
 
 
-@pytest.mark.parametrize("value", [None, b'private-invalid = "', b"x" * 1_048_577])
+@pytest.mark.parametrize(
+    "value",
+    [None, b'private-invalid = "', b"x" * 1_048_577],
+    ids=["missing", "invalid", "oversized"],
+)
 def test_settings_failure_bounds_missing_invalid_and_oversized_files(value):
     path = Path("/private-home/.codex/config.toml")
 
