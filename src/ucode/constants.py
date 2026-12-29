@@ -38,6 +38,8 @@ ENABLE_SMART_ROUTING_EFFORT_ENV_VAR = "ENABLE_SMART_ROUTING_EFFORT"
 # Legacy privacy opt-out: any set value other than a true one keeps the resolver disabled.
 ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR = "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"
 ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR = "ENABLE_SMART_ROUTER_PROMPT_ROUTE"
+# Routed Codex roots keep the model's native code-mode tools instead of UG's forced code mode.
+ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR = "ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS"
 # Internal routing policy layer for routes:select, set only by the
 # SMART_ROUTER_CONFIG_VERSION preset resolver — never a user-facing knob.
 ROUTER_POLICIES_VERSION_ENV_VAR = "ROUTER_POLICIES_VERSION"
@@ -60,13 +62,14 @@ SMART_ROUTING_ENV_KEYS = (
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR,
     ROUTER_POLICIES_VERSION_ENV_VAR,
 )
 # Every key a smart-routing version may set: the session-visible flags plus the
 # revision- and session-scoped per-prompt route flag, which version validation,
 # session overrides,
 # restoration, and the native mod's setters must all carry while the routing-off
-# toggle's wholesale clear keeps writing exactly the eight session-visible keys.
+# toggle's wholesale clear keeps writing exactly the nine session-visible keys.
 SMART_ROUTING_CONFIG_KEYS = (
     *SMART_ROUTING_ENV_KEYS,
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
