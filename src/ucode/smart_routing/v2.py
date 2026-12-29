@@ -1695,7 +1695,9 @@ def _route_claude_subagent(
             routing.run_within(audit_by, audit_miss)
         except (OSError, ValueError) as exc:
             # The audit is optional: a failed write drops only its row.
-            logging.getLogger(__name__).debug("Smart Router could not audit a missed spawn: %s", exc)
+            logging.getLogger(__name__).debug(
+                "Smart Router could not audit a missed spawn: %s", exc
+            )
 
     if route is None and router_missed():
         audit_unselected()

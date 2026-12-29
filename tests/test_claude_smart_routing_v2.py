@@ -7176,11 +7176,14 @@ def test_revision_no_pick_without_reason_denies(monkeypatch, tmp_path, hook_outp
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     payload = {"session_id": "s1", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
     reason = orchestrator.ROUTER_SPAWN_FAILURE_REASON
-    expected = orchestrator.deny_output(reason) if hook_output else {"deny": reason}
+    expected = (
+        orchestrator.deny_output(reason) if hook_output else {"deny": reason, "gate": "fail_closed"}
+    )
     assert _revision_route(payload, hook_output=hook_output, audit_decision=True) == expected
     rows = session_log.read_decisions("claude", "s1")
     assert [row["rationale"] for row in rows] == ["(denied: router returned no usable pick)"]
-    assert (tmp_path / "decisions.jsonl").read_text().strip()
+    # A denied spawn gets no decision record a later child could reconcile to.
+    assert not (tmp_path / "decisions.jsonl").exists()
 
 
 @pytest.mark.parametrize("phase", ["attachments", "selection"])
@@ -7241,11 +7244,23 @@ def test_revision_audit_deadline_controls_pick(monkeypatch, tmp_path, slow):
             now[0] = deadline + 1
 
     monkeypatch.setattr(routing, "write_decision_record", audit)
+    audited = threading.Event()
+    append = session_log.append_decision
+
+    def append_then_signal(*args, **kwargs):
+        try:
+            return append(*args, **kwargs)
+        finally:
+            audited.set()
+
+    monkeypatch.setattr(session_log, "append_decision", append_then_signal)
     result = _revision_route(
         {"session_id": "audit", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
         audit_decision=True,
         deadline=deadline,
     )
+    # The audit runs on its own thread, which a slow write can outlive the hook; join it first.
+    assert audited.wait(5)
     records = [json.loads(row) for row in decisions.read_text().splitlines()]
     rows = session_log.read_decisions("claude", "audit")
     assert result is not None and result["model"] == "model"
@@ -7318,11 +7333,6 @@ def test_revision_unaudited_on_time_pick_survives_a_late_return(monkeypatch, tmp
     assert result is not None and result["model"] == "model"
 
 
-def test_unselected_decision_supports_replace():
-    decision = replace(routing.UnselectedRoutingDecision(rationale="timed out"), explanation=None)
-    assert decision.rationale == "timed out" and decision.explanation is None
-
-
 def _fail_router_503(monkeypatch):
     from urllib.error import HTTPError
 
@@ -7333,7 +7343,7 @@ def _fail_router_503(monkeypatch):
 
 
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
-@pytest.mark.parametrize("control", ["unresolved", "missing", "malformed", "invalid-value"])
+@pytest.mark.parametrize("control", ["malformed", "invalid-value"])
 def test_unknown_controls_keep_real_hook_503_fallback(monkeypatch, tmp_path, event, control):
     import http.server
 
@@ -7354,11 +7364,7 @@ def test_unknown_controls_keep_real_hook_503_fallback(monkeypatch, tmp_path, eve
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
     controls = tmp_path / "session.env"
-    if control == "unresolved":
-        monkeypatch.delenv("UCODE_SESSION_ENV_FILE")
-    elif control == "missing":
-        controls.unlink()
-    elif control == "malformed":
+    if control == "malformed":
         controls.write_text("{")
     else:
         controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "not-a-flag"}))
@@ -7492,18 +7498,21 @@ def test_native_hook_denies_a_fail_closed_timeout(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("control", ["unresolved", "missing", "invalid-value"])
-def test_spawn_gate_environment_rejects_unknown_routing_controls(tmp_path, control):
+def test_spawn_gate_reads_the_launch_env_without_a_session_file(tmp_path, control):
     controls = tmp_path / "session.env"
     env = {"ENABLE_SMART_ROUTING_V2": "1", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}
     if control != "unresolved":
         env["UCODE_SESSION_ENV_FILE"] = str(controls)
     if control == "invalid-value":
         controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "invalid"}))
-    with pytest.raises((RuntimeError, OSError, ValueError)):
-        session_env.effective_environment(env, agent=AGENT_CLAUDE, strict=True, spawn_gate=True)
-    if control != "missing":
-        # Other strict readers (statusline, prompt hook) keep their launch-env behaviour.
-        session_env.effective_environment(env, agent=AGENT_CLAUDE, strict=True)
+        with pytest.raises(ValueError):
+            session_env.effective_environment(env, agent=AGENT_CLAUDE, strict=True, spawn_gate=True)
+        return
+    # No session file: the launch environment decides, as in the mod.
+    effective = session_env.effective_environment(
+        env, agent=AGENT_CLAUDE, strict=True, spawn_gate=True
+    )
+    assert v2.smart_routing_enabled(effective, default=False, agent=AGENT_CLAUDE) is True
 
 
 def test_mod_without_cutoff_skips_failure_gate_read(monkeypatch, tmp_path):

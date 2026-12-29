@@ -440,16 +440,14 @@ def effective_environment(
 
     A Claude session of an agent-view launch reads its own controls; the environment names it.
 
-    ``spawn_gate`` is the fail-closed spawn gate's read: it also rejects a missing control
+    ``spawn_gate`` is the fail-closed spawn gate's read: it also rejects an unreadable control
     file and session-file routing values other than 0/1, so only confirmed controls can deny
-    a spawn. Inherited values are read as the routing check reads them, as the mod does.
+    a spawn. Without a session file the launch environment decides, as in the mod.
     """
     effective = resolve_environment(env, agent=agent)
     try:
         path = session_env_path(effective)
     except RuntimeError:
-        if spawn_gate:
-            raise ValueError("Smart Router session controls are unavailable") from None
         return effective
     if agent == AGENT_CLAUDE:
         path = readable_controls(path, effective.get(CLAUDE_SESSION_ID_ENV_VAR))
@@ -461,7 +459,9 @@ def effective_environment(
         logging.getLogger(__name__).debug(
             "Smart Router could not read session controls at %s: %s", path, exc
         )
-        if strict or spawn_gate:
+        # The spawn gate reads a missing file as no controls, so the launch environment decides.
+        missing_for_gate = spawn_gate and isinstance(exc, FileNotFoundError)
+        if (strict or spawn_gate) and not missing_for_gate:
             raise
     if spawn_gate and any(
         overrides.get(key) not in (None, "0", "1")

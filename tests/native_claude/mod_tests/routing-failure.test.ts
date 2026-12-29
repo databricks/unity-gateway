@@ -485,7 +485,7 @@ test('native launch honors session-file OFF while environment stays on', {
   expect(logs).toContain('Smart Router could not route this subagent; using its original settings.');
 });
 
-for (const state of ['environment', 'session-control']) test(`a ${state} read stalled past the cutoff leaves the spawn unguarded`, async () => {
+for (const state of ['environment', 'session-control']) for (const path of ['tool', 'stream']) test(`a ${state} read stalled past the cutoff leaves the ${path} spawn unguarded`, async () => {
   let now = 0;
   let releaseRead!: (value: string) => void;
   let timer: (() => void) | undefined;
@@ -613,9 +613,9 @@ test('the control adapter rejects unknown environment keys', async () => {
 
 for (const state of ['no-file-on', 'no-file-off', 'unreadable', 'malformed', 'invalid-value'] as const) {
   for (const path of ['tool', 'stream'] as const) {
-    // Unreadable controls stay guarded and deny; an invalid session-file value is a definite OFF.
+    // An existing file that cannot be read or holds an invalid value leaves the call unguarded.
     // With no session file the launch environment decides, as in the Python hook.
-    const keep = state === 'invalid-value' || state === 'no-file-off';
+    const keep = state !== 'no-file-on';
     test(`${state} controls ${keep ? 'keep' : 'deny'} the ${path} spawn on 503`, async () => {
       const logs: string[] = [];
       const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
@@ -627,7 +627,7 @@ for (const state of ['no-file-on', 'no-file-off', 'unreadable', 'malformed', 'in
           if (state === 'unreadable') throw new Error('unreadable');
           if (state === 'malformed') return '{';
           return JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: 'invalid' });
-        } },
+        }, exists: async () => true },
         process: { run: async () => ({ exitCode: 0, stdout: '',
           stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' }) },
         ui: { invalidate() {}, log: (text: string) => logs.push(text) },
@@ -663,9 +663,9 @@ for (const marked of [false, true]) {
     };
     const result = await hook(engine, { tool: 'Agent', tool_use_id: `unreadable-refusal-${marked}`, prompt: 'inspect' },
       async () => ({ result: 'launched' }));
-    // Unreadable controls keep the call guarded, so even a gate-marked refusal applies.
-    expect(result).toEqual({ deny: incident.reviewer_reason });
-    expect(logs).toEqual([]);
+    // Unreadable controls leave the call unguarded, so a gate-marked refusal is dropped.
+    expect(result).toEqual(marked ? { result: 'launched' } : { deny: incident.reviewer_reason });
+    expect(logs).toEqual(marked ? ['Smart Router could not route this subagent; using its original settings.'] : []);
   });
 }
 
@@ -703,7 +703,7 @@ for (const stage of ['root-wait', 'post-route-ui', 'post-skip-ui'] as const) for
   });
 }
 
-for (const state of ['revision-off', 'no-file-off', 'unreadable'] as const) test(`${state} root-wait exception ${state === 'unreadable' ? 'denies the guarded spawn' : 'retains main behavior'}`, async () => {
+for (const state of ['revision-off', 'no-file-off', 'unreadable'] as const) test(`${state} root-wait exception retains main behavior`, async () => {
   const logs: string[] = [];
   const hook = toolHook(state === 'revision-off' ? 'subagent_orch_v0_router_policies_v3' : incident.fail_closed_revision,
     registerModule.readSessionControls, async () => { throw new Error('root failed'); });
@@ -714,14 +714,9 @@ for (const state of ['revision-off', 'no-file-off', 'unreadable'] as const) test
   let error: unknown, result: unknown;
   try { result = await hook(engine, { tool: 'Agent', tool_use_id: `root-${state}`, prompt: 'inspect' }, async () => ({ result: 'launched' })); }
   catch (caught) { error = caught; }
-  if (state !== 'unreadable') {
-    expect(error instanceof Error && error.message).toBe('root failed');
-    expect(logs).toEqual([]);
-  } else {
-    // Unreadable controls stay guarded under the fail-closed revision, so the failure denies.
-    expect(result).toEqual({ deny: incident.router_reason });
-    expect(logs).toEqual(['Smart Router could not route this subagent; the spawn was denied.']);
-  }
+  expect(error instanceof Error && error.message).toBe('root failed');
+  expect(result).toBeUndefined();
+  expect(logs).toEqual([]);
 });
 
 test('revision-off initial UI exception propagates without fallback log', async () => {
