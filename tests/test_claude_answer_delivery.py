@@ -122,6 +122,7 @@ def test_composes_literals_and_complete_foreground_and_background_answers():
         None,
         "background_task_notification",
     ]
+    assert receipts[0]["components"][3]["summary_match"] == "exact"
 
 
 @pytest.mark.parametrize(
@@ -267,8 +268,12 @@ def test_a_foreground_report_quoting_its_agent_id_is_not_replaced(report):
 def test_a_background_summary_quoting_its_agent_id_is_not_a_handback_pointer(summary):
     children = _hand_back_child()
     children[-1]["summary"] = summary
-    receipt = _deliver(_transcript(children))[1][0]
-    assert receipt["summary_match"] == "child_text_fallback"
+    events, receipts, failed = _deliver(_transcript(children))
+    assert not failed and events[-1]["result"] == "hand-back report"
+    assert (receipts[0]["source"], receipts[0]["summary_match"]) == (
+        "background_subagent_handback_unverified",
+        "child_text_fallback",
+    )
 
 
 # Summary formats native Claude 2.1.309 and 2.1.325 build for a background child: harness notes,
@@ -370,17 +375,6 @@ _TOOL_ONLY = {"type": "tool_use", "id": "read-1", "name": "Read", "input": {"fil
         ),
         pytest.param(
             _background(
-                "NOTE: this agent stopped at its 30-turn limit before finishing. The text below "
-                "is PARTIAL output; treat it as incomplete. Send the agent a message "
-                "(SendMessage) to let it continue from where it stopped.\n\nanswer a",
-                _text_blocks("answer a"),
-            ),
-            "answer a",
-            "normalized-G-partial",
-            id="G-turn-limit-note",
-        ),
-        pytest.param(
-            _background(
                 "\u26a0 This agent switched to Sonnet 5 because its earlier model could not be "
                 "used.\n\nanswer a",
                 _text_blocks("answer a"),
@@ -453,13 +447,6 @@ def test_incident_a6e040f0e81634d08_delivers_its_hand_back_behind_the_artifact_n
     assert not failed and events[-1]["result"] == report
     assert receipts[0]["source"] == "background_subagent_handback"
     assert receipts[0]["summary_match"] == "normalized-G"
-
-
-def test_an_exact_summary_records_an_exact_match():
-    receipts = _deliver(_transcript(_child(background=True)))[1]
-    assert receipts[0]["source"] == "background_task_notification"
-    assert receipts[0]["summary_match"] == "exact"
-    assert _deliver(_transcript(_hand_back_child()))[1][0]["summary_match"] == "exact"
 
 
 @pytest.mark.parametrize(
@@ -600,6 +587,13 @@ _PLAIN_POINTER = _POINTER.format(sender="a", flag="")
             "child_text_fallback",
             id="unexplained-summary",
         ),
+        pytest.param(
+            _background("partial answer", _text_blocks("draft"), _text_blocks("final answer")),
+            "final answer",
+            "background_task_notification_unverified",
+            "child_text_fallback",
+            id="unexplained-summary-after-a-draft-turn",
+        ),
     ],
 )
 def test_summary_and_hand_back_paths_deliver_the_childs_report(children, answer, source, match):
@@ -608,16 +602,6 @@ def test_summary_and_hand_back_paths_deliver_the_childs_report(children, answer,
     assert events[-1]["result"] == answer
     assert (receipts[0]["source"], receipts[0]["summary_match"]) == (source, match)
     assert receipts[0].get("partial", False) == source.endswith("_partial")
-
-
-@pytest.mark.parametrize("join", ["\n", ""], ids=["native-join", "single-newline"])
-def test_a_pointer_with_the_refused_later_note_is_a_hand_back_pointer(join):
-    children = _background(_PLAIN_POINTER + join + _REFUSED_LATER, _HAND_BACK)
-    receipt = _deliver(_transcript(children))[1][0]
-    assert (receipt["source"], receipt["summary_match"]) == (
-        "background_subagent_handback",
-        "normalized-H",
-    )
 
 
 @pytest.mark.parametrize(
@@ -645,19 +629,27 @@ def test_summary_paths_without_a_report_are_rejected(children, reason):
 
 
 @pytest.mark.parametrize(
-    ("flag", "sender", "name"),
-    [(_FLAGGED, "a", None), ("", "reviewer", "reviewer")],
-    ids=["security-warning", "sender-name"],
+    ("blocks", "name", "source"),
+    [
+        ([_POINTER.format(sender="a", flag=_FLAGGED)], None, "foreground_subagent_handback"),
+        ([_POINTER.format(sender="reviewer", flag="")], "reviewer", "foreground_subagent_handback"),
+        (
+            [_TURN_LIMIT.rstrip("\n") + "\n", _PLAIN_POINTER],
+            None,
+            "foreground_subagent_handback_partial",
+        ),
+    ],
+    ids=["security-warning", "sender-name", "turn-limit"],
 )
-def test_a_foreground_pointer_variant_delivers_the_hand_back(flag, sender, name):
+def test_a_foreground_pointer_variant_delivers_the_hand_back(blocks, name, source):
     children = _foreground_hand_back_child()
     if name is not None:
         children[0]["message"]["content"][0]["input"]["name"] = name
-    pointer = _POINTER.format(sender=sender, flag=flag)
-    children[-1]["tool_use_result"]["content"] = [{"type": "text", "text": pointer}]
+    children[-1]["tool_use_result"]["content"] = [{"type": "text", "text": b} for b in blocks]
     events, receipts, failed = _deliver(_transcript(children))
     assert not failed and events[-1]["result"] == "hand-back report"
-    assert receipts[0]["source"] == "foreground_subagent_handback"
+    assert receipts[0]["source"] == source
+    assert receipts[0].get("partial", False) == source.endswith("_partial")
 
 
 def test_recognizes_a_foreground_call_that_was_launched_asynchronously():

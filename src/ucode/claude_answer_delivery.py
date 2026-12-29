@@ -147,12 +147,23 @@ def _is_root(event: dict, session_id: str) -> bool:
 # child's task_notification summary: notes, report blocks and harness tail joined with "\n".
 _NEUTRALIZED_MARKER = "[harness: subagent output matched instruction-shaped pattern(s): "
 _TURN_LIMIT_NOTE = "NOTE: this agent stopped at its "
-_PREPENDED_NOTES = (
-    _NEUTRALIZED_MARKER,
-    _TURN_LIMIT_NOTE,
-    "\u26a0 ",  # "This agent switched to <model> ..." and model refusal fallback notices
-    "<artifact-content-authored-by-others/>\n",
-)
+# Case names recorded in a receipt's summary_match as normalized-<case>[+<case>...].
+_SUMMARY_CASES = {
+    "A": "report text blocks joined with a newline",
+    "B": "whitespace-only last turn skipped",
+    "D": "control tags neutralized, with or without the preamble",
+    "E": "saved-files harness note appended",
+    "F": "report cut to a prefix, with its harness note",
+    "G": "harness note prepended",
+    "G-partial": "turn-limit note prepended: the report is partial",
+    "H": "hand-back pointer variant",
+}
+_PREPENDED_NOTES = {
+    _NEUTRALIZED_MARKER: "D",
+    _TURN_LIMIT_NOTE: "G-partial",
+    "\u26a0 ": "G",  # "This agent switched to <model> ..." and model refusal fallback notices
+    "<artifact-content-authored-by-others/>\n": "G",
+}
 _HARNESS_TAIL = "\n[Harness note, not part of the agent's report: "
 _REPORT_CUT = _HARNESS_TAIL + "the subagent's report was cut from "
 _HAND_BACK_POINTER = re.compile(
@@ -175,15 +186,10 @@ def _match_summary(
         return [], summary
     cases: list[str] = []
     text = summary
-    while text.startswith(_PREPENDED_NOTES) and (end := text.find("\n\n")) >= 0:
-        # A turn-limit note means the report below it is partial.
-        cases.append(
-            "D"
-            if text.startswith(_NEUTRALIZED_MARKER)
-            else "G-partial"
-            if text.startswith(_TURN_LIMIT_NOTE)
-            else "G"
-        )
+    while (note := next((n for n in _PREPENDED_NOTES if text.startswith(n)), None)) and (
+        end := text.find("\n\n")
+    ) >= 0:
+        cases.append(_PREPENDED_NOTES[note])
         text = text[end + 2 :]
     if (pointer := _HAND_BACK_POINTER.match(text)) and pointer["sender"] in senders:
         rest = text[pointer.end() :].lstrip("\n")
@@ -207,6 +213,13 @@ def _match_summary(
             if report and (own.startswith(report) if cut else own == report):
                 return [*cases, *([case] if case else []), *(["D"] if escaped else [])], child
     return None
+
+
+def _summary_match(cases: list[str]) -> str:
+    """The normalized-<case> label, naming only cases listed in _SUMMARY_CASES."""
+    if unnamed := set(cases) - _SUMMARY_CASES.keys():
+        raise ValueError(f"unnamed summary cases {sorted(unnamed)}")
+    return "normalized-" + "+".join(dict.fromkeys(cases))
 
 
 def _missing_hand_back(agent_id: str) -> str:
@@ -312,7 +325,7 @@ def _resolve_child(
                         cases, child_answer = matched
                         if blank_tail and child_answer is not None:
                             cases.append("B")
-                        match = f"normalized-{'+'.join(dict.fromkeys(cases))}" if cases else "exact"
+                        match = _summary_match(cases) if cases else "exact"
                         # A child that reports through SubagentHandback gets a notice that
                         # points at the hand-back message instead of repeating it.
                         answer, source = (
@@ -387,6 +400,9 @@ def _resolve_child(
                 if hand_back is None:
                     raise ValueError(_missing_hand_back(agent_id))
                 answer, source = hand_back, "foreground_subagent_handback"
+            # Native escapes this note inside reports, so it is never report text.
+            if partial := _TURN_LIMIT_NOTE in pointer:
+                source += "_partial"
         if (
             event.get("type") == "assistant"
             and event.get("session_id") == session_id
@@ -468,8 +484,11 @@ def _resolve_selection(selection: Any, events: list[dict], session_id: str) -> t
             else {
                 "type": "child_answer",
                 "source_agent_id": part["use_agent_answer"],
-                "source": children[part["use_agent_answer"]][1]["source"],
-                "answer_sha256": children[part["use_agent_answer"]][1]["answer_sha256"],
+                **{
+                    key: children[part["use_agent_answer"]][1][key]
+                    for key in ("source", "answer_sha256", "summary_match", "partial")
+                    if key in children[part["use_agent_answer"]][1]
+                },
             }
             for part in parts
         ],
