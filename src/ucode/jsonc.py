@@ -58,13 +58,20 @@ def _comma_after(text: str, index: int) -> int | None:
 def loads(text: str) -> object:
     """``json.loads`` for text that can have comments and trailing commas. Raises ValueError."""
     kept: list[str] = []
+    previous = ""
     index = 0
     while (index := _skip_blank(text, index)) < len(text):
         end = _string_end(text, index) if text[index] == '"' else index + 1
         following = _skip_blank(text, end)
-        trailing_comma = text[index] == "," and text[following : following + 1] in ("}", "]")
+        # Only a comma after a value can be a trailing one, so `[,]` stays an error.
+        trailing_comma = (
+            text[index] == ","
+            and previous not in ("[", "{", ",")
+            and text[following : following + 1] in ("}", "]")
+        )
         if not trailing_comma:
             kept.append(text[index:end])
+        previous = text[index:end]
         # Whitespace and comments still separate two values, so `1 2` stays an error.
         if following > end:
             kept.append(" ")
