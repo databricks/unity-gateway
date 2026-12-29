@@ -79,17 +79,15 @@ test('a guarded pick shows no model until its brief is read', async () => {
   expect(await description()).toContain('sonnet');
 });
 
-for (const [revision, denied] of [[routingModule.FAIL_CLOSED_REVISION, false], ['', false], ['unknown', false]] as const) {
-  // A warning alone is the hook's fallback; only the hook's marked gated denial denies a guarded spawn.
-  test(`${revision || 'absent'} revision ${denied ? 'denies a failed route' : 'keeps the fallback'} and keeps the router warning`, async () => {
-    const logs: string[] = [], warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
-    const engine = { ...baseEngine(), process: { run: async () => ({ exitCode: 0, stdout: '', stderr: warning }) },
-      ui: { invalidate() {}, log: (text: string) => logs.push(text) } };
-    const result = await toolHook(revision)(engine, { tool: 'Agent', tool_use_id: 'warned', prompt: 'inspect' }, async () => ({ result: 'launched' }));
-    if (denied) expect(result.deny).toBe(incident.router_reason); else expect(result).toEqual({ result: 'launched' });
-    expect(logs.some(text => text.includes(denied ? routingModule.DENIED_LOG : warning))).toBe(true);
-  });
-}
+// A warning alone is the hook's fallback; only the hook's marked gated denial denies a guarded spawn.
+test('the fail-closed revision keeps the fallback and router warning', async () => {
+  const logs: string[] = [], warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
+  const engine = { ...baseEngine(), process: { run: async () => ({ exitCode: 0, stdout: '', stderr: warning }) },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) } };
+  const result = await toolHook()(engine, { tool: 'Agent', tool_use_id: 'warned', prompt: 'inspect' }, async () => ({ result: 'launched' }));
+  expect(result).toEqual({ result: 'launched' });
+  expect(logs.some(text => text.includes(warning))).toBe(true);
+});
 test('a refusal without a tool_use_id is denied without the fallback log', async () => {
   const logs: string[] = [];
   const engine = { ...baseEngine(),
@@ -380,6 +378,7 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
   for (const [outcome, expected] of Object.entries(incident.parity.outcomes).filter(([outcome]) => !incident.parity.mod_read_fails.includes(state) || outcome === 'http_503') as [string, any][]) for (const withId of [true, false]) {
     test(`parity ${state} x ${outcome}${withId ? '' : ' without a tool_use_id'}`, async () => {
       let now = 0, stalled = false;
+      const logs: string[] = [];
       const hook = toolHook();
       const [offset, reply] = parityReplies[outcome];
       const engine = { ...baseEngine(),
@@ -396,6 +395,7 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
           if (state === 'read_stalls' && !stalled) { stalled = true; setTimeout(fire, 0); }
           return { cancel() {} };
         } },
+        ui: { invalidate() {}, log: (text: string) => logs.push(text) },
       };
       const input: any = { tool: 'Agent', prompt: 'inspect', ...(outcome === 'explicit_model' ? { model: 'haiku' } : {}) };
       if (withId) input.tool_use_id = `parity-${state}-${outcome}`;
@@ -405,9 +405,22 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
         async (spawned: any) => { child = spawned; return { agentId: 'child' }; });
       const decision = result.deny ? 'deny' : child.model === 'sonnet' ? 'apply' : 'keep';
       expect(decision).toBe(!withId && expected[kind] === 'apply' ? incident.parity.unrecordable_pick[kind] : expected[kind]);
+      if (state === 'on' && outcome === 'pick_late') expect(logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(true);
     });
   }
 }
+
+test('a stalled brief read for an unmarked guarded pick releases the spawn', async () => {
+  let fire = () => {};
+  const engine = { ...baseEngine(),
+    fs: { read: (path: string) => path.includes('orchestrator-task-')
+      ? (setTimeout(fire, 0), new Promise<string>(() => {})) : Promise.resolve('{}'), exists: async () => true },
+    process: { run: async () => ({ ...PICK, stdout: JSON.stringify({ model: 'sonnet', rationale: '', prompt: 'brief' }) }) },
+    clock: { now: () => 0, every: () => ({ cancel() {} }), after: (ms: number, tick: () => void) => { if (ms === routingModule.SPAWN_ROUTE_BUDGET_MS) fire = tick; return { cancel() {} }; } },
+  };
+  const call = toolHook()(engine, { tool: 'Agent', tool_use_id: 'unmarked-stalled-brief', prompt: 'inspect' }, async () => ({ result: 'launched' }));
+  expect(await Promise.race([call, new Promise(resolve => setTimeout(() => resolve('not released'), 1000))])).toEqual({ result: 'launched' });
+});
 
 test('an unmarked late pick falls back when Python could not verify the revision', async () => {
   let now = 0;

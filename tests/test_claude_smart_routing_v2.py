@@ -6955,6 +6955,15 @@ def test_guard_without_the_revision_record(monkeypatch, tmp_path, state, outcome
     models = [] if outcome == "empty_catalog" else [_PARITY_PICK.model]
     out = _revision_route({**spawn, "_guarded": True}, available_models=models, audit_decision=True)
     assert "deny" not in (out or {})
+    rows = session_log.read_decisions("claude", "lost")
+    if outcome == "pick_on_time":
+        assert out["model"] == _PARITY_PICK.model
+        assert [(row["selected_model"], row["rationale"]) for row in rows] == [
+            (_PARITY_PICK.model, "picked")
+        ]
+    else:
+        assert out is None
+        assert rows == []
 
 
 def test_locked_controls_are_read_again_before_the_spawn_is_left_unguarded(monkeypatch, tmp_path):

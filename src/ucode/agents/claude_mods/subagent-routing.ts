@@ -728,12 +728,15 @@ export function routeIo($: any, readControls?: (io: any, strict: boolean) => Pro
   }
 }
 
+function usablePick(value: any): boolean {
+  return typeof value?.model === 'string' && Boolean(value.model) && typeof value.rationale === 'string'
+}
+
 function refusalOnly(parsedValue: unknown): Record<string, unknown> | undefined {
   // A fork or resume is never fail-closed, so a gated denial here is not this call's refusal.
   if (!isObject(parsedValue) || typeof parsedValue.deny !== 'string' || parsedValue.fail_closed === true) return undefined
   // A valid pick with an empty deny is ignored silently; the inherited settings stay.
-  if (!parsedValue.deny && typeof parsedValue.model === 'string' && parsedValue.model
-      && typeof parsedValue.rationale === 'string') return undefined
+  if (!parsedValue.deny && usablePick(parsedValue)) return undefined
   return { deny: parsedValue.deny }
 }
 
@@ -890,8 +893,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     route = classifyRoute(parsed, late) === 'discard' ? undefined : parsed
     failureNotice = guarded && routerRefusal && parsed?.fail_closed === true
     verifiedPick = guarded && parsed?.gate_verified === true
-    if (verifiedPick && late && !route && !parsed?.routing_skip && typeof parsed?.model === 'string'
-        && parsed.model && typeof parsed.rationale === 'string') {
+    if (verifiedPick && late && !route && !parsed?.routing_skip && usablePick(parsed)) {
+      failureNotice = true
       refusal = routeFailureReason(input)
       if (tool_use_id) denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
     }
@@ -909,9 +912,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS
           && !nestedForkOrResume) $.ui.log(FALLBACK_LOG)
     }
-    if (route !== undefined && (
-        typeof route?.model !== 'string' || !route.model ||
-        typeof route.rationale !== 'string')) {
+    if (route !== undefined && !usablePick(route)) {
       throw new Error('Invalid routing response')
     }
     if (verifiedPick && route && !tool_use_id) throw new Error('Unrecordable routing pick')
@@ -944,8 +945,11 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         pending.delete(tool_use_id)
       }
     } else if (route) {
-      const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, await $.readTask()) : undefined
-      if (await cutoffHolds($, budgetStart)) {
+      const task = typeof route.prompt === 'string'
+        ? guarded ? await Promise.race([guardDeadline!, $.readTask()]) : await $.readTask()
+        : undefined
+      const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, task) : undefined
+      if ((!guarded || !cutoffPassed) && await cutoffHolds($, budgetStart) && (!guarded || !cutoffPassed)) {
         records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
       }
     }

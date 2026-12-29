@@ -1467,23 +1467,6 @@ def _gate_exempt(payload: dict, *, hook_output: bool) -> bool:
     )
 
 
-def _spawn_fails_closed(
-    payload: dict, *, hook_output: bool, verdict: bool, recorded: str | None, deadline: float
-) -> bool:
-    """Whether a routing failure on this spawn is refused.
-
-    ``verdict`` is the mod's validated ON verdict. Without it, the controls decide, and only when the
-    launch's record names the fail-closed revision.
-    """
-    if verdict:
-        return True
-    if _gate_exempt(payload, hook_output=hook_output):
-        return False
-    if recorded is None or not spawn_failure_denial_enabled(recorded):
-        return False
-    return _gate_still_on(deadline)
-
-
 def _route_claude_subagent(
     payload: dict,
     *,
@@ -1517,17 +1500,9 @@ def _route_claude_subagent(
     # The exempt spawns never read the revision; a read that misses the budget leaves the spawn unknown.
     recorded = None if exempt else routing.run_within(deadline, recorded_session_revision)
     # Only the native mod sends a verdict, and only a record on the fail-closed revision validates it.
-    verdict = (
-        not exempt
-        and payload.get("_guarded") is True
-        and not hook_output
-        and recorded is not None
-        and spawn_failure_denial_enabled(recorded)
-    )
-    fail_closed = _spawn_fails_closed(
-        payload, hook_output=hook_output, verdict=verdict, recorded=recorded, deadline=deadline
-    )
-    guarded = verdict
+    recorded_gate = not exempt and recorded is not None and spawn_failure_denial_enabled(recorded)
+    verdict = recorded_gate and payload.get("_guarded") is True and not hook_output
+    fail_closed = verdict or (recorded_gate and _gate_still_on(deadline))
     settled: list[str | None] = []
 
     def router_missed() -> bool:
@@ -1727,7 +1702,7 @@ def _route_claude_subagent(
             if not hook_output:
                 note_mod_attempt(payload)
                 return {"routing_skip": reason}
-        return complete({"routing_skip": "router_miss"} if guarded and not hook_output else None)
+        return complete({"routing_skip": "router_miss"} if verdict and not hook_output else None)
     decline = (
         None
         if explorer_root_fallback
@@ -1873,7 +1848,7 @@ def _route_claude_subagent(
     output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
-        **({"gate_verified": True} if guarded else {}),
+        **({"gate_verified": True} if verdict else {}),
         # The decision id is emitted whenever the session-log write succeeds,
         # even if the brief guard dropped the explanation.
         **session_log.receipt_fields(explanation, decision_id),
