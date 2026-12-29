@@ -4033,6 +4033,34 @@ class TestClaudeModelFlag:
         if tool == "pi":
             assert launch.call_args.args[2] == args[1:]
 
+    def test_pis_own_provider_option_still_reaches_pi(self):
+        state = dict(MINIMAL_STATE, available_tools=["pi"])
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.ensure_provider_state", return_value=state),
+            patch("ucode.cli.configure_shared_state", return_value=state),
+            patch("ucode.cli.resolve_provider_models_by_api") as resolve,
+            patch("ucode.cli.configure_tool", return_value=state),
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli.launch_agent") as launch,
+        ):
+            result = runner.invoke(app, ["pi", "--provider", "databricks-openai", "-p", "hi"])
+
+        assert result.exit_code == 0, result.output
+        resolve.assert_not_called()
+        assert launch.call_args.args[2] == ["--provider", "databricks-openai", "-p", "hi"]
+        assert launch.call_args.kwargs["options"].provider_models is None
+
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_status_lists_a_provider_services_models_by_their_own_ids(self, tool):
+        state = {
+            f"{tool}_static_models": ["main.default.models.deepseek.v3.2", "system.ai.x"],
+            "provider_services": {tool: "main.default.models"},
+        }
+
+        assert cli_mod._status_models(tool, state) == ["deepseek.v3.2"]
+
     @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
     def test_multi_api_agents_stop_when_the_provider_service_is_unusable(self, tool):
         state = dict(MINIMAL_STATE, available_tools=[tool])

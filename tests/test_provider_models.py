@@ -150,6 +150,10 @@ class TestStartModel:
         workspace([CLAUDE, "openai.gpt-oss-120b-1:0"])
         assert resolve("openai.gpt-oss-120b-1:0", tool="pi").start == "openai.gpt-oss-120b-1:0"
 
+    def test_only_pis_thinking_levels_come_off_an_id(self, workspace):
+        workspace(allow_all=True, listed=[CLAUDE])
+        assert resolve("my-model:latest", tool="pi").start == "my-model:latest"
+
     def test_refuses_a_model_the_service_does_not_offer(self, workspace):
         workspace([CLAUDE])
         with pytest.raises(RuntimeError, match=f"doesn't offer '{GPT}'.*{CLAUDE}"):
@@ -174,6 +178,21 @@ class TestStartModel:
         assert resolve(state={"opencode_default_model": GPT}).start == CLAUDE
         assert GPT in warnings[0]
 
+    @pytest.mark.parametrize("allow_all", [False, True])
+    def test_a_managed_default_family_name_picks_that_family(self, workspace, allow_all):
+        opus = "us.anthropic.claude-opus-5-5"
+        served = [CLAUDE, opus, GPT]
+        warnings = workspace(*([] if allow_all else [served]), allow_all=allow_all, listed=served)
+        assert resolve(state={"opencode_default_model": "opus"}).start == opus
+        assert warnings == []
+
+    @pytest.mark.parametrize("allow_all", [False, True])
+    def test_a_managed_default_family_the_service_lacks_is_skipped(self, workspace, allow_all):
+        warnings = workspace(*([] if allow_all else [[GPT]]), allow_all=allow_all, listed=[GPT])
+        # On a service that allows every model, the family name would go out as a model id.
+        assert resolve(state={"opencode_default_model": "opus"}).start == GPT
+        assert "'opus'" in warnings[0]
+
 
 class TestServiceThatAllowsEveryModel:
     def test_offers_the_listing_and_the_requested_model(self, workspace):
@@ -194,7 +213,8 @@ class TestServiceThatAllowsEveryModel:
         assert "HTTP 500" in warnings[0]
 
     def test_leaves_out_listed_models_that_do_not_chat(self, workspace):
-        warnings = workspace(allow_all=True, listed=[CLAUDE, "cohere.embedding-v4"])
+        embedding = ["cohere.embedding-v4", "amazon.titan-embed-text-v2:0", "cohere.embed-v3"]
+        warnings = workspace(allow_all=True, listed=[CLAUDE, *embedding])
         models = resolve()
         assert (models.messages, models.responses, models.chat) == ((CLAUDE,), (), ())
         assert warnings == []

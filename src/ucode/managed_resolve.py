@@ -238,9 +238,6 @@ def managed_unservable_models(managed: dict, tool: str, *, state: dict | None = 
     if tool not in ("opencode", "kilo", "pi") or managed_provider_service(managed, tool):
         # A provider service's models are checked against the service when the agent starts.
         return []
-    if tool in PROVIDER_MODELS_TOOLS and managed_provider_service(managed, tool):
-        # A provider service's models are checked against the service when the agent starts.
-        return []
     models = _manifest_models(managed, tool)
     if not isinstance(models, list):
         return []
