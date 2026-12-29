@@ -2406,20 +2406,46 @@ def test_compaction_restores_the_startup_routing_note_within_claudes_context_cap
     assert cowork_routing.ROUTING_CONTEXT not in prompt["hookSpecificOutput"]["additionalContext"]
 
 
-def test_an_over_cap_workflow_reaches_cowork_as_a_pointer_to_its_skill(
-    configured, monkeypatch, tmp_path
-):
+def _oversized_skill(tmp_path, monkeypatch):
     skill = tmp_path / "oversized" / "smart-router-orchestrator"
-    skill.mkdir(parents=True)
+    (skill / "agents").mkdir(parents=True)
     oversized = "# Orchestration\n\nSpawn ug-smart-router:worker.\n" + "Delegate it.\n" * 800
     (skill / "SKILL.claude.md").write_text(oversized, encoding="utf-8")
     monkeypatch.setattr(orchestrator, "skill_directory", lambda: skill)
+    return skill
+
+
+def _compacted_context(configured):
     session = {"hook_event_name": "SessionStart", "session_id": "session"}
     cowork_routing.hook_output(session, configured)
     compacted = cowork_routing.hook_output({**session, "source": "compact"}, configured)
-    text = compacted["hookSpecificOutput"]["additionalContext"]
+    return compacted["hookSpecificOutput"]["additionalContext"]
+
+
+def test_an_over_cap_workflow_reaches_cowork_as_a_pointer_to_its_skill(
+    configured, monkeypatch, tmp_path
+):
+    skill = _oversized_skill(tmp_path, monkeypatch)
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    text = _compacted_context(configured)
     assert len(text) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
     assert str(skill / "SKILL.claude.md") in text
     assert cowork_routing.ORCHESTRATOR_NOTE in text
     assert "`ug-smart-router:<role>`; here they are `ug:<role>`" in text
+    assert "Spawn ug:worker" not in text
+
+
+def test_an_over_cap_cowork_workflow_points_at_its_copy_in_the_plugin(
+    configured, monkeypatch, tmp_path
+):
+    skill = _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    copy = plugin / cowork_routing.WORKFLOW_FILENAME
+    assert "Spawn ug:worker" in copy.read_text(encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+    text = _compacted_context(configured)
+    assert str(copy) in text
+    assert str(skill / "SKILL.claude.md") not in text
+    assert cowork_routing.ORCHESTRATOR_NOTE in text
     assert "Spawn ug:worker" not in text

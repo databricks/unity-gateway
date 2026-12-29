@@ -224,6 +224,29 @@ def test_claude_context_over_the_limit_points_to_the_skill_instead_of_being_cut(
     assert edited["hookSpecificOutput"]["additionalContext"] != context
 
 
+def test_fit_claude_context_swaps_the_workflow_only_over_the_cap(monkeypatch, tmp_path, caplog):
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    workflow = "Delegate the complete outcome to one owner.\n" * 5
+    (skill / "SKILL.claude.md").write_text(workflow, encoding="utf-8")
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: skill)
+    limit = orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    at_cap = workflow + "x" * (limit - len(workflow))
+
+    assert orchestrator.fit_claude_context(at_cap) == at_cap
+    for over in (
+        orchestrator.fit_claude_context(at_cap + "x"),
+        orchestrator.fit_claude_context(at_cap, reserve=1),
+    ):
+        assert workflow not in over
+        assert str(skill / "SKILL.claude.md") in over
+    with caplog.at_level("ERROR", logger=orchestrator.__name__):
+        orchestrator.log_oversized_context(
+            at_cap + "x", orchestrator.fit_claude_context(at_cap + "x")
+        )
+    assert str(limit + 1) in caplog.text
+
+
 def test_claude_context_omits_the_skill_frontmatter(monkeypatch):
     context = _context(monkeypatch, agent=AGENT_CLAUDE, version=config.SUBAGENT_ORCH_V1)
 

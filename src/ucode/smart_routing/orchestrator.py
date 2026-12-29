@@ -511,49 +511,65 @@ def _codex_owner_contract(workflow: str) -> str:
 CLAUDE_ADDITIONAL_CONTEXT_LIMIT = 10_000
 
 
-def fit_claude_context(context: str, *, role_plugin: str | None = None, reserve: int = 0) -> str:
-    """``context``, with the skill workflow swapped for a pointer to its file if Claude would cut it.
-
-    Over the cap the root would act on only the workflow's opening, so it gets the skill path to
-    read in full instead. The rest of the context stays. ``reserve`` counts what the caller adds
-    to ``context`` afterwards.
-    """
-    length = len(context) + reserve
-    if length <= CLAUDE_ADDITIONAL_CONTEXT_LIMIT:
-        return context
+def claude_workflow(role_plugin: str | None = None) -> tuple[Path, str]:
+    """The Claude skill entrypoint and its workflow body, with ``role_plugin`` swapped in for the
+    Claude role-plugin name."""
     from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
 
-    try:
-        entrypoint = skills.skill_entrypoint(skill_directory(), AGENT_CLAUDE)
-        workflow = _without_frontmatter(entrypoint.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
-        return context
+    entrypoint = skills.skill_entrypoint(skill_directory(), AGENT_CLAUDE)
+    workflow = _without_frontmatter(entrypoint.read_text(encoding="utf-8"))
     if role_plugin:
         workflow = workflow.replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{role_plugin}:")
+    return entrypoint, workflow
+
+
+def fit_claude_context(
+    context: str,
+    *,
+    role_plugin: str | None = None,
+    reserve: int = 0,
+    workflow_copy: Path | None = None,
+) -> str:
+    """``context``, with the skill workflow swapped for a pointer to its file if Claude would cut it.
+
+    Over the cap the root would act on only the workflow's opening, so it gets the file to read in
+    full instead: ``workflow_copy`` (a ``claude_workflow(role_plugin)`` copy the caller shipped
+    where its session can read it) or else the skill entrypoint. The rest of the context stays.
+    ``reserve`` counts what the caller adds to ``context`` afterwards.
+    """
+    if len(context) + reserve <= CLAUDE_ADDITIONAL_CONTEXT_LIMIT:
+        return context
+    try:
+        entrypoint, workflow = claude_workflow(role_plugin)
+    except (OSError, UnicodeError, ValueError):
+        return context
     digest = hashlib.sha256(workflow.encode("utf-8")).hexdigest()[:12]
     pointer = (
         f"The workflow ({len(workflow)} characters, sha256 {digest}) is too long for "
-        f"Claude Code's {CLAUDE_ADDITIONAL_CONTEXT_LIMIT}-character hook limit, so it is not included here. "
-        f"Read {entrypoint} in full before proceeding."
+        f"Claude Code's {CLAUDE_ADDITIONAL_CONTEXT_LIMIT}-character hook limit, so it is not "
+        f"included here. Read {workflow_copy or entrypoint} in full before proceeding."
     )
-    if role_plugin:
+    if role_plugin and workflow_copy is None:
+        from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
+
         pointer += (
             f" It names agents as `{CLAUDE_ROUTING_PLUGIN_NAME}:<role>`; here they are "
             f"`{role_plugin}:<role>`."
         )
-    fitted = context.replace(workflow, pointer, 1)
-    logging.getLogger(__name__).error(
-        "Smart Router Orchestrator context is %d characters, over Claude Code's %d-character "
-        "hook limit; delivering a pointer to the skill instead of a truncated workflow",
-        length,
-        CLAUDE_ADDITIONAL_CONTEXT_LIMIT,
-    )
-    if len(fitted) + reserve > CLAUDE_ADDITIONAL_CONTEXT_LIMIT:
+    return context.replace(workflow, pointer, 1)
+
+
+def log_oversized_context(context: str, fitted: str, *, reserve: int = 0) -> None:
+    """Record that ``fit_claude_context`` swapped the workflow, with the lengths before and after."""
+    if fitted != context:
         logging.getLogger(__name__).error(
-            "Smart Router Orchestrator context is still %d characters with the workflow replaced",
+            "Smart Router Orchestrator context is %d characters, over Claude Code's %d-character "
+            "hook limit; delivering a pointer to the skill instead of a truncated workflow "
+            "(%d characters with the pointer)",
+            len(context) + reserve,
+            CLAUDE_ADDITIONAL_CONTEXT_LIMIT,
             len(fitted) + reserve,
         )
-    return fitted
 
 
 def _without_frontmatter(text: str) -> str:
@@ -3152,9 +3168,14 @@ def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: st
             context = f"{_answer_delivery_context()}\n\n{context}"
     if agent == AGENT_CLAUDE:
         context = f"{note}{context}"
-        if remind:  # the standing context carries the full workflow
-            context = fit_claude_context(context, reserve=CONTEXT_ID_LINE_LENGTH)
-        return claude_hook_output(payload, context, remind=remind, evidence=evidence)
+        if not remind:  # only the standing context carries the full workflow
+            return claude_hook_output(payload, context, remind=remind, evidence=evidence)
+        fitted = fit_claude_context(context, reserve=CONTEXT_ID_LINE_LENGTH)
+        output = claude_hook_output(payload, fitted, remind=remind, evidence=evidence)
+        # A reminder carries no workflow, so only a delivered context is worth the log.
+        if output and CONTEXT_ID_PREFIX in output["hookSpecificOutput"]["additionalContext"]:
+            log_oversized_context(context, fitted, reserve=CONTEXT_ID_LINE_LENGTH)
+        return output
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
 
 

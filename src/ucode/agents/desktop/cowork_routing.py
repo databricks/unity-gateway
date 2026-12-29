@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import sys
@@ -65,6 +66,9 @@ ROUTING_CONTEXT = (
     "keep their original behavior."
 )
 CONFIG_FILENAME = "cowork-routing.json"
+# The orchestrator workflow, role-swapped, beside the plugin's agents (which Cowork loads), for
+# when the workflow is over Claude's hook-context cap and its pointer needs a readable file.
+WORKFLOW_FILENAME = "orchestrator-workflow.md"
 HOOK_COMMAND = "cowork-router-hook"
 PLUGIN_NAME = "ug"
 ROUTE_TIMEOUT_SECONDS = routing.SPAWN_ROUTE_BUDGET_S
@@ -168,6 +172,9 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
     shutil.copytree(
         orchestrator.skill_directory() / "agents", plugin_root / "agents", dirs_exist_ok=True
     )
+    (plugin_root / WORKFLOW_FILENAME).write_text(
+        orchestrator.claude_workflow(PLUGIN_NAME)[1], encoding="utf-8"
+    )
     skill = plugin_root / "skills/smart-router"
     skill.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(__file__).with_name("cowork_smart_router.md"), skill / "SKILL.md")
@@ -229,9 +236,16 @@ def active_orchestrator_context() -> str | None:
     active = orchestrator.active_context("claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE)
     if active is None:
         return None
-    return orchestrator.fit_claude_context(
-        f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}", role_plugin=PLUGIN_NAME
+    context = f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}"
+    plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
+    workflow_copy = Path(plugin_root, WORKFLOW_FILENAME) if plugin_root else None
+    fitted = orchestrator.fit_claude_context(
+        context,
+        role_plugin=PLUGIN_NAME,
+        workflow_copy=workflow_copy if workflow_copy and workflow_copy.is_file() else None,
     )
+    orchestrator.log_oversized_context(context, fitted)
+    return fitted
 
 
 def _orchestrator_output(payload: dict, config: dict, controls_config: dict) -> dict:
