@@ -6931,12 +6931,6 @@ def test_revision_empty_catalog_keeps_spawn(monkeypatch, tmp_path, caplog, hook_
     payload = {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
     expected = None if hook_output else {"routing_skip": v2.EMPTY_CATALOG_SKIP}
     assert _revision_route(payload, available_models=models, hook_output=hook_output) == expected
-    assert (
-        _revision_route(
-            payload, available_models=models, hook_output=hook_output, deadline=time.monotonic() - 1
-        )
-        == expected
-    )
     event = "route-subagent" if hook_output else "route-subagent-mod"
     result = CliRunner().invoke(
         cli.app,
@@ -6946,6 +6940,18 @@ def test_revision_empty_catalog_keeps_spawn(monkeypatch, tmp_path, caplog, hook_
     assert result.exit_code == 0
     assert (json.loads(result.stdout) if result.stdout else None) == expected
     assert not caplog.records
+
+
+@pytest.mark.parametrize("hook_output", [False, True])
+def test_revision_empty_catalog_lookup_timeout_denies(monkeypatch, tmp_path, hook_output):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    result = _revision_route(
+        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        available_models=[],
+        hook_output=hook_output,
+        deadline=time.monotonic() - 1,
+    )
+    assert result == (None if hook_output else {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON})
 
 
 def test_revision_empty_catalog_preserves_existing_pinned_pick(monkeypatch, tmp_path):

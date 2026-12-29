@@ -1341,6 +1341,13 @@ def validate_claude_model_list(
 EMPTY_CATALOG_SKIP = "empty_catalog"
 
 
+_DISCARDED_MARKER = "(discarded: past spawn budget)"
+
+
+def _marked(marker: str, rationale: str) -> str:
+    return f"{marker} {rationale}" if rationale else marker
+
+
 def _refusal(reason: str, hook_output: bool) -> dict:
     return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
 
@@ -1540,6 +1547,9 @@ def _route_claude_subagent(
             ), True
 
         found = routing.run_within(deadline, existing_pick)
+        if found is None and not hook_output:
+            # A lookup that misses the budget is a fail-closed miss, not an empty catalog.
+            return complete(_refusal(failure_reason(), hook_output), refusal=True)
         if found is not None:
             preselected, explorer_root_fallback = found
         if preselected is None:
@@ -1729,9 +1739,9 @@ def _route_claude_subagent(
             routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
         )
         # A declined pick is still audited, marked, so the router call it cost is visible.
-        marker = "(discarded: past spawn budget)" if discarded else "(declined)" if decline else ""
+        marker = _DISCARDED_MARKER if discarded else "(declined)" if decline else ""
         logged = (
-            replace(route.decision, rationale=f"{marker} {route.decision.rationale}")
+            replace(route.decision, rationale=_marked(marker, route.decision.rationale))
             if marker
             else route.decision
         )
@@ -1766,9 +1776,7 @@ def _route_claude_subagent(
                     return complete(None)
                 # Fail-closed denies only a late pick, and audits it marked.
                 discarded = True
-                logged = replace(
-                    logged, rationale=f"(discarded: past spawn budget) {logged.rationale}"
-                )
+                logged = replace(logged, rationale=_marked(_DISCARDED_MARKER, logged.rationale))
                 explanation, decision_id = audit(None)
             else:
                 accepted = True
