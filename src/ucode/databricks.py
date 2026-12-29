@@ -5336,10 +5336,9 @@ def model_version_sort_key(name: str) -> tuple:
     return (0, prefix, tuple(-v for v in padded), suffix)
 
 
-# The whole name, with an optional release date, so a custom service such as
-# `my-claude-opus-4-5-distill` isn't taken for a Claude model.
+# Groups: major, minor, and what follows them and an optional release date.
 _CLAUDE_VERSION = re.compile(
-    rf"claude-(?:{'|'.join(ANTHROPIC_FAMILIES)})-(\d+)(?:-(\d{{1,2}}))?(?:-\d{{8}})?"
+    rf"claude-(?:{'|'.join(ANTHROPIC_FAMILIES)})-(\d+)(?:-(\d{{1,2}})(?=-|$))?(?:-\d{{8}})?(-.+)?"
 )
 
 
@@ -5352,7 +5351,11 @@ def older_claude_models(
 
     def supported(model: str) -> bool:
         match = _CLAUDE_VERSION.fullmatch(bare_model_name(model))
-        return match is not None and (int(match[1]), int(match[2] or 0)) >= oldest
+        if match is None or (int(match[1]), int(match[2] or 0)) < oldest:
+            return False
+        # Databricks' own names can end in more, such as `claude-fable-5-1-pre-efs-zdr`. A custom
+        # service's can't: `claude-opus-4-5-distill` may not be a Claude model.
+        return match[3] is None or model.startswith(_MODEL_SERVICE_REQUIRED_PREFIX)
 
     return sorted(
         (m for m in listed if m not in newest and supported(m)), key=model_version_sort_key
