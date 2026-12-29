@@ -27,6 +27,7 @@ from ucode.agents.copilot import (
     CopilotModel,
     catalog_model_limits,
     copilot_catalog_model_id,
+    is_gemini_model,
     model_labels,
     reasoning_efforts,
 )
@@ -167,7 +168,8 @@ def _model_rows(
     apply Claude's request settings, and its wire model is the gateway's id. Other rows get an id
     no Copilot catalog model has (see :func:`_own_model_id`). Ids the app would see twice keep the
     first, with a warning."""
-    models = [model for model in catalog if model.wire == wire]
+    # Copilot's Anthropic route takes Gemini models, but the app hasn't been tried with them.
+    models = [model for model in catalog if model.wire == wire and not is_gemini_model(model.id)]
     labels = model_labels(models, provider_service=provider_service)
     rows: dict[str, dict[str, Any]] = {}
     for model in models:
