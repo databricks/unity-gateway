@@ -410,6 +410,27 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
   }
 }
 
+test('a rejected brief read for an unmarked guarded pick keeps the spawn', async () => {
+  let cancelled = false;
+  const logs: string[] = [], hook = toolHook();
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ ...PICK, stdout: JSON.stringify({ model: 'sonnet', rationale: '', prompt: 'brief' }) }) },
+    clock: { now: () => 0, every: () => ({ cancel() {} }), after: (ms: number) => ({ cancel() { if (ms === routingModule.SPAWN_ROUTE_BUDGET_MS) cancelled = true; } }) },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+  };
+  const io = { ...registerModule.streamRouteIo(engine), reviewableSpawn: async () => true, readTask: async () => { throw new Error('read failed'); } };
+  async function* source() {
+    yield { kind: 'tool', index: 0, id: 'reject-brief', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: 'inspect' }) };
+    yield { kind: 'stop' };
+  }
+  for await (const _chunk of routeAgentStream(io, {}, source())) { /* consume the original spawn */ }
+  expect(cancelled).toBe(true);
+  expect(logs.some(text => text.includes(routingModule.FALLBACK_LOG))).toBe(true);
+  expect(await hook(engine, { tool: 'Agent', tool_use_id: 'reject-brief', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ result: 'launched' });
+});
+
 test('a stalled brief read for an unmarked guarded pick releases the spawn', async () => {
   let fire = () => {};
   const engine = { ...baseEngine(),

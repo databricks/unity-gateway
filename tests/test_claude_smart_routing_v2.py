@@ -7231,27 +7231,7 @@ def _run_503_hook(
 
 
 def _invoke_503_hook(monkeypatch, tmp_path, event, payload):
-    from urllib.error import HTTPError
-
-    from ucode import cli
-
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
-
-    calls = []
-
-    def fail(request, **_kwargs):
-        calls.append(request.full_url)
-        raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b"unavailable"))
-
-    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
-    result = CliRunner().invoke(
-        cli.app,
-        ["claude-router-hook", event, "--host", "https://example.com", "--model", "model"],
-        input=json.dumps(payload),
-    )
-    assert result.exit_code == 0
+    result, calls = _run_503_hook(monkeypatch, tmp_path, event, payload)
     assert calls, "the spawn never reached the router"
     return result.stdout
 
@@ -7542,32 +7522,19 @@ def test_priced_reviewer_refusal_survives_a_mod_read_failure(monkeypatch, tmp_pa
 
 def test_revision_normal_launch_denies_nested_503(monkeypatch, tmp_path):
     # A real launch writes its controls as {} and routes from the environment alone.
-    from urllib.error import HTTPError
+    def prepare_launch():
+        target = {"ENABLE_SMART_ROUTING_V2": "1", "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0"}
+        controls = session_env.start_session(target, directory=tmp_path)
+        session_env.record_session_revision(_FAIL_CLOSED_REVISION, env=target)
+        for key, value in target.items():
+            monkeypatch.setenv(key, value)
+        assert json.loads(controls.read_text()) == {}
 
-    from ucode import cli
-
-    target = {"ENABLE_SMART_ROUTING_V2": "1", "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0"}
-    session_env.start_session(target, directory=tmp_path)
-    session_env.record_session_revision(_FAIL_CLOSED_REVISION, env=target)
-    for key, value in target.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setenv(session_env.CLAUDE_SESSION_ID_ENV_VAR, "s1")
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
-    monkeypatch.setattr(
-        routing.urllib.request,
-        "urlopen",
-        lambda request, **_kwargs: (_ for _ in ()).throw(
-            HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b"unavailable"))
-        ),
-    )
     for event in ("route-subagent", "route-subagent-mod"):
-        payload = _gated_503_payload(event)
-        result = CliRunner().invoke(
-            cli.app,
-            ["claude-router-hook", event, "--host", "https://example.com", "--model", "model"],
-            input=json.dumps(payload),
+        result, asked = _run_503_hook(
+            monkeypatch, tmp_path, event, _gated_503_payload(event), prepare=prepare_launch
         )
-        assert result.exit_code == 0
+        assert asked
         assert "deny" in result.stdout
 
 

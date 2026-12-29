@@ -1645,14 +1645,17 @@ def _route_claude_subagent(
         **({"settled": settled.append} if fail_closed else {}),
     )
     routing_ms = round((time.monotonic() - started) * 1000)
+    gate_on_after_failure = fail_closed
     if fail_closed and route is None and answered and not verdict:
         # An on-time router failure is refused only if the controls still read ON; a reread that
         # stalls past the budget falls back, as main does. A router that never answered in time
         # is a timeout and keeps its refusal.
-        fail_closed = _gate_still_on(deadline)
+        gate_on_after_failure = _gate_still_on(deadline)
 
-    fail_closed_miss = route is None and (
-        router_missed() or (fail_closed and routing_attempted and not answered)
+    fail_closed_miss = (
+        route is None
+        and gate_on_after_failure
+        and (router_missed() or (routing_attempted and not answered))
     )
     if fail_closed_miss:
         audit_unselected(routing_ms)
@@ -1694,7 +1697,7 @@ def _route_claude_subagent(
                 return complete(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
-        if fail_closed:
+        if gate_on_after_failure:
             reason = routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool)
             if reason is None:
                 audit_unselected(routing_ms)

@@ -945,12 +945,23 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         pending.delete(tool_use_id)
       }
     } else if (route) {
-      const task = typeof route.prompt === 'string'
-        ? guarded ? await Promise.race([guardDeadline!, $.readTask()]) : await $.readTask()
-        : undefined
-      const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, task) : undefined
-      if ((!guarded || !cutoffPassed) && await cutoffHolds($, budgetStart) && (!guarded || !cutoffPassed)) {
-        records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
+      let task: unknown
+      try {
+        task = typeof route.prompt === 'string'
+          ? guarded ? await Promise.race([guardDeadline!, $.readTask()]) : await $.readTask()
+          : undefined
+      } catch (error) {
+        if (!guarded) throw error
+        $.ui.log(FALLBACK_LOG)
+        route = undefined
+      }
+      if (route) {
+        const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, task) : undefined
+        // Re-check cutoffPassed after the awaited clock read; the timer may have fired.
+        const releasedAtCutoff = () => guarded && cutoffPassed
+        if (!releasedAtCutoff() && await cutoffHolds($, budgetStart) && !releasedAtCutoff()) {
+          records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
+        }
       }
     }
     try { $.ui.invalidate('ui.render') } catch (error) { if (!guarded) throw error }

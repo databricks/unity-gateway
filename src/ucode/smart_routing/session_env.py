@@ -230,10 +230,10 @@ def record_session_revision(name: str, *, env: Mapping[str, str] | None = None) 
         pass
 
 
-def recorded_session_revision() -> str | None:
+def recorded_session_revision(env: Mapping[str, str] | None = None) -> str | None:
     """The launch's recorded revision; None when its record is missing, empty, or unreadable."""
     try:
-        return _read_record(revision_record_path(session_env_path())).strip() or None
+        return _read_record(revision_record_path(session_env_path(env))).strip() or None
     except (RuntimeError, OSError, UnicodeError):
         return None
 
@@ -247,13 +247,9 @@ def session_revision(env: Mapping[str, str] | None = None) -> str:
     record exists. Hook subprocesses see none of those, so the record is theirs.
     """
     source = os.environ if env is None else env
-    try:
-        path = session_env_path(source)
-        recorded = _read_record(revision_record_path(path)).strip()
-        if recorded:
-            return recorded
-    except (RuntimeError, OSError, UnicodeError):
-        pass
+    recorded = recorded_session_revision(env)
+    if recorded:
+        return recorded
     from ucode.smart_routing.config import (
         SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
         scoped_version,
