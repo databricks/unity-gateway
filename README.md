@@ -1134,8 +1134,8 @@ attachment context. While routing is on, a Claude spawn is handled as follows:
 - Routing failure or a discarded (late) pick: the spawn is denied. A spawn qualifies when any of
   its prompt, description or message is plaintext, so a plaintext description beside an encrypted
   prompt qualifies. Known limitation: a hook that prints nothing yields a deny with no audit row.
-- Empty model catalog: an existing pinned or explorer-root pick is kept; otherwise the spawn keeps
-  its original settings. A pinned or explorer-root lookup that misses the budget denies it.
+- Empty model catalog: a saved pick from an earlier spawn is kept; otherwise the spawn keeps its
+  original settings. A saved-pick lookup that misses the ten-second routing wait denies it.
 - Root forks and resumes keep native behavior; nested forks and resumes first run existing refusal
   checks, then keep their inherited or resumed model.
 - Explicit model: the spawn keeps it.

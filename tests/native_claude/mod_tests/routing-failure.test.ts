@@ -75,18 +75,20 @@ test('a guarded pick shows no model until its brief is read', async () => {
   expect(await description()).toContain('sonnet');
 });
 
-test('any revision the launcher sends denies a failed route and keeps the router warning', async () => {
-  const logs: string[] = [];
-  const engine = { ...baseEngine(),
-    process: { run: async () => ({ exitCode: 0, stdout: '',
-      stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' }) },
-    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
-  };
-  const result = await toolHook('launcher-gated-revision')(engine, { tool: 'Agent', tool_use_id: 'warned', prompt: 'inspect' }, async () => ({ result: 'launched' }));
-  expect(result.deny).toBe(incident.router_reason);
-  expect(logs.some(text => text.includes('HTTP 503'))).toBe(true);
-  expect(logs.some(text => text.includes('spawn was denied'))).toBe(true);
-});
+for (const [revision, denied] of [[incident.fail_closed_revision, true], ['', false], ['unknown', false]] as const) {
+  test(`${revision || 'absent'} revision ${denied ? 'denies a failed route' : 'keeps the fallback'} and keeps the router warning`, async () => {
+    const logs: string[] = [];
+    const engine = { ...baseEngine(),
+      process: { run: async () => ({ exitCode: 0, stdout: '',
+        stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' }) },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+    };
+    const result = await toolHook(revision)(engine, { tool: 'Agent', tool_use_id: 'warned', prompt: 'inspect' }, async () => ({ result: 'launched' }));
+    expect(result.deny).toBe(denied ? incident.router_reason : undefined);
+    expect(logs.some(text => text.includes('HTTP 503') && (denied || text.includes('original model')))).toBe(true);
+    expect(logs.some(text => text.includes('spawn was denied'))).toBe(denied);
+  });
+}
 
 test('a refusal without a tool_use_id is denied without the fallback log', async () => {
   const logs: string[] = [];
@@ -151,18 +153,6 @@ for (const fork of [{ fork: true }, { subagentType: 'fork' }]) {
     expect(result).toEqual({ result: 'launched' });
   });
 }
-
-test('an absent revision retains the 503 fallback', async () => {
-  const logs: string[] = [];
-  const warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
-  const engine = { ...baseEngine(),
-    process: { run: async () => ({ exitCode: 0, stdout: '', stderr: warning }) },
-    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
-  };
-  expect(await toolHook('')(engine, { tool: 'Agent', tool_use_id: 'legacy', prompt: 'inspect' },
-    async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
-  expect(logs.some(text => text.includes('HTTP 503') && text.includes('original model'))).toBe(true);
-});
 
 for (const path of ['tool', 'stream'] as const) for (const sessionOn of [false, true]) {
   test(`session-file ${sessionOn ? 'ON' : 'OFF'} controls the ${path} spawn on helper-failure`, async () => {

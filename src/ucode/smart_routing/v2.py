@@ -1516,9 +1516,6 @@ def _route_claude_subagent(
                 rationale=_NO_ANSWER_MARKER if timed_out else _NO_PICK_MARKER
             )
             task = routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
-            routing.write_decision_record(
-                claude_routing.DECISIONS_PATH, payload, task or "", logged, None
-            )
             session_log.append_decision(
                 AGENT_CLAUDE, payload, task or "", logged, None, routing_ms=routing_ms
             )
@@ -1768,7 +1765,8 @@ def _route_claude_subagent(
             logged = replace(logged, rationale=marker, raw_rationale=None, explanation=None)
 
         def audit(deadline_s: float | None) -> tuple[dict[str, Any] | None, str | None]:
-            routing.write_decision_record(
+            # A denied pick starts no subagent, so SubagentStart must never reconcile against it.
+            discarded or routing.write_decision_record(
                 claude_routing.DECISIONS_PATH,
                 payload,
                 audit_task or "",

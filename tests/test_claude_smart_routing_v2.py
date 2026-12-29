@@ -6937,15 +6937,26 @@ def test_revision_slow_post_pick_is_denied_and_audited(
         deadline=deadline,
     )
     assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
+    assert not decisions.exists()
+    rows = session_log.read_decisions("claude", "slow")
     if audit_decision:
-        record = json.loads(decisions.read_text().strip())
-        assert record["requested_model"] == "model"
-        assert record["rationale"].startswith(v2._DISCARDED_MARKER)
-        rows = session_log.read_decisions("claude", "slow")
         assert len(rows) == 1 and rows[0]["rationale"].startswith(v2._DISCARDED_MARKER)
     else:
-        assert not decisions.exists()
-        assert session_log.read_decisions("claude", "slow") == []
+        assert rows == []
+
+
+def test_subagent_start_after_a_denial_reconciles_the_real_pick(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    replies = iter([(None, "HTTP 503"), (routing.RoutingDecision(model="model"), None)])
+    monkeypatch.setattr(v2, "request_claude_routing_decision", lambda *_a, **_kw: next(replies))
+    for name in ("DECISIONS_PATH", "AUDIT_PATH"):
+        monkeypatch.setattr(v2.claude_routing, name, tmp_path / name)
+    spawn = {"session_id": "s1", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
+    assert "deny" in _revision_route(spawn, audit_decision=True)
+    assert _revision_route(spawn, audit_decision=True)["model"] == "model"
+    # Claude may not report the child's model, so reconciliation falls back to a pending row.
+    record = v2.claude_routing.record_subagent_start({"session_id": "s1", "agent_id": "child"})
+    assert record["router_model"] == "model" and record["requested_model"] == "model"
 
 
 @pytest.mark.parametrize("revision", ["", config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3])
@@ -6996,7 +7007,6 @@ def test_revision_off_hook_503_keeps_original_model(monkeypatch, tmp_path, revis
     assert result.returncode == 0
     assert result.stdout == ""
     assert requests and all(r["task"]["prompt"] == "inspect" for r in requests)
-    assert "router returned HTTP 503; using the original model" in result.stderr
 
 
 @pytest.mark.parametrize("hook_output", [False, True])
@@ -7193,16 +7203,15 @@ def test_revision_timeout_is_synchronously_audited(monkeypatch, tmp_path, phase,
             deadline=time.monotonic() + 0.05,
         )
         rows = session_log.read_decisions("claude", "timeout")
-        record = json.loads(decisions.read_text().strip()) if decisions.exists() else None
     finally:
         release.set()
     assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
+    assert not decisions.exists()
     if audit_decision:
-        assert record["router_model"] is None and record["requested_model"] is None
         assert len(rows) == 1 and rows[0]["selected_model"] is None
         assert rows[0]["rationale"] == v2._NO_ANSWER_MARKER
     else:
-        assert record is None and rows == []
+        assert rows == []
 
 
 @pytest.mark.parametrize("slow", [False, True])

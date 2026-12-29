@@ -742,8 +742,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   const budgetStart = await now($)
   const { tool, tool_use_id, agentId, ...input } = e
   const nestedForkOrResume = Boolean(agentId) && isForkOrResume(input)
-  // The launcher sends routingRevision only for a fail-closed revision (_claude_mod_launch_options).
-  const eligible = Boolean(options?.routingRevision) && failsClosedOnRouteError(input)
+  const eligible = options?.routingRevision === FAIL_CLOSED_REVISION && failsClosedOnRouteError(input)
   const expired = Symbol('routing cutoff')
   let guardTimer: { cancel: () => void } | undefined
   let guardDeadline: Promise<typeof expired> | undefined
