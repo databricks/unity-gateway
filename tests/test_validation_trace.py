@@ -12,6 +12,7 @@ def test_stalled_request_diagnostics_reach_junit_without_request_data(tmp_path):
     case = tmp_path / "test_stalled_request.py"
     case.write_text(
         """
+import json
 import os
 import threading
 import time
@@ -50,6 +51,14 @@ def test_stalled_request():
     try:
         assert received.wait(10), "server did not receive request"
         received_at = time.monotonic()
+        deadline = received_at + 5
+        while True:
+            evidence = trace.diagnostics([("request_received", received_at)])
+            events = json.loads(evidence)["events"]
+            if any(event == "http11.send_request_body.complete" for _, event, _ in events):
+                break
+            assert time.monotonic() < deadline, evidence
+            release.wait(0.01)
     finally:
         release.set()
         worker.join(10)
@@ -57,7 +66,7 @@ def test_stalled_request():
         server.server_close()
         server_thread.join(10)
     assert not worker.is_alive()
-    assert False, trace.diagnostics([("request_received", received_at)])
+    assert False, evidence
 """,
         encoding="utf-8",
     )
@@ -114,3 +123,5 @@ def test_stalled_request():
     events = [event for _, event, _ in evidence["events"]]
     assert "probe_entered" in events
     assert "http11.send_request_body.complete" in events
+    assert "probe_finished" not in events
+    assert evidence["server_events"][0][0] == "request_received"
