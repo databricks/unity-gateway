@@ -71,8 +71,9 @@ CLAUDE_COMPACT_AGENT_DESCRIPTION = (
     "on/off context. Workers execute directly without delegating. Use native input schemas "
     "and workflow roles and model selection. Brief each worker on the goal, context, "
     "constraints and acceptance criteria; do not duplicate work. Continue existing agents "
-    "by ID; an Agent call starts a new worker. Background completion arrives as a later "
-    "host notification. Do not fabricate results, poll, read a running worker's output file, "
+    "by ID; an Agent call starts a new worker. Only the host sends a background completion "
+    "notification; never write one yourself. Do not fabricate results, poll, read a running "
+    "worker's output file, "
     "or spawn a waiter. If no independent work remains, give a brief status and end the turn "
     "so the host can deliver the notification. Review results before answering."
 )
