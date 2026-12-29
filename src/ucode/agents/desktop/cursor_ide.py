@@ -58,6 +58,15 @@ def format_ide_version(version: tuple[int, ...]) -> str:
     return ".".join(str(part) for part in version)
 
 
+def _is_remote_cli_shim(path: Path) -> bool:
+    """True when ``path`` points into a remote-SSH Cursor server rather than a desktop IDE."""
+    try:
+        parts = set(path.parts) | set(path.resolve().parts)
+    except OSError:
+        parts = set(path.parts)
+    return ".cursor-server" in parts and "remote-cli" in parts
+
+
 def find_cursor_ide_binary(*, home: Path | None = None) -> Path | None:
     """Locate the installed Cursor desktop application binary, or ``None`` if absent."""
     override = os.environ.get(CURSOR_IDE_BIN_ENV, "").strip()
@@ -81,7 +90,9 @@ def find_cursor_ide_binary(*, home: Path | None = None) -> Path | None:
             candidates.append(Path(found))
     else:
         if found := shutil.which("cursor"):
-            candidates.append(Path(found))
+            candidate = Path(found)
+            if not _is_remote_cli_shim(candidate):
+                candidates.append(candidate)
         candidates.extend(
             [
                 Path("/usr/share/cursor/cursor"),
@@ -141,7 +152,7 @@ def cursor_ide_version(binary: Path) -> tuple[int, ...] | None:
             check=False,
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=2,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None

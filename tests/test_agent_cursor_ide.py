@@ -57,13 +57,16 @@ class TestIdeVersionDetection:
     def test_falls_back_to_cli_version_flag(self, tmp_path, monkeypatch):
         binary = tmp_path / "cursor"
         binary.write_text("", encoding="utf-8")
+        seen: dict[str, object] = {}
         monkeypatch.setattr(cursor_ide.sys, "platform", "linux")
-        monkeypatch.setattr(
-            cursor_ide.subprocess_cross_os,
-            "run",
-            lambda *a, **k: SimpleNamespace(returncode=0, stdout="3.35.2\nabcdef\nx64\n"),
-        )
+
+        def fake_run(*a, **k):
+            seen["timeout"] = k["timeout"]
+            return SimpleNamespace(returncode=0, stdout="3.35.2\nabcdef\nx64\n")
+
+        monkeypatch.setattr(cursor_ide.subprocess_cross_os, "run", fake_run)
         assert cursor_ide.cursor_ide_version(binary) == (3, 35, 2)
+        assert seen["timeout"] == 2
 
     def test_require_gateway_ide_version_accepts_3_34_and_newer(self, tmp_path, monkeypatch):
         binary = _make_macos_cursor_app(tmp_path, "3.34.0")
@@ -99,6 +102,23 @@ class TestBinaryDiscovery:
     def test_missing_override_returns_none(self, tmp_path, monkeypatch):
         monkeypatch.setenv(cursor_ide.CURSOR_IDE_BIN_ENV, os.fspath(tmp_path / "missing"))
         assert cursor_ide.find_cursor_ide_binary() is None
+
+    def test_linux_skips_remote_cli_shim_on_path(self, tmp_path, monkeypatch):
+        remote = tmp_path / ".cursor-server" / "bin" / "abc" / "bin" / "remote-cli" / "cursor"
+        remote.parent.mkdir(parents=True)
+        remote.write_text("#!/bin/sh\n", encoding="utf-8")
+        shim = tmp_path / "bin" / "cursor"
+        shim.parent.mkdir(parents=True)
+        shim.symlink_to(remote)
+        monkeypatch.delenv(cursor_ide.CURSOR_IDE_BIN_ENV, raising=False)
+        monkeypatch.setattr(cursor_ide.sys, "platform", "linux")
+        monkeypatch.setattr(cursor_ide.shutil, "which", lambda _name: os.fspath(shim))
+        monkeypatch.setattr(
+            cursor_ide.Path,
+            "is_file",
+            lambda self: self in {shim, remote},
+        )
+        assert cursor_ide.find_cursor_ide_binary(home=tmp_path) is None
 
 
 class TestLaunchAndRevert:

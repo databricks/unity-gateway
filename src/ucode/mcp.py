@@ -2154,12 +2154,19 @@ def apply_mcp_server_changes(
     batch_remove: dict[str, set[str]] = {c: set() for c in batched}
     # The HTTP+OAuth choice is URL-independent, so read CIMD metadata once per batched
     # client here rather than once per server inside the entry-building loop below.
+    # Skip clients with no servers to register or migrate (empty/removal-only runs).
+    working_clients = {
+        client
+        for server in working_by_name.values()
+        if isinstance(server.get("url"), str) and server.get("url")
+        for client in _mcp_server_clients(server)
+    }
     batch_http_client = {
         c: oauth_clients[c]
         if oauth_clients is not None and c in oauth_clients
         else _oauth_http_client(c, workspace, use_pat=use_pat)
         for c in batched
-        if c in clients
+        if c in clients and c in working_clients
     }
     migration_http_client: dict[str, str | None] = {}
     changed = False

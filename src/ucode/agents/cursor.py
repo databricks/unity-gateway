@@ -73,7 +73,7 @@ def cursor_cli_version(binary: str | None = None) -> tuple[int, int, int] | None
             check=False,
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=2,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
