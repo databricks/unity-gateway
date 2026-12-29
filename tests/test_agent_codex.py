@@ -1350,6 +1350,27 @@ class TestCodexLaunch:
         assert os.environ["UG_CODEX_SMART_ROUTER_RECIPE"] == "task_v3"
         assert os.environ["UG_CODEX_REQUEST_TAGS"] == tags
 
+    def test_launch_overlay_adds_isaac_launch_tags(self, monkeypatch):
+        # A locked requirements.toml provider sends only UG_CODEX_REQUEST_TAGS, so Isaac's
+        # per-launch attribution must reach that variable.
+        monkeypatch.setenv(
+            "ISAAC_REQUEST_TAG_EXTRAS",
+            json.dumps({"isaac_launch_id": "launch-1", "source": "isaac-omni"}),
+        )
+        headers = {codex.AI_GATEWAY_REQUEST_TAGS_HEADER: '{"source": "isaac-cli"}'}
+        monkeypatch.setattr(
+            codex,
+            "render_overlay",
+            lambda *a, **k: {"model_providers": {"Databricks": {"http_headers": headers}}},
+        )
+
+        codex._render_launch_overlay(WS)
+
+        assert json.loads(os.environ["UG_CODEX_REQUEST_TAGS"]) == {
+            "source": "isaac-omni",
+            "isaac_launch_id": "launch-1",
+        }
+
     def test_sets_oauth_token(self, tmp_path, monkeypatch):
         monkeypatch.delenv("OAUTH_TOKEN", raising=False)
         launches = self._patch(tmp_path, monkeypatch)

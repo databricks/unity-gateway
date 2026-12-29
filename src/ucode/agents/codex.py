@@ -160,7 +160,11 @@ from .codex_catalog import (
     prepare_codex_catalog,
     validate_codex_catalog,
 )
-from .request_tags import request_tags_header_value
+from .request_tags import (
+    ISAAC_REQUEST_TAG_EXTRAS_ENV_VAR,
+    request_tags_header_value,
+    with_isaac_launch_tags,
+)
 
 CODEX_CONFIG_DIR = Path.home() / ".codex"
 CODEX_PROFILE_NAME = "ucode"
@@ -2317,6 +2321,9 @@ def _export_launch_routing_headers(config: dict) -> None:
     headers = _managed_provider_headers(config) or {}
     for header, name in _LAUNCH_ROUTING_HEADER_ENV_VARS.items():
         value = headers.get(header)
+        if header == AI_GATEWAY_REQUEST_TAGS_HEADER and isinstance(value, str) and value:
+            # The locked provider sends only this variable, so Isaac's launch tags join it here.
+            value = with_isaac_launch_tags(value, os.environ.get(ISAAC_REQUEST_TAG_EXTRAS_ENV_VAR))
         if isinstance(value, str) and value:
             os.environ[name] = value
         else:
