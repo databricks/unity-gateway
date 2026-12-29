@@ -1330,6 +1330,9 @@ class TestPiLaunch:
         for model in e2e_state.get("gemini_models") or []:
             if not _model_is_skipped(model, "pi"):
                 out.append(("gemini", model))
+        for model in e2e_state.get("oss_models") or []:
+            if not _model_is_skipped(model, "pi"):
+                out.append(("oss", model))
         return out
 
     def test_incompatible_models_are_skipped(self):
@@ -1338,11 +1341,13 @@ class TestPiLaunch:
                 "databricks-gpt-5-3-codex",
                 "databricks-gpt-6-luna",
                 "databricks-gpt-5-4",
-            ]
+            ],
+            "oss_models": ["system.ai.glm-5-4"],
         }
         assert self._all_models(state) == [
             ("codex", "databricks-gpt-6-luna"),
             ("codex", "databricks-gpt-5-4"),
+            ("oss", "system.ai.glm-5-4"),
         ]
 
     def test_launch_pi_per_model(

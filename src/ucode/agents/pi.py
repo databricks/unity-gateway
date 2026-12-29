@@ -72,6 +72,7 @@ from ucode.databricks import (
     is_agent_model,
     list_model_service_entries,
     model_token_limits,
+    older_claude_models,
 )
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import mark_tool_managed, save_state
@@ -120,6 +121,9 @@ _CHAT_API_TYPES = _RESPONSES_API_TYPES | {
     API_GEMINI_GENERATE_CONTENT,
     API_MLFLOW_CHAT_COMPLETIONS,
 }
+
+# The oldest Claude version Pi's model picker lists. `--model` accepts older ones by name.
+_OLDEST_LISTED_CLAUDE_VERSION = (4, 5)
 
 # Old provider names earlier ucode versions wrote; cleaned up on each write so
 # users don't end up with stale entries pointing at routes that 400.
@@ -198,7 +202,7 @@ def render_overlay(
     if gateway_url:
         ua_headers.update(workspace_headers(gateway_url))
 
-    claude_ids = sorted(set(claude_models.values()))
+    claude_ids = list(dict.fromkeys(claude_models.values()))
     if claude_ids:
         providers["databricks-claude"] = {
             "baseUrl": pi_base_urls["claude"],
@@ -361,6 +365,15 @@ def write_tool_config(
         [*(state.get("codex_models") or []), *(state.get("oss_models") or [])],
         state.get("gemini_models") or [],
     )
+    if claude_models and managed_families is None:
+        # `--skip-preflight` fetches no listing, so it adds none rather than slow the launch down.
+        live = cached_model_service_entries(state["workspace"], token) or []
+        older = older_claude_models(
+            claude_models.values(),
+            [entry.id for entry in live],
+            oldest=_OLDEST_LISTED_CLAUDE_VERSION,
+        )
+        claude_models = {**claude_models, **dict(zip(older, older, strict=True))}
     chat_models: list[str] = []
     # Pi accepts a thinking level after the model, as in `model:high`.
     named = re.sub(r":[a-z]+$", "", named_model or "")
