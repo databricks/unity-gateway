@@ -6855,7 +6855,7 @@ def test_revision_off_router_503_keeps_main_fallback(monkeypatch, tmp_path, capl
 
 @pytest.mark.parametrize("audit_decision", [False, True])
 @pytest.mark.parametrize("late_pin", [False, True])
-def test_revision_slow_post_pick_is_denied_without_late_audit(
+def test_revision_slow_post_pick_is_denied_with_marked_audit(
     monkeypatch, tmp_path, audit_decision, late_pin
 ):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
@@ -6879,8 +6879,14 @@ def test_revision_slow_post_pick_is_denied_without_late_audit(
         deadline=time.monotonic() + 0.05,
     )
     assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON, "gate": "fail_closed"}
-    assert not decisions.exists()
-    assert session_log.read_decisions("claude", "slow") == []
+    rows = session_log.read_decisions("claude", "slow")
+    if audit_decision:
+        # The paid router call stays in the audit, marked as discarded.
+        records = [json.loads(row) for row in decisions.read_text().splitlines()]
+        assert len(records) == 1 and records[0]["rationale"].startswith("(discarded:")
+        assert len(rows) == 1 and rows[0]["rationale"].startswith("(discarded:")
+    else:
+        assert not decisions.exists() and rows == []
 
 
 @pytest.mark.parametrize("revision", ["", config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3])
@@ -7128,7 +7134,7 @@ def test_revision_route_validation_output_is_unchanged(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("phase", ["attachments", "selection"])
 @pytest.mark.parametrize("audit_decision", [False, True])
-def test_revision_timeout_keeps_spawn_without_late_audit(
+def test_revision_timeout_keeps_spawn_with_marked_audit(
     monkeypatch, tmp_path, phase, audit_decision
 ):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
@@ -7150,7 +7156,11 @@ def test_revision_timeout_keeps_spawn_without_late_audit(
     finally:
         release.set()
     assert result is None
-    assert record is None and rows == []
+    if audit_decision:
+        assert record is not None and record["rationale"].startswith("(discarded:")
+        assert len(rows) == 1 and rows[0]["rationale"].startswith("(discarded:")
+    else:
+        assert record is None and rows == []
 
 
 @pytest.mark.parametrize("slow", [False, True])
