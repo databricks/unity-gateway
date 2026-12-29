@@ -1178,3 +1178,44 @@ def test_a_provider_services_list_is_not_sorted_by_model_name(tool, key):
         "deepseek.v3.2",
         f"{service}.us.anthropic.claude-sonnet-5-5",
     ]
+
+
+@pytest.mark.parametrize("tool", ["opencode", "kilo"])
+def test_a_provider_services_list_of_only_unknown_models_is_kept(tool):
+    service = "main.default.bedrock"
+    managed = {
+        "enabled_agents": {
+            tool: {
+                "model_config": {"model_provider_service": service, "sources": ["deepseek.v3.2"]}
+            }
+        }
+    }
+
+    lists = opencode_family_provider_allow_lists(managed, tool)
+
+    assert lists == {
+        "databricks-anthropic": ["deepseek.v3.2"],
+        "databricks-google": ["deepseek.v3.2"],
+        "databricks-oss": ["deepseek.v3.2"],
+        "databricks-openai": ["deepseek.v3.2"],
+        "databricks-grok": ["deepseek.v3.2"],
+    }
+    assert managed_unservable_models(managed, tool) == []
+    assert managed_state_overrides(managed, tool)[f"{tool}_static_models"] == ["deepseek.v3.2"]
+
+
+@pytest.mark.parametrize("tool", ["opencode", "kilo"])
+def test_a_provider_services_whole_service_entry_sets_no_allow_list(tool):
+    service = "main.default.bedrock"
+    managed = {
+        "enabled_agents": {
+            tool: {
+                "model_config": {
+                    "model_provider_service": service,
+                    "sources": [f"{service}.*", "deepseek.v3.2"],
+                }
+            }
+        }
+    }
+
+    assert opencode_family_provider_allow_lists(managed, tool) is None

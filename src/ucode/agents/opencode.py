@@ -192,7 +192,7 @@ def default_model(state: dict) -> str | None:
 def _configure_launch(
     state: dict, model: str | None = None, provider_models: ProviderModels | None = None
 ) -> str:
-    model = provider_models.start if provider_models else model or default_model(state)
+    model = model or (provider_models.start if provider_models else default_model(state))
     if not model:
         raise RuntimeError("No OpenCode model is configured.")
     _, token = write_tool_config(state, model, provider_models=provider_models)
