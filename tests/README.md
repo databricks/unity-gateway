@@ -1,5 +1,9 @@
 # Test suites and user journeys
 
+`test_compact_codex_hook.py` exercises the opt-in compact Codex prompt hook, its byte
+budget, owner contract, routing instructions, v3 capabilities and unchanged other revisions.
+It uses a controlled routing decision, not live Codex inference.
+
 `test_codex_desktop_routing.py` covers bare and user configure, published global
 setup with a fresh employee home, workspace opt-in, hook identity and approval,
 policy withdrawal, opt-out, revert, subagent model selection, and recovery from a missing legacy Desktop catalog with valid user or system fallback. It uses isolated settings
