@@ -37,7 +37,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, discardFeedbackTargetUnlessManualReportActive, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult, SESSION_CHANGED_MESSAGE } from './isaac-feedback.ts';
-import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
+import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled, readControls } from './routing-state.ts';
 import { registerSmartRouterDebug } from './smart-router-debug.ts';
 import {
   AUTO_RETRY_HINT,
@@ -413,7 +413,12 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (sessionFile) {
     try {
-      const overrides = JSON.parse(await $.fs.read(sessionFile));
+      const overrides = await readControls({
+        launchFile: sessionFile,
+        directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
+        sessionId: () => $.session.id(),
+        read: (path: string) => $.fs.read(path),
+      });
       for (const key of ROUTING_CONTROL_KEYS) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }
@@ -508,6 +513,11 @@ async function sessionControlPython($: EngineInterface): Promise<string> {
   return python;
 }
 
+// The child names this session's controls file from the id in its environment.
+async function sessionIdEnvironment($: EngineInterface): Promise<Record<string, string>> {
+  try { return { CLAUDE_CODE_SESSION_ID: await $.session.id() }; } catch { return {}; }
+}
+
 // Python serializes session-control writes across the native and CLI entry points.
 async function writeSessionControls(
   $: EngineInterface,
@@ -517,9 +527,12 @@ async function writeSessionControls(
 ): Promise<RoutingControlResult> {
   const python = await sessionControlPython($);
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
-  const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
-  const env = syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK:'0'} : undefined;
-  const result = await $.process.run(args, env ? {env} : undefined);
+  const args = [python, '-P', '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
+  const env = {
+    ...await sessionIdEnvironment($),
+    ...(syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK: '0'} : {}),
+  };
+  const result = await $.process.run(args, {env});
   if (result.exitCode !== 0) {
     throw new Error(`Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`);
   }
@@ -528,7 +541,10 @@ async function writeSessionControls(
 
 async function writeNativeOffControls($: EngineInterface): Promise<RoutingControlResult> {
   const python = await sessionControlPython($);
-  const result = await $.process.run([python, '-m', SESSION_ENV_MODULE, DISABLE_ROUTING_FLAG], { timeoutMs: 30000 });
+  const result = await $.process.run([python, '-P', '-m', SESSION_ENV_MODULE, DISABLE_ROUTING_FLAG], {
+    timeoutMs: 30000,
+    env: await sessionIdEnvironment($),
+  });
   let reply: { changed?: unknown; error?: unknown } | undefined;
   try { reply = JSON.parse(result.stdout?.trim().split('\n').pop() ?? ''); } catch {}
   if (result.exitCode !== 0) {
@@ -1868,7 +1884,7 @@ const str = (value: unknown): string | null => (typeof value === 'string' && val
 // Set from the launch's plugin options by register.
 const SAVINGS_PANE = 'smart-routing-usage';
 // Space for header/footer sections and wrapped model rows; native scrolls overflow.
-const USAGE_PANE_FIXED_ROWS = 17;
+const USAGE_PANE_FIXED_ROWS = 18;
 const USAGE_PANE_MODEL_ROWS = 3;
 const USAGE_PANE_MAX_ROWS = 40;
 let savingsPublicationTtlMs = 0;
@@ -2415,7 +2431,7 @@ async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker, sel
         await lookup;
         if (expired || !captured?.model || !captured.python || !captured.enabled) return;
         const result = await $.process.run(
-          [captured.python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', captured.model],
+          [captured.python, '-P', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', captured.model],
           { stdin: JSON.stringify({ session_id: sessionId }), timeoutMs: ROOT_PUBLICATION_TIMEOUT_MS },
         );
         if (result.exitCode !== 0) $.ui.log('Smart Router could not record the orchestrator root model.');
@@ -2550,13 +2566,30 @@ function renderUsageModels(ui: SavingsUi, usage: UsageSummary) {
   ] });
 }
 
+const USAGE_LINK_LABEL = 'Full session breakdown';
+const USAGE_LINK_NOTE = '(updates within 5m)';
+
+// The dashboard lags the session, so its link only ever adds to the local report.
+async function usageLinkUrl($: EngineInterface, options: PluginOptions): Promise<string | undefined> {
+  const baseUrl = str(options.SMART_ROUTER_USAGE_BASE_URL);
+  if (!baseUrl?.startsWith('https://')) return undefined;
+  try {
+    const sessionId = await $.session.id();
+    return sessionId ? `${baseUrl.replace(/\/+$/, '')}/sessions/${sessionId}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | undefined, rootPublication: RootPublicationState): void {
   // Handle usage before the routing controls, including when savings is disabled.
   // Claude's native /usage command remains unchanged.
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
     if (e.args.trim().toLowerCase() !== 'usage') return next(e);
+    const url = await usageLinkUrl($, options);
+    const withLink = (text: string) => ({ text: url ? `${text}\n\n${USAGE_LINK_LABEL} ${USAGE_LINK_NOTE}: ${url}` : text });
     if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') {
-      return { text: 'Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.' };
+      return withLink('Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.');
     }
     let attemptedPane = false;
     try {
@@ -2592,7 +2625,7 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
     const reason = attemptedPane
       ? 'The Smart Routing usage panel could not be opened.'
       : 'A Smart Routing usage estimate is not available yet.';
-    return { text: `${reason} Use /usage for Claude usage and limits.` };
+    return withLink(`${reason} Use /usage for Claude usage and limits.`);
   });
 
   // Native confirmations retain switches away and back between model requests.
@@ -2679,7 +2712,8 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
     const current = currentSavingsEstimate();
     const usage = current?.usage;
     const ui = $.ui.resolve(e);
-    const { Box, Text, Button } = ui;
+    const { Box, Text, Button, Link } = ui;
+    const link = await usageLinkUrl($, options);
     // A close can be denied or a toggle can finish during the native context read.
     if (!savingsSessionActive || !savingsActive) return Box({ children: [] });
     const columns = Number.isFinite(e.props.bodyColumns) ? e.props.bodyColumns : 80;
@@ -2699,6 +2733,13 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
           },
         }),
       ] }),
+      // Above the requests table, as in the Codex and Desktop reports; print the URL itself since
+      // many terminals render OSC 8 links as plain text.
+      ...(link ? [Text({ children: [
+        Text({ bold: true, children: [`${USAGE_LINK_LABEL} `] }),
+        Text({ dimColor: true, children: [`${USAGE_LINK_NOTE}: `] }),
+        Link({ href: link, children: [Text({ color: 'cyan', children: [link] })] }),
+      ] })] : []),
       ...(usage ? [renderUsageRequests(ui, usage, columns, now), renderUsageModels(ui, usage)] : []),
     ] });
   });

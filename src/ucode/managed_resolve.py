@@ -42,16 +42,17 @@ _CLAUDE_FAMILY_SLOTS = {
     "default_fable_model": "fable",
 }
 
-# Agents whose workspace model list is bucketed by provider (see `_bucket_by_provider`).
+# Agents whose workspace model list is bucketed by provider (see `bucket_by_provider`).
 PROVIDER_BUCKET_TOOLS = ("opencode", "kilo")
 
-# The provider bucket each `_bucket_by_provider` key lands in, and the Kilo/OpenCode provider id
+# The provider bucket each `bucket_by_provider` key lands in, and the Kilo/OpenCode provider id
 # ug writes for it.
 _BUCKET_PROVIDER_IDS = {
     "anthropic": "databricks-anthropic",
     "gemini": "databricks-google",
     "oss": "databricks-oss",
     "openai": "databricks-openai",
+    "grok": "databricks-grok",
 }
 
 # Agents whose writers support the per-agent managed OTLP tracing flag.
@@ -137,7 +138,7 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
             # nothing buckets: an empty dict would replace the developer's own models, leaving the
             # agent with none at all. The machine-wide allow-list still denies those models
             # (see `opencode_family_provider_allow_lists`).
-            buckets = _bucket_by_provider(models)
+            buckets = bucket_by_provider(models)
             if buckets:
                 overrides["opencode_models"] = buckets
         else:
@@ -192,7 +193,7 @@ def opencode_family_provider_allow_lists(managed: dict, tool: str) -> dict[str, 
     models = _manifest_models(managed, tool)
     if not isinstance(models, list):
         return None
-    buckets = _bucket_by_provider(models)
+    buckets = bucket_by_provider(models)
     return {
         provider_id: buckets.get(bucket, []) for bucket, provider_id in _BUCKET_PROVIDER_IDS.items()
     }
@@ -208,32 +209,34 @@ def opencode_provider_allow_lists(managed: dict) -> dict[str, list[str]] | None:
     return opencode_family_provider_allow_lists(managed, "opencode")
 
 
-def managed_unservable_models(managed: dict, tool: str) -> list[str]:
+def managed_unservable_models(managed: dict, tool: str, *, state: dict | None = None) -> list[str]:
     """The models the manifest names for ``tool`` when it has no provider to serve any of them.
 
     Only non-empty when *every* named model is unservable, which is when the translation yields
     nothing, so the caller can say why the admin's list had no effect. opencode and kilo leave out
-    gpt-oss and pi has no OSS provider, so each can be handed a valid model FQN it cannot route,
-    and copilot serves only Claude and GPT. For Kilo and OpenCode the developer's own Databricks
+    gpt-oss and pi takes only the families ug recognizes, so each can be handed a valid model FQN it
+    cannot route, and copilot leaves some models out unless discovery, saved in ``state``, found
+    them usable. For Kilo and OpenCode the developer's own Databricks
     models are then denied by the machine-wide allow-list when installed, not left usable.
     """
     if tool == "copilot":
-        from ucode.agents.copilot import classify_copilot_model
+        from ucode.agents.copilot import build_copilot_catalog, discovered_models
 
         listed = managed_static_models(managed, tool) or []
-        return [] if any(classify_copilot_model(m) for m in listed) else listed
+        usable = build_copilot_catalog(listed, listed=discovered_models(state or {}))
+        return [] if usable else listed
     if tool not in ("opencode", "kilo", "pi"):
         return []
     models = _manifest_models(managed, tool)
     if not isinstance(models, list):
         return []
     servable = (
-        _bucket_by_provider(models)
+        bucket_by_provider(models)
         if tool in ("opencode", "kilo")
         else [
             m
             for m in models
-            if classify_model_family(m) in (*ANTHROPIC_FAMILIES, "codex", "gemini")
+            if classify_model_family(m) in (*ANTHROPIC_FAMILIES, "codex", "gemini", "oss")
         ]
     )
     return [] if servable else models
@@ -263,16 +266,18 @@ def _manifest_models(managed: dict, tool: str) -> dict | list | None:
     return None
 
 
-def _bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
+def bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
     """Group model FQNs into OpenCode's provider buckets, mirroring how discovery builds them.
 
     Discovery derives these from the per-family lists (claude -> anthropic, gemini/oss as-is, and
     codex -> openai through `opencode_family.openai_models`), so the same family classification
-    recovers them from a flat manifest list. `openai` goes last, as in discovery. Models whose
+    recovers them from a flat manifest list. `openai` then `grok` go last, as in discovery. Models whose
     family can't be identified are dropped.
     """
     buckets: dict[str, list[str]] = {}
     codex: list[str] = []
+    extra_oss: list[str] = []
+    grok: list[str] = []
     for model in models:
         family = classify_model_family(model)
         if family in ANTHROPIC_FAMILIES:
@@ -281,8 +286,17 @@ def _bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
             buckets.setdefault(family, []).append(model)
         elif family == "codex":
             codex.append(model)
+        elif opencode_family.is_extra_oss_model(model):
+            extra_oss.append(model)
+        elif opencode_family.is_grok_model(model):
+            grok.append(model)
+    if extra_oss:
+        # After the others, as in discovery, so an admin's existing default doesn't change.
+        buckets.setdefault("oss", []).extend(extra_oss)
     if openai := opencode_family.openai_models(codex):
         buckets["openai"] = openai
+    if grok:
+        buckets["grok"] = grok
     return buckets
 
 
@@ -328,7 +342,7 @@ def managed_supplies_models(managed: dict | None, tool: str) -> bool:
     if _str(model_config.get("model_provider_service")) or _str(model_config.get("default_model")):
         return True
     listed = _manifest_models(managed or {}, tool) if tool in PROVIDER_BUCKET_TOOLS else None
-    if isinstance(listed, list) and _bucket_by_provider(listed):
+    if isinstance(listed, list) and bucket_by_provider(listed):
         # A list that buckets into at least one provider is complete for OpenCode and Kilo.
         return True
     models = model_config.get("models")
@@ -505,6 +519,14 @@ def resolve_state(managed: dict, state: dict, tool: str) -> dict:
         if value != state.get(key):
             overlay[key] = state.get(key)
             resolved[key] = value
+    if tool in PROVIDER_BUCKET_TOOLS and managed_unservable_models(managed, tool):
+        # The developer's own models stay in state here, and only the machine-wide allow-list hides
+        # them. One installed before `databricks-grok` existed doesn't cover that provider, so drop
+        # its models rather than let them through.
+        own = _as_dict(resolved.get("opencode_models"))
+        if "grok" in own:
+            overlay["opencode_models"] = state.get("opencode_models")
+            resolved["opencode_models"] = {k: v for k, v in own.items() if k != "grok"}
     provider = managed_provider_service(managed, tool)
     if provider:
         providers = dict(_as_dict(state.get("provider_services")))

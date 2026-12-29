@@ -341,6 +341,46 @@ for (const scenario of ['full history', 'retired session', 'clock never settles'
   });
 }
 
+const sessionLink = 'https://savings.example/sessions/session';
+const linkLine = `Full session breakdown (updates within 5m): ${sessionLink}`;
+
+for (const [base, link] of [['https://savings.example/', sessionLink], ['http://savings.example', undefined]] as const) {
+  test(`/smart-router usage pane shows the session link only for an https base: ${base}`, {
+    options: { ...options, SMART_ROUTER_USAGE_BASE_URL: base },
+  }, async ($, on) => {
+    const { state, row } = await savingsFixture($, on);
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+    expect(state.openedPanes).toBe(1);
+    const pane = JSON.stringify(await row.drawn());
+    expect(pane).toContain('Actual estimated cost:');
+    if (link) for (const text of [link, 'Full session breakdown', 'updates within 5m']) expect(pane).toContain(text);
+    if (link) {
+      expect(pane.indexOf('Actual estimated cost:')).toBeLessThan(pane.indexOf(link));
+      expect(pane.indexOf(link)).toBeLessThan(pane.indexOf('Requests (completed'));
+    }
+    else expect(pane).not.toContain('Full session breakdown');
+  });
+}
+
+test('/smart-router usage adds the session link line to its text replies', {
+  options: { ...options, ENABLE_SMART_ROUTING_SAVINGS: '0', SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' },
+}, async ($, on) => {
+  on('session.id', () => ({ value: 'session' }));
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({
+    text: `Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.\n\n${linkLine}`,
+  });
+});
+
+test('/smart-router usage adds the session link line when the pane cannot open', {
+  options: { ...options, SMART_ROUTER_USAGE_BASE_URL: 'https://savings.example/' },
+}, async ($, on) => {
+  const { state } = await savingsFixture($, on);
+  state.placePane = false;
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({
+    text: `The Smart Routing usage panel could not be opened. Use /usage for Claude usage and limits.\n\n${linkLine}`,
+  });
+});
+
 test('/smart-router usage opens before the first task and updates after it completes', { options }, async ($, on) => {
   const { state, clock, row, env } = await savingsFixture($, on, {
     usageFile: 'missing', expectEstimate: false,
@@ -441,12 +481,22 @@ test('request history stays bounded across resume without reducing totals, and c
   expect(state.usage.requests[199].entry.agent).toBe('main');
   expect(state.usage.request_history_complete).toBe(false);
   expect(state.usage.entries.find((item: any) => item.agent === 'child').usage.output_tokens).toBe(200);
+  const inputTokens = (entries: any[]) => entries.reduce((sum: number, item: any) => sum + item.usage.input_tokens, 0);
+  // The stored child total plus the new main request.
+  expect(inputTokens(state.usage.entries)).toBe(201);
   const saved = files.get(`${options.savings_usage_dir}/session.json`);
   await $.session.end({ reason: 'resume', sessionId: state.sessionId });
   await $.prompt.submit({ text: 'resume' });
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
   expect(state.usage.requests).toEqual(JSON.parse(saved!).requests);
+  expect(inputTokens(JSON.parse(saved!).entries)).toBe(201);
+  // A request after the resume adds to the saved total rather than replacing it.
+  await $.turn.step({ turnId: 'resumed', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(inputTokens(state.usage.entries)).toBe(202);
+  expect(inputTokens(JSON.parse(files.get(`${options.savings_usage_dir}/session.json`)!).entries)).toBe(202);
   await $.session.end({ reason: 'clear', sessionId: state.sessionId });
   state.sessionId = 'new-session';
   await $.prompt.submit({ text: 'new task' });

@@ -5,7 +5,8 @@
 // is still animating in reports a moving frame and a mid-flight click misses it. The app's web
 // controls accept AXPress without acting on it (run 45506553887: the first onboarding screen
 // stayed up after successful presses), so the mouse click is the click. `press PID ROLE LABEL`
-// performs AXPress on the first match instead, for the controls that act on it.
+// performs AXPress on the first match instead, for the controls that act on it. `reveal PID
+// BUNDLE` activates the app and has LaunchServices reopen BUNDLE, which must resolve to PID.
 import AppKit
 
 let labels = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]
@@ -75,8 +76,15 @@ func sizeValue(_ element: AXUIElement, _ name: String) -> (size: CGSize, error: 
     return (size, error == .success ? .failure : error)
 }
 
+// The openApplication completion runs on another queue.
+final class OpenResult: @unchecked Sendable {
+    var application: NSRunningApplication?
+    var error: Error?
+    let done = DispatchSemaphore(value: 0)
+}
+
 let arguments = CommandLine.arguments
-guard arguments.count >= 3, let pid = pid_t(arguments[2]) else { fatalError("usage: tree|click|press PID [ROLE LABEL [WAIT]]") }
+guard arguments.count >= 3, let pid = pid_t(arguments[2]) else { fatalError("usage: tree|click|press|reveal PID [ROLE LABEL [WAIT] | BUNDLE]") }
 if arguments[1] == "tree" {
     // WindowServer counts distinguish a missing window from an incomplete AX tree, without titles.
     let running = NSRunningApplication(processIdentifier: pid)
@@ -169,6 +177,29 @@ case "click" where arguments.count == 5 || arguments.count == 6:
         }
         usleep(250_000)
     }
+case "reveal" where arguments.count == 4:
+    guard let running = NSRunningApplication(processIdentifier: pid) else { fatalError("PID \(pid) is not a running application") }
+    let activated = running.activate()
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.activates = true
+    let result = OpenResult()
+    NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: arguments[3]), configuration: configuration) { application, error in
+        result.application = application
+        result.error = error
+        result.done.signal()
+    }
+    guard result.done.wait(timeout: .now() + 30) == .success else { fatalError("Reopen of PID \(pid) timed out") }
+    if let other = result.application, other.processIdentifier != pid {
+        // The original process's teardown would leave this one running, so confirm it exits.
+        let other = other.processIdentifier
+        kill(other, SIGKILL)
+        let stop = Date().addingTimeInterval(10)
+        while kill(other, 0) == 0 && Date() < stop { usleep(100_000) }
+        let state = kill(other, 0) == 0 ? "still running" : "killed"
+        fatalError("Reopen started a second instance, PID \(other), \(state)")
+    }
+    if let error = result.error { fatalError("Reopen of PID \(pid) failed: \(error)") }
+    report("revealed PID \(pid), activated \(activated)")
 default:
-    fatalError("usage: tree|click|press PID [ROLE LABEL [WAIT]]")
+    fatalError("usage: tree|click|press|reveal PID [ROLE LABEL [WAIT] | BUNDLE]")
 }

@@ -1673,8 +1673,11 @@ class TestConfigureToolUserScope:
         ],
     )
     def test_kilo_machine_config_blocks_user_scope_only_over_gateway_keys(
-        self, machine_config, blocks
+        self, machine_config, blocks, tmp_path, monkeypatch
     ):
+        monkeypatch.setattr(
+            managed_files.system_cross_os, "windows_program_data_dir", lambda: tmp_path
+        )
         path = managed_files.kilo_system_config_path()
         assert path is not None
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1699,8 +1702,11 @@ class TestConfigureToolUserScope:
         ],
     )
     def test_opencode_machine_config_blocks_user_scope_only_over_gateway_keys(
-        self, machine_config, blocks
+        self, machine_config, blocks, tmp_path, monkeypatch
     ):
+        monkeypatch.setattr(
+            managed_files.system_cross_os, "windows_program_data_dir", lambda: tmp_path
+        )
         path = managed_files.opencode_system_config_path()
         assert path is not None
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1917,7 +1923,7 @@ class TestAntigravityDispatch:
     def test_old_off_path_install_is_caught_and_upgraded_in_place(self, monkeypatch):
         # `~/.local/bin` is not on PATH: probing bare `agy` would read "unknown" and pass.
         installed = "/home/u/.local/bin/agy"
-        versions = iter(["1.2.14", "1.4.9"])
+        versions = iter(["1.6.1", "1.6.4"])
         probed = []
         monkeypatch.setattr(agents_mod.shutil, "which", lambda b: None)
         monkeypatch.setattr(agents_mod.antigravity, "resolve_binary", lambda: installed)
@@ -1960,3 +1966,20 @@ class TestAntigravityDispatch:
 
         with pytest.raises(RuntimeError, match="antigravity.google/cli/install.sh"):
             agents_mod.ensure_tool_binary_available("antigravity")
+
+
+class TestCopilotSeatRelayWarning:
+    def test_failed_provider_lookup_with_stray_closing_tag_is_skipped_with_its_text(
+        self, monkeypatch, capsys
+    ):
+        # Brackets in the lookup error must not turn a skipped relay into a failed launch.
+        def lookup_fails(state, provider_service, **kwargs):
+            raise RuntimeError("HTTP 500 [/x]")
+
+        monkeypatch.setattr(agents_mod.copilot, "uses_seat_relay", lookup_fails)
+
+        agents_mod.configure_copilot_seat_relay({}, provider="main.default.copilot")
+
+        out = capsys.readouterr().out
+        assert "Skipped ug's GitHub Copilot seat relay" in out
+        assert "HTTP 500 [/x]" in out

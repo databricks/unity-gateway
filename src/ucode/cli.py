@@ -49,6 +49,7 @@ from ucode.agents import (
     normalize_tool,
     note_user_scope_over_managed_config,
     opencode_family,
+    prepare_config_reverts,
     refuse_user_scope_over_managed_files,
     request_skip_agent_installs,
     request_vscode_code,
@@ -115,6 +116,7 @@ from ucode.databricks import (
     find_profile_name_for_workspace,
     get_databricks_token,
     install_databricks_cli,
+    is_agent_model,
     is_model_provider_feature_unavailable,
     list_anthropic_model_catalog,
     list_profile_entries,
@@ -253,6 +255,7 @@ from ucode.smart_routing.claude_hooks import (
     ROUTE_VALIDATION_MOD_EVENT,
 )
 from ucode.smart_routing.session_env import (
+    adopt_hook_session,
     effective_environment,
     session_env_path,
     set_session_environment,
@@ -332,7 +335,7 @@ _DISCOVERY_CONSUMERS: dict[str, tuple[str, ...]] = {
     "claude": ("claude", "opencode", "kilo", "copilot", "pi"),
     "codex": ("codex", "opencode", "kilo", "copilot", "pi"),
     "gemini": ("gemini", "opencode", "kilo", "pi", "antigravity"),
-    "oss": ("opencode", "kilo"),
+    "oss": ("opencode", "kilo", "pi"),
 }
 
 
@@ -688,6 +691,12 @@ def _fetch_and_save_web_search_model(state: dict) -> None:
     save_state(state)
 
 
+def _listed_agent_models(workspace: str, token: str) -> list[str]:
+    """The ids from this credential's cached model listing that a coding agent can use."""
+    entries = cached_model_service_entries(workspace, token) or []
+    return [entry.id for entry in entries if is_agent_model(entry.id)]
+
+
 def configure_shared_state(
     workspace: str,
     profile: str | None = None,
@@ -800,11 +809,14 @@ def configure_shared_state(
         state.pop(SELF_MANAGED_AGENTS_KEY, None)
     if previous_key != key:
         dest_block = load_full_state().get("workspaces", {}).get(key, {})
-        dest_catalog = dest_block.get(copilot_agent.CATALOG_STATE_KEY)
-        if dest_catalog:
-            state[copilot_agent.CATALOG_STATE_KEY] = dest_catalog
-        else:
-            state.pop(copilot_agent.CATALOG_STATE_KEY, None)
+        for catalog_key in (
+            copilot_agent.CATALOG_STATE_KEY,
+            antigravity_agent.LISTED_MODELS_STATE_KEY,
+        ):
+            if dest_catalog := dest_block.get(catalog_key):
+                state[catalog_key] = dest_catalog
+            else:
+                state.pop(catalog_key, None)
     if profile:
         state["profile"] = profile
     else:
@@ -994,8 +1006,11 @@ def configure_shared_state(
     )
     # Codex smart routing can select OSS models such as GLM, so a Codex-only
     # configure must persist that discovered family too.
-    want_oss = fetch_all or "opencode" in tools or "kilo" in tools or "codex" in tools
+    want_oss = (
+        fetch_all or "opencode" in tools or "kilo" in tools or "codex" in tools or "pi" in tools
+    )
     want_copilot = fetch_all or "copilot" in tools
+    want_antigravity = fetch_all or "antigravity" in tools
 
     claude_reason: str | None = None
     gemini_reason: str | None = None
@@ -1047,8 +1062,9 @@ def configure_shared_state(
                     list_anthropic_model_catalog(workspace, token),
                 )
                 copilot_reason = ms_reason or claude_reason or codex_reason
+        listed_models = _listed_agent_models(workspace, token)
         opencode_models = opencode_family.discovered_models(
-            claude_models, codex_models, gemini_models, oss_models
+            claude_models, codex_models, gemini_models, oss_models, listed_models
         )
 
     if skip_model_discovery:
@@ -1070,11 +1086,21 @@ def configure_shared_state(
                 state["web_search_model"] = web_search_model
         if want_oss:
             state["oss_models"] = oss_models
+        listed = cached_model_service_entries(workspace, token) if want_antigravity else None
+        if listed is not None:
+            state[antigravity_agent.LISTED_MODELS_STATE_KEY] = (
+                antigravity_agent.listed_models_state(listed)
+            )
+        elif want_antigravity and state.get(antigravity_agent.LISTED_MODELS_STATE_KEY):
+            print_warning(
+                f"Antigravity model discovery failed ({escape(str(ms_reason))}); "
+                "using the non-Gemini models found last time."
+            )
         if want_copilot and copilot_models is not None:
             state[copilot_agent.CATALOG_STATE_KEY] = copilot_agent.catalog_state(copilot_models)
         elif want_copilot and state.get(copilot_agent.CATALOG_STATE_KEY):
             print_warning(
-                f"Copilot model discovery failed ({copilot_reason}); "
+                f"Copilot model discovery failed ({escape(str(copilot_reason))}); "
                 "using the models found last time."
             )
         if fetch_all or "opencode" in tools or "kilo" in tools:
@@ -2181,7 +2207,7 @@ def _warn_unservable_managed_models(tool: str, unservable: list[str]) -> None:
         print_warning(
             f"Your workspace's managed config lists no {display}-servable models "
             f"({listed}); {display}'s machine-wide allow-list isn't installed on this machine, so "
-            "your discovered models stay available."
+            "your discovered models stay available, except Grok."
         )
 
 
@@ -2199,12 +2225,15 @@ def _status_models(tool: str, state: dict) -> list[str]:
     elif tool in ("claude", "codex", "gemini"):
         models = _model_values(state.get(f"{tool}_models"))
     elif tool == "antigravity":
-        models = list(antigravity_agent.model_catalog(state).values())
+        # `--provider` launches offer only the service's Gemini models.
+        chat = [] if get_provider_service(state, tool) else antigravity_agent.chat_models(state)
+        models = [*antigravity_agent.model_catalog(state).values(), *chat]
     elif tool == "pi":
         models = _model_values(state.get("pi_models")) or (
             _model_values(state.get("claude_models"))
             + _model_values(state.get("codex_models"))
             + _model_values(state.get("gemini_models"))
+            + _model_values(state.get("oss_models"))
         )
     else:
         models = []
@@ -2217,13 +2246,14 @@ def _status_default_model(tool: str, state: dict, models: list[str]) -> str | No
     explicit = state.get(f"{tool}_default_model")
     if isinstance(explicit, str) and explicit:
         return explicit
+    if tool == "antigravity":
+        # A launch starts on Gemini; the list also holds the models `--model` can pick.
+        if get_provider_service(state, tool):
+            return antigravity_agent.persisted_provider_model(state)
+        return antigravity_agent.default_model(state)
     # Claude and Codex deliberately leave the starting model to the agent unless a managed
     # config pins one. The other clients write the first resolved model into their ug config.
-    return (
-        models[0]
-        if models and tool in ("gemini", "opencode", "kilo", "pi", "antigravity")
-        else None
-    )
+    return models[0] if models and tool in ("gemini", "opencode", "kilo", "pi") else None
 
 
 def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
@@ -2264,7 +2294,11 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
     live["gemini_models"] = gemini_models
     live["oss_models"] = oss_models
     live["opencode_models"] = opencode_family.discovered_models(
-        claude_models, codex_models, gemini_models, oss_models
+        claude_models,
+        codex_models,
+        gemini_models,
+        oss_models,
+        _listed_agent_models(workspace, token),
     )
     if "copilot" in tools:
         copilot_models = copilot_agent.catalog_from_listings(
@@ -2274,6 +2308,12 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
         )
         if copilot_models is not None:
             live[copilot_agent.CATALOG_STATE_KEY] = copilot_agent.catalog_state(copilot_models)
+    if "antigravity" in tools:
+        listed = cached_model_service_entries(workspace, token)
+        if listed is not None:
+            live[antigravity_agent.LISTED_MODELS_STATE_KEY] = antigravity_agent.listed_models_state(
+                listed
+            )
     live["_status_model_reasons"] = {
         family: reason or shared_reason for family, reason in reasons.items()
     }
@@ -2297,14 +2337,16 @@ def _live_status_managed_state(state: dict, cached: dict | None) -> tuple[dict |
             token = get_databricks_token(workspace, profile)
             raw, reason = get_managed_config(workspace, token)
     except RuntimeError as exc:
-        print_warning(f"Live managed configuration failed ({exc}); showing cached configuration.")
+        print_warning(
+            f"Live managed configuration failed ({escape(str(exc))}); showing cached configuration."
+        )
         return cached, "cached"
 
     if reason is not None:
         if "feature_disabled" in reason.lower():
             return None, "live"
         print_warning(
-            f"Live managed configuration failed ({reason}); showing cached configuration."
+            f"Live managed configuration failed ({escape(reason)}); showing cached configuration."
         )
         return cached, "cached"
     return (normalize_managed_config(raw) if raw is not None else None), "live"
@@ -2516,6 +2558,7 @@ def revert() -> int:
         genie_revert_failed = True
     # Before restoring backups: one written by an earlier ug may hold a token.
     copilot_agent.scrub_stored_credentials()
+    unprepared = prepare_config_reverts()
     try:
         copilot_agent.sweep_session_registries()
     except OSError as exc:
@@ -2570,11 +2613,12 @@ def revert() -> int:
         # removes only ug's entry rather than restoring a snapshot.
         tool: antigravity_agent.revert_skills_config()
         if tool == "antigravity"
-        else restore_file(spec["config_path"], spec["backup_path"], bool(managed_configs.get(tool)))
+        else tool not in unprepared
+        and restore_file(spec["config_path"], spec["backup_path"], bool(managed_configs.get(tool)))
         for tool, spec in TOOL_SPECS.items()
     }
     claude_agent.cleanup_auto_configuration(alias_targets=auto_targets)
-    pi_settings_restored = restore_file(
+    pi_settings_restored = "pi" not in unprepared and restore_file(
         PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH, bool(managed_configs.get("pi"))
     )
     # Older Codex (< 0.134.0) had ucode edit the shared ~/.codex/config.toml in
@@ -2612,6 +2656,9 @@ def revert() -> int:
         return 1
     if genie_revert_failed:
         print_warning("ug state retained. Fix the Genie configuration and run `ug revert` again.")
+        return 1
+    if unprepared:
+        print_warning("ug state retained. Fix the configuration error and run `ug revert` again.")
         return 1
     if mcp_results.cleanup_failed:
         print_warning("ug state retained. Fix the MCP config error and run `ug revert` again.")
@@ -4435,6 +4482,14 @@ def claude_router_hook_cmd(
     import json
     import sys
 
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return
+    if not isinstance(payload, dict):
+        return
+    # The payload names the session whose controls decide whether this hook routes.
+    adopt_hook_session(payload)
     environment = effective_environment(agent=AGENT_CLAUDE)
     # The toggle validates while the session controls still keep routing off.
     if event != ROUTE_VALIDATION_MOD_EVENT and not smart_routing_v2.smart_routing_enabled(
@@ -4447,12 +4502,6 @@ def claude_router_hook_cmd(
         record_subagent_start,
     )
 
-    try:
-        payload = json.loads(sys.stdin.read() or "{}")
-    except ValueError:
-        return
-    if not isinstance(payload, dict):
-        return
     if event == ROUTE_FIRST_PROMPT_EVENT:
         if not socket_path:
             socket_path = os.environ.get(FIRST_PROMPT_SOCKET_ENV)
@@ -4844,11 +4893,22 @@ def _toggle_current_smart_routing_session(
     except RuntimeError:
         return False
     from ucode.smart_routing.feedback import smart_router_feedback_required
-    from ucode.smart_routing.session_env import session_routing_enabled
+    from ucode.smart_routing.session_env import (
+        CLAUDE_SESSION_ID_ENV_VAR,
+        readable_controls,
+        session_routing_enabled,
+    )
 
     state = "on" if enabled else "off"
+    # Claude names its session in the environment of everything it runs; an agent-view launch
+    # keeps the on/off switch per session.
     try:
-        unchanged = session_routing_enabled(controls) == enabled
+        unchanged = (
+            session_routing_enabled(
+                readable_controls(controls, os.environ.get(CLAUDE_SESSION_ID_ENV_VAR))
+            )
+            == enabled
+        )
     except (OSError, UnicodeError, ValueError):
         unchanged = False
     if unchanged:
@@ -5008,7 +5068,7 @@ def _fetch_budget_recommendation(state: dict, managed: dict | None) -> dict | No
             reason = str(exc)
     if reason is not None and not reason.startswith("HTTP 404"):
         print_warning(
-            f"Could not check your budget ({reason}); "
+            f"Could not check your budget ({escape(reason)}); "
             "using the default model from your workspace's config."
         )
     return recommendation
@@ -5175,7 +5235,9 @@ def _smart_routing_launch_shape(
         )
     if explicit_prompt:
         return True
-    return tool == "claude" and tool_args[0].startswith("-")
+    return tool == "claude" and (
+        tool_args[0].startswith("-") or smart_routing_v2.claude_agent_view(tool_args)
+    )
 
 
 def _smart_routing_supported(tool: str, provider: str | None) -> bool:
@@ -5647,6 +5709,7 @@ def _launch_tool(
             tool == AGENT_CLAUDE
             and smart_routing_config.auto_mode_enabled()
             and not smart_routing_v2.claude_print_mode(ctx.args)
+            and not smart_routing_v2.claude_agent_view(ctx.args)
             and _routes_launch(
                 tool,
                 ctx.args,
@@ -5722,7 +5785,7 @@ def _launch_tool(
         _note_recommended_agent(recommendation, tool)
         if managed is not None:
             state = resolve_state(managed, state, tool)
-            unservable = managed_unservable_models(managed, tool)
+            unservable = managed_unservable_models(managed, tool, state=state)
             if unservable:
                 _warn_unservable_managed_models(tool, unservable)
         elif self_managed_launch:
@@ -6733,8 +6796,10 @@ def antigravity_cmd(
         str | None,
         typer.Option(
             "--model",
-            help="Gemini model to launch on: a Databricks model ID (system.ai.gemini-3-8-flash) or "
-            "its Antigravity name (gemini-3.8-flash). Under --provider, selects which of the "
+            help="Model to launch on: a Databricks model ID (system.ai.gemini-3-8-flash, "
+            "system.ai.claude-opus-5-5) or a Gemini model's Antigravity name "
+            "(gemini-3.8-flash). Models other than Gemini "
+            "start a session without Gemini models. Under --provider, selects which of the "
             "service's target models to use. Pass before any `--` separator.",
         ),
     ] = None,

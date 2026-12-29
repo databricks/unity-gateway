@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 from databricks.sdk.errors import DatabricksError
 
+from tests.integration.utils import model_names
+
 from .base import bearer
 from .helpers.constants import CLAUDE, CODEX, MANAGED_PATHS, WORKSPACE_POLICY_PATH
 from .helpers.session import (
@@ -107,6 +109,13 @@ def pytest_collection_modifyitems(config, items):
     config.hook.pytest_deselected(items=drop)
     items[:] = keep
     _shard_report.update(report)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    model_names.hide_in_report(report)
+    return report
 
 
 def pytest_sessionfinish(session, exitstatus):

@@ -1,12 +1,21 @@
 """Pi coding agent: writes a ucode-private models.json with Databricks-backed providers.
 
-Pi (https://pi.dev) is a multi-provider coding agent. We register three
+Pi (https://pi.dev) is a multi-provider coding agent. We register these
 providers in its `models.json`, each speaking the API dialect best suited to
 that family's gateway path:
 
 - `databricks-claude`  (api: anthropic-messages)       → /ai-gateway/anthropic
 - `databricks-openai`  (api: openai-responses)         → /ai-gateway/codex/v1
 - `databricks-gemini`  (api: google-generative-ai)     → /ai-gateway/gemini/v1beta
+- `databricks-chat`    (api: openai-completions)       → /ai-gateway/mlflow/v1
+
+Kimi, GLM and DeepSeek models use the openai provider: the gateway serves them
+on its Responses route. The chat provider is only for a model named with
+`--model` that has no Responses route.
+
+Pi refuses a plain model name that isn't registered, so a live model named with
+`--model` is added for that launch (`_named_model_provider`). The picker otherwise
+keeps one Claude model per family.
 
 Per-provider `compat` flags work around fields the gateway translators reject:
 
@@ -15,11 +24,7 @@ Per-provider `compat` flags work around fields the gateway translators reject:
   pi uses for every request. With this flag pi omits the per-tool field and
   sends the legacy `anthropic-beta: fine-grained-tool-streaming-...` header
   instead, which the gateway accepts.
-
-OSS / Databricks-foundation models (Llama, Qwen, etc.) are not exposed via
-pi today — they live behind /ai-gateway/mlflow/v1 with per-model
-`max_tokens` caps that pi has no global way to honor without per-model
-config we don't currently maintain.
+- chat: `supportsStore: false` — the models behind it reject the `store` field.
 
 Each provider's `apiKey` is pi's `!command` config value rather than a baked
 bearer, so pi mints one per request via `ug auth-token` and nothing that
@@ -30,9 +35,12 @@ already uses). A token still reaches the process environment: `launch` exports
 
 from __future__ import annotations
 
+import copy
 import os
+import re
 import shlex
 import signal
+from pathlib import Path
 
 from ucode import metrics
 from ucode.config_io import (
@@ -40,24 +48,39 @@ from ucode.config_io import (
     ToolSpec,
     backup_existing_file,
     deep_merge_dict,
-    read_json_safe,
+    prepare_revert,
+    read_jsonc_safe,
     write_json_file,
 )
-from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
+from ucode.constants import (
+    AI_GATEWAY_REQUEST_TAGS_HEADER,
+    API_ANTHROPIC_MESSAGES,
+    API_CODEX_RESPONSES,
+    API_GEMINI_GENERATE_CONTENT,
+    API_MLFLOW_CHAT_COMPLETIONS,
+    API_MLFLOW_RESPONSES,
+    API_OPENAI_RESPONSES,
+)
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
     ANTHROPIC_FAMILIES,
     build_auth_token_argv,
     build_pi_base_urls,
+    cached_model_service_entries,
     classify_model_family,
     get_databricks_token,
+    is_agent_model,
+    list_model_service_entries,
+    model_token_limits,
 )
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ui import print_warning_err, spinner
 from ucode.workspace import workspace_headers
 
-from .args import LaunchOptions
+from .args import LaunchOptions, explicit_model_arg_value
+from .opencode_family import parse_version
 from .request_tags import request_tags_header_value
 
 PI_UCODE_HOME = APP_DIR / "pi-home"
@@ -66,6 +89,12 @@ PI_CONFIG_PATH = PI_CONFIG_DIR / "models.json"
 PI_SETTINGS_PATH = PI_CONFIG_DIR / "settings.json"
 PI_BACKUP_PATH = APP_DIR / "pi-models.backup.json"
 PI_SETTINGS_BACKUP_PATH = APP_DIR / "pi-settings.backup.json"
+
+# The first release published as SPEC["package"]. Older ones came from LEGACY_PACKAGE, whose `pi`
+# command makes npm refuse to install the new package until it is removed. They still work with ug,
+# so an old Pi gets a warning, not the `minimum_version_error` other agents stop on.
+RENAMED_PACKAGE_VERSION = (0, 74, 0)
+LEGACY_PACKAGE = "@mariozechner/pi-coding-agent"
 
 SPEC: ToolSpec = {
     "binary": "pi",
@@ -79,13 +108,34 @@ PROVIDER_NAMES = (
     "databricks-claude",
     "databricks-openai",
     "databricks-gemini",
+    "databricks-chat",
 )
 
 PROVIDER_KEYS: list[list[str]] = [["providers", name] for name in PROVIDER_NAMES]
 
+_RESPONSES_API_TYPES = frozenset({API_CODEX_RESPONSES, API_MLFLOW_RESPONSES, API_OPENAI_RESPONSES})
+# The APIs Pi's providers speak. `openai/v1/chat/completions` isn't one: no provider uses that route.
+_CHAT_API_TYPES = _RESPONSES_API_TYPES | {
+    API_ANTHROPIC_MESSAGES,
+    API_GEMINI_GENERATE_CONTENT,
+    API_MLFLOW_CHAT_COMPLETIONS,
+}
+
 # Old provider names earlier ucode versions wrote; cleaned up on each write so
 # users don't end up with stale entries pointing at routes that 400.
 LEGACY_PROVIDER_NAMES = ("databricks-anthropic", "databricks-codex", "databricks-oss")
+
+
+def outdated_version_warning() -> str | None:
+    """How to upgrade a Pi installed from the old package, or None."""
+    installed = agent_version(SPEC["binary"])
+    parsed = parse_version(installed)
+    if parsed is None or parsed >= RENAMED_PACKAGE_VERSION:
+        return None
+    return (
+        f"Pi {installed} is outdated, and its npm package has been renamed. Upgrade with "
+        f"`npm uninstall -g {LEGACY_PACKAGE}`, then `npm install -g {SPEC['package']}`."
+    )
 
 
 def _resolve_model_selector(
@@ -107,6 +157,20 @@ def _resolve_model_selector(
     return model
 
 
+def model_selector(model: str) -> str:
+    """The ``<provider>/<model>`` name Pi uses for one model, or the plain name if no family fits."""
+    families = _managed_model_families({"pi_models": [model]})
+    return _resolve_model_selector(model, *families) if families else model
+
+
+def _model_entry(model: str) -> dict:
+    """A `models.json` entry, with the limits ug knows: Pi asks for 16,384 output tokens otherwise."""
+    limits = model_token_limits(model)
+    if limits is None:
+        return {"id": model}
+    return {"id": model, "contextWindow": limits["context"], "maxTokens": limits["output"]}
+
+
 def render_overlay(
     model: str,
     api_key: str,
@@ -114,6 +178,7 @@ def render_overlay(
     claude_models: dict[str, str],
     codex_models: list[str],
     gemini_models: list[str],
+    chat_models: list[str] | None = None,
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for Pi's private agent config.
 
@@ -145,7 +210,7 @@ def render_overlay(
             # the legacy beta header instead when this is false.
             "compat": {"supportsEagerToolInputStreaming": False},
             "headers": ua_headers,
-            "models": [{"id": m} for m in claude_ids],
+            "models": [_model_entry(m) for m in claude_ids],
         }
         keys.append(["providers", "databricks-claude"])
     if codex_models:
@@ -155,7 +220,7 @@ def render_overlay(
             "apiKey": api_key,
             "authHeader": True,
             "headers": ua_headers,
-            "models": [{"id": m} for m in codex_models],
+            "models": [_model_entry(m) for m in codex_models],
         }
         keys.append(["providers", "databricks-openai"])
     if gemini_models:
@@ -165,9 +230,20 @@ def render_overlay(
             "apiKey": api_key,
             "authHeader": True,
             "headers": ua_headers,
-            "models": [{"id": m} for m in gemini_models],
+            "models": [_model_entry(m) for m in gemini_models],
         }
         keys.append(["providers", "databricks-gemini"])
+    if chat_models:
+        providers["databricks-chat"] = {
+            "baseUrl": pi_base_urls["chat"],
+            "api": "openai-completions",
+            "apiKey": api_key,
+            "authHeader": True,
+            "compat": {"supportsStore": False},
+            "headers": ua_headers,
+            "models": [_model_entry(m) for m in chat_models],
+        }
+        keys.append(["providers", "databricks-chat"])
     overlay: dict = {
         "model": _resolve_model_selector(model, claude_models, codex_models, gemini_models),
     }
@@ -198,21 +274,109 @@ def build_pi_api_key(state: dict) -> str:
     return "!" + shlex.join(argv)
 
 
+def _named_model_provider(model: str, workspace: str, token: str) -> str | None:
+    """The provider for a live model Pi doesn't list, or None if it isn't live or can't chat."""
+    if not is_agent_model(model):
+        return None
+    entries = cached_model_service_entries(workspace, token)
+    if entries is None:
+        # A launch that skipped discovery, as `--skip-preflight` does, has no listing yet.
+        with spinner(f"Looking up {model}..."):
+            entries, reason = list_model_service_entries(workspace, token)
+        if reason:
+            print_warning_err(f"Couldn't check whether {model} is available: {reason}")
+    entry = next((entry for entry in entries if entry.id == model), None)
+    if entry is None:
+        return None
+    # A model that lists only other APIs, such as embeddings, can't chat. One that lists none might.
+    if entry.api_types and _CHAT_API_TYPES.isdisjoint(entry.api_types):
+        return None
+    family = classify_model_family(model)
+    if family in ANTHROPIC_FAMILIES:
+        return "claude"
+    if family == "gemini":
+        return "gemini"
+    # The API types are only advisory, so they pick the route just for models of no known family.
+    chat_only = API_MLFLOW_CHAT_COMPLETIONS in entry.api_types and _RESPONSES_API_TYPES.isdisjoint(
+        entry.api_types
+    )
+    return "chat" if family is None and chat_only else "openai"
+
+
+def _without_ug_entries(config: dict) -> dict:
+    """Pi's models.json or settings.json without what ug writes: its providers and default model."""
+    ug_providers = (*PROVIDER_NAMES, *LEGACY_PROVIDER_NAMES)
+    providers = config.get("providers")
+    if isinstance(providers, dict):
+        for name in ug_providers:
+            providers.pop(name, None)
+        if not providers:
+            del config["providers"]
+    model = config.get("model")
+    if isinstance(model, str) and model.startswith(
+        (*(f"{p}/" for p in ug_providers), "system.ai.")
+    ):
+        del config["model"]
+    if config.get("defaultProvider") in ug_providers:
+        config.pop("defaultProvider")
+        config.pop("defaultModel", None)
+    return config
+
+
+def _has_ug_entries(path: Path) -> bool:
+    config = read_jsonc_safe(path)
+    return _without_ug_entries(copy.deepcopy(config)) != config
+
+
+def prepare_config_revert() -> None:
+    """Leave only the user's own settings for revert to restore."""
+    for config_path, backup_path in (
+        (PI_CONFIG_PATH, PI_BACKUP_PATH),
+        (PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH),
+    ):
+        prepare_revert(
+            config_path,
+            backup_path,
+            read=read_jsonc_safe,
+            write=write_json_file,
+            without_ug_entries=_without_ug_entries,
+        )
+
+
 def write_tool_config(
     state: dict,
     model: str,
     token: str | None = None,
+    *,
+    named_model: str | None = None,
 ) -> tuple[dict, str]:
-    backup_existing_file(PI_CONFIG_PATH, PI_BACKUP_PATH)
+    """Write Pi's config for a launch on ``model``. ``named_model`` is the user's own ``--model``."""
+    backup_existing_file(PI_CONFIG_PATH, PI_BACKUP_PATH, has_ug_entries=_has_ug_entries)
     if token is None:
         token = get_databricks_token(state["workspace"], state_cli_profile(state))
     pi_base_urls = state.get("base_urls", {}).get("pi") or build_pi_base_urls(state["workspace"])
     managed_families = _managed_model_families(state)
     claude_models, codex_models, gemini_models = managed_families or (
         state.get("claude_models") or {},
-        state.get("codex_models") or [],
+        [*(state.get("codex_models") or []), *(state.get("oss_models") or [])],
         state.get("gemini_models") or [],
     )
+    chat_models: list[str] = []
+    # Pi accepts a thinking level after the model, as in `model:high`.
+    named = re.sub(r":[a-z]+$", "", named_model or "")
+    listed = {*claude_models.values(), *codex_models, *gemini_models}
+    # An admin's list is the whole choice, so naming another model doesn't add it. A list Pi can't
+    # serve doesn't apply: Pi offers the discovered models, and any other live one by name.
+    if named.startswith("system.ai.") and named not in listed and managed_families is None:
+        provider = _named_model_provider(named, state["workspace"], token)
+        if provider == "claude":
+            claude_models = {**claude_models, named: named}
+        elif provider == "openai":
+            codex_models = [*codex_models, named]
+        elif provider == "gemini":
+            gemini_models = [*gemini_models, named]
+        elif provider == "chat":
+            chat_models = [named]
     overlay, managed_keys = render_overlay(
         model,
         build_pi_api_key(state),
@@ -220,8 +384,9 @@ def write_tool_config(
         claude_models,
         codex_models,
         gemini_models,
+        chat_models,
     )
-    existing = read_json_safe(PI_CONFIG_PATH)
+    existing = read_jsonc_safe(PI_CONFIG_PATH)
     providers = existing.get("providers")
     if isinstance(providers, dict):
         for stale in (*PROVIDER_NAMES, *LEGACY_PROVIDER_NAMES):
@@ -241,8 +406,8 @@ def _write_settings(model_selector: str) -> None:
     provider, _, model_id = model_selector.partition("/")
     if not model_id:
         return
-    backup_existing_file(PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH)
-    existing = read_json_safe(PI_SETTINGS_PATH)
+    backup_existing_file(PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH, has_ug_entries=_has_ug_entries)
+    existing = read_jsonc_safe(PI_SETTINGS_PATH)
     merged = deep_merge_dict(existing, {"defaultProvider": provider, "defaultModel": model_id})
     write_json_file(PI_SETTINGS_PATH, merged)
 
@@ -265,8 +430,9 @@ def _managed_model_families(state: dict) -> tuple[dict[str, str], list[str], lis
             continue
         family = classify_model_family(model)
         if family in ANTHROPIC_FAMILIES:
-            claude.setdefault(family, model)
-        elif family == "codex":
+            # A family's second model is keyed by name: Pi offers every model the admin listed.
+            claude[model if family in claude else family] = model
+        elif family in ("codex", "oss"):
             codex.append(model)
         elif family == "gemini":
             gemini.append(model)
@@ -294,14 +460,16 @@ def default_model(state: dict) -> str | None:
     if codex_models:
         return codex_models[0]
     gemini_models = state.get("gemini_models") or []
-    return gemini_models[0] if gemini_models else next(iter(claude_models.values()), None)
+    if gemini_models:
+        return gemini_models[0]
+    return next(iter([*claude_models.values(), *(state.get("oss_models") or [])]), None)
 
 
-def _configure_launch(state: dict) -> str:
+def _configure_launch(state: dict, named_model: str | None = None) -> str:
     model = default_model(state)
     if not model:
         raise RuntimeError("No Pi model is available on this workspace.")
-    _, token = write_tool_config(state, model)
+    _, token = write_tool_config(state, model, named_model=named_model)
     return token
 
 
@@ -314,7 +482,9 @@ def build_runtime_env(token: str) -> dict[str, str]:
 
 def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
     """Launch Pi; it re-resolves its apiKey command per request, so no refresher."""
-    token = _configure_launch(state)
+    if warning := outdated_version_warning():
+        print_warning_err(warning)  # Pi's own output owns stdout in print and JSON modes.
+    token = _configure_launch(state, explicit_model_arg_value(tool_args))
     env = build_runtime_env(token)
 
     metrics.agent_handoff()

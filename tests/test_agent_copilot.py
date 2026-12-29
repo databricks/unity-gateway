@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests import test_e2e
 from ucode import background_service, custom_oauth
 from ucode.agents import copilot, model_sources
 from ucode.databricks import (
@@ -84,7 +85,11 @@ class TestClassifyCopilotModel:
         ("model", "reason"),
         [
             ("system.ai.gemini-3-flash", "Gemini"),
-            ("system.ai.gpt-oss-120b", "Claude, GPT, GLM, Kimi and DeepSeek"),
+            ("system.ai.gpt-oss-120b", "tool calls get lost"),
+            ("system.ai.gpt-oss-20b", "tool calls get lost"),
+            ("system.ai.gemma-3-12b", "fails coding tasks"),
+            ("system.ai.llama-4-maverick", "writes its tool calls as text"),
+            ("system.ai.meta-llama-3-1-8b-instruct", "tool calling"),
             ("system.ai.meta-llama-3-3-70b-instruct", "Claude, GPT"),
             ("system.ai.gte-large-en", "Claude, GPT"),
             ("system.ai.claude-opus-4-1", "thinking"),
@@ -235,12 +240,59 @@ class TestCatalogFromListings:
             },
         )
 
-        models = copilot.catalog_from_listings([ModelServiceEntry(GPT)], [SONNET], gateway)
+        entries = [ModelServiceEntry("system.ai.gpt-6-luna"), ModelServiceEntry(SONNET)]
+        models = copilot.catalog_from_listings(entries, [SONNET], gateway)
 
         assert [(m.id, m.wire, m.listed_limits) for m in models] == [
             ("system.ai.claude-opus-4-8", "anthropic", (1_000_000, 128_000)),
             ("system.ai.gpt-6-luna", "responses", (922_000, 128_000)),
         ]
+
+    def test_gpt_models_the_anthropic_route_leaves_out_are_still_offered(self):
+        gateway = AnthropicModelCatalog(
+            model_ids=["system.ai.claude-opus-4-8", "system.ai.gpt-6-luna"],
+            model_id_to_display_name={},
+        )
+        entries = [
+            ModelServiceEntry("system.ai.gpt-6-luna", ("openai/v1/responses",)),
+            ModelServiceEntry("system.ai.gpt-5-5", ("openai/v1/responses",)),
+            ModelServiceEntry("system.ai.gpt-5-1", ("mlflow/v1/chat/completions",)),
+        ]
+
+        models = copilot.catalog_from_listings(entries, [], gateway)
+
+        # gpt-5-1 here doesn't serve Responses, the API Copilot would use for it.
+        assert [(m.id, m.wire, m.listed_limits) for m in models] == [
+            ("system.ai.claude-opus-4-8", "anthropic", None),
+            ("system.ai.gpt-6-luna", "responses", None),
+            ("system.ai.gpt-5-5", "responses", None),
+        ]
+
+    def test_other_models_are_offered_when_listed_with_chat_completions_and_tools(self):
+        chat = ("mlflow/v1/chat/completions",)
+        gateway = AnthropicModelCatalog(model_ids=[SONNET], model_id_to_display_name={})
+        entries = [
+            ModelServiceEntry(SONNET, ("anthropic/v1/messages",), True),
+            ModelServiceEntry("system.ai.glm-5-2", chat, True),
+            ModelServiceEntry("system.ai.grok-4-7", chat, True),
+            ModelServiceEntry("system.ai.amazon-ergo-1-0", chat, True),
+            ModelServiceEntry("system.ai.no-tools-1", chat, False),
+            ModelServiceEntry("system.ai.unknown-tools-1", chat),
+            ModelServiceEntry("system.ai.other-route-1", ("openai/v1/responses",), True),
+            ModelServiceEntry("system.ai.gpt-oss-120b", chat, True),
+            ModelServiceEntry("system.ai.gemini-3-flash", chat, True),
+        ]
+
+        for models in (
+            copilot.catalog_from_listings(entries, [], gateway),
+            copilot.catalog_from_listings(entries, []),
+        ):
+            assert [(m.id, m.wire) for m in models] == [
+                (SONNET, "anthropic"),
+                ("system.ai.glm-5-2", "completions"),
+                ("system.ai.amazon-ergo-1-0", "completions"),
+                ("system.ai.grok-4-7", "completions"),
+            ]
 
     def test_open_models_come_from_the_model_services_listing(self):
         gateway = AnthropicModelCatalog(
@@ -300,6 +352,38 @@ class TestCatalogFromListings:
         assert (
             copilot.catalog_from_listings([ModelServiceEntry("system.ai.gemini-3-flash")], []) == []
         )
+
+
+class TestModelsOfferedByTheirListing:
+    """ug saves only ids, so what the listing said must survive a save and a managed list."""
+
+    GROK = "system.ai.grok-4-7"
+
+    @staticmethod
+    def _state(*models, **state):
+        return {"copilot_catalog": {"models": list(models)}, **state}
+
+    def test_a_saved_model_is_still_offered_at_launch(self):
+        models = copilot.copilot_catalog(self._state(SONNET, self.GROK))
+
+        assert [(m.id, m.wire) for m in models] == [
+            (SONNET, "anthropic"),
+            (self.GROK, "completions"),
+        ]
+
+    def test_a_managed_list_can_name_a_discovered_model_only(self):
+        state = self._state(
+            SONNET, self.GROK, copilot_static_models=[self.GROK, "system.ai.no-tools-1"]
+        )
+
+        assert [m.id for m in copilot.copilot_catalog(state)] == [self.GROK]
+        assert [model for model, _ in copilot.unservable_static_models(state)] == [
+            "system.ai.no-tools-1"
+        ]
+
+    @pytest.mark.parametrize("other", [SONNET, GPT, "system.ai.gpt-4-1", "system.ai.glm-5-2"])
+    def test_it_is_never_the_default_over_another_model(self, other):
+        assert copilot.default_model(self._state(self.GROK, other)) == other
 
 
 class TestCopilotCatalog:
@@ -1611,12 +1695,12 @@ class TestScrubStoredCredentials:
 
 class TestProxyHeaders:
     def test_identifies_ucode_and_copilot(self, monkeypatch):
-        monkeypatch.setattr(copilot, "agent_version", lambda binary: "1.0.91")
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "1.0.106")
         monkeypatch.setattr(copilot, "ug_version", lambda: "0.9.0")
 
         headers = copilot.proxy_headers({})
 
-        assert headers["User-Agent"] == f"ucode/0.9.0 copilot/1.0.91 {client_platform()}"
+        assert headers["User-Agent"] == f"ucode/0.9.0 copilot/1.0.106 {client_platform()}"
 
     def test_asks_the_gateway_for_coding_agent_mode(self, monkeypatch):
         monkeypatch.setattr(copilot, "agent_version", lambda binary: "1")
@@ -2024,20 +2108,46 @@ class TestMinimumVersion:
     @pytest.mark.parametrize(
         ("version", "blocked"),
         [
-            ("GitHub Copilot CLI 1.0.90.", True),
-            ("1.0.91", False),
+            ("GitHub Copilot CLI 1.0.105.", True),
+            ("1.0.106", False),
             ("1.1.0", False),
             ("unknown", False),
         ],
     )
-    def test_requires_1_0_91(self, monkeypatch, version, blocked):
+    def test_requires_1_0_106(self, monkeypatch, version, blocked):
         monkeypatch.setattr(copilot, "agent_version", lambda binary: version)
 
         error = copilot.minimum_version_error()
 
         assert (error is not None) == blocked
         if blocked:
+            assert "CLI 1.0.105 is too old. ug requires 1.0.106 or newer" in error
             assert "npm install -g @github/copilot" in error
+
+    @pytest.mark.parametrize(
+        ("returncode", "stdout", "problem"),
+        [
+            (0, "GitHub Copilot CLI 1.0.45.\n", r"1\.0\.45 is too old"),
+            (1, "GitHub Copilot CLI 1.0.129.\n", "Could not read"),
+            (0, "", "Could not read"),
+            (0, "GitHub Copilot CLI 1.0.106.\n", None),
+        ],
+    )
+    def test_live_tests_require_a_supported_copilot(self, monkeypatch, returncode, stdout, problem):
+        env = {"HOME": "launch-home"}
+
+        def run_agent(cmd, env, timeout):
+            # Only the launch environment resolves to the version under test.
+            found = stdout if env == {"HOME": "launch-home"} else "GitHub Copilot CLI 1.0.129.\n"
+            return subprocess.CompletedProcess(cmd, returncode, found, "")
+
+        monkeypatch.setattr(test_e2e, "_run_agent", run_agent)
+
+        if problem is None:
+            test_e2e._require_supported_copilot(env)
+        else:
+            with pytest.raises(pytest.fail.Exception, match=problem):
+                test_e2e._require_supported_copilot(env)
 
 
 class TestValidateCmd:

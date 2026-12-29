@@ -58,6 +58,7 @@ from ucode.constants import (
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+    SMART_ROUTER_USAGE_BASE_URL_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
@@ -107,6 +108,10 @@ from ucode.smart_routing.claude_hooks import (
     sync_first_prompt_hook,
     sync_smart_routing_hooks,
 )
+from ucode.smart_routing.claude_launch_directory import (
+    LAUNCH_DIRECTORY_PREFIX,
+    persistent_launch_directory,
+)
 from ucode.smart_routing.codex_hooks import (
     codex_catalog_is_bundled,
     merge_pre_tool_use_hooks,
@@ -125,6 +130,8 @@ from ucode.smart_routing.config import (
 )
 from ucode.smart_routing.deadline import commit
 from ucode.smart_routing.session_env import (
+    SESSION_CONTROLS_DIR_ENV_VAR,
+    SESSION_CONTROLS_DIRECTORY,
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
@@ -469,6 +476,7 @@ def _claude_mod_launch_options(
     isaac = shutil.which("isaac")
     return {
         **{key: source.get(key, "") for key in SMART_ROUTING_CONFIG_KEYS},
+        SMART_ROUTER_USAGE_BASE_URL_ENV_VAR: source.get(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR, ""),
         # Native plugin options cannot represent null; preserve absent versus empty values.
         "unset": [key for key in SMART_ROUTING_CONFIG_KEYS if key not in source],
         "routeCommand": [],
@@ -669,7 +677,8 @@ def _launch_prompt_route(
     from ucode.cloud import codex_command
 
     if agent == AGENT_CLAUDE:
-        headless = claude_print_mode(tool_args)
+        # The agent view has no first-prompt hold to route.
+        headless = claude_print_mode(tool_args) or claude_agent_view(tool_args)
         profile_pinned = False
         model_arg = has_explicit_model_arg(tool_args)
     else:
@@ -1078,6 +1087,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "title": "Smart Router logs reader",
                     "description": "CLI argument list for reading session routing logs",
                 },
+                SMART_ROUTER_USAGE_BASE_URL_ENV_VAR: {
+                    "type": "string",
+                    "default": "",
+                    "title": "Smart Router usage URL",
+                    "description": "Optional application base URL returned by /smart-router usage",
+                },
                 **{
                     key: {"type": "string", "title": key, "description": "Original routing flag"}
                     for key in SMART_ROUTING_CONFIG_KEYS
@@ -1315,22 +1330,50 @@ def validate_claude_model_list(
     )
 
 
-def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
-    """The refusal for a spawn of a UG routed agent that an installed skill directs, or None.
+def _refusal(reason: str, hook_output: bool) -> dict:
+    return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
 
-    The native mod takes a refusal as its deny field; the PreToolUse hook as its decision.
-    """
-    if not _denied_by_installed_skill(payload):
-        return None
-    if not hook_output:
-        return {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL,
-        }
-    }
+
+def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
+    if (
+        payload.get("agent_id")
+        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        and orchestrator.orchestrating(AGENT_CLAUDE)
+        and not orchestrator.caller_agents_active(payload)
+    ):
+        return _refusal(orchestrator.NESTED_SPAWN_DENIAL, hook_output)
+    return None
+
+
+def _nested_fork_or_resume(payload: dict) -> bool:
+    tool_input = payload.get("tool_input")
+    return bool(
+        payload.get("agent_id")
+        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        and isinstance(tool_input, dict)
+        and (
+            tool_input.get("fork") is True
+            or tool_input.get("subagentType") == "fork"
+            or tool_input.get("subagent_type") == "fork"
+            or (isinstance(resume := tool_input.get("resume"), str) and bool(resume))
+        )
+    )
+
+
+def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
+    """Return a refusal or {} for a child fork/resume pass-through before token lookup."""
+    refusal = _nested_spawn_refusal(payload, hook_output=hook_output)
+    if refusal is not None:
+        if not hook_output:
+            note_mod_attempt(payload)
+        return refusal
+    if _denied_by_installed_skill(payload):
+        return _refusal(orchestrator.INSTALLED_SKILL_SPAWN_DENIAL, hook_output)
+    if _nested_fork_or_resume(payload):
+        if not hook_output:
+            note_mod_attempt(payload)
+        return {}
+    return None
 
 
 def _denied_by_installed_skill(payload: dict) -> bool:
@@ -1529,7 +1572,7 @@ def _route_claude_subagent(
                 decline = None
             if decline:
                 return complete(
-                    orchestrator.deny_output(decline) if hook_output else {"deny": decline},
+                    _refusal(decline, hook_output),
                     refusal=True,
                 )
             tool_input = payload.get("tool_input")
@@ -1648,7 +1691,7 @@ def _route_claude_subagent(
             explanation, decision_id = audited[0]
     if decline:
         return complete(
-            orchestrator.deny_output(decline) if hook_output else {"deny": decline},
+            _refusal(decline, hook_output),
             refusal=True,
         )
     if hook_output:
@@ -1712,6 +1755,19 @@ def claude_print_mode(tool_args: list[str]) -> bool:
     if "--" in tool_args:
         tool_args = tool_args[: tool_args.index("--")]
     return any(arg in {"-p", "--print"} for arg in tool_args)
+
+
+def claude_agent_view(tool_args: list[str]) -> bool:
+    """Whether Claude opens its interactive agent view (``claude agents``).
+
+    Its dispatched sessions are separate Claude processes, so they carry the launch's
+    ``--settings`` and ``--plugin-dir`` only when ``agents`` receives them.
+    """
+    return (
+        bool(tool_args)
+        and tool_args[0] == "agents"
+        and not {"--json", "-h", "--help"}.intersection(tool_args)
+    )
 
 
 def _claude_print_prompt(tool_args: list[str]) -> tuple[str | None, bytes | None]:
@@ -1821,14 +1877,19 @@ def launch_claude(
         )
     model_ids = catalog.model_ids
 
-    route_first_prompt = first_prompt_routing_enabled(agent=AGENT_CLAUDE)
+    agent_view = claude_agent_view(tool_args)
+    # The agent view is not a conversation for the PTY wrapper to hold a first prompt in.
+    route_first_prompt = first_prompt_routing_enabled(agent=AGENT_CLAUDE) and not agent_view
     settings, remaining = compose_settings(tool_args)
     if relayed:
         apply_relayed_overrides(settings)
     # Auto's native model selection collects Isaac feedback before disabling routing.
     # Explicit first-prompt presets retain their own launch behavior.
     auto_picker = (
-        auto_mode_enabled() and not route_first_prompt and not claude_print_mode(remaining)
+        auto_mode_enabled()
+        and not route_first_prompt
+        and not claude_print_mode(remaining)
+        and not agent_view
     )
     from ucode.agents.claude import _managed_settings_path
     from ucode.agents.claude_auto import (
@@ -2033,8 +2094,15 @@ def launch_claude(
         # A settings env value would clear the mod's live estimate on each native /model save.
         os.environ.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
         APP_DIR.mkdir(parents=True, exist_ok=True)
+        # Any interactive session can be moved into the agent view and respawned from this
+        # launch's files after ug exits. A relayed launch's settings hold OAuth, so they never outlive it.
+        launch_directory = (
+            TemporaryDirectory(prefix=LAUNCH_DIRECTORY_PREFIX, dir=APP_DIR)
+            if relayed or claude_print_mode(remaining)
+            else persistent_launch_directory(APP_DIR)
+        )
         with (
-            TemporaryDirectory(prefix="claude-v2-", dir=APP_DIR) as directory,
+            launch_directory as directory,
             closing(SessionFileWrites()) as file_writes,
         ):
             launch_dir = Path(directory)
@@ -2064,6 +2132,12 @@ def launch_claude(
                     provider=state.get("_claude_launch_provider"),
                 )
             env[SESSION_ENV_VAR] = str(session_path)
+            controls_directory = launch_dir / SESSION_CONTROLS_DIRECTORY
+            if agent_view:
+                # Dispatched sessions share this launch; each keeps its own on/off switch.
+                controls_directory.mkdir()
+            # An outer agent-view launch's directory must not reach a nested launch.
+            env[SESSION_CONTROLS_DIR_ENV_VAR] = str(controls_directory) if agent_view else ""
             env.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
             env["UCODE_AGENT_LABELS_DIR"] = str(APP_DIR / "claude-agent-labels")
             env[SESSION_PYTHON_ENV_VAR] = os.environ[SESSION_PYTHON_ENV_VAR]
@@ -2197,15 +2271,19 @@ def launch_claude(
             except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
                 raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
             model_args = launch_model_args(remaining, start_model)
+            mod_args = _claude_mod_launch_args(mod_options)
+            settings_args = ["--settings", str(settings_path)]
+            # Only options given to `agents` itself reach the sessions it dispatches.
+            prefix = (
+                [*mod_args, "agents", *settings_args] if agent_view else [*settings_args, *mod_args]
+            )
             argv = [
                 binary,
-                "--settings",
-                str(settings_path),
-                *_claude_mod_launch_args(mod_options),
+                *prefix,
                 *model_args,
                 "--plugin-dir",
                 str(plugin_dir),
-                *remaining,
+                *(remaining[1:] if agent_view else remaining),
             ]
             if claude_print_mode(remaining) and orchestrator.enabled(agent=AGENT_CLAUDE):
                 # Orchestrated headless runs wait for background helpers by default;

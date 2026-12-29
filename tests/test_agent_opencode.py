@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import time
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from tests.conftest import metric_observations, write_fake_executable
 from ucode.agents import opencode
 from ucode.agents.args import LaunchOptions
 from ucode.telemetry import client_platform
@@ -125,6 +130,144 @@ class TestAuthPlugin:
 
         plugin = (tmp_path / "plugin" / opencode.OPENCODE_AUTH_PLUGIN_PATH.name).read_text()
         assert entrypoint in plugin
+
+
+class TestInstallPluginPackage:
+    """ug shows a spinner while OpenCode installs its package, before its screen hides the wait."""
+
+    @pytest.fixture
+    def folder(self, tmp_path, monkeypatch):
+        folder = tmp_path / "opencode"
+        folder.mkdir()
+        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", folder / "opencode.json")
+        monkeypatch.setattr(opencode, "_INSTALL_FAILED_PATH", tmp_path / "failed")
+        monkeypatch.setattr(opencode, "_in_terminal", lambda: True)
+        return folder
+
+    @staticmethod
+    def _installs(folder, monkeypatch, error=None):
+        calls = []
+
+        def load_config(env):
+            calls.append(env)
+            if error:
+                raise error
+            (folder / "node_modules").mkdir()
+            (folder / "package-lock.json").write_text("{}")
+
+        monkeypatch.setattr(opencode, "_load_config_in_opencode", load_config)
+        return calls
+
+    def test_installs_only_while_the_package_is_missing(self, folder, monkeypatch):
+        calls = self._installs(folder, monkeypatch)
+
+        opencode.install_plugin_package({"A": "b"}, [])
+        opencode.install_plugin_package({"A": "b"}, [])
+
+        assert calls == [{"A": "b"}]
+
+    def test_the_config_is_never_printed_because_it_holds_the_token(self):
+        with patch("ucode.agents.opencode.subprocess_cross_os.popen") as popen:
+            popen.return_value.wait.return_value = 0
+            opencode._load_config_in_opencode({"A": "b"})
+
+        assert popen.call_args.args == (["opencode", "debug", "config"],)
+        kwargs = popen.call_args.kwargs
+        assert kwargs["env"] == {"A": "b"}
+        assert kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
+
+    def test_a_timeout_leaves_the_install_to_finish(self, tmp_path, monkeypatch):
+        # Killing it would leave OpenCode's install lock behind and hold up the launch.
+        finished = tmp_path / "finished"
+        binary = write_fake_executable(
+            tmp_path, "opencode", f"import time\ntime.sleep(2)\nPath({str(finished)!r}).touch()\n"
+        )
+        monkeypatch.setitem(opencode.SPEC, "binary", binary)
+        monkeypatch.setattr(opencode, "_PLUGIN_INSTALL_TIMEOUT_SECONDS", 0.1)
+
+        with pytest.raises(subprocess.TimeoutExpired):
+            opencode._load_config_in_opencode(dict(os.environ))
+
+        assert not finished.exists()
+        deadline = time.monotonic() + 20
+        while not finished.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert finished.exists()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            subprocess.TimeoutExpired("opencode", 1),
+            subprocess.CalledProcessError(1, "opencode"),
+            FileNotFoundError(),
+        ],
+    )
+    def test_a_failure_is_not_raised_or_repeated(self, folder, monkeypatch, error):
+        calls = self._installs(folder, monkeypatch, error)
+
+        opencode.install_plugin_package({}, [])
+        opencode.install_plugin_package({}, [])
+
+        assert len(calls) == 1
+
+    def test_a_failed_install_is_retried_after_a_day_and_success_clears_it(
+        self, folder, monkeypatch
+    ):
+        failed = opencode._INSTALL_FAILED_PATH
+        failed.touch()
+        calls = self._installs(folder, monkeypatch)
+
+        opencode.install_plugin_package({}, [])
+        assert calls == []
+
+        day_ago = time.time() - opencode._INSTALL_RETRY_SECONDS - 1
+        os.utime(failed, (day_ago, day_ago))
+        opencode.install_plugin_package({}, [])
+        assert len(calls) == 1
+        assert not failed.exists()
+
+    def test_an_exit_without_the_package_counts_as_a_reported_failure(
+        self, folder, monkeypatch, metrics_recorder
+    ):
+        monkeypatch.setattr(opencode, "_load_config_in_opencode", lambda env: None)
+
+        opencode.install_plugin_package({}, [])
+
+        assert opencode._INSTALL_FAILED_PATH.exists()
+        [(duration, labels)] = metric_observations(
+            metrics_recorder, opencode.metrics.DEPENDENCY_INSTALL_DURATION_MS
+        )
+        assert duration >= 0
+        # Not `opencode`, which is the install of OpenCode itself.
+        assert labels["dependency"] == "opencode_plugin"
+        [(_, error)] = metric_observations(metrics_recorder, opencode.metrics.UG_CLI_ERROR)
+        assert error["operation"] == opencode.metrics.DEPENDENCY_INSTALL_OPERATION
+        assert error["continued_with_fallback"] is True
+
+    def test_ctrl_c_stops_the_launch_and_the_next_one_tries_again(self, folder, monkeypatch):
+        calls = self._installs(folder, monkeypatch, KeyboardInterrupt())
+
+        for _ in range(2):
+            with pytest.raises(KeyboardInterrupt):
+                opencode.install_plugin_package({}, [])
+
+        assert len(calls) == 2
+
+    @pytest.mark.parametrize("tool_args", [["--help"], ["run", "--version"]])
+    def test_help_and_version_go_straight_to_opencode(self, folder, monkeypatch, tool_args):
+        calls = self._installs(folder, monkeypatch)
+
+        opencode.install_plugin_package({}, tool_args)
+
+        assert calls == []
+
+    @pytest.mark.parametrize("redirected", ["stdin", "stdout"])
+    def test_one_redirected_stream_is_enough_to_skip_the_spinner(self, redirected):
+        streams = {name: SimpleNamespace(isatty=lambda: True) for name in ("stdin", "stdout")}
+        with patch.object(opencode, "sys", SimpleNamespace(**streams)):
+            assert opencode._in_terminal()
+            setattr(opencode.sys, redirected, SimpleNamespace(isatty=lambda: False))
+            assert not opencode._in_terminal()
 
 
 class TestRenderOverlay:
@@ -552,8 +695,10 @@ class TestOpencodeLaunchModel:
             patch("ucode.agents.opencode.get_databricks_token", return_value="tok"),
             patch("ucode.agents.opencode.agent_version", return_value="1.0.220"),
             patch("ucode.agents.opencode.save_state"),
+            patch("ucode.agents.opencode.install_plugin_package") as install,
             patch("ucode.agents.opencode.subprocess_cross_os.popen") as popen,
         ):
+            install.side_effect = lambda env, args: popen.assert_not_called()
             popen.return_value.wait.return_value = 7
             with pytest.raises(SystemExit) as exc_info:
                 opencode.launch(state, tool_args, options=LaunchOptions(user_pinned_model=model))
@@ -561,9 +706,23 @@ class TestOpencodeLaunchModel:
         assert exc_info.value.code == 7
         assert json.loads(config_file.read_text())["model"] == selector
         assert popen.call_args.args[0] == ["opencode", *expected_args]
+        install.assert_called_once_with(popen.call_args.kwargs["env"], expected_args)
         assert tool_args == original_args
         assert state["opencode_models"] == original_state["opencode_models"]
         assert state["opencode_default_model"] == original_state["opencode_default_model"]
+
+    def test_ctrl_c_during_the_install_never_starts_the_session(self):
+        with (
+            patch("ucode.agents.opencode._configure_launch", return_value="tok"),
+            patch("ucode.agents.opencode.install_plugin_package", side_effect=KeyboardInterrupt),
+            patch("ucode.agents.opencode.metrics.agent_handoff") as handoff,
+            patch("ucode.agents.opencode.subprocess_cross_os.popen") as popen,
+            pytest.raises(KeyboardInterrupt),
+        ):
+            opencode.launch({}, [], options=LaunchOptions())
+
+        handoff.assert_not_called()
+        popen.assert_not_called()
 
     def test_rejects_invalid_model_before_configure_and_process(self):
         state = {"opencode_models": {"anthropic": ["claude-sonnet"]}}

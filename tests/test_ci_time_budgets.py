@@ -1143,6 +1143,34 @@ def test_step_clock_accumulates_only_pr_work_and_preserves_failure(tmp_path, exi
         assert not output.exists()
 
 
+def test_windows_provisioning_uploads_timing_before_budget_check():
+    job = _workflow_jobs("ci.yml")["windows-provisioning"]
+    assert job.index("- *budget-setup-done") < job.index(
+        "- name: Verify Windows timing diagnostics"
+    )
+    verify = job.split("- name: Verify Windows timing diagnostics", 1)[1].split("\n      - ", 1)[0]
+    assert "./tests/mdm/windows-timing.Tests.ps1" in verify
+    assert "BUDGET_RUN_SECONDS=$budgetSeconds" in verify
+    assert job.count("UG_WINDOWS_TIMING_RUNNER: ${{ runner.name }}") == 2
+    upload = job.split("- name: Upload Windows provisioning timing evidence", 1)[1].split(
+        "\n      - ", 1
+    )[0]
+    synthetic = job.split("- name: Upload synthetic Windows timing self-test evidence", 1)[1].split(
+        "\n      - ", 1
+    )[0]
+    assert (
+        job.index("- name: Upload Windows provisioning timing evidence")
+        < job.index("- name: Upload synthetic Windows timing self-test evidence")
+        < job.index("- *budget-check")
+    )
+    for step in (upload, synthetic):
+        assert "if: ${{ always() }}" in step
+        assert "continue-on-error: true" in step
+    assert "ug-windows-provisioning-timing-*.json" in upload
+    assert "windows-timing-self-test-${{ github.run_attempt }}" in synthetic
+    assert "ug-windows-timing-self-test.json" in synthetic
+
+
 @pytest.mark.parametrize("event", ["pull_request", "issue_comment", "merge_group"])
 @pytest.mark.parametrize("failure", ["exit", "native", "throw"])
 def test_powershell_clock_preserves_native_exit_and_error_semantics(tmp_path, event, failure):
@@ -1343,3 +1371,36 @@ def test_claude_mod_budget_uses_junit_outside_uv_setup():
     job = source.split("\n  claude-mod:\n", 1)[1].split("\n  vscode-extension:\n", 1)[0]
     assert '--junitxml="$RUNNER_TEMP/junit.xml"' in job
     assert "budget_clock=" not in job
+
+
+def test_claude_mod_halves_run_every_test_once_within_their_own_budgets():
+    source = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    job = source.split("\n  claude-mod:\n", 1)[1].split("\n  vscode-extension:\n", 1)[0]
+    versions = re.findall(r"'([^']+)'", re.search(r"claude-version: \[(.+)\]", job).group(1))
+    assert re.findall(r"- claude-version: '(.+)'", job) == versions
+    assert "        half: [1, 2]\n" in job
+    assert "UG_NATIVE_SHARD: ${{ matrix.half }}/2\n" in job
+    budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))["ci"]["claude-mod"]
+    assert set(budgets) == {f"Claude mod · {v} · {half}/2" for v in versions for half in (1, 2)}
+
+    # This test runs in a unit-test shard, whose own settings must not reach the inner runs.
+    environment = {
+        name: value for name, value in os.environ.items() if not name.startswith(("UG_", "PYTEST_"))
+    }
+
+    def collected(shard):
+        command = [sys.executable, "-m", "pytest", "tests/native_claude", "--collect-only", "-q"]
+        result = subprocess.run(
+            [*command, "-n", "0"],
+            cwd=ROOT,
+            env={**environment, "UG_NATIVE_SHARD": shard},
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return [line for line in result.stdout.splitlines() if "::" in line]
+
+    every, first, second = collected(""), collected("1/2"), collected("2/2")
+    assert len(every) > 100
+    assert sorted(first + second) == sorted(every)
+    assert abs(len(first) - len(second)) <= 1

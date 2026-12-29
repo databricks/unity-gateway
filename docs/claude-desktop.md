@@ -464,7 +464,9 @@ truncated to 160 characters, plus the assignment's hash and length. List and det
 views use that preview. Creating a new session log removes other session logs last
 modified more than 30 days ago.
 
-`/smart-router usage` shows estimated costs and savings, with request and model tables.
+`/smart-router usage` shows estimated costs and savings, with request and model tables. When
+`SMART_ROUTER_USAGE_BASE_URL` starts with `https://` at configure time, it adds a
+`Full session breakdown (updates within 5m): <base-url>/sessions/<session-id>` line just above the requests table.
 Routed children use the parent model at launch as their baseline; unrouted work uses its
 own rate. Usage persists under `~/.ucode/cowork-savings/` across task restarts. An unreadable
 snapshot is retried; a corrupt snapshot starts usage fresh, so earlier usage is omitted.

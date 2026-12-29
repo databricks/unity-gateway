@@ -2753,7 +2753,7 @@ class TestSubcommandRouting:
         from ucode.smart_routing import orchestrator
 
         monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-        monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+        monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
         hand_back = {
             "session_id": "s1",
             "prompt": '<agent-message from="agent-1">\n[Subagent hand-back] done\n</agent-message>',
@@ -4768,6 +4768,13 @@ class TestStatusLiveModels:
                     None,
                 ),
             ),
+            patch(
+                "ucode.cli.cached_model_service_entries",
+                return_value=[
+                    db_mod.ModelServiceEntry(f"system.ai.{name}")
+                    for name in ("grok-4-7", "grok-image-1", "amazon-ergo-1-0")
+                ],
+            ),
             patch("ucode.cli.discover_claude_models") as legacy_claude,
             patch("ucode.cli.discover_codex_models") as legacy_codex,
             patch("ucode.cli.discover_gemini_models") as legacy_gemini,
@@ -4778,10 +4785,11 @@ class TestStatusLiveModels:
         assert freshness == "live"
         assert live["claude_models"] == {"opus": "live-claude"}
         assert live["codex_models"] == ["live-codex"]
-        assert live["opencode_models"]["oss"] == ["live-oss"]
+        assert live["opencode_models"]["oss"] == ["live-oss", "system.ai.amazon-ergo-1-0"]
+        assert live["opencode_models"]["grok"] == ["system.ai.grok-4-7"]
         assert live["opencode_models"]["openai"] == ["live-codex"]
         # `ug status` shows the first model listed as the default, so the order matters.
-        assert list(live["opencode_models"]) == ["anthropic", "gemini", "oss", "openai"]
+        assert list(live["opencode_models"]) == ["anthropic", "gemini", "oss", "openai", "grok"]
         assert state["codex_models"] == ["cached-codex"]
         get_token.assert_called_once_with("https://example.databricks.com", "explicit-profile")
         legacy_claude.assert_not_called()
@@ -4821,11 +4829,22 @@ class TestStatusLiveManagedConfig:
     def test_labels_cached_fallback_when_live_auth_fails(self):
         state = {**MINIMAL_STATE, "profile": "explicit-profile"}
         cached = {"enabled_agents": {"claude": {}}}
-        with patch("ucode.cli.get_databricks_token", side_effect=RuntimeError("expired login")):
+        with patch("ucode.cli.get_databricks_token", side_effect=RuntimeError("expired [/x]")):
             managed, freshness = cli_mod._live_status_managed_state(state, cached)
 
         assert managed is cached
         assert freshness == "cached"
+
+    def test_labels_cached_fallback_when_the_live_read_fails(self, capsys):
+        state = {**MINIMAL_STATE, "profile": "explicit-profile"}
+        cached = {"enabled_agents": {"claude": {}}}
+        with (
+            patch("ucode.cli.get_databricks_token", return_value="token"),
+            patch("ucode.cli.get_managed_config", return_value=(None, "HTTP 500 [/x]")),
+        ):
+            assert cli_mod._live_status_managed_state(state, cached) == (cached, "cached")
+
+        assert "configuration failed (HTTP 500 [/x]);" in capsys.readouterr().out
 
 
 class TestSkillsEntrypoint:
@@ -10783,6 +10802,30 @@ class TestConfigureSharedStateUsePat:
         assert state["opencode_models"]["openai"] == ["system.ai.gpt-5-6-sol"]
         assert state["codex_models"] == codex_models
 
+    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
+    def test_configure_offers_grok_and_amazon_ergo_to_these_agents_only(self, monkeypatch, tool):
+        cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
+        names = ("amazon-ergo-1-0", "gemma-3-12b", "grok-4-7", "grok-image-1")
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services",
+            lambda w, t: ({}, [], [], ["system.ai.kimi-k3"], None),
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "cached_model_service_entries",
+            lambda w, t: [db_mod.ModelServiceEntry(f"system.ai.{name}") for name in names],
+        )
+
+        state = cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=[tool])
+
+        assert state["opencode_models"] == {
+            "oss": ["system.ai.kimi-k3", "system.ai.amazon-ergo-1-0"],
+            "grok": ["system.ai.grok-4-7"],
+        }
+        # Codex routing reads this list, so neither model is in it.
+        assert state["oss_models"] == ["system.ai.kimi-k3"]
+
     def _stub_with_fable(self, monkeypatch):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         monkeypatch.setattr(
@@ -12090,7 +12133,7 @@ class TestConfigureSharedStateCopilotCatalog:
             db_mod._MODEL_SERVICES_CACHE[(self.WS, "token")] = [
                 db_mod.ModelServiceEntry(m) for m in listed
             ]
-        reason = None if listed else "HTTP 503"
+        reason = None if listed else "HTTP 503 [/x]"
         sonnet = "system.ai.claude-sonnet-4-6"
         monkeypatch.setattr(
             cli_mod,
@@ -12184,6 +12227,7 @@ class TestConfigureSharedStateCopilotCatalog:
         assert state["copilot_catalog"]["models"] == [
             "system.ai.claude-sonnet-4-6",
             "system.ai.gpt-6-luna",
+            "system.ai.gpt-5-4",
         ]
         assert state["copilot_catalog"]["limits"] == {"system.ai.gpt-6-luna": [922_000, 128_000]}
 
@@ -12193,8 +12237,8 @@ class TestConfigureSharedStateCopilotCatalog:
         state = self._configure(monkeypatch, listed=None, saved=saved)
 
         assert state["copilot_catalog"] == saved
-        assert state["_discovery_reasons"]["copilot"] == "HTTP 503"
-        assert "Copilot model discovery failed (HTTP 503)" in capsys.readouterr().out
+        assert state["_discovery_reasons"]["copilot"] == "HTTP 503 [/x]"
+        assert "Copilot model discovery failed (HTTP 503 [/x])" in capsys.readouterr().out
 
     def test_failed_listing_after_a_workspace_switch_drops_the_other_workspace_catalog(
         self, monkeypatch
@@ -12222,6 +12266,130 @@ class TestConfigureSharedStateCopilotCatalog:
         )
 
         assert state["copilot_catalog"] == own
+
+
+class TestConfigureSharedStateAntigravityListing:
+    """Antigravity's non-Gemini models come from the model-services listing."""
+
+    WS = "https://antigravity.databricks.com"
+    KEY = "antigravity_listed_models"
+    CHAT = "mlflow/v1/chat/completions"
+    CLAUDE = "system.ai.claude-opus-5-5"
+
+    def _stub(self, monkeypatch, *, listed, previous=None, dest=None):
+        TestConfigureSharedStateSkipDiscovery._stub(monkeypatch)
+        monkeypatch.setattr(
+            cli_mod, "load_state", lambda: {"workspace": self.WS, **(previous or {})}
+        )
+        monkeypatch.setattr(
+            cli_mod, "load_full_state", lambda: {"workspaces": {self.WS: dest or {}}}
+        )
+        if listed is not None:
+            db_mod._MODEL_SERVICES_CACHE[(self.WS, "token")] = [
+                db_mod.ModelServiceEntry(model, (self.CHAT,)) for model in listed
+            ]
+        gemini = ["system.ai.gemini-3-8-flash"]
+        # Rich reads an unescaped `[/x]` as markup and raises.
+        reason = "HTTP 500 [/x]" if listed is None else None
+        monkeypatch.setattr(
+            cli_mod, "discover_model_services", lambda w, t: ({}, [], gemini, [], reason)
+        )
+        monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
+        monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], None))
+
+    def test_configure_saves_the_listed_models(self, monkeypatch):
+        self._stub(monkeypatch, listed=[self.CLAUDE, "system.ai.gemini-3-8-flash"])
+
+        state = cli_mod.configure_shared_state(self.WS, tools=["antigravity"])
+
+        assert state[self.KEY] == {self.CLAUDE: [self.CHAT]}
+
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    def test_configure_modes_save_the_listing_for_a_per_user_agent(self, monkeypatch, scope):
+        from ucode import published_agent_config
+
+        self._stub(monkeypatch, listed=[self.CLAUDE])
+        monkeypatch.setattr(published_agent_config, "sign_in", lambda *a, **kw: "token")
+        monkeypatch.setattr(published_agent_config, "fetch_published", lambda *a, **kw: None)
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **kw: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **kw: True)
+        # The policy read would run the `databricks` CLI, which unit-test runners don't have.
+        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda *a: (None, False))
+        configured = {}
+
+        def configure_selected(state, tools, **kwargs):
+            configured.update(dict.fromkeys(tools, state.get(self.KEY)))
+            return state
+
+        monkeypatch.setattr(cli_mod, "configure_selected_tools", configure_selected)
+        args = ["configure", "--agents", "antigravity", "--workspace", self.WS]
+
+        result = runner.invoke(app, [*args, *([scope] if scope else [])])
+
+        assert result.exit_code == 0, result.output
+        # Antigravity has no machine-wide settings, so `--global` leaves it out.
+        expected = {} if scope == "--global" else {"antigravity": {self.CLAUDE: [self.CHAT]}}
+        assert configured == expected, result.output
+
+    def test_status_shows_the_provider_target_a_launch_starts_on(self):
+        state = {
+            "gemini_models": ["system.ai.gemini-3-8-flash"],
+            "provider_services": {"antigravity": "cat.sch.svc"},
+            "antigravity_provider_model": "gemini-3.1-pro-preview",
+        }
+
+        assert cli_mod._status_default_model("antigravity", state, []) == "gemini-3.1-pro-preview"
+
+    @pytest.mark.parametrize("provider", [None, "cat.sch.svc"])
+    def test_status_lists_only_models_a_launch_accepts(self, provider):
+        state = {
+            "gemini_models": ["system.ai.gemini-3-8-flash"],
+            self.KEY: {self.CLAUDE: [self.CHAT]},
+            "provider_services": {"antigravity": provider} if provider else {},
+        }
+
+        expected = ["system.ai.gemini-3-8-flash", *([] if provider else [self.CLAUDE])]
+        assert cli_mod._status_models("antigravity", state) == expected
+
+    def test_failed_listing_keeps_the_saved_models_and_warns(self, monkeypatch, capsys):
+        saved = {self.CLAUDE: [self.CHAT]}
+        self._stub(monkeypatch, listed=None, previous={self.KEY: saved})
+
+        state = cli_mod.configure_shared_state(self.WS, tools=["antigravity"])
+
+        assert state[self.KEY] == saved
+        assert "Antigravity model discovery failed (HTTP 500 [/x]);" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("own", [None, {"system.ai.glm-5-4": ["mlflow/v1/chat/completions"]}])
+    def test_workspace_switch_never_keeps_the_other_workspace_models(self, monkeypatch, own):
+        self._stub(
+            monkeypatch,
+            listed=None,
+            previous={
+                "workspace": "https://other.databricks.com",
+                self.KEY: {self.CLAUDE: [self.CHAT]},
+            },
+            dest={self.KEY: own} if own else None,
+        )
+
+        state = cli_mod.configure_shared_state(self.WS, tools=["antigravity"])
+
+        assert state.get(self.KEY) == own
+
+    def test_live_status_lists_them_and_still_starts_on_gemini(self, monkeypatch):
+        self._stub(monkeypatch, listed=[self.CLAUDE])
+
+        state, freshness = cli_mod._live_status_model_state(
+            {"workspace": self.WS, "profile": "DEFAULT"}, {"antigravity"}
+        )
+        models = cli_mod._status_models("antigravity", state)
+
+        assert freshness == "live"
+        assert models == ["system.ai.gemini-3-8-flash", self.CLAUDE]
+        assert (
+            cli_mod._status_default_model("antigravity", state, models)
+            == "system.ai.gemini-3-8-flash"
+        )
 
 
 class TestConfigureSharedStateSkipPreflight:
@@ -13321,7 +13489,7 @@ class TestBudgetRecommendationAtLaunch:
 
     @pytest.mark.parametrize("tool", [None, "claude"])
     @pytest.mark.parametrize(
-        ("reason", "warnings"), [(None, 0), ("HTTP 404 Not Found", 0), ("timed out", 1)]
+        ("reason", "warnings"), [(None, 0), ("HTTP 404 Not Found", 0), ("timed out [/x]", 1)]
     )
     def test_no_recommendation_is_read_once_per_launch(self, monkeypatch, tool, reason, warnings):
         managed = {

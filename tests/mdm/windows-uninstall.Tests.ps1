@@ -88,6 +88,21 @@ $updated = Update-MachinePathValue $rawPath @(
 Assert-Equal $updated '%SystemRoot%\system32;%SystemRoot%;C:\Tools'
 Write-Output 'PASS: Update-MachinePathValue preserves unexpanded %SystemRoot% entries'
 
+$script:windowsTiming = $null
+try {
+  if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_TEMP) {
+    . (Join-Path $PSScriptRoot 'windows-timing.ps1')
+    $timingPath = Join-Path $env:RUNNER_TEMP "ug-windows-provisioning-timing-$($PSVersionTable.PSVersion.Major).json"
+    $script:windowsTiming = New-WindowsTimingRecorder $timingPath 'windows-uninstall.Tests.ps1'
+  }
+} catch { }
+function Record-WindowsTestTiming([string]$Kind, [string]$Phase, $ExitCode = $null) {
+  try {
+    if ($null -ne $script:windowsTiming) { Add-WindowsTimingEvent $script:windowsTiming $Kind $Phase $ExitCode }
+  } catch { }
+}
+Record-WindowsTestTiming 'test_start' 'suite'
+
 $dir = Join-Path ([IO.Path]::GetTempPath()) "ug-uninstall-test-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $dir | Out-Null
 try {
@@ -323,7 +338,9 @@ try {
     $env:USERPROFILE = $cleanHome
     $cleanBodyPath = Join-Path $dir 'user-clean.ps1'
     [IO.File]::WriteAllText($cleanBodyPath, (New-UserCleanupScriptBody -UgPath (Join-Path $dir 'missing-ug.exe')), (New-Object Text.UTF8Encoding($false)))
+    Record-WindowsTestTiming 'child_spawn_requested' 'clean'
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $cleanBodyPath | Out-Null
+    Record-WindowsTestTiming 'child_exit' 'clean' $LASTEXITCODE
     Assert-True ($LASTEXITCODE -eq 0) 'clean user-context script exits 0'
 
     # Case 2: profile with .ucode and missing ug (no purge/skip) keeps .ucode and exits 1
@@ -333,7 +350,9 @@ try {
     $env:USERPROFILE = $failHome
     $failBodyPath = Join-Path $dir 'user-fail.ps1'
     [IO.File]::WriteAllText($failBodyPath, (New-UserCleanupScriptBody -UgPath (Join-Path $dir 'missing-ug.exe')), (New-Object Text.UTF8Encoding($false)))
+    Record-WindowsTestTiming 'child_spawn_requested' 'retain'
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $failBodyPath | Out-Null
+    Record-WindowsTestTiming 'child_exit' 'retain' $LASTEXITCODE
     Assert-True ($LASTEXITCODE -eq 1) 'missing ug with .ucode exits 1'
     Assert-True (Test-Path -LiteralPath (Join-Path $failHome '.ucode\state.json')) '.ucode retained on failure'
 
@@ -350,7 +369,9 @@ try {
     $env:USERPROFILE = $purgeHome
     $purgeBodyPath = Join-Path $dir 'user-purge.ps1'
     [IO.File]::WriteAllText($purgeBodyPath, (New-UserCleanupScriptBody -UgPath (Join-Path $dir 'missing-ug.exe') -Purge -SkipUserRevert), (New-Object Text.UTF8Encoding($false)))
+    Record-WindowsTestTiming 'child_spawn_requested' 'purge'
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $purgeBodyPath | Out-Null
+    Record-WindowsTestTiming 'child_exit' 'purge' $LASTEXITCODE
     Assert-True ($LASTEXITCODE -eq 0) 'purge user-context script with leaf junction exits 0'
     Assert-False (Test-Path -LiteralPath (Join-Path $purgeHome '.ucode')) 'purge removed .ucode'
     Assert-False (Test-Path -LiteralPath (Join-Path $purgeHome '.codex\config.toml')) 'purge removed codex config'
@@ -366,7 +387,9 @@ try {
     & cmd.exe /c mklink /J "`"$agentsLink`"" "`"$extAgents`"" | Out-Null
     Assert-True ($LASTEXITCODE -eq 0) 'agents ancestor junction created'
     $env:USERPROFILE = $linkedAncHome
+    Record-WindowsTestTiming 'child_spawn_requested' 'linked_ancestor'
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $purgeBodyPath | Out-Null
+    Record-WindowsTestTiming 'child_exit' 'linked_ancestor' $LASTEXITCODE
     Assert-True ($LASTEXITCODE -eq 1) 'linked ancestor skip exits 1 so caller retains runtime'
     Assert-True (Test-Path -LiteralPath (Join-Path $extAgents 'skills\keep.md')) 'purge did not delete through linked ancestor .agents'
     Write-Output 'PASS: New-UserCleanupScriptBody executes clean, fail-retention, leaf-junction purge, and linked-ancestor failure cases'
@@ -392,13 +415,17 @@ try {
           (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.ucode'))
         if (-not $hostHasUgState) {
           # Unmarked custom prefix on a clean host: dry-run exits 0 without deleting anything
+          Record-WindowsTestTiming 'child_spawn_requested' 'dry_run_clean'
           $outClean = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $UninstallScript -DryRun -Prefix $cleanPrefix 2>&1 | Out-String
+          Record-WindowsTestTiming 'child_exit' 'dry_run_clean' $LASTEXITCODE
           Assert-True ($LASTEXITCODE -eq 0) "clean dry-run exited 0: $outClean"
           Assert-True (Test-Path -LiteralPath $cleanPrefix) 'dry-run did not delete clean prefix'
 
           # Marked prefix with no ug binary: -SkipRevert dry-run exits 0 and preserves marker
           Set-Content -LiteralPath (Join-Path $cleanPrefix 'provisioned.json') -Value '{}'
+          Record-WindowsTestTiming 'child_spawn_requested' 'dry_run_skip'
           $outSkip = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $UninstallScript -DryRun -SkipRevert -Prefix $cleanPrefix 2>&1 | Out-String
+          Record-WindowsTestTiming 'child_exit' 'dry_run_skip' $LASTEXITCODE
           Assert-True ($LASTEXITCODE -eq 0) "skip-revert dry-run exited 0: $outSkip"
           Assert-True (Test-Path -LiteralPath (Join-Path $cleanPrefix 'provisioned.json')) 'skip-revert dry-run preserved marker'
         }
@@ -420,7 +447,12 @@ try {
       }
     }
   }
+} catch {
+  Record-WindowsTestTiming 'test_error' 'suite'
+  throw
 } finally {
+  Record-WindowsTestTiming 'test_exit' 'suite'
+  try { if ($null -ne $script:windowsTiming) { Save-WindowsTimingRecorder $script:windowsTiming } } catch { }
   if (Test-Path -LiteralPath $dir) { Remove-Item -Recurse -Force -LiteralPath $dir -ErrorAction SilentlyContinue }
 }
 $global:LASTEXITCODE = 0

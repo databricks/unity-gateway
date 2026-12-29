@@ -133,6 +133,27 @@ class TestSchemaWildcardOutcomes:
         assert "main.default.*" in notes[0]
 
 
+@pytest.mark.parametrize(
+    ("schema", "offers_listed_model"), [("system.ai", True), ("main.default", False)]
+)
+def test_copilot_schema_wildcard_keeps_only_models_launch_can_offer(
+    monkeypatch, schema, offers_listed_model
+):
+    listed = f"{schema}.grok-4-7"
+    entries = [
+        db_mod.ModelServiceEntry(f"{schema}.claude-sonnet-5-5"),
+        db_mod.ModelServiceEntry(
+            listed, api_types=("mlflow/v1/chat/completions",), tool_calling=True
+        ),
+    ]
+    monkeypatch.setattr(
+        model_sources, "list_model_service_entries", lambda *_a, **_k: (entries, None)
+    )
+    models, _live = model_sources.resolve_model_sources([f"{schema}.*"], "copilot", WS, "token")
+    assert f"{schema}.claude-sonnet-5-5" in models
+    assert (listed in models) is offers_listed_model
+
+
 class TestOpenCodeFamilySchemaWildcards:
     """Kilo and OpenCode expand a schema wildcard to every model the schema lists, as discovery does."""
 
@@ -141,6 +162,8 @@ class TestOpenCodeFamilySchemaWildcards:
         entries = [
             db_mod.ModelServiceEntry("main.default.claude-sonnet-5-5"),
             db_mod.ModelServiceEntry("main.default.gpt-5-5"),
+            db_mod.ModelServiceEntry("main.default.gemini-3-1-flash-image"),
+            db_mod.ModelServiceEntry("main.default.gemini-embedding-001"),
         ]
         seen = []
 

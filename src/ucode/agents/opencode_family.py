@@ -10,9 +10,10 @@ The auth prelude is built once at import from `PROVIDER_IDS`."""
 
 from __future__ import annotations
 
+import copy
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,19 +21,26 @@ from ucode.config_io import (
     apply_json_mcp_diff,
     backup_existing_file,
     deep_merge_dict,
-    read_json_safe,
+    prepare_revert,
+    read_jsonc_safe,
     write_json_file,
 )
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.custom_oauth import state_cli_profile
-from ucode.databricks import bare_model_name, build_auth_token_argv
+from ucode.databricks import bare_model_name, build_auth_token_argv, is_mcp_proxy_argv
 from ucode.state import mark_tool_managed
 from ucode.workspace import workspace_headers
 
 from .request_tags import request_tags_header_value
 
 # The providers ug writes into the config, and the ones the auth plugin refreshes tokens for.
-PROVIDER_IDS = ("databricks-anthropic", "databricks-google", "databricks-oss", "databricks-openai")
+PROVIDER_IDS = (
+    "databricks-anthropic",
+    "databricks-google",
+    "databricks-oss",
+    "databricks-openai",
+    "databricks-grok",
+)
 
 
 def provider_keys() -> list[list[str]]:
@@ -234,6 +242,10 @@ def resolve_model_selector(model: str, opencode_models: dict[str, list[str]]) ->
     if model in gpt_models:
         return f"databricks-openai/{model}"
 
+    grok_models = opencode_models.get("grok") or []
+    if model in grok_models:
+        return f"databricks-grok/{model}"
+
     return model
 
 
@@ -282,18 +294,35 @@ def openai_models(codex_models: list[str]) -> list[str]:
     return [model for model in codex_models if "gpt-oss" not in bare_model_name(model)]
 
 
+def is_extra_oss_model(model: str) -> bool:
+    """Amazon Ergo: open-weight, but only OpenCode and Kilo offer it. `_OSS_MODEL_FAMILIES` in
+    `databricks.py` also feeds Codex routing and Pi, so it isn't listed there."""
+    return bare_model_name(model).startswith("amazon-ergo-")
+
+
+def is_grok_model(model: str) -> bool:
+    """Grok is xAI's proprietary model, so it has its own provider, on the `databricks-oss` route."""
+    return bare_model_name(model).startswith("grok-")
+
+
 def discovered_models(
-    claude: dict[str, str], codex: list[str], gemini: list[str], oss: list[str]
+    claude: dict[str, str],
+    codex: list[str],
+    gemini: list[str],
+    oss: list[str],
+    listed: Sequence[str] = (),
 ) -> dict[str, list[str]]:
     """Return `opencode_models` built from the discovered family lists, without empty buckets.
 
     The buckets follow `default_model`'s order, since `ug status` shows the first model listed
-    as the default."""
+    as the default. `grok` is last, so offering it never changes a default. `listed` is the whole
+    model listing, which Grok and the extra open-weight models are picked from."""
     buckets = {
         "anthropic": list(claude.values()),
         "gemini": gemini,
-        "oss": oss,
+        "oss": [*oss, *(model for model in listed if is_extra_oss_model(model))],
         "openai": openai_models(codex),
+        "grok": [model for model in listed if is_grok_model(model)],
     }
     return {bucket: models for bucket, models in buckets.items() if models}
 
@@ -313,7 +342,10 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     if oss:
         return oss[0]
     openai = opencode_models.get("openai") or []
-    return openai[0] if openai else None
+    if openai:
+        return openai[0]
+    grok = opencode_models.get("grok") or []
+    return grok[0] if grok else None
 
 
 # Looks up the `limit` entry (context and output) for a model id, or None when there is none.
@@ -344,7 +376,7 @@ def render_overlay(
     """Return (overlay, managed_key_paths) for the agent's config file.
 
     `user_agent` is the full header value. `limits` maps a provider bucket (`anthropic`,
-    `gemini`, `oss` or `openai`) to the lookup that supplies its models' `limit`; a bucket
+    `gemini`, `oss`, `openai` or `grok`) to the lookup that supplies its models' `limit`; a bucket
     that is not in the mapping gets none."""
     auth_headers = {"Authorization": f"Bearer {token}"}
     # OpenCode sets its own `User-Agent` for every provider after the AI SDK merges headers,
@@ -363,6 +395,7 @@ def render_overlay(
     gemini_models = opencode_models.get("gemini") or []
     oss_models = opencode_models.get("oss") or []
     gpt_models = opencode_models.get("openai") or []
+    grok_models = opencode_models.get("grok") or []
 
     providers: dict = {}
     keys: list[list[str]] = [["model"]]
@@ -420,6 +453,17 @@ def render_overlay(
             "models": {m: model_overlay(m, ua_header, limits.get("openai")) for m in gpt_models},
         }
         keys.append(["provider", "databricks-openai"])
+    if grok_models:
+        providers["databricks-grok"] = {
+            "npm": "@ai-sdk/openai",
+            "options": {
+                "baseURL": opencode_base_urls["oss"],
+                "apiKey": token,
+                "headers": auth_headers,
+            },
+            "models": {m: model_overlay(m, ua_header, limits.get("grok")) for m in grok_models},
+        }
+        keys.append(["provider", "databricks-grok"])
 
     overlay: dict = {"model": resolve_model_selector(model, opencode_models)}
     if providers:
@@ -446,7 +490,7 @@ def write_tool_config(
     The callables and paths are the wrapper module's own names, looked up when the wrapper
     calls this, so a test that patches them on `opencode.py` or `kilo.py` still reaches them.
     """
-    backup_existing_file(config_path, backup_path)
+    backup_existing_file(config_path, backup_path, has_ug_entries=has_ug_entries)
     if token is None:
         token = get_token(state["workspace"], state_cli_profile(state))
     opencode_base_urls = state.get("base_urls", {}).get("opencode") or build_base_urls(
@@ -458,7 +502,7 @@ def write_tool_config(
         opencode_base_urls,
         state.get("opencode_models") or {},
     )
-    existing = read_json_safe(config_path)
+    existing = read_jsonc_safe(config_path)
     write_auth_plugin(state)
     providers = existing.get("provider")
     if isinstance(providers, dict):
@@ -466,7 +510,7 @@ def write_tool_config(
         for stale in PROVIDER_IDS:
             providers.pop(stale, None)
     merged = deep_merge_dict(existing, overlay)
-    write_json_file(config_path, merged)
+    write_json_file(config_path, merged, private=True)
     state = mark_tool_managed(state, settings.tool, managed_keys)
     save_state(state)
     return state, token
@@ -487,8 +531,8 @@ def write_mcp_server_config(
     name: str, argv: list[str], *, config_path: Path, backup_path: Path
 ) -> bool:
     """Add or replace one `mcp` entry. Returns True when the name was already there."""
-    backup_existing_file(config_path, backup_path)
-    existing = read_json_safe(config_path)
+    backup_existing_file(config_path, backup_path, has_ug_entries=has_ug_entries)
+    existing = read_jsonc_safe(config_path)
     mcp_servers = existing.get("mcp")
     if not isinstance(mcp_servers, dict):
         mcp_servers = {}
@@ -500,7 +544,7 @@ def write_mcp_server_config(
 
 
 def remove_mcp_server_config(name: str, *, config_path: Path) -> bool:
-    existing = read_json_safe(config_path)
+    existing = read_jsonc_safe(config_path)
     mcp_servers = existing.get("mcp")
     if not isinstance(mcp_servers, dict) or name not in mcp_servers:
         return False
@@ -515,4 +559,51 @@ def write_user_mcp_servers(
 ) -> set[str]:
     """Apply ``add``/``remove`` to the agent's `mcp` table in a single read-modify-write.
     Returns the names actually removed."""
-    return apply_json_mcp_diff(config_path, "mcp", add, remove, backup_path=backup_path)
+    return apply_json_mcp_diff(
+        config_path,
+        "mcp",
+        add,
+        remove,
+        backup_path=backup_path,
+        has_ug_entries=has_ug_entries,
+        read=read_jsonc_safe,
+    )
+
+
+def without_ug_entries(config: dict) -> dict:
+    """``config`` without what ug writes: its providers, a model that uses one, its MCP servers."""
+    providers = config.get("provider")
+    if isinstance(providers, dict):
+        for name in PROVIDER_IDS:
+            providers.pop(name, None)
+    model = config.get("model")
+    if isinstance(model, str) and model.startswith(
+        (*(f"{p}/" for p in PROVIDER_IDS), "system.ai.")
+    ):
+        del config["model"]
+    servers = config.get("mcp")
+    if isinstance(servers, dict):
+        for name, server in list(servers.items()):
+            if isinstance(server, dict) and is_mcp_proxy_argv(server.get("command")):
+                del servers[name]
+    for key in ("provider", "mcp"):
+        if config.get(key) == {}:
+            del config[key]
+    # The agent adds `$schema` to a config ug created, so alone it isn't the user's.
+    return {} if set(config) == {"$schema"} else config
+
+
+def has_ug_entries(path: Path) -> bool:
+    config = read_jsonc_safe(path)
+    return without_ug_entries(copy.deepcopy(config)) != config
+
+
+def prepare_config_revert(config_path: Path, backup_path: Path, auth_plugin_path: Path) -> None:
+    prepare_revert(
+        config_path,
+        backup_path,
+        read=read_jsonc_safe,
+        write=lambda path, config: write_json_file(path, config, private=True),
+        without_ug_entries=without_ug_entries,
+    )
+    auth_plugin_path.unlink(missing_ok=True)

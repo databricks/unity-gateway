@@ -231,12 +231,23 @@ container images install tools separately. Workflow contracts check pins, setup 
 Windows PATH and cache gates. Recovery workflow contracts also check planner outputs,
 matrices, and empty Cowork lanes; native runner behavior still requires CI.
 
+The root pytest plugin `home_isolation.py` keeps the unit tests away from the developer's own settings:
+
+- **Temporary home folder:** it is set before `ucode` is imported, so paths ug works out at import, and programs a test starts, use it too. It is emptied after every test. A test fails if something it left there can't be deleted.
+- **Real home folder:** a test that still writes to, renames in or deletes from the agent folders (such as `~/.codex` or `~/.ucode`) or the Databricks CLI's profiles fails before that write happens. This covers the test process, not the programs it starts. It goes by the path the test used, so it misses a write through a link or relative to an open folder.
+- **Machine-wide settings:** a test fails if it runs `sudo`, or writes under `/etc` or to ug's folders in `/Library/Application Support` on macOS, or Program Files or ProgramData on Windows. Programs a test starts find a `sudo` on `PATH` that always fails. That doesn't stop a program that runs `/usr/bin/sudo`, as ug does. **Don't start `ug configure` from a unit test without `UG_SKIP_OS_SETTINGS=1`.**
+- **Live runs:** a run with `UCODE_TEST_WORKSPACE`, or of `connector_behavior/`, signs in with the real home folder, so none of this applies. `connector_behavior/` can't run together with other tests.
+- **`UG_TEST_KEEP_HOME`** turns all of it off. The connector suite sets it for its pytest-xdist workers. **Don't export it in your shell.**
+
+`test_home_isolation.py` checks each point in a pytest-xdist worker, as CI runs them.
+
 The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. The shared product-selector fixture isolates the prompt-route flag, including direct preset writes during Codex launch tests. Standalone live suites using `--confcutdir` do not load the root plugin.
 
 `native_claude/mod_tests/background-wait.test.ts` covers the headless wait, native-limit precedence, authenticated inspection bounds, nested work, lookup failures, cleanup, and interactive child-completion notification forwarding without an inspection or wait override.
 `native_claude/mod_tests/register.test.ts` checks that the hint row shows only tool names while helpers work and clears each activity after completion or failure, including parallel calls and helpers stopped before or after a render, on the one-second refresh without per-tool redraws.
-`native_claude/mod_tests/subagent-routing.test.ts` checks that slow router replies and failures keep the routing spinner visible and release the original tool call.
+`native_claude/mod_tests/subagent-routing.test.ts` checks that slow router replies and failures keep the routing spinner visible and release the original tool call, and that the spawn input is kept and the routed model is applied at agent.spawn. `fixtures/claude_nested_spawn_incident.json` is incident-shaped, redacted from the pr_review_30000281 transcript (agent and tool_use IDs kept). `test_claude_smart_routing_v2.py` reads it directly; `spawn-incident.test.ts` receives it via `test_mod.py`'s `_spawn_incident_fixture`. Both tests also use `fixtures/fork_resume_cases.json` to check predicate behavior.
 The savings tests cover complete accounting when an inspection step is stopped before inference.
+Component tests cover the `SMART_ROUTER_USAGE_BASE_URL` session link in Claude Code, Cowork and Codex. CUJ4 checks it in live Claude Code and Codex usage reports; Cowork remains component-only.
 `native_claude/mod_tests/turn-timing.test.ts` checks debug-only completion and incomplete records; savings tests cover stalled completion clocks.
 These use controlled native events and provider responses; they do not measure live model quality or latency.
 
@@ -434,6 +445,8 @@ verify subscription credential and provider isolation, default user-scope and MC
 provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
 The three launch modes share provider-catalog coverage; one subagent case also checks the
 managed static catalog.
+An installed skill loaded mid-turn gets the orchestrator's installed-skill context once per
+conversation since the last compaction, and nothing while the orchestrator is off.
 These use controlled transport and process boundaries; they do not establish live inference.
 Executable lookup is stubbed in these launcher cases so Windows unit runs need no installed
 Claude binary; native Windows executable resolution is covered in `test_agent_claude.py`.
@@ -1188,8 +1201,8 @@ OpenCode or Kilo behavior.
 `test_opencode_family_models.py` covers how both agents resolve an explicit model, pick a default
 model and check the installed version: the exact error messages, Kilo's configure hint and Kilo
 ignoring `opencode_default_model`. The default is the first model of the first non-empty bucket in
-the order anthropic, gemini, oss, openai, so a workspace with only GPT models still gets a
-default. The installed version is patched on each wrapper module, so these are component checks
+the order anthropic, gemini, oss, openai, grok, so a workspace with only GPT models still gets a
+default, and offering Grok never changes one. Amazon Ergo follows the other `oss` models. The installed version is patched on each wrapper module, so these are component checks
 and do not establish live OpenCode or Kilo behavior.
 
 `test_opencode_family_write.py` covers how both agents write their config file and `mcp` table:
@@ -1378,8 +1391,13 @@ collection controls, frozen routing context, duplicate suppression and recovery.
 An invalid control acknowledgement warns only when capture was attempted; otherwise
 it is logged for debugging. Routing stays off and capture remains unconfirmed.
 `native_claude/test_mod.py` also exercises
-the real Python control writer. `test_smart_router_feedback.py` and
-`test_codex_metadata.py` cover Codex's automatic handoff and retained manual feedback.
+the real Python control writer. `test_session_controls_per_session.py` runs the real toggle,
+native-off writer, routing hook and root-model recorder against one agent-view launch directory:
+one session off leaves its sibling on, the recorder honors that session's controls, and a command
+with no valid session ID is refused. The mods' `register.test.ts` cases
+cover the hint row, language context and recipe per session. `test_claude_launch_directory.py` runs
+real ug processes against a launch directory and job states: it stays only while a job may name
+it. `test_smart_router_feedback.py` and `test_codex_metadata.py` cover Codex's automatic handoff and retained manual feedback.
 Codex permission cases require no collector dispatch for textual opt-outs; failed
 toggles leave routing on without requesting approval.
 These component checks do not establish receiving-side acceptance; see the
@@ -2224,6 +2242,12 @@ The model-forwarding cases fix Codex's reported version at 0.165.0 so managed ro
 does not depend on an agent installed on the test runner.
 `test_smart_router.py` also runs each agent's orchestrator hook in a fresh Python
 process and requires enabled workflow context, covering hook-startup import cycles.
+It also runs the generated hook commands from a project whose `types/` package would
+shadow the standard library, so every orchestrator hook must launch with `python -P`.
+It also runs the Claude mod's `/smart-router` and root-record Python commands from a project whose
+`types/` package would shadow the standard library, failing without `python -P`.
+It does the same for Cursor's gateway auth helper and the Cowork hook command, and
+`test_claude_search_provider.py` for the managed web-search MCP server Claude spawns in the project.
 Reviewer-outage component tests preserve the spawn while pricing is unavailable, including
 pending/failed refreshes, and decline the same fallback once root pricing is known.
 `test_codex_config.py` distinguishes native option values and session arguments
@@ -2642,6 +2666,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_ug_copilot_headless_completes_file_task`, `test_ug_copilot_headless_gpt_responses_task` | Run Copilot CLI from a script (`-p ... --output-format json`) on a Claude model (Anthropic Messages) and a GPT model (Responses) | Completed turn whose assistant message contains the file value and was sent as the requested model; the session started on the matching registry provider; no file under the session home holds the Databricks credential; no session registry left (blocking CI lane) |
 | `test_ug_copilot_one_setup_runs_claude_then_gpt_by_provider_ref` | One configure, then headless tasks on a Claude model older than its family's newest (only the full catalog registers it) and a GPT model chosen as `databricks-responses/<model>` | Each answer contains its file value and was sent as the requested model; sessions started on `databricks` and `databricks-responses` (blocking CI lane) |
 | `test_ug_copilot_one_setup_runs_glm_kimi_and_deepseek_on_chat_completions` | One configure, then headless tasks on a GLM, a Kimi and a DeepSeek model named by catalog id | Each answer contains its file value and was sent as the requested model; every session started on `databricks-completions`; the saved catalog lists all three, DeepSeek coming from the model-services listing (blocking CI lane) |
+| `test_ug_copilot_one_setup_runs_models_offered_by_their_listing` | One configure, headless tasks on a Grok, a Qwen and an Amazon Ergo model, then a `gpt-oss` launch | The saved catalog lists them all; each answer contains its file value and was sent as the requested model on `databricks-completions`; the `gpt-oss` launch exits 1 with the reason (blocking CI lane) |
 | `test_ug_copilot_unknown_model_lists_available_models` | Interactive launch with a model the workspace doesn't have | Exit 1 before Copilot starts; stderr names the model and lists the available ones, without `claude-opus-4-1`; no session registry left (blocking CI lane) |
 | `test_ug_copilot_tui_switches_from_claude_to_gpt_with_model_command` | TUI: answer folder trust, Claude task, `/model databricks-responses/<model>`, GPT task, `/exit` | The footer shows the Claude model's readable label; both answers sent as the Claude then GPT model; the switch notice names both models without `system.ai.`; the session records the switch; normal exit; no session registry left (blocking CI lane) |
 | `test_ug_copilot_refreshes_a_revoked_token_mid_session`, `test_ug_copilot_reports_expired_sign_in` | Sign in through `DATABRICKS_BEARER_COMMAND` minting short-lived PATs; mid-task the agent revokes them (or also signs out) | Revoked: a token is minted after the revocation and the task completes without restarting Copilot. Signed out: output shows "Databricks sign-in expired" with `databricks auth login`; the failure is in `~/.ucode/logs/copilot-proxy.log`, not the terminal (blocking CI lane) |
@@ -3163,7 +3188,7 @@ verify that neither a sudo capability probe nor a prompting worker is started.
 | Fresh provider/parent validation and mixed Bedrock filtering | Not covered after removing the duplicate model-discovery suites |
 | TUI initial prompt supplied on the launch command line | `test_ug_codex_initial_prompt.py` covers Codex initial prompts and follow-ups. |
 | Follow-up turns and conversation resume | Not covered; reopen proves startup, not conversation resume |
-| Claude/Codex interactive smart routing | First-prompt routing through `first_prompt_and_subagent_no_orch_v0` is covered by the `managed_fixture` banner journeys and CUJ4's preset journeys. CUJ4's managed journeys verify that `smart_routing.enabled` alone gives Claude's prompt the managed default's per-prompt `routes:select` (each answered with a selection) and the orchestrator workflow text its verdict selects, and that Codex's managed default stays unrouted and unorchestrated; the Claude managed-default skill-toggle cases and a Codex launch-only opt-out case cover those paths; `--enable-smart-routing` has component coverage only. The live subagent-only journeys spawn native children and invoke the installed Smart Router skill to verify routing at launch, off, and off -> on in separate Claude/Codex sessions. The scheduled harness-latest workflow repeats CUJ4, routing hooks, skill toggles, and banners with both latest agents. Plugin-refresh survival and native daemon/background dispatch remain deferred. |
+| Claude/Codex interactive smart routing | First-prompt routing through `first_prompt_and_subagent_no_orch_v0` is covered by the `managed_fixture` banner journeys and CUJ4's preset journeys. CUJ4's managed journeys verify that `smart_routing.enabled` alone gives Claude's prompt the managed default's per-prompt `routes:select` (each answered with a selection) and the orchestrator workflow text its verdict selects, and that Codex's managed default stays unrouted and unorchestrated; the Claude managed-default skill-toggle cases and a Codex launch-only opt-out case cover those paths; `--enable-smart-routing` has component coverage only. The live subagent-only journeys spawn native children and invoke the installed Smart Router skill to verify routing at launch, off, and off -> on in separate Claude/Codex sessions. The scheduled harness-latest workflow repeats CUJ4, routing hooks, skill toggles, and banners with both latest agents. CUJ4's agent-view journey launches `ug claude agents` under the default configuration, checks its routing options, and checks that turning routing off in one TUI-dispatched session leaves a sibling routed. Plugin-refresh survival remains deferred. |
 | Codex orchestration owner contract | Offline checks cover delivery of inline-answer guidance to an unrouted Codex root and of the narrow easy-task escape (greeting, known one-liner, explicit no-subagent request) to routed Claude/Codex delegate prompts, preservation of routed Claude/Codex owner picks, the hook-delivered hash-bound owner contract and the `subagent_orch_v2` alias of the V1 flag set, and the routed Codex hook output carrying the acceptance check that confirms artifacts, edit diffs and cited evidence before relay. No live check establishes that Claude or Codex roots answer inline. No live child-brief delivery, quality, equivalence, or savings result is established. |
 | Full allow/deny tool-permission matrix | Not covered; onboarding/trust uses actual TUI choices |
 | Desktop Codex app, Isaac itself, auto-upgrades | Not covered by command forwarding or pinned-version tests. Codex desktop's shared-config catalog pointer (repeat configure and a user-owned pointer) is covered by `integration/test_ug_configure_codex_desktop.py`; GUI inference, local skill execution and MCP web-search invocation on macOS and Windows by `integration/test_ug_codex_desktop_macos.py` and `integration/test_ug_codex_desktop_windows.py`; UC skill downloads through the desktop, connector browser sign-in, desktop tracing and Linux GUI are not |

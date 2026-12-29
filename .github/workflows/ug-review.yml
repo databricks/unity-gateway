@@ -32,7 +32,6 @@ jobs:
       cancel-in-progress: true
     permissions:
       contents: read
-      id-token: write
       issues: write
       pull-requests: write
     runs-on:
@@ -42,7 +41,7 @@ jobs:
     env:
       DATABRICKS_HOST: https://ai-oss-ecosystem-integration-testing.cloud.databricks.com
       GATEWAY_MODEL: system.ai.claude-opus-5-5
-      NPM_CONFIG_REGISTRY: https://databricks.jfrog.io/artifactory/api/npm/db-npm/
+      NPM_CONFIG_REGISTRY: https://npm-proxy.cloud.databricks.com
       OCR_NO_UPDATE: "1"
     steps:
       - name: Check out the trusted reviewer from the default branch
@@ -129,31 +128,15 @@ jobs:
               }),
             );
 
-      - name: Authenticate to the existing npm proxy with GitHub OIDC
+      # OCR reads MCP server definitions from ~/.opencodereview/config.json.
+      - name: Create an empty home for the review
         if: steps.pr.outputs.head != ''
-        id: jfrog
-        uses: jfrog/setup-jfrog-cli@279b1f629f43dd5bc658d8361ac4802a7ef8d2d5
-        env:
-          JF_URL: https://databricks.jfrog.io
-        with:
-          oidc-provider-name: github-actions
-
-      - name: Configure npm for the existing npm proxy
-        if: steps.pr.outputs.head != ''
-        id: packages
-        env:
-          NPM_TOKEN: ${{ steps.jfrog.outputs.oidc-token }}
-          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/ug-review-package-config/.npmrc
+        id: home
         run: |
-          test -n "$NPM_TOKEN"
           umask 077
-          config_dir=$(dirname "$NPM_CONFIG_USERCONFIG")
-          mkdir -p "$config_dir"
-          # OCR reads MCP server definitions from ~/.opencodereview/config.json.
-          review_home=$(mktemp -d "$config_dir/home.XXXXXXXX")
-          echo "home=$review_home" >> "$GITHUB_OUTPUT"
-          printf 'registry=%s\n//%s:_authToken=%s\n' \
-            "$NPM_CONFIG_REGISTRY" "${NPM_CONFIG_REGISTRY#https://}" "$NPM_TOKEN" > "$NPM_CONFIG_USERCONFIG"
+          # Assigned first, so a failed mktemp stops the job; inside echo it would go unnoticed.
+          review_home=$(mktemp -d "$RUNNER_TEMP/ug-review-home.XXXXXXXX")
+          echo "path=$review_home" >> "$GITHUB_OUTPUT"
 
       - name: Authenticate to the existing Databricks gateway
         if: steps.pr.outputs.head != ''
@@ -170,8 +153,7 @@ jobs:
         if: steps.pr.outputs.head != ''
         id: ocr
         env:
-          HOME: ${{ steps.packages.outputs.home }}
-          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/ug-review-package-config/.npmrc
+          HOME: ${{ steps.home.outputs.path }}
           ACTIONS_ID_TOKEN_REQUEST_URL: ""
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
         uses: alibaba/open-code-review@cf64e7080f600d507888a26785ad6a8b7a13ab6a
@@ -199,9 +181,9 @@ jobs:
           upload_artifacts: "false"
           stream_progress: "true"
 
-      - name: Remove temporary package credentials
+      - name: Remove the review home
         if: always()
-        run: rm -rf "$RUNNER_TEMP/ug-review-package-config" ~/.jfrog
+        run: rm -rf "$RUNNER_TEMP"/ug-review-home.*
 
       # Keep the summary when GitHub could not accept all findings inline.
       - name: Remove the summary comment

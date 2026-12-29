@@ -71,8 +71,16 @@ picker closes, or on `/model auto`. Use the arrow keys to scroll through the ava
 Use native `/effort` to change effort.
 The count also includes background agents after the parent turn ends and refreshes within
 one second; unchanged counts do not trigger redraws. Both full and subagent-only smart
-routing launches use this path, and the existing temporary-directory lifecycle
-cleans up the files when Claude exits.
+routing launches use this path. The launch directory (`~/.ucode/claude-v2-*`) remains after ug
+exits while a Claude background job names it or any job state is unreadable; a later launch prunes
+it once no job can name it. Print-mode and relayed launches (whose settings hold OAuth) always use
+a temporary directory.
+
+`ug claude agents` passes `--settings` and `--plugin-dir` to the agent view and its dispatched
+sessions. It uses subagent-only routing, without first-prompt routing, per-prompt routing or Auto.
+Each dispatched session has an independent `/smart-router on|off` switch: its controls fall back
+to the launch defaults until written, and writes without a valid session ID are refused. Other
+launches share one switch across their sessions, as before.
 
 The same entry point routes Agent/Task calls in a native `tool.call` hook. It pipes the
 call as JSON to `ug claude-router-hook route-subagent-mod`, whose argument list arrives in
@@ -530,7 +538,8 @@ It also checks Agent/Task descriptions in those requests: orchestrator instructi
 active phases, native guidance otherwise, without the conflicting native advice to avoid
 spawning when unsure.
 
-The `Claude mod · 2.1.323` CI job validates the packaged module and checks event
+The two `Claude mod · 2.1.323` CI jobs take turns through the test list (`UG_NATIVE_SHARD`).
+Together they validate the packaged module and check event
 forwarding and launch-local options. Native request-construction checks cover description
 changes across native and CLI on/off/on toggles, a resume input containing a saved
 prompt snapshot, retained lifecycle guidance, an unchanged Agent schema, and

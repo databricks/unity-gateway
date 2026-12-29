@@ -44,6 +44,22 @@ def usage_directory(app_dir: Path, workspace: str, *, agent: str = AGENT_CLAUDE)
     return app_dir / f"{agent}-savings" / workspace_digest(workspace)
 
 
+def with_usage_link(
+    report: str, base_url: str | None, session_id: str | None, *, requests_heading: str
+) -> str:
+    """Put the session dashboard link just above the requests table when an https base is set.
+
+    Reports without a requests table get the link at the end.
+    """
+    if not base_url or not session_id or not base_url.startswith("https://"):
+        return report
+    line = (
+        f"Full session breakdown (updates within 5m): {base_url.rstrip('/')}/sessions/{session_id}"
+    )
+    head, found, tail = report.partition(f"\n\n{requests_heading}")
+    return f"{head}\n\n{line}{found}{tail}" if found else f"{report}\n\n{line}"
+
+
 def _write_usage(path: Path, document: dict) -> None:
     from ucode.config_io import atomic_write_json
     from ucode.os_compatibility.file_lock_cross_os import (

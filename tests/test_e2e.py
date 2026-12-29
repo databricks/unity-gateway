@@ -613,24 +613,14 @@ E2E_MODEL_SKIP_HARNESSES: dict[str, frozenset[str]] = {
     # The CI OpenAI project cannot serve this snapshot in its geography.
     "gpt-5-3-codex": frozenset({"codex", "pi"}),
     # Bedrock Grok rejects request/tool shapes from these harnesses.
-    "grok": frozenset({"codex", "copilot", "pi"}),
+    "grok": frozenset({"codex", "pi"}),
     # gpt-oss rejects Codex's `parallel_tool_calls` on the Responses API.
     "gpt-oss": frozenset({"codex"}),
     # These Gemini endpoints hang OpenCode well past its E2E timeout.
     "gemini-3-1-flash-lite": frozenset({"opencode"}),
     "gemini-3-7-flash": frozenset({"opencode"}),
-    # Image-only Gemini endpoints reject function calling, which Pi's launch smoke requires.
-    "flash-lite-image": frozenset({"pi"}),
-    # These endpoints do not support Copilot's MLflow chat route.
+    # Not yet tried in Copilot on the Responses API.
     "-codex": frozenset({"copilot"}),
-    "gpt-5-5": frozenset({"copilot"}),
-    # Copilot's chat-completions route cannot combine reasoning with function tools for these
-    # models. Pi also fails against the Luna and Sol variants.
-    "gpt-5-6-luna": frozenset({"copilot", "pi"}),
-    "gpt-5-6-sol": frozenset({"copilot", "pi"}),
-    "gpt-5-6-terra": frozenset({"copilot"}),
-    "gpt-6-luna": frozenset({"pi"}),
-    "gpt-6-sol": frozenset({"pi"}),
 }
 
 
@@ -645,6 +635,25 @@ def _model_is_skipped(model: str, harness: str) -> bool:
 def _require_binary(binary: str):
     if not shutil.which(binary):
         pytest.skip(f"`{binary}` is not installed")
+
+
+def _require_supported_copilot(env: dict[str, str]) -> None:
+    """Apply the minimum version `ug copilot` enforces to a test that runs Copilot directly.
+
+    Copilot self-updates into a per-user cache, so its version depends on HOME: ask with the
+    launch environment. Fail rather than skip, which would hide that no model was exercised."""
+    from ucode.agents import copilot
+
+    # ug lets an unreadable version through at launch; a test shouldn't.
+    probe = _run_agent(["copilot", "--version"], env=env, timeout=30)
+    version = copilot._parse_version(probe.stdout)
+    if probe.returncode != 0 or version is None:
+        pytest.fail(
+            f"Could not read the Copilot CLI version: rc={probe.returncode} "
+            f"stdout={probe.stdout[:300]!r} stderr={probe.stderr[:300]!r}"
+        )
+    if version_error := copilot.minimum_version_error(".".join(map(str, version))):
+        pytest.fail(version_error)
 
 
 # ---------------------------------------------------------------------------
@@ -671,11 +680,7 @@ def _claude_launch_models(state: dict) -> list[tuple[str, str]]:
 
 
 def _gemini_launch_models(state: dict) -> list[str]:
-    models: list = state.get("gemini_models") or []
-    # Image-only models can't serve Gemini CLI's tool calls.
-    if os.name == "nt":
-        models = [m for m in models if not m.endswith("-image")]
-    return models
+    return state.get("gemini_models") or []
 
 
 def _opencode_launch_models(state: dict) -> list[tuple[str, str]]:
@@ -689,7 +694,7 @@ def _copilot_launch_models(state: dict) -> list[tuple[str, str]]:
     return [
         (family, model)
         for family, model in TestCopilotLaunch()._all_models(state)
-        if copilot.build_copilot_catalog([model])
+        if copilot.build_copilot_catalog([model], listed=state.get("copilot_listed_models") or [])
     ]
 
 
@@ -1225,30 +1230,34 @@ class TestCopilotLaunch:
             if _model_is_skipped(model, "copilot"):
                 continue
             out.append(("codex", model))
+        listed_models = e2e_state.get("copilot_listed_models", [])
+        if listed_models is None:
+            raise RuntimeError("Couldn't list the workspace's models.")
+        for model in listed_models:
+            if not _model_is_skipped(model, "copilot"):
+                out.append(("listed", model))
         return out
 
     def test_incompatible_models_are_skipped(self):
         state = {
             "codex_models": [
-                "databricks-gpt-5-6-luna",
                 "databricks-gpt-5-6-sol",
-                "databricks-gpt-5-6-terra",
-                "databricks-gpt-6-astra",
-                "databricks-gpt-6-luna",
-                "databricks-gpt-6-sol",
-                "databricks-gpt-6-1-sol",
-                "databricks-gpt-5-4",
-                "databricks-gpt-5-6",
-            ]
+                "databricks-gpt-5-5",
+                "databricks-gpt-5-3-codex",
+            ],
+            "copilot_listed_models": ["system.ai.grok-4-7"],
         }
         assert self._all_models(state) == [
-            ("codex", "databricks-gpt-6-astra"),
-            ("codex", "databricks-gpt-6-luna"),
-            ("codex", "databricks-gpt-6-sol"),
-            ("codex", "databricks-gpt-6-1-sol"),
-            ("codex", "databricks-gpt-5-4"),
-            ("codex", "databricks-gpt-5-6"),
+            ("codex", "databricks-gpt-5-6-sol"),
+            ("codex", "databricks-gpt-5-5"),
+            ("listed", "system.ai.grok-4-7"),
         ]
+
+    def test_an_empty_listing_fails_only_copilot(self):
+        state = {"codex_models": ["system.ai.gpt-5-5"], "copilot_listed_models": None}
+        with pytest.raises(RuntimeError, match="Couldn't list"):
+            _copilot_launch_models(state)
+        assert _codex_launch_models(state)
 
     def test_launch_copilot_per_model(
         self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
@@ -1262,7 +1271,9 @@ class TestCopilotLaunch:
 
         monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
         monkeypatch.setattr(copilot, "COPILOT_CONFIG_DIR", tmp_path / ".copilot")
-        catalog = copilot.build_copilot_catalog([model_id])
+        catalog = copilot.build_copilot_catalog(
+            [model_id], listed=e2e_state.get("copilot_listed_models") or []
+        )
         model = catalog[0]
 
         from ucode import gateway_proxy
@@ -1285,6 +1296,7 @@ class TestCopilotLaunch:
         try:
             with copilot.session_registry(config) as registry_path:
                 env = copilot.build_runtime_env(registry_path, model)
+                _require_supported_copilot(env)
                 cmd = [*copilot.validate_cmd("copilot"), "--model", model.ref]
                 result = _run_agent(cmd, env=env, timeout=120)
                 combined = (result.stdout + result.stderr).strip()
@@ -1323,14 +1335,15 @@ class TestPiLaunch:
     def test_incompatible_models_are_skipped(self):
         state = {
             "codex_models": [
-                "databricks-gpt-5-6-luna",
-                "databricks-gpt-5-6-sol",
+                "databricks-gpt-5-3-codex",
                 "databricks-gpt-6-luna",
-                "databricks-gpt-6-sol",
                 "databricks-gpt-5-4",
             ]
         }
-        assert self._all_models(state) == [("codex", "databricks-gpt-5-4")]
+        assert self._all_models(state) == [
+            ("codex", "databricks-gpt-6-luna"),
+            ("codex", "databricks-gpt-5-4"),
+        ]
 
     def test_launch_pi_per_model(
         self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token

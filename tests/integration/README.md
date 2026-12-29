@@ -1353,7 +1353,8 @@ covered by the hermetic proxy tests in `tests/test_gateway_proxy_integration.py`
 `test_ug_copilot_models.py` covers the per-session model registry: one setup runs a
 Claude task on a model older than its family's newest (only the full catalog registers it)
 and then a GPT task chosen with Copilot's `databricks-responses/<model>` form, another setup runs a
-GLM, a Kimi and a DeepSeek task on `databricks-completions`, an unknown model fails before Copilot
+GLM, a Kimi and a DeepSeek task on `databricks-completions`, another runs a Grok, a Qwen and an
+Amazon Ergo task (offered because of their listing) and refuses `gpt-oss`, an unknown model fails before Copilot
 starts,
 and the TUI switches from Claude to GPT with `/model` mid-session. Model evidence comes
 from Copilot's own `~/.copilot/session-state/*/events.jsonl` (`utils/agents/copilot.py`).
@@ -1366,7 +1367,7 @@ on a named model of the Bedrock allow-all service; launching on the relayed serv
 developer's own disabled server, checks Copilot's `copilot mcp list --json` and `ug mcp list`, runs
 a headless task whose tool call Copilot's session events record as successful, and reverts.
 
-Antigravity CLI has five live headless journeys in `test_ug_antigravity_headless.py` and three in
+Antigravity CLI has seven live headless journeys in `test_ug_antigravity_headless.py` and three in
 `test_ug_configure_antigravity.py`. Headless runs use `agy -p --output-format stream-json`; the
 file task requires a finished `read_file` step on the fixture and the value in the `result`
 event, every logged model request on ug's loopback proxy (`/ai-gateway/gemini/v1beta/models/`)
@@ -1375,7 +1376,9 @@ default model explicitly to Antigravity on bare launches. Every headless launch 
 `antigravity-requests.json`, including nonzero exits and timeouts. The explicit-model case picks
 a second discovered `system.ai.gemini-*` model and requires every request to name its
 Antigravity name (`gemini-3.8-flash`), launched through the `ug agy` alias; that is the agent's
-request, not the gateway's destination. Two journeys use the Gemini Enterprise MPS below: one
+request, not the gateway's destination. The non-Gemini case launches a discovered Claude or open
+model and requires every request on the Chat Completions route (`/ai-gateway/mlflow/v1/`). Two
+journeys use the Gemini Enterprise MPS below: one
 launches `--provider` with `--model` for each listed target and requires that launch's requests to
 name it; the other picks External Models in `ug configure`, answers the start-model prompt an
 allow-all service gets (it declares no targets), and completes a bare launch on that model.
@@ -1534,9 +1537,9 @@ The OpenCode GPT case picks from the `openai` bucket that configure stored for O
 prefers the same model.
 For that case, `--opencode-model` / `UG_INTEGRATION_OPENCODE_MODEL` must be a GPT model.
 OpenCode is opt-in: pass `--opencode-version` (for example `1.18.31`) to install and select it.
-Copilot CLI is opt-in the same way: pass `--copilot-version` (for example `1.0.91`).
+Copilot CLI is opt-in the same way: pass `--copilot-version` (for example `1.0.106`).
 Antigravity CLI is not on npm: pass `--antigravity-build` with the exact `<version>-<build id>`
-from Google's release manifest (for example `1.5.4-5037094733742080`, pinned for Linux x64 CI).
+from Google's release manifest (for example `1.6.4-4620199824064512`, pinned for Linux x64 CI).
 For a build/platform without a pinned checksum, pass `--antigravity-sha512` from its official
 release manifest. The runner downloads that archive for the host platform into the run directory,
 records its URL and SHA-512 in
@@ -1822,12 +1825,12 @@ test_ug_codex_headless.py               # script prompts and model arguments
 test_ug_codex_relayed.py                # access-token login and simple ChatGPT-relay inference
 test_ug_copilot_headless.py             # Copilot via the session proxy: Claude + GPT tasks, no token on disk
 test_ug_copilot_lifecycle.py            # Copilot refresh after revocation, sign-in expired, configure/revert, upgrade
-test_ug_copilot_models.py               # Copilot model registry: Claude then GPT, GLM/Kimi/DeepSeek, unknown model, TUI /model switch
+test_ug_copilot_models.py               # Copilot model registry: Claude then GPT, GLM/Kimi/DeepSeek, Grok/Qwen/Ergo, unknown model, TUI /model switch
 test_ug_copilot_providers.py            # Copilot via Model Provider Services: Anthropic, OpenAI, Azure OpenAI, Foundry, Bedrock allow-all; relayed refused
 test_ug_copilot_model_location.py       # Copilot on a Unity Catalog model location: fresh --model-location file task
 test_ug_copilot_mcp.py                  # Copilot MCP: ug mcp add, tool call, ug mcp list, revert keeps the user's server
 test_ug_copilot_tracing.py              # Copilot CLI OTLP export through the session proxy reaches the configured trace table
-test_ug_antigravity_headless.py         # Antigravity via ug's proxy: file task, --model (ug agy), Gemini MPS targets, MCP SQL tool, skill dir
+test_ug_antigravity_headless.py         # Antigravity via ug's proxy: file task, --model (ug agy), non-Gemini --model, Gemini MPS targets, MCP SQL tool, skill dir
 test_ug_configure_antigravity.py        # Antigravity: configure picker + TUI task + reopen; External Models picker; revert keeps user files
 test_ug_configure_copilot_vscode.py     # VS Code: extension configure/revert; Copilot Chat Claude -> GPT, an MPS, after a reconfigure, all in the real window
 test_ug_codex_tracing.py                # Codex OTLP export reaches the configured trace table
@@ -1843,6 +1846,7 @@ test_ug_codex_desktop_macos.py          # macOS GUI: inference plus a local skil
 test_ug_codex_desktop_windows.py        # the same journeys on Windows through UI Automation
 test_ug_configure_claude_workspace_switch.py # real skills MCP cleanup across two workspaces
 test_ug_configure_codex_lifecycle.py    # repeat setup, revert, rejected credentials
+test_ug_configure_opencode_lifecycle.py # revert after a launch leaves no config or token for a new user
 test_ug_configure_scope.py              # files written by default, --user, UG_SKIP_OS_SETTINGS, --global; launch after each
 test_ug_claude_managed_model_discovery.py # Claude MPS policy cases (claude_mps.json)
 test_ug_codex_managed_model_discovery.py  # Codex MPS policy cases (codex_mps.json)
@@ -2017,9 +2021,7 @@ Three component cases additionally compare the equivalent legacy flags and prese
 `subagent_only_v1`, `subagent_orch_v1`, and `first_prompt_and_subagent_no_orch_v0`;
 they verify routing activation, first-prompt behavior, orchestration, and router-name preservation.
 
-The portable `../test_claude_windows_smart_routing.py` checks the Windows
-subagent-only fallback without Unix imports. Native Windows TUI and hook execution
-remain outside this integration suite.
+Native Windows TUI and hook execution remain outside this integration suite.
 
 The relayed CUJ launches Claude from fresh state through a relayed (subscription-relay)
 MPS, with no `ug configure` step, and completes a file task on two models: a bare Anthropic id the subscription serves
@@ -2094,7 +2096,7 @@ MPS CUJs select preprovisioned services:
   ```
 
   Supply the package-proxy arguments from the local-run instructions below when on
-  the Databricks network. Use `--copilot-version 1.0.91` and
+  the Databricks network. Use `--copilot-version 1.0.106` and
   `-m 'anthropic_mps and copilot'` for Copilot. Runs against the original workspaces
   must exclude `anthropic_mps`; these tests require the staging workspace's SP
   access, empty published CodingAgentConfig, and both company-credential SAFE flags.
@@ -2232,7 +2234,7 @@ cases instead complete real file tasks through `--workspace` and `--model-locati
 journeys check setup and launch with existing services, without inference.
 
 There are **89 live cases** (including 12 marked TUI journeys) and **8 installation
-checks** with Claude and Codex; selecting OpenCode adds two live headless cases and two `managed_fixture` cases; selecting Copilot adds eighteen live cases; selecting Antigravity adds eight live cases (one TUI); selecting VS Code adds four live cases (three drive its window). One
+checks** with Claude and Codex; selecting OpenCode adds two live headless cases and two `managed_fixture` cases; selecting Copilot adds eighteen live cases; selecting Antigravity adds ten live cases (one TUI); selecting VS Code adds four live cases (three drive its window). One
 **`workspace_switch` case** uses two real workspaces and checks skills MCP cleanup and a completed
 Claude task. A further **44 `managed_fixture` cases** (twelve of them also `live`) run on the
 managed workspace with a checked-in JSON CodingAgentConfig from `tests/fixtures/managed_config/`
@@ -2636,7 +2638,7 @@ managed e2e workspace (`E2E_ADMIN_WORKSPACE`) with the injected `managed_workspa
 which enables Claude/Codex but not OpenCode. It is likewise part of `cujs`.
 A **Copilot** job (`live and copilot`, seventeen cases) runs on Linux and Windows the
 same way and is likewise part of `cujs`.
-A blocking **Antigravity** job (`live and antigravity`, eight cases) runs on Linux only with
+A blocking **Antigravity** job (`live and antigravity`, ten cases) runs on Linux only with
 the pinned `ANTIGRAVITY_BUILD`; it is part of the `cujs` gate.
 A **VS Code** job (`live and vscode`, four cases) runs on Linux only with the
 pinned `VSCODE_VERSION` and `COPILOT_VERSION`, installs `xvfb` first, and is part of
@@ -3451,8 +3453,7 @@ complete, including off feedback, and checks that the later report preserves the
 updated routing state. Component checks also preserve the footer after a report-only
 failure, recover reporting after a failed save, and restore the footer after the
 usage turn completes. This does not establish live command responsiveness.
-It still needs a native Codex skill invocation after a live routed task; the existing
-routing journeys do not establish this report's end-to-end behavior.
+CUJ4 invokes the native Codex skill before and after a live routed task, as described below.
 Footer polling tolerates transient Windows read-sharing errors within the existing four-second
 deadline; persistent permissions and invalid JSON remain failures. Thread/value checks share one snapshot.
 The selected-credential catalog component case controls its clock; the separate
@@ -3471,6 +3472,9 @@ so transcript model names cannot satisfy the request-history checks.
 Codex invokes `$smart-router usage` before and after the tasks, requiring new native
 tool results and a completed answer that reproduces the report. The first report
 has no dollar amounts; the second has costs, savings, requests and routed-model usage.
+Both agents receive an HTTPS `SMART_ROUTER_USAGE_BASE_URL`; their empty and priced reports
+must include its session link. After the task it must match the native session ID and appear
+above the requests table. Cowork's session link remains component-tested only.
 The command itself is model-mediated and excludes its current turn. Codex still
 requires a footer estimate only when routing changed a model.
 Offline negative controls reject the old Claude

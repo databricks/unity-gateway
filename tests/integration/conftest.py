@@ -16,10 +16,15 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
+from utils import model_names
 from utils.desktop import desktop_config_library
 from utils.evidence import fresh_id
 from utils.harness import UserSession
-from utils.managed import MANAGED_CONFIGS_PATH, assert_no_managed_config
+from utils.managed import (
+    MANAGED_CONFIGS_PATH,
+    UNITY_GATEWAY_POLICY_PATH,
+    assert_no_managed_config,
+)
 
 AGENT_BINARIES = {"antigravity": "agy", "vscode": "code"}
 
@@ -71,6 +76,13 @@ def pytest_collection_modifyitems(config, items):
 # Under UG_LIVE_SHARD, the marker filter (and --deselect) still runs after this conftest, so the
 # observer records those drops per file for the coverage proof.
 _live_shard_state: dict = {}
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    model_names.hide_in_report(report)
+    return report
 
 
 def pytest_deselected(items):
@@ -269,10 +281,17 @@ def session(request, installed_binary):
             finally:
                 # Backstop: `ug revert` removes the workspace policy, but it can fail or be
                 # skipped, and a later fresh-home case or the next run's preflight must start clean.
-                policy = Path("/etc/unitygateway/managed-settings.json")
                 sudo = shutil.which("sudo")
-                if os.name == "posix" and policy.exists() and sudo:
-                    user.run("-n", "rm", "-f", str(policy), binary=Path(sudo), timeout=30, ok=False)
+                if os.name == "posix" and UNITY_GATEWAY_POLICY_PATH.exists() and sudo:
+                    user.run(
+                        "-n",
+                        "rm",
+                        "-f",
+                        str(UNITY_GATEWAY_POLICY_PATH),
+                        binary=Path(sudo),
+                        timeout=30,
+                        ok=False,
+                    )
 
 
 @pytest.fixture

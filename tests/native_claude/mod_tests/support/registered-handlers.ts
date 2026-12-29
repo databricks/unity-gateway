@@ -1,4 +1,5 @@
 import type { On } from 'claude-code';
+import { createIsaacFeedbackState, registerIsaacFeedback } from '../../hooks/isaac-feedback.ts';
 
 // The native test facade cannot drive host closure or post-append continuations.
 export function registeredHandlers() {
@@ -48,4 +49,27 @@ export async function waitForStart(started: Promise<void>, operation: string): P
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+// Engine stub with the Isaac feedback handlers registered; each override replaces a default of the same name.
+export function isaacFeedbackStub(
+  isaacExecutable: string, isaacFeedbackDirectory: string,
+  overrides: { env?: any; session?: any; process?: any; ui?: Record<string, any> } = {},
+) {
+  const handlers = registeredHandlers();
+  registerIsaacFeedback(handlers.on, createIsaacFeedbackState(), isaacExecutable, isaacFeedbackDirectory);
+  const engine: any = {
+    env: { get: async (key: string) => key === 'ISAAC_SMART_ROUTER_FEEDBACK' ? '1' : undefined },
+    session: { id: async () => 'feedback-session' },
+    process: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
+    ...overrides,
+    ui: {
+      open: async () => ({ isPlaced: true }), close: async () => ({}),
+      invalidate: () => {}, log: () => {}, toast: () => {}, resolve: formComponents,
+      ...overrides.ui,
+    },
+  };
+  const emit = (event: string, input: any, bottom?: (input: any) => Promise<any>) =>
+    handlers.emit(engine, event, input, bottom);
+  return { engine, emit };
 }

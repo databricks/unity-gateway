@@ -51,7 +51,7 @@ E2E_CLASSES: dict[str, tuple[str, str]] = {
     "TestGeminiFreshInstall": ("gemini", "@google/gemini-cli"),
     "TestGeminiAuthRecovery": ("gemini", "@google/gemini-cli"),
     "TestOpencodeLaunch": ("opencode", "opencode-ai@1"),
-    "TestCopilotLaunch": ("copilot", "@github/copilot@1.0.91"),
+    "TestCopilotLaunch": ("copilot", "@github/copilot@1.0.106"),
     "TestPiLaunch": ("pi", "@earendil-works/pi-coding-agent"),
 }
 E2E_OS = ["ubuntu-latest", "windows-latest"]
@@ -85,7 +85,7 @@ COWORK_MACOS_SOURCES = [
         "model": "system.ai.claude-haiku-4-5",
         "relay": False,
         "checks": ["file", "skill", "mcp", "routing-on", "routing-off"],
-        "timeout": 352,
+        "timeout": 353,
     },
     {
         "id": "anthropic-relay",
@@ -94,7 +94,7 @@ COWORK_MACOS_SOURCES = [
         "model": "claude-haiku-4-5-20251001",
         "relay": True,
         "checks": ["file", "skill", "mcp"],
-        "timeout": 242,
+        "timeout": 243,
     },
     {
         "id": "databricks-gpt",
@@ -103,7 +103,7 @@ COWORK_MACOS_SOURCES = [
         "model": "system.ai.gpt-6-luna",
         "relay": False,
         "checks": ["file"],
-        "timeout": 142,
+        "timeout": 143,
     },
     {
         "id": "databricks-oss",
@@ -112,7 +112,7 @@ COWORK_MACOS_SOURCES = [
         "model": "system.ai.glm-5-3-flash",
         "relay": False,
         "checks": ["file"],
-        "timeout": 142,
+        "timeout": 143,
     },
 ]
 COWORK_STAGING_CHECKS = [

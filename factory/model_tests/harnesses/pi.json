@@ -1,0 +1,102 @@
+{
+  "command": ["ug", "pi", "--mode", "json", "--print", "--model", "{model}", "{prompt}"],
+  "env": {"PI_SKIP_VERSION_CHECK": "1", "PI_OFFLINE": "1"},
+  "answers": [{"where": {"type": "message_end", "message.role": "assistant", "message.stopReason": "stop"}, "text": "message.content"}],
+  "errors": [{"where": {"type": "message_end", "message.role": "assistant", "message.stopReason": "error"}, "text": "message.errorMessage"}, {"where": {"type": "message_end", "message.role": "assistant", "message.stopReason": "aborted"}, "text": "message.errorMessage"}],
+  "direct_route": "pi",
+  "direct": {
+    "databricks-claude": {
+      "path": "/ai-gateway/anthropic/v1/messages",
+      "body": {
+        "model": "{model}",
+        "max_tokens": 2000,
+        "system": "Be brief.",
+        "tools": [
+          {
+            "name": "noop",
+            "description": "Do nothing.",
+            "input_schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "{prompt}"
+          }
+        ]
+      }
+    },
+    "databricks-openai": {
+      "path": "/ai-gateway/codex/v1/responses",
+      "body": {
+        "model": "{model}",
+        "max_output_tokens": 2000,
+        "store": false,
+        "tools": [
+          {
+            "type": "function",
+            "name": "noop",
+            "description": "Do nothing.",
+            "parameters": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        ],
+        "input": [
+          {
+            "role": "system",
+            "content": "Be brief."
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "{prompt}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "databricks-gemini": {
+      "path": "/ai-gateway/gemini/v1beta/models/{model}:generateContent",
+      "body": {
+        "systemInstruction": {
+          "parts": [
+            {
+              "text": "Be brief."
+            }
+          ]
+        },
+        "tools": [
+          {
+            "functionDeclarations": [
+              {
+                "name": "noop",
+                "description": "Do nothing."
+              }
+            ]
+          }
+        ],
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "{prompt}"
+              }
+            ]
+          }
+        ],
+        "generationConfig": {
+          "maxOutputTokens": 2000
+        }
+      }
+    }
+  }
+}

@@ -21,10 +21,18 @@ from ucode.config_io import atomic_write_json
 from ucode.constants import (
     AGENT_CODEX,
     ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR,
+    SMART_ROUTER_USAGE_BASE_URL_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
 )
 from ucode.env import env_bool
-from ucode.smart_routing import codex_savings, feedback, route_validation, routing, session_log
+from ucode.smart_routing import (
+    codex_savings,
+    feedback,
+    route_validation,
+    routing,
+    savings,
+    session_log,
+)
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     disable_session_routing,
@@ -471,7 +479,12 @@ class CodexSmartRouter:
             report = codex_savings.USAGE_UNAVAILABLE
             if self.usage_report is not None and isinstance(turn_id, str) and turn_id:
                 report = self.usage_report(thread_id, turn_id)
-            return {"report": report}
+            base_url = self.environment.get(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR)
+            return {
+                "report": savings.with_usage_link(
+                    report, base_url, thread_id, requests_heading=codex_savings.REQUESTS_HEADING
+                )
+            }
         env = {**self.environment, "CODEX_THREAD_ID": thread_id, "CODEX_SESSION_ID": thread_id}
         enabled = session_routing_enabled(self.controls)
         if action == "status":

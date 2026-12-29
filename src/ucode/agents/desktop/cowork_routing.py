@@ -23,6 +23,7 @@ from ucode.constants import (
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+    SMART_ROUTER_USAGE_BASE_URL_ENV_VAR,
 )
 from ucode.databricks import ensure_pat_bearer, fetch_endpoint_rates, get_databricks_token
 from ucode.managed_config import load_managed_state
@@ -91,6 +92,8 @@ def configuration(
         raise RuntimeError("Configure a supported Unity Gateway Desktop profile before routing.")
     # Desktop hooks have no launch record or session file; resolve the revision here.
     revision = selected_version(with_default_version())
+    launch = resolve_environment(agent=AGENT_CLAUDE)
+    usage_base_url = launch.get(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR)
     return {
         "version": 1,
         "workspace": state["workspace"],
@@ -105,13 +108,13 @@ def configuration(
         # preset the configure flow never expanded, so resolve it here; a preset
         # change needs a reconfigure to reach Desktop, as with router_name.
         # Without a selector, the shell's own resolution applies.
-        "policy_version": routing.configured_policy_version(
-            resolve_environment(agent=AGENT_CLAUDE)
-        ),
+        "policy_version": routing.configured_policy_version(launch),
         # Named for its only use: the policy above keeps the shell resolution a CLI launch shipped.
         "attachment_revision": revision,
         # Desktop hooks inherit no shell env; reconfigure to change.
         "attachment_opt_out": attachment_opt_out,
+        # Only a configured URL is stored, so existing plugins keep their fingerprint.
+        **({"usage_base_url": usage_base_url} if usage_base_url else {}),
     }
 
 
@@ -153,6 +156,7 @@ def _profile_routing_fields(profile: dict, *, require_models: bool = True) -> di
 def hook_argv(workspace: str) -> list[str]:
     return [
         sys.executable,
+        "-P",
         "-m",
         "ucode.cli",
         HOOK_COMMAND,
@@ -184,6 +188,7 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
             "routeCommand": hook_argv(config["workspace"]),
             "logsCommand": [
                 sys.executable,
+                "-P",
                 "-m",
                 "ucode.cli",
                 "smart-router-logs",
@@ -473,6 +478,9 @@ NO_COMPLETED_REQUESTS = (
 )
 
 
+REQUESTS_HEADING = "**Requests**"
+
+
 def render_usage_report(report: dict[str, object], *, incomplete: bool = False) -> str:
     """Render the shared usage summary as Cowork Markdown."""
     from ucode.smart_routing.codex_savings import USAGE_UNAVAILABLE, _object, _report_cost
@@ -511,7 +519,7 @@ def render_usage_report(report: dict[str, object], *, incomplete: bool = False) 
         f"**{text(estimate)}**",
         f"Actual estimated cost:   {text(_report_cost(usage['actual']))}",
         f"Baseline estimated cost: {text(_report_cost(usage['baseline']))}",
-        "**Requests**",
+        REQUESTS_HEADING,
         table(("WHEN", "MODEL", "BASELINE", "WOULD COST", "ACTUAL", "SAVED"), requests),
     ]
     if incomplete:
@@ -821,6 +829,8 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
             or config.get("workspace") != workspace
         ):
             return fallback
+        # Display-only, so keep it out of the routing fingerprint that names validation and controls files.
+        usage_base_url = config.pop("usage_base_url", None)
         selected = config.get("workspace_id")
         if usage:
             pinned = workspace_headers(workspace).get("X-Databricks-Workspace-Id")
@@ -836,9 +846,14 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
             session, action = data.get("session_id"), data.get("action")
             if not isinstance(session, str) or not session or not isinstance(action, str):
                 return fallback
-            return _usage_output(
+            output = _usage_output(
                 {**config, "workspace_id": selected}, session, action, data.get("snapshot")
             )
+            if action == "report" and isinstance(output.get("text"), str):
+                output["text"] = savings.with_usage_link(
+                    output["text"], usage_base_url, session, requests_heading=REQUESTS_HEADING
+                )
+            return output
         if (
             isinstance(payload, dict)
             and payload.get("hook_event_name") == "NativeControl"

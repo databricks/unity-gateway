@@ -1,0 +1,49 @@
+# Copy this file, steps.yml, and publisher-requirements.lock into pipelines/.
+trigger:
+  branches:
+    include: [main]
+  paths:
+    include: [skills/*, skills.yaml, pipelines/*]
+
+# Azure Repos PR validation is configured with a branch build-validation policy.
+pr: none
+
+variables:
+  - name: publisherCommit
+    value: 77911f2a708cb5eb43ffe82f5fe7779eeba49b05
+    readonly: true
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+  - stage: Validate
+    jobs:
+      - job: ValidateSkills
+        timeoutInMinutes: 15
+        steps:
+          - template: steps.yml
+            parameters:
+              publisherCommit: ${{ variables.publisherCommit }}
+  # REQUIRED outside YAML before using this pipeline: configure Branch control
+  # checks on BOTH the uc-skills-production variable group and environment,
+  # allowing only protected refs/heads/main. The condition below is not a secret
+  # boundary: PR authors can edit YAML. See docs/azure-pipelines.md, section 2.
+  - stage: Publish
+    dependsOn: Validate
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
+    lockBehavior: sequential
+    variables:
+      - group: uc-skills-production
+    jobs:
+      - deployment: PublishSkills
+        timeoutInMinutes: 15
+        environment: uc-skills-production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: steps.yml
+                  parameters:
+                    publisherCommit: ${{ variables.publisherCommit }}
+                    dryRun: false

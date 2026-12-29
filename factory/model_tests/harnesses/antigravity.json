@@ -1,0 +1,29 @@
+{
+  "command": ["ug", "antigravity", "--model", "{model}", "--", "-p", "{prompt}", "--dangerously-skip-permissions", "--output-format", "json"],
+  "env": {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"},
+  "release_manifest": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
+  "not_offered": "Antigravity model '{model}' is not configured",
+  "answers": [{"where": {"status": "SUCCESS"}, "text": "response"}],
+  "errors": [{"where": {"status": "ERROR"}, "text": "error"}],
+  "direct_route": "antigravity",
+  "direct": {
+    "gemini": {
+      "path": "/ai-gateway/gemini/v1beta/models/{model}:generateContent",
+      "body": {
+        "systemInstruction": {"parts": [{"text": "Be brief."}]},
+        "generationConfig": {"maxOutputTokens": 2000},
+        "tools": [{"functionDeclarations": [{"name": "noop", "description": "Do nothing.", "parameters": {"type": "OBJECT", "properties": {}}}]}],
+        "contents": [{"role": "user", "parts": [{"text": "{prompt}"}]}]
+      }
+    },
+    "completions": {
+      "path": "/ai-gateway/mlflow/v1/chat/completions",
+      "body": {
+        "model": "{model}",
+        "max_tokens": 2000,
+        "tools": [{"type": "function", "function": {"name": "noop", "description": "Do nothing.", "parameters": {"type": "object", "properties": {}}}}],
+        "messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "{prompt}"}]
+      }
+    }
+  }
+}

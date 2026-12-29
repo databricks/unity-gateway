@@ -692,6 +692,38 @@ class TestDiscoverModelServices:
             "system.ai.kimi-k2-7-code",
         ]
 
+    def test_leaves_out_image_and_embedding_models(self, monkeypatch):
+        # Gemini CLI fails on an image model with "Invalid stream: The model returned an empty
+        # response or malformed tool call."
+        payload = {
+            "model_services": [
+                _model_service(f"system.ai.{name}")
+                for name in (
+                    "bge-large-en",
+                    "gemini-3-1-flash-image",
+                    "gemini-3-1-flash-lite",
+                    "gemini-3-8-flash",
+                    "gemini-3-pro-image",
+                    "gemini-embedding-001",
+                    "gemini-nano-banana-2-1",
+                    "gpt-5-4-nano",
+                    "gpt-image-2",
+                    "gte-large-en",
+                )
+            ]
+        }
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, timeout=10: (payload, None)
+        )
+
+        claude, codex, gemini, oss, reason = db_mod.discover_model_services(WS, "token")
+
+        assert reason is None
+        assert gemini == ["system.ai.gemini-3-8-flash", "system.ai.gemini-3-1-flash-lite"]
+        assert codex == ["system.ai.gpt-5-4-nano"]
+        assert claude == {}
+        assert oss == []
+
     def test_oss_allowlist_drops_unsupported_families(self, monkeypatch):
         # Only explicitly supported chat families are retained.
         payload = {
@@ -955,6 +987,36 @@ class TestDiscoverModelServices:
             db_mod.ModelServiceEntry("system.ai.gte-large-en", ("mlflow/v1/embeddings",))
         ]
         assert db_mod.cached_model_service_entries(WS, "token") == entries
+
+    @pytest.mark.parametrize(
+        ("capabilities", "expected"),
+        [
+            ({"function_calling": True}, True),
+            ({"function_calling": False}, False),
+            ({}, None),
+            (None, None),
+            ({"function_calling": "yes"}, None),
+        ],
+    )
+    def test_entries_say_whether_the_model_can_call_tools(
+        self, monkeypatch, capabilities, expected
+    ):
+        service = {**_model_service("system.ai.grok-4-7"), "capabilities": capabilities}
+        listed = {"query_name": "system.ai.grok-4-7", "capabilities": capabilities}
+        monkeypatch.setattr(
+            db_mod,
+            "_get_model_services_page",
+            lambda url, token: ({"model_services": [service]}, None),
+        )
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, **kwargs: ({"data": [listed]}, None)
+        )
+
+        for entries, _ in (
+            db_mod.list_model_service_entries(WS, "token"),
+            db_mod.list_gateway_model_entries(WS, "token"),
+        ):
+            assert [entry.tool_calling for entry in entries] == [expected]
 
     def test_failed_listing_is_not_cached(self, monkeypatch):
         monkeypatch.setattr(
@@ -3238,6 +3300,23 @@ class TestDiscoverGeminiModels:
 
         assert reason is None
         assert models[0] == "databricks-gemini-3-5-flash"
+
+    def test_leaves_out_image_models(self, monkeypatch):
+        names = ["databricks-gemini-3-1-flash-image", "databricks-gemini-3-flash"]
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token: (_foundation_models_payload(names), None)
+        )
+
+        assert db_mod.discover_gemini_models(WS, "token") == (["databricks-gemini-3-flash"], None)
+
+    def test_only_image_models_explains_the_empty_list(self, monkeypatch):
+        payload = _foundation_models_payload(["databricks-gemini-3-1-flash-image"])
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token: (payload, None))
+
+        models, reason = db_mod.discover_gemini_models(WS, "token")
+
+        assert models == []
+        assert reason
 
     def test_codex_discovery_orders_newest_version_first(self, monkeypatch):
         # Codex orders newest model version first (like gemini), so the picker's top choice and
@@ -6825,6 +6904,16 @@ class TestInstallAiTools:
         install_ai_tools(["copilot"])
         assert len(warnings) == 1
         assert "copilot: cli-not-on-path: could not resolve copilot" in warnings[0]
+
+    def test_failure_text_with_a_stray_closing_tag_is_shown_and_non_fatal(
+        self, monkeypatch, capsys
+    ):
+        # Brackets in the CLI's error must not turn a warning into a failed install.
+        err = subprocess.CalledProcessError(1, "databricks")
+        err.stderr = "HTTP 500 [/x]"
+        self._capture_run(monkeypatch, raises=err)
+        install_ai_tools(["claude-code"])
+        assert "Could not install Databricks AI Tools: HTTP 500 [/x]" in capsys.readouterr().out
 
 
 class TestClassifyModelFamily:

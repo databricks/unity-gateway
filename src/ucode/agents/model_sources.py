@@ -2,9 +2,10 @@
 
 from collections.abc import Callable
 
-from ucode.agents.copilot import build_copilot_catalog
+from ucode.agents.copilot import SYSTEM_AI_PREFIX, build_copilot_catalog
 from ucode.databricks import (
     get_model_provider_service,
+    is_agent_model,
     list_anthropic_provider_models,
     list_anthropic_schema_models,
     list_codex_provider_models,
@@ -17,15 +18,22 @@ from ucode.ui import print_note, print_warning
 
 def _copilot_schema_models(workspace: str, token: str, schema: str) -> tuple[list[str], str | None]:
     entries, reason = list_model_service_entries(workspace, token, parent_schema=schema)
-    return [model.id for model in build_copilot_catalog(entries)], reason
+    # Launch sees only ids, and discovery vouches for the `system.ai` ones alone, so it would drop
+    # another schema's model that only this listing shows to be usable.
+    return [
+        model.id
+        for model in build_copilot_catalog(entries)
+        if f"{schema}." == SYSTEM_AI_PREFIX or not model.from_listing
+    ], reason
 
 
 def _opencode_schema_models(
     workspace: str, token: str, schema: str
 ) -> tuple[list[str], str | None]:
-    # Every model the schema lists, as discovery does; the provider buckets drop what they can't route.
+    # Every agent model the schema lists, as discovery does; the provider buckets drop what they
+    # can't route.
     entries, reason = list_model_service_entries(workspace, token, parent_schema=schema)
-    return [entry.id for entry in entries], reason
+    return [entry.id for entry in entries if is_agent_model(entry.id)], reason
 
 
 SCHEMA_MODEL_CATALOGS: dict[str, Callable[[str, str, str], tuple[list[str], str | None]]] = {

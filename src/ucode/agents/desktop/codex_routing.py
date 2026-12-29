@@ -894,12 +894,16 @@ def _route(
     managed_cli: Path | None,
     workspace_id: str | None,
     deadline: float,
+    diagnostic: dict | None = None,
     *,
     session_enabled: bool | None = None,
     binding: _DesktopBinding | None = None,
     diagnostics: AdapterDiagnostics | None = None,
 ) -> dict | None:
+    diagnostic = diagnostic if diagnostic is not None else {}
+    diagnostic["stage"] = "checking_spawn"
     if session_enabled is False:
+        diagnostic["stage"] = "routing_disabled"
         record_spawn_hook(diagnostics, "preflight", "disabled", success=False)
         return None
     if routing.explicit_spawn_model(payload["tool_input"].get("model")):
@@ -908,10 +912,12 @@ def _route(
     managed_files.set_config_scope(load_config_scope())
     state = _desktop_state()
     if managed_cli is None and workspace_id != state.get("workspace_id"):
+        diagnostic["stage"] = "workspace_mismatch"
         record_spawn_hook(diagnostics, "preflight", "state_changed", success=False)
         return None
     policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
     if not enabled(state, policy) and not os.environ.get(SESSION_ENV_VAR):
+        diagnostic["stage"] = "routing_disabled"
         record_spawn_hook(diagnostics, "preflight", "disabled", success=False)
         return None
     if managed_cli is not None:
@@ -932,6 +938,7 @@ def _route(
     ):
         return None
     if managed != (managed_cli is not None):
+        diagnostic["stage"] = "scope_mismatch"
         record_spawn_hook(diagnostics, "preflight", "managed_scope", success=False)
         return None
     v2 = settings.get("features", {}).get("multi_agent_v2")
@@ -943,6 +950,7 @@ def _route(
         "multi_agent_v1.spawn_agent",
         f"{namespace}spawn_agent",
     ):
+        diagnostic["stage"] = "tool_mismatch"
         record_spawn_hook(diagnostics, "preflight", "unsupported_tool", success=False)
         return None
     from ucode.smart_routing.prompt_route import router_hook_token_with_deadline
@@ -958,14 +966,17 @@ def _route(
             ),
         )
     if not token:
+        diagnostic["stage"] = "token_unavailable"
         record_spawn_hook(diagnostics, "preflight", "missing_auth", success=False)
         return None
     # Fresh MDM users may have neither a published list nor a local discovery cache.
     with spawn_hook_errors(diagnostics, "missing_candidates"):
         candidates = models or routing.run_within(deadline, lambda: _discover_models(host, token))
     if not candidates:
+        diagnostic["stage"] = "models_unavailable"
         record_spawn_hook(diagnostics, "preflight", "missing_candidates", success=False)
         return None
+    diagnostic["stage"] = "selecting"
     record_spawn_hook(diagnostics, "selection", "accepted")
     with spawn_hook_errors(diagnostics, "unexpected"):
         result = codex_routing.route_pre_tool_use(
@@ -979,16 +990,24 @@ def _route(
             allowed_models=frozenset(candidates),
             deadline=deadline,
         )
-    if (
-        _hook_declined(diagnostics, "selection", "no_decision", not result)
-        or _hook_declined(diagnostics, "selection", "budget_expired", time.monotonic() >= deadline)
-        or _hook_declined(diagnostics, "selection", "state_changed", state != _desktop_state())
-    ):
+    diagnostic["selection_returned_at"] = time.time()
+    if _hook_declined(diagnostics, "selection", "no_decision", not result):
+        diagnostic["stage"] = "no_selection"
         return None
+    if _hook_declined(diagnostics, "selection", "budget_expired", time.monotonic() >= deadline):
+        diagnostic["stage"] = "deadline_expired"
+        return None
+    diagnostic["stage"] = "checking_state"
+    if _hook_declined(diagnostics, "selection", "state_changed", state != _desktop_state()):
+        diagnostic["stage"] = "state_changed"
+        return None
+    diagnostic["stage"] = "checking_policy"
     current = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
     if current != policy:
+        diagnostic["stage"] = "policy_changed"
         record_spawn_hook(diagnostics, "selection", "policy_changed", success=False)
         return None
+    diagnostic["stage"] = "checking_configuration"
     with spawn_hook_errors(diagnostics, "settings_changed"):
         current_settings, current_models, current_managed = _configuration(
             state,
@@ -1010,6 +1029,7 @@ def _route(
             ),
         )
     ):
+        diagnostic["stage"] = "configuration_changed"
         return None
     with spawn_hook_errors(diagnostics, "invalid_binding"):
         if binding is not None and (
@@ -1023,8 +1043,43 @@ def _route(
             or not _desktop_spawn(payload, binding, diagnostics)
         ):
             return None
+    diagnostic["stage"] = "accepted"
     record_spawn_hook(diagnostics, "return", "accepted", success=True)
     return result
+
+
+def _write_handoff_diagnostic(payload: object, diagnostic: dict) -> None:
+    path = os.environ.get("UG_CODEX_DESKTOP_DIAGNOSTICS_PATH")
+    if not path:
+        return
+    try:
+        target = Path(path)
+        if target.exists() and target.stat().st_size >= 65536:
+            return
+        data = payload if isinstance(payload, dict) else {}
+        session_id = data.get("session_id")
+        call_id = data.get("tool_use_id")
+        diagnostic.update(
+            session_id=session_id
+            if isinstance(session_id, str) and re.fullmatch(r"[0-9a-fA-F-]{36}", session_id)
+            else None,
+            tool_use_id=call_id
+            if isinstance(call_id, str) and re.fullmatch(r"call_[A-Za-z0-9]{1,80}", call_id)
+            else None,
+        )
+        for name, pattern in (
+            ("GITHUB_RUN_ID", r"[0-9]{1,20}"),
+            ("GITHUB_RUN_ATTEMPT", r"[0-9]{1,10}"),
+            ("GITHUB_JOB", r"[A-Za-z0-9_.-]{1,80}"),
+            ("GITHUB_SHA", r"[0-9a-fA-F]{40}"),
+        ):
+            value = os.environ.get(name, "")
+            diagnostic[name.lower()] = value if re.fullmatch(pattern, value) else None
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(diagnostic) + "\n")
+    except Exception:  # noqa: BLE001 -- Diagnostics must not change native delegation.
+        return
 
 
 def main(
@@ -1040,12 +1095,15 @@ def main(
         record_spawn_hook(diagnostics, "entry", "invalid_launch", success=False)
         return
     failure_reason = "invalid_payload"
+    diagnostic = {"stage": "reading_payload", "started_at": time.time(), "stdout_flushed": False}
+    capture = bool(os.environ.get("UG_CODEX_DESKTOP_DIAGNOSTICS_PATH"))
     try:
         deadline = time.monotonic() + routing.SPAWN_ROUTE_BUDGET_S
         tls.apply()
         if payload is None:
             data = sys.stdin.buffer.read(_MAX_INPUT + 1)
             if len(data) > _MAX_INPUT:
+                diagnostic["stage"] = "payload_too_large"
                 record_spawn_hook(diagnostics, "payload", "invalid_payload", success=False)
                 return
             payload = json.loads(data)
@@ -1071,7 +1129,9 @@ def main(
             binding = _verified_binding(payload, Path(root), controls, diagnostics)
             record_spawn_hook(diagnostics, "binding", "accepted", success=True)
         failure_reason = "invalid_transcript"
+        diagnostic["stage"] = "checking_spawn"
         if not _desktop_spawn(payload, binding, diagnostics):
+            diagnostic["stage"] = "not_desktop_spawn"
             return
         failure_reason = "unexpected"
         output = _route(
@@ -1079,6 +1139,7 @@ def main(
             managed_cli,
             workspace_id,
             deadline,
+            diagnostic,
             session_enabled=session_enabled,
             binding=binding,
             diagnostics=diagnostics,
@@ -1087,10 +1148,12 @@ def main(
             output = stamp_spawn(payload, session_enabled, output)
         if output is not None:
             record_spawn_hook(diagnostics, "return", "accepted", success=True)
-            print(json.dumps(output))
+            print(json.dumps(output), flush=capture)
+            diagnostic["stdout_flushed"] = capture
         else:
             record_spawn_hook(diagnostics, "return", "no_decision", success=False)
     except Exception as exc:  # noqa: BLE001 -- Native delegation must survive a failed hook.
+        diagnostic["exception_type"] = type(exc).__name__
         record_spawn_hook(
             diagnostics,
             "error",
@@ -1099,6 +1162,9 @@ def main(
             error=exc,
         )
         logging.getLogger(__name__).debug("Desktop routing unavailable (%s)", type(exc).__name__)
+    finally:
+        diagnostic["finished_at"] = time.time()
+        _write_handoff_diagnostic(payload, diagnostic)
 
 
 if __name__ == "__main__":

@@ -2717,6 +2717,16 @@ def build_auth_token_argv(
     return argv
 
 
+def is_mcp_proxy_argv(command: object) -> bool:
+    """Whether ``command`` is one ``build_mcp_proxy_argv`` made, not the public `mcp-proxy` tool."""
+    return (
+        isinstance(command, list)
+        and command[1:2] == ["mcp-proxy"]
+        and "--url" in command
+        and "--host" in command
+    )
+
+
 def build_mcp_proxy_argv(
     url: str, workspace: str, profile: str | None = None, *, use_pat: bool = False
 ) -> list[str]:
@@ -2807,6 +2817,18 @@ _GATEWAY_MODEL_LISTING_FALLBACK = "model_services_forbidden_gateway_listing_used
 # support a new family.
 _OSS_MODEL_FAMILIES = ("kimi-", "glm-", "deepseek-")
 
+# Image-generation and embedding models can share a chat family's name (`gemini-3-pro-image`,
+# `gemini-embedding-001`), so family bucketing alone lets them in. They can't drive an agent's
+# tool-calling session. Matched by name, like the families: advertised API types are advisory.
+_NON_AGENT_MODEL_MARKERS = ("-image", "nano-banana", "embedding")
+
+
+def is_agent_model(model_id: str) -> bool:
+    """False for models discovery must not offer to a coding agent: image generation, embeddings."""
+    name = model_id.rsplit(".", 1)[-1].lower()
+    return not any(marker in name for marker in _NON_AGENT_MODEL_MARKERS)
+
+
 # Claude model families ucode buckets, newest tier first. Each maps to a
 # Claude Code family alias (ANTHROPIC_DEFAULT_<FAMILY>_MODEL). Add an entry to
 # support a new family in both discovery paths (`claude-<family>-*` via the
@@ -2878,10 +2900,13 @@ class ModelServiceEntry:
     """One Unity Catalog model service and the API types it advertises.
 
     ``api_types`` is advisory: the gateway serves some models on routes they don't list, so callers
-    use it to exclude non-chat models, never to pick a route."""
+    use it to exclude non-chat models. It picks a route only for a model of no known family that the
+    user named (Pi). ``tool_calling`` is whether the listing says the model can call tools, or None
+    when it doesn't say."""
 
     id: str
     api_types: tuple[str, ...] = ()
+    tool_calling: bool | None = None
 
 
 def _model_service_api_types(service: dict, field: str = "supported_api_types") -> tuple[str, ...]:
@@ -2889,6 +2914,12 @@ def _model_service_api_types(service: dict, field: str = "supported_api_types") 
     if not isinstance(api_types, list):
         return ()
     return tuple(t for t in api_types if isinstance(t, str))
+
+
+def _model_service_tool_calling(service: dict) -> bool | None:
+    capabilities = service.get("capabilities")
+    value = capabilities.get("function_calling") if isinstance(capabilities, dict) else None
+    return value if isinstance(value, bool) else None
 
 
 def _model_service_id(service: dict, *, parent_schema: str | None = None) -> str | None:
@@ -3144,7 +3175,9 @@ def list_model_service_entries(
                 model_id = _model_service_id(service, parent_schema=parent_schema)
                 if model_id and model_id not in entries:
                     entries[model_id] = ModelServiceEntry(
-                        model_id, _model_service_api_types(service)
+                        model_id,
+                        _model_service_api_types(service),
+                        _model_service_tool_calling(service),
                     )
         page_token = data.get("next_page_token") or None
         if not page_token:
@@ -3277,7 +3310,9 @@ def _fetch_gateway_model_entries(
         model_id = model_id.strip()
         if model_id.startswith(_MODEL_SERVICE_REQUIRED_PREFIX) and model_id not in entries:
             entries[model_id] = ModelServiceEntry(
-                model_id, _model_service_api_types(model, "api_types")
+                model_id,
+                _model_service_api_types(model, "api_types"),
+                _model_service_tool_calling(model),
             )
     if not entries:
         return [], "Unity Gateway model listing returned no models"
@@ -3384,6 +3419,8 @@ def discover_model_services(
     - ``gemini_models`` is the list of ``system.ai.*gemini-*`` ids, newest first.
     - ``oss_models`` is the list of OSS-model ``system.ai.*`` ids.
 
+    Image-generation and embedding models are left out (see :func:`is_agent_model`).
+
     ``reason`` is None on success, else explains why nothing was found. Family
     bucketing is by name substring because the model-services API does not
     expose per-model API dialects.
@@ -3393,6 +3430,7 @@ def discover_model_services(
     if not ids:
         return {}, [], [], [], reason
 
+    ids = [m for m in ids if is_agent_model(m)]
     claude_models = _newest_claude_model_per_family(ids)
 
     codex_models = sorted([m for m in ids if "gpt-" in m], key=model_version_sort_key)
@@ -3401,7 +3439,7 @@ def discover_model_services(
     oss_models = [m for m in ids if any(family in m for family in _OSS_MODEL_FAMILIES)]
 
     if not (claude_models or codex_models or gemini_models or oss_models):
-        sample = ", ".join(ids[:5])
+        sample = ", ".join(ids[:5]) or "only image or embedding models"
         return (
             {},
             [],
@@ -5355,9 +5393,13 @@ def _fetch_endpoints_with_api_type(workspace: str, token: str, api_type: str) ->
 def discover_gemini_models(workspace: str, token: str) -> tuple[list[str], str | None]:
     # Order newest model version first so `default_model()` (which picks the
     # first entry) launches e.g. gemini-3.5-flash rather than gemini-2.5-flash.
-    return discover_endpoints_with_api_type(
+    listed, reason = discover_endpoints_with_api_type(
         workspace, token, API_GEMINI_GENERATE_CONTENT, sort_key=model_version_sort_key
     )
+    models = [m for m in listed if is_agent_model(m)]
+    if listed and not models:
+        return [], "the workspace's Gemini endpoints are all image or embedding models"
+    return models, reason
 
 
 def discover_codex_models(workspace: str, token: str) -> tuple[list[str], str | None]:
@@ -5748,12 +5790,12 @@ def build_pi_base_urls(workspace: str) -> dict[str, str]:
     # - openai-completions       appends `/chat/completions`
     #
     # So the baseUrls below stop just before the suffix Pi will tack on.
-    # Compat flags applied per-provider in agents/pi.py; required for `oss`
-    # only (MLflow rejects `store` and `tools[].function.strict`).
+    # Compat flags are applied per provider in agents/pi.py.
     return {
         "claude": build_tool_base_url("claude", workspace),
         "openai": build_tool_base_url("codex", workspace),
         "gemini": build_tool_base_url("gemini", workspace) + "/v1beta",
+        "chat": f"{workspace}/ai-gateway/mlflow/v1",
     }
 
 

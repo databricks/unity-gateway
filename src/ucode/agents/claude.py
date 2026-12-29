@@ -35,6 +35,7 @@ from ucode.config_io import (
     deep_merge_dict,
     ensure_parent_dir,
     is_dry_run,
+    prepare_own_file_revert,
     prune_key_paths,
     read_json_safe,
     write_json_file,
@@ -154,7 +155,6 @@ from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import (
     CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY,
     MANAGED_OVERLAY_KEY,
-    is_tool_managed,
     mark_tool_managed,
     save_state,
 )
@@ -1911,6 +1911,7 @@ def _prepare_external_web_search_args(state: dict, tool_args: list[str]) -> list
         "type": "stdio",
         "command": sys.executable,
         "args": [
+            "-P",
             "-m",
             "ucode.cli",
             "mcp",
@@ -2073,6 +2074,15 @@ def _relay_blocking_managed_settings(state: dict) -> list[str]:
         return []
 
 
+def _is_ugs_file(path: Path) -> bool:
+    env = read_json_safe(path).get("env")
+    return isinstance(env, dict) and bool(env.get("CLAUDE_CODE_USE_GATEWAY"))
+
+
+def prepare_config_revert() -> None:
+    prepare_own_file_revert(CLAUDE_SETTINGS_PATH, CLAUDE_BACKUP_PATH, _is_ugs_file)
+
+
 def write_tool_config(
     state: dict,
     model: str | None,
@@ -2100,11 +2110,9 @@ def write_tool_config(
         state.pop("relayed_proxy_port", None)
     else:
         state.pop("claude_relay_fixed_port", None)
-    # Back up only a file that predates ucode's management of the tool. A
-    # re-configure would otherwise snapshot ucode's own generated file, and
-    # revert would restore that snapshot instead of deleting the file.
-    if not is_tool_managed(state, "claude"):
-        backup_existing_file(CLAUDE_SETTINGS_PATH, CLAUDE_BACKUP_PATH)
+    # Back up only the user's own file. Judge by its content: the file is shared by every workspace,
+    # and a saved record for one of them can be older than the last revert.
+    backup_existing_file(CLAUDE_SETTINGS_PATH, CLAUDE_BACKUP_PATH, has_ug_entries=_is_ugs_file)
     # A managed config makes ug authoritative over the whole custom-header value, so it is
     # overwritten wholesale; without one, preserve the developer's own pre-existing headers. Reuses
     # the managed config `ug configure` saved (no network round trip unless none is saved yet).
@@ -2735,9 +2743,11 @@ def managed_mod_files(root: Path) -> dict[Path, str]:
     files = {root / name: json.dumps(doc, indent=2) + "\n" for name, doc in docs.items()}
     source = Path(__file__).with_name("claude_header_mod") / "register.ts"
     files[root / "ug-headers/hooks/register.ts"] = source.read_text(encoding="utf-8")
-    # The recipe mod shares the session mod's modules, so they stay one implementation.
-    recipe_mod = Path(__file__).with_name("claude_recipe_mod")
+    # Both mods share the session mod's modules, so they stay one implementation.
     mods = Path(__file__).with_name("claude_mods")
+    for name in ("constants.ts", "routing-state.ts"):
+        files[root / "ug-headers/hooks" / name] = (mods / name).read_text(encoding="utf-8")
+    recipe_mod = Path(__file__).with_name("claude_recipe_mod")
     for name, origin in (
         ("register.ts", recipe_mod / "register.ts"),
         ("request_gate.ts", recipe_mod / "request_gate.ts"),
