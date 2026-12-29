@@ -18,6 +18,7 @@ from ucode.constants import (
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
+    ENABLE_SMART_ROUTING_PINNED_MODEL_ENV_VAR,
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     ROUTER_POLICIES_VERSION_ENV_VAR,
@@ -754,6 +755,14 @@ def first_prompt_routing_enabled(
     return (
         source.get(ENABLE_SMART_ROUTING_ENV_VAR) == "1"
         and source.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) != "1"
+    )
+
+
+def pinned_model_routing_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Whether a pinned Claude model stays routed subagent-only under a first-prompt preset."""
+    source = os.environ if env is None else env
+    return source.get(ENABLE_SMART_ROUTING_PINNED_MODEL_ENV_VAR, "").strip().lower() in (
+        TRUE_ENV_VALUES
     )
 
 

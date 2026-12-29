@@ -2678,6 +2678,64 @@ class TestV2Launch:
         # hold either way.
         assert v2._launch_prompt_route("claude", [], None).route_options is True
 
+    @requires_pty
+    @pytest.mark.parametrize(
+        ("switch", "first_prompt"), [("1", False), (None, True)], ids=["switch-on", "switch-off"]
+    )
+    def test_pinned_model_stays_main_model_behind_the_pinned_routing_switch(
+        self, tmp_path, monkeypatch, switch, first_prompt
+    ):
+        """Under a first-prompt preset the switch keeps a pinned model and routes subagents only."""
+        harness = self._v2_launch_harness(
+            tmp_path, monkeypatch, revision=config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0
+        )
+        if switch is None:
+            monkeypatch.delenv("ENABLE_SMART_ROUTING_PINNED_MODEL", raising=False)
+        else:
+            monkeypatch.setenv("ENABLE_SMART_ROUTING_PINNED_MODEL", switch)
+        launches = []
+
+        def capture(argv, **_kwargs):
+            settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+            launches.append((list(argv), settings))
+            return 0
+
+        monkeypatch.setattr(claude_pty, "run_claude_pty", capture)
+        monkeypatch.setattr(
+            v2.subprocess_cross_os,
+            "popen",
+            lambda argv, **kwargs: Mock(wait=lambda: capture(argv, **kwargs), pid=1),
+        )
+        monkeypatch.setattr(
+            v2,
+            "_route_claude_prompt",
+            lambda *_args, **_kwargs: v2.routing.RoutingDecision(
+                model="system.ai.claude-sonnet-5", rationale="Selected for the parser task."
+            ),
+        )
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_claude(
+                harness["state"],
+                [],
+                binary="claude",
+                user_settings_path=harness["user_settings"],
+                launch_model="opus",
+                compose_settings=claude._compose_v2_settings,
+                launch_model_args=claude._launch_model_args,
+                model_name=claude._maybe_add_1m_suffix,
+            )
+
+        assert exc.value.code == 0
+        [(argv, settings)] = launches
+        assert argv[argv.index("--model") + 1] == "opus"
+        env = settings["env"]
+        # The first-prompt hold is what replaces the pinned model.
+        assert (claude_hooks.FIRST_PROMPT_SOCKET_ENV in env) is first_prompt
+        if not first_prompt:
+            # The session stays routed, so the recipe mod still sends the recipe.
+            assert env[v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
+            assert not v2.first_prompt_routing_enabled(env, agent="claude")
+
 
 class TestSavingsModelServices:
     def test_prices_routable_and_main_models_by_system_ai_name(self):

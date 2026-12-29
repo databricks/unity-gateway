@@ -1331,6 +1331,33 @@ class TestSubcommandRouting:
         assert options.launch_smart_routing is expected
 
     @pytest.mark.parametrize(
+        ("tool", "tool_args", "model", "expected"),
+        [
+            ("claude", ["--model", "fixed"], None, True),
+            ("claude", ["-p", "hi", "-m", "fixed"], None, True),
+            ("claude", [], "fixed", True),
+            # Codex first-prompt routing has no subagent-only fallback, so it stays off.
+            ("codex", [], "fixed", False),
+        ],
+    )
+    def test_pinned_model_routing_switch_keeps_a_pinned_claude_launch_routed(
+        self, monkeypatch, tool, tool_args, model, expected
+    ):
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_PINNED_MODEL", "1")
+
+        options = cli_mod._launch_options(
+            tool,
+            tool_args,
+            smart_routing_enabled=True,
+            explicit_prompt=False,
+            user_pinned_model=model,
+            provider=None,
+        )
+
+        assert options.launch_smart_routing is expected
+
+    @pytest.mark.parametrize(
         ("tool_args", "expected"),
         [
             (["--session-id"], True),

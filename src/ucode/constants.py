@@ -40,6 +40,9 @@ ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR = "ENABLE_SMART_ROUTER_ATTACHMENT
 ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR = "ENABLE_SMART_ROUTER_PROMPT_ROUTE"
 # Routed Codex roots keep the model's native code-mode tools instead of UG's forced code mode.
 ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR = "ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS"
+# Default off: a launcher sets it so a pinned Claude model keeps the recipe and subagent routing
+# under a first-prompt preset, instead of turning routing off.
+ENABLE_SMART_ROUTING_PINNED_MODEL_ENV_VAR = "ENABLE_SMART_ROUTING_PINNED_MODEL"
 # Internal routing policy layer for routes:select, set only by the
 # SMART_ROUTER_CONFIG_VERSION preset resolver — never a user-facing knob.
 ROUTER_POLICIES_VERSION_ENV_VAR = "ROUTER_POLICIES_VERSION"

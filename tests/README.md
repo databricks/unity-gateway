@@ -338,6 +338,7 @@ and subagent routing with provider catalogs and managed static lists. Component 
 verify subscription credential and provider isolation, default user-scope and MCP arguments,
 provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
 `test_revision_off_hook_503_keeps_original_model` and `test_revision_off_empty_catalog_matches_main` check that non-fail-closed revisions keep main's fallback.
+`test_pinned_model_stays_main_model_behind_the_pinned_routing_switch` checks that, with `ENABLE_SMART_ROUTING_PINNED_MODEL` on, a pinned model under a first-prompt preset keeps its model and routes subagents only; with it off, the first-prompt hold is unchanged.
 `fixtures/spawn_routing_parity.json` maps routing states and outcomes to decisions (apply, keep or deny; all but keep write a session-log row, except a deny for an empty reply).
 `test_spawn_routing_parity_table` runs it against the hook and
 `routing-failure.test.ts` against the mod, via `test_mod.py`'s `_routing_failure_fixture`. Unreadable per-session controls defer to the hook; missing controls fall back to launch defaults on both mod paths. Other

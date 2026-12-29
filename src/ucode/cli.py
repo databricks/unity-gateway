@@ -5217,8 +5217,10 @@ def _should_launch_smart_routing(
     else:
         pinned = model is not None or has_explicit_model_arg(tool_args)
     # Subagent-only routing keeps a pinned root model; first-prompt routing would replace it.
+    # Behind the switch, a pinned Claude launch routes subagent-only instead of not at all.
     if pinned and smart_routing_v2.first_prompt_routing_enabled(agent=tool):
-        return False
+        if tool != AGENT_CLAUDE or not smart_routing_config.pinned_model_routing_enabled():
+            return False
     return _smart_routing_launch_shape(tool, tool_args, explicit_prompt)
 
 

@@ -123,6 +123,7 @@ from ucode.smart_routing.config import (
     apply_enabled_version,
     auto_mode_enabled,
     first_prompt_routing_enabled,
+    pinned_model_routing_enabled,
     prompt_route_selected,
     resolve_environment,
     routed_effort_accepted,
@@ -1991,7 +1992,12 @@ def launch_claude(
 
     agent_view = claude_agent_view(tool_args)
     # The agent view is not a conversation for the PTY wrapper to hold a first prompt in.
-    route_first_prompt = first_prompt_routing_enabled(agent=AGENT_CLAUDE) and not agent_view
+    route_first_prompt = (
+        first_prompt_routing_enabled(agent=AGENT_CLAUDE)
+        and not agent_view
+        # Behind the switch, a pinned model stays the main model; subagents are still routed.
+        and not (launch_model and pinned_model_routing_enabled())
+    )
     settings, remaining = compose_settings(tool_args)
     if relayed:
         apply_relayed_overrides(settings)
