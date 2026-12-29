@@ -1131,7 +1131,8 @@ versions disable routing for Codex:
 `subagent_orch_v0_router_policies_v2_fail_closed` keeps V2's routing, routed effort, and
 attachment context. While routing is on, it denies Claude spawns with no explicit model when
 routing fails or a pick is discarded. A routing-state read that fails or misses the cutoff counts
-as on. A spawn qualifies when any of its prompt, description or message is plaintext, so a
+as on. An unreadable session file also ignores an earlier `/smart-router off`. A spawn qualifies
+when any of its prompt, description or message is plaintext, so a
 plaintext description still triggers the deny beside an encrypted prompt. With an empty model
 catalog, an existing pinned or explorer-root pick is kept; otherwise the spawn keeps its original
 settings, unless the pinned or explorer-root pick lookup misses the budget, which denies it.

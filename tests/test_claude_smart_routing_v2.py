@@ -6843,9 +6843,13 @@ def test_revision_slow_post_pick_is_denied_and_audited(
         lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
     )
     monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
+    now = [1000.0]
+    deadline = now[0] + 10
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
     def slow_record(*_args, **_kwargs):
-        time.sleep(0.1)
+        # The pick file write outlasts the budget after an on-time pick.
+        now[0] = deadline + 1
         return routing.RoutingDecision(model="late-pin") if late_pin else None
 
     monkeypatch.setattr(orchestrator, "record_owner_pick", slow_record)
@@ -6854,7 +6858,7 @@ def test_revision_slow_post_pick_is_denied_and_audited(
     result = _revision_route(
         {"session_id": "slow", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
         audit_decision=audit_decision,
-        deadline=time.monotonic() + 0.05,
+        deadline=deadline,
     )
     assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
     if audit_decision:
@@ -6934,7 +6938,8 @@ def test_revision_empty_catalog_keeps_spawn(monkeypatch, tmp_path, caplog, hook_
     event = "route-subagent" if hook_output else "route-subagent-mod"
     result = CliRunner().invoke(
         cli.app,
-        ["claude-router-hook", event, "--host", "https://example.com"],
+        ["claude-router-hook", event, "--host", "https://example.com"]
+        + [arg for model in models for arg in ("--model", model)],
         input=json.dumps(payload),
     )
     assert result.exit_code == 0
