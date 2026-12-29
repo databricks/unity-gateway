@@ -13,7 +13,8 @@ import pytest
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTER_CONFIG_VERSION_ENV_VAR
 from ucode.smart_routing import config, orchestrator, session_env
 
-REVISION = "subagent_orch_v0_router_policies_v3_compact_codex_v0"
+REVISION = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0
+BUDGET = orchestrator.CODEX_HOOK_OUTPUT_BUDGET_BYTES
 DELEGATE_FACTS = ("delegate this whole task now",)
 WORKFLOW_FACTS = (
     'agent_type "reviewer"',
@@ -90,24 +91,27 @@ def test_compact_codex_revision_preserves_v3_capabilities():
             {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: REVISION}, agent=agent
         ) == (
             config.resolve_environment(
-                {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.DEFAULT_ENABLED_VERSION}, agent=agent
+                {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3},
+                agent=agent,
             )
         )
     assert config.routed_effort_accepted(REVISION, {})
     assert config.attachment_context_accepted(REVISION, {})
     assert orchestrator.claude_agent_description(REVISION) == orchestrator.claude_agent_description(
-        config.DEFAULT_ENABLED_VERSION
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
     )
     assert orchestrator.active_context(AGENT_CLAUDE, revision=REVISION) == (
-        orchestrator.active_context(AGENT_CLAUDE, revision=config.DEFAULT_ENABLED_VERSION)
+        orchestrator.active_context(
+            AGENT_CLAUDE, revision=config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
+        )
     )
 
 
 @pytest.mark.parametrize("delegate", [True, False])
 def test_compact_codex_hook_fits_and_keeps_routing_contract(monkeypatch, tmp_path, delegate):
     stdout, context = _run_hook(monkeypatch, tmp_path, REVISION, delegate=delegate)
-    assert len(stdout.encode()) <= 9000
-    assert len(context.encode()) <= 9000
+    assert len(stdout.encode()) <= BUDGET
+    assert len(context.encode()) <= BUDGET
     assert "Warning: truncated output" not in context
     assert context.splitlines()[-1].startswith("Full workflow: ")
     for fact in (*DELEGATE_FACTS, *WORKFLOW_FACTS) if delegate else WORKFLOW_FACTS:
@@ -133,7 +137,7 @@ def test_compact_codex_hook_fits_and_keeps_routing_contract(monkeypatch, tmp_pat
         (2300, "x", 1600, "", True),
         (2300, "x", 1600, "separators", True),
         (2300, "x", 1600, "dense", False),
-        (1450, "x", 9000, "", False),
+        (1450, "x", BUDGET, "", False),
     ],
 )
 def test_routed_codex_hook_keeps_compact_context(
@@ -216,8 +220,8 @@ def test_routed_codex_hook_keeps_compact_context(
         f"Full workflow: {orchestrator.skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CODEX)}"
     )
     assert "UCODE_SMART_ROUTER_PYTHON" not in context
-    assert len(context.encode()) <= 9000
-    assert len(stdout.encode()) <= 9000
+    assert len(context.encode()) <= BUDGET
+    assert len(stdout.encode()) <= BUDGET
     if contract_extra and retain_contract:
         assert "x" * contract_extra in context
     elif contract_extra:
@@ -247,11 +251,11 @@ def test_compact_hook_supersedes_stale_context_when_unavailable(monkeypatch, tmp
         monkeypatch.setenv(key, value)
     skill = orchestrator.skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CODEX)
     directory = tmp_path
-    while len(str(directory).encode()) < 3000:
+    while len(json.dumps(str(directory / "SKILL.codex.md")).encode()) <= BUDGET:
         directory /= "é" * 60
     directory.mkdir(parents=True)
     (directory / "SKILL.codex.md").write_bytes(skill.read_bytes())
-    assert len(json.dumps(str(directory / "SKILL.codex.md")).encode()) > 9000
+    assert len(json.dumps(str(directory / "SKILL.codex.md")).encode()) > BUDGET
     monkeypatch.setattr(orchestrator, "skill_directory", lambda: directory)
     assert orchestrator.active_context(AGENT_CODEX, revision=REVISION) is None
     output = orchestrator.hook_output(
