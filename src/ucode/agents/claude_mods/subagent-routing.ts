@@ -644,7 +644,11 @@ export function routeIo($: any) {
 }
 
 function refusalOnly(parsedValue: unknown): Record<string, unknown> | undefined {
-  return isObject(parsedValue) && typeof parsedValue.deny === 'string' ? { deny: parsedValue.deny } : undefined
+  if (!isObject(parsedValue) || typeof parsedValue.deny !== 'string') return undefined
+  // A valid pick with an empty deny is ignored silently; the inherited settings stay.
+  if (!parsedValue.deny && typeof parsedValue.model === 'string' && parsedValue.model
+      && typeof parsedValue.rationale === 'string') return undefined
+  return { deny: parsedValue.deny }
 }
 
 // Route each call once without altering the input auto mode may have reviewed.
@@ -727,7 +731,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     })
     // The spawn is released at its cutoff even if the hook is still starting; the hook's later
     // answer is then ignored.
-    run.catch(() => {})
+    // Registered before the await below, so a rejected process (its own timeout included) is
+    // marked before the catch block decides whether to log.
+    run.catch(() => { expectedRouterFailure = true })
     let releaseTimer: { cancel: () => void } | undefined
     const released = budgetStart !== undefined && sentAt !== undefined
       ? new Promise<never>((_resolve, reject) => {
@@ -962,8 +968,7 @@ export const registerSubagentRouting = (
   })
 
   on('agent.spawn', async ($, e, next) => {
-    // Native agent.spawn sends resume as an object, so any truthy resume keeps its model.
-    const route = isForkOrResume(e) || Boolean(e.resume) ? undefined : records.get(e.tool_use_id)
+    const route = e.resume || isForkOrResume(e) ? undefined : records.get(e.tool_use_id)
     // The task shows the spawn description, so the routed label is set here — after the
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.

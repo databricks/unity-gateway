@@ -212,12 +212,14 @@ for (const shape of ['fork', 'resume'] as const) {
           return failure === 'nonzero' ? { exitCode: 1, stdout: '', stderr: '' } : new Promise(() => {});
         });
         engine.ui.log = (text: string) => { logs.push(text); };
-        let clockReads = 0;
-        engine.clock.now = () => clockReads++ === 0 ? 0 : elapsed;
-        const delays: number[] = [];
+        let now = 0;
+        engine.clock.now = () => now;
+        // The settings read stands in for time spent before the router call starts.
+        engine.settings.read = async () => { now = elapsed; return {}; };
+        const deadlines: number[] = [];
         (engine.clock as any).after = (ms: number, fire: () => void) => {
-          delays.push(ms);
-          if (failure === 'cutoff') Promise.resolve().then(() => { cutoffFired = true; fire(); });
+          deadlines.push(now + ms);
+          if (failure === 'cutoff') Promise.resolve().then(() => { now += ms; cutoffFired = true; fire(); });
           return { cancel() {} };
         };
         const input = { tool: 'Agent', tool_use_id: `${failure}-${shape}`, agentId: incident.agent_id,
@@ -231,7 +233,7 @@ for (const shape of ['fork', 'resume'] as const) {
             .toEqual({ result: 'launched' });
         } finally { if (guard !== undefined) clearTimeout(guard); }
         expect(requests).toBe(1);
-        if (failure === 'cutoff') { expect(cutoffFired).toBe(true); expect(delays).toContain(10000 - elapsed); }
+        if (failure === 'cutoff') { expect(cutoffFired).toBe(true); expect(deadlines).toContain(10000); expect(now).toBe(10000); }
         expect(logs).toEqual([]);
       });
     }
@@ -239,7 +241,7 @@ for (const shape of ['fork', 'resume'] as const) {
 }
 
 for (const shape of ['fork', 'resume'] as const) {
-  test(`nested ${shape} keeps only the empty deny from a routing pick`, async () => {
+  test(`nested ${shape} ignores a valid pick with an empty deny silently`, async () => {
     const { hook, engine, handlers } = routingHarness(async () => ({ exitCode: 0, stderr: '',
       stdout: JSON.stringify({ deny: '', model: 'other-model', rationale: 'picked' }) }));
     const logs: string[] = [];
@@ -247,7 +249,7 @@ for (const shape of ['fork', 'resume'] as const) {
     const id = `empty-deny-pick-${shape}`;
     const input = { tool: 'Agent', tool_use_id: id, agentId: incident.agent_id, prompt: 'inspect', ...inputForShape(shape) };
     expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
-    expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
+    expect(logs).toEqual([]);
     const uiEngine = { ...engine, ui: { ...engine.ui, resolve: () => ({
       Box: (props: any) => ({ type: 'Box', ...props }), Text: (props: any) => ({ type: 'Text', ...props }),
     }) } };
@@ -264,18 +266,29 @@ for (const shape of ['fork', 'resume'] as const) {
     expect(spawned.parentModel).toBe('parent-model');
   });
 
-  for (const failure of ['invalid-denial', 'rejected-process'] as const) {
-    test(`nested ${shape} still logs ${failure}`, async () => {
+  test(`nested ${shape} still logs invalid-denial`, async () => {
+    const logs: string[] = [];
+    const { hook, engine } = routingHarness(async () => ({ exitCode: 0, stdout: JSON.stringify({ deny: '' }), stderr: '' }));
+    engine.ui.log = (text: string) => { logs.push(text); };
+    const input = { tool: 'Agent', tool_use_id: `invalid-denial-${shape}`, agentId: incident.agent_id,
+      prompt: 'inspect', ...inputForShape(shape) };
+    expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+    expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
+  });
+
+  for (const clock of ['clock', 'no-clock'] as const) {
+    test(`nested ${shape} keeps a rejected process silent (${clock})`, async () => {
       const logs: string[] = [];
-      const { hook, engine } = routingHarness(async () => {
-        if (failure === 'rejected-process') throw new Error('process rejected');
-        return { exitCode: 0, stdout: JSON.stringify({ deny: '' }), stderr: '' };
-      });
+      let requests = 0;
+      const { hook, engine } = routingHarness(async () => { requests++; throw new Error('process timed out'); });
+      // Without a clock there is no budget start, so no cutoff timer can mark the failure.
+      if (clock === 'no-clock') engine.clock.now = () => { throw new Error('no clock'); };
       engine.ui.log = (text: string) => { logs.push(text); };
-      const input = { tool: 'Agent', tool_use_id: `${failure}-${shape}`, agentId: incident.agent_id,
+      const input = { tool: 'Agent', tool_use_id: `rejected-${clock}-${shape}`, agentId: incident.agent_id,
         prompt: 'inspect', ...inputForShape(shape) };
       expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
-      expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
+      expect(requests).toBe(1);
+      expect(logs).toEqual([]);
     });
   }
 }
