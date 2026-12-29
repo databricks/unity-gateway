@@ -1676,10 +1676,9 @@ def _route_claude_subagent(
         task = routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
         audit_by = max(deadline, time.monotonic() + POST_DEADLINE_AUDIT_S)
 
+        # Session log only: a decision record would let the session's next real
+        # child reconcile to this spawn, which never starts a routed child.
         def audit_miss() -> None:
-            routing.write_decision_record(
-                claude_routing.DECISIONS_PATH, payload, task or "", logged, None
-            )
             session_log.append_decision(
                 AGENT_CLAUDE,
                 payload,
@@ -1830,13 +1829,16 @@ def _route_claude_subagent(
             logged = replace(logged, rationale=marker, raw_rationale=None, explanation=None)
 
         def audit(deadline_s: float | None) -> tuple[dict[str, Any] | None, str | None]:
-            routing.write_decision_record(
-                claude_routing.DECISIONS_PATH,
-                payload,
-                audit_task or "",
-                logged,
-                route.routed_model,
-            )
+            # A discarded pick is denied, so it gets no decision record a later child could
+            # reconcile to; the session log still shows the paid router call.
+            if not discarded:
+                routing.write_decision_record(
+                    claude_routing.DECISIONS_PATH,
+                    payload,
+                    audit_task or "",
+                    logged,
+                    route.routed_model,
+                )
             return logged.explanation, session_log.append_decision(
                 AGENT_CLAUDE,
                 payload,
