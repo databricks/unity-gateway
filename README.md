@@ -1120,8 +1120,13 @@ versions disable routing for Codex:
 | `subagent_auto_savings_v0` |  | Claude, Codex | On | Off | On | On | Hidden | Off | Off | Off |
 | `subagent_auto_savings_v0_claude_only` |  | Claude | On | Off | On | On | Hidden | Off | Off | Off |
 
-Preset names containing `_savings_` remain supported for compatibility; savings no longer
-changes between presets. Their other routing and display settings remain distinct.
+Savings no longer distinguishes these selectors. The historical Auto savings names match
+`subagent_auto_v0` and `subagent_auto_v0_claude_only`; the blind savings v0 and v1 names
+match `subagent_orch_v0_blind_subagent_model` and
+`subagent_orch_v0_blind_subagent_model_router_policies_v1`, respectively. The other blind
+savings revisions retain combinations of policy and routed-effort settings without a
+matching non-savings selector. The default `subagent_orch_v0_router_policies_v3` has the
+same routing settings and revision capabilities as `subagent_orch_v0_router_policies_v2`.
 
 For Codex Auto, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
