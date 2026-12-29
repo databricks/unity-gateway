@@ -423,10 +423,6 @@ export async function readSessionControls($: EngineInterface, strict = false): P
       if (strict && (!overrides || typeof overrides !== 'object' || Array.isArray(overrides))) {
         throw new Error('Invalid Smart Router session controls');
       }
-      if (strict && ['ENABLE_SMART_ROUTING_V2', 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY'].some(key =>
-        overrides[key] !== undefined && overrides[key] !== '0' && overrides[key] !== '1')) {
-        throw new Error('Invalid Smart Router routing control');
-      }
       for (const key of ROUTING_CONTROL_KEYS) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }

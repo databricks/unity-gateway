@@ -898,7 +898,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const routerWarning = ROUTER_WARNING.test(result.stderr)
     const stripped = options?.routingRevision === FAIL_CLOSED_REVISION && routerRefusal && parsed?.gate === 'fail_closed' && !guarded
     const disposition = classifyRoute(parsed, late, routerWarning, guarded, options?.routingRevision === FAIL_CLOSED_REVISION)
-    if (stripped) { route = undefined; $.ui.log(FALLBACK_LOG) }
+    if (stripped) { route = undefined; try { $.ui.log(FALLBACK_LOG) } catch {} }
     else if (disposition === 'deny') route = { deny: routeFailureReason(input) }
     else if (disposition === 'discard') route = undefined
     else route = parsed
@@ -945,9 +945,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     if (!(route && guarded)) pending.delete(tool_use_id)
     if (route && guarded) {
       try {
+        // The pick arrived in time; a task read still running at the cutoff drops only the brief.
         const task = typeof route.prompt === 'string' ? await Promise.race([guardDeadline!, $.readTask()]) : undefined
-        if (task === expired) throw new Error('Routing released at the cutoff')
-        const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, task) : undefined
+        const brief = typeof route.prompt === 'string' && task !== expired ? routedBrief(route.prompt, input.prompt, task) : undefined
         // Published only once the brief is ready, so no card shows a pick the catch below denies.
         records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
       } catch {
