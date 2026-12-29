@@ -841,7 +841,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     // A guarded call past its cutoff is denied without starting the hook or asking the router.
     if (guarded && cutoffPassed) throw new Error('Routing released at the cutoff')
     const run = $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs }),
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs, _guarded: guarded }),
       timeoutMs: timeoutMs + HOOK_STARTUP_ALLOWANCE_MS,
     })
     // The spawn is released at its cutoff even if the hook is still starting; the hook's later

@@ -171,45 +171,36 @@ for (const revision of ['', incident.v3_revision]) {
   });
 }
 
-for (const kind of ['helper-failure', 'late-pick'] as const) {
-  for (const path of ['tool', 'stream'] as const) for (const sessionOn of [false, true]) {
-    test(`session-file ${sessionOn ? 'ON' : 'OFF'} controls the ${path} spawn on ${kind}`, async () => {
-      let now = 0;
-      let runs = 0;
-      const logs: string[] = [];
-      const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
-      const engine = { ...baseEngine(),
-        env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' && !sessionOn ? '1' : '0' },
-        fs: { read: async (name: string) => name === '/session/env.json' ? JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: sessionOn ? '1' : '0' }) : '' },
-        process: { run: async () => {
-          runs++;
-          if (kind === 'helper-failure') return { exitCode: 1, stdout: '', stderr: '' };
-          now = 10500;
-          return { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' };
-        } },
-        clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
-        ui: { invalidate() {}, log: (text: string) => logs.push(text) },
-      };
-      const input = { tool: 'Agent', tool_use_id: `file-off-${path}-${kind}`, prompt: 'inspect' };
-      if (path === 'stream') {
-        const io = { ...registerModule.streamRouteIo(engine), reviewableSpawn: async () => true };
-        async function* source() {
-          yield { kind: 'tool', index: 0, id: input.tool_use_id, name: 'Agent' };
-          yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: input.prompt }) };
-          yield { kind: 'stop' };
-        }
-        const streamed: any[] = [];
-        for await (const chunk of routeAgentStream(io, {}, source())) streamed.push(chunk);
-        // The stream pass routed the call and left its input as written; the tool hook below reuses that outcome.
-        expect(runs).toBe(1);
-        expect(streamed.find(chunk => chunk.kind === 'input').json).toBe(JSON.stringify({ prompt: input.prompt }));
+for (const path of ['tool', 'stream'] as const) for (const sessionOn of [false, true]) {
+  test(`session-file ${sessionOn ? 'ON' : 'OFF'} controls the ${path} spawn on helper-failure`, async () => {
+    let runs = 0;
+    const logs: string[] = [];
+    const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
+    const engine = { ...baseEngine(),
+      env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' && !sessionOn ? '1' : '0' },
+      fs: { read: async (name: string) => name === '/session/env.json' ? JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: sessionOn ? '1' : '0' }) : '' },
+      process: { run: async () => { runs++; return { exitCode: 1, stdout: '', stderr: '' }; } },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+    };
+    const input = { tool: 'Agent', tool_use_id: `file-off-${path}`, prompt: 'inspect' };
+    if (path === 'stream') {
+      const io = { ...registerModule.streamRouteIo(engine), reviewableSpawn: async () => true };
+      async function* source() {
+        yield { kind: 'tool', index: 0, id: input.tool_use_id, name: 'Agent' };
+        yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: input.prompt }) };
+        yield { kind: 'stop' };
       }
-      const result = await hook(engine, input, async () => ({ result: 'launched' }));
+      const streamed: any[] = [];
+      for await (const chunk of routeAgentStream(io, {}, source())) streamed.push(chunk);
+      // The stream pass routed the call and left its input as written; the tool hook below reuses that outcome.
       expect(runs).toBe(1);
-      expect(result).toEqual(sessionOn ? { deny: incident.router_reason } : { result: 'launched' });
-      expect(logs.some(text => text.includes(sessionOn ? 'spawn was denied' : 'original settings'))).toBe(true);
-    });
-  }
+      expect(streamed.find(chunk => chunk.kind === 'input').json).toBe(JSON.stringify({ prompt: input.prompt }));
+    }
+    const result = await hook(engine, input, async () => ({ result: 'launched' }));
+    expect(runs).toBe(1);
+    expect(result).toEqual(sessionOn ? { deny: incident.router_reason } : { result: 'launched' });
+    expect(logs.some(text => text.includes(sessionOn ? 'spawn was denied' : 'original settings'))).toBe(true);
+  });
 }
 
 test('native launch honors session-file OFF while environment stays on', {
@@ -231,18 +222,17 @@ test('native launch honors session-file OFF while environment stays on', {
   expect(logs).toContain('Smart Router could not route this subagent; using its original settings.');
 });
 
-for (const stage of ['root wait', 'controls read'] as const) test(`a cutoff during the ${stage} leaves the spawn unguarded`, async () => {
+test('a cutoff during the root wait leaves the spawn unguarded', async () => {
   let timer: (() => void) | undefined;
   const logs: string[] = [];
-  const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls,
-    stage === 'root wait' ? async () => { timer!(); } : undefined);
+  const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls, async () => { timer!(); });
   const engine = { ...baseEngine(),
     env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
-    fs: { read: async () => { if (stage === 'controls read') timer!(); return '{}'; }, exists: async () => true },
+    fs: { read: async () => '{}', exists: async () => true },
     ui: { invalidate() {}, log: (text: string) => logs.push(text) },
     clock: { now: () => 0, after: (_ms: number, tick: () => void) => { timer ??= tick; return { cancel() {} }; }, every: () => ({ cancel() {} }) },
   };
-  expect(await hook(engine, { tool: 'Agent', tool_use_id: `cutoff-${stage}`, prompt: 'inspect' }, async () => ({ result: 'launched' })))
+  expect(await hook(engine, { tool: 'Agent', tool_use_id: 'cutoff-root-wait', prompt: 'inspect' }, async () => ({ result: 'launched' })))
     .toEqual({ result: 'launched' });
   expect(logs.some(text => text.includes('original settings'))).toBe(true);
 });
@@ -263,10 +253,11 @@ test('a failed final redraw keeps a guarded refusal and cancels its cutoff', asy
 // Each routing state x router outcome row, shared with test_claude_smart_routing_v2.py; the
 // reply is the hook's, and the offset moves the clock past (or just inside) the spawn's cutoff.
 const PICK = { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' };
-const parityReplies: Record<string, [number, () => typeof PICK]> = {
+const parityReplies: Record<string, [number, (hookGuards: boolean) => typeof PICK]> = {
   pick_on_time: [0, () => PICK], pick_late: [1, () => PICK], pick_just_in_time: [-1, () => PICK],
   timeout: [0, () => { throw new Error('hook timed out'); }],
-  http_503: [0, () => ({ exitCode: 0, stdout: '', stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' })],
+  // A fail-closed hook denies a failed route unless the mod reports the call unguarded.
+  http_503: [0, hookGuards => ({ exitCode: 0, stdout: hookGuards ? JSON.stringify({ deny: incident.router_reason }) : '', stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' })],
   empty_reply: [0, () => ({ exitCode: 0, stdout: '{}', stderr: '' })],
   no_pick_no_reason: [0, () => ({ exitCode: 0, stdout: '', stderr: '' })],
   explicit_model: [0, () => ({ exitCode: 0, stdout: JSON.stringify({ routing_skip: 'explicit_model' }), stderr: '' })],
@@ -284,15 +275,15 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
         env: { get: async (name: string) => {
           if (name === 'UCODE_SESSION_ENV_FILE') return '/session/env.json';
           if (name === 'UCODE_SESSION_CONTROLS_DIR') return undefined;
-          if (state === 'read_throws') throw new Error('environment unavailable');
           return name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined;
         } },
         fs: { read: async () => state === 'read_stalls' ? new Promise<string>(() => {})
           : state === 'off' ? JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' })
-          : state === 'on' || state === 'read_throws' ? '{}' : Promise.reject(new Error('unreadable')),
+          : state in incident.parity.wrong_shapes ? JSON.stringify(incident.parity.wrong_shapes[state])
+          : state === 'on' ? '{}' : state === 'file_unreadable' ? '{not json' : Promise.reject(new Error('EISDIR: illegal operation on a directory')),
         exists: async () => state !== 'file_missing' },
         // The hook itself answers nothing while the session has routing off.
-        process: { run: async () => { if (offset) now = routingModule.SPAWN_ROUTE_BUDGET_MS + offset; return state === 'off' ? { ...PICK, stdout: '' } : reply(); } },
+        process: { run: async (_command: any, { stdin }: any) => { if (offset) now = routingModule.SPAWN_ROUTE_BUDGET_MS + offset; return state === 'off' ? { ...PICK, stdout: '' } : reply(JSON.parse(stdin)._guarded !== false); } },
         // The spawn's cutoff, its first timer, overtakes a stalled read.
         clock: { now: () => now, every: () => ({ cancel() {} }), after: (_ms: number, fire: () => void) => {
           if (state === 'read_stalls' && !stalled) { stalled = true; setTimeout(fire, 0); }

@@ -5,8 +5,10 @@
     "file_missing": "guarded",
     "file_unreadable": "unguarded",
     "read_stalls": "unguarded",
-    "read_throws": "unguarded"
+    "read_throws": "unguarded",
+    "wrong_shape_list": "unguarded", "wrong_shape_null": "unguarded", "wrong_shape_value": "unguarded"
   },
+  "wrong_shapes": {"wrong_shape_list": [], "wrong_shape_null": null, "wrong_shape_value": {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": true}},
   "outcomes": {
     "pick_on_time": {"guarded": "apply", "unguarded": "apply", "off": "keep"},
     "pick_late": {"guarded": "deny", "unguarded": "keep", "off": "keep"},

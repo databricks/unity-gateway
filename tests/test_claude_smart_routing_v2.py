@@ -6855,9 +6855,8 @@ _PARITY_ROUTER = {
         for state, kind in _PARITY["states"].items()
         for outcome in _PARITY["outcomes"]
         for with_id in (True, False)
-        # A read cannot stall here: the hook reads controls synchronously. An unguarded mod
-        # drops a pick it cannot record, so only its own table half covers that row.
-        if state != "read_stalls" and (with_id or kind == "guarded")
+        # An unguarded mod drops a pick it cannot record, so only its own table half covers that row.
+        if with_id or kind == "guarded"
     ],
 )
 def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_id):
@@ -6867,9 +6866,11 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     controls = tmp_path / "session.env"
     off = {"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}
-    if state in ("off", "file_unreadable"):
-        controls.write_text(json.dumps(off) if state == "off" else "{not json", encoding="utf-8")
-    elif state != "on":
+    if state in ("off", "file_unreadable") or state in _PARITY["wrong_shapes"]:
+        shape = _PARITY["wrong_shapes"].get(state, off)
+        controls.write_text("{not json" if state == "file_unreadable" else json.dumps(shape))
+    # The hook reads a stalled file once the mod gives up on it, and is told the call is unguarded.
+    elif state not in ("on", "read_stalls"):
         controls.unlink()
         if state == "read_throws":
             controls.mkdir()
@@ -6888,6 +6889,7 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     payload = {"session_id": "parity", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
     payload["tool_input"].update({"model": "haiku"} if outcome == "explicit_model" else {})
     payload.update({"tool_use_id": "call-parity"} if with_id else {})
+    payload["_guarded"] = _PARITY["states"][state] == "guarded"
     result = CliRunner().invoke(
         cli.app,
         ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"]

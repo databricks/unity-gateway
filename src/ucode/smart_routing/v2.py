@@ -1482,9 +1482,11 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     accepted = False
-    # An unreadable controls file keeps v2's fallback, matching the mod's unguarded call.
-    fail_closed = spawn_failure_denial_enabled(session_revision()) and not controls_unreadable(
-        agent=AGENT_CLAUDE
+    # A call the mod left unguarded, or an unreadable controls file, keeps v2's fallback.
+    fail_closed = (
+        spawn_failure_denial_enabled(session_revision())
+        and payload.get("_guarded", True) is not False
+        and not controls_unreadable(agent=AGENT_CLAUDE)
     )
     settled: list[str | None] = []
 

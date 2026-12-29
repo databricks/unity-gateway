@@ -420,6 +420,9 @@ export async function readSessionControls($: EngineInterface, strict = false): P
         sessionId: () => $.session.id(),
         read: (path: string) => $.fs.read(path),
       });
+      // Mirrors session_env._read_validate: a non-object, or a non-string control, is unreadable.
+      if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides) || [...ROUTING_CONTROL_KEYS, 'ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT']
+        .some(key => key in overrides && typeof overrides[key] !== 'string')) throw new Error('invalid session environment');
       for (const key of ROUTING_CONTROL_KEYS) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }
