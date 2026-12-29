@@ -722,3 +722,37 @@ test('revision-off initial UI exception propagates without fallback log', async 
   expect(error instanceof Error && error.message).toBe('UI failed');
   expect(logs).toEqual([]);
 });
+
+test('inherited empty routing values follow routingEnabled; only session-file values must be 0/1', async () => {
+  const environment = async () => ({ ENABLE_SMART_ROUTING_V2: '', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' });
+  expect(await routingModule.sessionRoutingEnabled({ controls: async () => ({}), environment })).toBe(true);
+  expect(await routingModule.sessionRoutingEnabled({ controls: async () => ({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: 'yes' }), environment })).toBe(false);
+});
+
+test('a root-wait failure after another waiter reserved the call adds no conflicting denial', async () => {
+  let rejectSecond!: (error: Error) => void;
+  const second = new Promise<void>((_resolve, reject) => { rejectSecond = reject; });
+  let waits = 0;
+  const hook = toolHook(incident.fail_closed_revision, undefined, () => waits++ === 0 ? Promise.resolve() : second);
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' }) },
+  };
+  const input = { tool: 'Agent', tool_use_id: 'two-waiters', prompt: 'inspect' };
+  const first = hook(engine, input, async () => ({ result: 'launched' }));
+  const late = hook(engine, input, async () => ({ result: 'launched' }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  rejectSecond(new Error('root publication failed'));
+  expect(await first).toEqual({ result: 'launched' });
+  expect(await late).toEqual({ result: 'launched' });
+});
+
+test('a guarded router refusal keeps its reason when the final redraw fails', async () => {
+  let redraws = 0;
+  const hook = toolHook();
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ deny: 'router says no' }), stderr: '' }) },
+    ui: { invalidate() { if (++redraws > 1) throw new Error('unavailable'); }, log() {} },
+  };
+  expect(await hook(engine, { tool: 'Agent', tool_use_id: 'refusal-redraw', prompt: 'inspect' },
+    async () => ({ result: 'launched' }))).toEqual({ deny: 'router says no' });
+});

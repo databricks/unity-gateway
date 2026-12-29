@@ -647,9 +647,10 @@ export async function sessionRoutingEnabled(io: {
 }): Promise<boolean> {
   const controls = await io.controls()
   if (controls.ENABLE_SMART_ROUTING_V2 === '0' && controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '0') return false
-  const effective = { ...await io.environment(), ...controls }
-  return [effective.ENABLE_SMART_ROUTING_V2, effective.ENABLE_SMART_ROUTING_SUBAGENT_ONLY]
-    .every(value => value === undefined || value === '0' || value === '1') && isRoutingEnabled(effective)
+  // Only the session file's own values must be 0/1; inherited ones are read as routingEnabled reads them.
+  if ([controls.ENABLE_SMART_ROUTING_V2, controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY]
+    .some(value => value !== undefined && value !== '0' && value !== '1')) return false
+  return isRoutingEnabled({ ...await io.environment(), ...controls })
 }
 
 function classifyRoute(parsed: any, late: boolean, warning: boolean, guarded: boolean, gatedRevision: boolean): 'deny' | 'discard' | 'keep' {
@@ -765,6 +766,11 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   try {
     await routing.waitForRoot?.($)
   } catch (error) {
+    // Another waiter on this call already reserved it; its outcome stands.
+    if (tool_use_id && (records.has(tool_use_id) || attempted.has(tool_use_id))) {
+      guardTimer?.cancel()
+      return
+    }
     if (!guardDeadline || !await readState()) { guardTimer?.cancel(); throw error }
     const reason = routeFailureReason(input)
     if (tool_use_id) {
@@ -966,7 +972,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     try { $.ui.invalidate('ui.render') } catch (error) {
       if (!guarded) throw error
       records.delete(tool_use_id)
-      refusal = routeFailureReason(input)
+      // A router refusal keeps its own reason.
+      refusal ??= routeFailureReason(input)
       denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
       failureNotice = true
     }
