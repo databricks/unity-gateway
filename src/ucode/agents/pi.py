@@ -87,6 +87,7 @@ from ucode.workspace import workspace_headers
 
 from .args import LaunchOptions, explicit_model_arg_value
 from .opencode_family import parse_version
+from .provider_models import _PI_THINKING_SUFFIX
 from .request_tags import request_tags_header_value
 
 if TYPE_CHECKING:
@@ -560,7 +561,7 @@ def _select_provider_service_model(
         # Pi takes a thinking level after the model, as in `opus:high`; ids can end in one too.
         if value.endswith(provider_models.start):
             return selector
-        level = re.search(r":[a-z]+$", value)
+        level = _PI_THINKING_SUFFIX.search(value)
         return selector + level.group() if level else selector
 
     rewritten: list[str] = []
