@@ -355,7 +355,12 @@ def _network_error_reason(error: object) -> str:
     )
 
 
-def http_retry_delay(retry_after: str | None, retry_index: int) -> float:
+def http_retry_delay(
+    retry_after: str | None,
+    retry_index: int,
+    *,
+    retry_after_max_seconds: float = _HTTP_GET_RETRY_MAX_SECONDS,
+) -> float:
     if retry_after is not None:
         try:
             retry_after_seconds = float(retry_after)
@@ -363,7 +368,7 @@ def http_retry_delay(retry_after: str | None, retry_index: int) -> float:
             pass
         else:
             if retry_after_seconds >= 0:
-                return min(retry_after_seconds, _HTTP_GET_RETRY_MAX_SECONDS) + random.uniform(
+                return min(retry_after_seconds, retry_after_max_seconds) + random.uniform(
                     0, _HTTP_GET_RETRY_AFTER_JITTER_SECONDS
                 )
 
