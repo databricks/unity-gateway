@@ -13,6 +13,7 @@ class ValidationTrace:
         self.started = time.monotonic()
         self.events = []
         self.lock = threading.Lock()
+        self.post_json = databricks._http_post_json
 
     def record(self, attempt, event):
         with suppress(Exception), self.lock:
@@ -49,7 +50,7 @@ class ValidationTrace:
 
         token = databricks._HTTP_TRACE.set(trace)
         try:
-            return databricks._http_post_json(*args, **kwargs)
+            return self.post_json(*args, **kwargs)
         finally:
             self.record(attempt, "probe_finished")
             databricks._HTTP_TRACE.reset(token)
