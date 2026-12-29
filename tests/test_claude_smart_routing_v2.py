@@ -6865,14 +6865,16 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     controls = tmp_path / "session.env"
     off = {"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}
-    if state in ("off", "file_unreadable", "read_locked_off") or state in _PARITY["wrong_shapes"]:
-        shape = _PARITY["wrong_shapes"].get(state, off)
-        controls.write_text("{not json" if state == "file_unreadable" else json.dumps(shape))
-    # The hook reads a stalled file once the mod gives up on it, and a transiently failed one again.
-    elif state not in ("on", "read_stalls", "read_transient"):
-        controls.unlink()
-        if state == "read_throws":
-            controls.mkdir()
+    shapes = {**dict.fromkeys(("off", "read_locked_off"), off), **_PARITY["wrong_shapes"]}
+    setups = {
+        **{k: lambda v=v: controls.write_text(json.dumps(v)) for k, v in shapes.items()},
+        "file_unreadable": lambda: controls.write_text("{not json"),
+        "file_missing": controls.unlink,
+        "read_throws": lambda: (controls.unlink(), controls.mkdir()),
+        # The hook reads a stalled file once the mod gives up on it, and a transiently failed one again.
+        **dict.fromkeys(("on", "read_stalls", "read_transient"), lambda: None),
+    }
+    setups[state]()  # A fixture state without a setup here raises KeyError.
     if state == "read_locked_off":  # Locked through the hook's first read and clear by its second.
         locked = [PermissionError("locked")] * session_env.CONTROLS_READ_ATTEMPTS
         monkeypatch.setattr(session_env, "_read", Mock(side_effect=[*locked, *[off] * 99]))
@@ -6905,10 +6907,12 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     output = json.loads(result.stdout) if result.stdout else {}
     decision = "deny" if "deny" in output else "apply" if "model" in output else "keep"
     expected = _PARITY["outcomes"][outcome][kind]
-    if unrecordable := not with_id and expected == "apply":
+    unrecordable = not with_id and expected == "apply"
+    if unrecordable:
         expected = _PARITY["unrecordable_pick"][kind]
     assert decision == expected
-    assert bool(rows := session_log.read_decisions("claude", "parity")) == (expected != "keep")
+    rows = session_log.read_decisions("claude", "parity")
+    assert bool(rows) == (expected != "keep")
     assert all((r.get("unselected") is True) == (r["selected_model"] is None) for r in rows)
     assert unrecordable == any(r["rationale"].startswith(v2._UNRECORDABLE_MARKER) for r in rows)
 

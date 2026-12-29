@@ -1485,8 +1485,8 @@ def _route_claude_subagent(
     accepted = False
     # An unguarded call, or controls one read finds unreadable or off, keeps v2's fallback.
     fail_closed = (
-        (payload.get("_guarded") is True or spawn_failure_denial_enabled(session_revision()))
-        and payload.get("_guarded", True) is not False
+        (guard := payload.get("_guarded")) is not False
+        and (guard is True or spawn_failure_denial_enabled(session_revision()))
         and (controls := readable_environment(agent=AGENT_CLAUDE)) is not None
         and smart_routing_enabled(controls, default=False, agent=AGENT_CLAUDE)
     )
