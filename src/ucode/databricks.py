@@ -5807,7 +5807,7 @@ _ProviderListing = tuple[list[str], str | None]
 
 # Agents whose providers speak both the Anthropic and the OpenAI APIs, so they list every model
 # of a Bedrock service rather than one API's.
-EVERY_API_PROVIDER_LISTING_TOOLS = frozenset({"copilot", "vscode"})
+EVERY_API_PROVIDER_LISTING_TOOLS = frozenset({"copilot", "vscode", "opencode", "kilo", "pi"})
 
 
 def _unmeasured(listing: Callable[[], _ProviderListing]) -> _ProviderListing:
