@@ -767,15 +767,16 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       return value === true
     } catch { return false }
   }
+  const reserved = () => Boolean(tool_use_id && (records.has(tool_use_id) || attempted.has(tool_use_id)))
   try {
     await routing.waitForRoot?.($)
   } catch (error) {
-    // Another waiter on this call already reserved it; its outcome stands.
-    if (tool_use_id && (records.has(tool_use_id) || attempted.has(tool_use_id))) {
-      guardTimer?.cancel()
-      return
-    }
-    if (!guardDeadline || !await staysGuarded(guardDeadline)) { guardTimer?.cancel(); throw error }
+    // Another waiter on this call already reserved it, before or during the control read;
+    // its outcome stands.
+    if (reserved()) { guardTimer?.cancel(); return }
+    const guardedFailure = guardDeadline ? await staysGuarded(guardDeadline) : false
+    if (reserved()) { guardTimer?.cancel(); return }
+    if (!guardedFailure) { guardTimer?.cancel(); throw error }
     const reason = routeFailureReason(input)
     if (tool_use_id) {
       attempted.add(tool_use_id)
@@ -786,7 +787,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     return reason
   }
   // Reserve the call before another waiter can resume.
-  if (tool_use_id && (records.has(tool_use_id) || attempted.has(tool_use_id))) {
+  if (reserved()) {
     guardTimer?.cancel()
     return
   }

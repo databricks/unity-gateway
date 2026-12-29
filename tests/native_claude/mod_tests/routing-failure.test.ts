@@ -758,6 +758,25 @@ test('a root-wait failure after another waiter reserved the call adds no conflic
   expect(await late).toEqual({ result: 'launched' });
 });
 
+test('a root-wait failure whose control read outlasts another waiter\'s reservation adds no denial', async () => {
+  let release!: () => void;
+  const controlsRead = new Promise<void>(resolve => { release = resolve; });
+  let waits = 0;
+  // Both waiters read controls behind one gate, so the failed waiter resumes after the other reserved the call.
+  const hook = toolHook(incident.fail_closed_revision, async () => { await controlsRead; return {}; },
+    () => waits++ === 0 ? Promise.reject(new Error('root publication failed')) : Promise.resolve());
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' }) },
+  };
+  const input = { tool: 'Agent', tool_use_id: 'slow-control-read', prompt: 'inspect' };
+  const failed = hook(engine, input, async () => ({ result: 'launched' }));
+  const routed = hook(engine, input, async () => ({ result: 'launched' }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  release();
+  expect(await failed).toEqual({ result: 'launched' });
+  expect(await routed).toEqual({ result: 'launched' });
+});
+
 test('a guarded router refusal keeps its reason when the final redraw fails', async () => {
   let redraws = 0;
   const hook = toolHook();

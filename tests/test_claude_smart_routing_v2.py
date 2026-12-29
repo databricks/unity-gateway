@@ -7254,6 +7254,43 @@ def test_revision_audit_deadline_controls_pick(monkeypatch, tmp_path, slow):
     assert len(rows) == 1 and "discarded" not in rows[0]["rationale"]
 
 
+def test_revision_pick_accepted_at_the_deadline_keeps_its_decision_record(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    now = [1000.0]
+    deadline = now[0] + 10
+
+    def pick_at_deadline(*_args, **_kwargs):
+        # Frozen clock: the pick lands a hair before the deadline, leaving the audit no budget.
+        now[0] = deadline - 1e-7
+        return routing.RoutingDecision(model="model", rationale="selected"), None
+
+    monkeypatch.setattr(v2, "request_claude_routing_decision", pick_at_deadline)
+    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(orchestrator, "record_owner_pick", lambda *_args, **_kwargs: None)
+    decisions = tmp_path / "audit.jsonl"
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions)
+    original = routing.write_decision_record
+
+    def slow_write(*args, **kwargs):
+        # A short real write: longer than the budget left, well inside the post-deadline allowance.
+        time.sleep(0.05)
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(routing, "write_decision_record", slow_write)
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    result = _revision_route(
+        {"session_id": "edge", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        audit_decision=True,
+        deadline=deadline,
+    )
+    rows = session_log.read_decisions("claude", "edge")
+    assert result is not None and result["model"] == "model"
+    assert [json.loads(row)["requested_model"] for row in decisions.read_text().splitlines()] == [
+        "model"
+    ]
+    assert len(rows) == 1 and result["decision_id"] == rows[0]["decision_id"]
+
+
 def test_revision_unaudited_on_time_pick_survives_a_late_return(monkeypatch, tmp_path):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     monkeypatch.setattr(

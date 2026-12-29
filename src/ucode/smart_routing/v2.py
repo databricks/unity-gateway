@@ -1706,8 +1706,8 @@ def _route_claude_subagent(
             # A mod timeout keeps the original spawn: the mod's own cutoff already decided it.
             note_mod_attempt(payload)
             return None
-        if gate_enabled():
-            return complete(None)
+        if (refusal := gated_refusal()) is not None:
+            return complete(refusal, refusal=True)
     if route is None and routing_attempted and not answered:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
         return complete(None)
@@ -1858,17 +1858,18 @@ def _route_claude_subagent(
             explanation, decision_id = audit(None)
         elif fail_closed:
             # The audit is optional: a failed or stalled write drops only its row, never the
-            # accepted pick. A discarded pick's marked row gets the post-deadline allowance.
-            audit_by = deadline if accepted else time.monotonic() + POST_DEADLINE_AUDIT_S
+            # accepted pick. Every pick gets the post-deadline allowance, so one accepted just
+            # before the deadline still writes its decision record.
+            audit_by = max(deadline, time.monotonic() + POST_DEADLINE_AUDIT_S)
             try:
-                audited = routing.run_within(audit_by, lambda: audit(audit_by))
+                fail_closed_audit = routing.run_within(audit_by, lambda: audit(audit_by))
             except (OSError, ValueError) as exc:
                 logging.getLogger(__name__).debug(
                     "Smart Router could not audit a routed spawn: %s", exc
                 )
-                audited = None
-            if audited is not None:
-                explanation, decision_id = audited
+                fail_closed_audit = None
+            if fail_closed_audit is not None:
+                explanation, decision_id = fail_closed_audit
         else:
             # Accept inside the budget first; the audit row then waits no longer than the budget left.
             audited: list[tuple[dict[str, Any] | None, str | None]] = []
