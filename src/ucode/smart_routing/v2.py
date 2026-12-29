@@ -1342,6 +1342,7 @@ EMPTY_CATALOG_SKIP = "empty_catalog"
 
 
 _DISCARDED_MARKER = "(discarded: past spawn budget)"
+_NO_ANSWER_MARKER = "(discarded: no router answer within the spawn budget)"
 
 
 def _marked(marker: str, rationale: str) -> str:
@@ -1550,8 +1551,7 @@ def _route_claude_subagent(
         if found is None:
             # A lookup that misses the budget is a fail-closed miss, not an empty catalog.
             return complete(_refusal(failure_reason(), hook_output), refusal=True)
-        if found is not None:
-            preselected, explorer_root_fallback = found
+        preselected, explorer_root_fallback = found
         if preselected is None:
             if hook_output:
                 return None
@@ -1617,9 +1617,7 @@ def _route_claude_subagent(
     routing_ms = round((time.monotonic() - started) * 1000)
     if route is None and router_missed():
         if audit_decision and settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON:
-            logged = routing.UnselectedRoutingDecision(
-                rationale="(discarded: no router answer within the spawn budget)"
-            )
+            logged = routing.UnselectedRoutingDecision(rationale=_NO_ANSWER_MARKER)
             task = routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
             routing.write_decision_record(
                 claude_routing.DECISIONS_PATH, payload, task or "", logged, None

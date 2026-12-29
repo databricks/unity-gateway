@@ -192,12 +192,14 @@ for (const kind of ['helper-failure', 'late-pick'] as const) {
   for (const path of ['tool', 'stream'] as const) for (const sessionOn of [false, true]) {
     test(`session-file ${sessionOn ? 'ON' : 'OFF'} controls the ${path} spawn on ${kind}`, async () => {
       let now = 0;
+      let runs = 0;
       const logs: string[] = [];
       const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
       const engine = { ...baseEngine(),
         env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' && !sessionOn ? '1' : '0' },
         fs: { read: async (name: string) => name === '/session/env.json' ? JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: sessionOn ? '1' : '0' }) : '' },
         process: { run: async () => {
+          runs++;
           if (kind === 'helper-failure') return { exitCode: 1, stdout: '', stderr: '' };
           now = 10500;
           return { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' };
@@ -213,9 +215,14 @@ for (const kind of ['helper-failure', 'late-pick'] as const) {
           yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: input.prompt }) };
           yield { kind: 'stop' };
         }
-        for await (const _chunk of routeAgentStream(io, {}, source())) { /* drain */ }
+        const streamed: any[] = [];
+        for await (const chunk of routeAgentStream(io, {}, source())) streamed.push(chunk);
+        // The stream pass routed the call and left its input as written; the tool hook below reuses that outcome.
+        expect(runs).toBe(1);
+        expect(streamed.find(chunk => chunk.kind === 'input').json).toBe(JSON.stringify({ prompt: input.prompt }));
       }
       const result = await hook(engine, input, async () => ({ result: 'launched' }));
+      expect(runs).toBe(1);
       expect(result).toEqual(sessionOn ? { deny: incident.router_reason } : { result: 'launched' });
       expect(logs.some(text => text.includes(sessionOn ? 'spawn was denied' : 'original settings'))).toBe(true);
     });

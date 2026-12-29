@@ -185,7 +185,7 @@ def _routing_failure_fixture(_tmp_path, test_path, _monkeypatch):
     incident = json.loads(
         (Path(__file__).parents[1] / "fixtures" / "claude_nested_spawn_incident.json").read_text()
     )
-    wave = {key: incident[key] for key in ("wave_one_transcript", "wave_one_routes")}
+    wave = {"wave_one_routes": incident["wave_one_routes"]}
     wave["reviewer_reason"] = orchestrator.REVIEW_ROUTER_FAILURE_REASON
     wave["router_reason"] = orchestrator.ROUTER_SPAWN_FAILURE_REASON
     wave["fail_closed_revision"] = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED

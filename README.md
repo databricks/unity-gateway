@@ -1134,7 +1134,7 @@ routing fails or a pick is discarded. A routing-state read that fails or misses 
 as on. A spawn qualifies when any of its prompt, description or message is plaintext, so a
 plaintext description still triggers the deny beside an encrypted prompt. With an empty model
 catalog, an existing pinned or explorer-root pick is kept; otherwise the spawn keeps its original
-settings, unless that lookup misses the budget, which denies it.
+settings, unless the pinned or explorer-root pick lookup misses the budget, which denies it.
 Root forks and resumes keep native behavior; nested forks and resumes first run existing refusal
 checks, then keep their inherited or resumed model. Codex ignores failure denial and behaves as V2.
 
