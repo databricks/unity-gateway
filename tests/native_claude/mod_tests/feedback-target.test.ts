@@ -22,6 +22,7 @@ function feedbackSession(on: On, settings: {
   historyPrompt?: string;
   sessionId?: () => Promise<string>;
   logs?: unknown[];
+  uploadStderr?: string;
   otherUploads?: { category: string; text?: string }[];
   open?: (id: string) => Promise<void>;
   close?: (id: string) => void;
@@ -50,7 +51,10 @@ function feedbackSession(on: On, settings: {
   on('ui.log', ($, e) => { logs.push(e); return { value: undefined }; });
   on('ui.toast', () => ({ value: undefined }));
   on('process.run', async ($, e) => {
-    if (e.argv.includes('--with-evidence')) uploads.push(e.argv);
+    if (e.argv.includes('--with-evidence')) {
+      uploads.push(e.argv);
+      if (settings.uploadStderr) return { value: { exitCode: 0, stdout: '', stderr: settings.uploadStderr } };
+    }
     const categoryIndex = e.argv.indexOf('--category');
     if (categoryIndex >= 0 && e.argv[categoryIndex + 1] === 'other') {
       settings.otherUploads?.push({ category: 'other', text: e.init?.stdin });
@@ -117,6 +121,18 @@ for (const failure of ['unplaced', 'thrown'] as const) {
     }
   });
 }
+
+test('a successful upload never echoes Isaac stderr into the UI log', { options }, async ($, on) => {
+  const logs: unknown[] = [];
+  const uploadStderr = '\x1b[91mDO NOT SHARE THE OUTPUT CONTENTS VIA UNPROTECTED MEDIA.\x1b[0m\n';
+  feedbackSession(on, { logs, uploadStderr });
+  await prompt($, ORIGINAL);
+  await submit($);
+  const logged = JSON.stringify(logs);
+  expect(logged).toContain('Feedback submitted successfully.');
+  expect(logged).not.toContain('\\u001b');
+  expect(logged).not.toContain('DO NOT SHARE');
+});
 
 test('cancelling feedback lets the next report select a new task', { options }, async ($, on) => {
   const targets = feedbackSession(on);
