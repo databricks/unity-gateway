@@ -1756,8 +1756,8 @@ def _route_claude_subagent(
             routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
         )
         # A declined pick is still audited, marked, so the router call it cost is visible.
-        late = _UNRECORDABLE_MARKER if unrecordable else _DISCARDED_MARKER
-        marker = late if discarded else "(declined)" if decline else ""
+        denial = _UNRECORDABLE_MARKER if unrecordable else _DISCARDED_MARKER
+        marker = denial if discarded else "(declined)" if decline else ""
         logged = (
             replace(route.decision, rationale=_marked(marker, route.decision.rationale))
             if marker

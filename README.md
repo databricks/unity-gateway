@@ -1144,8 +1144,8 @@ attachment context. While routing is on, a Claude spawn is handled as follows:
 - Codex ignores failure denial and behaves as V2.
 
 Routing state is read before routing:
-- A read that misses the cutoff or fails, such as an unreadable session file, keeps the spawn's
-  original settings, so broken controls never block work. Fail-closed covers router failures.
+- A read that misses the cutoff or fails, such as an unreadable session file, leaves the spawn
+  unguarded: a routing failure keeps its original settings, so broken controls never block work.
 - A missing session file falls back to the launch environment.
 
 For Codex Auto with savings, launch with
