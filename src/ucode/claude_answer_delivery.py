@@ -830,6 +830,25 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
         for receipt in receipts:
             if receipt.get("status") == "rejected":
                 metrics.failure(metrics.CLAUDE_ANSWER_DELIVERY_OPERATION, receipt["reason"])
+            unverified = [
+                part
+                for part in receipt.get("components", [receipt])
+                if part.get("verified") is False
+            ]
+            if unverified:
+                # Names and match labels only: the answer text never reaches logs or metrics.
+                print(
+                    "Claude answer delivery: native summary did not confirm "
+                    + ", ".join(
+                        f"{p['source_agent_id']} ({p['summary_match']})" for p in unverified
+                    ),
+                    file=sys.stderr,
+                )
+                metrics.failure(
+                    metrics.CLAUDE_ANSWER_DELIVERY_OPERATION,
+                    "answer delivered unverified",
+                    continued_with_fallback=True,
+                )
         atomic_write_json(session_path.parent / "claude-answer-delivery-receipts.json", receipts)
         unfinished = unfinished_helpers(events)
         if unfinished:

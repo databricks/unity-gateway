@@ -578,6 +578,13 @@ _PLAIN_POINTER = _POINTER.format(sender="a", flag="")
             id="unexplained-summary",
         ),
         pytest.param(
+            _background("an unrelated report", _text_blocks("narration"), _HAND_BACK),
+            "narration",
+            "background_task_notification_unverified",
+            "child_text_fallback",
+            id="plain-text-summary-with-hand-back",
+        ),
+        pytest.param(
             _background("partial answer", _text_blocks("draft"), _text_blocks("final answer")),
             "final answer",
             "background_task_notification_unverified",
@@ -595,23 +602,15 @@ def test_summary_and_hand_back_paths_deliver_the_childs_report(children, answer,
     assert events[-1]["ug_answer_delivery"]["verified"] == ("_unverified" not in source)
 
 
-def test_a_plain_text_summary_delivers_the_latest_child_text_unverified():
-    children = _background("an unrelated report", _text_blocks("narration"), _HAND_BACK)
-    events, receipts, failed = _deliver(_transcript(children))
-    assert not failed and events[-1]["result"] == "narration"
-    assert events[-1]["ug_answer_delivery"]["verified"] is False
-
-
 @pytest.mark.parametrize(
     ("children", "answer"),
     [
-        (_child(background=True), "answer a"),
         (
             _background("hand-back report", _text_blocks("narration"), _HAND_BACK),
             "hand-back report",
         ),
     ],
-    ids=["exact-child-text", "summary-equals-hand-back"],
+    ids=["summary-equals-hand-back"],
 )
 def test_a_matching_summary_is_verified(children, answer):
     events, _, failed = _deliver(_transcript(children))
@@ -840,6 +839,30 @@ def test_incomplete_helpers_print_a_note_and_exit_nonzero(tmp_path, capfd):
     assert rc == 1
     assert captured.out.splitlines() == ["done waiting"]
     assert "incomplete: 1 helper(s) still running: a" in captured.err
+
+
+@pytest.mark.parametrize(
+    ("children", "warned"),
+    [
+        (_background("an unrelated report", _text_blocks("narration"), _HAND_BACK), True),
+        (_child(background=True), False),
+    ],
+    ids=["unverified", "verified"],
+)
+def test_an_unverified_delivery_warns_on_stderr(tmp_path, capfd, children, warned):
+    source = tmp_path / "source.jsonl"
+    source.write_text(_stdout(_transcript(children)), encoding="utf-8")
+    output.run(
+        [sys.executable, "-c", f"import sys; sys.stdout.write(open({str(source)!r}).read())"],
+        session_path=tmp_path / "env.json",
+        stdin_prompt=None,
+    )
+    err = capfd.readouterr().err
+    warning = [line for line in err.splitlines() if "did not confirm" in line]
+    assert bool(warning) is warned
+    if warned:
+        assert "a (" in warning[0] and "child_text_fallback" in warning[0]
+    assert "narration" not in err
 
 
 @pytest.mark.parametrize("source", ["broken", "[]", '{"type":"assistant"}'])
