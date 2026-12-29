@@ -29,6 +29,7 @@ from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 
 from . import opencode_family
 from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
+from .provider_models import ProviderModels
 
 KILO_XDG_CONFIG_HOME = APP_DIR / "kilo-xdg"
 KILO_CONFIG_DIR = KILO_XDG_CONFIG_HOME / "kilo"
@@ -103,6 +104,8 @@ def render_overlay(
     token: str,
     opencode_base_urls: dict[str, str],
     opencode_models: dict[str, list[str]],
+    *,
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for kilo.json."""
     return opencode_family.render_overlay(
@@ -112,6 +115,7 @@ def render_overlay(
         opencode_models,
         user_agent=ucode_user_agent(ug_version(), f"kilo/{agent_version('kilo')}"),
         limits={"oss": model_token_limits},
+        provider_models=provider_models,
     )
 
 

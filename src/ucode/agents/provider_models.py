@@ -1,0 +1,213 @@
+"""The models of a Model Provider Service, grouped by the API each one is called on.
+
+OpenCode, Kilo and Pi speak several APIs, so `--provider` can offer them every chat model of a
+service. The gateway passes a provider request through without translating it, so each model must
+go to an API its provider serves: Claude on Anthropic Messages, GPT and o-series on OpenAI
+Responses, and the rest (DeepSeek, Kimi, GLM and other open models) on Chat Completions.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from ucode.constants import (
+    API_ANTHROPIC_MESSAGES,
+    API_CODEX_RESPONSES,
+    API_MLFLOW_CHAT_COMPLETIONS,
+    API_MLFLOW_RESPONSES,
+    API_OPENAI_CHAT_COMPLETIONS,
+    API_OPENAI_RESPONSES,
+    MODEL_PROVIDER_SERVICE_HEADER,
+)
+from ucode.custom_oauth import state_cli_profile
+from ucode.databricks import (
+    ANTHROPIC_FAMILIES,
+    ANTHROPIC_PROVIDER_TYPE,
+    bare_model_name,
+    build_tool_base_url,
+    get_databricks_token,
+    is_agent_model,
+    list_provider_service_models,
+    map_claude_family_models,
+    resolve_provider_launch_model,
+    resolve_provider_service,
+)
+from ucode.ui import print_warning
+
+MESSAGES = "messages"
+RESPONSES = "responses"
+CHAT = "chat"
+
+# Agents that take their provider models from this module.
+PROVIDER_MODELS_TOOLS = ("opencode", "kilo", "pi")
+
+_API_TYPES = {
+    MESSAGES: (API_ANTHROPIC_MESSAGES,),
+    RESPONSES: (API_OPENAI_RESPONSES, API_CODEX_RESPONSES, API_MLFLOW_RESPONSES),
+    CHAT: (API_OPENAI_CHAT_COMPLETIONS, API_MLFLOW_CHAT_COMPLETIONS),
+}
+_O_SERIES_PATTERN = re.compile(r"^o\d")
+# The selector prefix of the providers ug writes, as in `databricks-openai/gpt-5.5`.
+_UG_PROVIDER_PREFIX = re.compile(r"^databricks-[a-z]+/")
+# Pi takes a thinking level after the model, as in `gpt-5.5:high`. Bedrock ids end in `:0`.
+_PI_THINKING_SUFFIX = re.compile(r":[a-z]+$")
+
+
+@dataclass(frozen=True)
+class ProviderModels:
+    """What one launch or configure offers from a Model Provider Service. The model ids are the
+    provider's own, which is what the gateway expects in the request."""
+
+    service: str
+    messages: tuple[str, ...]
+    responses: tuple[str, ...]
+    chat: tuple[str, ...]
+    # The model to start on; always one of the above.
+    start: str
+    # Keyed by `messages`, `responses` and `chat`. `messages` has no `/v1`.
+    base_urls: dict[str, str]
+    # Every request needs these, or the gateway looks for a Databricks model instead.
+    headers: dict[str, str]
+
+
+def model_api(
+    model: str, declared: Iterable[str] = (), *, provider_type: str = ""
+) -> tuple[str | None, str | None]:
+    """The API to call ``model`` on, or None and why it can't be used.
+
+    ``declared`` is the APIs the service lists for the model. The name decides first, because a
+    service can list an API its provider rejects and leave out one that works."""
+    declared = tuple(declared)
+    usable = [api for api, types in _API_TYPES.items() if set(types) & set(declared)]
+    if not is_agent_model(model):
+        return None, "it isn't a chat model"
+    if declared and not usable:
+        return None, f"it isn't a chat model (it serves {', '.join(declared)})"
+    name = bare_model_name(model)
+    if "claude" in name:
+        return MESSAGES, None
+    if (name.startswith("gpt-") and "gpt-oss" not in name) or _O_SERIES_PATTERN.match(name):
+        return RESPONSES, None
+    if provider_type == ANTHROPIC_PROVIDER_TYPE:
+        return MESSAGES, None
+    for api in (CHAT, RESPONSES, MESSAGES):
+        if api in usable:
+            return api, None
+    return CHAT, None
+
+
+def _requested_id(tool: str, requested: str | None, offered: Iterable[str]) -> str | None:
+    """The provider's model id in a `--model` value, without the parts the agent adds to it."""
+    model = _UG_PROVIDER_PREFIX.sub("", (requested or "").strip())
+    if tool == "pi" and model not in offered:
+        model = _PI_THINKING_SUFFIX.sub("", model)
+    return model or None
+
+
+def resolve_provider_models_by_api(
+    tool: str,
+    state: dict,
+    service_name: str,
+    requested: str | None = None,
+    *,
+    managed_default: str | None = None,
+) -> ProviderModels:
+    """The models ``tool`` can use from Model Provider Service ``service_name``.
+
+    ``requested`` is the launch's ``--model``. Without one, ``tool`` starts on ``managed_default``
+    or the managed configuration's default in ``state``, or else on a model picked here. Raises RuntimeError when the service or the requested model
+    can't be used."""
+    # Local import: the agents package imports this module while it loads.
+    from ucode.agents import TOOL_SPECS
+
+    workspace = state["workspace"]
+    agent = TOOL_SPECS[tool]["display"]
+    token = get_databricks_token(workspace, state_cli_profile(state))
+    service, error = resolve_provider_service(tool, service_name, workspace, token)
+    if error or service is None:
+        raise RuntimeError(error or f"Model provider service '{service_name}' was not found.")
+    provider_type = service["provider_type"]
+    targets = list(service.get("targets") or [])
+    allow_all = bool(service.get("allow_all_targets"))
+    listed: list[str] = []
+    failure: str | None = None
+    if allow_all:
+        listed, failure = list_provider_service_models(
+            workspace, token, service_name, provider_type
+        )
+    offered = list(dict.fromkeys([*targets, *listed]))
+
+    named = _requested_id(tool, requested, offered)
+    managed_default = managed_default or state.get(f"{tool}_default_model")
+    default = _requested_id(
+        tool, managed_default if isinstance(managed_default, str) else None, offered
+    )
+    if named in ANTHROPIC_FAMILIES:
+        named = resolve_provider_launch_model(named, map_claude_family_models(offered))
+    if failure:
+        if not (targets or named or default):
+            raise RuntimeError(
+                f"Could not list the models of '{service_name}': {failure}. "
+                f"Name the one to start on with `ug {tool} --model <id>`."
+            )
+        print_warning(f"Could not list the models of {service_name}: {failure}.")
+    if named and named not in offered and not allow_all:
+        raise RuntimeError(
+            f"Model provider service '{service_name}' doesn't offer '{named}'. "
+            f"Available models: {', '.join(offered)}."
+        )
+    if default and default not in offered and not allow_all:
+        if not named:
+            print_warning(
+                f"{service_name} doesn't offer '{default}', the default model of your workspace's "
+                "managed configuration, so another model was picked."
+            )
+        default = None
+
+    declared = service.get("target_api_types") or {}
+    by_api: dict[str, list[str]] = {MESSAGES: [], RESPONSES: [], CHAT: []}
+    skipped: dict[str, str] = {}
+    # The listing can leave out models an allow-all service serves, so add the ones named here.
+    for model in dict.fromkeys([*offered, *filter(None, (named, default))]):
+        api, reason = model_api(model, declared.get(model) or (), provider_type=provider_type)
+        if api:
+            by_api[api].append(model)
+        else:
+            skipped[model] = reason or ""
+    if named and named in skipped:
+        raise RuntimeError(f"{agent} can't use '{named}' of '{service_name}': {skipped[named]}.")
+    # A listing can include any model of the provider; report only the ones the service declares.
+    reported = "; ".join(f"{m} ({why})" for m, why in skipped.items() if m in targets)
+    if not any(by_api.values()):
+        raise RuntimeError(
+            f"Model provider service '{service_name}' has no models {agent} can use."
+            + (f" {reported}." if reported else "")
+            + (f" Name one it serves with `ug {tool} --model <id>`." if allow_all else "")
+        )
+    if reported:
+        print_warning(f"Skipping models of {service_name} that {agent} can't use: {reported}.")
+    if default in skipped:
+        default = None
+    start = (
+        named
+        or default
+        or resolve_provider_launch_model(None, map_claude_family_models(by_api[MESSAGES]))
+        or next(model for models in by_api.values() for model in models)
+    )
+    # The gateway serves providers on its `openai` route; its `mlflow` route refuses them.
+    openai_url = f"{workspace}/ai-gateway/openai/v1"
+    return ProviderModels(
+        service=service_name,
+        messages=tuple(by_api[MESSAGES]),
+        responses=tuple(by_api[RESPONSES]),
+        chat=tuple(by_api[CHAT]),
+        start=start,
+        base_urls={
+            MESSAGES: build_tool_base_url("claude", workspace),
+            RESPONSES: openai_url,
+            CHAT: openai_url,
+        },
+        headers={MODEL_PROVIDER_SERVICE_HEADER: service_name},
+    )

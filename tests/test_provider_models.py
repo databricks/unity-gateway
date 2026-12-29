@@ -1,0 +1,215 @@
+"""The models of a Model Provider Service that OpenCode, Kilo and Pi offer, by API."""
+
+from __future__ import annotations
+
+import pytest
+
+from ucode import databricks
+from ucode.agents import provider_models
+from ucode.agents.provider_models import (
+    CHAT,
+    MESSAGES,
+    PROVIDER_MODELS_TOOLS,
+    RESPONSES,
+    model_api,
+    resolve_provider_models_by_api,
+)
+
+WS = "https://example.databricks.com"
+SERVICE = "main.default.models"
+CLAUDE = "us.anthropic.claude-sonnet-5-5"
+GPT = "us.openai.gpt-5.6-terra"
+DEEPSEEK = "deepseek.v3.2"
+
+
+@pytest.fixture
+def workspace(monkeypatch):
+    """A workspace with one provider service; returns a function that sets what it serves."""
+    warnings: list[str] = []
+
+    def serve(
+        targets=(),
+        *,
+        provider_type="amazon_bedrock",
+        allow_all=False,
+        listed=(),
+        listing_error=None,
+        api_types=None,
+        relayed=False,
+    ):
+        service = {
+            "name": SERVICE,
+            "provider_type": provider_type,
+            "targets": list(targets),
+            "target_api_types": api_types or {},
+            "allow_all_targets": allow_all,
+            "relayed": relayed,
+        }
+        # The workspace's own answers are faked; ug's checks of them run for real.
+        monkeypatch.setattr(
+            databricks, "list_model_provider_services", lambda *a, **k: ([service], None)
+        )
+        monkeypatch.setattr(
+            provider_models,
+            "list_provider_service_models",
+            lambda *a: (list(listed), listing_error),
+        )
+        return warnings
+
+    monkeypatch.setattr(provider_models, "get_databricks_token", lambda *a, **k: "tok")
+    monkeypatch.setattr(provider_models, "print_warning", warnings.append)
+    return serve
+
+
+def resolve(requested=None, *, tool="opencode", state=None, **kwargs):
+    return resolve_provider_models_by_api(
+        tool, {"workspace": WS, **(state or {})}, SERVICE, requested, **kwargs
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "api"),
+    [
+        ("claude-haiku-4-5-20251001", MESSAGES),
+        ("us.anthropic.claude-sonnet-5-5", MESSAGES),
+        ("anthropic.claude-opus-5-5", MESSAGES),
+        ("gpt-6-luna", RESPONSES),
+        ("us.openai.gpt-5.6-terra", RESPONSES),
+        ("openai.gpt-5.6-terra", RESPONSES),
+        ("o3", RESPONSES),
+        ("openai.gpt-oss-120b-1:0", CHAT),
+        ("deepseek.v3.2", CHAT),
+        ("moonshotai.kimi-k2.5", CHAT),
+        ("zai.glm-5", CHAT),
+        ("minimax.minimax-m2.5", CHAT),
+        ("mistral.devstral-2-123b", CHAT),
+        ("google.gemma-3-27b-it", CHAT),
+        ("nvidia.nemotron-super-3-120b", CHAT),
+    ],
+)
+def test_the_name_decides_the_api(model, api):
+    # A service can declare an API that its provider rejects for the model.
+    every_api = [t for types in provider_models._API_TYPES.values() for t in types]
+
+    assert model_api(model, provider_type="amazon_bedrock") == (api, None)
+    if api != CHAT:
+        assert model_api(model, every_api, provider_type="amazon_bedrock") == (api, None)
+
+
+@pytest.mark.parametrize(
+    ("declared", "provider_type", "api"),
+    [
+        ((), "microsoft_foundry", CHAT),
+        (("openai/v1/responses",), "microsoft_foundry", RESPONSES),
+        (("openai/v1/responses", "openai/v1/chat/completions"), "microsoft_foundry", CHAT),
+        (("anthropic/v1/messages",), "microsoft_foundry", MESSAGES),
+        ((), "anthropic", MESSAGES),
+    ],
+)
+def test_a_name_that_says_nothing_uses_what_the_service_declares(declared, provider_type, api):
+    assert model_api("my-deployment", declared, provider_type=provider_type) == (api, None)
+
+
+def test_groups_models_and_keeps_the_provider_ids(workspace):
+    workspace([DEEPSEEK, GPT, CLAUDE])
+
+    models = resolve()
+
+    assert (models.messages, models.responses, models.chat) == ((CLAUDE,), (GPT,), (DEEPSEEK,))
+    assert models.base_urls == {
+        MESSAGES: f"{WS}/ai-gateway/anthropic",
+        RESPONSES: f"{WS}/ai-gateway/openai/v1",
+        CHAT: f"{WS}/ai-gateway/openai/v1",
+    }
+    assert models.headers == {"Databricks-Model-Provider-Service": SERVICE}
+
+
+class TestStartModel:
+    def test_prefers_sonnet_then_gpt_then_chat(self, workspace):
+        workspace([DEEPSEEK, GPT, "us.anthropic.claude-opus-5-5", CLAUDE])
+        assert resolve().start == CLAUDE
+        workspace([DEEPSEEK, GPT])
+        assert resolve().start == GPT
+        workspace([DEEPSEEK])
+        assert resolve().start == DEEPSEEK
+
+    @pytest.mark.parametrize("requested", [GPT, f"databricks-openai/{GPT}"])
+    def test_uses_the_requested_model(self, workspace, requested):
+        workspace([CLAUDE, GPT])
+        assert resolve(requested).start == GPT
+
+    def test_a_claude_family_name_picks_that_family(self, workspace):
+        workspace([CLAUDE, "us.anthropic.claude-opus-5-5"])
+        assert resolve("opus").start == "us.anthropic.claude-opus-5-5"
+
+    def test_pi_can_add_a_thinking_level(self, workspace):
+        workspace([CLAUDE, GPT])
+        assert resolve(f"{GPT}:high", tool="pi").start == GPT
+
+    def test_a_bedrock_version_is_part_of_the_id(self, workspace):
+        workspace([CLAUDE, "openai.gpt-oss-120b-1:0"])
+        assert resolve("openai.gpt-oss-120b-1:0", tool="pi").start == "openai.gpt-oss-120b-1:0"
+
+    def test_refuses_a_model_the_service_does_not_offer(self, workspace):
+        workspace([CLAUDE])
+        with pytest.raises(RuntimeError, match=f"doesn't offer '{GPT}'.*{CLAUDE}"):
+            resolve(GPT)
+
+    def test_managed_default_leads_unless_a_model_is_requested(self, workspace):
+        workspace([CLAUDE, GPT, DEEPSEEK])
+        state = {"opencode_default_model": GPT}
+        assert resolve(state=state).start == GPT
+        assert resolve(state=state, managed_default=DEEPSEEK).start == DEEPSEEK
+        assert resolve(CLAUDE, state=state).start == CLAUDE
+
+    def test_a_managed_default_the_service_lacks_is_reported_and_skipped(self, workspace):
+        warnings = workspace([CLAUDE])
+        assert resolve(state={"opencode_default_model": GPT}).start == CLAUDE
+        assert GPT in warnings[0]
+
+
+class TestServiceThatAllowsEveryModel:
+    def test_offers_the_listing_and_the_requested_model(self, workspace):
+        workspace(allow_all=True, listed=[CLAUDE])
+
+        models = resolve(DEEPSEEK)
+
+        assert (models.messages, models.chat, models.start) == ((CLAUDE,), (DEEPSEEK,), DEEPSEEK)
+
+    def test_a_failed_listing_needs_a_requested_model(self, workspace):
+        warnings = workspace(allow_all=True, listing_error="HTTP 500")
+        with pytest.raises(RuntimeError, match="HTTP 500.*ug opencode --model"):
+            resolve()
+
+        assert resolve(DEEPSEEK).chat == (DEEPSEEK,)
+        assert "HTTP 500" in warnings[0]
+
+    def test_leaves_out_listed_models_that_do_not_chat(self, workspace):
+        warnings = workspace(allow_all=True, listed=[CLAUDE, "cohere.embedding-v4"])
+        assert resolve().messages == (CLAUDE,)
+        assert warnings == []
+
+
+class TestUnusable:
+    def test_skips_a_declared_model_that_does_not_chat(self, workspace):
+        warnings = workspace(
+            [CLAUDE, "titan-v2"], api_types={"titan-v2": ("openai/v1/embeddings",)}
+        )
+        assert resolve().chat == ()
+        assert "titan-v2 (it isn't a chat model" in warnings[0]
+        with pytest.raises(RuntimeError, match="can't use 'titan-v2'"):
+            resolve("titan-v2")
+
+    def test_a_service_without_chat_models(self, workspace):
+        workspace(["text-embedding-4"], provider_type="openai")
+        with pytest.raises(RuntimeError, match="has no models OpenCode can use"):
+            resolve()
+
+    @pytest.mark.parametrize("tool", PROVIDER_MODELS_TOOLS)
+    def test_other_provider_types_and_subscriptions_are_refused(self, workspace, tool):
+        workspace(["gemini-3.8-flash"], provider_type="gemini_enterprise")
+        with pytest.raises(RuntimeError, match=f"which {tool} can't route to"):
+            resolve(tool=tool)
+        workspace(["claude-sonnet-5-5"], provider_type="anthropic", relayed=True)
+        with pytest.raises(RuntimeError, match="relays a Claude subscription"):
+            resolve(tool=tool)
