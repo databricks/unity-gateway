@@ -94,6 +94,7 @@ def launch(monkeypatch, tmp_path, capsys, request):
         docs: str = DOCS,
         live=LIVE,
         harness: str = "claude",
+        provider: str = run.DATABRICKS,
     ):
         binaries = tmp_path / f"bin-{mode}"
         binaries.mkdir()
@@ -110,11 +111,16 @@ def launch(monkeypatch, tmp_path, capsys, request):
         monkeypatch.setenv("UCODE_TEST_WORKSPACE", WORKSPACE)
         monkeypatch.setenv("DATABRICKS_BEARER", TOKEN)
         monkeypatch.setattr(run.time, "sleep", waits.append)
-        monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: login)
+        monkeypatch.setattr(
+            run.Gateway,
+            "request",
+            lambda self, path, body=None, headers=None: answer_by_path(path) if headers else login,
+        )
         monkeypatch.setattr(run, "fetch_docs", lambda: docs)
         monkeypatch.setattr(run, "list_live_models", lambda workspace, token: list(live))
         output = tmp_path / "out"
-        code = run.main(["--harness", harness, "--output", str(output), "--jobs", "1"])
+        argv = ["--harness", harness, "--output", str(output), "--jobs", "1"]
+        code = run.main([*argv, "--provider", provider])
         files = list(output.glob("*.json"))
         results = [path for path in files if not path.name.endswith("-summary.json")]
         rows = json.loads(results[0].read_text()) if results else []
@@ -1076,11 +1082,12 @@ GLM_MANTLE = run.External("bedrock_mantle", "main.ucode.test_mantle", GLM.model,
 FLASH = run.External(
     "gemini_enterprise", "main.ucode.test_gemini", "gemini-3.8-flash", "generate_content"
 )
+HAIKU = run.External("anthropic", "main.ucode.test_anthropic", "claude-haiku-5-5", "messages")
 
 
 @pytest.fixture
 def listed(monkeypatch):
-    monkeypatch.setattr(run, "EXTERNAL_MODELS", [LUNA, GLM, GLM_MANTLE, FLASH])
+    monkeypatch.setattr(run, "EXTERNAL_MODELS", [LUNA, GLM, GLM_MANTLE, FLASH, HAIKU])
 
 
 ANSWERED = {
@@ -1263,20 +1270,72 @@ def test_nothing_is_sent_after_the_time_limit(listed, monkeypatch, tmp_path):
     assert not launches and not requests
 
 
-def test_a_direct_request_is_not_repeated_after_the_time_limit(listed, monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("reply", "seconds_left"),
+    [((503, "busy"), 10), ((429, "Budget 'x' has reached its limit"), 10_000)],
+)
+def test_a_direct_request_is_not_repeated_without_time_or_budget(
+    listed, monkeypatch, tmp_path, reply, seconds_left
+):
+    runner = stub_runner(tmp_path, "codex", external=True)
+    runner.deadline = run.time.time() + seconds_left
+    requests = []
+
+    def request(self, path, body=None, headers=None):
+        requests.append(path)
+        return reply
+
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.Gateway, "request", request)
+    runner.external_call(LUNA, "responses", "case")
+
+    assert len(requests) == 1
+
+
+def test_the_time_limit_is_checked_between_direct_requests(listed, monkeypatch, tmp_path):
     runner = stub_runner(tmp_path, "codex", external=True)
     requests = []
 
     def request(self, path, body=None, headers=None):
         requests.append(path)
         runner.deadline = 0
-        return 503, "busy"
+        return answer_by_path(path)
 
-    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(run.Gateway, "request", request)
 
-    assert runner.external_call(LUNA, "responses", "case")[:2] == ("refused", 503)
+    assert "time limit" in runner.case(GLM.model, GLM)["reason"]
     assert len(requests) == 1
+
+
+def test_an_external_run_writes_its_own_results(listed, launch, monkeypatch, tmp_path):
+    monkeypatch.setattr(run, "unlisted_provider_names", lambda workspace, token: set())
+    code, rows, _, _ = launch("good", provider="anthropic")
+
+    assert code == 0 and [row["status"] for row in rows] == ["PASS"]
+    assert rows[0]["provider_service"] == HAIKU.service and rows[0]["model"] == HAIKU.model
+    names = sorted(path.name for path in (tmp_path / "out").glob("*.json"))
+    assert names[0].startswith("claude-external-2") and names[1] == "claude-external-summary.json"
+    summary = json.loads((tmp_path / "out" / names[1]).read_text())
+    assert (summary["provider"], summary["discovered"], summary["tested"]) == ("anthropic", 1, 1)
+
+
+def test_an_unlisted_deployment_without_a_number_is_not_published(listed, launch, monkeypatch):
+    services = [{"name": HAIKU.service, "targets": [HAIKU.model, "secret-model"]}]
+    monkeypatch.setattr(
+        "ucode.databricks.list_model_provider_services", lambda workspace, token: (services, None)
+    )
+    _, rows, public, _ = launch("broken", provider="anthropic")
+
+    assert rows[0]["error_excerpt"] and "secret-model" not in public
+
+
+def test_an_external_run_needs_the_names_it_must_hide(listed, launch, monkeypatch):
+    monkeypatch.setattr(
+        "ucode.databricks.list_model_provider_services", lambda workspace, token: ([], "HTTP 500")
+    )
+    code, rows, public, _ = launch("good", provider="anthropic")
+
+    assert code == 3 and not rows and "provider services" in public
 
 
 def test_one_model_out_of_budget_on_two_services_stops_the_run(listed, monkeypatch, tmp_path):
@@ -1310,6 +1369,15 @@ def test_only_listed_external_names_are_published(listed):
 
     assert shown.startswith(f"{LUNA.service} gpt-6-luna. zai.glm-5 ")
     assert "_private" not in shown and "hidden" not in shown and "secretmodel" not in shown
+
+
+def test_a_providers_aws_role_and_account_are_not_published(listed):
+    text = "User: arn:aws:sts::123456789012:assumed-role/some-role/me in 123456789012 can't use zai.glm-5"
+
+    shown = run.scrub_external(text, WORKSPACE, TOKEN, PUBLIC)
+
+    assert "123456789012" not in shown and "some-role" not in shown
+    assert shown.endswith("can't use zai.glm-5")
 
 
 def test_external_models_are_selected_by_provider_and_exact_id(listed):

@@ -212,6 +212,18 @@ def list_live_models(workspace: str, token: str) -> list[tuple[str, tuple[str, .
     return [(entry.id.removeprefix("system.ai."), entry.api_types) for entry in entries]
 
 
+def unlisted_provider_names(workspace: str, token: str) -> set[str]:
+    """Every provider service this login can see and each model they name, except the listed ones."""
+    from ucode.databricks import list_model_provider_services
+
+    with open(os.devnull, "w") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
+        services, _ = list_model_provider_services(workspace, token)
+    if not services:
+        raise SetupError("Couldn't list the workspace's provider services.")
+    names = {name for service in services for name in (service["name"], *service["targets"])}
+    return names - {name for one in EXTERNAL_MODELS for name in (one.service, one.model)}
+
+
 def discover(workspace: str, token: str) -> Discovery:
     """Find the models to test. Only names in the public docs may appear in logs and results."""
     public = public_names(fetch_docs())
@@ -301,6 +313,8 @@ def scrub_external(
 
     # Only whole names: a longer one that starts with a listed name isn't listed.
     text = re.sub(rf"(?<![\w.-])(?:{names})(?![\w-]|\.\w)", keep, text.replace("\0", ""))
+    # A provider's permission error can name the AWS role.
+    text = re.sub(r"\barn:aws[\w-]*:[^\s\"'<>),]+", "<arn>", text)
     text = scrub(text, workspace, token, public, private)
     text = UNLISTED_MODEL.sub("<model>", text)
     return re.sub(r"\0(\d+)\0", lambda match: kept[int(match.group(1))], text)
@@ -669,8 +683,10 @@ class Runner:
             status, response = self.gateway.request(
                 path, json.loads(body.replace("{prompt}", QUESTION)), headers
             )
-            passing = status in (0, 429) or status >= 500
-            if wait is None or not passing or time.time() > self.deadline:
+            transient = status in (0, 429) or status >= 500
+            if wait is None or not transient or BUDGET_ERROR.search(response):
+                break
+            if time.time() + wait > self.deadline:
                 break
             time.sleep(wait)
         verdict, response = self.judge_direct(status, response)
@@ -684,6 +700,8 @@ class Runner:
         problem = ""
         apis = dict.fromkeys(api for api in (row["api"], external.api) if api)
         for api in apis:
+            if time.time() > self.deadline:
+                return "prompt: the run's time limit was reached first."
             verdict, status, response = self.external_call(external, api, row["case_id"])
             accepted = verdict == "accepted"
             error = "" if accepted else self.clean(response)[-900:]
@@ -833,9 +851,6 @@ class Runner:
             row["api"] = self.external_api(external)
         if self.stopped:
             raise StopRun(self.stopped)
-        if external and time.time() > self.deadline:
-            row["reason"] = "prompt: the run's time limit was reached first."
-            return
         if external and (problem := self.check_external(external, row)):
             row["reason"] = problem
             return
@@ -1138,6 +1153,8 @@ def main(argv: list[str] | None = None) -> int:
             external,
         )
         runner.private = found.private
+        if external:
+            runner.private |= unlisted_provider_names(gateway.workspace, gateway.token)
         rows = []
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             for future in concurrent.futures.as_completed(
