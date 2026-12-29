@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -1583,13 +1584,38 @@ def test_models_on_request_are_models_of_their_service():
                 assert one.on_request == (one.model in on_request)
 
 
-def test_the_daily_external_round_starts_every_harness_that_takes_a_provider():
+def daily_round(tmp_path, broken):
+    """Run the daily workflow's script with a stub `gh`: (exit code, the runs it asked for)."""
+    workflow = (ROOT / ".github/workflows/external-model-compatibility.yml").read_text()
+    script = textwrap.dedent(workflow.split("        run: |\n", 1)[1])
+    log = tmp_path / "gh.log"
+    stub = tmp_path / "gh"
+    stub.write_text(f'#!/bin/sh\necho "$@" >> {log}\ncase "$3" in {broken}-*) exit 1;; esac\n')
+    stub.chmod(0o755)
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "GITHUB_REF_NAME": "main"}
+    done = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, capture_output=True)
+    return done.returncode, log.read_text().splitlines()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the job runs on Linux")
+@pytest.mark.skipif(not shutil.which("jq"), reason="the job's runner has jq")
+@pytest.mark.parametrize("broken", ["none", run.PROVIDER_HARNESSES[0]])
+def test_the_daily_external_round_starts_every_harness_that_takes_a_provider(tmp_path, broken):
+    code, runs = daily_round(tmp_path, broken)
+
+    assert [line.split()[2] for line in runs] == [
+        f"{harness}-model-compatibility.yml" for harness in sorted(run.PROVIDER_HARNESSES)
+    ]
+    assert all("-f provider=external -f models=families" in line for line in runs)
+    assert code == (broken != "none")
+    for harness in run.PROVIDER_HARNESSES:
+        assert (ROOT / f".github/workflows/{harness}-model-compatibility.yml").exists()
+
+
+def test_the_daily_external_round_runs_once_a_day_at_16_utc():
     workflow = (ROOT / ".github/workflows/external-model-compatibility.yml").read_text()
 
-    assert "schedule:" in workflow and "workflow_dispatch:" in workflow
-    assert 'has("provider_api")' in workflow and "factory/model_tests/harnesses/*.json" in workflow
-    assert 'gh workflow run "$harness-model-compatibility.yml"' in workflow
-    assert "-f provider=external -f models=families" in workflow
+    assert re.findall(r"cron: '([^']+)'", workflow) == ["0 16 * * *"]
 
 
 def test_an_agent_without_a_provider_option_refuses_one(monkeypatch, tmp_path, capsys):
