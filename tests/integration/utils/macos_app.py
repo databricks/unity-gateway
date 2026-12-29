@@ -10,7 +10,7 @@ from collections import deque
 from contextlib import suppress
 from pathlib import Path
 
-from .harness import process_group_options, stop_process
+from .harness import codex_desktop_diagnostic_environment, process_group_options, stop_process
 
 AX_CLIENT_SOURCE = Path(__file__).with_name("macos_ax.swift")
 OSASCRIPT = Path("/usr/bin/osascript")
@@ -20,13 +20,8 @@ def app_environment(session_env: dict[str, str], artifacts: Path) -> dict[str, s
     """Keep the pinned app version and capture its routing hook handoff in CI artifacts."""
     return {
         **session_env,
-        **{
-            key: os.environ[key]
-            for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA")
-            if key in os.environ
-        },
+        **codex_desktop_diagnostic_environment(artifacts),
         "CODEX_SPARKLE_ENABLED": "false",
-        "UG_CODEX_DESKTOP_DIAGNOSTICS_PATH": str(artifacts / "codex-desktop-routing-handoff.jsonl"),
     }
 
 

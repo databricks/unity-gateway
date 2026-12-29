@@ -2,7 +2,6 @@
 
 import itertools
 import json
-import os
 import subprocess
 from types import SimpleNamespace
 
@@ -192,8 +191,6 @@ def test_app_environment_turns_off_the_app_sparkle_updater(tmp_path):
     assert env["CODEX_SPARKLE_ENABLED"] == "false"
     assert env["HOME"] == "/session/home"
     assert "CODEX_SPARKLE_ENABLED" not in session_env
-    for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA"):
-        assert env.get(key) == os.environ.get(key)
 
 
 @pytest.mark.parametrize("state", ["dropped", "left", "stuck"])

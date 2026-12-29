@@ -4,26 +4,46 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
-from tests.integration.utils.macos_app import app_environment
 from ucode.smart_routing import codex_admin
 from ucode.smart_routing.session_env import SESSION_ENV_VAR
 
 
 def test_macos_environment_records_hook_failure_in_artifacts(tmp_path):
     artifacts = tmp_path / "artifacts"
-    session_env = {**os.environ, "CODEX_HOME": str(tmp_path / ".codex")}
-    session_env.pop(SESSION_ENV_VAR, None)
-    session_env.pop(codex_admin.LAUNCH_ENV, None)
-    session_env.pop("UG_CODEX_DESKTOP_DIAGNOSTICS_PATH", None)
-    env = app_environment(session_env, artifacts)
+    env = {
+        **os.environ,
+        "CODEX_HOME": str(tmp_path / ".codex"),
+        "GITHUB_RUN_ID": "12345",
+        "GITHUB_RUN_ATTEMPT": "2",
+        "GITHUB_JOB": "codex-routing-macos",
+        "GITHUB_SHA": "a" * 40,
+    }
+    env.pop(SESSION_ENV_VAR, None)
+    env.pop(codex_admin.LAUNCH_ENV, None)
+    env.pop("UG_CODEX_DESKTOP_DIAGNOSTICS_PATH", None)
+    # A separate process gives the harness real CI variables without changing pytest's environment.
+    runner = """
+import os, subprocess, sys
+from pathlib import Path
+from tests.integration.utils.macos_app import app_environment
+result = subprocess.run(
+    [sys.executable, '-I', '-m', 'ucode.agents.desktop.codex_routing'],
+    input=sys.stdin.read(), text=True, capture_output=True,
+    env=app_environment(dict(os.environ), Path(sys.argv[1])), timeout=30, check=True,
+)
+sys.stdout.write(result.stdout)
+sys.stderr.write(result.stderr)
+"""
     result = subprocess.run(
-        [sys.executable, "-I", "-m", "ucode.agents.desktop.codex_routing"],
+        [sys.executable, "-c", runner, str(artifacts)],
+        cwd=Path(__file__).resolve().parents[1],
         input='{"private prompt must not appear"',
         text=True,
         capture_output=True,
         env=env,
-        timeout=30,
+        timeout=60,
         check=True,
     )
     text = (artifacts / "codex-desktop-routing-handoff.jsonl").read_text(encoding="utf-8")
@@ -31,8 +51,11 @@ def test_macos_environment_records_hook_failure_in_artifacts(tmp_path):
     assert result.stdout == ""
     assert record["stage"] == "reading_payload"
     assert record["exception_type"] == "JSONDecodeError"
+    assert record["github_run_id"] == "12345"
+    assert record["github_run_attempt"] == "2"
+    assert record["github_job"] == "codex-routing-macos"
+    assert record["github_sha"] == "a" * 40
     assert "private prompt" not in text
-    assert "UG_CODEX_DESKTOP_DIAGNOSTICS_PATH" not in session_env
 
 
 def test_desktop_hook_records_a_bounded_handoff_without_copying_the_payload(tmp_path):
