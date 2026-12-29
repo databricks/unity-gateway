@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -162,13 +163,13 @@ def test_route_integration_respects_windows_deselection_and_desktop_modules():
     assert legs == {"codex-desktop-macos": ["macos-latest"]}
 
 
-def test_copilot_app_quarantine_routes_to_both_desktop_legs(tmp_path, monkeypatch):
+def test_copilot_app_quarantine_routes_to_both_desktop_legs(tmp_path):
     test_id = (
         "tests/integration/test_ug_copilot_app.py::"
         "test_ug_configure_copilot_app_adds_databricks_models"
     )
     missing_id = "tests/integration/test_ug_copilot_app.py::test_missing"
-    entries, plan, _ = _run_plan(tmp_path, [_entry(test_id), _entry(missing_id)], monkeypatch)
+    entries, plan, _ = _run_plan(tmp_path, [_entry(test_id), _entry(missing_id)])
     summary = json.loads((plan / "plan.json").read_text())
     assert summary["integration"] == {"copilot-app": [test_id]}
     assert summary["unrouted"] == [missing_id]
@@ -177,8 +178,10 @@ def test_copilot_app_quarantine_routes_to_both_desktop_legs(tmp_path, monkeypatc
         ("copilot-app", "macos-latest", "GitHub-Copilot-darwin-arm64.zip"),
         ("copilot-app", "windows-latest", "GitHub-Copilot-windows-x64-setup.exe"),
     }
+    app_job = _integration_yml_jobs()["copilot-app"]
     for leg in matrix:
         assert (plan / leg["ids_file"]).read_text() == f"{test_id}\n"
+        assert f"- os: {leg['os']}\n            app_asset: {leg['app_asset']}" in app_job
 
 
 def test_copilot_app_assets_mirror_integration_yml_legs():
@@ -234,7 +237,7 @@ def test_collect_markers_keeps_the_rest_of_the_suite_when_one_module_fails(tmp_p
     assert "marker collection failed" in capsys.readouterr().err
 
 
-def test_main_collects_markers_and_writes_integration_and_cuj_id_files(tmp_path, monkeypatch):
+def test_main_collects_markers_and_writes_integration_and_cuj_id_files(tmp_path):
     """The one end-to-end case against the real suites: the planner collects markers
     exactly the way the lanes collect, and routes two known ids to the lanes that run
     them today. Every other planner test skips collection."""
@@ -242,9 +245,7 @@ def test_main_collects_markers_and_writes_integration_and_cuj_id_files(tmp_path,
         "tests/integration/test_installation.py::test_ug_installed_wheel_exposes_help_and_version"
     )
     cuj_id = "tests/e2e_cuj/test_cuj3_mcp.py::TestMcpRegistration::test_mcp_list_reports_managed_fixture_servers"
-    entries, plan_dir, _stdout = _run_plan(
-        tmp_path, [_entry(installation_id), _entry(cuj_id)], monkeypatch
-    )
+    entries, plan_dir, _stdout = _run_plan(tmp_path, [_entry(installation_id), _entry(cuj_id)])
     assert (plan_dir / "installation-ids.txt").read_text() == f"{installation_id}\n"
     assert (plan_dir / "installation-windows-ids.txt").read_text() == f"{installation_id}\n"
     assert entries["installation_count"] == "1"
@@ -335,23 +336,26 @@ def test_cowork_legs_empty_when_nothing_is_quarantined():
 # --- The planner's outputs and id files ------------------------------------------------------
 
 
-def _run_plan(tmp_path, tests, monkeypatch):
+def _parse_outputs(output):
+    return dict(re.findall(r"(?ms)^([a-z0-9_]+)<<EOF\n(.*?)\nEOF$", output.read_text()))
+
+
+def _run_plan(tmp_path, tests):
     listing = tmp_path / "quarantine.json"
     listing.write_text(json.dumps({"tests": tests}))
     output = tmp_path / "github-output"
     output.write_text("")
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     plan_dir = tmp_path / "plan"
     result = subprocess.run(
         [sys.executable, "scripts/flaky_plan.py", str(listing), "--plan-dir", str(plan_dir)],
-        capture_output=True, text=True, cwd=REPO_ROOT, check=False,
+        capture_output=True, text=True, cwd=REPO_ROOT, check=False, timeout=120,
+        env={**os.environ, "GITHUB_OUTPUT": str(output)},
     )  # fmt: skip
     assert result.returncode == 0, result.stderr
-    entries = dict(re.findall(r"(?ms)^([a-z0-9_]+)<<EOF\n(.*?)\nEOF$", output.read_text()))
-    return entries, plan_dir, result.stdout
+    return _parse_outputs(output), plan_dir, result.stdout
 
 
-def test_main_writes_lane_outputs_and_id_files(tmp_path, monkeypatch):
+def test_main_writes_lane_outputs_and_id_files(tmp_path):
     entries, plan_dir, stdout = _run_plan(
         tmp_path,
         [
@@ -360,7 +364,6 @@ def test_main_writes_lane_outputs_and_id_files(tmp_path, monkeypatch):
             _entry("cowork::macos::databricks-gpt::file"),
             _entry("cowork::staging::anthropic::mcp"),
         ],
-        monkeypatch,
     )
     assert json.loads(entries["unit_matrix"]) == ["ubuntu-latest", "windows-latest"]
     assert entries["unit_count"] == "1"
@@ -381,8 +384,8 @@ def test_main_writes_lane_outputs_and_id_files(tmp_path, monkeypatch):
     assert "unrouted=0" in stdout
 
 
-def test_main_with_an_empty_list_skips_every_lane(tmp_path, monkeypatch):
-    entries, plan_dir, _stdout = _run_plan(tmp_path, [], monkeypatch)
+def test_main_with_an_empty_list_skips_every_lane(tmp_path):
+    entries, plan_dir, _stdout = _run_plan(tmp_path, [])
     for name in (
         "unit",
         "e2e",

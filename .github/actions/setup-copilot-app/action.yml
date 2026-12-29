@@ -1,0 +1,58 @@
+name: Set up GitHub Copilot app
+description: Resolve and verify the latest GitHub Copilot app release
+
+inputs:
+  asset:
+    description: Platform-specific release asset
+    required: true
+outputs:
+  version:
+    description: Resolved release version
+    value: ${{ steps.app.outputs.version }}
+  sha256:
+    description: Verified asset digest
+    value: ${{ steps.app.outputs.sha256 }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve the latest GitHub Copilot app release
+      id: app
+      shell: bash
+      env:
+        APP_ASSET: ${{ inputs.asset }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        release=$(gh api repos/github/app/releases/latest --jq '[.tag_name, ([.assets[] | select(.name == env.APP_ASSET) | .digest] | first // "")] | @tsv')
+        IFS=$'\t' read -r tag digest <<< "$release"
+        if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          echo "::error::The latest GitHub Copilot app release has no $APP_ASSET with a SHA-256 digest: $release"
+          exit 1
+        fi
+        {
+          echo "version=${tag#v}"
+          echo "sha256=${digest#sha256:}"
+        } >> "$GITHUB_OUTPUT"
+        echo "GitHub Copilot app under test: $tag ($APP_ASSET, $digest)" | tee -a "$GITHUB_STEP_SUMMARY"
+    - name: Cache the GitHub Copilot app release
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ runner.temp }}/copilot-app
+        key: copilot-app-${{ steps.app.outputs.sha256 }}
+    - name: Download the GitHub Copilot app release
+      shell: bash
+      env:
+        APP_ASSET: ${{ inputs.asset }}
+        APP_VERSION: ${{ steps.app.outputs.version }}
+        APP_SHA256: ${{ steps.app.outputs.sha256 }}
+      run: |
+        file="$RUNNER_TEMP/copilot-app/$APP_SHA256-$APP_ASSET"
+        mkdir -p "$RUNNER_TEMP/copilot-app"
+        if [ ! -f "$file" ]; then
+          curl -fsSL --retry 3 -o "$file" "https://github.com/github/app/releases/download/v$APP_VERSION/$APP_ASSET"
+        fi
+        if [ "$RUNNER_OS" = Windows ]; then
+          echo "$APP_SHA256  $file" | sha256sum -c
+        else
+          echo "$APP_SHA256  $file" | shasum -a 256 -c
+        fi
