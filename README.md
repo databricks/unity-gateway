@@ -1142,8 +1142,9 @@ attachment context. While routing is on, a Claude spawn is handled as follows:
 - No `tool_use_id`: the mod cannot apply a pick, so the spawn keeps its original settings.
 - Codex ignores failure denial and behaves as V2.
 
-A routing-state read that fails or misses the cutoff counts as on. An unreadable session file
-falls back to the launch environment, so it also ignores an earlier `/smart-router off`.
+A routing-state read that fails or misses the cutoff counts as on, except a session file that
+exists but cannot be read: the spawn is not guarded, and a routing failure keeps its original
+settings as in V2. A missing session file falls back to the launch environment.
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
@@ -1379,7 +1380,7 @@ tool input (for example `model: "opus"`) keeps that model. Blank values and `inh
 route.
 
 Claude Code, Codex and Cowork limit each spawn's routing wait to ten seconds, except as noted below. That wait covers authentication, model validation and attachment lookup in all three; in Claude Code it also covers root publication.
-- A pick that arrives late, or no answer by the deadline, leaves the spawn with its original settings. Claude's `subagent_orch_v0_router_policies_v2_fail_closed` denies eligible spawns instead: routing must be on, the assignment must be plaintext, and no explicit model, fork, or resume may be named.
+- A pick that arrives late, or no answer by the deadline, leaves the spawn with its original settings. Claude's `subagent_orch_v0_router_policies_v2_fail_closed` denies eligible spawns instead: routing must be on, any of its prompt, description or message must be plaintext, and it must name no explicit model, fork or resume.
 - A refusal (the price gate denying a spawn) that lands late is enforced in Claude Code and Codex, which block the spawn. Codex enforces it only when the pick arrived in time and the gate's check lands within one more second; otherwise the spawn keeps its original settings. Cowork has no price gate; the spawn keeps its original settings.
 - The Claude Code mod releases the spawn at the cutoff, even while its hook is still starting.
 - If the Claude Code mod cannot read a start time, eligible fail-closed spawns still use a ten-second cutoff timer. Other revisions use a flat five-second routing window after the root wait and keep a late pick.

@@ -137,6 +137,7 @@ from ucode.smart_routing.session_env import (
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
     codex_app_server_session_directory,
+    controls_unreadable,
     effective_environment,
     mark_codex_app_server_session,
     prune_stale_codex_app_server_sessions,
@@ -1481,7 +1482,10 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     accepted = False
-    fail_closed = spawn_failure_denial_enabled(session_revision())
+    # An unreadable controls file keeps v2's fallback, matching the mod's unguarded call.
+    fail_closed = spawn_failure_denial_enabled(session_revision()) and not controls_unreadable(
+        agent=AGENT_CLAUDE
+    )
     settled: list[str | None] = []
 
     def router_missed() -> bool:

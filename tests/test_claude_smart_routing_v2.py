@@ -6832,6 +6832,21 @@ def test_revision_incident_503_denied(monkeypatch, tmp_path, role, nested, reaso
     assert [row["rationale"] for row in rows] == ["(denied: router returned no usable pick)"]
 
 
+def test_revision_unreadable_controls_keep_v2_fallback(monkeypatch, tmp_path):
+    from urllib.error import HTTPError
+
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    (tmp_path / "session.env").write_text("{not json", encoding="utf-8")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+
+    def fail(request, **_kwargs):
+        raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b""))
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
+    payload = {"session_id": "s1", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
+    assert _revision_route(payload) is None
+
+
 @pytest.mark.parametrize("audit_decision", [False, True])
 @pytest.mark.parametrize("late_pin", [False, True])
 def test_revision_slow_post_pick_is_denied_and_audited(
@@ -6868,6 +6883,9 @@ def test_revision_slow_post_pick_is_denied_and_audited(
         assert "discarded" in record["rationale"] and "past spawn budget" in record["rationale"]
         rows = session_log.read_decisions("claude", "slow")
         assert len(rows) == 1 and "discarded" in rows[0]["rationale"]
+    else:
+        assert not decisions.exists()
+        assert session_log.read_decisions("claude", "slow") == []
 
 
 @pytest.mark.parametrize("revision", ["", config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3])

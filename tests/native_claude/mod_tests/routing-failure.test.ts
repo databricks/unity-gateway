@@ -229,27 +229,28 @@ for (const kind of ['helper-failure', 'late-pick'] as const) {
   }
 }
 
-for (const state of ['environment-unreadable', 'file-off-environment-unreadable', 'file-unreadable', 'file-unreadable-environment-off'] as const) {
+for (const state of ['environment-unreadable', 'file-off-environment-unreadable', 'file-missing', 'file-unreadable', 'file-unreadable-environment-off'] as const) {
   test(`gated failure respects ${state}`, async () => {
     const logs: string[] = [];
+    const fileFails = state === 'file-missing' || state.startsWith('file-unreadable');
     const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
     const engine = { ...baseEngine(),
       env: { get: async (name: string) => {
         if (name === 'UCODE_SESSION_ENV_FILE') return '/session/env.json';
         if (name === 'UCODE_SESSION_CONTROLS_DIR') return undefined;
-        if (!state.startsWith('file-unreadable')) throw new Error('environment unavailable');
-        return state === 'file-unreadable' && name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : '0';
+        if (!fileFails) throw new Error('environment unavailable');
+        return state !== 'file-unreadable-environment-off' && name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : '0';
       } },
       fs: { read: async () => {
-        if (state.startsWith('file-unreadable')) throw new Error('file unavailable');
+        if (fileFails) throw new Error('file unavailable');
         return state === 'file-off-environment-unreadable'
           ? JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' }) : '{}';
-      } },
-
+      }, exists: async () => state !== 'file-missing' },
       ui: { invalidate() {}, log: (text: string) => logs.push(text) },
     };
     const result = await hook(engine, { tool: 'Agent', tool_use_id: state, prompt: 'inspect' }, async () => ({ result: 'launched' }));
-    if (state === 'file-off-environment-unreadable' || state === 'file-unreadable-environment-off') {
+    // An existing but unreadable file leaves the call unguarded even while the environment is on.
+    if (state !== 'environment-unreadable' && state !== 'file-missing') {
       expect(result).toEqual({ result: 'launched' });
       expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
     } else {
@@ -297,4 +298,33 @@ for (const state of ['environment', 'session-control']) test(`a stalled ${state}
     timer!();
     expect(await call).toEqual({ deny: incident.router_reason });
   } finally { releaseRead('{}'); await call; }
+});
+
+for (const stage of ['root wait', 'controls read'] as const) test(`a cutoff during the ${stage} denies without running the hook`, async () => {
+  let timer: (() => void) | undefined;
+  let runs = 0;
+  const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls,
+    stage === 'root wait' ? async () => { timer!(); } : undefined);
+  const engine = { ...baseEngine(),
+    env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+    fs: { read: async () => { if (stage === 'controls read') timer!(); return '{}'; }, exists: async () => true },
+    process: { run: async () => { runs++; return { exitCode: 1, stdout: '', stderr: '' }; } },
+    clock: { now: () => 0, after: (_ms: number, tick: () => void) => { timer ??= tick; return { cancel() {} }; }, every: () => ({ cancel() {} }) },
+  };
+  expect(await hook(engine, { tool: 'Agent', tool_use_id: `cutoff-${stage}`, prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ deny: incident.router_reason });
+  expect(runs).toBe(0);
+});
+
+test('a failed final redraw keeps a guarded refusal and cancels its cutoff', async () => {
+  const logs: string[] = [];
+  let cancelled = false;
+  const engine = { ...baseEngine(),
+    clock: { now: () => 0, after: () => ({ cancel() { cancelled = true; } }), every: () => ({ cancel() {} }) },
+    ui: { invalidate() { throw new Error('redraw failed'); }, log: (text: string) => logs.push(text) },
+  };
+  expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'final-redraw', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ deny: incident.router_reason });
+  expect(cancelled).toBe(true);
+  expect(logs).toEqual(['Smart Router could not route this subagent; the spawn was denied.']);
 });

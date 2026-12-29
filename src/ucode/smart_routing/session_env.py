@@ -457,6 +457,17 @@ def effective_environment(
     return effective
 
 
+def controls_unreadable(*, agent: str) -> bool:
+    """Whether the session's controls file exists but cannot be read; a missing file is not."""
+    try:
+        effective_environment(agent=agent, strict=True, retry=False)
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeError, ValueError):
+        return True
+    return False
+
+
 def set_session_environment(
     values: Mapping[str, str], *, env: Mapping[str, str] | None = None
 ) -> bool:

@@ -645,7 +645,9 @@ export async function sessionRoutingEnabled(io: {
   controls: () => Promise<Record<string, string | undefined>>
   environment: () => Promise<Record<string, string | undefined>>
 }): Promise<boolean> {
-  const controls = await io.controls()
+  let controls
+  // An existing session file that cannot be read leaves the spawn unguarded.
+  try { controls = await io.controls() } catch { return false }
   if (controls.ENABLE_SMART_ROUTING_V2 === '0' && controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '0') return false
   return isRoutingEnabled({ ...await io.environment(), ...controls })
 }
@@ -694,14 +696,14 @@ export function sessionControlsIo($: any) {
       if (name === 'UCODE_SESSION_CONTROLS_DIR') return $.env.get('UCODE_SESSION_CONTROLS_DIR')
       throw new Error('Unsupported session control environment key')
     } },
-    fs: { read: (path: string) => $.fs.read(path) },
+    fs: { read: (path: string) => $.fs.read(path), exists: (path: string) => $.fs.exists(path) },
     session: { id: () => $.session.id() },
   }
 }
 
 // The harness surface routeCall needs, narrowed from the runtime's $. `$` stays
 // `any`: Claude Code does not export the runtime handle's type for mods.
-export function routeIo($: any, readControls?: (io: any) => Promise<Record<string, string | undefined>>) {
+export function routeIo($: any, readControls?: (io: any, strict: boolean) => Promise<Record<string, string | undefined>>) {
   const environment = () => readRoutingEnvironment({
     v2: () => $.env.get('ENABLE_SMART_ROUTING_V2'),
     subagent: () => $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
@@ -714,7 +716,7 @@ export function routeIo($: any, readControls?: (io: any) => Promise<Record<strin
     }),
     routingEnabled: async () => isRoutingEnabled(await environment()),
     sessionRoutingEnabled: () => readControls ? sessionRoutingEnabled({
-      controls: () => readControls(sessionControlsIo($)),
+      controls: () => readControls(sessionControlsIo($), true),
       environment,
     }) : environment().then(isRoutingEnabled),
     process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
@@ -744,12 +746,13 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   const expired = Symbol('routing cutoff')
   let guardTimer: { cancel: () => void } | undefined
   let guardDeadline: Promise<typeof expired> | undefined
+  let cutoffPassed = false
   if (eligible) {
     // A clock that cannot schedule the cutoff drops only the timer; the call runs unguarded.
     try {
       let fire = () => {}
       const deadline = new Promise<typeof expired>(resolve => { fire = () => resolve(expired) })
-      guardTimer = $.clock.after(SPAWN_ROUTE_BUDGET_MS, () => fire())
+      guardTimer = $.clock.after(SPAWN_ROUTE_BUDGET_MS, () => { cutoffPassed = true; fire() })
       guardDeadline = deadline
     } catch {}
   }
@@ -837,6 +840,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const cutoffEpochMs = budgetStart !== undefined && sentAt !== undefined
       ? Date.now() + (budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt)
       : undefined
+    // A guarded call past its cutoff is denied without starting the hook or asking the router.
+    if (guarded && cutoffPassed) throw new Error('Routing released at the cutoff')
     const run = $.process.run(command, {
       stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs }),
       timeoutMs: timeoutMs + HOOK_STARTUP_ALLOWANCE_MS,
@@ -947,7 +952,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
       }
     }
-    $.ui.invalidate('ui.render')
+    // A failed redraw cannot drop a guarded call's refusal or leave its cutoff timer running.
+    try { $.ui.invalidate('ui.render') } catch (error) { if (!guarded) throw error }
   }
   guardTimer?.cancel()
   if (failureNotice) $.ui.log(DENIED_LOG)
@@ -1046,7 +1052,7 @@ export const registerSubagentRouting = (
   options: PluginOptions,
   auto?: AutoPicker,
   waitForRoot?: ($: any) => Promise<void> | undefined,
-  readControls?: (io: any) => Promise<Record<string, string | undefined>>,
+  readControls?: (io: any, strict: boolean) => Promise<Record<string, string | undefined>>,
 ): void => {
   routedModels.reset()
   const showModel = options.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'

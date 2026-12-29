@@ -408,7 +408,8 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
   };
 }
 
-export async function readSessionControls($: EngineInterface): Promise<Environment> {
+// `strict` rethrows when the file exists but cannot be read; a missing file still yields no controls.
+export async function readSessionControls($: EngineInterface, strict = false): Promise<Environment> {
   const current: Environment = {};
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (sessionFile) {
@@ -422,8 +423,9 @@ export async function readSessionControls($: EngineInterface): Promise<Environme
       for (const key of ROUTING_CONTROL_KEYS) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }
-    } catch {
+    } catch (error) {
       // Match the routing hooks' inherited-environment fallback for unreadable controls.
+      if (strict && await $.fs.exists(sessionFile).catch(() => true)) throw error;
     }
   }
   return current;
@@ -851,7 +853,7 @@ export function streamRouteIo($: any) {
     }),
     routingEnabled: async () => isRoutingEnabled(await environment()),
     sessionRoutingEnabled: () => sessionRoutingEnabled({
-      controls: () => readSessionControls(sessionControlsIo($) as EngineInterface),
+      controls: () => readSessionControls(sessionControlsIo($) as EngineInterface, true),
       environment,
     }),
     process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
