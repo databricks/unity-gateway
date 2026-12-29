@@ -1340,8 +1340,11 @@ def _marked(marker: str, rationale: str) -> str:
     return f"{marker} {rationale}" if rationale else marker
 
 
-def _refusal(reason: str, hook_output: bool) -> dict:
-    return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
+def _refusal(reason: str, hook_output: bool, *, gated: bool = False) -> dict:
+    """A deny for the hook or mod. ``gated`` marks a fail-closed denial the mod must verify."""
+    if hook_output:
+        return orchestrator.deny_output(reason)
+    return {"deny": reason, "fail_closed": True} if gated else {"deny": reason}
 
 
 def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
@@ -1442,13 +1445,16 @@ def route_claude_subagent(
         )
 
 
-def _spawn_fails_closed(payload: dict) -> bool:
+def _spawn_fails_closed(payload: dict, *, deadline: float) -> bool:
     """``_guarded`` False opts out, True opts in, anything else follows the session revision."""
-    return (
-        (guard := payload.get("_guarded")) is not False
-        and (guard is True or spawn_failure_denial_enabled(session_revision()))
-        and (controls := readable_environment(agent=AGENT_CLAUDE)) is not None
-        and smart_routing_enabled(controls, default=False, agent=AGENT_CLAUDE)
+    if (guard := payload.get("_guarded")) is False or not (
+        guard is True or spawn_failure_denial_enabled(session_revision())
+    ):
+        return False
+    # The controls read shares the spawn's deadline; a late read leaves the spawn unguarded.
+    controls = routing.run_within(deadline, lambda: readable_environment(agent=AGENT_CLAUDE))
+    return controls is not None and smart_routing_enabled(
+        controls, default=False, agent=AGENT_CLAUDE
     )
 
 
@@ -1481,7 +1487,7 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     accepted = False
-    fail_closed = _spawn_fails_closed(payload)
+    fail_closed = _spawn_fails_closed(payload, deadline=deadline)
     guarded = payload.get("_guarded") is True
     settled: list[str | None] = []
 
@@ -1557,12 +1563,11 @@ def _route_claude_subagent(
                 payload, available_models, agent=AGENT_CLAUDE
             ), True
 
-        found = routing.run_within(deadline, existing_pick)
-        if found is None:
-            # A lookup that misses the budget is a fail-closed miss, not an empty catalog.
-            audit_unselected(round((time.monotonic() - started) * 1000))
-            return complete(_refusal(failure_reason(), hook_output), refusal=True)
-        preselected, explorer_root_fallback = found
+        # A lookup that misses the budget finds no pick, and an empty catalog keeps the spawn.
+        preselected, explorer_root_fallback = routing.run_within(deadline, existing_pick) or (
+            None,
+            False,
+        )
         if preselected is None:
             if hook_output:
                 return None
@@ -1632,7 +1637,7 @@ def _route_claude_subagent(
     )
     if fail_closed_miss:
         audit_unselected(routing_ms)
-        return complete(_refusal(failure_reason(), hook_output), refusal=True)
+        return complete(_refusal(failure_reason(), hook_output, gated=True), refusal=True)
     if route is None and routing_attempted and not answered:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
         return complete(None)
@@ -1674,7 +1679,7 @@ def _route_claude_subagent(
             reason = routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool)
             if reason is None:
                 audit_unselected(routing_ms)
-                return complete(_refusal(failure_reason(), hook_output), refusal=True)
+                return complete(_refusal(failure_reason(), hook_output, gated=True), refusal=True)
             if not hook_output:
                 note_mod_attempt(payload)
                 return {"routing_skip": reason}
@@ -1790,7 +1795,7 @@ def _route_claude_subagent(
                 accepted = True
                 explanation, decision_id = audited[0]
     if discarded:
-        return complete(_refusal(failure_reason(), hook_output), refusal=True)
+        return complete(_refusal(failure_reason(), hook_output, gated=True), refusal=True)
     if decline:
         return complete(
             _refusal(decline, hook_output),

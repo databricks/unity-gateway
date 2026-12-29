@@ -458,13 +458,21 @@ def effective_environment(
 
 
 def readable_environment(*, agent: str) -> dict[str, str] | None:
-    """One strict read of the session's environment; None when its controls cannot be read."""
+    """One strict read of the session's environment for the failure gate.
+
+    None unless the controls path resolves, the file reads cleanly, and both routing flags hold
+    a recognized value: an inherited ON must not mask a malformed session value.
+    """
     try:
-        return effective_environment(agent=agent, strict=True)
-    except FileNotFoundError:
-        return resolve_environment(None, agent=agent)
-    except (OSError, UnicodeError, ValueError):
+        session_env_path()
+        environment = effective_environment(agent=agent, strict=True)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
         return None
+    flags = (
+        environment.get(ENABLE_SMART_ROUTING_ENV_VAR),
+        environment.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR),
+    )
+    return environment if all(flag in (None, "0", "1") for flag in flags) else None
 
 
 def set_session_environment(
