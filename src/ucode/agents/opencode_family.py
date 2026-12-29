@@ -399,6 +399,38 @@ def provider_model_selector(provider_models: ProviderModels) -> str:
     return resolve_model_selector(provider_models.start, provider_service_models(provider_models))
 
 
+def require_allowed_provider_model(
+    tool: str, display: str, selector: str, provider_models: ProviderModels
+) -> None:
+    """Stop a provider launch whose model the agent's machine-wide allow-list hides."""
+    # Local import: published_agent_config imports the agents package while it loads.
+    from ucode.published_agent_config import opencode_family_model_hidden_by
+
+    path = opencode_family_model_hidden_by(tool, selector)
+    if path is not None:
+        raise RuntimeError(
+            f"{display} can't use '{provider_models.start}' of '{provider_models.service}': it "
+            f"isn't on the list of allowed models in {path}. If that list is from another "
+            f"workspace, run `ug configure --agent {tool}` to update it. Otherwise ask your "
+            "administrator to add the model."
+        )
+
+
+def with_model_arg(tool_args: list[str], selector: str) -> list[str]:
+    """``tool_args`` with every ``--model`` before ``--`` replaced by one for ``selector``."""
+    end = tool_args.index("--") if "--" in tool_args else len(tool_args)
+    kept: list[str] = []
+    index = 0
+    while index < end:
+        arg = tool_args[index]
+        if arg in {"--model", "-m"}:
+            index += 1 if index + 1 < end and not tool_args[index + 1].startswith("-") else 0
+        elif not arg.startswith(("--model=", "-m")):
+            kept.append(arg)
+        index += 1
+    return [*kept, "--model", selector, *tool_args[end:]]
+
+
 # Looks up the `limit` entry (context and output) for a model id, or None when there is none.
 LimitsLookup = Callable[[str], dict[str, int] | None]
 

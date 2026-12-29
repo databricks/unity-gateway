@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from tests.conftest import metric_observations, write_fake_executable
+from ucode import managed_files
 from ucode.agents import opencode
 from ucode.agents.args import LaunchOptions
 from ucode.agents.provider_models import ProviderModels
@@ -721,6 +722,12 @@ class TestOpencodeLaunchModel:
                 "deepseek.v3.2",
                 ["run", "prompt", "--model", "databricks-oss/deepseek.v3.2"],
             ),
+            # A forwarded `--model` holds the provider's own id, which OpenCode can't place.
+            (
+                ["run", "--model", "deepseek.v3.2", "prompt"],
+                None,
+                ["run", "prompt", "--model", "databricks-oss/deepseek.v3.2"],
+            ),
         ],
     )
     def test_provider_launch_writes_and_starts_on_the_services_model(
@@ -785,6 +792,42 @@ class TestOpencodeLaunchModel:
         assert written["theme"] == "mine"
         assert popen.call_args.args[0] == ["opencode", *expected_args]
         assert state["opencode_models"] == saved_models
+
+    def test_a_machine_wide_allow_list_that_hides_the_model_stops_the_launch(
+        self, tmp_path, monkeypatch
+    ):
+        machine_file = managed_files.opencode_system_config_path()
+        assert machine_file is not None
+        machine_file.parent.mkdir(parents=True, exist_ok=True)
+        machine_file.write_text(
+            json.dumps({"provider": {"databricks-oss": {"whitelist": ["zai.glm-5"]}}})
+        )
+        config_file = tmp_path / "opencode.json"
+        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", config_file)
+        gateway = f"{WS}/ai-gateway/openai/v1"
+        provider_models = ProviderModels(
+            service="main.default.models",
+            messages=(),
+            responses=(),
+            chat=("deepseek.v3.2",),
+            start="deepseek.v3.2",
+            base_urls={"messages": gateway, "responses": gateway, "chat": gateway},
+            headers={"Databricks-Model-Provider-Service": "main.default.models"},
+        )
+
+        with (
+            patch("ucode.agents.opencode.subprocess_cross_os.popen") as popen,
+            pytest.raises(RuntimeError) as error,
+        ):
+            opencode.launch(
+                {"workspace": WS}, [], options=LaunchOptions(provider_models=provider_models)
+            )
+
+        assert "deepseek.v3.2" in str(error.value)
+        assert str(machine_file) in str(error.value)
+        assert "ug configure --agent opencode" in str(error.value)
+        assert not config_file.exists()
+        popen.assert_not_called()
 
     def test_ctrl_c_during_the_install_never_starts_the_session(self):
         with (
