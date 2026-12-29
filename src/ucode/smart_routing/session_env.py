@@ -230,6 +230,14 @@ def record_session_revision(name: str, *, env: Mapping[str, str] | None = None) 
         pass
 
 
+def recorded_session_revision() -> str | None:
+    """The revision this launch recorded, or None when no readable record exists."""
+    try:
+        return _read_record(revision_record_path(session_env_path())).strip() or None
+    except (RuntimeError, OSError, UnicodeError):
+        return None
+
+
 def session_revision(env: Mapping[str, str] | None = None) -> str:
     """The revision this session runs.
 
