@@ -373,8 +373,9 @@ def test_retried_check_timeouts_twice_without_a_verdict(
     assert len([path for path in requests if path.endswith("routes:validate")]) == 2, (
         traced_transport.diagnostics(stalls["validation_events"])
     )
-    events = json.loads(traced_transport.diagnostics(stalls["validation_events"]))["events"]
-    assert {attempt for attempt, event, _ in events if event == "probe_entered"} == {1, 2}
+    evidence = traced_transport.diagnostics(stalls["validation_events"])
+    events = json.loads(evidence).get("events", [])
+    assert {attempt for attempt, event, _ in events if event == "probe_entered"} == {1, 2}, evidence
     assert isinstance(result.pop("validation_ms"), int)
     assert "validation_diagnostics" in result
     result.pop("validation_diagnostics")
