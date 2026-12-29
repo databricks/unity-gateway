@@ -122,8 +122,11 @@ differ in how they divide discovery and the final answer:
   the root does not investigate in order to decide whether to delegate. The owner
   acquires the evidence and produces the answer or change with its checks, while
   the root owns acceptance and cross-owner decisions. Gaps return to the same owner
-  for a focused amendment, and no reviewer stage is added by default. Each child
-  brief repeats the no-recursive-teams and return-to-owner boundaries.
+  for a focused amendment, and no reviewer stage is added by default, except that a
+  PR review always gets at least one reviewer child. Each child brief repeats the
+  no-recursive-teams and return-to-owner boundaries. Children never invoke the
+  code-review skill, read files with Read, Grep and Glob, and run Bash only on
+  literal paths.
 - **Codex:** choose who will synthesize the final answer before delegating. When
   the root must deliver a delegated read-only investigation's answer, one owner
   acquires the complete evidence and the root synthesizes it. Implementation
