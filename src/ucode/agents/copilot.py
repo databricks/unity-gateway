@@ -861,6 +861,17 @@ def discovered_models(state: dict) -> list[str]:
     return _string_list(saved.get("models")) if isinstance(saved, dict) else []
 
 
+def catalog_from_discovery(
+    models: Iterable[ModelServiceEntry | str], state: dict
+) -> list[CopilotModel]:
+    """``models`` as Copilot can use them, given what discovery saved in ``state``.
+
+    Discovery saved only models it found usable, so its Gemini models were on the Anthropic
+    route."""
+    discovered = discovered_models(state)
+    return build_copilot_catalog(models, listed=discovered, anthropic_route=discovered)
+
+
 def copilot_catalog(state: dict) -> list[CopilotModel]:
     """The models this launch registers: the managed list, else the discovered catalog.
 
@@ -869,21 +880,13 @@ def copilot_catalog(state: dict) -> list[CopilotModel]:
     GPT discovery lists."""
     saved = state.get(CATALOG_STATE_KEY)
     limits = _saved_limits(saved.get("limits")) if isinstance(saved, dict) else {}
-    discovered = discovered_models(state)
-    # Discovery saved only models it found usable, so its Gemini models were on the Anthropic route.
-    static = build_copilot_catalog(
-        _string_list(state.get("copilot_static_models")),
-        listed=discovered,
-        anthropic_route=discovered,
-    )
+    static = catalog_from_discovery(_string_list(state.get("copilot_static_models")), state)
     if static:
         return [replace(model, listed_limits=limits.get(model.id)) for model in static]
     if isinstance(saved, dict):
         return [
             replace(model, listed_limits=limits.get(model.id))
-            for model in build_copilot_catalog(
-                discovered, listed=discovered, anthropic_route=discovered
-            )
+            for model in catalog_from_discovery(discovered_models(state), state)
         ]
     claude_models = state.get("claude_models")
     legacy = list(claude_models.values()) if isinstance(claude_models, dict) else []
