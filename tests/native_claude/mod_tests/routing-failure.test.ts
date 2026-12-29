@@ -252,7 +252,8 @@ test('gated 503 reports denial without a contradictory fallback warning', async 
   };
   expect(await hook(engine, { tool: 'Agent', tool_use_id: 'gated-503', prompt: 'inspect', subagent_type: 'reviewer' },
     async () => ({ result: 'launched' }))).toEqual({ deny: incident.reviewer_reason });
-  expect(logs).toEqual(['Smart Router could not route this subagent; the spawn was denied.']);
+  // The router's cause is kept without its fallback clause, then the denial is reported.
+  expect(logs).toEqual(['Smart Router could not route subagent: router returned HTTP 503', 'Smart Router could not route this subagent; the spawn was denied.']);
 });
 
 for (const [revision, denied] of [['subagent_orch_v0_router_policies_v3', false], [incident.fail_closed_revision, true]] as const) {
