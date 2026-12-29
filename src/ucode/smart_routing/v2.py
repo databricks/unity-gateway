@@ -1693,8 +1693,9 @@ def _route_claude_subagent(
 
         try:
             routing.run_within(audit_by, audit_miss)
-        except (OSError, TypeError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            # The audit is optional: a failed write drops only its row.
+            logging.getLogger(__name__).debug("Smart Router could not audit a missed spawn: %s", exc)
 
     if route is None and router_missed():
         audit_unselected()
@@ -1861,7 +1862,10 @@ def _route_claude_subagent(
             audit_by = deadline if accepted else time.monotonic() + POST_DEADLINE_AUDIT_S
             try:
                 audited = routing.run_within(audit_by, lambda: audit(audit_by))
-            except (OSError, TypeError, ValueError):
+            except (OSError, ValueError) as exc:
+                logging.getLogger(__name__).debug(
+                    "Smart Router could not audit a routed spawn: %s", exc
+                )
                 audited = None
             if audited is not None:
                 explanation, decision_id = audited
