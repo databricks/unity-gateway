@@ -79,7 +79,8 @@ test('a guarded pick shows no model until its brief is read', async () => {
   expect(await description()).toContain('sonnet');
 });
 
-for (const [revision, denied] of [[routingModule.FAIL_CLOSED_REVISION, true], ['', false], ['unknown', false]] as const) {
+for (const [revision, denied] of [[routingModule.FAIL_CLOSED_REVISION, false], ['', false], ['unknown', false]] as const) {
+  // A warning alone is the hook's fallback; only the hook's marked gated denial denies a guarded spawn.
   test(`${revision || 'absent'} revision ${denied ? 'denies a failed route' : 'keeps the fallback'} and keeps the router warning`, async () => {
     const logs: string[] = [], warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
     const engine = { ...baseEngine(), process: { run: async () => ({ exitCode: 0, stdout: '', stderr: warning }) },
@@ -363,7 +364,7 @@ for (const [failure, run] of [['stalls', () => new Promise(() => {})], ['crashes
 
 const PICK = { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' };
 const parityReplies: Record<string, [number, (hookGuards: boolean) => typeof PICK]> = {
-  pick_on_time: [0, () => PICK], pick_late: [1, () => PICK], pick_just_in_time: [-1, () => PICK],
+  pick_on_time: [0, () => PICK], pick_late: [1, hookGuards => hookGuards ? { exitCode: 0, stdout: JSON.stringify({ deny: incident.router_reason, fail_closed: true }), stderr: '' } : PICK], pick_just_in_time: [-1, () => PICK],
   timeout: [0, () => { throw new Error('hook timed out'); }],
   // A guarded router failure reaches the mod as the hook's gated denial, marker included.
   http_503: [0, hookGuards => ({ exitCode: 0, stdout: hookGuards ? JSON.stringify({ deny: incident.router_reason, fail_closed: true }) : '', stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' })],
@@ -417,4 +418,35 @@ test('a verified mod whose hook answers empty keeps the spawn: the hook never ro
   expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'verified-off', prompt: 'inspect' }, async () => ({ result: 'launched' })))
     .toEqual({ result: 'launched' });
   expect(logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(false);
+});
+
+// Runs one guarded or unguarded tool spawn through the native mod with the same hook output.
+async function spawnOutcome(revision: string, stdout: string, stderr: string, id: string) {
+  const logs: string[] = [];
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout, stderr }) },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) } };
+  const result = await toolHook(revision)(engine, { tool: 'Agent', tool_use_id: id, prompt: 'inspect' }, async () => ({ result: 'launched' }));
+  return { result, logs };
+}
+
+// The hook's Python output for a verified spawn whose record is missing, empty or unreadable: main's fallback.
+test('a verdict the hook rejected for an unknown revision record takes main fallback natively', async () => {
+  const warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
+  const guarded = await spawnOutcome(routingModule.FAIL_CLOSED_REVISION, '', warning, 'unknown-record');
+  const main = await spawnOutcome('', '', warning, 'unknown-record-main');
+  expect(guarded.result).toEqual(main.result);
+  expect(guarded.logs).toEqual(main.logs);
+  expect(guarded.logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(false);
+});
+
+// The empty catalog routes nothing after its revision read stalls past the budget, so the hook leaves a
+// routing-failed warning and no refusal.
+test('a stalled revision read on an empty catalog keeps the spawn natively', async () => {
+  const warning = 'Smart Router could not route subagent: routing failed; using the original model';
+  const guarded = await spawnOutcome(routingModule.FAIL_CLOSED_REVISION, '', warning, 'stalled-catalog');
+  const main = await spawnOutcome('', '', warning, 'stalled-catalog-main');
+  expect(guarded.result).toEqual({ result: 'launched' });
+  expect(guarded.result).toEqual(main.result);
+  expect(guarded.logs).toEqual(main.logs);
 });

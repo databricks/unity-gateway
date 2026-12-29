@@ -7177,6 +7177,7 @@ def _run_503_hook(
     revision=_FAIL_CLOSED_REVISION,
     orchestrator_on="0",
     prepare=lambda: None,
+    models=("model",),
 ):
     """Run the real claude-router-hook CLI with the router answering 503.
 
@@ -7189,6 +7190,8 @@ def _run_503_hook(
     root.mkdir(exist_ok=True)
     _record_test_revision(monkeypatch, root, revision)
     prepare()
+    # The router's retry backoff is wall-clock time; the attempts still run, without the wait.
+    monkeypatch.setattr(routing.time, "sleep", lambda _seconds: None)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", orchestrator_on)
     monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
     asked = []
@@ -7200,7 +7203,8 @@ def _run_503_hook(
     monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
     result = CliRunner().invoke(
         cli.app,
-        ["claude-router-hook", event, "--host", "https://example.com", "--model", "model"],
+        ["claude-router-hook", event, "--host", "https://example.com"]
+        + [arg for model in models for arg in ("--model", model)],
         input=json.dumps(payload),
     )
     assert result.exit_code == 0
@@ -7749,19 +7753,66 @@ def test_forged_verdict_without_a_revision_record_matches_main(monkeypatch, tmp_
 
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
 def test_revision_read_stalled_on_an_empty_catalog_keeps_the_spawn(monkeypatch, tmp_path, event):
-    # The verified mod spawn's revision read finishes after the budget; the empty catalog then keeps
-    # the spawn instead of denying it at the cutoff. The clock moves inside the read: no wall-clock time.
+    # A verified mod spawn on an empty catalog: the record read finishes after the budget. The spawn is
+    # kept, and nothing is routed or refused. The clock moves inside the read: no wall-clock time.
     now = [1000.0]
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
-    real_revision_state = v2.revision_state
+    real_recorded = session_env.recorded_session_revision
 
-    def late_revision_state(*args, **kwargs):
+    def late_recorded_revision():
         now[0] += routing.SPAWN_ROUTE_BUDGET_S + 1
-        return real_revision_state(*args, **kwargs)
+        return real_recorded()
 
-    monkeypatch.setattr(v2, "revision_state", late_revision_state)
+    monkeypatch.setattr(v2, "recorded_session_revision", late_recorded_revision)
     payload = _gated_503_payload(event)
     payload["_guarded"] = True
-    result, asked = _run_503_hook(monkeypatch, tmp_path, event, payload, prepare=lambda: None)
-    assert result.stdout == ""
+    result, asked = _run_503_hook(
+        monkeypatch, tmp_path, event, payload, prepare=lambda: None, models=()
+    )
     assert asked == []  # the empty catalog routes nothing, so no router was asked
+    assert "deny" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("event", "exempt"),
+    [
+        ("route-subagent", "fork"),
+        ("route-subagent", "resume"),
+        ("route-subagent-mod", "fork"),
+        ("route-subagent-mod", "resume"),
+        ("route-subagent-mod", "no_clock"),
+        ("route-subagent-mod", "opt_out"),
+    ],
+)
+def test_exempt_spawns_never_read_the_revision(monkeypatch, tmp_path, event, exempt):
+    # Forks, resumes, a clockless mod spawn, and a spawn the mod opted out of never read the
+    # revision, so none of them can wait on the record inside the spawn budget.
+    payload = _gated_503_payload(event)
+    if exempt in ("fork", "resume"):
+        del payload["agent_id"]
+        payload["tool_input"]["subagent_type"] = "fork" if exempt == "fork" else "general-purpose"
+        if exempt == "resume":
+            payload["tool_input"]["resume"] = "prior-child"
+    elif exempt == "no_clock":
+        payload.pop("_routing_cutoff_epoch_ms", None)
+    else:
+        payload["_guarded"] = False
+    recorded = Mock(wraps=session_env.recorded_session_revision)
+    monkeypatch.setattr(v2, "recorded_session_revision", recorded)
+    result, _asked = _run_503_hook(monkeypatch, tmp_path, event, payload)
+    recorded.assert_not_called()
+    assert "deny" not in result.stdout
+
+
+def test_revision_selector_without_a_record_does_not_gate(monkeypatch, tmp_path):
+    # A fail-closed selector without a recorded revision is unknown: it does not gate the spawn.
+    def drop_record_keep_selector():
+        session_env.revision_record_path(tmp_path / "session.env").unlink()
+        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, _FAIL_CLOSED_REVISION)
+
+    payload = _gated_503_payload("route-subagent-mod")
+    del payload["agent_id"]  # a root spawn: a nested spawn is refused before the gate
+    result, _asked = _run_503_hook(
+        monkeypatch, tmp_path, "route-subagent-mod", payload, prepare=drop_record_keep_selector
+    )
+    assert "deny" not in result.stdout
