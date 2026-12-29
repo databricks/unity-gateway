@@ -1292,7 +1292,9 @@ These component checks do not establish receiving-side acceptance; see the
 [live acceptance checks](integration/README.md).
 
 `test_claude_answer_delivery.py` covers Claude answer selection, composition, ownership,
-failed tasks and resumed revisions using transcript inputs, plus real subprocess I/O,
+failed tasks and resumed revisions using transcript inputs, background summaries that
+native Claude rewrote (harness notes, hand-back pointers, block joins; an unexplained
+summary delivers the child's own text), plus real subprocess I/O,
 stream-input bypass and capability lifetime, and the startup metrics handoff at the
 Claude spawn. Ug's own delivery failures (unparseable output, rejected selections)
 record `ug_cli_error` under the `claude_answer_delivery` operation, and Claude's own

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import html
 import json
+import re
 import signal
 import subprocess
 import sys
@@ -121,11 +123,16 @@ def _content(event: dict) -> list[dict]:
     )
 
 
-def _text(event: dict) -> str | None:
+def _text_blocks(event: dict) -> list[str] | None:
     blocks = [block for block in _content(event) if block.get("type") == "text"]
     if not blocks or any(not isinstance(block.get("text"), str) for block in blocks):
         return None
-    return "".join(block["text"] for block in blocks)
+    return [block["text"] for block in blocks]
+
+
+def _text(event: dict) -> str | None:
+    blocks = _text_blocks(event)
+    return None if blocks is None else "".join(blocks)
 
 
 def _is_root(event: dict, session_id: str) -> bool:
@@ -141,6 +148,64 @@ def _is_hand_back_pointer(text: str, agent_id: str) -> bool:
         f'This agent\'s report was delivered to you as a message from "{agent_id}" (its '
         "SubagentHandback call). Read it there; it is not repeated here."
     )
+
+
+# Literal formats of the notes native Claude (2.1.309, 2.1.325) adds when it builds a background
+# child's task_notification summary: notes, report blocks and harness tail joined with "\n".
+_NEUTRALIZED_MARKER = "[harness: subagent output matched instruction-shaped pattern(s): "
+_PREPENDED_NOTES = (
+    _NEUTRALIZED_MARKER,
+    "NOTE: this agent stopped at its ",
+    "\u26a0 ",  # "This agent switched to <model> ..." and model refusal fallback notices
+    "<artifact-content-authored-by-others/>\n",
+)
+_HARNESS_TAIL = "\n[Harness note, not part of the agent's report: "
+_REPORT_CUT = _HARNESS_TAIL + "the subagent's report was cut from "
+_HAND_BACK_POINTER = re.compile(
+    r'This agent\'s report was delivered to you as a message from "(?P<sender>[^"\n]*)" \(its '
+    r"SubagentHandback call\)(?P<flagged>, under a SECURITY WARNING from auto mode \u2014 the "
+    r"warning above the report says why)?\. Read it there; it is not repeated here\.\n?"
+)
+_LATER_REPORT_REFUSED = "\nThis agent called SubagentHandback again after that report"
+
+
+def _match_summary(
+    summary: str, blocks: list[str], agent_id: str, senders: set[str]
+) -> tuple[list[str], str | None] | None:
+    """Undo native's documented summary transforms (cases A, D-H).
+
+    Returns the cases applied and the matching child text (None for a hand-back pointer), or
+    None when the summary is not this child's report.
+    """
+    if blocks and summary == "".join(blocks):
+        return [], summary
+    cases: list[str] = []
+    text = summary
+    while text.startswith(_PREPENDED_NOTES) and (end := text.find("\n\n")) >= 0:
+        cases.append("D" if text.startswith(_NEUTRALIZED_MARKER) else "G")
+        text = text[end + 2 :]
+    if (pointer := _HAND_BACK_POINTER.match(text)) and pointer["sender"] in senders:
+        rest = text[pointer.end() :]
+        if rest and not rest.startswith(_LATER_REPORT_REFUSED):
+            return None
+        if pointer["flagged"] or pointer["sender"] != agent_id or rest:
+            cases.append("H")
+        return cases, None
+    cut = False
+    if (tail := text.find(_HARNESS_TAIL)) >= 0:
+        cut = text.startswith(_REPORT_CUT, tail)
+        cases.append("F" if cut else "E")
+        text = text[:tail]
+    for join, case in (("", None), ("\n", "A")):
+        child = join.join(blocks)
+        # The control-tag neutralizer only inserts backslashes (`<` becomes `<\`).
+        for escaped in (False, True):
+            report, own = (
+                (text.replace("\\", ""), child.replace("\\", "")) if escaped else (text, child)
+            )
+            if report and (own.startswith(report) if cut else own == report):
+                return [*cases, *([case] if case else []), *(["D"] if escaped else [])], child
+    return None
 
 
 def _resolve_child(
@@ -172,12 +237,19 @@ def _resolve_child(
     if not owned_start(start, root_tool_id):
         raise ValueError("selected agent is not an owned direct local_agent")
     tool_input = calls[root_tool_id].get("input")
-    background = isinstance(tool_input, dict) and tool_input.get("run_in_background") is True
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+    background = tool_input.get("run_in_background") is True
+    description = tool_input.get("description")
+    senders = {agent_id}
+    if isinstance(tool_input.get("name"), str):
+        senders.add(html.escape(tool_input["name"], quote=False))
     tool_id = root_tool_id
     pending_resume = None
-    resumed, started, failed = False, True, False
-    answer = child_text = hand_back = None
-    source = ""
+    resumed, started, failed, blank_tail = False, True, False, False
+    answer = hand_back = None
+    child_blocks: list[str] = []
+    source = match = ""
 
     for event in events[start_index + 1 :]:
         if _is_root(event, session_id):
@@ -190,7 +262,8 @@ def _resolve_child(
                     and block["input"].get("to") == agent_id
                 ):
                     pending_resume = block["id"]
-                    answer = child_text = hand_back = None
+                    answer = hand_back = None
+                    child_blocks, blank_tail = [], False
                     resumed, started, background = True, False, True
         if event.get("type") == "system" and event.get("task_id") == agent_id:
             if event.get("subtype") == "task_started":
@@ -201,7 +274,8 @@ def _resolve_child(
                 ):
                     raise ValueError("selected child resume is not an owned root SendMessage")
                 tool_id, pending_resume = pending_resume, None
-                answer = child_text = hand_back = None
+                answer = hand_back = None
+                child_blocks, blank_tail = [], False
                 started, failed = True, False
             elif (
                 event.get("subtype") == "task_notification"
@@ -211,20 +285,36 @@ def _resolve_child(
                 if event.get("status") != "completed":
                     answer, failed = None, True
                 elif background and not failed:
+                    if not started:
+                        raise ValueError("selected child notification arrived before it started")
                     summary = event.get("summary")
-                    if not started or not isinstance(summary, str) or not summary:
-                        raise ValueError(
-                            "task_notification summary does not match the complete child final text"
-                        )
-                    if summary == child_text:
-                        answer, source = summary, "background_task_notification"
-                    elif hand_back is not None and _is_hand_back_pointer(summary, agent_id):
+                    matched = (
+                        _match_summary(summary, child_blocks, agent_id, senders)
+                        if isinstance(summary, str)
+                        else None
+                    )
+                    if matched is not None and (matched[1] is not None or hand_back is not None):
+                        cases, child_answer = matched
+                        if blank_tail and child_answer is not None:
+                            cases.append("B")
+                        match = f"normalized-{'+'.join(dict.fromkeys(cases))}" if cases else "exact"
                         # A child that reports through SubagentHandback gets a notice that
                         # points at the hand-back message instead of repeating it.
-                        answer, source = hand_back, "background_subagent_handback"
+                        answer, source = (
+                            (hand_back, "background_subagent_handback")
+                            if child_answer is None
+                            else (child_answer, "background_task_notification")
+                        )
+                    elif child_blocks:
+                        # The child's own text is the source of truth when native's summary
+                        # differs in a way the documented transforms do not explain.
+                        answer = "".join(child_blocks)
+                        source = match = "child_text_fallback"
                     else:
+                        repeats = " (its notification repeats the Agent description)"
                         raise ValueError(
-                            "task_notification summary does not match the complete child final text"
+                            "selected child ended without a text report"
+                            + (repeats if summary and summary == description else "")
                         )
         if event.get("type") == "user":
             result = event.get("tool_use_result")
@@ -278,8 +368,13 @@ def _resolve_child(
             and event.get("parent_tool_use_id") == root_tool_id
             and started
         ):
-            if background and (text := _text(event)) is not None:
-                child_text, answer = text, None
+            if background and (blocks := _text_blocks(event)) is not None:
+                answer = None
+                # Native skips a whitespace-only last turn and reports the latest real text.
+                if "".join(blocks).strip():
+                    child_blocks, blank_tail = blocks, False
+                else:
+                    blank_tail = True
             for block in _content(event):
                 tool_input = block.get("input")
                 if (
@@ -302,6 +397,7 @@ def _resolve_child(
         "source_tool_use_id": root_tool_id,
         "source_session_id": session_id,
         "answer_sha256": _sha256(answer),
+        **({"summary_match": match} if match else {}),
     }
 
 
