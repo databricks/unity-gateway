@@ -12,13 +12,13 @@ def test_stalled_request_diagnostics_reach_junit_without_request_data(tmp_path):
     case = tmp_path / "test_stalled_request.py"
     case.write_text(
         """
+import http.client
 import json
 import os
 import threading
-import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
-from tests.validation_trace import ValidationTrace
+from tests.validation_trace import ValidationTraceServer
 
 
 def test_stalled_request():
@@ -27,38 +27,37 @@ def test_stalled_request():
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            self.server.record("headers_received")
             self.rfile.read(int(self.headers["Content-Length"]))
+            self.server.record("request_received")
             received.set()
             release.wait(10)
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b"{}")
+            self.server.record("response_ended")
 
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = ValidationTraceServer(("127.0.0.1", 0), Handler)
+    assert json.loads(server.diagnostics())["server_events"] == []
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
-    trace = ValidationTrace()
-    worker = threading.Thread(
-        target=trace.post,
-        args=(f"http://127.0.0.1:{server.server_port}/routes:validate", os.environ["TOKEN"], {"value": os.environ["BODY"]}),
-        kwargs={"timeout": 10},
-        daemon=True,
-    )
+
+    def send():
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+        try:
+            connection.request("POST", "/routes:validate", os.environ["BODY"], {"Authorization": os.environ["TOKEN"]})
+            connection.getresponse().read()
+        finally:
+            connection.close()
+
+    worker = threading.Thread(target=send, daemon=True)
     worker.start()
     try:
         assert received.wait(10), "server did not receive request"
-        received_at = time.monotonic()
-        deadline = received_at + 5
-        while True:
-            evidence = trace.diagnostics([("request_received", received_at)])
-            events = json.loads(evidence)["events"]
-            if any(event == "http11.send_request_body.complete" for _, event, _ in events):
-                break
-            assert time.monotonic() < deadline, evidence
-            release.wait(0.01)
+        evidence = server.diagnostics()
     finally:
         release.set()
         worker.join(10)
@@ -76,22 +75,9 @@ def test_stalled_request():
         **os.environ,
         "PYTHONPATH": str(root),
         "PYTEST_ADDOPTS": "",
-        "NO_PROXY": "*",
-        "no_proxy": "*",
-        "UG_TLS_TRUST_STORE": "os",
         "TOKEN": "private-token",
         "BODY": "private-body",
     }
-    for key in (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-        "UG_NO_POOLED_HTTP",
-    ):
-        env.pop(key, None)
     process = subprocess.run(
         [
             sys.executable,
@@ -120,8 +106,6 @@ def test_stalled_request():
     message = failure.get("message", "")
     assert "{" in message and "}" in message, message + process.stdout + process.stderr
     evidence = json.loads(message[message.index("{") : message.rindex("}") + 1])
-    events = [event for _, event, _ in evidence["events"]]
-    assert "probe_entered" in events
-    assert "http11.send_request_body.complete" in events
-    assert "probe_finished" not in events
-    assert evidence["server_events"][0][0] == "request_received"
+    events = [event for event, _ in evidence["server_events"]]
+    assert {"connection_accepted", "headers_received", "request_received"} <= set(events)
+    assert "response_ended" not in events

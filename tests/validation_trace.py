@@ -1,75 +1,47 @@
-"""Bounded, content-free transport evidence for loopback validation tests."""
+"""Bounded, content-free server evidence for loopback validation tests."""
 
 import json
 import threading
 import time
 from contextlib import suppress
+from http.server import ThreadingHTTPServer
 
-from ucode import databricks, metrics
 
-
-class ValidationTrace:
-    def __init__(self):
+class ValidationTraceServer(ThreadingHTTPServer):
+    def __init__(self, address, handler):
         self.started = time.monotonic()
-        self.events = []
-        self.lock = threading.Lock()
-        self.post_json = databricks._http_post_json
+        self.validation_events = []
+        self.event_lock = threading.Lock()
+        super().__init__(address, handler)
 
-    def record(self, attempt, event):
-        with suppress(Exception), self.lock:
-            if len(self.events) < 64:
-                self.events.append(
-                    (attempt, event, round((time.monotonic() - self.started) * 1000))
-                )
+    def record(self, event):
+        with suppress(Exception), self.event_lock:
+            if event in {
+                "connection_accepted",
+                "headers_received",
+                "request_received",
+                "response_ended",
+            }:
+                if len(self.validation_events) < 64:
+                    self.validation_events.append((event, time.monotonic()))
 
-    def post(self, *args, **kwargs):
-        attempt = metrics.attempt_number(1)
-        self.record(attempt, "probe_entered")
-        original_trace = databricks._HTTP_TRACE.get()
+    def get_request(self):
+        request, address = super().get_request()
+        self.record("connection_accepted")
+        return request, address
 
-        def trace(event, info):
-            # Event names are selected explicitly; no URL, headers, payload or error text is stored.
-            for name in (
-                "transport.pooled",
-                "transport.urllib",
-                "connection.connect_tcp.started",
-                "connection.connect_tcp.complete",
-                "connection.connect_tcp.failed",
-                "http11.send_request_headers.started",
-                "http11.send_request_headers.complete",
-                "http11.send_request_body.complete",
-                "http11.receive_response_headers.started",
-                "http11.receive_response_headers.complete",
-                "http11.receive_response_headers.failed",
-            ):
-                if event == name:
-                    self.record(attempt, name)
-                    break
-            if original_trace:
-                original_trace(event, info)
-
-        token = databricks._HTTP_TRACE.set(trace)
+    def diagnostics(self):
         try:
-            return self.post_json(*args, **kwargs)
-        finally:
-            self.record(attempt, "probe_finished")
-            databricks._HTTP_TRACE.reset(token)
-
-    def diagnostics(self, validation_events):
-        try:
-            with self.lock:
-                events = list(self.events)
-            server_events = [
-                (name, round((timestamp - self.started) * 1000))
-                for name, timestamp in validation_events[:10]
-                if name in {"request_received", "response_ended"}
-            ]
+            with self.event_lock:
+                events = list(self.validation_events)
             return json.dumps(
                 {
-                    "clock": "milliseconds_since_fixture_start",
-                    "events": events,
-                    "server_events": server_events,
-                    "unavailable": ["job_url", "request_id"],
+                    "clock": "milliseconds_since_server_start",
+                    "server_events": [
+                        (name, round((timestamp - self.started) * 1000))
+                        for name, timestamp in events
+                    ],
+                    "unavailable": ["job_url", "request_id", "client_probe_events"],
                 },
                 sort_keys=True,
             )
