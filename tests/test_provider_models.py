@@ -192,6 +192,8 @@ class TestServiceThatAllowsEveryModel:
         warnings = workspace(allow_all=True, listing_error="HTTP 500")
         with pytest.raises(RuntimeError, match="HTTP 500.*ug opencode --model"):
             resolve()
+        with pytest.raises(RuntimeError, match="HTTP 500"):
+            resolve("opus")
 
         assert resolve(DEEPSEEK).chat == (DEEPSEEK,)
         assert "HTTP 500" in warnings[0]
@@ -251,6 +253,18 @@ def test_managed_list_the_service_does_not_serve_is_an_error(workspace):
 
     with pytest.raises(RuntimeError, match="none of the models in your workspace's managed"):
         resolve(state={"opencode_static_models": [GPT]})
+
+
+def test_managed_list_entries_from_other_sources_are_left_out(workspace):
+    workspace(allow_all=True, listed=[CLAUDE])
+    other = ["system.ai.claude-opus-5-5", "main.default.other.*"]
+
+    models = resolve(state={"opencode_static_models": [*other, GPT]})
+
+    assert (models.messages, models.responses, models.chat) == ((), (GPT,), ())
+    # A list with nothing from this service still limits it.
+    with pytest.raises(RuntimeError, match="none of the models in your workspace's managed"):
+        resolve(state={"opencode_static_models": other})
 
 
 def test_a_name_that_is_not_a_service_is_explained(workspace):

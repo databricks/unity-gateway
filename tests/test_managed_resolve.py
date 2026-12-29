@@ -1174,4 +1174,7 @@ def test_a_provider_services_list_is_not_sorted_by_model_name(tool, key):
     assert all(models == allowed for models in lists.values())
     assert managed_unservable_models(managed, tool) == []
     # The launch reads the same list from state.
-    assert managed_state_overrides(managed, tool)[f"{tool}_static_models"]
+    assert managed_state_overrides(managed, tool)[f"{tool}_static_models"] == [
+        "deepseek.v3.2",
+        f"{service}.us.anthropic.claude-sonnet-5-5",
+    ]

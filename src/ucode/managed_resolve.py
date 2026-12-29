@@ -234,7 +234,9 @@ def managed_unservable_models(managed: dict, tool: str, *, state: dict | None = 
         listed = managed_static_models(managed, tool) or []
         usable = build_copilot_catalog(listed, listed=discovered_models(state or {}))
         return [] if usable else listed
-    if tool not in ("opencode", "kilo", "pi") or managed_provider_service(managed, tool):
+    if tool not in ("opencode", "kilo", "pi"):
+        return []
+    if tool in PROVIDER_BUCKET_TOOLS and managed_provider_service(managed, tool):
         # A provider service's models are checked against the service when the agent starts.
         return []
     models = _manifest_models(managed, tool)
