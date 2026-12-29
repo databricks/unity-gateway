@@ -13,7 +13,12 @@ import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .harness import WindowsJob, process_group_options, stop_process
+from .harness import (
+    WindowsJob,
+    codex_desktop_diagnostic_environment,
+    process_group_options,
+    stop_process,
+)
 
 UIA_CLIENT = Path(__file__).with_name("windows_uia.ps1")
 # How long each screen gets to show the control a step waits for.
@@ -592,14 +597,7 @@ class WindowsApp:
             [self.executable, "--force-renderer-accessibility"],
             env={
                 **self.session.env,
-                **{
-                    key: os.environ[key]
-                    for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA")
-                    if key in os.environ
-                },
-                "UG_CODEX_DESKTOP_DIAGNOSTICS_PATH": str(
-                    self.session.artifacts / "codex-desktop-routing-handoff.jsonl"
-                ),
+                **codex_desktop_diagnostic_environment(self.session.artifacts),
             },
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
