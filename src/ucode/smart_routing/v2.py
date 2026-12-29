@@ -1492,7 +1492,6 @@ def _route_claude_subagent(
     settled: list[str | None] = []
 
     def router_missed() -> bool:
-        # The resolver reports None for a successful pick and a reason for failure or timeout.
         return fail_closed and bool(settled) and settled[-1] is not None
 
     def failure_reason() -> str:

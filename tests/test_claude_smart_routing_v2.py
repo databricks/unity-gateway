@@ -6835,7 +6835,6 @@ def test_revision_incident_503_denied(monkeypatch, tmp_path, role, nested, reaso
 
 _PARITY = json.loads((Path(__file__).parent / "fixtures" / "spawn_routing_parity.json").read_text())
 _PARITY_PICK = routing.RoutingDecision(model="system.ai.claude-sonnet-5-5", rationale="picked")
-# What the router call returns, and how far past the spawn's start it returns.
 _PARITY_ROUTER = {
     "pick_on_time": (0.0, (_PARITY_PICK, None)),
     "pick_late": (0.001, (_PARITY_PICK, None)),
@@ -6900,11 +6899,11 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     output = json.loads(result.stdout) if result.stdout else {}
     decision = "deny" if "deny" in output else "apply" if "model" in output else "keep"
     expected = _PARITY["outcomes"][outcome][kind]
-    if expects_unrecordable_marker := not with_id and expected == "apply":
+    if unrecordable := not with_id and expected == "apply":
         expected = _PARITY["unrecordable_pick"][kind]
     assert decision == expected
     assert bool(rows := session_log.read_decisions("claude", "parity")) == (expected != "keep")
-    assert expects_unrecordable_marker == any("tool_use_id" in r["rationale"] for r in rows)
+    assert unrecordable == any(r["rationale"].startswith(v2._UNRECORDABLE_MARKER) for r in rows)
 
 
 @pytest.mark.parametrize("audit_decision", [False, True])
@@ -7077,7 +7076,7 @@ def test_revision_off_empty_catalog_matches_main(
         hook_output=hook_output,
     )
     assert result is None
-    assert ["using the original model" in row.getMessage() for row in caplog.records] == [True]
+    assert [row.levelname for row in caplog.records] == ["WARNING"]
 
 
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])

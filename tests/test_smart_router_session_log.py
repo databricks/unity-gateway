@@ -369,7 +369,8 @@ def test_render_detail_keeps_the_label_for_an_empty_value():
 
 def test_render_detail_shows_a_denial_with_no_selected_model():
     denied = _detail_record(selected_model=None)
-    assert session_log.render_detail(denied) == "denied: no model selected"
+    assert session_log.render_detail(denied) == "denied: no model selected (short reason)"
+    assert session_log.render_detail({**denied, "rationale": None}) == "denied: no model selected"
     with pytest.raises(ValueError, match="Could not load"):
         session_log.render_detail({**denied, "routing_ms": None})
 

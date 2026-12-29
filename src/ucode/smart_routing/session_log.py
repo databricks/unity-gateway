@@ -623,7 +623,8 @@ def render_detail(
 ) -> str:
     """Render one decision like the Claude logs detail view."""
     if record.get("selected_model") is None and _is_detail_record({**record, "selected_model": ""}):
-        return "denied: no model selected"
+        rationale = _clean(" ".join((record.get("rationale") or "").split()))
+        return "denied: no model selected" + (f" ({rationale})" if rationale else "")
     if not _is_detail_record(record):
         raise ValueError("Could not load this routing decision.")
     now = time.time() if now is None else now
