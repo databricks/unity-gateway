@@ -153,6 +153,7 @@ _EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1] =
 for _preset in _EXPECTED_PRESETS.values():
     _preset.setdefault(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "0")
     _preset.setdefault(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR, "0")
+    _preset.setdefault(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, "0")
 _EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
@@ -343,6 +344,7 @@ def test_smart_routing_config_precedence(agent, legacy_values, SMART_ROUTER_CONF
     applied = source.copy()
     previous = config.apply_config(applied, agent=agent)
 
+    expected.pop(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, None)
     assert applied == expected
     v2.restore_smart_routing_env(previous, applied)
     assert applied == original
@@ -380,7 +382,7 @@ def test_routed_effort_revision_changes_only_effort_and_restores_environment(
     assert config.known_version(revision_source)
     applied = revision_source.copy()
     previous = config.apply_enabled_version(applied, agent=agent)
-    assert applied == revision
+    assert applied == {k: v for k, v in revision.items() if k != _NATIVE_TOOLS}
     v2.restore_smart_routing_env(previous, applied)
     assert applied == revision_source
 
@@ -404,7 +406,7 @@ def test_legacy_preset_equivalence(version, expected_routing):
     resolved = config.resolve_environment(preset_env, agent=AGENT_CLAUDE)
     applied = preset_env.copy()
     config.apply_config(applied, agent=AGENT_CLAUDE)
-    assert applied == resolved
+    assert applied == {k: v for k, v in resolved.items() if k != _NATIVE_TOOLS}
     for environment in (legacy_env, preset_env, resolved, applied):
         assert environment["SMART_ROUTER_NAME"] == legacy_env["SMART_ROUTER_NAME"]
         assert (
@@ -450,41 +452,24 @@ _NATIVE_TOOLS = ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 @pytest.mark.parametrize("version", sorted(config._VERSIONS))
-def test_no_revision_exports_codex_native_tools_but_an_env_value_stays(agent, version):
-    # Session controls, routing-off writes and the Claude mod carry only these keys.
-    assert _NATIVE_TOOLS not in SMART_ROUTING_CONFIG_KEYS
-    with pytest.raises(ValueError):
-        session_env.validate_overrides({_NATIVE_TOOLS: "1"})
-    for inherited in ({}, {_NATIVE_TOOLS: "1"}):
-        source = {**inherited, SMART_ROUTER_CONFIG_VERSION_ENV_VAR: version}
-        assert config.resolve_environment(source, agent=agent).get(_NATIVE_TOOLS) == (
-            inherited.get(_NATIVE_TOOLS)
-        )
-        for enabled in (True, False):
-            launch = source.copy()
-            previous = v2.override_smart_routing(enabled, launch, agent=agent)
-            assert launch.get(_NATIVE_TOOLS) == inherited.get(_NATIVE_TOOLS)
-            v2.restore_smart_routing_env(previous, launch)
-            assert launch == source
+def test_preset_clears_inherited_native_tools_from_launched_environment(agent, version):
+    source = {_NATIVE_TOOLS: "1", SMART_ROUTER_CONFIG_VERSION_ENV_VAR: version}
+    launch = source.copy()
+    config.apply_config(launch, agent=agent)
+    assert _NATIVE_TOOLS not in launch
+    assert config.resolve_environment(source, agent=agent)[_NATIVE_TOOLS] == "0"
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_codex_native_tools_flag_is_exported_when_a_preset_turns_it_on(monkeypatch, agent):
     base = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2
     on = {name: {**flags, _NATIVE_TOOLS: "1"} for name, flags in config._VERSIONS[base].items()}
-    config._validate_versions({"native_tools_v0": on})
     monkeypatch.setitem(config._VERSIONS, "native_tools_v0", on)
     source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: "native_tools_v0"}
     assert config.resolve_environment(source, agent=agent)[_NATIVE_TOOLS] == "1"
     launch = source.copy()
-    previous = config.apply_enabled_version(launch, agent=agent)
-    assert launch[_NATIVE_TOOLS] == "1"
-    # Restoration removes the preset's "1" before the next revision applies.
-    v2.restore_smart_routing_env(previous, launch)
-    assert launch == source
-    launch[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = base
     config.apply_enabled_version(launch, agent=agent)
-    assert _NATIVE_TOOLS not in launch
+    assert launch[_NATIVE_TOOLS] == "1"
 
 
 @pytest.mark.parametrize("value", ["router policies v1", "1", "0"])
@@ -592,7 +577,8 @@ def test_enabled_version_selects_shared_preset_over_legacy_flags(agent, selector
 
     previous = config.apply_enabled_version(applied, agent=agent)
 
-    expected = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3]
+    expected = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3].copy()
+    expected.pop(_NATIVE_TOOLS)
     assert applied == {
         **expected,
         "INHERITED_SETTING": "preserved",
@@ -613,7 +599,9 @@ def test_enabled_version_keeps_a_known_version(agent, version):
 
     previous = config.apply_enabled_version(applied, agent=agent)
 
-    assert applied == config.resolve_environment(inherited, agent=agent)
+    resolved = config.resolve_environment(inherited, agent=agent)
+    resolved.pop(_NATIVE_TOOLS)
+    assert applied == resolved
     assert applied[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] == (
         "1"
         if (version, agent)
@@ -692,6 +680,7 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
             ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
             ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
             ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+            ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR: "0",
             ROUTER_POLICIES_VERSION_ENV_VAR: "",
         },
     )
@@ -705,6 +694,7 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+        ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     }
     assert config.resolve_environment(source, agent=agent) == expected
@@ -729,7 +719,8 @@ def test_savings_preset_launch_and_session_off_restore_the_baseline(agent, tmp_p
     }
     original = source.copy()
     previous = v2.override_smart_routing(False, source, agent=agent)
-    assert all(source[key] == "0" for key in SMART_ROUTING_ENV_KEYS)
+    assert _NATIVE_TOOLS not in source
+    assert all(source[key] == "0" for key in SMART_ROUTING_ENV_KEYS if key != _NATIVE_TOOLS)
     v2.restore_smart_routing_env(previous, source)
     assert source == original
 

@@ -342,8 +342,9 @@ def override_smart_routing(
     previous.update(apply_config(target, agent=agent))
     # The launch environment clears the config-key set, matching the mod's own
     # off write: the revision flag goes to "0" here too, while the session
-    # controls' wholesale clear stays the eight session-visible keys.
+    # controls' wholesale clear stays the nine session-visible keys.
     target.update(dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"))
+    target.pop(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, None)
     return previous
 
 
@@ -2360,13 +2361,8 @@ def _v2_hooks(state: dict, available_models: list[str], *, prompt_route_launch: 
 
 
 def _codex_root_native_tools() -> bool:
-    """Whether the routed Codex root keeps native code-mode behavior instead of UG's forced one."""
-    return (
-        resolve_environment(agent=AGENT_CODEX).get(
-            ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR
-        )
-        == "1"
-    )
+    key = ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR
+    return resolve_environment(agent=AGENT_CODEX).get(key) == "1"
 
 
 def _codex_routing_catalog(

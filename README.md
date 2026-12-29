@@ -945,18 +945,20 @@ version is still unknown, managed routing warns and launches without routing;
 explicit routing requests stop and ask you to check `codex --version`. Neither case
 offers or runs an update. `--disable-smart-routing` also bypasses this routing version check.
 
-For a routed launch, UG's `-c` overrides take precedence over saved values for
-`features.multi_agent_v2.non_code_mode_only` (set to `false`),
-`features.multi_agent_v2.root_agent_usage_hint_text`, and
-`features.multi_agent_v2.subagent_usage_hint_text` (set to UG's collaboration guidance).
-Custom values for these fields do not apply during that session. UG also sets
-`multi_agent_tools_in_code_mode` to `true` on every entry of a UG-generated session catalog;
-a managed catalog is used unchanged, and one with an entry set to `false` blocks routing.
+For a routed launch, UG applies these overrides.
+
+| Codex field | Routed behavior |
+| --- | --- |
+| Native v2 collaboration | `non_code_mode_only=false` overrides the saved value only when the flag is off. UG always overrides the root and subagent usage hints with its collaboration guidance. |
+| Codex Desktop smart routing | Desktop enables eligible generated v2 catalogs when routing is on. CLI session catalogs are overridden only when the flag is off. |
+
+A managed catalog is used unchanged, and one with an entry set to `false` blocks routing when the flag is off.
 `ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS=1` keeps native code mode for the routed root: the
 saved `non_code_mode_only` applies, UG-generated catalog entries keep their own
 `multi_agent_tools_in_code_mode`, and that managed catalog no longer blocks routing. The hint
-texts stay forced. No preset sets the flag, so an exported value applies with or without a
-version selector, and routed environments omit it otherwise. The saved config
+texts stay forced. Presets own the flag and default it to `"0"`; a preset at `"0"` removes
+the key from the launched environment, even if the shell exported `"1"`. Set it to `"1"`
+in a preset to enable it. Without a selector, a shell value retains its legacy behavior. The saved config
 files are unchanged, as are native delegation-mode controls. Requests use the
 configured Databricks provider directly. Routed terminal launches, including fresh positional
 prompts, retain the app-server interposer for native session controls, current user-instruction

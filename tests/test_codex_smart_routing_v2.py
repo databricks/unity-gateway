@@ -85,20 +85,9 @@ def test_plaintext_catalog_forces_code_mode_unless_root_keeps_native_tools(
     if native_tools:
         monkeypatch.setenv(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, "1")
     source = tmp_path / "user.json"
-    source.write_text(
-        json.dumps(
-            {
-                "models": [
-                    {
-                        "slug": "a",
-                        "multi_agent_version": "v2",
-                        "multi_agent_tools_in_code_mode": False,
-                    },
-                    {"slug": "b", "multi_agent_version": "v2"},
-                ]
-            }
-        )
-    )
+    models = [{"slug": name, "multi_agent_version": "v2"} for name in ("a", "b")]
+    models[0]["multi_agent_tools_in_code_mode"] = False
+    source.write_text(json.dumps({"models": models}))
     output = tmp_path / "session.json"
     v2._codex_routing_catalog(
         "codex", str(source), [], output, workspace=WS, get_token=lambda: "token"
@@ -586,7 +575,12 @@ class TestLaunchCodex:
     def test_native_tools_root_keeps_saved_non_code_mode_only(self, tmp_path, monkeypatch):
         monkeypatch.setenv(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, "1")
         self.test_owns_app_server_interposer_and_tui_lifecycle(
-            tmp_path, monkeypatch, "posix", False, [], False
+            tmp_path,
+            monkeypatch,
+            platform_name="posix",
+            first_prompt=False,
+            model_args=[],
+            omnigent=False,
         )
 
     @pytest.mark.parametrize("omnigent", [False, True], ids=["cli", "omnigent"])

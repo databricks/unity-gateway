@@ -900,7 +900,10 @@ ROUTING_ENV_KEYS = (
     *smart_routing_config.SMART_ROUTING_ENV_KEYS,
     smart_routing_config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
 )
-ROUTING_OFF = dict.fromkeys(smart_routing_config.SMART_ROUTING_ENV_KEYS, "0")
+ROUTING_OFF = {
+    **dict.fromkeys(smart_routing_config.SMART_ROUTING_ENV_KEYS, "0"),
+    "ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS": None,
+}
 
 
 def _routing_env() -> dict[str, str | None]:
@@ -912,6 +915,7 @@ def _version_routing_env(version: str, agent: str) -> dict[str, str | None]:
     expanded = smart_routing_config.resolve_environment(
         {smart_routing_config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR: version}, agent=agent
     )
+    expanded.pop("ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS", None)
     return {key: expanded.get(key) for key in ROUTING_ENV_KEYS}
 
 
@@ -1050,6 +1054,7 @@ class TestSubcommandRouting:
     ):
         for name, value in launch_env.items():
             monkeypatch.setenv(name, value)
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS", "1")
         env_before = _routing_env()
         observed = []
 
