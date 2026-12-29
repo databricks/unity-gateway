@@ -141,7 +141,7 @@ from ucode.smart_routing.session_env import (
     prune_stale_codex_app_server_sessions,
     readable_environment,
     record_session_revision,
-    recorded_session_revision,
+    revision_state,
     session_env_path,
     session_revision,
     start_session,
@@ -1446,19 +1446,6 @@ def route_claude_subagent(
         )
 
 
-def _mod_verdict_applies(hook_output: bool) -> bool:
-    """Whether the native mod's verdict may stand in for the gate's own controls read.
-
-    Only the mod sends a verdict, and only a session recorded on the fail-closed revision (or with
-    no readable record) acts on it. A verdict from the legacy hook, or under another revision, is
-    treated as absent.
-    """
-    if hook_output:
-        return False
-    recorded = recorded_session_revision()
-    return recorded is None or spawn_failure_denial_enabled(recorded)
-
-
 def _gate_still_on(deadline: float) -> bool:
     """One strict controls read within the spawn budget; a read that misses it leaves the gate off."""
     controls = routing.run_within(deadline, lambda: readable_environment(agent=AGENT_CLAUDE))
@@ -1467,15 +1454,15 @@ def _gate_still_on(deadline: float) -> bool:
     )
 
 
-def _spawn_fails_closed(payload: dict, *, hook_output: bool, deadline: float) -> bool:
-    """``_guarded`` False opts out, True opts in, anything else follows the session revision."""
-    guard = payload.get("_guarded")
-    if guard is False:
-        return False
-    if guard is True and _mod_verdict_applies(hook_output):
-        # The mod's own strict read verified ON; a second read could only spend the spawn budget.
+def _spawn_fails_closed(payload: dict, *, verdict: bool, revision: str, deadline: float) -> bool:
+    """``_guarded`` False opts out, True opts in, anything else follows the session revision.
+
+    ``verdict`` is the mod's validated ON verdict. Without it the controls decide, and only on the
+    fail-closed revision.
+    """
+    if verdict:
         return True
-    if not spawn_failure_denial_enabled(session_revision()):
+    if payload.get("_guarded") is False or not spawn_failure_denial_enabled(revision):
         return False
     return _gate_still_on(deadline)
 
@@ -1509,9 +1496,19 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     accepted = False
-    fail_closed = _spawn_fails_closed(payload, hook_output=hook_output, deadline=deadline)
-    verdict = payload.get("_guarded") is True and _mod_verdict_applies(hook_output)
-    guarded = payload.get("_guarded") is True
+    # One revision read per spawn, inside its budget: a read that misses it leaves the spawn unknown.
+    recorded, revision = routing.run_within(deadline, revision_state) or (None, "")
+    # Only the native mod sends a verdict, and only a record on the fail-closed revision validates it.
+    verdict = (
+        payload.get("_guarded") is True
+        and not hook_output
+        and recorded is not None
+        and spawn_failure_denial_enabled(recorded)
+    )
+    fail_closed = _spawn_fails_closed(
+        payload, verdict=verdict, revision=revision, deadline=deadline
+    )
+    guarded = verdict
     settled: list[str | None] = []
 
     def router_missed() -> bool:
