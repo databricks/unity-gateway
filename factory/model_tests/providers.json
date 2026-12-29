@@ -1,0 +1,65 @@
+[
+  {
+    "provider": "anthropic",
+    "service": "main.ucode.ci_e2e_anthropic_nonrelay_mps",
+    "models": {"messages": ["claude-haiku-4-5-20251001"]}
+  },
+  {
+    "provider": "openai",
+    "service": "main.ucode.ci_openai_mps",
+    "models": {"responses": ["gpt-6-luna"]}
+  },
+  {
+    "provider": "azure_openai",
+    "service": "main.ucode.ci_azure_openai_mps",
+    "models": {"responses": ["gpt-6-luna"]}
+  },
+  {
+    "provider": "microsoft_foundry",
+    "service": "main.ucode.ci_foundry_claude_mps",
+    "models": {"messages": ["claude-sonnet-5-5"]}
+  },
+  {
+    "provider": "microsoft_foundry",
+    "service": "main.ucode.ci_foundry_mps",
+    "models": {"responses": ["gpt-6-luna"]}
+  },
+  {
+    "provider": "bedrock_runtime",
+    "service": "main.ucode.ci_bedrock_runtime_svc_cred_all_models",
+    "models": {
+      "messages": ["us.anthropic.claude-sonnet-5-5"],
+      "responses": ["us.openai.gpt-5.6-terra"],
+      "chat_completions": [
+        "deepseek.v3.2",
+        "moonshotai.kimi-k2.5",
+        "zai.glm-5",
+        "minimax.minimax-m2.5",
+        "mistral.devstral-2-123b",
+        "google.gemma-3-27b-it",
+        "nvidia.nemotron-super-3-120b"
+      ]
+    }
+  },
+  {
+    "provider": "bedrock_mantle",
+    "service": "main.ucode.ci_bedrock_mantle_svc_cred_claude",
+    "models": {"messages": ["anthropic.claude-opus-5-5"]}
+  },
+  {
+    "provider": "bedrock_mantle",
+    "service": "main.ucode.ci_bedrock_mantle_svc_cred_gpt",
+    "models": {
+      "responses": ["openai.gpt-5.6-terra"],
+      "chat_completions": [
+        "deepseek.v3.2",
+        "moonshotai.kimi-k2.5",
+        "zai.glm-5",
+        "minimax.minimax-m2.5",
+        "mistral.devstral-2-123b",
+        "google.gemma-3-27b-it",
+        "nvidia.nemotron-super-3-120b"
+      ]
+    }
+  }
+]

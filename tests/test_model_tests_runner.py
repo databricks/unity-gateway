@@ -1049,7 +1049,10 @@ def test_shared_job_uploads_results_even_after_a_failure():
     upload = workflow.split("      - name: Upload the results\n", 1)[1]
 
     assert "if: ${{ !cancelled() }}" in upload
-    assert "name: ${{ inputs.harness }}-model-compatibility" in upload
+    assert (
+        "name: ${{ inputs.harness }}-${{ inputs.provider != 'databricks' && 'external-' || '' }}"
+        "model-compatibility\n"
+    ) in upload
     assert set(re.findall(r"secrets\.(\w+)", workflow)) == {
         "UCODE_TEST_WORKSPACE",
         "DATABRICKS_BEARER",
