@@ -330,25 +330,39 @@ def select_external(provider: str, requested: str) -> list[External]:
     return [one for one in listed if one.model in names]
 
 
+def any_spelling(name: str) -> str:
+    return "(?i:" + re.escape(name).replace(r"\-", "[-._ ]") + ")"
+
+
 def scrub_external(
     text: str, workspace: str, token: str, public: set[str], private: Iterable[str] = ()
 ) -> str:
     """Like ``scrub``, but keep the listed services and models and remove every other model ID."""
     listed = {name for one in EXTERNAL_MODELS for name in (one.service, one.model)}
-    names = "|".join(re.escape(name) for name in sorted(listed, key=len, reverse=True))
+    # Only whole names: a longer one that starts with a listed name, as in `name:tag`, isn't listed.
+    rules = {name: rf"(?<![\w.-]){re.escape(name)}(?![\w/@-]|[.:]\w)" for name in listed}
+    for name in set(private) - listed:
+        rules[name] = rf"(?<![\w-]){any_spelling(name)}(?![\w-])"
     kept: list[str] = []
 
     def keep(match: re.Match[str]) -> str:
-        kept.append(match.group(0))
+        if match[0] not in listed:
+            return "<model>"
+        kept.append(match[0])
         return f"\0{len(kept) - 1}\0"
 
-    # Only whole names: a longer one that starts with a listed name isn't listed.
-    text = re.sub(rf"(?<![\w.-])(?:{names})(?![\w-]|\.\w)", keep, text.replace("\0", ""))
+    # One pass, longest first, so a private name that contains a listed one is removed whole.
+    names = "|".join(
+        rules[name] for name in sorted(rules, key=lambda n: (-len(n), n not in listed))
+    )
+    text = re.sub(names, keep, text.replace("\0", ""))
     text = scrub(text, workspace, token, public, private)
     text = UNLISTED_MODEL.sub(
         lambda match: match[0] if NOT_A_MODEL.fullmatch(match[0]) else "<model>", text
     )
     text = QUOTED_MODEL.sub(r"\1<model>", text)
+    # What follows a removed name is part of it, as in `name:tag`.
+    text = re.sub(r"<model>(?:[:/@][\w.-]*\w)+", "<model>", text)
     return re.sub(r"\0(\d+)\0", lambda match: kept[int(match.group(1))], text)
 
 
@@ -377,8 +391,7 @@ def scrub(
 
     # The live names that aren't public, in any spelling a gateway or agent might use.
     for name in sorted(private, key=len, reverse=True):
-        spelling = re.escape(name).replace(r"\-", "[-._ ]")
-        text = re.sub(rf"(?<![\w-]){spelling}(?![\w-])", "<model>", text, flags=re.I)
+        text = re.sub(rf"(?<![\w-]){any_spelling(name)}(?![\w-])", "<model>", text)
     text = MODEL_NAME.sub(model, text)
     # Unity Catalog names and long identifiers can name internal objects.
     text = re.sub(r"\b(?!system\.ai\.)[a-z]\w*\.\w+\.[\w-]*[a-z][\w-]*", "<name>", text, flags=re.I)
@@ -720,7 +733,8 @@ class Runner:
             time.sleep(wait)
         verdict, response = self.judge_direct(status, response)
         # The gateway can answer 200 in another API's format, which the agent can't read.
-        if verdict == "accepted" and not json.loads(response).get(answer_field):
+        answer = json.loads(response).get(answer_field) if verdict == "accepted" else None
+        if verdict == "accepted" and not (isinstance(answer, list) and answer):
             return "refused", status, f"The answer isn't in the {api} format."
         return verdict, status, response
 
