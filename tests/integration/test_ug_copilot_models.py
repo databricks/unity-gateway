@@ -125,12 +125,12 @@ def test_ug_copilot_one_setup_runs_glm_kimi_and_deepseek_on_chat_completions(
     assert_no_session_registry_left(session)
 
 
-def test_ug_copilot_one_setup_runs_grok_and_qwen_offered_by_their_listing(live_session, workspace):
-    """Scenario: configure Copilot once, run a headless task on a Grok model and then on a Qwen
-    model, each named by its catalog id, then try a `gpt-oss` model.
+def test_ug_copilot_one_setup_runs_models_offered_by_their_listing(live_session, workspace):
+    """Scenario: configure Copilot once, run headless tasks on a Grok, a Qwen and an Amazon
+    Ergo model, each named by its catalog id, then try a `gpt-oss` model.
 
-    Expected: the saved catalog lists both models, each completed answer contains its fixture value
-    and was sent as the requested model, and both sessions started on `databricks-completions`.
+    Expected: the saved catalog lists every model, each completed answer contains its fixture value
+    and was sent as the requested model, and every session started on `databricks-completions`.
     The `gpt-oss` launch exits 1 before Copilot starts and says why the model isn't offered. No
     session registry is left afterwards.
     """
@@ -145,7 +145,8 @@ def test_ug_copilot_one_setup_runs_grok_and_qwen_offered_by_their_listing(live_s
             "--model",
             model,
             "-p",
-            task.prompt,
+            # On Windows, Qwen looks for a bare file name in the home folder.
+            task.prompt_with_path,
             *COPILOT_HEADLESS_FLAGS,
             timeout=180,
         )

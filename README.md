@@ -174,8 +174,8 @@ Copilot's `/model` picker, by readable names such as "Claude Opus 5.5", and you 
 switch between them mid-session. Claude
 models use the Anthropic Messages API, GPT-5 and newer use Responses, and older
 GPT models use Chat Completions. GLM, Kimi and DeepSeek models are listed too, and so is any other
-model the workspace lists with Chat Completions and tool calling, such as Grok, Llama 3.3 and
-Qwen. Gemini, `gpt-oss`, Gemma 3 12B, Llama 4 Maverick and Amazon Ergo models aren't offered;
+model the workspace lists with Chat Completions and tool calling, such as Grok, Llama 3.3,
+Qwen and Amazon Ergo. Gemini, `gpt-oss`, Gemma 3 12B and Llama 4 Maverick models aren't offered;
 `--model-location` (below) can reach some of them.
 `ug copilot --model claude-opus-5-5` (or `system.ai.claude-opus-5-5`, or Copilot's
 own `databricks/claude-opus-5-5`) picks the model a session starts on;
@@ -184,7 +184,7 @@ available ones. ug passes Copilot a per-session model registry, so your own
 `~/.copilot/providers.json` and `COPILOT_PROVIDER_*` settings apply only to plain
 `copilot`. Use plain `/model`, not `/model --global`, inside `ug copilot`: a
 global choice is saved for plain `copilot` too, where the Databricks models don't
-exist. Requires Copilot CLI 1.0.91 or newer.
+exist. Requires Copilot CLI 1.0.106 or newer.
 
 `ug copilot` runs Copilot against a loopback proxy for the session. Copilot holds only
 a random session secret, kept in the session's `~/.copilot/ug-providers-<id>.json`

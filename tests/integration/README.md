@@ -1343,8 +1343,8 @@ covered by the hermetic proxy tests in `tests/test_gateway_proxy_integration.py`
 `test_ug_copilot_models.py` covers the per-session model registry: one setup runs a
 Claude task on a model older than its family's newest (only the full catalog registers it)
 and then a GPT task chosen with Copilot's `databricks-responses/<model>` form, another setup runs a
-GLM, a Kimi and a DeepSeek task on `databricks-completions`, another runs a Grok and a Qwen task
-(offered because of their listing) and refuses `gpt-oss`, an unknown model fails before Copilot
+GLM, a Kimi and a DeepSeek task on `databricks-completions`, another runs a Grok, a Qwen and an
+Amazon Ergo task (offered because of their listing) and refuses `gpt-oss`, an unknown model fails before Copilot
 starts,
 and the TUI switches from Claude to GPT with `/model` mid-session. Model evidence comes
 from Copilot's own `~/.copilot/session-state/*/events.jsonl` (`utils/agents/copilot.py`).
@@ -1527,7 +1527,7 @@ The OpenCode GPT case picks from the `openai` bucket that configure stored for O
 prefers the same model.
 For that case, `--opencode-model` / `UG_INTEGRATION_OPENCODE_MODEL` must be a GPT model.
 OpenCode is opt-in: pass `--opencode-version` (for example `1.18.31`) to install and select it.
-Copilot CLI is opt-in the same way: pass `--copilot-version` (for example `1.0.91`).
+Copilot CLI is opt-in the same way: pass `--copilot-version` (for example `1.0.106`).
 Antigravity CLI is not on npm: pass `--antigravity-build` with the exact `<version>-<build id>`
 from Google's release manifest (for example `1.6.4-4620199824064512`, pinned for Linux x64 CI).
 For a build/platform without a pinned checksum, pass `--antigravity-sha512` from its official
@@ -1815,7 +1815,7 @@ test_ug_codex_headless.py               # script prompts and model arguments
 test_ug_codex_relayed.py                # access-token login and simple ChatGPT-relay inference
 test_ug_copilot_headless.py             # Copilot via the session proxy: Claude + GPT tasks, no token on disk
 test_ug_copilot_lifecycle.py            # Copilot refresh after revocation, sign-in expired, configure/revert, upgrade
-test_ug_copilot_models.py               # Copilot model registry: Claude then GPT, GLM/Kimi/DeepSeek, Grok/Qwen, unknown model, TUI /model switch
+test_ug_copilot_models.py               # Copilot model registry: Claude then GPT, GLM/Kimi/DeepSeek, Grok/Qwen/Ergo, unknown model, TUI /model switch
 test_ug_copilot_providers.py            # Copilot via Model Provider Services: Anthropic, OpenAI, Azure OpenAI, Foundry, Bedrock allow-all; relayed refused
 test_ug_copilot_model_location.py       # Copilot on a Unity Catalog model location: fresh --model-location file task
 test_ug_copilot_mcp.py                  # Copilot MCP: ug mcp add, tool call, ug mcp list, revert keeps the user's server
@@ -2088,7 +2088,7 @@ MPS CUJs select preprovisioned services:
   ```
 
   Supply the package-proxy arguments from the local-run instructions below when on
-  the Databricks network. Use `--copilot-version 1.0.91` and
+  the Databricks network. Use `--copilot-version 1.0.106` and
   `-m 'anthropic_mps and copilot'` for Copilot. Runs against the original workspaces
   must exclude `anthropic_mps`; these tests require the staging workspace's SP
   access, empty published CodingAgentConfig, and both company-credential SAFE flags.
