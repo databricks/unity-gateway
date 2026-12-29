@@ -49,6 +49,7 @@ from ucode.smart_routing.config import (
 )
 from ucode.smart_routing.hooks import sync_managed_hooks
 from ucode.smart_routing.session_env import (
+    adopt_hook_session,
     effective_environment,
     session_env_path,
     session_revision,
@@ -3229,6 +3230,8 @@ def main() -> None:
         payload = json.load(sys.stdin)
     except (OSError, UnicodeError, ValueError):
         return
+    if args.agent == AGENT_CLAUDE:
+        adopt_hook_session(payload)
     if args.record_root_model is not None:
         if not isinstance(payload, dict) or not record_session_root_model(
             payload, args.record_root_model, agent=args.agent

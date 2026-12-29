@@ -193,10 +193,6 @@
     0.6,
     26
    ],
-   "tests/test_claude_windows_smart_routing.py": [
-    0.02,
-    1
-   ],
    "tests/test_cli.py": [
     75.35,
     1253
@@ -1239,10 +1235,6 @@
    "tests/test_claude_statusline.py": [
     2.14,
     26
-   ],
-   "tests/test_claude_windows_smart_routing.py": [
-    0.11,
-    1
    ],
    "tests/test_cli.py": [
     266.55,

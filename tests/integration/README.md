@@ -2011,9 +2011,7 @@ Three component cases additionally compare the equivalent legacy flags and prese
 `subagent_only_v1`, `subagent_orch_v1`, and `first_prompt_and_subagent_no_orch_v0`;
 they verify routing activation, first-prompt behavior, orchestration, and router-name preservation.
 
-The portable `../test_claude_windows_smart_routing.py` checks the Windows
-subagent-only fallback without Unix imports. Native Windows TUI and hook execution
-remain outside this integration suite.
+Native Windows TUI and hook execution remain outside this integration suite.
 
 The relayed CUJ launches Claude from fresh state through a relayed (subscription-relay)
 MPS, with no `ug configure` step, and completes a file task on two models: a bare Anthropic id the subscription serves

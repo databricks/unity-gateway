@@ -159,11 +159,18 @@ test('only changed language appends context and lifecycle resets preserve first-
   expect(invalidations).toBe(2);
 });
 
-test('external routing controls invalidate language context once per transition and preserve the stream', async ($, on) => {
-  setup(on, { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1', UCODE_SESSION_ENV_FILE: '/session/env.json' });
-  let enabled = true;
+for (const scoped of [false, true]) test(`external ${scoped ? 'session' : 'launch'} controls invalidate language context on transitions`, async ($, on) => {
+  setup(on, { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1', UCODE_SESSION_ENV_FILE: '/session/env.json',
+    ...(scoped ? { UCODE_SESSION_CONTROLS_DIR: '/session/sessions' } : {}) });
+  let enabled = true, session = 'session-a';
   let invalidations = 0;
-  on('fs.read', () => ({ value: JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: enabled ? '1' : '0' }) }));
+  on('session.id', () => ({ value: session }));
+  on('fs.read', ($, e) => {
+    if (scoped && (e.path === '/session/env.json' || e.path === '/session/sessions/sibling.json')) return { value: '{}' };
+    if (e.path === (scoped ? '/session/sessions/session-a.json' : '/session/env.json'))
+      return { value: JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: enabled ? '1' : '0' }) };
+    return { deny: 'ENOENT' };
+  });
   on('settings.read', () => ({ value: { language: 'English' } }));
   on('prompt.context', ($, e) => ({ blocks: e.blocks }));
   on('session.end', () => ({ sessionId: 'routing-session' }));
@@ -190,6 +197,12 @@ test('external routing controls invalidate language context once per transition 
     const context = await $.prompt.context({ blocks: [] });
     if (enabled) expect(context.blocks[0].text).toContain('Always respond in English.');
     else expect(context.blocks).toEqual([]);
+  }
+  if (scoped) {
+    enabled = false;
+    expect((await $.prompt.context({ blocks: [] })).blocks).toEqual([]);
+    session = 'sibling';
+    expect((await $.prompt.context({ blocks: [] })).blocks).toHaveLength(1);
   }
   for (const reason of ['clear', 'resume'] as const) {
     await $.session.end({ reason });

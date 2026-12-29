@@ -44,6 +44,8 @@ target_is_allowed() {
         "linux:/etc/claude-code/ucode-plugins/ug-headers/.claude-plugin/plugin.json"|\
         "linux:/etc/claude-code/ucode-plugins/ug-headers/hooks/hooks.json"|\
         "linux:/etc/claude-code/ucode-plugins/ug-headers/hooks/register.ts"|\
+        "linux:/etc/claude-code/ucode-plugins/ug-headers/hooks/constants.ts"|\
+        "linux:/etc/claude-code/ucode-plugins/ug-headers/hooks/routing-state.ts"|\
         "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/.claude-plugin/plugin.json"|\
         "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/hooks.json"|\
         "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/register.ts"|\
@@ -70,6 +72,8 @@ target_is_allowed() {
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-headers/.claude-plugin/plugin.json"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-headers/hooks/hooks.json"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-headers/hooks/register.ts"|\
+        "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-headers/hooks/constants.ts"|\
+        "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-headers/hooks/routing-state.ts"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/.claude-plugin/plugin.json"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/hooks.json"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/register.ts"|\
