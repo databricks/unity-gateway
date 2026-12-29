@@ -1,4 +1,4 @@
-"""Test `ug claude` and `ug codex` against `system.ai` models and write one results file.
+"""Test ug's agents against `system.ai` or external provider models and write one results file.
 
 Run by `.github/workflows/<harness>-model-compatibility.yml`; see README.md. The job's logs
 and artifacts are public, so nothing an agent or the gateway says is printed or saved unscrubbed,
@@ -33,6 +33,24 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SPECS = HERE / "harnesses"
 HARNESSES = tuple(sorted(path.stem for path in SPECS.glob("*.json")))
+DATABRICKS = "databricks"
+# The agents whose `ug` command takes `--provider` for a listed provider.
+PROVIDER_HARNESSES = tuple(
+    name
+    for name in HARNESSES
+    if "provider_api" in json.loads((SPECS / f"{name}.json").read_text(encoding="utf-8"))
+)
+# Our provider names that ug spells differently.
+UG_PROVIDER_TYPES = {"bedrock_runtime": "amazon_bedrock"}
+# Each API's path ending, and the field that holds the answer in its responses.
+APIS = {
+    "messages": ("/messages", "content"),
+    "responses": ("/responses", "output"),
+    "chat_completions": ("/chat/completions", "choices"),
+    "generate_content": (":generateContent", "candidates"),
+}
+# Harnesses whose files together have an example request for every API.
+EXAMPLES = ("copilot", "antigravity")
 CHECKS = ("prompt", "tool_call", "right_model", "multi_turn", "streaming")
 QUESTION = "What is the capital of Australia? Reply with the city name."
 TASK = "Read `input.txt`, fix the bug in `calc.py`, run the test."
@@ -114,6 +132,24 @@ MODEL_NAME = re.compile(
     re.I,
 )
 
+# An external service can serve models that aren't public and that no listing names, so every other
+# word shaped like a model ID is removed, such as `vendor.name-2` or `secret-model`. The only
+# exceptions are the terms below, which real errors use.
+UNLISTED_MODEL = re.compile(
+    r"\b(?=[\w.:-]*(?:[a-z]\d|-\d))[a-z]\w*(?:[.:-]\w+)+|(?<![\w-])[a-z]\w*(?:[.-]\w+)+", re.I
+)
+NOT_A_MODEL = re.compile(
+    r"e\.g|i\.e|served-entity"
+    r"|aws-marketplace|aws-bedrock(?:-mantle)?|google-cloud-vertex-ai|microsoft-foundry",
+    re.I,
+)
+# A name of one plain word can only be told from its place, as in `model 'codename'`.
+QUOTED_MODEL = re.compile(
+    r"(\b(?:model|deployment)s?\b[\s:=\\\"'`]*[\"'`])(?!s\b|projects/)\w+", re.I
+)
+
+PROVIDER_SERVICES = "/api/2.1/unity-catalog/model-provider-services"
+
 
 class SetupError(Exception):
     """The run can't start. The message is public."""
@@ -121,6 +157,25 @@ class SetupError(Exception):
 
 class StopRun(Exception):
     """A login or budget failure: every remaining model would fail the same way."""
+
+
+@dataclass(frozen=True)
+class External:
+    """A model that Unity Gateway reaches through a Model Provider Service."""
+
+    provider: str
+    service: str
+    model: str
+    api: str  # The API the provider serves it on; the agent may use another.
+
+
+EXTERNAL_MODELS = [
+    External(entry["provider"], entry["service"], model, api)
+    for entry in json.loads((HERE / "providers.json").read_text(encoding="utf-8"))
+    for api, models in entry["models"].items()
+    for model in models
+]
+PROVIDERS = tuple(dict.fromkeys(one.provider for one in EXTERNAL_MODELS))
 
 
 @dataclass
@@ -169,6 +224,38 @@ def list_live_models(workspace: str, token: str) -> list[tuple[str, tuple[str, .
         detail = status.group(0) if status else "no models"
         raise SetupError(f"Couldn't list the workspace's models ({detail}).")
     return [(entry.id.removeprefix("system.ai."), entry.api_types) for entry in entries]
+
+
+def unlisted_provider_names(gateway: Gateway) -> set[str]:
+    """Every provider service this login can see and each model they name, except the listed ones.
+
+    ug's own listing returns the pages it has when a later one fails, which would leave names out.
+    """
+    names: set[str] = set()
+    page = ""
+    seen: set[str] = set()
+    while page not in seen:
+        seen.add(page)
+        query = urllib.parse.urlencode({"page_size": 100, **({"page_token": page} if page else {})})
+        for wait in (5, 20, None):
+            status, body = gateway.request(f"{PROVIDER_SERVICES}?{query}")
+            if status == 200 or wait is None:
+                break
+            time.sleep(wait)
+        try:
+            answer = json.loads(body) if status == 200 else {}
+            for service in answer.get("model_provider_services") or []:
+                names.add(service["name"].split("/", 1)[-1])
+                targets = (service.get("config") or {}).get("targets") or []
+                names.update(target["model"] for target in targets if target.get("model"))
+            page = answer.get("next_page_token") or ""
+        except (ValueError, KeyError, TypeError, AttributeError):
+            status = 0
+        if status != 200:
+            break
+        if not page and names:
+            return names - {name for one in EXTERNAL_MODELS for name in (one.service, one.model)}
+    raise SetupError("Couldn't list all of the workspace's provider services.")
 
 
 def discover(workspace: str, token: str) -> Discovery:
@@ -231,6 +318,59 @@ def select_models(requested: str, models: list[str]) -> list[str]:
     return names
 
 
+def select_external(provider: str, requested: str) -> list[External]:
+    """The listed models of one provider, or of all for `external`, narrowed to any named ones."""
+    listed = [one for one in EXTERNAL_MODELS if provider in ("external", one.provider)]
+    if requested.strip() in ("", "families", "all"):
+        return listed
+    names = {name.strip() for name in requested.split(",")} - {""}
+    refused = len(names - {one.model for one in listed})
+    if refused or not names:
+        raise SetupError(
+            f"{refused} requested model(s) aren't in providers.json for this provider; "
+            "nothing was run."
+        )
+    return [one for one in listed if one.model in names]
+
+
+def any_spelling(name: str) -> str:
+    return "(?i:" + re.escape(name).replace(r"\-", "[-._ ]") + ")"
+
+
+def scrub_external(
+    text: str, workspace: str, token: str, public: set[str], private: Iterable[str] = ()
+) -> str:
+    """Like ``scrub``, but keep the listed services and models and remove every other model ID."""
+    listed = {name for one in EXTERNAL_MODELS for name in (one.service, one.model)}
+    # Only whole names: a longer one that starts with a listed name, as in `name:tag`, isn't listed.
+    rules = {name: rf"(?<![\w.-]){re.escape(name)}(?![\w/@-]|[.:]\w)" for name in listed}
+    for name in set(private) - listed:
+        rules[name] = rf"(?<![\w-]){any_spelling(name)}(?![\w-])"
+    kept: list[str] = []
+
+    def keep(match: re.Match[str]) -> str:
+        if match[0] not in listed:
+            return "<model>"
+        kept.append(match[0])
+        return f"\0{len(kept) - 1}\0"
+
+    # One pass, longest first, so a private name that contains a listed one is removed whole.
+    names = "|".join(
+        rules[name] for name in sorted(rules, key=lambda n: (-len(n), n not in listed))
+    )
+    text = re.sub(names, keep, text.replace("\0", ""))
+    # A provider's permission error can name the AWS role.
+    text = re.sub(r"\barn:aws[\w-]*:[^\s\"'<>),]+", "<arn>", text)
+    text = scrub(text, workspace, token, public, private)
+    text = UNLISTED_MODEL.sub(
+        lambda match: match[0] if NOT_A_MODEL.fullmatch(match[0]) else "<model>", text
+    )
+    text = QUOTED_MODEL.sub(r"\1<model>", text)
+    # What follows a removed name is part of it, as in `name:tag`.
+    text = re.sub(r"<model>(?:[:/@][\w.-]*\w)+", "<model>", text)
+    return re.sub(r"\0(\d+)\0", lambda match: kept[int(match.group(1))], text)
+
+
 def scrub(
     text: str, workspace: str, token: str, public: set[str], private: Iterable[str] = ()
 ) -> str:
@@ -256,8 +396,7 @@ def scrub(
 
     # The live names that aren't public, in any spelling a gateway or agent might use.
     for name in sorted(private, key=len, reverse=True):
-        spelling = re.escape(name).replace(r"\-", "[-._ ]")
-        text = re.sub(rf"(?<![\w-]){spelling}(?![\w-])", "<model>", text, flags=re.I)
+        text = re.sub(rf"(?<![\w-]){any_spelling(name)}(?![\w-])", "<model>", text)
     text = MODEL_NAME.sub(model, text)
     # Unity Catalog names and long identifiers can name internal objects.
     text = re.sub(r"\b(?!system\.ai\.)[a-z]\w*\.\w+\.[\w-]*[a-z][\w-]*", "<name>", text, flags=re.I)
@@ -371,13 +510,16 @@ class Gateway:
         token_file.touch(mode=0o600)
         token_file.write_text(self.token, encoding="utf-8")
 
-    def request(self, path: str, body: dict | None = None) -> tuple[int, str]:
+    def request(
+        self, path: str, body: dict | None = None, headers: dict[str, str] | None = None
+    ) -> tuple[int, str]:
         request = urllib.request.Request(
             self.workspace + path,
             headers={
                 "Authorization": f"Bearer {self.token}",
                 "Content-Type": "application/json",
                 "anthropic-version": "2023-06-01",
+                **(headers or {}),
             },
             data=json.dumps(body).encode() if body else None,
         )
@@ -463,6 +605,7 @@ class Runner:
         public: set[str],
         versions: dict,
         minutes: float = 200,
+        external: bool = False,
     ):
         self.harness = harness
         self.gateway = gateway
@@ -470,6 +613,7 @@ class Runner:
         self.public = public
         self.private: set[str] = set()
         self.versions = versions
+        self.external = external
         self.spec = json.loads((SPECS / f"{harness}.json").read_text(encoding="utf-8"))
         self.stopped = ""
         self.over_budget: set[str] = set()
@@ -479,7 +623,8 @@ class Runner:
         self.deadline = time.time() + minutes * 60
 
     def clean(self, text: str) -> str:
-        return scrub(text, self.gateway.workspace, self.gateway.token, self.public, self.private)
+        remove = scrub_external if self.external else scrub
+        return remove(text, self.gateway.workspace, self.gateway.token, self.public, self.private)
 
     def environment(self, home: Path, case_id: str, check: str) -> dict[str, str]:
         """Built from scratch so an agent sees neither the job's secrets nor its settings."""
@@ -502,7 +647,8 @@ class Runner:
     def public_model(self, name: str) -> str:
         """A response's model name if it is public; the backing model's own name may not be."""
         bare = re.sub(r"^(?:system\.ai\.|databricks-)|\[1m\]$", "", name)
-        return name if bare in self.public else "<model>"
+        listed = self.external and any(bare == one.model for one in EXTERNAL_MODELS)
+        return name if listed or bare in self.public else "<model>"
 
     def reported_models(self, home: Path) -> list[str]:
         """Model names from the gateway's responses, as Claude Code saved them.
@@ -532,6 +678,10 @@ class Runner:
         body = json.dumps(direct["body"]).replace("{model}", name).replace("{prompt}", QUESTION)
         path = direct["path"].replace("{model}", name)
         status, response = self.gateway.request(path, json.loads(body))
+        return self.judge_direct(status, response)
+
+    @staticmethod
+    def judge_direct(status: int, response: str) -> tuple[str, str]:
         if status != 200:
             return "budget" if BUDGET_ERROR.search(response) else "refused", response
         try:
@@ -545,6 +695,105 @@ class Runner:
             or answer.get("status") in ("failed", "cancelled")
         )
         return "refused" if failed else "accepted", response
+
+    def external_api(self, external: External) -> str | None:
+        """The API this agent calls the model on, or None if ug has none for it."""
+        rule = self.spec["provider_api"]
+        if rule == "listed":
+            return external.api
+        if rule == "copilot":
+            from ucode.agents.copilot import classify_model
+
+            provider_type = UG_PROVIDER_TYPES.get(external.provider, external.provider)
+            wire, _ = classify_model(external.model, provider_type=provider_type)
+            return {"anthropic": "messages", "completions": "chat_completions"}.get(wire, wire)
+        return rule
+
+    def external_call(self, external: External, api: str, case_id: str) -> tuple[str, int, str]:
+        """Like ``direct_call``, for one API of a provider service, with the HTTP status."""
+        ending, answer_field = APIS[api]
+        # The harness's own request if it has one; the other two files cover every API.
+        shared = [
+            json.loads((SPECS / f"{name}.json").read_text(encoding="utf-8")) for name in EXAMPLES
+        ]
+        own = next(
+            one
+            for spec in (self.spec, *shared)
+            for one in ([spec["direct"]] if "path" in spec["direct"] else spec["direct"].values())
+            if one["path"].endswith(ending)
+        )
+        body = json.dumps(own["body"]).replace("{model}", external.model)
+        # The gateway serves providers on its `openai` route, as ug does; `mlflow` refuses them.
+        path = own["path"].replace("/mlflow/", "/openai/").replace("{model}", external.model)
+        from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER, MODEL_PROVIDER_SERVICE_HEADER
+
+        headers = {
+            MODEL_PROVIDER_SERVICE_HEADER: external.service,
+            AI_GATEWAY_REQUEST_TAGS_HEADER: json.dumps(
+                {"ug_factory_case": case_id, "check": "direct"}
+            ),
+        }
+        for wait in (*self.waits, None):
+            status, response = self.gateway.request(
+                path, json.loads(body.replace("{prompt}", QUESTION)), headers
+            )
+            transient = status in (0, 429) or status >= 500
+            if wait is None or not transient or BUDGET_ERROR.search(response):
+                break
+            if time.time() + wait > self.deadline:
+                break
+            time.sleep(wait)
+        verdict, response = self.judge_direct(status, response)
+        # The gateway can answer 200 in another API's format, which the agent can't read.
+        answer = json.loads(response).get(answer_field) if verdict == "accepted" else None
+        if verdict == "accepted" and not (isinstance(answer, list) and answer):
+            return "refused", status, f"The answer isn't in the {api} format."
+        return verdict, status, response
+
+    def check_external(self, external: External, row: dict) -> str:
+        """Call the model without the agent; return why this login can't test it, if it can't."""
+        problem = ""
+        apis = dict.fromkeys(api for api in (row["api"], external.api) if api)
+        for api in apis:
+            if time.time() > self.deadline:
+                return "prompt: the run's time limit was reached first."
+            verdict, status, response = self.external_call(external, api, row["case_id"])
+            accepted = verdict == "accepted"
+            error = "" if accepted else self.clean(response)[-900:]
+            row["direct_checks"].append(
+                {"api": api, "ok": accepted, "http_status": status, "error": error}
+            )
+            if verdict == "budget":
+                if self.spent_budget(budget_name(row)):
+                    raise StopRun("Run stopped, budget error on a direct request.")
+                problem = "Not tested, budget."
+            elif api == external.api and status in (401, 403, 404):
+                # The model's own API refuses this login or can't find the service.
+                if login := self.gateway.login_error():
+                    raise StopRun(f"Run stopped, login error: {self.clean(login)[-900:]}")
+                problem = f"The test login can't use this model on its provider (HTTP {status})."
+            if problem:
+                row["error_excerpt"] = error
+                row["suspected_layer"] = "test-setup"
+                return problem
+        return ""
+
+    def api_not_served(self, external: External, row: dict) -> bool:
+        """Whether the gateway refused the harness's API for a model that answers on its own."""
+        if row["api"] in (None, external.api):
+            return False
+        from ucode.databricks import tool_supports_provider_type
+
+        provider_type = UG_PROVIDER_TYPES.get(external.provider, external.provider)
+        if not tool_supports_provider_type(self.harness, provider_type):
+            return False  # ug refuses it too, before any model request, and says why.
+        checks = {one["api"]: one for one in row["direct_checks"]}
+        harness_api, own = checks[row["api"]], checks.get(external.api)
+        if harness_api["ok"] or not (own and own["ok"]):
+            return False
+        # Access, timeout and rate-limit errors say nothing about the API, so the harness tries.
+        status = harness_api["http_status"]
+        return status == 200 or 400 <= status < 500 and status not in (401, 403, 408, 429)
 
     def direct_route(self, model: str) -> str:
         """Which `direct` request fits the model, for an agent that uses several APIs."""
@@ -596,9 +845,24 @@ class Runner:
         # ug wraps its messages, so compare them with the line breaks removed.
         return text.replace("{model}", self.model_argument(model)) in " ".join(stderr.split())
 
-    def case(self, model: str) -> dict:
+    def provider_refusal(self, service: str, model: str, stderr: str) -> str:
+        """ug's own words if it refused this provider service or model, or an empty string."""
+        name, tool = re.escape(f"Model provider service '{service}' "), re.escape(self.harness)
+        reasons = (
+            rf"{name}is a '\w+' provider, which {tool} can't route to",
+            rf"{name}exposes no compatible models for {tool}",
+            rf"{name}has no models [\w ]+ can use",
+        )
+        if offered := self.spec.get("not_offered"):
+            reasons += (re.escape(offered.replace("{model}", model)),)
+        # ug wraps its messages, so compare them with the line breaks removed.
+        found = re.search(rf"(?:{'|'.join(reasons)}).*", " ".join(stderr.split()))
+        # The rest lists every model of the service, which may not all be public.
+        return found.group(0).split(" Available models:")[0] if found else ""
+
+    def case(self, model: str, external: External | None = None) -> dict:
         case_id = f"{self.harness}-{uuid.uuid4().hex}"
-        row = {
+        row: dict = {
             "harness": self.harness,
             **self.versions,
             "workspace": "CI workspace",
@@ -616,8 +880,17 @@ class Runner:
             "tries": {"prompt": [], "tool_call": []},
             "reported_models": [],
         }
+        if external:
+            row |= {
+                "model": model,
+                "provider": external.provider,
+                "provider_service": external.service,
+                "api": None,
+                "command": f"ug {self.harness} --provider {external.service} --model {model}",
+                "direct_checks": [],
+            }
         try:
-            self._run(model, row)
+            self._run(model, row, external)
         except StopRun as exc:
             self.stopped = str(exc)
             row["reason"] = self.stopped
@@ -632,21 +905,50 @@ class Runner:
         row["ended"] = time.time()
         return row
 
-    def _run(self, model: str, row: dict) -> None:
+    def _run(self, model: str, row: dict, external: External | None = None) -> None:
+        if external:
+            row["api"] = self.external_api(external)
+        if self.stopped:
+            raise StopRun(self.stopped)
+        if external and (problem := self.check_external(external, row)):
+            row["reason"] = problem
+            return
+        if external and self.api_not_served(external, row):
+            first = next(one for one in row["direct_checks"] if one["api"] == row["api"])
+            row["status"] = "NOT SUPPORTED"
+            row["suspected_layer"] = "gateway"
+            row["error_excerpt"] = first["error"]
+            row["reason"] = (
+                f"API not served: the gateway refused a direct {row['api']} request for this model "
+                f"(HTTP {first['http_status']}), so the harness wasn't started."
+            )
+            return
         problem = self._check("prompt", QUESTION, model, row)
         if row["checks"]["prompt"] != "PASS":
             row["reason"] = problem
             if any(one.get("kind") == NOT_OFFERED for one in row["tries"]["prompt"]):
                 row["status"] = "NOT SUPPORTED"
                 row["suspected_layer"] = "ug"
+                if external:
+                    row["api"] = None
             elif row["checks"]["prompt"] == "FAIL":
-                direct, reply = self.direct_call(model)
+                if external:
+                    api = row["api"] or external.api
+                    first = next(one for one in row["direct_checks"] if one["api"] == api)
+                    status = first["http_status"]
+                    if first["ok"] or status in (0, 429) or status >= 500:
+                        # Ask again: the budget may have run out since, or the error have passed.
+                        direct, _, reply = self.external_call(external, api, row["case_id"])
+                    else:
+                        direct, reply = "refused", first["error"]
+                else:
+                    direct, reply = self.direct_call(model)
                 if direct == "budget":
                     # Some agents hide the gateway's message, so only this request shows the cause.
                     row["checks"]["prompt"] = "NOT RUN"
                     row["reason"] = "prompt: not tested, budget."
                     row["error_excerpt"] = self.clean(reply)[-900:]
-                    if self.spent_budget(model):
+                    if self.spent_budget(budget_name(row)):
                         raise StopRun("Run stopped, budget error on a direct request.")
                     return
                 row["status"] = "FAIL"
@@ -689,7 +991,7 @@ class Runner:
                 return f"ug doesn't offer this model for {self.harness}."
             if kinds[-1] == "budget":
                 # A model that just worked means the login's budget ran out.
-                if not self.spent_budget(model) and row["checks"]["prompt"] != "PASS":
+                if not self.spent_budget(budget_name(row)) and row["checks"]["prompt"] != "PASS":
                     return f"{check}: not tested, budget."
             if kinds[-1] in ("login", "budget"):
                 raise StopRun(f"Run stopped, {kinds[-1]} error: {attempt['error']}")
@@ -736,7 +1038,10 @@ class Runner:
             attempt["outcome"] = "untested" if kind in {*UNTESTED, NOT_OFFERED} else "fail"
             attempt["kind"] = kind
             # Scrub before cutting, so no secret is split. The last message is usually the cause.
-            attempt["error"] = self.clean(excerpt(output, self.spec["errors"]))[-900:]
+            refused = kind == NOT_OFFERED and self.external
+            error = output if refused else excerpt(output, self.spec["errors"])
+            cleaned = self.clean(error)
+            attempt["error"] = cleaned[:900] if refused else cleaned[-900:]
         return attempt
 
     def _launch(
@@ -753,17 +1058,23 @@ class Runner:
             if kind in ("wrong result", "rejection"):
                 kind = "install"
         else:
+            service = row.get("provider_service")
             values = {
                 "{workspace}": self.gateway.workspace,
-                "{model}": self.model_argument(model),
+                "{model}": model if service else self.model_argument(model),
                 "{prompt}": prompt,
                 "{uuid}": str(uuid.uuid4()),
             }
             argv = [values.get(argument, argument) for argument in self.spec["command"]]
+            if service:
+                argv[2:2] = ["--provider", service]
             timeout = self.task_timeout if check == "tool_call" else self.prompt_timeout
             environment = self.environment(home, row["case_id"], check)
             code, out, err = run_command(argv, environment, work, timeout)
-            if code and self.refused_by_ug(model, err):
+            if service:
+                if code and (refusal := self.provider_refusal(service, model, err)):
+                    return code, refusal, NOT_OFFERED
+            elif code and self.refused_by_ug(model, err):
                 return code, err, NOT_OFFERED
             failed = code or int(ended_in_error(out, self.spec))
             passed = not failed and (
@@ -815,11 +1126,22 @@ def untestable(row: dict) -> bool:
     return row["status"] == "NOT RUN" and all(one.get("kind") == "install" for one in tries)
 
 
+def row_name(row: dict) -> str:
+    """The model, with its service first if that isn't Databricks."""
+    service = row.get("provider_service")
+    return f"{service}: {row['model']}" if service else row["model"]
+
+
+def budget_name(row: dict) -> str:
+    """The model on its service: one model can be on several, even of one provider."""
+    return f"{row.get('provider_service', '')}/{row['model']}"
+
+
 def summary(rows: list[dict]) -> str:
     lines = ["| Model | Status | Prompt | Tool call | Reason |", "|---|---|---|---|---|"]
     for row in rows:
         checks = row["checks"]
-        cells = (row["model"], row["status"], checks["prompt"], checks["tool_call"], row["reason"])
+        cells = (row_name(row), row["status"], checks["prompt"], checks["tool_call"], row["reason"])
         # An error excerpt can hold line breaks and pipes, which would break the table.
         lines.append(
             "| " + " | ".join(" ".join(cell.split()).replace("|", "\\|") for cell in cells) + " |"
@@ -840,9 +1162,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--harness", required=True, choices=HARNESSES)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--provider",
+        default=DATABRICKS,
+        choices=(DATABRICKS, "external", *PROVIDERS),
+        help="who serves the models; `external` is every provider except Databricks",
+    )
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--minutes", type=float, default=200, help="start nothing after this")
     args = parser.parse_args(argv)
+    external = args.provider != DATABRICKS
+    if external and args.harness not in PROVIDER_HARNESSES:
+        parser.error(f"ug {args.harness} can't use any listed external provider")
 
     args.output.mkdir(parents=True, exist_ok=True)
     # Codex refuses to create its helpers under /tmp, so stay beside the output.
@@ -854,12 +1185,19 @@ def main(argv: list[str] | None = None) -> int:
             text = scrub(error, gateway.workspace, gateway.token, set())
             raise SetupError(f"login error: {' '.join(text.split())[:300]}")
         found = discover(gateway.workspace, gateway.token)
-        models = select_models(event_input("models"), found.models)
-        counts = (
-            f"{len(models)} of {len(found.models)} live chat models with a public name selected. "
-            f"Not tested: {found.not_public} whose names aren't in the public docs, "
-            f"{found.not_chat} that aren't chat models."
-        )
+        discovered = found.chat
+        if external:
+            pairs = select_external(args.provider, event_input("models"))
+            cases: list[tuple[str, External | None]] = [(one.model, one) for one in pairs]
+            discovered = len(select_external(args.provider, "all"))
+            counts = f"{len(cases)} of {discovered} listed {args.provider} models selected."
+        else:
+            cases = [(model, None) for model in select_models(event_input("models"), found.models)]
+            counts = (
+                f"{len(cases)} of {len(found.models)} live chat models with a public name "
+                f"selected. Not tested: {found.not_public} whose names aren't in the public docs, "
+                f"{found.not_chat} that aren't chat models."
+            )
         print(counts, flush=True)
         version = installed_version(args.harness)
         commit = subprocess.run(
@@ -872,17 +1210,20 @@ def main(argv: list[str] | None = None) -> int:
             found.public,
             {"harness_version": version, "ug_commit": commit},
             args.minutes,
+            external,
         )
         runner.private = found.private
+        if external:
+            runner.private |= unlisted_provider_names(gateway)
         rows = []
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             for future in concurrent.futures.as_completed(
-                pool.submit(runner.case, model) for model in models
+                pool.submit(runner.case, model, one) for model, one in cases
             ):
                 row = future.result()
                 rows.append(row)
-                print(f"{row['model']}: {row['status']}. {row['reason']}", flush=True)
-        rows.sort(key=lambda row: row["model"])
+                print(f"{row_name(row)}: {row['status']}. {row['reason']}", flush=True)
+        rows.sort(key=row_name)
         if installed_version(args.harness) != version:
             print(f"::warning::{args.harness} changed version during the run.")
     except SetupError as exc:
@@ -902,18 +1243,20 @@ def main(argv: list[str] | None = None) -> int:
             counts += f" {note}"
 
     summary_file = {
-        "discovered": found.chat,
+        **({"provider": args.provider} if external else {}),
+        "discovered": discovered,
         "tested": sum(bool(row["tries"]["prompt"]) for row in rows),
-        "skipped_not_public": found.not_public,
+        "skipped_not_public": 0 if external else found.not_public,
         "request_id": event_input("request_id"),
-        "selected": len(models),
-        "not_chat": found.not_chat,
+        "selected": len(cases),
+        "not_chat": 0 if external else found.not_chat,
         **({"newest_version": newest} if newest else {}),
     }
-    path = args.output / f"{args.harness}-summary.json"
+    name = f"{args.harness}-external" if external else args.harness
+    path = args.output / f"{name}-summary.json"
     path.write_text(json.dumps(summary_file, indent=1) + "\n", encoding="utf-8")
     date = datetime.datetime.now(datetime.UTC).date().isoformat()
-    path = args.output / f"{args.harness}-{date}.json"
+    path = args.output / f"{name}-{date}.json"
     path.write_text(json.dumps(rows, indent=1) + "\n", encoding="utf-8")
     if step_summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(step_summary, "a", encoding="utf-8") as file:

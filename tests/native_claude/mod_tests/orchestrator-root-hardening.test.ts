@@ -62,12 +62,9 @@ test('a launch without orchestration instructions records nothing', async () => 
   const capture = ((event: string, filter: any, handler: any) => {
     if (event === 'session.append' && filter?.door === 'command') hooks.push(handler);
   }) as any;
-  const baseline: any[] = [];
-  register(((event: string, filter: any, handler: any) => {
-    if (event === 'session.append' && filter?.door === 'command') baseline.push(handler);
-  }) as any, {});
-  register(capture, { ENABLE_SMART_ROUTING_SAVINGS: '1' });
-  expect(hooks.length).toBeGreaterThan(baseline.length);
+  register(capture, { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' });
+  // Savings and feedback each register one command-append hook.
+  expect(hooks.length).toBe(2);
   const runs: { argv: readonly string[]; stdin: unknown }[] = [];
   const engine = {
     session: { id: async () => 'session-1', model: async () => 'switched-model' },
