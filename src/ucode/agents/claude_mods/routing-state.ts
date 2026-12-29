@@ -34,18 +34,25 @@ export function sessionControlsPath(directory: unknown, sessionId: unknown): str
   return `${directory.replace(/[\\/]+$/, '')}/${sessionId}.json`;
 }
 
+export class SessionControlsReadError extends Error {}
+
 // The controls this session reads: its own file once written, else the launch's.
 export async function readControls(io: {
   launchFile: string;
   directory: unknown;
   sessionId: () => Promise<unknown>;
   read: (path: string) => Promise<string>;
+  exists: (path: string) => Promise<boolean>;
+  strict?: boolean;
 }): Promise<any> {
   let own: string | undefined;
   if (typeof io.directory === 'string' && io.directory) {
     try { own = sessionControlsPath(io.directory, await io.sessionId()); } catch {}
   }
   let text: string | undefined;
-  if (own) { try { text = await io.read(own); } catch { own = undefined; } }
+  if (own) { try { text = await io.read(own); } catch (error) {
+    if (io.strict && (error as any)?.code !== 'ENOENT' && ((error as any)?.code || await io.exists(own).catch(() => true))) throw new SessionControlsReadError('unreadable session controls', { cause: error });
+    own = undefined;
+  } }
   return JSON.parse(own ? text! : await io.read(io.launchFile));
 }

@@ -94,10 +94,15 @@ DISABLED_CONTEXT = (
 )
 CONTEXT_ID_PREFIX = "[ug-orchestrator-context "
 REMINDER_ID_PREFIX = "[ug-orchestrator-reminder "
+CONTEXT_ID_HEX_LENGTH = 12
+# claude_hook_output's "<prefix><hex id>]\n" line ahead of each delivered context.
+CONTEXT_ID_LINE_LENGTH = len(f"{CONTEXT_ID_PREFIX}{'0' * CONTEXT_ID_HEX_LENGTH}]\n")
 CLAUDE_REMINDER = "Smart Router Orchestrator is still on; follow the workflow delivered earlier."
 # Large enough that one long turn of tool output does not push the previous prompt out of the tail.
 TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
-_CONTEXT_ID_PATTERN = re.compile(re.escape(CONTEXT_ID_PREFIX) + r"([0-9a-f]{12})\]")
+_CONTEXT_ID_PATTERN = re.compile(
+    re.escape(CONTEXT_ID_PREFIX) + f"([0-9a-f]{{{CONTEXT_ID_HEX_LENGTH}}})\\]"
+)
 
 
 # A user, project or plugin skill directs the session, so the orchestrator workflow would
@@ -513,6 +518,61 @@ def _codex_owner_contract(workflow: str) -> str:
 CLAUDE_ADDITIONAL_CONTEXT_LIMIT = 10_000
 
 
+def claude_workflow(role_plugin: str | None = None) -> tuple[Path, str]:
+    """The Claude skill entrypoint and its body, with roles under ``role_plugin`` when given."""
+    from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
+
+    entrypoint = skills.skill_entrypoint(skill_directory(), AGENT_CLAUDE)
+    workflow = _without_frontmatter(entrypoint.read_text(encoding="utf-8"))
+    if role_plugin:
+        workflow = workflow.replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{role_plugin}:")
+    return entrypoint, workflow
+
+
+def fit_claude_context(
+    context: str,
+    *,
+    role_plugin: str | None = None,
+    reserve: int = 0,
+    skill: str | None = None,
+) -> str:
+    """``context`` with its workflow swapped for a pointer to ``skill`` (else the entrypoint)
+    when Claude would cut it; ``reserve`` counts what the caller adds afterwards."""
+    if len(context) + reserve <= CLAUDE_ADDITIONAL_CONTEXT_LIMIT:
+        return context
+    try:
+        entrypoint, workflow = claude_workflow(role_plugin)
+    except (OSError, UnicodeError, ValueError):
+        return context
+    if not workflow or workflow not in context:
+        return context
+    digest = hashlib.sha256(workflow.encode("utf-8")).hexdigest()[:12]
+    pointer = (
+        f"The workflow ({len(workflow)} characters, sha256 {digest}) is too long for "
+        f"Claude Code's {CLAUDE_ADDITIONAL_CONTEXT_LIMIT}-character hook limit, so it is not "
+        "included here. "
+        + (
+            f"Load the `{skill}` skill and follow it in full before proceeding."
+            if skill
+            else f"Read {entrypoint} in full before proceeding."
+        )
+    )
+    return context.replace(workflow, pointer, 1)
+
+
+def log_oversized_context(context: str, fitted: str, *, reserve: int = 0) -> None:
+    """Record that ``fit_claude_context`` swapped the workflow, with the lengths before and after."""
+    if fitted != context:
+        logging.getLogger(__name__).error(
+            "Smart Router Orchestrator context is %d characters, over Claude Code's %d-character "
+            "hook limit; delivering a pointer to the skill instead of a truncated workflow "
+            "(%d characters with the pointer)",
+            len(context) + reserve,
+            CLAUDE_ADDITIONAL_CONTEXT_LIMIT,
+            len(fitted) + reserve,
+        )
+
+
 def _without_frontmatter(text: str) -> str:
     """The skill body without its YAML frontmatter, which carries nothing the model acts on."""
     if not text.startswith("---\n"):
@@ -526,16 +586,18 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
 
     directory = skill_directory()
     try:
-        entrypoint = skills.skill_entrypoint(directory, agent)
-        workflow = entrypoint.read_text(encoding="utf-8")
+        if agent == AGENT_CLAUDE:
+            # fit_claude_context finds this exact text to swap, so both build it one way.
+            entrypoint, workflow = claude_workflow(role_plugin)
+        else:
+            entrypoint = skills.skill_entrypoint(directory, agent)
+            workflow = entrypoint.read_text(encoding="utf-8")
         appendix = _codex_owner_contract(workflow) if agent == AGENT_CODEX else ""
     except (OSError, UnicodeError, ValueError):
         # An unreadable skill or corrupt owner-contract markers never activate a
         # half-trusted workflow.
         return None
-    if agent == AGENT_CLAUDE:
-        workflow = _without_frontmatter(workflow)
-    if role_plugin:
+    if agent != AGENT_CLAUDE and role_plugin:
         workflow = workflow.replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{role_plugin}:")
     # The verbatim-brief rules describe context only a routed delegate turn attaches, so
     # they ride with the route hook's delegate instruction, never the standing context:
@@ -3108,7 +3170,15 @@ def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: st
             # Answer delivery concerns the output surface, so it applies under a skill too.
             context = f"{_answer_delivery_context()}\n\n{context}"
     if agent == AGENT_CLAUDE:
-        return claude_hook_output(payload, f"{note}{context}", remind=remind, evidence=evidence)
+        context = f"{note}{context}"
+        if not remind:  # only the standing context carries the full workflow
+            return claude_hook_output(payload, context, remind=remind, evidence=evidence)
+        fitted = fit_claude_context(context, reserve=CONTEXT_ID_LINE_LENGTH)
+        output = claude_hook_output(payload, fitted, remind=remind, evidence=evidence)
+        # A reminder carries no workflow, so only a delivered context is worth the log.
+        if output and CONTEXT_ID_PREFIX in output["hookSpecificOutput"]["additionalContext"]:
+            log_oversized_context(context, fitted, reserve=CONTEXT_ID_LINE_LENGTH)
+        return output
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
 
 
@@ -3128,7 +3198,7 @@ def claude_hook_output(
     evidence goes alone and the context, never marked delivered, returns on the next prompt.
     """
     event = payload.get("hook_event_name")
-    context_id = hashlib.sha256(context.encode("utf-8")).hexdigest()[:12]
+    context_id = hashlib.sha256(context.encode("utf-8")).hexdigest()[:CONTEXT_ID_HEX_LENGTH]
     if event in ("UserPromptSubmit", "PostToolUse") and context_id == _delivered_context_id(
         payload.get("transcript_path")
     ):

@@ -21,7 +21,11 @@ from decimal import ROUND_HALF_UP, Decimal
 from itertools import chain
 from pathlib import Path
 
-from ucode.constants import AGENT_CLAUDE, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR
+from ucode.constants import (
+    AGENT_CLAUDE,
+    ENABLE_SMART_ROUTING_ENV_VAR,
+    ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+)
 from ucode.smart_routing.pricing import (
     ModelPrice,
     TokenUsage,
@@ -418,10 +422,12 @@ def main(argv: list[str] | None = None) -> int:
 
     from ucode.smart_routing.session_env import effective_environment
 
-    enabled = (
-        effective_environment(agent=AGENT_CLAUDE).get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "1"
+    active = effective_environment(agent=AGENT_CLAUDE)
+    enabled = any(
+        active.get(key) == "1"
+        for key in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
     )
-    line = (
+    print(
         usage_output(
             args.usage,
             price_cache=args.price_cache,
@@ -430,7 +436,6 @@ def main(argv: list[str] | None = None) -> int:
         if enabled
         else json.dumps({"savings": None})
     )
-    print(line)
     return 0
 
 

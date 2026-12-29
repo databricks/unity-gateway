@@ -5893,6 +5893,11 @@ class TestHttpGetJsonRetries:
         assert len(calls) == 2
         assert sleeps == [1.25]
 
+    def test_retry_after_stays_capped_for_http_get_callers(self, monkeypatch):
+        monkeypatch.setattr(db_mod.random, "uniform", lambda low, high: 0.0)
+
+        assert db_mod.http_retry_delay("60", 0) == 5.0
+
     def test_retries_network_error_with_exponential_backoff(self, monkeypatch):
         from urllib.error import URLError
 

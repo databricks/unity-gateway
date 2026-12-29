@@ -22,7 +22,6 @@ from typing import Any
 from ucode.config_io import atomic_write_json
 from ucode.constants import (
     ENABLE_SMART_ROUTING_ENV_VAR,
-    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
 )
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
@@ -49,7 +48,7 @@ def footer_path(controls: Path) -> Path:
 
 
 def enabled(controls: Path, *, at_ns: int | None = None) -> bool | None:
-    """Read overrides without retries; this adapter exists only on opted-in launches."""
+    """Read routing overrides without retries."""
     try:
         before = controls.stat() if at_ns is not None else None
         values = _read(controls)
@@ -62,12 +61,9 @@ def enabled(controls: Path, *, at_ns: int | None = None) -> bool | None:
                 or before.st_ino != after.st_ino
             ):
                 return None
-        return (
-            not all(
-                values.get(key) == "0"
-                for key in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
-            )
-            and values.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) != "0"
+        return not all(
+            values.get(key) == "0"
+            for key in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
         )
     except (OSError, UnicodeError, ValueError):
         return None
@@ -88,7 +84,7 @@ def record_spawn(payload: dict, output: dict | None, environment: dict[str, str]
     if not marker or not isinstance(thread, str) or not isinstance(call, str):
         return
     controls = Path(marker)
-    # The launcher creates this only for an opted-in terminal. Keep recording OFF
+    # The launcher creates this only for an interactive terminal. Keep recording OFF
     # spawns too, so turning routing back on cannot claim their cost as a saving.
     if not config_path(controls).is_file():
         return

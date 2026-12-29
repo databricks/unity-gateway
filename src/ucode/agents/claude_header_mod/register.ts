@@ -53,6 +53,7 @@ async function routingEnabled($: EngineInterface): Promise<boolean> {
         directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
         sessionId: () => $.session.id(),
         read: (path: string) => $.fs.read(path),
+        exists: (path: string) => $.fs.exists(path),
       });
       for (const key of Object.keys(environment)) {
         if (typeof controls?.[key] === 'string') environment[key] = controls[key];
