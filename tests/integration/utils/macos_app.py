@@ -16,12 +16,18 @@ AX_CLIENT_SOURCE = Path(__file__).with_name("macos_ax.swift")
 OSASCRIPT = Path("/usr/bin/osascript")
 
 
-def app_environment(session_env: dict[str, str]) -> dict[str, str]:
-    """The app's process environment: the session environment plus the updater-off switch.
-
-    ChatGPT's Sparkle updater otherwise replaces the SHA-pinned build mid-job; the app reads
-    this gate once at startup and leaves its updater uninitialized when it is "false"."""
-    return {**session_env, "CODEX_SPARKLE_ENABLED": "false"}
+def app_environment(session_env: dict[str, str], artifacts: Path) -> dict[str, str]:
+    """Keep the pinned app version and capture its routing hook handoff in CI artifacts."""
+    return {
+        **session_env,
+        **{
+            key: os.environ[key]
+            for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA")
+            if key in os.environ
+        },
+        "CODEX_SPARKLE_ENABLED": "false",
+        "UG_CODEX_DESKTOP_DIAGNOSTICS_PATH": str(artifacts / "codex-desktop-routing-handoff.jsonl"),
+    }
 
 
 def matches(row: list[str], role: str, label: str | None) -> bool:
@@ -64,7 +70,7 @@ class MacApp:
             # The session environment gives the app the same HOME and CODEX_HOME as ug.
             self.proc = subprocess.Popen(
                 [str(self.executable)],
-                env=app_environment(self.session.env),
+                env=app_environment(self.session.env, self.session.artifacts),
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,

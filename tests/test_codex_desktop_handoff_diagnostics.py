@@ -5,8 +5,34 @@ import os
 import subprocess
 import sys
 
+from tests.integration.utils.macos_app import app_environment
 from ucode.smart_routing import codex_admin
 from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+
+def test_macos_environment_records_hook_failure_in_artifacts(tmp_path):
+    artifacts = tmp_path / "artifacts"
+    session_env = {**os.environ, "CODEX_HOME": str(tmp_path / ".codex")}
+    session_env.pop(SESSION_ENV_VAR, None)
+    session_env.pop(codex_admin.LAUNCH_ENV, None)
+    session_env.pop("UG_CODEX_DESKTOP_DIAGNOSTICS_PATH", None)
+    env = app_environment(session_env, artifacts)
+    result = subprocess.run(
+        [sys.executable, "-I", "-m", "ucode.agents.desktop.codex_routing"],
+        input='{"private prompt must not appear"',
+        text=True,
+        capture_output=True,
+        env=env,
+        timeout=30,
+        check=True,
+    )
+    text = (artifacts / "codex-desktop-routing-handoff.jsonl").read_text(encoding="utf-8")
+    record = json.loads(text)
+    assert result.stdout == ""
+    assert record["stage"] == "reading_payload"
+    assert record["exception_type"] == "JSONDecodeError"
+    assert "private prompt" not in text
+    assert "UG_CODEX_DESKTOP_DIAGNOSTICS_PATH" not in session_env
 
 
 def test_desktop_hook_records_a_bounded_handoff_without_copying_the_payload(tmp_path):
