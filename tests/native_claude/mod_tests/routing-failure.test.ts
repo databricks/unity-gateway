@@ -270,7 +270,6 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
           : state in incident.parity.wrong_shapes ? JSON.stringify(incident.parity.wrong_shapes[state])
           : state === 'on' ? '{}' : state === 'file_unreadable' ? '{not json' : Promise.reject(new Error('EISDIR: illegal operation on a directory')),
         exists: async () => state !== 'file_missing' },
-        // The hook itself answers nothing while the session has routing off.
         process: { run: async (_command: any, { stdin }: any) => { if (offset) now = routingModule.SPAWN_ROUTE_BUDGET_MS + offset; return state === 'off' ? { ...PICK, stdout: '' } : reply(JSON.parse(stdin)._guarded !== false); } },
         // The spawn's cutoff, its first timer, overtakes a stalled read.
         clock: { now: () => now, every: () => ({ cancel() {} }), after: (_ms: number, fire: () => void) => {

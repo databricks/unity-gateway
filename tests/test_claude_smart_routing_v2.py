@@ -6924,7 +6924,6 @@ def test_revision_slow_post_pick_is_denied_and_audited(
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
     def slow_record(*_args, **_kwargs):
-        # The pick file write outlasts the budget after an on-time pick.
         now[0] = deadline + 1
         return routing.RoutingDecision(model="late-pin") if late_pin else None
 
@@ -7237,7 +7236,6 @@ def test_revision_audit_deadline_controls_pick(monkeypatch, tmp_path, slow):
     def audit(*args, **kwargs):
         original(*args, **kwargs)
         if slow:
-            # The audit write itself outlasts the budget after an on-time pick.
             now[0] = deadline + 1
 
     monkeypatch.setattr(routing, "write_decision_record", audit)
@@ -7268,7 +7266,6 @@ def test_revision_unaudited_on_time_pick_survives_a_late_return(monkeypatch, tmp
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
     def late_output_build(*_args):
-        # The budget runs out while the accepted pick's output is assembled.
         now[0] = deadline + 1
         return False
 

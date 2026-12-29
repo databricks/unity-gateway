@@ -838,7 +838,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const cutoffEpochMs = budgetStart !== undefined && sentAt !== undefined
       ? Date.now() + (budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt)
       : undefined
-    // A guarded call past its cutoff is denied without starting the hook or asking the router.
     if (guarded && cutoffPassed) throw new Error('Routing released at the cutoff')
     const run = $.process.run(command, {
       stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs, _guarded: guarded }),
@@ -881,7 +880,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     try { parsedValue = result.stdout.trim() ? JSON.parse(result.stdout) : undefined }
     catch (error) { if (!nestedForkOrResume) throw error }
     // A nested fork/resume keeps its inherited model; only a refusal applies to it.
-    // A guarded call reads an empty `{}` reply as a failed route.
     const emptyGuardedReply = guarded && parsedValue && typeof parsedValue === 'object' && !Array.isArray(parsedValue)
       && Object.keys(parsedValue).length === 0
     const parsed = nestedForkOrResume ? refusalOnly(parsedValue) : emptyGuardedReply ? undefined : parsedValue
@@ -927,7 +925,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   }
   const seconds = tool_use_id ? await secondsSince($, pending.get(tool_use_id)) : undefined
   if (tool_use_id) {
-    // A guarded pick stays pending until its record is published below.
     if (!(route && guarded)) pending.delete(tool_use_id)
     if (route && guarded) {
       try {

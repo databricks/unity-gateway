@@ -1122,7 +1122,6 @@ def spawn_skip_reason(payload: dict[str, Any], is_spawn_agent: Callable[[Any], b
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return "invalid_input"
-    # A model the caller named is an explicit choice; keep it instead of routing.
     if explicit_spawn_model(tool_input.get("model")) is not None:
         return "explicit_model"
     # Agent names and encrypted messages carry no assignment the router can judge.

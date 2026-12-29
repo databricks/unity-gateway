@@ -1791,7 +1791,6 @@ def _route_claude_subagent(
             if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
                 if not fail_closed:
                     return complete(None)
-                # Fail-closed denies only a late pick, and audits it marked.
                 discarded = True
                 logged = replace(logged, rationale=_marked(_DISCARDED_MARKER, logged.rationale))
                 explanation, decision_id = audit(None)
