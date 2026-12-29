@@ -300,10 +300,20 @@ def openai_models(codex_models: list[str]) -> list[str]:
     return [model for model in codex_models if "gpt-oss" not in bare_model_name(model)]
 
 
+_QWEN_35 = "qwen35-122b-"
+
+
 def is_extra_oss_model(model: str) -> bool:
-    """Amazon Ergo: open-weight, but only OpenCode and Kilo offer it. `_OSS_MODEL_FAMILIES` in
-    `databricks.py` also feeds Codex routing and Pi, so it isn't listed there."""
-    return bare_model_name(model).startswith("amazon-ergo-")
+    """Amazon Ergo and Qwen3.5 122B: open-weight, but only OpenCode and Kilo offer them.
+    `_OSS_MODEL_FAMILIES` in `databricks.py` also feeds Codex routing and Pi, so they aren't listed
+    there."""
+    return bare_model_name(model).startswith(("amazon-ergo-", _QWEN_35))
+
+
+def oss_goes_last(oss: Sequence[str]) -> bool:
+    """Whether the `oss` bucket follows every other one: Qwen3.5 122B sometimes fails coding tasks,
+    so it is the default only when there is nothing else."""
+    return bool(oss) and bare_model_name(oss[0]).startswith(_QWEN_35)
 
 
 def is_grok_model(model: str) -> bool:
@@ -357,6 +367,8 @@ def discovered_models(
         "openai": openai_models(codex),
         "grok": [model for model in listed if is_grok_model(model)],
     }
+    if oss_goes_last(buckets["oss"]):
+        buckets["oss"] = buckets.pop("oss")
     return {bucket: models for bucket, models in buckets.items() if models}
 
 
@@ -372,13 +384,13 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     if gemini:
         return gemini[0]
     oss = opencode_models.get("oss") or []
-    if oss:
+    if oss and not oss_goes_last(oss):
         return oss[0]
     openai = opencode_models.get("openai") or []
     if openai:
         return openai[0]
     grok = opencode_models.get("grok") or []
-    return grok[0] if grok else None
+    return next(iter([*grok, *oss]), None)
 
 
 # Looks up the `limit` entry (context and output) for a model id, or None when there is none.

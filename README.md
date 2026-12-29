@@ -138,8 +138,9 @@ add another: Pi reports it as not found. If Pi can't use any model in that list,
 models ug discovers, and `--model` works as usual.
 
 OpenCode and Kilo list the newest Claude model of each family, then older ones from 4.1 on, plus GPT,
-Gemini, GLM, Kimi, DeepSeek, Amazon Ergo and Grok models. An older Claude model never becomes the
-default.
+Gemini, GLM, Kimi, DeepSeek, Amazon Ergo, Grok and Qwen3.5 122B models. An older Claude model never
+becomes the default. Qwen3.5 122B sometimes fails coding tasks, so it is the default only when nothing
+else is available.
 
 `ug antigravity` (or `ug agy`) runs Google's Antigravity CLI 1.6.2 or later in its
 Enterprise Gateway mode, so it never asks for Google sign-in. It offers the workspace's

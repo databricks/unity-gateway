@@ -297,6 +297,8 @@ def bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
         buckets["openai"] = openai
     if grok:
         buckets["grok"] = grok
+    if opencode_family.oss_goes_last(buckets.get("oss", [])):
+        buckets["oss"] = buckets.pop("oss")
     return buckets
 
 

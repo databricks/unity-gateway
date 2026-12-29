@@ -2881,6 +2881,8 @@ _MODEL_TOKEN_LIMITS: dict[str, dict[str, int]] = {
     # GLM-4.6: 200k context, but the gateway caps output well below the model's
     # native 128k — pin 25k so requests aren't rejected.
     "glm": {"context": 200_000, "output": 25_000},
+    # Limits from Databricks' supported-models page; the gateway rejects a larger output.
+    "qwen35-122b": {"context": 256_000, "output": 25_000},
 }
 
 
