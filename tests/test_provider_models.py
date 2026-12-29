@@ -278,7 +278,7 @@ class TestManagedWholeService:
             monkeypatch.setattr(
                 model_sources,
                 "list_provider_service_models",
-                lambda *a: (list(listed), listing_error),
+                lambda *a, **k: (list(listed), listing_error),
             )
             monkeypatch.setattr(model_sources, "print_warning", lambda *a: None)
             expanded, _ = expand_managed_model_sources(
