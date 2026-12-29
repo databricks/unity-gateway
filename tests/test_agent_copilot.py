@@ -662,6 +662,12 @@ class TestClassifyProviderModel:
             ("claude-sonnet-5", "anthropic", "anthropic"),
             ("us.anthropic.claude-sonnet-4-6", "amazon_bedrock", "anthropic"),
             ("anthropic.claude-opus-4-8", "bedrock_mantle", "anthropic"),
+            ("us.openai.gpt-5.6-sol", "amazon_bedrock", "responses"),
+            ("openai.gpt-5.6-luna", "bedrock_mantle", "responses"),
+            ("deepseek.v3.2", "amazon_bedrock", "completions"),
+            ("us.zai.glm-5.3", "amazon_bedrock", "completions"),
+            ("moonshotai.kimi-k2.5", "bedrock_mantle", "completions"),
+            ("openai.gpt-oss-120b", "bedrock_mantle", "completions"),
             ("gpt-5.5", "openai", "responses"),
             ("gpt-5-nano", "openai", "responses"),
             ("o3-mini", "openai", "responses"),
@@ -690,7 +696,7 @@ class TestClassifyProviderModel:
         ("model", "provider_type", "reason"),
         [
             ("us.anthropic.claude-sonnet-4-6", "openai", None),
-            ("amazon.titan-text-express-v1", "amazon_bedrock", "Claude models"),
+            ("gpt-5.5", "anthropic", "Claude models"),
         ],
     )
     def test_unusable_models_say_why(self, model, provider_type, reason):
@@ -877,6 +883,41 @@ class TestProviderCatalog:
 
         with pytest.raises(RuntimeError, match=r"text-embedding-3-large \(it isn't a chat model"):
             copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+
+    @pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
+    def test_a_bedrock_service_offers_its_gpt_and_open_models(self, monkeypatch, provider_type):
+        _stub_provider_service(
+            monkeypatch,
+            {
+                "provider_type": provider_type,
+                "targets": ["anthropic.claude-opus-4-8", "openai.gpt-5.6-sol", "deepseek.v3.2"],
+            },
+        )
+
+        models = copilot.provider_service_catalog({"workspace": WS}, MPS, "deepseek.v3.2")
+
+        assert [(m.id, m.wire) for m in models] == [
+            ("anthropic.claude-opus-4-8", "anthropic"),
+            ("openai.gpt-5.6-sol", "responses"),
+            ("deepseek.v3.2", "completions"),
+        ]
+        assert copilot.resolve_copilot_model("deepseek.v3.2", models).wire == "completions"
+
+    def test_a_requested_model_the_service_cant_serve_gives_the_services_reason(self, monkeypatch):
+        _stub_provider_service(
+            monkeypatch,
+            {
+                "provider_type": "openai",
+                "targets": ["gpt-5.5", "text-embedding-3-large"],
+                "target_api_types": {"text-embedding-3-large": ("openai/v1/embeddings",)},
+            },
+        )
+
+        with pytest.raises(RuntimeError) as raised:
+            copilot.provider_service_catalog({"workspace": WS}, MPS, "text-embedding-3-large")
+
+        assert "it isn't a chat model" in str(raised.value)
+        assert "supports Claude, GPT" not in str(raised.value)
 
     def test_warns_about_skipped_models(self, monkeypatch, capsys):
         _stub_provider_service(

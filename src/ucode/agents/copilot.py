@@ -73,8 +73,9 @@ from ucode.constants import (
 )
 from ucode.custom_oauth import launch_token
 from ucode.databricks import (
-    ANTHROPIC_API_PROVIDER_TYPES,
     ANTHROPIC_FAMILIES,
+    ANTHROPIC_PROVIDER_TYPE,
+    BEDROCK_PROVIDER_TYPES,
     MICROSOFT_FOUNDRY_PROVIDER_TYPE,
     AnthropicModelCatalog,
     ModelServiceEntry,
@@ -210,6 +211,9 @@ _GATEWAY_CONTEXT_OVERFLOW_PATTERN = re.compile(
 )
 _COPILOT_CONTEXT_OVERFLOW_PREFIX = "prompt is too long: "
 
+# Provider types that serve other models besides Claude, but serve Claude only on the Anthropic route.
+_CLAUDE_ON_ANTHROPIC_PROVIDER_TYPES = (MICROSOFT_FOUNDRY_PROVIDER_TYPE, *BEDROCK_PROVIDER_TYPES)
+
 # A Model Provider Service target that declares its APIs is usable only if one is a chat API.
 _CHAT_API_TYPES = frozenset(route for routes in _WIRE_ROUTES.values() for route in routes)
 
@@ -236,9 +240,9 @@ def classify_model(
     Names decide the wire, so ``api_types`` only excludes: the gateway serves some models on APIs
     they don't declare. Without ``provider_type``, ``model`` is a Databricks model service and
     ``api_types`` its advertised routes. With it, ``model`` is a Model Provider Service target and
-    ``api_types`` its declared APIs: Anthropic-API provider types serve only Claude, and other types
-    put every model that isn't GPT 5+ or o-series on Chat Completions, except Foundry's Claude
-    models, which use Anthropic. ``listed`` is whether a listing shows Copilot can use ``model`` on
+    ``api_types`` its declared APIs: the Anthropic provider type serves only Claude, and other types
+    put every model that isn't GPT 5+ or o-series on Chat Completions, except Foundry's and
+    Bedrock's Claude models, which use Anthropic. ``listed`` is whether a listing shows Copilot can use ``model`` on
     Chat Completions; it decides only for a model whose name doesn't."""
     declared = tuple(api_types)
     tail = bare_model_name(model)
@@ -250,14 +254,14 @@ def classify_model(
     elif declared and _CHAT_API_TYPES.isdisjoint(declared):
         return None, f"it isn't a chat model (it serves {', '.join(declared)})"
     wire = _wire_from_name(tail)
-    if provider_type in ANTHROPIC_API_PROVIDER_TYPES:
+    if provider_type == ANTHROPIC_PROVIDER_TYPE:
         if wire != WIRE_ANTHROPIC:
             return None, "only the Claude models of this service can be used"
         return wire, None
     if provider_type is not None:
-        # Foundry serves its Claude targets on the Anthropic route but not on Chat Completions,
-        # whatever the targets declare.
-        if wire == WIRE_ANTHROPIC and provider_type == MICROSOFT_FOUNDRY_PROVIDER_TYPE:
+        # Foundry and Bedrock serve their Claude targets on the Anthropic route but not on Chat
+        # Completions, whatever the targets declare.
+        if wire == WIRE_ANTHROPIC and provider_type in _CLAUDE_ON_ANTHROPIC_PROVIDER_TYPES:
             return wire, None
         return (WIRE_RESPONSES if wire == WIRE_RESPONSES else WIRE_COMPLETIONS), None
     if wire is None:
@@ -656,6 +660,13 @@ def provider_service_catalog(
     )
     # An allow-all listing includes models Copilot can't use; report only declared or named ones.
     skipped = [(model, reason) for model, reason in skipped if model in named]
+    # Say why here: past this point, a missing model is explained by the Databricks model rules.
+    wanted = _without_registry_prefix(requested) if requested else None
+    for model, reason in skipped:
+        if model == wanted:
+            raise RuntimeError(
+                f"Model '{model}' of {service_name} can't be used in {agent}: {reason}."
+            )
     if not catalog:
         detail = "".join(f" {model} ({reason})." for model, reason in skipped)
         raise RuntimeError(
