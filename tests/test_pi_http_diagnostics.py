@@ -1,11 +1,13 @@
 """Exercise Pi's HTTP observer through a real Node subprocess."""
 
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -66,6 +68,31 @@ def test_pi_http_diagnostics_survive_timeout_without_private_data(tmp_path, send
     else:
         assert kinds == {"observer_ready"}
     assert "private" not in text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
+@pytest.mark.parametrize("observer_present", [True, False])
+def test_pi_observer_handles_unicode_path_and_missing_file(tmp_path, observer_present):
+    from tests import pi_timeout_diagnostics
+
+    directory = tmp_path / "测试 observer"
+    directory.mkdir()
+    module_path = directory / "pi_timeout_diagnostics.py"
+    shutil.copyfile(Path(pi_timeout_diagnostics.__file__), module_path)
+    if observer_present:
+        shutil.copyfile(
+            Path(pi_timeout_diagnostics.__file__).with_name("pi_http_diagnostics.cjs"),
+            directory / "pi_http_diagnostics.cjs",
+        )
+    spec = importlib.util.spec_from_file_location("pi_test_copy", module_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    env = {**os.environ, "GITHUB_ACTIONS": "true", "RUNNER_TEMP": str(tmp_path)}
+    result = module.run_pi(
+        [shutil.which("node"), "-e", "console.log('ok')"], env, 10, "gemini", "system.ai.test"
+    )
+    assert result.returncode == 0 and result.stdout.strip() == "ok"
+    assert bool(list(tmp_path.glob("pi-launch-diagnostics-http-*.jsonl"))) == observer_present
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")

@@ -232,11 +232,14 @@ def run_pi_validation(command, env, timeout, family, model):
 
 def run_pi(command, env, timeout, family, model):
     started = time.monotonic()
-    if env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_TEMP"):
-        observer = Path(__file__).with_name("pi_http_diagnostics.cjs").as_posix()
+    observer = Path(__file__).with_name("pi_http_diagnostics.cjs")
+    if env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_TEMP") and observer.is_file():
         env = {
             **env,
-            "NODE_OPTIONS": f"{env.get('NODE_OPTIONS', '')} --require={json.dumps(observer)}",
+            "NODE_OPTIONS": (
+                f"{env.get('NODE_OPTIONS', '')} "
+                f"--require={json.dumps(observer.as_posix(), ensure_ascii=False)}"
+            ),
             "UG_PI_HTTP_DIAGNOSTICS_DIR": env["RUNNER_TEMP"],
             "UG_PI_HTTP_CASE_ID": _case_id(env) or "unavailable",
         }
