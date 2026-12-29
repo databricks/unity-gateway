@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
 import re
 import socket
@@ -7367,6 +7368,30 @@ def test_spawn_gate_matches_the_mod_session_routing_check(tmp_path, inherited, s
         env, agent=AGENT_CLAUDE, strict=True, spawn_gate=True
     )
     assert v2.smart_routing_enabled(effective, default=False, agent=AGENT_CLAUDE) is routed
+
+
+def test_failed_audit_is_logged_and_drops_only_its_row(monkeypatch, tmp_path, caplog):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setattr(
+        v2,
+        "request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
+    )
+    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(orchestrator, "record_owner_pick", lambda *_args, **_kwargs: None)
+
+    def failed_write(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(routing, "write_decision_record", failed_write)
+    with caplog.at_level(logging.DEBUG, logger=v2.__name__):
+        result = _revision_route(
+            {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+            audit_decision=True,
+            deadline=time.monotonic() + 5,
+        )
+    assert result is not None and result["model"] == "model"
+    assert "could not audit a routed spawn" in caplog.text
 
 
 def test_on_time_pick_survives_a_stalled_gate_read(monkeypatch, tmp_path):
