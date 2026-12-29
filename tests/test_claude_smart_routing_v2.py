@@ -6923,26 +6923,31 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     assert marked == any(r["rationale"].startswith(v2._UNRECORDABLE_MARKER) for r in rows)
 
 
-@pytest.mark.parametrize("unreadable", [False, True])
-@pytest.mark.parametrize("outcome", ["empty_catalog", "http_503", "pick_on_time"])
-def test_guard_without_the_revision_record(monkeypatch, tmp_path, unreadable, outcome):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    (record := session_env.revision_record_path(tmp_path / "session.env")).unlink()
-    if unreadable:
+def _break_revision_record(record: Path, state: str) -> None:
+    """Make the launch's revision record missing, empty, or unreadable."""
+    if state == "missing":
+        record.unlink()
+    elif state == "empty":
+        record.write_text("")
+    else:
+        record.unlink()
         record.mkdir()
-    reply = _PARITY_ROUTER.get(outcome, (0, None))[1]
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "unreadable"])
+@pytest.mark.parametrize("outcome", ["empty_catalog", "http_503", "pick_on_time"])
+def test_guard_without_the_revision_record(monkeypatch, tmp_path, state, outcome):
+    # Without a readable revision record the verdict is unknown: it is treated as absent, so the
+    # spawn is never denied.
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    _break_revision_record(session_env.revision_record_path(tmp_path / "session.env"), state)
+    reply = _PARITY_ROUTER.get(outcome, (0, (None, None)))[1]
     monkeypatch.setattr(v2, "request_claude_routing_decision", lambda *_args, **_kwargs: reply)
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     spawn = {"session_id": "lost", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
     models = [] if outcome == "empty_catalog" else [_PARITY_PICK.model]
     out = _revision_route({**spawn, "_guarded": True}, available_models=models, audit_decision=True)
-    assert {"empty_catalog": "routing_skip", "http_503": "deny"}.get(outcome, "model") in out
-    rows = [row["rationale"] for row in session_log.read_decisions("claude", "lost")]
-    assert rows == {"empty_catalog": [], "http_503": [v2._NO_PICK_MARKER]}.get(outcome, ["picked"])
-    if outcome == "http_503":
-        # A verified verdict is trusted for its own call; the next call reads the disabled session.
-        session_env.disable_session_routing()
-        assert "deny" not in (_revision_route(spawn) or {})
+    assert "deny" not in (out or {})
 
 
 def test_locked_controls_are_read_again_before_the_spawn_is_left_unguarded(monkeypatch, tmp_path):
@@ -7262,18 +7267,26 @@ def test_forged_verdict_on_a_missing_controls_file_cannot_deny(monkeypatch, tmp_
 
 def test_forged_verdict_under_another_revision_cannot_deny(monkeypatch, tmp_path):
     # The session is recorded on a revision that never gates, so the verdict is ignored and the
-    # controls (ON here) cannot deny either.
+    # controls (ON here) cannot deny either; the output is main's, stderr included.
     payload = _gated_503_payload("route-subagent-mod")
     payload["_guarded"] = True
     result, asked = _run_503_hook(
         monkeypatch,
-        tmp_path,
+        tmp_path / "gate",
         "route-subagent-mod",
         payload,
         revision=config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
     )
-    assert asked
-    assert "deny" not in result.stdout
+    main, main_asked = _run_503_hook(
+        monkeypatch,
+        tmp_path / "main",
+        "route-subagent-mod",
+        _gated_503_payload("route-subagent-mod"),
+        revision="",
+    )
+    assert asked and asked == main_asked
+    assert result.stdout == main.stdout
+    assert result.stderr == main.stderr
 
 
 def test_verified_mod_with_controls_off_gets_an_empty_hook_reply(monkeypatch, tmp_path):
@@ -7589,3 +7602,52 @@ def test_revision_unaudited_on_time_pick_survives_a_late_return(monkeypatch, tmp
         deadline=deadline,
     )
     assert result is not None and result["model"] == "model"
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "unreadable"])
+@pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
+def test_forged_verdict_without_a_revision_record_matches_main(monkeypatch, tmp_path, event, state):
+    # No readable revision record makes the verdict unknown, so a forged ON cannot deny a 503 on either
+    # event; the output is main's fallback, stderr included.
+    def break_record(root):
+        return lambda: _break_revision_record(
+            session_env.revision_record_path(root / "session.env"), state
+        )
+
+    payload = _gated_503_payload(event)
+    payload["_guarded"] = True
+    gated, gated_asked = _run_503_hook(
+        monkeypatch, tmp_path / "gate", event, payload, prepare=break_record(tmp_path / "gate")
+    )
+    main, main_asked = _run_503_hook(
+        monkeypatch,
+        tmp_path / "main",
+        event,
+        _gated_503_payload(event),
+        revision="",
+        prepare=break_record(tmp_path / "main"),
+    )
+    assert gated_asked and gated_asked == main_asked  # the 503 arrived on time in both runs
+    assert gated.stdout == main.stdout
+    assert gated.stderr == main.stderr
+    assert "deny" not in gated.stdout
+
+
+@pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
+def test_revision_read_stalled_on_an_empty_catalog_keeps_the_spawn(monkeypatch, tmp_path, event):
+    # The verified mod spawn's revision read finishes after the budget; the empty catalog then keeps
+    # the spawn instead of denying it at the cutoff. The clock moves inside the read: no wall-clock time.
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    real_revision_state = v2.revision_state
+
+    def late_revision_state(*args, **kwargs):
+        now[0] += routing.SPAWN_ROUTE_BUDGET_S + 1
+        return real_revision_state(*args, **kwargs)
+
+    monkeypatch.setattr(v2, "revision_state", late_revision_state)
+    payload = _gated_503_payload(event)
+    payload["_guarded"] = True
+    result, asked = _run_503_hook(monkeypatch, tmp_path, event, payload, prepare=lambda: None)
+    assert result.stdout == ""
+    assert asked == []  # the empty catalog routes nothing, so no router was asked
