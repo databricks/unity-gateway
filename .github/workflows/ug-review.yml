@@ -134,7 +134,9 @@ jobs:
         id: home
         run: |
           umask 077
-          echo "path=$(mktemp -d "$RUNNER_TEMP/ug-review-home.XXXXXXXX")" >> "$GITHUB_OUTPUT"
+          # Assigned first, so a failed mktemp stops the job; inside echo it would go unnoticed.
+          review_home=$(mktemp -d "$RUNNER_TEMP/ug-review-home.XXXXXXXX")
+          echo "path=$review_home" >> "$GITHUB_OUTPUT"
 
       - name: Authenticate to the existing Databricks gateway
         if: steps.pr.outputs.head != ''

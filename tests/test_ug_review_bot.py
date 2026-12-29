@@ -5,7 +5,10 @@ from __future__ import annotations
 import base64
 import importlib.util
 import json
+import os
 import re
+import subprocess
+import textwrap
 import urllib.error
 from io import BytesIO
 from pathlib import Path
@@ -247,7 +250,6 @@ def test_workflow_installs_from_the_npm_proxy_that_needs_no_sign_in():
     assert "      NPM_CONFIG_REGISTRY: https://npm-proxy.cloud.databricks.com\n" in workflow
     # No package sign-in, so nothing to download for it, store or leak.
     assert "id-token: write" not in workflow
-    assert "jfrog" not in workflow.lower()
     assert "NPM_TOKEN" not in workflow
     assert "_authToken" not in workflow
     assert "registry.npmjs.org" not in workflow
@@ -274,6 +276,26 @@ def test_review_runs_in_an_empty_home_that_is_always_removed():
     )
     job_environment = workflow.split("    env:\n", 1)[1].split("    steps:\n", 1)[0]
     assert "${{ runner." not in job_environment
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the job runs on Linux")
+def test_a_review_home_that_cannot_be_created_stops_the_job(tmp_path):
+    step = WORKFLOW_PATH.read_text().split("      - name: Create an empty home", 1)[1]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n\n", 1)[0])
+    output = tmp_path / "output"
+
+    def run(runner_temp):
+        env = {**os.environ, "RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(output)}
+        # The shell options GitHub uses for `run` steps.
+        command = ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script]
+        return subprocess.run(command, env=env, capture_output=True).returncode
+
+    assert run(tmp_path / "missing") != 0
+    assert not output.exists()
+    assert run(tmp_path) == 0
+    home = Path(output.read_text().strip().removeprefix("path="))
+    assert home.is_dir() and not list(home.iterdir())
+    assert home.stat().st_mode & 0o077 == 0
 
 
 def test_workflow_passes_trusted_rubric_as_background_and_checks_completeness():

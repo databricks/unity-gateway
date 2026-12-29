@@ -48,6 +48,7 @@ jobs:
       # Same pins as integration.yml.
       CLAUDE_VERSION: 2.1.323
       CODEX_VERSION: 0.171.0
+      PYPI_INDEX: https://pypi-proxy.cloud.databricks.com/simple
     steps:
       - name: Resolve the pull request
         id: pr
@@ -160,7 +161,7 @@ jobs:
         if: steps.gate.outputs.review == 'true'
         working-directory: .polly-omnigent
         env:
-          UV_DEFAULT_INDEX: https://pypi-proxy.cloud.databricks.com/simple
+          UV_DEFAULT_INDEX: ${{ env.PYPI_INDEX }}
           UV_PYTHON_PREFERENCE: system
         # Install the locked, hashed pins without re-resolving them.
         run: |
