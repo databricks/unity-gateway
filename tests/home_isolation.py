@@ -7,7 +7,8 @@ before any `ucode` module. Programs that a test starts inherit the same folder.
   restored over the developer's real profile.
 - A test that still reaches the real agent folders, for example through an absolute path, fails
   before it writes. This covers the test process, not the programs it starts.
-- A test that runs `sudo` or writes under `/etc` fails too: ug keeps machine-wide settings there.
+- A test that runs `sudo` or writes to machine-wide settings (`/etc`, or ug's folders in Program Files
+  and ProgramData) fails too.
   Programs that a test starts find a `sudo` on PATH that always fails. That doesn't stop one that runs
   `/usr/bin/sudo`, as ug does.
 
@@ -30,13 +31,14 @@ _LOCATIONS = (
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "COPILOT_HOME",
+    "DATABRICKS_CONFIG_FILE",
     "GENIE_HOME",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "XDG_STATE_HOME",
 )
 
-# Where ug and the agents keep settings, relative to the home folder.
+# Where ug, the agents and the Databricks CLI keep settings, relative to the home folder.
 _AGENT_FOLDERS = (
     ".agents",
     ".claude",
@@ -46,6 +48,8 @@ _AGENT_FOLDERS = (
     ".config/opencode",
     ".copilot",
     ".cursor",
+    ".databricks",
+    ".databrickscfg",
     ".gemini",
     ".genie",
     ".pi",
@@ -56,6 +60,11 @@ _AGENT_FOLDERS = (
         for name in ("Claude-3p", "Code/User", "Code - Insiders/User")
     ),
 )
+# Where ug keeps machine-wide settings on Windows: the environment variable and the folders in it.
+_WINDOWS_MACHINE_FOLDERS = {
+    "ProgramFiles": ("Claude", "ClaudeCode", "GitHubCopilot", "UnityGateway"),
+    "ProgramData": ("kilo", "OpenAI", "opencode", "UnityGateway"),
+}
 # pytest options whose value can name the live suite without running it.
 _FILTERS = ("-k", "-m", "--deselect", "--ignore", "--ignore-glob")
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
@@ -68,7 +77,7 @@ class RealHomeWrite(BaseException):
 
 
 class MachineWideWrite(BaseException):
-    """A test ran `sudo` or tried to write under `/etc`."""
+    """A test ran `sudo` or tried to write to ug's machine-wide settings."""
 
 
 def _written_paths(event: str, args: tuple) -> list[str]:
@@ -116,7 +125,17 @@ def forbid_writes_to(home: Path) -> None:
 
 
 def forbid_machine_wide_changes(environ=os.environ) -> None:
-    """Fail any `sudo` or write under `/etc`. `sudo` can work without a password."""
+    """Fail any `sudo` or write to machine-wide settings. `sudo` can work without a password."""
+    # Read now: a test can point these variables at its own folder.
+    folders = ["/etc"]
+    if os.name == "nt":
+        folders = [
+            os.path.join(environ[root], name)
+            for root, names in _WINDOWS_MACHINE_FOLDERS.items()
+            for name in names
+            if environ.get(root)
+        ]
+    prefixes = tuple(os.path.normcase(folder) + os.sep for folder in folders)
 
     def check(event: str, args: tuple) -> None:
         if event == "subprocess.Popen":
@@ -126,10 +145,12 @@ def forbid_machine_wide_changes(environ=os.environ) -> None:
                 if program and os.path.basename(os.fsdecode(program)) == "sudo":
                     raise MachineWideWrite(f"a test tried to run sudo: {command}")
         for path in _written_paths(event, args):
-            if path.startswith("/etc/"):
+            if os.path.normcase(path).startswith(prefixes):
                 raise MachineWideWrite(f"a test tried to write to {path}")
 
     sys.addaudithook(check)
+    if os.name == "nt":
+        return
     stubs = Path(tempfile.mkdtemp(prefix="ug-test-bin-"))
     atexit.register(shutil.rmtree, stubs, ignore_errors=True)
     (stubs / "sudo").write_text("#!/bin/sh\necho 'sudo is off in ug tests' >&2\nexit 1\n")
@@ -157,11 +178,14 @@ def use_temporary_home(environ=os.environ, argv=sys.argv) -> Path | None:
     local = Path(environ.get("LOCALAPPDATA") or real / "AppData" / "Local")
     roaming = Path(environ.get("APPDATA") or real / "AppData" / "Roaming")
     windows = os.name == "nt"
-    # uv finds its downloads and Python versions from these folders. Don't fetch them again.
-    uv_cache = local / "uv" / "cache" if windows else real / ".cache" / "uv"
-    uv_python = (roaming if windows else real / ".local" / "share") / "uv" / "python"
+    cache = Path(environ.get("XDG_CACHE_HOME") or real / ".cache")
+    data = Path(environ.get("XDG_DATA_HOME") or real / ".local" / "share")
+    # uv and npm find their downloads, and uv its Python versions, from these folders. Don't fetch
+    # them again.
+    uv_cache = local / "uv" / "cache" if windows else cache / "uv"
     environ.setdefault("UV_CACHE_DIR", str(uv_cache))
-    environ.setdefault("UV_PYTHON_INSTALL_DIR", str(uv_python))
+    environ.setdefault("UV_PYTHON_INSTALL_DIR", str((roaming if windows else data) / "uv/python"))
+    environ.setdefault("NPM_CONFIG_CACHE", str(local / "npm-cache" if windows else real / ".npm"))
     if (npmrc := real / ".npmrc").is_file():
         # It can name the only registry this machine reaches.
         environ.setdefault("NPM_CONFIG_USERCONFIG", str(npmrc))
@@ -181,15 +205,17 @@ _REAL_HOME = Path(os.environ.setdefault("UG_TEST_REAL_HOME", str(Path.home())))
 HOME = use_temporary_home()
 if HOME is not None:
     forbid_writes_to(_REAL_HOME)
-    if os.name != "nt":
-        forbid_machine_wide_changes()
+    forbid_machine_wide_changes()
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_teardown():
     """Empty the temporary home once the test and its fixtures are done."""
     yield
-    for child in HOME.iterdir() if HOME is not None else ():
+    if HOME is None:
+        return
+    HOME.mkdir(exist_ok=True)  # The test can have deleted it.
+    for child in HOME.iterdir():
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(child, ignore_errors=True)
         else:
