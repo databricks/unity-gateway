@@ -2311,7 +2311,7 @@ class TestListProviderServiceModels:
             None,
         )
 
-    def test_every_api_reports_a_failure_only_when_neither_listing_works(self, monkeypatch):
+    def test_every_api_reports_each_listing_that_fails(self, monkeypatch):
         codex = {"result": ([], "HTTP 503 Service Unavailable")}
         monkeypatch.setattr(
             db_mod, "list_anthropic_provider_models", lambda *a: ([], "HTTP 403 Forbidden")
@@ -2325,10 +2325,13 @@ class TestListProviderServiceModels:
         assert "HTTP 403" in reason
         assert "HTTP 503" in reason
 
+        # One listing failing keeps the other's models and still says which ones are missing.
         codex["result"] = (["deepseek.v3.2"], None)
-        assert db_mod.list_provider_service_models(
+        ids, reason = db_mod.list_provider_service_models(
             WS, "token", "main.a.b", "amazon_bedrock", every_api=True
-        ) == (["deepseek.v3.2"], None)
+        )
+        assert ids == ["deepseek.v3.2"]
+        assert reason == "Claude listing: HTTP 403 Forbidden"
 
     def test_reports_a_codex_listing_failure(self, monkeypatch):
         monkeypatch.setattr(

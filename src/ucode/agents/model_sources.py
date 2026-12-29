@@ -4,6 +4,7 @@ from collections.abc import Callable
 
 from ucode.agents.copilot import SYSTEM_AI_PREFIX, build_copilot_catalog
 from ucode.databricks import (
+    EVERY_API_PROVIDER_LISTING_TOOLS,
     get_model_provider_service,
     is_agent_model,
     list_anthropic_provider_models,
@@ -77,7 +78,7 @@ def _expand_wildcard_source(
             token,
             source_name,
             service.get("provider_type", ""),
-            every_api=tool in ("copilot", "vscode"),
+            every_api=tool in EVERY_API_PROVIDER_LISTING_TOOLS,
         )
     return [
         target if target.startswith(f"{source_name}.") else f"{source_name}.{target}"
@@ -109,6 +110,8 @@ def resolve_model_sources(
                 targets, reason = [], str(exc)
             if targets:
                 live[source] = list(targets)
+                if reason:
+                    print_warning(f"Some models of {source} may be missing: {reason}.")
             else:
                 detail = f" ({reason})" if reason else ""
                 prefix = f"Could not expand managed model source {source}{detail}; "

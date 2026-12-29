@@ -76,6 +76,7 @@ from ucode.databricks import (
     ANTHROPIC_FAMILIES,
     ANTHROPIC_PROVIDER_TYPE,
     BEDROCK_PROVIDER_TYPES,
+    EVERY_API_PROVIDER_LISTING_TOOLS,
     MICROSOFT_FOUNDRY_PROVIDER_TYPE,
     AnthropicModelCatalog,
     ModelServiceEntry,
@@ -640,9 +641,13 @@ def provider_service_catalog(
         managed_default = state.get("copilot_default_model")
         start = start or (managed_default if isinstance(managed_default, str) else None)
         listed, reason = list_provider_service_models(
-            workspace, token, service_name, provider_type, every_api=True
+            workspace,
+            token,
+            service_name,
+            provider_type,
+            every_api=tool in EVERY_API_PROVIDER_LISTING_TOOLS,
         )
-        if reason and not start:
+        if reason and not start and not listed:
             raise RuntimeError(
                 f"Could not list the models of '{service_name}': {reason}."
                 + (
@@ -652,7 +657,11 @@ def provider_service_catalog(
                 )
             )
         if reason:
-            print_warning(f"Could not list the models of {service_name}: {reason}.")
+            print_warning(
+                f"Some models of {service_name} may be missing: {reason}."
+                if listed
+                else f"Could not list the models of {service_name}: {reason}."
+            )
         if start:
             named.append(start)
     api_types = service.get("target_api_types") or {}

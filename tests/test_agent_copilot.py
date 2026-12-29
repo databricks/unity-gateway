@@ -117,6 +117,28 @@ class TestClassifyCopilotModel:
 
 
 class TestBuildCopilotCatalog:
+    def test_a_provider_wildcard_with_a_partial_listing_warns(self, monkeypatch, capsys):
+        bedrock = "main.default.bedrock"
+        monkeypatch.setattr(
+            model_sources,
+            "get_model_provider_service",
+            lambda name, workspace, token: ({"provider_type": "amazon_bedrock"}, None),
+        )
+        seen = {}
+
+        def listing(workspace, token, name, provider, *, every_api=False):
+            seen["every_api"] = every_api
+            return ["deepseek.v3.2"], "Claude listing: HTTP 403 Forbidden"
+
+        monkeypatch.setattr(model_sources, "list_provider_service_models", listing)
+
+        models, _ = model_sources.resolve_model_sources([f"{bedrock}.*"], "copilot", WS, "token")
+
+        assert models == [f"{bedrock}.deepseek.v3.2"]
+        assert seen["every_api"] is True
+        out = " ".join(capsys.readouterr().out.split())
+        assert "may be missing: Claude listing: HTTP 403 Forbidden" in out
+
     def test_provider_wildcards_reach_the_registry_with_qualified_ids(self, monkeypatch):
         services = {
             "main.default.lilly-personal-anthropic": (
@@ -905,6 +927,30 @@ class TestProviderCatalog:
             ("deepseek.v3.2", "completions"),
         ]
         assert copilot.resolve_copilot_model("deepseek.v3.2", models).wire == "completions"
+
+    def test_a_partly_failed_listing_keeps_its_models_and_warns(self, monkeypatch, capsys):
+        _stub_provider_service(
+            monkeypatch,
+            {"provider_type": "amazon_bedrock", "targets": [], "allow_all_targets": True},
+            listed=["deepseek.v3.2"],
+            listing_error="Claude listing: HTTP 403 Forbidden",
+        )
+
+        models = copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+
+        assert [m.id for m in models] == ["deepseek.v3.2"]
+        out = " ".join(capsys.readouterr().out.split())
+        assert "may be missing: Claude listing: HTTP 403 Forbidden" in out
+
+    def test_a_failed_listing_without_a_model_asks_for_one(self, monkeypatch):
+        _stub_provider_service(
+            monkeypatch,
+            {"provider_type": "amazon_bedrock", "targets": [], "allow_all_targets": True},
+            listing_error="HTTP 503 Service Unavailable",
+        )
+
+        with pytest.raises(RuntimeError, match="Could not list the models.*--model"):
+            copilot.provider_service_catalog({"workspace": WS}, MPS, None)
 
     def test_a_requested_model_the_service_cant_serve_gives_the_services_reason(self, monkeypatch):
         _stub_provider_service(

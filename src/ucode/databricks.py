@@ -5788,6 +5788,11 @@ def list_codex_schema_models(
     return _codex_listing(workspace, token, CodexCatalogSource.PARENT_SCHEMA, schema)
 
 
+# Agents whose providers speak both the Anthropic and the OpenAI APIs, so they list every model
+# of a Bedrock service rather than one API's.
+EVERY_API_PROVIDER_LISTING_TOOLS = frozenset({"copilot", "vscode"})
+
+
 def list_provider_service_models(
     workspace: str,
     token: str,
@@ -5801,15 +5806,20 @@ def list_provider_service_models(
 
     Anthropic-API providers use the Anthropic catalog; other providers use the Codex catalog. A
     Bedrock service's Anthropic catalog has only its Claude models, and its Codex catalog the
-    others, so ``every_api``, for an agent that speaks both APIs, lists both. Then a failure is
-    reported only when neither listing worked.
+    others, so ``every_api``, for an agent that speaks both APIs, lists both. If one of them
+    fails, its reason comes back with the other's models, so callers can warn that some are
+    missing.
     """
 
     if every_api and provider_type in BEDROCK_PROVIDER_TYPES:
         claude, claude_reason = list_anthropic_provider_models(workspace, token, service_name)
         others, others_reason = list_codex_provider_models(workspace, token, service_name)
-        failed = claude_reason is not None and others_reason is not None
-        return [*claude, *others], f"{claude_reason}; {others_reason}" if failed else None
+        reasons = [
+            f"{api} listing: {reason}"
+            for api, reason in (("Claude", claude_reason), ("other models'", others_reason))
+            if reason is not None
+        ]
+        return [*claude, *others], "; ".join(reasons) or None
     if provider_type in ANTHROPIC_API_PROVIDER_TYPES:
         return list_anthropic_provider_models(workspace, token, service_name)
     return list_codex_provider_models(workspace, token, service_name)
