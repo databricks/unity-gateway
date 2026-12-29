@@ -33,6 +33,9 @@ The exact saved-settings comparison runs again after chat isolation, and this
 journey disables pytest's functional rerun rather than replaying native prompts.
 Thread lookup uses the first session metadata in each rollout, so parent history
 copied into a native child fork cannot satisfy a lookup for the live parent.
+Chat isolation navigates with the pinned app's visible Back/Forward buttons;
+tab switching is a separate UI action. Each status check still requires a new
+completed receipt from the expected native thread and its unchanged routing state.
 The current pinned V2 runtime supplies protected child assignments. Component
 checks preserve those messages while stamping bound child-state metadata, but
 the router still requires readable assignment text and never routes from a task

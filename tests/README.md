@@ -37,6 +37,8 @@ chat isolation can still run. Exact saved settings are checked before and after
 chat isolation. Every failed check fails the run. Incomplete tasks
 and command receipts still stop immediately; missing history IDs fail their check
 and cannot count as a completed detail lookup.
+Chat isolation uses Desktop's visible Back/Forward buttons and requires fresh
+status receipts from the original thread and the independent chat.
 Task UI/completion failures reread the native rollouts at failure time. Bounded
 public parent/child results and delegation status metadata exclude prompts,
 reasoning, developer context, tool arguments and raw tool outputs. Inherited

@@ -524,9 +524,9 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace, subtes
         other_root = root_id_for_answer(session, other_answer)
         assert other_root != root
         command("$smart-router status", thread_id=other_root, state=True)
-        shortcut("tab", "control down, shift down")
+        app.click("AXButton", "Back")
         command("$smart-router status", state=False)
-        shortcut("tab", "control down")
+        app.click("AXButton", "Forward")
         command("$smart-router status", thread_id=other_root, state=True)
         session.record("agent-sessions.json", agent_sessions(session, "codex"))
         with subtests.test(check="settings-after-isolation"):
