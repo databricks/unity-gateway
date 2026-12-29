@@ -18,6 +18,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from questionary.prompts.common import InquirerControl
 from rich.console import Console
+from rich.text import Text
 
 from ucode import ui as ui_mod
 from ucode.ui import (
@@ -101,7 +102,18 @@ class TestSpinner:
         assert output.getvalue() == "operation output"
 
 
-class TestMessagesWithStrayMarkup:
+class TestMessagesWithBrackets:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "HTTP 500 [/x]",
+            "HTTP 500 [/]",
+            "HTTP 400 [invalid_request]",
+            "field [red] is unknown",
+            "[default] profile, [link] and [code=400]",
+            "[tag]x[/tag]",
+        ],
+    )
     @pytest.mark.parametrize(
         "show",
         [
@@ -120,16 +132,38 @@ class TestMessagesWithStrayMarkup:
             lambda text: ui_mod.print_panel(text, ["body"]),
         ],
     )
-    def test_error_text_rich_cannot_parse_is_printed_as_it_is(self, capsys, show):
-        show("HTTP 500 [/x]")
+    def test_brackets_in_error_text_are_printed_as_they_are(self, capsys, show, text):
+        show(text)
 
         captured = capsys.readouterr()
-        assert "HTTP 500 [/x]" in captured.out + captured.err
+        assert text in captured.out + captured.err
 
     def test_valid_markup_still_renders(self, capsys):
         ui_mod.print_warning("run [bold]ug configure[/bold]")
 
         assert capsys.readouterr().out == "! run ug configure\n"
+
+    @pytest.mark.parametrize(
+        ("text", "shown", "styled"),
+        [
+            ("[bold cyan]a[/bold cyan] [invalid_request]", "a [invalid_request]", ["a"]),
+            ("[bold]a [dim]b[/] c[/bold] [/x]", "a b c [/x]", ["a b c", "b"]),
+            ("[link=https://example.com]docs[/link]", "docs", ["docs"]),
+            (ui_mod.kv_line("Reason", "[x]"), "Reason: [x]", ["Reason:", "[x]"]),
+        ],
+    )
+    def test_formatting_is_kept_next_to_error_text(self, text, shown, styled):
+        rendered = Text.from_markup(ui_mod.printable(text))
+
+        assert rendered.plain == shown
+        assert sorted(shown[s.start : s.end] for s in rendered.spans) == sorted(styled)
+
+    def test_one_bad_line_does_not_unformat_the_rest_of_a_panel(self, capsys):
+        ui_mod.print_panel("Title", [ui_mod.kv_line("Key", "value"), "HTTP 500 [/x]"])
+
+        out = capsys.readouterr().out
+        assert "Key: value" in out
+        assert "HTTP 500 [/x]" in out
 
 
 class TestPrintSuccess:

@@ -402,13 +402,14 @@ class TestDoctorFlow:
             doctor()
         prompt.assert_not_called()
 
-    def test_check_detail_with_a_stray_closing_tag_is_printed(self, capsys):
-        # The detail is server or exception text; a `[/x]` in it used to raise MarkupError.
-        check = Check("thing", "ok", "HTTP 500 [/x]", None)
+    def test_check_detail_is_printed_as_it_is(self, capsys):
+        # The detail is server or exception text, so nothing in it is formatting.
+        detail = "HTTP 400 [invalid_request] [bold]x[/bold] [/x]"
+        check = Check("thing", "ok", detail, None)
         with self._only([check]):
             rc = doctor()
         assert rc == 0
-        assert "HTTP 500 [/x]" in capsys.readouterr().out
+        assert detail in capsys.readouterr().out
 
 
 class TestLegacyEncodingOutput:

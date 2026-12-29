@@ -6143,7 +6143,7 @@ class TestDiscoverySkipsPermissionErrors:
         assert "network down" in out
 
     def test_discover_mcp_source_skips_error_text_with_a_stray_closing_tag(self, capsys):
-        # Rich raised MarkupError on the `[/x]` here, so the skip warning ended discovery.
+        # Brackets in one source's error must not end discovery of the others.
         def boom():
             raise RuntimeError("HTTP 500 [/x]")
 

@@ -6908,7 +6908,7 @@ class TestInstallAiTools:
     def test_failure_text_with_a_stray_closing_tag_is_shown_and_non_fatal(
         self, monkeypatch, capsys
     ):
-        # The CLI's `[/x]` used to make the warning raise MarkupError instead of showing it.
+        # Brackets in the CLI's error must not turn a warning into a failed install.
         err = subprocess.CalledProcessError(1, "databricks")
         err.stderr = "HTTP 500 [/x]"
         self._capture_run(monkeypatch, raises=err)

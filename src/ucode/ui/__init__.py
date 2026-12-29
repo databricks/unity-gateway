@@ -19,11 +19,11 @@ from prompt_toolkit.layout.dimension import Dimension
 from questionary.constants import INDICATOR_SELECTED, INDICATOR_UNSELECTED
 from questionary.prompts.common import InquirerControl
 from rich.console import Console
-from rich.errors import MarkupError
-from rich.markup import escape
-from rich.markup import render as render_markup
+from rich.errors import StyleSyntaxError
+from rich.markup import RE_TAGS, escape
 from rich.panel import Panel
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn
+from rich.style import Style
 
 from ucode import metrics
 from ucode.ui.interactive_picker import _BACK as _BACK
@@ -145,17 +145,42 @@ def is_low_verbosity() -> bool:
     return _verbosity == "low"
 
 
-def printable(text: str) -> str:
-    """`text` as it is when Rich can render its markup, otherwise escaped.
-
-    Messages often include a server's or an exception's text. A stray closing tag there, such as
-    ``[/x]``, makes Rich raise, which would end the command that was only reporting a problem.
-    """
+def _is_style(tag: str) -> bool:
+    if tag.startswith("link="):
+        return True
     try:
-        render_markup(text)
-    except MarkupError:
-        return escape(text)
-    return text
+        Style.parse(tag)
+    except StyleSyntaxError:
+        return False
+    return True
+
+
+def printable(text: str) -> str:
+    """`text` with its formatting kept and every other bracketed word shown as it is.
+
+    Messages often include a server's or an exception's text. Rich raises on ``[/x]`` there and
+    drops ``[invalid_request]``, so only a real style that is also closed counts as formatting.
+    """
+    formatting: set[int] = set()
+    opened: list[tuple[int, str]] = []
+    for match in RE_TAGS.finditer(text):
+        _, backslashes, tag = match.groups()
+        if len(backslashes) % 2:  # The caller already escaped it.
+            formatting.add(match.start())
+        elif not tag.startswith("/"):
+            if _is_style(tag):
+                opened.append((match.start(), Style.normalize(tag.partition("=")[0])))
+        else:
+            closes = tag[1:].strip() and Style.normalize(tag[1:].strip())
+            for index in range(len(opened) - 1, -1, -1):
+                start, style = opened[index]
+                if closes in ("", style):
+                    formatting.update((start, match.start()))
+                    del opened[index]
+                    break
+    return RE_TAGS.sub(
+        lambda match: match[0] if match.start() in formatting else escape(match[0]), text
+    )
 
 
 def print_section(title: str) -> None:
@@ -200,7 +225,12 @@ def print_panel(title: str, lines: list[str]) -> None:
         return
     console.print()
     console.print(
-        Panel(printable("\n".join(lines)), title=printable(title), style="blue", expand=False)
+        Panel(
+            "\n".join(printable(line) for line in lines),
+            title=printable(title),
+            style="blue",
+            expand=False,
+        )
     )
 
 
