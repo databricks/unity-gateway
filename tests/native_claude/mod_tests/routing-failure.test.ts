@@ -23,7 +23,7 @@ function toolHook(revision = incident.fail_closed_revision, controls?: any, wait
 }
 
 test('mod constants match the incident fixture', () => {
-  expect(routingModule.FAIL_CLOSED_REVISION).toBe(incident.fail_closed_revision); expect(routingModule.EMPTY_CATALOG_SKIP).toBe(incident.empty_catalog_skip);
+  expect(routingModule.FAIL_CLOSED_REVISION).toBe(incident.fail_closed_revision);
   expect(routingModule.ROUTER_SPAWN_FAILURE_REASON).toBe(incident.router_reason); expect(routingModule.REVIEW_ROUTER_FAILURE_REASON).toBe(incident.reviewer_reason);
 });
 
@@ -45,7 +45,14 @@ test('an on-time route is kept despite a router warning', async () => {
   await spawn(engine, { tool_use_id: 'warning-pick', parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } },
     async (input: any) => { child = input; return { agentId: 'child-1' }; });
   expect(child.model).toBe('sonnet');
-  expect((await hook(engine, { tool: 'Agent', prompt: 'inspect' }, async () => ({ result: 'launched' }))).deny).toBe(incident.router_reason);
+});
+
+test('an on-time pick without a tool_use_id keeps the original settings', async () => {
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' }) },
+  };
+  expect(await toolHook()(engine, { tool: 'Agent', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ result: 'launched' });
 });
 
 for (const [input, reason] of [

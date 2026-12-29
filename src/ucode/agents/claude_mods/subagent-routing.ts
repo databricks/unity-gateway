@@ -147,7 +147,6 @@ const ROUTE_WINDOW_MS = SPAWN_ROUTE_BUDGET_MS / 2
 // Shared log text and warning line for a call that falls back.
 const FALLBACK_LOG = 'Smart Router could not route this subagent; using its original settings.'
 export const FAIL_CLOSED_REVISION = 'subagent_orch_v0_router_policies_v2_fail_closed'
-export const EMPTY_CATALOG_SKIP = 'empty_catalog'
 export const ROUTER_SPAWN_FAILURE_REASON = 'Smart Router could not select a model for this agent; handle the task directly instead.'
 export const REVIEW_ROUTER_FAILURE_REASON = "Smart Router could not select a reviewer; the fallback would use this session's root model. Review the task in this session."
 const DENIED_LOG = 'Smart Router could not route this subagent; the spawn was denied.'
@@ -687,6 +686,19 @@ export function servingRootModel(selected: string, auto?: AutoPicker): string | 
   return selected.startsWith('ug-auto-') ? null : selected
 }
 
+// The only runtime calls the session-controls reader makes, so both route paths read controls alike.
+export function sessionControlsIo($: any) {
+  return {
+    env: { get: (name: string) => {
+      if (name === 'UCODE_SESSION_ENV_FILE') return $.env.get('UCODE_SESSION_ENV_FILE')
+      if (name === 'UCODE_SESSION_CONTROLS_DIR') return $.env.get('UCODE_SESSION_CONTROLS_DIR')
+      throw new Error('Unsupported session control environment key')
+    } },
+    fs: { read: (path: string) => $.fs.read(path) },
+    session: { id: () => $.session.id() },
+  }
+}
+
 // The harness surface routeCall needs, narrowed from the runtime's $. `$` stays
 // `any`: Claude Code does not export the runtime handle's type for mods.
 export function routeIo($: any, readControls?: (io: any) => Promise<Record<string, string | undefined>>) {
@@ -702,15 +714,7 @@ export function routeIo($: any, readControls?: (io: any) => Promise<Record<strin
     }),
     routingEnabled: async () => isRoutingEnabled(await environment()),
     sessionRoutingEnabled: () => readControls ? sessionRoutingEnabled({
-      controls: () => readControls({
-        env: { get: (name: string) => {
-          if (name === 'UCODE_SESSION_ENV_FILE') return $.env.get('UCODE_SESSION_ENV_FILE')
-          if (name === 'UCODE_SESSION_CONTROLS_DIR') return $.env.get('UCODE_SESSION_CONTROLS_DIR')
-          throw new Error('Unsupported session control environment key')
-        } },
-        fs: { read: (path: string) => $.fs.read(path) },
-        session: { id: () => $.session.id() },
-      }),
+      controls: () => readControls(sessionControlsIo($)),
       environment,
     }) : environment().then(isRoutingEnabled),
     process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
@@ -871,9 +875,10 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     try { parsedValue = result.stdout.trim() ? JSON.parse(result.stdout) : undefined }
     catch (error) { if (!nestedForkOrResume) throw error }
     // A nested fork/resume keeps its inherited model; only a refusal applies to it.
-    const parsed = nestedForkOrResume ? refusalOnly(parsedValue)
-      : guarded && parsedValue && typeof parsedValue === 'object' && !Array.isArray(parsedValue)
-        && Object.keys(parsedValue).length === 0 ? undefined : parsedValue
+    // A guarded call reads an empty `{}` reply as a failed route.
+    const emptyGuardedReply = guarded && parsedValue && typeof parsedValue === 'object' && !Array.isArray(parsedValue)
+      && Object.keys(parsedValue).length === 0
+    const parsed = nestedForkOrResume ? refusalOnly(parsedValue) : emptyGuardedReply ? undefined : parsedValue
     const routerRefusal = typeof parsed?.deny === 'string' && Boolean(parsed.deny)
     const routerWarning = ROUTER_WARNING.test(result.stderr)
     const disposition = classifyRoute(parsed, late, routerWarning, guarded)
@@ -903,9 +908,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     if (guarded && route) {
       if (tool_use_id) records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId))
       else {
-        refusal = routeFailureReason(input)
+        // No record can carry a pick without a tool_use_id, so the spawn keeps its original settings.
         route = undefined
-        failureNotice = true
+        $.ui.log(FALLBACK_LOG)
       }
     }
   } catch {

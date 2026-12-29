@@ -29,7 +29,7 @@ from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.databricks import AnthropicModelCatalog
-from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env, v2
+from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env
 from ucode.smart_routing.v2 import (
     CLAUDE_SAVINGS_OPTION_DEFAULTS,
     _claude_mod_launch_options,
@@ -188,7 +188,6 @@ def _routing_failure_fixture(_tmp_path, test_path, _monkeypatch):
     wave = {key: incident[key] for key in ("wave_one_transcript", "wave_one_routes")}
     wave["reviewer_reason"] = orchestrator.REVIEW_ROUTER_FAILURE_REASON
     wave["router_reason"] = orchestrator.ROUTER_SPAWN_FAILURE_REASON
-    wave["empty_catalog_skip"] = v2.EMPTY_CATALOG_SKIP
     wave["fail_closed_revision"] = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
     (test_path.parent / "routing-failure-fixture.ts").write_text(
         "export const incident = " + json.dumps(wave) + ";\n"

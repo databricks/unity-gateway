@@ -14,7 +14,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { endSubagentRoutingTurn, promoteBriefRetry, readRoutingEnvironment, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel, sessionRoutingEnabled } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, promoteBriefRetry, readRoutingEnvironment, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel, sessionControlsIo, sessionRoutingEnabled } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -851,15 +851,7 @@ export function streamRouteIo($: any) {
     }),
     routingEnabled: async () => isRoutingEnabled(await environment()),
     sessionRoutingEnabled: () => sessionRoutingEnabled({
-      controls: () => readSessionControls({
-        env: {get: (name: string) => {
-          if (name === 'UCODE_SESSION_ENV_FILE') return $.env.get('UCODE_SESSION_ENV_FILE');
-          if (name === 'UCODE_SESSION_CONTROLS_DIR') return $.env.get('UCODE_SESSION_CONTROLS_DIR');
-          throw new Error('Unsupported session control environment key');
-        }},
-        fs: {read: (path: string) => $.fs.read(path)},
-        session: {id: () => $.session.id()},
-      } as EngineInterface),
+      controls: () => readSessionControls(sessionControlsIo($) as EngineInterface),
       environment,
     }),
     process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
