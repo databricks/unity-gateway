@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
+from utils import model_names
 from utils.desktop import desktop_config_library
 from utils.evidence import fresh_id
 from utils.harness import UserSession
@@ -71,6 +72,13 @@ def pytest_collection_modifyitems(config, items):
 # Under UG_LIVE_SHARD, the marker filter (and --deselect) still runs after this conftest, so the
 # observer records those drops per file for the coverage proof.
 _live_shard_state: dict = {}
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    model_names.hide_in_report(report)
+    return report
 
 
 def pytest_deselected(items):
