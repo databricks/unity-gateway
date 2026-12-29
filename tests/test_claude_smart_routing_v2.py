@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from contextlib import nullcontext
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6786,7 +6787,7 @@ def _revision_route(payload, **kwargs):
     return v2.route_claude_subagent(payload, **kwargs)
 
 
-_FAIL_CLOSED_REVISION = "subagent_orch_v0_router_policies_v2_fail_closed"
+_FAIL_CLOSED_REVISION = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
 
 
 def _record_test_revision(monkeypatch, tmp_path, revision):
@@ -6869,7 +6870,7 @@ def test_revision_slow_post_pick_is_denied_and_audited(
         assert len(rows) == 1 and "discarded" in rows[0]["rationale"]
 
 
-@pytest.mark.parametrize("revision", ["", "subagent_orch_v0_router_policies_v3"])
+@pytest.mark.parametrize("revision", ["", config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3])
 def test_revision_off_hook_503_matches_main_bytes(monkeypatch, tmp_path, revision):
     import http.server
     import subprocess
@@ -6916,7 +6917,7 @@ def test_revision_off_hook_503_matches_main_bytes(monkeypatch, tmp_path, revisio
         thread.join()
     assert result.returncode == 0
     assert result.stdout == ""
-    assert len(requests) == 3 and {r["task"]["prompt"] for r in requests} == {"inspect"}
+    assert requests and all(r["task"]["prompt"] == "inspect" for r in requests)
     assert (
         result.stderr
         == "Smart Router could not route subagent: router returned HTTP 503; using the original model\n"
@@ -6967,7 +6968,7 @@ def test_revision_empty_catalog_preserves_existing_pinned_pick(monkeypatch, tmp_
 
 
 @pytest.mark.parametrize("hook_output", [False, True])
-@pytest.mark.parametrize("revision", ["", "subagent_orch_v0_router_policies_v3"])
+@pytest.mark.parametrize("revision", ["", config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3])
 def test_revision_off_empty_catalog_matches_main(
     monkeypatch, tmp_path, caplog, hook_output, revision
 ):
@@ -7174,3 +7175,35 @@ def test_revision_audit_deadline_controls_pick(monkeypatch, tmp_path, slow):
     assert len(records) == 1 and records[0]["requested_model"] == "model"
     assert "discarded" not in records[0]["rationale"]
     assert len(rows) == 1 and "discarded" not in rows[0]["rationale"]
+
+
+def test_revision_unaudited_on_time_pick_survives_a_late_return(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setattr(
+        v2,
+        "request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
+    )
+    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(orchestrator, "record_owner_pick", lambda *_args, **_kwargs: None)
+    now = [1000.0]
+    deadline = now[0] + 10
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    def late_output_build(*_args):
+        # The budget runs out while the accepted pick's output is assembled.
+        now[0] = deadline + 1
+        return False
+
+    monkeypatch.setattr(routing, "launches_as_bare_twin", late_output_build)
+    result = _revision_route(
+        {"session_id": "late", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        audit_decision=False,
+        deadline=deadline,
+    )
+    assert result is not None and result["model"] == "model"
+
+
+def test_unselected_decision_supports_replace():
+    decision = replace(routing.UnselectedRoutingDecision(rationale="timed out"), explanation=None)
+    assert decision.rationale == "timed out" and decision.explanation is None

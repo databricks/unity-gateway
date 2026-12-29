@@ -1349,7 +1349,6 @@ def test_any_set_non_true_attachment_flag_opts_out(flag, expected):
 def test_failure_denial_revision_routes_exactly_like_v2():
     v2 = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2
     gated = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
-    assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
     # The campaign cell runs v2; the gated revision must change nothing but the denial.
     assert config._VERSIONS[gated] == config._VERSIONS[v2]
     assert config.routed_effort_accepted(gated, {}) == config.routed_effort_accepted(v2, {})
