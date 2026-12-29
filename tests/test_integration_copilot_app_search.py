@@ -25,10 +25,6 @@ class SearchWindow:
             assert kind == "entry"
             assert name == r"^Search models$"
 
-    def key(self, *keys):
-        # The original Ctrl+A recovery can leave a partial value selected incorrectly.
-        assert keys == ("Control+A",)
-
     def type_text(self, text):
         self.types += 1
         self.value += ("H" if self.duplicate and self.types == 1 else "") + text

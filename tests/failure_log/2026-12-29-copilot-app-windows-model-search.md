@@ -1,7 +1,7 @@
 - date: 2026-12-29
 - test: `tests/integration/test_ug_copilot_app.py::test_ug_configure_copilot_app_adds_databricks_models`
 - kind: pending investigation
-- PR: pending
+- PR: #2762
 
 Windows run 52506904866 failed after revert because the model search contained `HHaiku`
 instead of `Haiku`, including after its existing Ctrl+A retry. The reason the input was
