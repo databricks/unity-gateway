@@ -2574,6 +2574,7 @@ def test_off_uses_native_session_control_writer(native_binary, tmp_path, mode, s
     [
         config.DEFAULT_ENABLED_VERSION,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
+        "subagent_orch_v0_router_policies_v3_compact_root_v1",
     ],
 )
 def test_root_menu_and_routed_spawn_at_native_messages_boundary(
@@ -2589,6 +2590,10 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost",
     }
+    summaries_off = revision.endswith("compact_root_v1")
+    if summaries_off:
+        env["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] = "1"
+    assert config.known_revision(revision)
     controls = tmp_path / "controls"
     controls.mkdir()
     session_env.start_session(env, directory=controls)
@@ -2608,6 +2613,7 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
     route_command.append("route-subagent-mod")
     routes = []
     received = []
+    headers = []
 
     def route(request):
         routes.append(request)
@@ -2645,7 +2651,7 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
         return {"content": content, "usage": {"input_tokens": 7, "output_tokens": 2}}
 
     with (
-        messages_api(reply, route=route) as (api, requests),
+        messages_api(reply, route=route, headers=headers) as (api, requests),
         Session(
             native_binary,
             tmp_path / "run",
@@ -2708,3 +2714,10 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
     assert decision["kind"] == "subagent" and decision["selected_model"] == selected
     assert any(route["task"]["prompt"] == "Return child result." for route in routes)
     assert any(request["model"] == selected for request in requests[1:])
+    if summaries_off:
+        assert not any(
+            header.get("x-claude-code-request-class") == "auxiliary"
+            and "Describe your most recent action in 3-5 words"
+            in json.dumps(request["messages"][-1:])
+            for header, request in zip(headers, requests, strict=True)
+        )

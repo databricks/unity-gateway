@@ -43,6 +43,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
 from ucode.smart_routing.claude_routing import is_queued_peer_prompt, is_spawn_agent_tool
 from ucode.smart_routing.config import (
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
     first_prompt_routing_enabled,
     prompt_route_selected,
     resolve_environment,
@@ -595,7 +596,10 @@ def _without_frontmatter(text: str) -> str:
 
 
 def claude_agent_description(revision: str) -> str:
-    if revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0:
+    if revision in (
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
+    ):
         return CLAUDE_COMPACT_AGENT_DESCRIPTION
     return CLAUDE_AGENT_DESCRIPTION
 

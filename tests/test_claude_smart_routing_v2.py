@@ -2498,13 +2498,18 @@ class TestV2Launch:
             ),
         )
         hook_commands = []
+        launch_settings = []
 
         def record_hook(argv):
             if on_handoff is not None:
                 on_handoff()
             generated = Path(argv[argv.index("--settings") + 1])
             settings = json.loads(generated.read_text())
-            hook_commands.append(settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"])
+            launch_settings.append(settings)
+            if "UserPromptSubmit" in settings.get("hooks", {}):
+                hook_commands.append(
+                    settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+                )
 
         def fake_run(argv, **_kwargs):
             record_hook(argv)
@@ -2523,10 +2528,47 @@ class TestV2Launch:
         monkeypatch.setattr(v2.subprocess_cross_os, "popen", fake_popen)
         return {
             "hook_commands": hook_commands,
+            "launch_settings": launch_settings,
             "state": state,
             "user_settings": user_settings,
             "refresh_prices": refresh_prices,
         }
+
+    @pytest.mark.parametrize(
+        ("revision", "expected"),
+        [
+            (
+                revision,
+                "1" if revision == "subagent_orch_v0_router_policies_v3_compact_root_v1" else None,
+            )
+            for revision in config._VERSIONS
+        ],
+    )
+    def test_progress_summary_opt_in_is_launch_scoped(
+        self, tmp_path, monkeypatch, revision, expected
+    ):
+        flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+        monkeypatch.delenv(flag, raising=False)
+        harness = self._v2_launch_harness(tmp_path, monkeypatch, revision=revision)
+        with config.version_scope():
+            previous = config.apply_config(agent=AGENT_CLAUDE)
+            try:
+                with pytest.raises(SystemExit):
+                    v2.launch_claude(
+                        harness["state"],
+                        [],
+                        binary="claude",
+                        user_settings_path=harness["user_settings"],
+                        launch_model=None,
+                        compose_settings=claude._compose_v2_settings,
+                        launch_model_args=claude._launch_model_args,
+                        model_name=claude._maybe_add_1m_suffix,
+                    )
+            finally:
+                v2.restore_smart_routing_env(previous)
+        launch_env = harness["launch_settings"][0]["env"]
+        assert launch_env.get(flag) == expected
+        assert flag not in os.environ
 
     @requires_pty
     @pytest.mark.parametrize(

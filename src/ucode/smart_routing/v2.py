@@ -118,6 +118,7 @@ from ucode.smart_routing.codex_hooks import (
 )
 from ucode.smart_routing.config import (
     CODEX_AUTO_VERSIONS,
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
     apply_config,
     apply_enabled_version,
     auto_mode_enabled,
@@ -2117,6 +2118,8 @@ def launch_claude(
     env = settings.setdefault("env", {})
     if not isinstance(env, dict):
         raise RuntimeError("Claude settings 'env' must be an object for smart routing.")
+    if selected_version() == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1:
+        env["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] = "1"
     env.pop("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", None)
     env[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] = "1" if auto_mode_enabled() else "0"
     env[ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR] = (
