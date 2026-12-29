@@ -12,7 +12,10 @@ from ucode import launcher
 
 
 class TestExecOrSpawn:
-    @pytest.mark.parametrize(("marker", "expected"), [("null", None), (None, "1"), ("{}", "1")])
+    @pytest.mark.parametrize(
+        ("marker", "expected"),
+        [("null", None), (None, "1"), ("{}", "1"), ('"bad\\u0000value"', None)],
+    )
     def test_codex_handoff_clears_only_ug_owned_summary_flag(self, monkeypatch, marker, expected):
         flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
         owner = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"

@@ -2541,6 +2541,7 @@ class TestV2Launch:
         ("revision", "inherited", "owner", "expected"),
         [
             (None, None, None, None),
+            (config.DEFAULT_ENABLED_VERSION, None, None, None),
             (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, None, None, None),
             (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, None, None, "1"),
             (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, "0", None, "1"),
@@ -2574,12 +2575,10 @@ class TestV2Launch:
             on_handoff=lambda: handoff.append((os.environ.get(flag), os.environ.get(marker))),
         )
         with config.version_scope():
-            previous = (
-                config.apply_enabled_version(agent=AGENT_CLAUDE)
-                if revision is None
-                else config.apply_config(agent=AGENT_CLAUDE)
-            )
+            previous = config.apply_config(agent=AGENT_CLAUDE)
             try:
+                if revision is None:
+                    assert config.selected_version() == ""
                 with pytest.raises(SystemExit):
                     v2.launch_claude(
                         harness["state"],

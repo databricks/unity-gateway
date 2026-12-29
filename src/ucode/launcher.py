@@ -32,14 +32,21 @@ def restore_inherited_summary_setting() -> Iterator[None]:
     if original is not None and not isinstance(original, str):
         yield
         return
+    if original is not None:
+        # A settings value can be invalid in a process environment.
+        try:
+            if b"\x00" in os.fsencode(original):
+                original = None
+        except UnicodeEncodeError:
+            original = None
     inherited = os.environ.get(CLAUDE_SUMMARIES_FLAG)
-    os.environ.pop(CLAUDE_SUMMARIES_ORIGINAL)
-    if inherited == "1":
-        if original is None:
-            os.environ.pop(CLAUDE_SUMMARIES_FLAG, None)
-        else:
-            os.environ[CLAUDE_SUMMARIES_FLAG] = original
     try:
+        os.environ.pop(CLAUDE_SUMMARIES_ORIGINAL)
+        if inherited == "1":
+            if original is None:
+                os.environ.pop(CLAUDE_SUMMARIES_FLAG, None)
+            else:
+                os.environ[CLAUDE_SUMMARIES_FLAG] = original
         yield
     finally:
         if inherited is None:
