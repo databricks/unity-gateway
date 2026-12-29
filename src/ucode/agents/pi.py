@@ -49,7 +49,7 @@ from ucode.config_io import (
     backup_existing_file,
     deep_merge_dict,
     prepare_revert,
-    read_json_safe,
+    read_jsonc_safe,
     write_json_file,
 )
 from ucode.constants import (
@@ -324,7 +324,7 @@ def _without_ug_entries(config: dict) -> dict:
 
 
 def _has_ug_entries(path: Path) -> bool:
-    config = read_json_safe(path)
+    config = read_jsonc_safe(path)
     return _without_ug_entries(copy.deepcopy(config)) != config
 
 
@@ -337,7 +337,7 @@ def prepare_config_revert() -> None:
         prepare_revert(
             config_path,
             backup_path,
-            read=read_json_safe,
+            read=read_jsonc_safe,
             write=write_json_file,
             without_ug_entries=_without_ug_entries,
         )
@@ -386,7 +386,7 @@ def write_tool_config(
         gemini_models,
         chat_models,
     )
-    existing = read_json_safe(PI_CONFIG_PATH)
+    existing = read_jsonc_safe(PI_CONFIG_PATH)
     providers = existing.get("providers")
     if isinstance(providers, dict):
         for stale in (*PROVIDER_NAMES, *LEGACY_PROVIDER_NAMES):
@@ -407,7 +407,7 @@ def _write_settings(model_selector: str) -> None:
     if not model_id:
         return
     backup_existing_file(PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH, has_ug_entries=_has_ug_entries)
-    existing = read_json_safe(PI_SETTINGS_PATH)
+    existing = read_jsonc_safe(PI_SETTINGS_PATH)
     merged = deep_merge_dict(existing, {"defaultProvider": provider, "defaultModel": model_id})
     write_json_file(PI_SETTINGS_PATH, merged)
 
