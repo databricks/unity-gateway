@@ -146,6 +146,7 @@ for (const state of ['environment-unreadable', 'file-off-environment-unreadable'
     const engine = { ...baseEngine(),
       env: { get: async (name: string) => {
         if (name === 'UCODE_SESSION_ENV_FILE') return '/session/env.json';
+        if (name === 'UCODE_SESSION_CONTROLS_DIR') return undefined;
         if (state !== 'file-unreadable') throw new Error('environment unavailable');
         return name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : '0';
       } },

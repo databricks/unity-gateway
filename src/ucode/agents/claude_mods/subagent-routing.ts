@@ -701,8 +701,9 @@ export function routeIo($: any, readControls?: (io: any) => Promise<Record<strin
     sessionRoutingEnabled: () => readControls ? sessionRoutingEnabled({
       controls: () => readControls({
         env: { get: (name: string) => {
-          if (name !== 'UCODE_SESSION_ENV_FILE' && name !== 'UCODE_SESSION_CONTROLS_DIR') throw new Error('Unsupported session control environment key')
-          return $.env.get(name)
+          if (name === 'UCODE_SESSION_ENV_FILE') return $.env.get('UCODE_SESSION_ENV_FILE')
+          if (name === 'UCODE_SESSION_CONTROLS_DIR') return $.env.get('UCODE_SESSION_CONTROLS_DIR')
+          throw new Error('Unsupported session control environment key')
         } },
         fs: { read: (path: string) => $.fs.read(path) },
         session: { id: () => $.session.id() },
