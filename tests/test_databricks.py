@@ -2362,7 +2362,10 @@ class TestListProviderServiceModels:
         )
 
         def no_route(*a, **k):
-            raise db_mod.CodexMpsModelCatalogUnavailable("codex/v1/models is not enabled")
+            raise db_mod.CodexMpsModelCatalogUnavailable(
+                "Could not discover Codex models for main.a.b: "
+                "codex/v1/models is not enabled for this workspace"
+            )
 
         monkeypatch.setattr(db_mod, "_fetch_codex_model_catalog", no_route)
 
@@ -2373,6 +2376,48 @@ class TestListProviderServiceModels:
         ids, reason = db_mod.list_provider_service_models(WS, "token", "main.a.b", "openai")
         assert ids == []
         assert "not enabled" in reason
+
+    def test_every_api_reports_a_missing_codex_route_when_nothing_was_listed(self, monkeypatch):
+        monkeypatch.setattr(db_mod, "list_anthropic_provider_models", lambda *a: ([], None))
+
+        def no_route(*a, **k):
+            raise db_mod.CodexMpsModelCatalogUnavailable(
+                "Could not discover Codex models for main.a.b: "
+                "codex/v1/models is not enabled for this workspace"
+            )
+
+        monkeypatch.setattr(db_mod, "_fetch_codex_model_catalog", no_route)
+
+        ids, reason = db_mod.list_provider_service_models(
+            WS, "token", "main.a.b", "amazon_bedrock", every_api=True
+        )
+
+        # A service with only non-Claude models must not look empty without a reason.
+        assert ids == []
+        assert "not enabled for this workspace" in reason
+
+    def test_every_api_listings_leave_the_callers_measurement_alone(
+        self, monkeypatch, metrics_recorder
+    ):
+        from ucode import metrics
+
+        def failing_listing(*a, **k):
+            metrics.annotate(http_status_code=403)
+            return [], "HTTP 403 Forbidden"
+
+        monkeypatch.setattr(db_mod, "list_anthropic_provider_models", failing_listing)
+        monkeypatch.setattr(db_mod, "list_codex_provider_models", failing_listing)
+
+        with metrics.measure("route_validation_duration_ms", workspace=WS):
+            db_mod.list_provider_service_models(
+                WS, "token", "main.a.b", "amazon_bedrock", every_api=True
+            )
+
+        # The listings run in parallel, so their labels would race on the caller's measurement.
+        [row] = [
+            r for r in metrics_recorder.pending if r[1] == metrics.ROUTE_VALIDATION_DURATION_MS
+        ]
+        assert "http_status_code" not in row[3]
 
     def test_reports_a_codex_listing_failure(self, monkeypatch):
         monkeypatch.setattr(

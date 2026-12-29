@@ -59,8 +59,9 @@ def is_model_source_wildcard(source: str) -> bool:
     return len(parts) in (3, 4) and parts[-1] == "*" and all(p and "*" not in p for p in parts[:-1])
 
 
-def _is_claude_target(model: str) -> bool:
-    return "claude" in model.lower()
+def _is_claude_target(service: str, model: str) -> bool:
+    """Whether ``model``, a target of ``service`` with or without its prefix, is a Claude model."""
+    return "claude" in model.removeprefix(f"{service}.").lower()
 
 
 def _expand_wildcard_source(
@@ -117,11 +118,12 @@ def resolve_model_sources(
                     # Only a Bedrock service's Claude or other-model listing can fail while the
                     # other lists models, so the models listed come from the half that worked.
                     # The failed half keeps what the last configure listed for it.
-                    listed_halves = {_is_claude_target(target) for target in targets}
+                    service = source[:-2]
+                    listed_halves = {_is_claude_target(service, target) for target in targets}
                     kept = [
                         model
                         for model in (fallbacks or {}).get(source) or []
-                        if _is_claude_target(model) not in listed_halves
+                        if _is_claude_target(service, model) not in listed_halves
                     ]
                     targets = list(dict.fromkeys([*targets, *kept]))
                     print_warning(

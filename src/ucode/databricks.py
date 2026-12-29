@@ -178,6 +178,9 @@ def _anthropic_request_headers(url: str, token: str, headers: dict[str, str]) ->
     }
 
 
+_CODEX_CATALOG_ROUTE_DISABLED = "codex/v1/models is not enabled for this workspace"
+
+
 class CodexMpsModelCatalogUnavailable(RuntimeError):
     """The workspace does not expose the Codex model-catalog route."""
 
@@ -5708,7 +5711,7 @@ def _fetch_codex_model_catalog(
     )
     if reason:
         message = f"Could not discover Codex models for {identifier}: {reason}"
-        if "codex/v1/models is not enabled for this workspace" in reason.lower():
+        if _CODEX_CATALOG_ROUTE_DISABLED in reason.lower():
             raise CodexMpsModelCatalogUnavailable(message)
         raise RuntimeError(message)
     if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
@@ -5732,18 +5735,14 @@ def _codex_listing(
     token: str,
     source: CodexCatalogSource,
     identifier: str,
-    *,
-    missing_route_is_empty: bool = False,
 ) -> tuple[list[str], str | None]:
     """The Codex-catalog models for ``identifier``, and why listing failed. An empty listing is
-    not a failure, nor, with ``missing_route_is_empty``, a workspace without the catalog route.
+    not a failure.
     """
     try:
         catalog = _fetch_codex_model_catalog(workspace, token, source=source, identifier=identifier)
     except CodexModelCatalogEmpty:
         return [], None
-    except CodexMpsModelCatalogUnavailable as exc:
-        return [], None if missing_route_is_empty else str(exc)
     except RuntimeError as exc:
         return [], str(exc)
     return catalog_slugs(catalog), None
@@ -5787,15 +5786,9 @@ def list_anthropic_provider_models(
 
 
 def list_codex_provider_models(
-    workspace: str, token: str, service_name: str, *, missing_route_is_empty: bool = False
+    workspace: str, token: str, service_name: str
 ) -> tuple[list[str], str | None]:
-    return _codex_listing(
-        workspace,
-        token,
-        CodexCatalogSource.PROVIDER,
-        service_name,
-        missing_route_is_empty=missing_route_is_empty,
-    )
+    return _codex_listing(workspace, token, CodexCatalogSource.PROVIDER, service_name)
 
 
 def list_anthropic_schema_models(
@@ -5817,6 +5810,11 @@ _ProviderListing = tuple[list[str], str | None]
 EVERY_API_PROVIDER_LISTING_TOOLS = frozenset({"copilot", "vscode"})
 
 
+def _unmeasured(listing: Callable[[], _ProviderListing]) -> _ProviderListing:
+    with metrics.without_measurement():
+        return listing()
+
+
 def list_provider_service_models(
     workspace: str,
     token: str,
@@ -5832,27 +5830,29 @@ def list_provider_service_models(
     Bedrock service's Anthropic catalog has only its Claude models, and its Codex catalog the
     others, so ``every_api``, for an agent that speaks both APIs, lists both. If one of them
     fails, its reason comes back with the other's models, so callers can warn that some are
-    missing. A workspace without the Codex catalog route has no others to list.
+    missing. A workspace without the Codex catalog route has no others to list, unless there's
+    no Claude model either.
     """
 
     if every_api and provider_type in BEDROCK_PROVIDER_TYPES:
         listings: list[Callable[[], _ProviderListing]] = [
             functools.partial(list_anthropic_provider_models, workspace, token, service_name),
-            functools.partial(
-                list_codex_provider_models,
-                workspace,
-                token,
-                service_name,
-                missing_route_is_empty=True,
-            ),
+            functools.partial(list_codex_provider_models, workspace, token, service_name),
         ]
-        # Each listing runs in a copy of this context, so metrics and request headers carry over.
+        # Each listing runs in a copy of this context, so request headers carry over, detached
+        # from the caller's measurement so the two don't relabel it at once.
         with ThreadPoolExecutor(max_workers=2) as pool:
-            jobs = [pool.submit(contextvars.copy_context().run, listing) for listing in listings]
+            jobs = [
+                pool.submit(contextvars.copy_context().run, _unmeasured, listing)
+                for listing in listings
+            ]
             # Context.run's result type doesn't reach the Future, so restore it here.
             (claude, claude_reason), (others, others_reason) = [
                 cast("_ProviderListing", job.result()) for job in jobs
             ]
+        if claude and others_reason and _CODEX_CATALOG_ROUTE_DISABLED in others_reason.lower():
+            # A workspace without the Codex catalog route has no other models to list.
+            others_reason = None
         reasons = [
             f"{api} listing: {reason}"
             for api, reason in (("Claude", claude_reason), ("other models'", others_reason))

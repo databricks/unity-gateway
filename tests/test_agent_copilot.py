@@ -139,8 +139,11 @@ class TestBuildCopilotCatalog:
         out = " ".join(capsys.readouterr().out.split())
         assert "may be missing: Claude listing: HTTP 403 Forbidden" in out
 
-    def test_a_partial_provider_listing_keeps_the_last_configures_models(self, monkeypatch):
-        bedrock = "main.default.bedrock"
+    # A service whose name says "claude" must not make all of its models look like Claude ones.
+    @pytest.mark.parametrize("bedrock", ["main.default.bedrock", "main.default.claude-bedrock"])
+    def test_a_partial_provider_listing_keeps_the_last_configures_models(
+        self, monkeypatch, bedrock
+    ):
         source = f"{bedrock}.*"
         monkeypatch.setattr(
             model_sources,
