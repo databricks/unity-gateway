@@ -4008,6 +4008,16 @@ def build_skills_mcp_url(workspace: str, locations: list[str]) -> str:
     return base + "?" + urlencode([("schema", loc) for loc in locations])
 
 
+# The provider types whose every API an agent can call: Anthropic Messages, OpenAI Responses and
+# Chat Completions.
+_MULTI_API_PROVIDER_TYPES = (
+    "anthropic",
+    "amazon_bedrock",
+    "bedrock_mantle",
+    "openai",
+    "azure_openai",
+    "microsoft_foundry",
+)
 # MPS routes preserve each tool's native API; custom providers must expose that same API.
 _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
     "claude": ("anthropic", "amazon_bedrock", "bedrock_mantle", "microsoft_foundry", "custom"),
@@ -4021,15 +4031,9 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
     ),
     "gemini": ("gemini_enterprise",),
     "antigravity": ("gemini_enterprise",),
-    "copilot": (
-        "anthropic",
-        "amazon_bedrock",
-        "bedrock_mantle",
-        "openai",
-        "azure_openai",
-        "microsoft_foundry",
-        "github_copilot",
-    ),
+    "copilot": (*_MULTI_API_PROVIDER_TYPES, "github_copilot"),
+    # These agents speak every API their providers serve; see `agents/provider_models.py`.
+    **dict.fromkeys(("opencode", "kilo", "pi"), _MULTI_API_PROVIDER_TYPES),
 }
 # Copilot Chat in VS Code can use the same provider types as Copilot CLI.
 _TOOL_PROVIDER_TYPES["vscode"] = _TOOL_PROVIDER_TYPES["copilot"]
@@ -4700,11 +4704,13 @@ _BEDROCK_CLAUDE_FAMILIES = ("opus", "sonnet", "haiku")
 _BEDROCK_REGION_RANK = {"global": 5, "us": 4, "eu": 3, "apac": 2, "": 1}
 
 
-def _bedrock_target_family(model_id: str) -> str | None:
+def _bedrock_target_family(
+    model_id: str, families: tuple[str, ...] = _BEDROCK_CLAUDE_FAMILIES
+) -> str | None:
     lowered = model_id.lower()
     if "claude" not in lowered:
         return None
-    return next((fam for fam in _BEDROCK_CLAUDE_FAMILIES if fam in lowered), None)
+    return next((fam for fam in families if fam in lowered), None)
 
 
 def _bedrock_region_rank(model_id: str) -> int:
@@ -4720,8 +4726,11 @@ def _bedrock_sort_key(model_id: str) -> tuple:
     return (version, _bedrock_region_rank(model_id))
 
 
-def map_claude_family_models(targets: list[str]) -> dict[str, str]:
-    """Map a service's Claude targets to ``{family: model_id}`` for opus/sonnet/haiku.
+def map_claude_family_models(
+    targets: list[str], families: tuple[str, ...] = _BEDROCK_CLAUDE_FAMILIES
+) -> dict[str, str]:
+    """Map a service's Claude targets to ``{family: model_id}`` for ``families``, by default
+    opus/sonnet/haiku.
 
     Chooses the highest-versioned id per family and, on a version tie, the broadest-routing region
     profile (Bedrock targets carry a region prefix; canonical Anthropic ids rank equal, so version
@@ -4731,7 +4740,7 @@ def map_claude_family_models(targets: list[str]) -> dict[str, str]:
     best_key: dict[str, tuple] = {}
     result: dict[str, str] = {}
     for model_id in targets:
-        family = _bedrock_target_family(model_id)
+        family = _bedrock_target_family(model_id, families)
         if not family:
             continue
         key = _bedrock_sort_key(model_id)

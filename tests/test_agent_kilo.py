@@ -8,8 +8,10 @@ from unittest.mock import patch
 
 import pytest
 
+from ucode import managed_files
 from ucode.agents import kilo
 from ucode.agents.args import LaunchOptions
+from ucode.agents.provider_models import ProviderModels
 from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
@@ -613,3 +615,139 @@ class TestWriteUserMcpServers:
         assert "gone" not in doc["mcp"]
         assert doc["mcp"]["mine"] == {"type": "local"}
         assert doc["mcp"]["svc"]["command"] == ["ug", "mcp-proxy", "u"]
+
+
+SERVICE = "main.default.models"
+
+
+def _provider_models(start: str) -> ProviderModels:
+    return ProviderModels(
+        service=SERVICE,
+        messages=("us.anthropic.claude-sonnet-5-5",),
+        responses=("us.openai.gpt-5.6-terra",),
+        chat=("deepseek.v3.2", "zai.glm-5"),
+        start=start,
+        base_urls={
+            "messages": f"{WS}/ai-gateway/anthropic",
+            "responses": f"{WS}/ai-gateway/openai/v1",
+            "chat": f"{WS}/ai-gateway/openai/v1",
+        },
+        headers={"Databricks-Model-Provider-Service": SERVICE},
+    )
+
+
+class TestProviderLaunch:
+    """`ug kilo --provider`: Kilo offers only the models of a Model Provider Service."""
+
+    @pytest.fixture
+    def config_file(self, tmp_path, monkeypatch):
+        path = tmp_path / "kilo.json"
+        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", path)
+        monkeypatch.setattr(kilo, "KILO_BACKUP_PATH", tmp_path / "kilo-backup.json")
+        monkeypatch.setattr(kilo, "get_databricks_token", lambda *_a: "tok")
+        monkeypatch.setattr(kilo, "agent_version", lambda _binary: "7.3.1")
+        monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.LINUX)
+        return path
+
+    @pytest.fixture
+    def saved(self, monkeypatch):
+        states: list[dict] = []
+        monkeypatch.setattr(kilo, "save_state", states.append)
+        return states
+
+    @staticmethod
+    def state() -> dict:
+        return {
+            "workspace": WS,
+            "base_urls": {"opencode": _base_urls()},
+            "opencode_models": {"anthropic": ["system.ai.claude-sonnet-5-5"]},
+            "managed_configs": {},
+        }
+
+    def launch(self, tool_args: list[str], options: LaunchOptions) -> list[str]:
+        """Launch Kilo and return the arguments it was started with."""
+        # Starting the real Kilo would open its UI and call the gateway.
+        with patch("ucode.agents.kilo.subprocess_cross_os.popen") as popen:
+            popen.return_value.wait.return_value = 0
+            with pytest.raises(SystemExit):
+                kilo.launch(self.state(), tool_args, options=options)
+        return popen.call_args.args[0][1:]
+
+    def test_a_provider_launch_writes_only_the_services_models(self, config_file, saved):
+        # The packages and URLs of each entry are checked in test_opencode_family_overlay.py.
+        self.launch([], LaunchOptions(provider_models=_provider_models("zai.glm-5")))
+
+        config = json.loads(config_file.read_text())
+        assert config["model"] == "databricks-oss/zai.glm-5"
+        assert {name: sorted(block["models"]) for name, block in config["provider"].items()} == {
+            "databricks-anthropic": ["us.anthropic.claude-sonnet-5-5"],
+            "databricks-openai": ["us.openai.gpt-5.6-terra"],
+            "databricks-oss": ["deepseek.v3.2", "zai.glm-5"],
+        }
+        for block in config["provider"].values():
+            assert block["options"]["headers"]["Databricks-Model-Provider-Service"] == SERVICE
+
+    @pytest.mark.parametrize(
+        "requested,tool_args,expected_args",
+        [
+            (None, ["run", "hi"], ["run", "hi"]),
+            (
+                "zai.glm-5",
+                ["run", "hi"],
+                ["run", "hi", "--model", "databricks-oss/zai.glm-5"],
+            ),
+            (
+                "zai.glm-5",
+                ["run", "--model", "zai.glm-5", "hi", "--", "--model", "literal"],
+                ["run", "hi", "--model", "databricks-oss/zai.glm-5", "--", "--model", "literal"],
+            ),
+            (
+                "zai.glm-5",
+                ["run", "-m=zai.glm-5", "hi"],
+                ["run", "hi", "--model", "databricks-oss/zai.glm-5"],
+            ),
+        ],
+    )
+    def test_kilo_gets_the_full_name_of_a_requested_model(
+        self, config_file, saved, requested, tool_args, expected_args
+    ):
+        options = LaunchOptions(
+            user_pinned_model=requested, provider_models=_provider_models("zai.glm-5")
+        )
+
+        assert self.launch(tool_args, options) == expected_args
+
+    def test_the_next_launch_without_a_provider_writes_the_usual_config(self, config_file, saved):
+        self.launch([], LaunchOptions())
+        usual = json.loads(config_file.read_text())
+
+        self.launch([], LaunchOptions(provider_models=_provider_models("deepseek.v3.2")))
+        assert json.loads(config_file.read_text()) != usual
+        assert all(SERVICE not in json.dumps(state) for state in saved)
+        assert saved[-1]["opencode_models"] == self.state()["opencode_models"]
+
+        self.launch([], LaunchOptions())
+        assert json.loads(config_file.read_text()) == usual
+
+    def test_a_machine_wide_allow_list_that_hides_the_model_stops_the_launch(
+        self, config_file, saved
+    ):
+        machine_file = managed_files.kilo_system_config_path()
+        assert machine_file is not None
+        machine_file.parent.mkdir(parents=True)
+        machine_file.write_text(
+            json.dumps({"provider": {"databricks-oss": {"whitelist": ["zai.glm-5"]}}})
+        )
+
+        with pytest.raises(RuntimeError) as error:
+            kilo.launch(
+                self.state(),
+                [],
+                options=LaunchOptions(provider_models=_provider_models("deepseek.v3.2")),
+            )
+        assert "deepseek.v3.2" in str(error.value)
+        assert str(machine_file) in str(error.value)
+        assert not config_file.exists()
+
+        self.launch([], LaunchOptions(provider_models=_provider_models("zai.glm-5")))
+        assert json.loads(config_file.read_text())["model"] == "databricks-oss/zai.glm-5"

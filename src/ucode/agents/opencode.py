@@ -27,7 +27,8 @@ from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ui import spinner
 
 from . import opencode_family
-from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
+from .args import LaunchOptions, has_explicit_model_arg
+from .provider_models import ProviderModels
 
 OPENCODE_XDG_CONFIG_HOME = APP_DIR / "opencode-xdg"
 OPENCODE_CONFIG_DIR = OPENCODE_XDG_CONFIG_HOME / "opencode"
@@ -111,6 +112,8 @@ def render_overlay(
     token: str,
     opencode_base_urls: dict[str, str],
     opencode_models: dict[str, list[str]],
+    *,
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for opencode.json."""
     return opencode_family.render_overlay(
@@ -120,6 +123,7 @@ def render_overlay(
         opencode_models,
         user_agent=ucode_user_agent(ug_version(), f"opencode/{agent_version('opencode')}"),
         limits={"oss": model_token_limits},
+        provider_models=provider_models,
     )
 
 
@@ -127,6 +131,8 @@ def write_tool_config(
     state: dict,
     model: str,
     token: str | None = None,
+    *,
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, str]:
     result = opencode_family.write_tool_config(
         _SETTINGS,
@@ -140,6 +146,7 @@ def write_tool_config(
         write_auth_plugin=write_auth_plugin,
         save_state=save_state,
         build_base_urls=build_opencode_base_urls,
+        provider_models=provider_models,
     )
     if explicit_managed_writes():
         # Local import: published_agent_config imports the agents package while it loads.
@@ -182,11 +189,13 @@ def default_model(state: dict) -> str | None:
     return opencode_family.default_model(_SETTINGS, state)
 
 
-def _configure_launch(state: dict, model: str | None = None) -> str:
-    model = model or default_model(state)
+def _configure_launch(
+    state: dict, model: str | None = None, provider_models: ProviderModels | None = None
+) -> str:
+    model = model or (provider_models.start if provider_models else default_model(state))
     if not model:
         raise RuntimeError("No OpenCode model is configured.")
-    _, token = write_tool_config(state, model)
+    _, token = write_tool_config(state, model, provider_models=provider_models)
     return token
 
 
@@ -270,10 +279,8 @@ def install_plugin_package(env: dict[str, str], tool_args: list[str]) -> None:
 
 def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
     """Launch OpenCode with the selected model and on-demand token refresh."""
-    model = explicit_model_arg_value(tool_args) or options.user_pinned_model
-    if model is not None:
-        model = resolve_explicit_model(model, state)
-    token = _configure_launch(state, model)
+    tool_args, model = opencode_family.launch_model(_SETTINGS, state, tool_args, options)
+    token = _configure_launch(state, model, options.provider_models)
     env = build_runtime_env(token, state)
 
     if model is not None and not has_explicit_model_arg(tool_args):

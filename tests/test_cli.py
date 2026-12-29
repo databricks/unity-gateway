@@ -3998,6 +3998,156 @@ class TestClaudeModelFlag:
         launch_state = mock_launch.call_args.args[1]
         assert launch_state[copilot_agent.LAUNCH_PROVIDER_SERVICE_KEY] == "main.default.openai"
 
+    @pytest.mark.parametrize(
+        ("args", "requested"),
+        [
+            (["opencode"], None),
+            (["opencode", "--model", "deepseek.v3.2"], "deepseek.v3.2"),
+            (["kilo", "--model", "deepseek.v3.2"], "deepseek.v3.2"),
+            # Pi has no `--model` option in ug; its own is read from the forwarded arguments.
+            (["pi", "--model", "deepseek.v3.2:high"], "deepseek.v3.2:high"),
+        ],
+    )
+    def test_multi_api_agents_launch_on_the_provider_services_models(self, args, requested):
+        tool = args[0]
+        state = dict(MINIMAL_STATE, available_tools=[tool])
+        models = MagicMock()
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.ensure_provider_state", return_value=state),
+            patch("ucode.cli.configure_shared_state", return_value=state),
+            patch("ucode.cli.resolve_provider_models_by_api", return_value=models) as resolve,
+            patch("ucode.cli.configure_tool", return_value=state) as configure,
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli.launch_agent") as launch,
+        ):
+            result = runner.invoke(app, [*args, "--provider", "main.default.models"])
+
+        assert result.exit_code == 0, result.output
+        assert resolve.call_args.args == (tool, state, "main.default.models", requested)
+        assert configure.call_args.kwargs["models_by_api"] is models
+        options = launch.call_args.kwargs["options"]
+        assert options.provider_models is models
+        assert options.user_pinned_model == requested
+        if tool == "pi":
+            assert launch.call_args.args[2] == args[1:]
+
+    def test_a_forwarded_model_wins_over_ugs_own_under_a_provider(self):
+        state = dict(MINIMAL_STATE, available_tools=["opencode"])
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.ensure_provider_state", return_value=state),
+            patch("ucode.cli.configure_shared_state", return_value=state),
+            patch("ucode.cli.resolve_provider_models_by_api") as resolve,
+            patch("ucode.cli.configure_tool", return_value=state),
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli.launch_agent"),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "opencode",
+                    "--provider",
+                    "main.default.models",
+                    "--model",
+                    "a.b",
+                    "--",
+                    "-m",
+                    "c.d",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        # OpenCode starts on its own `-m` after `--`, so the provider's models are resolved for it.
+        assert resolve.call_args.args[3] == "c.d"
+
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_a_saved_provider_gets_the_launch_model_when_first_configured(self, tool):
+        saved = {"provider_services": {tool: "main.default.models"}}
+        initial = {**MINIMAL_STATE, **saved, "available_tools": []}
+        configured = {**initial, "available_tools": [tool]}
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.load_state", return_value=initial),
+            patch("ucode.cli.configure_shared_state", return_value=configured),
+            patch("ucode.cli.configure_single_tool", return_value=configured) as configure,
+            patch("ucode.cli.ensure_provider_state", return_value=configured),
+            patch("ucode.cli.resolve_provider_models_by_api"),
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli.configure_tool", return_value=configured),
+            patch("ucode.cli.launch_agent"),
+        ):
+            result = runner.invoke(app, [tool, "--model", "deepseek.v3.2"])
+
+        assert result.exit_code == 0, result.output
+        # A service that can't list its models needs the model named here, or setup fails again.
+        assert configure.call_args.kwargs["requested_model"] == "deepseek.v3.2"
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["--provider", "databricks-openai", "-p", "hi"],
+            # A `<catalog>.<schema>.<name>` value is ug's unless it comes after `--`.
+            ["--", "--provider", "main.default.models", "-p", "hi"],
+        ],
+    )
+    def test_pis_own_provider_option_still_reaches_pi(self, args):
+        state = dict(MINIMAL_STATE, available_tools=["pi"])
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.ensure_provider_state", return_value=state),
+            patch("ucode.cli.configure_shared_state", return_value=state),
+            patch("ucode.cli.resolve_provider_models_by_api") as resolve,
+            patch("ucode.cli.configure_tool", return_value=state),
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli.launch_agent") as launch,
+        ):
+            result = runner.invoke(app, ["pi", *args])
+
+        assert result.exit_code == 0, result.output
+        resolve.assert_not_called()
+        assert launch.call_args.args[2] == [arg for arg in args if arg != "--"]
+        assert launch.call_args.kwargs["options"].provider_models is None
+
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_status_lists_a_provider_services_models_by_their_own_ids(self, tool):
+        state = {
+            f"{tool}_static_models": ["main.default.models.deepseek.v3.2", "system.ai.x"],
+            "provider_services": {tool: "main.default.models"},
+        }
+
+        assert cli_mod._status_models(tool, state) == ["deepseek.v3.2"]
+        state[f"{tool}_static_models"] = ["main.default.models.*"]
+        assert cli_mod._status_models(tool, state) == []
+        # The service's other models are allowed too, so the status doesn't list only these.
+        state[f"{tool}_static_models"] = ["main.default.models.*", "main.default.models.x"]
+        assert cli_mod._status_models(tool, state) == []
+
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_multi_api_agents_stop_when_the_provider_service_is_unusable(self, tool):
+        state = dict(MINIMAL_STATE, available_tools=[tool])
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.ensure_provider_state", return_value=state),
+            patch("ucode.cli.configure_shared_state", return_value=state),
+            patch(
+                "ucode.cli.resolve_provider_models_by_api", side_effect=RuntimeError("no such one")
+            ),
+            patch("ucode.cli.configure_tool") as configure,
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli.launch_agent") as launch,
+        ):
+            result = runner.invoke(app, [tool, "--provider", "main.default.models"])
+
+        assert result.exit_code == 1
+        assert "no such one" in result.output
+        configure.assert_not_called()
+        launch.assert_not_called()
+
     def test_model_location_sets_transient_codex_launch_marker(self):
         state = dict(MINIMAL_STATE)
         with (
@@ -7343,6 +7493,31 @@ class TestAutoConfigureOnFirstRun:
 
         mock_configure.assert_called_once_with("claude", MINIMAL_STATE, provider=expected_provider)
 
+    @pytest.mark.parametrize("provider", [None, "main.default.other"])
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_auto_configure_uses_the_managed_provider_service(self, tool, provider):
+        managed = {
+            "enabled_agents": {
+                tool: {"model_config": {"model_provider_service": "main.default.mps"}}
+            }
+        }
+        with (
+            patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+            patch("ucode.cli.configure_shared_state", return_value=MINIMAL_STATE),
+            patch(
+                "ucode.cli._fetch_managed_config",
+                return_value=ManagedConfigResult(managed, False),
+            ),
+            # The workspace has no Databricks models for the agent, only the admin's service.
+            patch("ucode.agents.check_gateway_endpoint", return_value=False),
+            patch("ucode.agents._configure_one", side_effect=lambda t, s, *a, **k: s) as one,
+            patch("ucode.agents.save_state"),
+            patch("ucode.cli._print_first_run_summary"),
+        ):
+            cli_mod._auto_configure_tool(tool, provider=provider)
+
+        assert one.call_args.args[2] == "main.default.mps"
+
     def test_skipped_when_already_configured(self):
         """Auto-configure is skipped when workspace and tool are already set up."""
         with (
@@ -8989,6 +9164,31 @@ class TestConfigureAgentsSelection:
         install_ai_tools.assert_called_once_with(
             ["copilot"], state, force_refresh=not apply_managed
         )
+
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_single_agent_configure_takes_the_managed_provider_service(self, monkeypatch, tool):
+        state = dict(MINIMAL_STATE)
+        managed = {
+            "enabled_agents": {
+                tool: {"model_config": {"model_provider_service": "main.default.mps"}}
+            }
+        }
+        monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
+        monkeypatch.setattr(cli_mod, "_read_policy_for_other_agent", lambda *a: (managed, False))
+        providers = []
+
+        def configure(tool_, configured, **kwargs):
+            providers.append(cli_mod.get_provider_service(configured, tool_))
+            return configured
+
+        monkeypatch.setattr(cli_mod, "configure_single_tool", configure)
+        monkeypatch.setattr(cli_mod, "_configure_managed_mcp_servers", lambda *_a: None)
+        monkeypatch.setattr(cli_mod, "_configure_managed_skills", lambda *_a: False)
+        monkeypatch.setattr(cli_mod, "install_databricks_ai_tools_for_agents", lambda *a, **k: None)
+
+        cli_mod._setup_single_agent([("https://w.com", None)], tool, apply_managed=True)
+
+        assert providers == ["main.default.mps"]
 
     def test_single_codex_switch_reconciles_managed_mcps_before_restoring_saved_entries(
         self, monkeypatch
@@ -14461,11 +14661,11 @@ class TestHeadlessConfigureModelSource:
         ("agent_args", "flag", "value", "unsupported"),
         [
             (["--agent", "gemini"], "--model-location", "main.models", "Gemini CLI"),
-            (["--agent", "opencode"], "--provider", "main.default.anthropic", "OpenCode"),
+            (["--agent", "antigravity"], "--provider", "main.default.anthropic", "Antigravity CLI"),
             (["--agents", "claude,gemini"], "--model-location", "main.models", "Gemini CLI"),
             (["--agents", "cursor"], "--model-location", "main.models", "the selected agents"),
         ],
-        ids=["gemini-location", "opencode-provider", "agents-mixed", "cursor-only"],
+        ids=["gemini-location", "antigravity-provider", "agents-mixed", "cursor-only"],
     )
     def test_unsupported_agent_rejected_before_setup(
         self, monkeypatch, agent_args, flag, value, unsupported
@@ -14514,6 +14714,26 @@ class TestHeadlessConfigureModelSource:
                 assert cli_mod.get_model_location(saved[-1], tool) == expected
             else:
                 assert cli_mod.get_provider_service(saved[-1], tool) == expected
+
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    def test_multi_api_agents_save_their_provider_in_each_configure_mode(self, monkeypatch, scope):
+        from ucode import published_agent_config
+
+        monkeypatch.setattr(published_agent_config, "sign_in", lambda *a, **kw: "token")
+        monkeypatch.setattr(published_agent_config, "fetch_published", lambda *a, **kw: None)
+        tools = ["opencode", "kilo", "pi"]
+        saved, calls = self._agents_patches(monkeypatch, {**MINIMAL_STATE, "available_tools": []})
+        args = ["--agents", ",".join(tools), "--provider", "main.default.mps"]
+
+        result = self._invoke(*args, *([scope] if scope else []))
+
+        assert result.exit_code == 0, result.output
+        # Pi has no machine-wide settings, so `--global` leaves it out.
+        configured = [t for t in tools if not (scope == "--global" and t == "pi")]
+        assert calls[0]["providers"] == dict.fromkeys(configured, "main.default.mps")
+        assert {t: cli_mod.get_provider_service(saved[-1], t) for t in tools} == {
+            t: "main.default.mps" if t in configured else None for t in tools
+        }
 
     def test_agents_failed_agent_keeps_its_saved_source(self, monkeypatch):
         state = {
