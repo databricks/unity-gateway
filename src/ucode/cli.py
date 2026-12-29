@@ -2220,7 +2220,8 @@ def _status_models(tool: str, state: dict) -> list[str]:
     if tool == "copilot":
         models = [model.id for model in copilot_agent.copilot_catalog(state)]
     elif tool in PROVIDER_MODELS_TOOLS and provider_service:
-        models = provider_model_ids(static_models, provider_service)
+        # `*` stands for the whole service, whose models are known only at launch.
+        models = [m for m in provider_model_ids(static_models, provider_service) if m != "*"]
     elif tool in PROVIDER_BUCKET_TOOLS:
         # OpenCode and Kilo offer the provider buckets, which drop what no provider serves. The raw
         # static list can hold unexpanded wildcards and those models, so it is not what they show.

@@ -178,6 +178,12 @@ class TestStartModel:
         assert resolve(state={"opencode_default_model": GPT}).start == CLAUDE
         assert GPT in warnings[0]
 
+    def test_a_managed_default_that_does_not_chat_is_reported_and_skipped(self, workspace):
+        embedding = "cohere.embed-v3"
+        warnings = workspace([CLAUDE, embedding])
+        assert resolve(state={"opencode_default_model": embedding}).start == CLAUDE
+        assert any("default model" in w and embedding in w for w in warnings)
+
     @pytest.mark.parametrize("allow_all", [False, True])
     def test_a_managed_default_family_name_picks_that_family(self, workspace, allow_all):
         opus = "us.anthropic.claude-opus-5-5"

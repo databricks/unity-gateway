@@ -4008,6 +4008,16 @@ def build_skills_mcp_url(workspace: str, locations: list[str]) -> str:
     return base + "?" + urlencode([("schema", loc) for loc in locations])
 
 
+# The provider types whose every API an agent can call: Anthropic Messages, OpenAI Responses and
+# Chat Completions.
+_MULTI_API_PROVIDER_TYPES = (
+    "anthropic",
+    "amazon_bedrock",
+    "bedrock_mantle",
+    "openai",
+    "azure_openai",
+    "microsoft_foundry",
+)
 # MPS routes preserve each tool's native API; custom providers must expose that same API.
 _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
     "claude": ("anthropic", "amazon_bedrock", "bedrock_mantle", "microsoft_foundry", "custom"),
@@ -4021,26 +4031,10 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
     ),
     "gemini": ("gemini_enterprise",),
     "antigravity": ("gemini_enterprise",),
-    "copilot": (
-        "anthropic",
-        "amazon_bedrock",
-        "bedrock_mantle",
-        "openai",
-        "azure_openai",
-        "microsoft_foundry",
-        "github_copilot",
-    ),
+    "copilot": (*_MULTI_API_PROVIDER_TYPES, "github_copilot"),
+    # These agents speak every API their providers serve; see `agents/provider_models.py`.
+    **dict.fromkeys(("opencode", "kilo", "pi"), _MULTI_API_PROVIDER_TYPES),
 }
-# These agents speak every API their providers serve; see `agents/provider_models.py`.
-for _tool in ("opencode", "kilo", "pi"):
-    _TOOL_PROVIDER_TYPES[_tool] = (
-        "anthropic",
-        "amazon_bedrock",
-        "bedrock_mantle",
-        "openai",
-        "azure_openai",
-        "microsoft_foundry",
-    )
 # Copilot Chat in VS Code can use the same provider types as Copilot CLI.
 _TOOL_PROVIDER_TYPES["vscode"] = _TOOL_PROVIDER_TYPES["copilot"]
 
