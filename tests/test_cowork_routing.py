@@ -2415,10 +2415,12 @@ def _oversized_skill(tmp_path, monkeypatch):
     return skill
 
 
-def _compacted_context(configured):
+def _compacted_context(configured, plugin_root=None):
     session = {"hook_event_name": "SessionStart", "session_id": "session"}
     cowork_routing.hook_output(session, configured)
-    compacted = cowork_routing.hook_output({**session, "source": "compact"}, configured)
+    compacted = cowork_routing.hook_output(
+        {**session, "source": "compact"}, configured, plugin_root=plugin_root
+    )
     return compacted["hookSpecificOutput"]["additionalContext"]
 
 
@@ -2426,7 +2428,9 @@ def test_an_over_cap_workflow_reaches_cowork_as_a_pointer_to_its_skill(
     configured, monkeypatch, tmp_path
 ):
     skill = _oversized_skill(tmp_path, monkeypatch)
-    text = _compacted_context(configured)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    text = _compacted_context(configured, plugin)
     assert len(text) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
     # The VM loads the plugin's ug:-rewritten copy; it cannot read the host install path.
     assert "Load the `ug:orchestrator-workflow` skill" in text
@@ -2445,6 +2449,41 @@ def test_plugin_ships_the_orchestrator_skill_with_cowork_role_names(
     shipped = (plugin / "skills/orchestrator-workflow/SKILL.md").read_text(encoding="utf-8")
     assert "Spawn ug:worker" in shipped
     assert "ug-smart-router:" not in shipped
+
+
+@pytest.mark.parametrize("plugin_copy", ["stale", "missing"])
+def test_an_over_cap_cowork_hook_refreshes_the_plugin_skill_it_points_at(
+    configured, monkeypatch, tmp_path, plugin_copy
+):
+    # After an upgrade without a reconfigure, the copy from configure time no longer matches.
+    skill = _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    copy = plugin / "skills/orchestrator-workflow/SKILL.md"
+    if plugin_copy == "stale":
+        copy.write_text("Spawn ug:old.\n", encoding="utf-8")
+    else:
+        copy.unlink()
+    config_path = plugin / cowork_routing.CONFIG_FILENAME
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    cowork_routing.run_hook(session, config_path, WORKSPACE)
+    compacted = cowork_routing.run_hook({**session, "source": "compact"}, config_path, WORKSPACE)
+    text = compacted["hookSpecificOutput"]["additionalContext"]
+    assert "Load the `ug:orchestrator-workflow` skill" in text
+    assert str(skill / "SKILL.claude.md") not in text
+    assert "Spawn ug:worker" in copy.read_text(encoding="utf-8")
+
+
+def test_a_failed_plugin_skill_refresh_logs_and_keeps_the_pointer(
+    configured, monkeypatch, tmp_path, caplog
+):
+    _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    plugin.write_text("not a directory", encoding="utf-8")
+    with caplog.at_level("ERROR", logger=cowork_routing.__name__):
+        text = _compacted_context(configured, plugin)
+    assert "Load the `ug:orchestrator-workflow` skill" in text
+    assert "Could not refresh the Cowork plugin's orchestrator skill" in caplog.text
 
 
 def test_plugin_workflow_skill_cannot_trigger_on_its_own(configured, tmp_path):
