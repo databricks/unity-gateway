@@ -895,7 +895,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
     if (!route) {
       const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
-      if (warning && !failureNotice) $.ui.log(warning[0])
+      // A guarded deny keeps the router's cause; its fallback clause no longer applies.
+      if (warning) $.ui.log(failureNotice ? warning[0].replace(/; using the original model$/, '') : warning[0])
       // The hook got no routing time, so it only marked the call.
       else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS
           && !nestedForkOrResume) $.ui.log(FALLBACK_LOG)
@@ -905,13 +906,10 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         typeof route.rationale !== 'string')) {
       throw new Error('Invalid routing response')
     }
-    if (guarded && route) {
-      if (tool_use_id) records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId))
-      else {
-        // No record can carry a pick without a tool_use_id, so the spawn keeps its original settings.
-        route = undefined
-        $.ui.log(FALLBACK_LOG)
-      }
+    if (guarded && route && !tool_use_id) {
+      // No record can carry a pick without a tool_use_id, so the spawn keeps its original settings.
+      route = undefined
+      $.ui.log(FALLBACK_LOG)
     }
   } catch {
     route = undefined
@@ -926,21 +924,21 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   }
   const seconds = tool_use_id ? await secondsSince($, pending.get(tool_use_id)) : undefined
   if (tool_use_id) {
-    pending.delete(tool_use_id)
+    // A guarded pick stays pending until its record is published below.
+    if (!(route && guarded)) pending.delete(tool_use_id)
     if (route && guarded) {
       try {
         const task = typeof route.prompt === 'string' ? await Promise.race([guardDeadline!, $.readTask()]) : undefined
         if (task === expired) throw new Error('Routing released at the cutoff')
         const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, task) : undefined
-        const record = records.get(tool_use_id)
-        if (!record) throw new Error('Accepted routing record was lost')
-        record.seconds = seconds
-        if (brief) record.prompt = brief
+        // Published only once the brief is ready, so no card shows a pick the catch below denies.
+        records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
       } catch {
-        records.delete(tool_use_id)
         refusal = routeFailureReason(input)
         denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
         failureNotice = true
+      } finally {
+        pending.delete(tool_use_id)
       }
     } else if (route) {
       const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, await $.readTask()) : undefined
