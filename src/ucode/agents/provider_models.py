@@ -238,6 +238,11 @@ def resolve_provider_models_by_api(
     if reported:
         print_warning(f"Skipping models of {service_name} that {agent} can't use: {reported}.")
     if default in skipped:
+        if not named:
+            print_warning(
+                f"{agent} can't use '{default}', the default model of your workspace's managed "
+                f"configuration ({skipped[default]}), so another model was picked."
+            )
         default = None
     start = (
         named

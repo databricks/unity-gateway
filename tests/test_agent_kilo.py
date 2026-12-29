@@ -673,31 +673,16 @@ class TestProviderLaunch:
                 kilo.launch(self.state(), tool_args, options=options)
         return popen.call_args.args[0][1:]
 
-    def test_each_model_uses_the_api_its_provider_serves(self, config_file, saved):
+    def test_a_provider_launch_writes_only_the_services_models(self, config_file, saved):
+        # The packages and URLs of each entry are checked in test_opencode_family_overlay.py.
         self.launch([], LaunchOptions(provider_models=_provider_models("zai.glm-5")))
 
         config = json.loads(config_file.read_text())
         assert config["model"] == "databricks-oss/zai.glm-5"
-        blocks = {
-            name: (block["npm"], block["options"]["baseURL"], sorted(block["models"]))
-            for name, block in config["provider"].items()
-        }
-        assert blocks == {
-            "databricks-anthropic": (
-                "@ai-sdk/anthropic",
-                f"{WS}/ai-gateway/anthropic/v1",
-                ["us.anthropic.claude-sonnet-5-5"],
-            ),
-            "databricks-openai": (
-                "@ai-sdk/openai",
-                f"{WS}/ai-gateway/openai/v1",
-                ["us.openai.gpt-5.6-terra"],
-            ),
-            "databricks-oss": (
-                "@ai-sdk/openai-compatible",
-                f"{WS}/ai-gateway/openai/v1",
-                ["deepseek.v3.2", "zai.glm-5"],
-            ),
+        assert {name: sorted(block["models"]) for name, block in config["provider"].items()} == {
+            "databricks-anthropic": ["us.anthropic.claude-sonnet-5-5"],
+            "databricks-openai": ["us.openai.gpt-5.6-terra"],
+            "databricks-oss": ["deepseek.v3.2", "zai.glm-5"],
         }
         for block in config["provider"].values():
             assert block["options"]["headers"]["Databricks-Model-Provider-Service"] == SERVICE
