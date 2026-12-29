@@ -7606,6 +7606,31 @@ def test_pick_past_deadline_still_writes_discarded_row(monkeypatch, tmp_path):
     assert len(rows) == 1 and rows[0].rationale.startswith("(discarded: past spawn budget)")
 
 
+def test_declined_pick_writes_no_reconcilable_decision_record(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    records, rows = [], []
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        v2,
+        "request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
+    )
+    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: "too costly")
+    monkeypatch.setattr(routing, "write_decision_record", lambda *args, **_kw: records.append(args))
+    monkeypatch.setattr(session_log, "append_decision", lambda *args, **_kw: rows.append(args[3]))
+    result = _revision_route(
+        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        audit_decision=True,
+        deadline=now[0] + 10,
+    )
+    assert result == {"deny": "too costly"}
+    # A declined spawn never starts, so a decision record would let the session's next real
+    # child reconcile to it; only the marked session-log row is kept.
+    assert records == []
+    assert len(rows) == 1 and rows[0].rationale.startswith("(declined)")
+
+
 def test_on_time_pick_with_stalled_audit_does_not_hold_spawn(monkeypatch, tmp_path):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     audit_started, release_audit, returned = threading.Event(), threading.Event(), threading.Event()

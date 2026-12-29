@@ -1813,9 +1813,10 @@ def _route_claude_subagent(
             logged = replace(logged, rationale=marker, raw_rationale=None, explanation=None)
 
         def audit(deadline_s: float | None) -> tuple[dict[str, Any] | None, str | None]:
-            # A discarded pick is denied, so it gets no decision record a later child could
-            # reconcile to; the session log still shows the paid router call.
-            if not discarded:
+            # A discarded or declined pick is denied, so it gets no decision record a later
+            # child could reconcile to (as in codex_routing); the session log still shows the
+            # paid router call.
+            if not discarded and not decline:
                 routing.write_decision_record(
                     claude_routing.DECISIONS_PATH,
                     payload,
