@@ -43,9 +43,9 @@ Add `--ref <branch>` to test a branch before it merges.
   results are public, so list only names that are already public. Every other service and model name
   that the login can list is removed from errors, and so is any other word shaped like a model name.
   The run stops if that list is incomplete.
-- `ug claude`, `ug codex`, `ug copilot` and `ug antigravity` are tested this way. Antigravity takes
-  only `gemini_enterprise` services, and the others take none of those. `ug opencode`, `ug kilo` and
-  `ug pi` have no `--provider` option.
+- `ug claude`, `ug codex`, `ug copilot`, `ug opencode`, `ug kilo`, `ug pi` and `ug antigravity` are
+  tested this way. Antigravity takes only `gemini_enterprise` services, and the others take none of
+  those.
 
 Results go to their own artifact, `<harness>-external-model-compatibility`, with
 `<harness>-external-<date>.json` and `<harness>-external-summary.json`. Each row also has:
