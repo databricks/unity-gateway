@@ -1181,14 +1181,27 @@ def test_external_models_are_selected_by_provider_and_exact_id():
     assert "secretmodel" not in str(error.value)
 
 
-def test_an_agent_without_a_provider_option_refuses_one(tmp_path, capsys):
+def test_an_agent_without_a_provider_option_refuses_one(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(run, "PROVIDER_HARNESSES", ("claude",))
     with pytest.raises(SystemExit):
         run.main(["--harness", "pi", "--provider", "openai", "--output", str(tmp_path)])
     assert "can't use any listed external provider" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("rule", "expected"), [("listed", "chat_completions"), ("responses", "responses")]
+)
+def test_a_new_harness_takes_providers_through_its_json_file(rule, expected):
+    glm = next(one for one in run.EXTERNAL_MODELS if one.model == "zai.glm-5")
+    runner = run.Runner.__new__(run.Runner)
+    runner.spec = {**SPECS["pi"], "provider_api": rule}
+
+    assert runner.external_api(glm) == expected
+
+
 @pytest.mark.parametrize("harness", run.PROVIDER_HARNESSES)
 def test_workflows_offer_every_listed_provider(harness):
+    assert SPECS[harness]["provider_api"] in {*run.APIS, "listed", "copilot"}
     workflow = (ROOT / f".github/workflows/{harness}-model-compatibility.yml").read_text()
     options = re.search(r"options:\n((?: +- \w+\n)+)", workflow).group(1)
 

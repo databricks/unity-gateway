@@ -35,6 +35,8 @@ Unity Gateway can also reach a model through a Model Provider Service, which ug 
 
     gh workflow run codex-model-compatibility.yml -f provider=openai -f models=gpt-6-luna
 
+Add `--ref <branch>` to test a branch before it merges.
+
 - `databricks` is the default and tests `system.ai` models. `external` tests every other provider.
 - `providers.json` lists the services and their models, by the API that serves each one. `families`
   and `all` both mean every listed model, and `models` also takes exact listed IDs. The logs and
@@ -136,6 +138,11 @@ run the agent and read its output:
 - `direct_route` (with several APIs): which of ug's rules picks the request for a model:
   `antigravity`, `copilot`, `opencode` or `pi`. Without it, the provider at the start of the model's
   name does.
+- `provider_api` (optional): turns on [external providers](#external-providers) for an agent whose ug
+  command takes `--provider`. It says which API the agent uses for an external model: `messages`,
+  `responses` or `chat_completions` if it's always the same one, `listed` for the model's own API in
+  `providers.json`, or `copilot` for ug's Copilot rule. The agent's workflow also needs the `provider`
+  input; copy it from `codex-model-compatibility.yml`, with the `provider:` line under `with:`.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
   launch error is judged as usual.
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex`

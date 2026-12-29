@@ -35,7 +35,11 @@ SPECS = HERE / "harnesses"
 HARNESSES = tuple(sorted(path.stem for path in SPECS.glob("*.json")))
 DATABRICKS = "databricks"
 # The agents whose `ug` command takes `--provider` for a listed provider.
-PROVIDER_HARNESSES = ("claude", "codex", "copilot")
+PROVIDER_HARNESSES = tuple(
+    name
+    for name in HARNESSES
+    if "provider_api" in json.loads((SPECS / f"{name}.json").read_text(encoding="utf-8"))
+)
 # Our provider names that ug spells differently.
 UG_PROVIDER_TYPES = {"bedrock_runtime": "amazon_bedrock"}
 # Each API's path ending, and the field that holds the answer in its responses.
@@ -627,16 +631,16 @@ class Runner:
 
     def external_api(self, external: External) -> str | None:
         """The API this agent calls the model on, or None if ug has none for it."""
-        direct = self.spec["direct"]
-        if self.spec.get("direct_route") == "copilot":
+        rule = self.spec["provider_api"]
+        if rule == "listed":
+            return external.api
+        if rule == "copilot":
             from ucode.agents.copilot import classify_model
 
             provider_type = UG_PROVIDER_TYPES.get(external.provider, external.provider)
             wire, _ = classify_model(external.model, provider_type=provider_type)
-            if wire is None:
-                return None
-            direct = direct[wire]
-        return next(api for api, (ending, _) in APIS.items() if direct["path"].endswith(ending))
+            return {"anthropic": "messages", "completions": "chat_completions"}.get(wire, wire)
+        return rule
 
     def external_call(self, external: External, api: str, case_id: str) -> tuple[str, int, str]:
         """Like ``direct_call``, for one API of a provider service, with the HTTP status."""
@@ -749,7 +753,7 @@ class Runner:
         reasons = (
             rf"{name}is a '\w+' provider, which {tool} can't route to",
             rf"{name}exposes no compatible models for {tool}",
-            rf"{name}has no models Copilot can use",
+            rf"{name}has no models [\w ]+ can use",
         )
         if offered := self.spec.get("not_offered"):
             reasons += (re.escape(offered.replace("{model}", model)),)
