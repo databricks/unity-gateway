@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import json
 import os
+import platform
 import plistlib
 import re
 import secrets
@@ -16,11 +17,12 @@ import subprocess
 import sys
 import time
 import urllib.request
+from collections import deque
 from pathlib import Path
 
 from .evidence import agent_sessions
 from .harness import process_group_options
-from .macos_app import AX_CLIENT_SOURCE, OSASCRIPT
+from .macos_app import AX_CLIENT_SOURCE, OSASCRIPT, ax_diagnostics, ci_metadata
 from .windows_app import UIA_CLIENT, WindowsUIAProcess
 
 LATEST_RELEASE_API = "https://api.github.com/repos/github/app/releases/latest"
@@ -459,6 +461,8 @@ class AppDesktop:
         self.credential: str | None = None
         self._uia: tuple[int, WindowsUIAProcess] | None = None
         self.client = session.home.parent / "macos-ax"
+        self.started = time.monotonic()
+        self.lifecycle = deque(maxlen=128)
 
     def __enter__(self):
         if self.platform == "win32":
@@ -486,7 +490,70 @@ class AppDesktop:
             self.session.record("copilot-app-actions.json", self.actions)
             self.session.record("copilot-app-versions.json", self.versions)
         finally:
-            self._stop()
+            if self.platform == "darwin":
+                with contextlib.suppress(Exception):
+                    self._observe(
+                        "before_cleanup",
+                        processes=[
+                            {"pid": proc.pid, "returncode": proc.poll()}
+                            for proc in self.launched[-16:]
+                        ],
+                    )
+            try:
+                self._stop()
+            finally:
+                self._record_lifecycle(kind)
+
+    def _observe(self, event: str, **fields) -> None:
+        if self.platform == "darwin":
+            with contextlib.suppress(Exception):
+                self.lifecycle.append(
+                    {
+                        "event": event,
+                        "unix_seconds": time.time(),
+                        "elapsed_seconds": time.monotonic() - self.started,
+                        **fields,
+                    }
+                )
+
+    def _record_lifecycle(self, error_type) -> None:
+        if self.platform != "darwin":
+            return
+        # Diagnostics must not replace the original test failure or capture app labels.
+        with contextlib.suppress(Exception):
+            self._observe("exit", error_type=error_type.__name__ if error_type else None)
+            ci = ci_metadata()
+            self.session.record(
+                "copilot-app-lifecycle.json",
+                {
+                    "schema_version": 1,
+                    "test_id": self.session.artifacts.name[:160],
+                    "app_version": self.versions[-1],
+                    "macos_version": platform.mac_ver()[0] or None,
+                    "python_version": platform.python_version(),
+                    "ci": ci,
+                    "processes": [
+                        {"pid": proc.pid, "returncode": proc.poll()} for proc in self.launched[-16:]
+                    ],
+                    "events": list(self.lifecycle),
+                },
+            )
+
+    def _observe_mac_tree(self, started, pid, result, error_type) -> None:
+        with contextlib.suppress(Exception):
+            metadata = ax_diagnostics(result)
+            stderr = (result.stderr or "") if result is not None else ""
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
+            self._observe(
+                "tree",
+                pid=pid,
+                duration_seconds=time.monotonic() - started,
+                helper_returncode=getattr(result, "returncode", None),
+                error_type=error_type,
+                ax_error_count=sum(line.startswith("AX error: ") for line in stderr.splitlines()),
+                **metadata,
+            )
 
     def redact(self, text: str) -> str:
         """``text`` without the suite's secrets or the signed-in account's names."""
@@ -643,6 +710,7 @@ class AppDesktop:
             **process_group_options(),
         )
         self.launched.append(proc)
+        self._observe("launch", pid=proc.pid, app_version=version)
         return proc.pid
 
     def app_pids(self) -> list[int]:
@@ -723,6 +791,7 @@ class AppDesktop:
         if not pids:
             return
         self.actions.append(f"quit the app ({pids})")
+        self._observe("quit", pids=pids[:32])
         self._close_uia()
         for pid in pids:
             if self.platform == "win32":
@@ -769,13 +838,25 @@ class AppDesktop:
                     return []
                 raise
         else:
-            output = subprocess.run(
-                [str(self.client), "tree", str(self.ui_pid())],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            ).stdout
+            started = time.monotonic()
+            pid = result = error_type = None
+            try:
+                pid = self.ui_pid()
+                result = subprocess.run(
+                    [str(self.client), "tree", str(pid)],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                output = result.stdout
+            except Exception as error:
+                error_type = type(error).__name__
+                if isinstance(error, subprocess.TimeoutExpired):
+                    result = error
+                raise
+            finally:
+                self._observe_mac_tree(started, pid, result, error_type)
         rows = [line.split("\t") for line in output.splitlines() if line]
         # The user menu is named after the account's display name, which evidence must not show.
         for row in rows:
