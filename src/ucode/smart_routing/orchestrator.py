@@ -93,12 +93,15 @@ DISABLED_CONTEXT = (
 )
 CONTEXT_ID_PREFIX = "[ug-orchestrator-context "
 REMINDER_ID_PREFIX = "[ug-orchestrator-reminder "
-# claude_hook_output's "<prefix><12-hex id>]\n" line ahead of each delivered context.
-CONTEXT_ID_LINE_LENGTH = len(CONTEXT_ID_PREFIX) + 14
+CONTEXT_ID_HEX_LENGTH = 12
+# claude_hook_output's "<prefix><hex id>]\n" line ahead of each delivered context.
+CONTEXT_ID_LINE_LENGTH = len(f"{CONTEXT_ID_PREFIX}{'0' * CONTEXT_ID_HEX_LENGTH}]\n")
 CLAUDE_REMINDER = "Smart Router Orchestrator is still on; follow the workflow delivered earlier."
 # Large enough that one long turn of tool output does not push the previous prompt out of the tail.
 TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
-_CONTEXT_ID_PATTERN = re.compile(re.escape(CONTEXT_ID_PREFIX) + r"([0-9a-f]{12})\]")
+_CONTEXT_ID_PATTERN = re.compile(
+    re.escape(CONTEXT_ID_PREFIX) + f"([0-9a-f]{{{CONTEXT_ID_HEX_LENGTH}}})\\]"
+)
 
 
 # A user, project or plugin skill directs the session, so the orchestrator workflow would
@@ -3202,7 +3205,7 @@ def claude_hook_output(
     evidence goes alone and the context, never marked delivered, returns on the next prompt.
     """
     event = payload.get("hook_event_name")
-    context_id = hashlib.sha256(context.encode("utf-8")).hexdigest()[:12]
+    context_id = hashlib.sha256(context.encode("utf-8")).hexdigest()[:CONTEXT_ID_HEX_LENGTH]
     if event in ("UserPromptSubmit", "PostToolUse") and context_id == _delivered_context_id(
         payload.get("transcript_path")
     ):

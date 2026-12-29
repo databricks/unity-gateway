@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from ucode import claude_answer_delivery, config_io, metrics, skills
+from ucode import claude_answer_delivery, config_io, metrics
 from ucode.agents.desktop import claude_config
 from ucode.agents.desktop.claude import active_gateway_profile
 from ucode.constants import (
@@ -65,6 +65,7 @@ ROUTING_CONTEXT = (
     "keep their original behavior."
 )
 CONFIG_FILENAME = "cowork-routing.json"
+WORKFLOW_SKILL = "orchestrator-workflow"
 HOOK_COMMAND = "cowork-router-hook"
 PLUGIN_NAME = "ug"
 ROUTE_TIMEOUT_SECONDS = routing.SPAWN_ROUTE_BUDGET_S
@@ -164,20 +165,19 @@ def hook_argv(workspace: str) -> list[str]:
 
 
 def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
-    from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
-
     config_io.atomic_write_json(plugin_root / CONFIG_FILENAME, config)
     shutil.copytree(
         orchestrator.skill_directory() / "agents", plugin_root / "agents", dirs_exist_ok=True
     )
     # The Cowork VM reads the plugin, not the host install, so an over-cap workflow's pointer
-    # names this skill copy, with its roles under this plugin's name.
-    workflow = plugin_root / "skills" / skills.SMART_ROUTER_ORCHESTRATOR_SKILL
+    # names this copy. It stays out of the slash menu, and its description only answers that
+    # pointer, so a session with routing off never loads it.
+    workflow = plugin_root / "skills" / WORKFLOW_SKILL
     workflow.mkdir(parents=True, exist_ok=True)
     (workflow / "SKILL.md").write_text(
-        skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CLAUDE)
-        .read_text(encoding="utf-8")
-        .replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{PLUGIN_NAME}:"),
+        f"---\nname: {WORKFLOW_SKILL}\ndescription: Load only when this session's Unity Gateway "
+        "context names this skill.\nuser-invocable: false\n---\n"
+        + orchestrator.claude_workflow(PLUGIN_NAME)[1],
         encoding="utf-8",
     )
     skill = plugin_root / "skills/smart-router"
@@ -245,7 +245,7 @@ def active_orchestrator_context() -> str | None:
     fitted = orchestrator.fit_claude_context(
         context,
         role_plugin=PLUGIN_NAME,
-        skill=f"{PLUGIN_NAME}:{skills.SMART_ROUTER_ORCHESTRATOR_SKILL}",
+        skill=f"{PLUGIN_NAME}:{WORKFLOW_SKILL}",
     )
     orchestrator.log_oversized_context(context, fitted)
     return fitted

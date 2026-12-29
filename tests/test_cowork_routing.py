@@ -2429,7 +2429,7 @@ def test_an_over_cap_workflow_reaches_cowork_as_a_pointer_to_its_skill(
     text = _compacted_context(configured)
     assert len(text) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
     # The VM loads the plugin's ug:-rewritten copy; it cannot read the host install path.
-    assert "Load the `ug:smart-router-orchestrator` skill" in text
+    assert "Load the `ug:orchestrator-workflow` skill" in text
     assert str(skill / "SKILL.claude.md") not in text
     assert cowork_routing.ORCHESTRATOR_NOTE in text
     assert orchestrator.CLAUDE_AGENT_DESCRIPTION in text
@@ -2442,6 +2442,17 @@ def test_plugin_ships_the_orchestrator_skill_with_cowork_role_names(
     _oversized_skill(tmp_path, monkeypatch)
     plugin = tmp_path / "plugin"
     cowork_routing.write_plugin(plugin, configured, None)
-    shipped = (plugin / "skills/smart-router-orchestrator/SKILL.md").read_text(encoding="utf-8")
+    shipped = (plugin / "skills/orchestrator-workflow/SKILL.md").read_text(encoding="utf-8")
     assert "Spawn ug:worker" in shipped
     assert "ug-smart-router:" not in shipped
+
+
+def test_plugin_workflow_skill_cannot_trigger_on_its_own(configured, tmp_path):
+    # Every Cowork session lists plugin skills, including ones with routing off.
+    cowork_routing.write_plugin(tmp_path, configured, None)
+    shipped = (tmp_path / "skills/orchestrator-workflow/SKILL.md").read_text(encoding="utf-8")
+    frontmatter = shipped.split("---\n")[1]
+    assert "user-invocable: false" in frontmatter
+    assert "Use by default" not in frontmatter
+    # Users type /smart-router on|off; no other skill may share that prefix.
+    assert [p.name for p in (tmp_path / "skills").glob("smart-router*")] == ["smart-router"]
