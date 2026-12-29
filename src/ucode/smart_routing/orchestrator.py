@@ -64,6 +64,13 @@ INLINE_TASK_GUIDANCE = (
     "Handle simple answers and bounded lookups directly when you can finish faster "
     "than delegating. Honor explicit no-subagent requests."
 )
+CLAUDE_COMPACT_AGENT_DESCRIPTION = (
+    "Delegate substantive work under the active Smart Router Orchestrator workflow. "
+    "Honor user instructions and use native agent types. Give each worker its goal, context, "
+    "constraints and acceptance criteria; do not duplicate assigned work. A worker executes "
+    "directly. Review its result before answering. Background completion arrives as a host "
+    "notification; do not invent, poll for, or spawn another agent to wait for it."
+)
 CLAUDE_AGENT_DESCRIPTION = f"""Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
 
 When orchestration is on, delegate substantive investigation, implementation, debugging,

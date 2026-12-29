@@ -2566,3 +2566,127 @@ def test_off_uses_native_session_control_writer(native_binary, tmp_path, mode, s
             assert json.loads(observed["route"]["stdout"]) == feedback_settings
     finally:
         shutil.rmtree(controls.parent)
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [
+        config.DEFAULT_ENABLED_VERSION,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
+    ],
+)
+def test_root_menu_and_routed_spawn_at_native_messages_boundary(
+    native_binary, tmp_path, monkeypatch, revision
+):
+    """The selected revision changes root guidance without breaking a routed native child."""
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    env = {
+        "SMART_ROUTER_CONFIG_VERSION": revision,
+        "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+        "DATABRICKS_BEARER": "fixture-dummy-token",
+        "NO_PROXY": "127.0.0.1,localhost",
+        "no_proxy": "127.0.0.1,localhost",
+    }
+    controls = tmp_path / "controls"
+    controls.mkdir()
+    session_env.start_session(env, directory=controls)
+    hooks = {}
+    orchestrator.sync_hooks(hooks, agent="claude")
+    plugin = tmp_path / "plugin"
+    _write_routed_claude_plugin(plugin)
+    selected = "claude-opus-4-6"
+    routes = []
+    calls = []
+
+    def route(request):
+        routes.append(request)
+        return {
+            "route_selection": [{"route_option": {"model": selected, "harness": "claude"}}],
+            "rationale": "fixture route",
+        }
+
+    def reply(request):
+        calls.append(request)
+        content = (
+            [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_root",
+                    "name": "Agent",
+                    "input": {
+                        "description": "Delegate task",
+                        "prompt": "Return child result.",
+                        "subagent_type": "general-purpose",
+                        "run_in_background": False,
+                    },
+                }
+            ]
+            if len(calls) == 1
+            else [{"type": "text", "text": "child result" if len(calls) == 2 else "done"}]
+        )
+        return {"content": content, "usage": {"input_tokens": 7, "output_tokens": 2}}
+
+    with (
+        messages_api(reply, route=route) as (api, requests),
+        Session(
+            native_binary,
+            tmp_path / "run",
+            env,
+            api=api,
+            plugin_root=plugin,
+            hooks=hooks["hooks"],
+            route_command=[
+                sys.executable,
+                "-P",
+                "-m",
+                "ucode.cli",
+                "claude-router-hook",
+                "route-subagent-mod",
+                "--host",
+                api,
+                "--model",
+                selected,
+            ],
+        ) as session,
+    ):
+        assert session.send("Delegate this simple task.", timeout=90)["result"] == "done"
+    description = next(
+        tool["description"] for tool in requests[0]["tools"] if tool["name"] == "Agent"
+    )
+    prefix = description.split("\n\n## Usage notes", 1)[0]
+    if revision == config.DEFAULT_ENABLED_VERSION:
+        assert hashlib.sha256(prefix.encode()).hexdigest() == (
+            "96ef920cd6eadee691cd05003fd1fa01243d6b6b79395786d051f29d56eccb97"
+        )
+    else:
+        assert prefix == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
+    menu = next(
+        block["text"]
+        for block in requests[0]["messages"][0]["content"]
+        if "Available agent types for the Agent tool:" in block.get("text", "")
+    )
+    assert {
+        line.removeprefix("- ").split(": ", 1)[0]
+        for line in menu.splitlines()
+        if line.startswith("- ug-smart-router:")
+    } == {
+        "ug-smart-router:explorer",
+        "ug-smart-router:researcher",
+        "ug-smart-router:reviewer",
+        "ug-smart-router:tester",
+        "ug-smart-router:worker",
+    }
+    legacy_plugin = tmp_path / "legacy-plugin"
+    _write_routed_claude_plugin(legacy_plugin, [selected])
+    legacy_slug = _routed_claude_agent_name(selected).partition(":")[2]
+    assert (legacy_plugin / "agents" / f"{legacy_slug}.md").is_file()
+    rows = [
+        json.loads(line)
+        for path in (session.root / ".ucode/smart-router/sessions").glob("*.jsonl")
+        for line in path.read_text().splitlines()
+    ]
+    assert any(
+        row.get("kind") == "subagent" and row.get("selected_model") == selected for row in rows
+    )
+    assert routes and any(request["model"] == selected for request in requests[1:])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 
@@ -179,6 +180,9 @@ _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2] = {
 _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
 }
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+}
 _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
 }
@@ -290,6 +294,7 @@ def test_absent_or_unknown_selector_is_a_no_op(selector):
         config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
         config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0,
         config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
         config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
@@ -1247,6 +1252,7 @@ def test_attachment_context_is_accepted_only_by_the_capable_revisions():
         config.SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED,
         config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
         config.SUBAGENT_ONLY_V2,
@@ -1296,6 +1302,28 @@ def test_any_set_non_true_attachment_flag_opts_out(flag, expected):
         config.attachment_context_opted_out({config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: flag})
         is expected
     )
+
+
+def test_compact_root_revision_changes_only_claude_root_description(tmp_path):
+    revision = "subagent_orch_v0_router_policies_v3_compact_root_v0"
+    base = config.DEFAULT_ENABLED_VERSION
+    controls = tmp_path / "controls"
+    controls.mkdir()
+    env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: base}
+    session_env.start_session(env, directory=controls)
+    default = v2._claude_mod_launch_options(env)["orchestratorInstructions"]
+    compact = v2._claude_mod_launch_options({**env, SMART_ROUTER_CONFIG_VERSION_ENV_VAR: revision})[
+        "orchestratorInstructions"
+    ]
+    assert default == orchestrator.CLAUDE_AGENT_DESCRIPTION
+    assert hashlib.sha256(default.encode()).hexdigest() == (
+        "96ef920cd6eadee691cd05003fd1fa01243d6b6b79395786d051f29d56eccb97"
+    )
+    assert compact and len(compact.encode()) < len(default.encode())
+    assert config._VERSIONS[revision] == config._VERSIONS[base]
+    assert config.known_revision(revision)
+    assert config.attachment_context_accepted(revision, {})
+    assert config.routed_effort_accepted(revision, {})
 
 
 def test_failure_denial_revision_routes_exactly_like_v2():

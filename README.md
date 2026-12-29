@@ -1110,6 +1110,7 @@ versions disable routing for Codex:
 | `subagent_orch_v0_router_policies_v2` | `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | On | On | On |
 | `subagent_orch_v0_router_policies_v2_fail_closed` |  | Claude, Codex | On | Off | On | Off | Shown | On | On | On |
 | `subagent_orch_v0_router_policies_v3` | `subagent_orch_v0_router_policies_v2` | Claude, Codex | On | Off | On | Off | Shown | On | On | On |
+| `subagent_orch_v0_router_policies_v3_compact_root_v0` | `subagent_orch_v0_router_policies_v3` | Claude, Codex | On | Off | On | Off | Shown | On | On | On |
 | `subagent_orch_v0_router_policies_v1_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Shown | On | Off | Off |
 | `subagent_orch_v0_blind_subagent_model_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off |
 | `first_prompt_and_subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | On | On | Off | Shown | Off | Off | Off |
@@ -1133,6 +1134,9 @@ match `subagent_orch_v0_blind_subagent_model` and
 savings revisions retain combinations of policy and routed-effort settings without a
 matching non-savings selector. The default `subagent_orch_v0_router_policies_v3` has the
 same routing settings and revision capabilities as `subagent_orch_v0_router_policies_v2`.
+The opt-in `subagent_orch_v0_router_policies_v3_compact_root_v0` keeps those routing
+settings but shortens Claude's root Agent tool description. Codex and the default revision
+are unchanged. Legacy per-model plugin entries remain available to legacy routing hooks.
 
 <a id="fail-closed"></a>`subagent_orch_v0_router_policies_v2_fail_closed` keeps V2's routing, routed effort, and attachment context. While routing is on, Claude handles spawns as follows:
 
