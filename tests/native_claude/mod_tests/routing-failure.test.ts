@@ -375,7 +375,7 @@ test('gated empty-catalog marker keeps the spawn at marker reserve', async () =>
     { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision } as any, undefined,
     async () => { now = 8000; });
   const engine = { ...baseEngine(),
-    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ routing_skip: incident.empty_catalog_skip }), stderr: '' }) },
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ routing_skip: 'empty_catalog' }), stderr: '' }) },
     clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
   };
   expect(await hook(engine, { tool: 'Agent', tool_use_id: 'empty-catalog', prompt: 'inspect' },
@@ -475,7 +475,7 @@ for (const input of [{ prompt: 'gAAAAAopaque' }, { prompt: 'inspect', model: 'so
     const logs: string[] = [];
     const hook = toolHook();
     const engine = { ...baseEngine(),
-      process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ routing_skip: incident.empty_catalog_skip }), stderr: '' }) },
+      process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ routing_skip: 'empty_catalog' }), stderr: '' }) },
       ui: { invalidate() {}, log: (text: string) => logs.push(text) },
     };
     const result = await hook(engine, { tool: 'Agent', tool_use_id: 'unguarded-skip', ...input },
