@@ -187,7 +187,6 @@ def _routing_failure_fixture(_tmp_path, test_path, _monkeypatch):
     fixture["reviewer_reason"] = orchestrator.REVIEW_ROUTER_FAILURE_REASON
     fixture["router_reason"] = orchestrator.ROUTER_SPAWN_FAILURE_REASON
     fixture["fail_closed_revision"] = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
-    fixture["v3_revision"] = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
     (test_path.parent / "routing-failure-fixture.ts").write_text(
         "export const incident = " + json.dumps(fixture) + ";\n"
     )

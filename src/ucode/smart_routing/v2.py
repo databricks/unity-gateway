@@ -1508,6 +1508,21 @@ def _route_claude_subagent(
         # A refusal and an accepted pick are never dropped late; other outcomes need the budget.
         return output if refusal or accepted else commit(deadline, lambda: output)
 
+    def audit_unselected(routing_ms: int) -> None:
+        # Every fail-closed denial without a pick, settled or not, writes one marked audit row.
+        if audit_decision:
+            timed_out = not settled or settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON
+            logged = routing.UnselectedRoutingDecision(
+                rationale=_NO_ANSWER_MARKER if timed_out else _NO_PICK_MARKER
+            )
+            task = routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
+            routing.write_decision_record(
+                claude_routing.DECISIONS_PATH, payload, task or "", logged, None
+            )
+            session_log.append_decision(
+                AGENT_CLAUDE, payload, task or "", logged, None, routing_ms=routing_ms
+            )
+
     request_cache: dict[str, str | None] = {}
     payload = orchestrator.with_verbatim_brief(
         payload, agent=AGENT_CLAUDE, request_cache=request_cache
@@ -1556,6 +1571,7 @@ def _route_claude_subagent(
         found = routing.run_within(deadline, existing_pick)
         if found is None:
             # A lookup that misses the budget is a fail-closed miss, not an empty catalog.
+            audit_unselected(round((time.monotonic() - started) * 1000))
             return complete(_refusal(failure_reason(), hook_output), refusal=True)
         preselected, explorer_root_fallback = found
         if preselected is None:
@@ -1622,24 +1638,9 @@ def _route_claude_subagent(
     )
     routing_ms = round((time.monotonic() - started) * 1000)
 
-    def audit_unselected() -> None:
-        # Every fail-closed denial without a pick writes this one marked audit row.
-        if audit_decision:
-            timed_out = settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON
-            logged = routing.UnselectedRoutingDecision(
-                rationale=_NO_ANSWER_MARKER if timed_out else _NO_PICK_MARKER
-            )
-            task = routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
-            routing.write_decision_record(
-                claude_routing.DECISIONS_PATH, payload, task or "", logged, None
-            )
-            session_log.append_decision(
-                AGENT_CLAUDE, payload, task or "", logged, None, routing_ms=routing_ms
-            )
-
     # Fail-closed, a router call that fails, times out or picks nothing is denied and audited.
     if route is None and (router_missed() or (fail_closed and routing_attempted and not answered)):
-        audit_unselected()
+        audit_unselected(routing_ms)
         return complete(_refusal(failure_reason(), hook_output), refusal=True)
     if route is None and routing_attempted and not answered:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
@@ -1682,7 +1683,7 @@ def _route_claude_subagent(
             # Both output formats deny a failed spawn; only the mod names an intentional skip.
             reason = routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool)
             if reason is None:
-                audit_unselected()
+                audit_unselected(routing_ms)
                 return complete(_refusal(failure_reason(), hook_output), refusal=True)
             if not hook_output:
                 note_mod_attempt(payload)

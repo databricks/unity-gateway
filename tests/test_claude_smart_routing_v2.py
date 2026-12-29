@@ -6830,7 +6830,7 @@ def test_revision_incident_503_denied(monkeypatch, tmp_path, role, nested, reaso
     result = _revision_route(payload, audit_decision=True)
     assert result == {"deny": getattr(orchestrator, reason_name)}
     rows = session_log.read_decisions("claude", payload["session_id"])
-    assert [row["rationale"] for row in rows] == ["(denied: router returned no usable pick)"]
+    assert [row["rationale"] for row in rows] == [v2._NO_PICK_MARKER]
 
 
 _PARITY = json.loads((Path(__file__).parent / "fixtures" / "spawn_routing_parity.json").read_text())
@@ -6879,7 +6879,7 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     offset, reply = _PARITY_ROUTER[outcome]
 
     def route(*_args, **_kwargs):
-        now[0] += routing.SPAWN_ROUTE_BUDGET_S + offset if offset else 0
+        now[0] += (routing.SPAWN_ROUTE_BUDGET_S + offset) if offset else 0
         return reply
 
     monkeypatch.setattr(v2, "request_claude_routing_decision", route)
@@ -6900,11 +6900,11 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     output = json.loads(result.stdout) if result.stdout else {}
     decision = "deny" if "deny" in output else "apply" if "model" in output else "keep"
     expected = _PARITY["outcomes"][outcome][kind]
-    if not with_id and expected == "apply":
+    if expects_unrecordable_marker := not with_id and expected == "apply":
         expected = _PARITY["unrecordable_pick"][kind]
     assert decision == expected
     assert bool(rows := session_log.read_decisions("claude", "parity")) == (expected != "keep")
-    assert with_id or outcome.endswith("time") == any("tool_use_id" in r["rationale"] for r in rows)
+    assert expects_unrecordable_marker == any("tool_use_id" in r["rationale"] for r in rows)
 
 
 @pytest.mark.parametrize("audit_decision", [False, True])
@@ -6940,9 +6940,9 @@ def test_revision_slow_post_pick_is_denied_and_audited(
     if audit_decision:
         record = json.loads(decisions.read_text().strip())
         assert record["requested_model"] == "model"
-        assert "discarded" in record["rationale"] and "past spawn budget" in record["rationale"]
+        assert record["rationale"].startswith(v2._DISCARDED_MARKER)
         rows = session_log.read_decisions("claude", "slow")
-        assert len(rows) == 1 and "discarded" in rows[0]["rationale"]
+        assert len(rows) == 1 and rows[0]["rationale"].startswith(v2._DISCARDED_MARKER)
     else:
         assert not decisions.exists()
         assert session_log.read_decisions("claude", "slow") == []
@@ -7026,14 +7026,18 @@ def test_revision_empty_catalog_keeps_spawn(monkeypatch, tmp_path, caplog, hook_
 @pytest.mark.parametrize("hook_output", [False, True])
 def test_revision_empty_catalog_lookup_timeout_denies(monkeypatch, tmp_path, hook_output):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     result = _revision_route(
-        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        {"session_id": "late", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
         available_models=[],
         hook_output=hook_output,
+        audit_decision=True,
         deadline=time.monotonic() - 1,
     )
     reason = orchestrator.ROUTER_SPAWN_FAILURE_REASON
     assert result == (orchestrator.deny_output(reason) if hook_output else {"deny": reason})
+    rows = session_log.read_decisions("claude", "late")
+    assert [row["rationale"] for row in rows] == [v2._NO_ANSWER_MARKER]
 
 
 def test_revision_empty_catalog_preserves_existing_pinned_pick(monkeypatch, tmp_path):
@@ -7196,8 +7200,7 @@ def test_revision_timeout_is_synchronously_audited(monkeypatch, tmp_path, phase,
     if audit_decision:
         assert record["router_model"] is None and record["requested_model"] is None
         assert len(rows) == 1 and rows[0]["selected_model"] is None
-        assert "discarded" in rows[0]["rationale"]
-        assert "no router answer within the spawn budget" in rows[0]["rationale"]
+        assert rows[0]["rationale"] == v2._NO_ANSWER_MARKER
     else:
         assert record is None and rows == []
 

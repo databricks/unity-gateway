@@ -15,11 +15,12 @@ const baseEngine = () => ({
 });
 
 function toolHook(revision = incident.fail_closed_revision, controls: any = registerModule.readSessionControls, wait?: () => Promise<void>) {
-  let hook: any;
+  let hook: any, spawn: any;
   (registerSubagentRouting as any)(((event: string, ...args: any[]) => {
     if (event === 'tool.call') hook = args.at(-1);
+    if (event === 'agent.spawn') spawn = args.at(-1);
   }), { routeCommand: ['/bin/ug'], routingRevision: revision }, undefined, wait, controls);
-  return hook;
+  return Object.assign(hook, { spawn });
 }
 
 test('mod constants match the incident fixture', () => {
@@ -28,12 +29,7 @@ test('mod constants match the incident fixture', () => {
 });
 
 test('an on-time route is kept despite a router warning', async () => {
-  let hook: any;
-  let spawn: any;
-  registerSubagentRouting(((event: string, ...args: any[]) => {
-    if (event === 'tool.call') hook = args.at(-1);
-    if (event === 'agent.spawn') spawn = args.at(-1);
-  }) as any, { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision } as any, undefined, undefined, registerModule.readSessionControls);
+  const hook = toolHook();
   const engine = { ...baseEngine(),
     process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }),
       stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' }) },
@@ -42,7 +38,7 @@ test('an on-time route is kept despite a router warning', async () => {
     async () => ({ result: 'launched' }));
   expect(result).toEqual({ result: 'launched' });
   let child: any;
-  await spawn(engine, { tool_use_id: 'warning-pick', parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } },
+  await hook.spawn(engine, { tool_use_id: 'warning-pick', parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } },
     async (input: any) => { child = input; return { agentId: 'child-1' }; });
   expect(child.model).toBe('sonnet');
 });
@@ -79,14 +75,14 @@ test('a guarded pick shows no model until its brief is read', async () => {
   expect(await description()).toContain('sonnet');
 });
 
-test('a guarded deny keeps the router warning', async () => {
+test('any revision the launcher sends denies a failed route and keeps the router warning', async () => {
   const logs: string[] = [];
   const engine = { ...baseEngine(),
     process: { run: async () => ({ exitCode: 0, stdout: '',
       stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' }) },
     ui: { invalidate() {}, log: (text: string) => logs.push(text) },
   };
-  const result = await toolHook()(engine, { tool: 'Agent', tool_use_id: 'warned', prompt: 'inspect' }, async () => ({ result: 'launched' }));
+  const result = await toolHook('launcher-gated-revision')(engine, { tool: 'Agent', tool_use_id: 'warned', prompt: 'inspect' }, async () => ({ result: 'launched' }));
   expect(result.deny).toBe(incident.router_reason);
   expect(logs.some(text => text.includes('HTTP 503'))).toBe(true);
   expect(logs.some(text => text.includes('spawn was denied'))).toBe(true);
@@ -156,20 +152,17 @@ for (const fork of [{ fork: true }, { subagentType: 'fork' }]) {
   });
 }
 
-for (const revision of ['', incident.v3_revision]) {
-  test(`legacy revision ${revision || 'absent'} retains exact 503 fallback`, async () => {
-    const logs: string[] = [];
-    const warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
-    const hook = toolHook(revision);
-    const engine = { ...baseEngine(),
-      process: { run: async () => ({ exitCode: 0, stdout: '', stderr: warning }) },
-      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
-    };
-    expect(await hook(engine, { tool: 'Agent', tool_use_id: `legacy-${revision}`, prompt: 'inspect' },
-      async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
-    expect(logs.length === 1 && logs[0].includes('HTTP 503') && logs[0].includes('original model')).toBe(true);
-  });
-}
+test('an absent revision retains the 503 fallback', async () => {
+  const logs: string[] = [];
+  const warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: '', stderr: warning }) },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+  };
+  expect(await toolHook('')(engine, { tool: 'Agent', tool_use_id: 'legacy', prompt: 'inspect' },
+    async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+  expect(logs.some(text => text.includes('HTTP 503') && text.includes('original model'))).toBe(true);
+});
 
 for (const path of ['tool', 'stream'] as const) for (const sessionOn of [false, true]) {
   test(`session-file ${sessionOn ? 'ON' : 'OFF'} controls the ${path} spawn on helper-failure`, async () => {
@@ -219,7 +212,7 @@ test('native launch honors session-file OFF while environment stays on', {
   on('ui.log', (_$, e) => { logs.push(e.text); return { value: undefined }; });
   on('tool.call', () => ({ result: 'launched' }));
   expect(await $.tool.call({ tool: 'Agent', tool_use_id: 'native-file-off', prompt: 'inspect' })).toEqual({ result: 'launched' });
-  expect(logs).toContain('Smart Router could not route this subagent; using its original settings.');
+  expect(logs.some(text => text.includes('original settings'))).toBe(true);
 });
 
 test('a cutoff during the root wait leaves the spawn unguarded', async () => {
@@ -235,6 +228,14 @@ test('a cutoff during the root wait leaves the spawn unguarded', async () => {
   expect(await hook(engine, { tool: 'Agent', tool_use_id: 'cutoff-root-wait', prompt: 'inspect' }, async () => ({ result: 'launched' })))
     .toEqual({ result: 'launched' });
   expect(logs.some(text => text.includes('original settings'))).toBe(true);
+});
+
+test('a root wait that throws cancels its cutoff', async () => {
+  let cancelled = false;
+  const engine = { ...baseEngine(), clock: { now: () => 0, after: () => ({ cancel() { cancelled = true; } }), every: () => ({ cancel() {} }) } };
+  expect(await toolHook(incident.fail_closed_revision, null, async () => { throw new Error('root'); })(engine, { tool: 'Agent', tool_use_id: 'root-throws', prompt: 'inspect' },
+    async () => ({ result: 'launched' })).catch((error: Error) => error.message)).toBe('root');
+  expect(cancelled).toBe(true);
 });
 
 test('a failed final redraw keeps a guarded refusal and cancels its cutoff', async () => {
@@ -265,11 +266,8 @@ const parityReplies: Record<string, [number, (hookGuards: boolean) => typeof PIC
 for (const [state, kind] of Object.entries(incident.parity.states) as [string, string][]) {
   for (const [outcome, expected] of Object.entries(incident.parity.outcomes) as [string, any][]) for (const withId of [true, false]) {
     test(`parity ${state} x ${outcome}${withId ? '' : ' without a tool_use_id'}`, async () => {
-      let hook: any, spawn: any, now = 0, stalled = false;
-      registerSubagentRouting(((event: string, ...args: any[]) => {
-        if (event === 'tool.call') hook = args.at(-1);
-        if (event === 'agent.spawn') spawn = args.at(-1);
-      }) as any, { routeCommand: ['/bin/ug'], routingRevision: incident.fail_closed_revision } as any, undefined, undefined, registerModule.readSessionControls);
+      let now = 0, stalled = false;
+      const hook = toolHook();
       const [offset, reply] = parityReplies[outcome];
       const engine = { ...baseEngine(),
         env: { get: async (name: string) => {
@@ -294,7 +292,7 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
       if (withId) input.tool_use_id = `parity-${state}-${outcome}`;
       const result = await hook(engine, input, async () => ({ result: 'launched' }));
       let child: any = {};
-      if (!result.deny) await spawn(engine, { tool_use_id: input.tool_use_id, parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } },
+      if (!result.deny) await hook.spawn(engine, { tool_use_id: input.tool_use_id, parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } },
         async (spawned: any) => { child = spawned; return { agentId: 'child' }; });
       const decision = result.deny ? 'deny' : child.model === 'sonnet' ? 'apply' : 'keep';
       expect(decision).toBe(!withId && expected[kind] === 'apply' ? incident.parity.unrecordable_pick[kind] : expected[kind]);

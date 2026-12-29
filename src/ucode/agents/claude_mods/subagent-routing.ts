@@ -742,7 +742,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   const budgetStart = await now($)
   const { tool, tool_use_id, agentId, ...input } = e
   const nestedForkOrResume = Boolean(agentId) && isForkOrResume(input)
-  const eligible = options?.routingRevision === FAIL_CLOSED_REVISION && failsClosedOnRouteError(input)
+  const eligible = Boolean(options?.routingRevision) && failsClosedOnRouteError(input)
   const expired = Symbol('routing cutoff')
   let guardTimer: { cancel: () => void } | undefined
   let guardDeadline: Promise<typeof expired> | undefined
@@ -756,7 +756,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       guardDeadline = deadline
     } catch {}
   }
-  await routing.waitForRoot?.($)
+  await routing.waitForRoot?.($)?.catch((error: unknown) => { guardTimer?.cancel(); throw error })
   // Reserve the call before another waiter can resume.
   if (tool_use_id && (records.has(tool_use_id) || attempted.has(tool_use_id))) {
     guardTimer?.cancel()
