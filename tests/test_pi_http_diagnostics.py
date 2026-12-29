@@ -6,6 +6,8 @@ import os
 import shutil
 import subprocess
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -23,7 +25,7 @@ def test_pi_http_diagnostics_survive_timeout_without_private_data(tmp_path, send
             self.end_headers()
             self.wfile.write(b"private-response")
             self.wfile.flush()
-            released.wait(5)
+            released.wait(30)
 
         def log_message(self, *_args):
             pass
@@ -41,13 +43,29 @@ def test_pi_http_diagnostics_survive_timeout_without_private_data(tmp_path, send
     script = (
         f"fetch('http://127.0.0.1:{server.server_port}/private-path:streamGenerateContent?private-query', "
         "{method:'POST',headers:{authorization:'private-token'},body:'private-prompt'})"
-        ".then(r=>r.text());setTimeout(()=>{},10000)"
+        ".then(r=>r.text());setTimeout(()=>{},30000)"
         if send_request
-        else "setTimeout(()=>{},10000)"
+        else "setTimeout(()=>{},30000)"
     )
     try:
-        with pytest.raises(subprocess.TimeoutExpired):
-            run_pi([shutil.which("node"), "-e", script], env, 2, "gemini", "system.ai.test")
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(
+                run_pi, [shutil.which("node"), "-e", script], env, 15, "gemini", "system.ai.test"
+            )
+            expected = {"observer_ready"}
+            if send_request:
+                expected.update({"request_created", "request_body_sent", "response_headers"})
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                files = list(tmp_path.glob("pi-launch-diagnostics-http-*.jsonl"))
+                text = files[0].read_text(encoding="utf-8") if files else ""
+                if all(f'"event":"{event}"' in text for event in expected):
+                    break
+                time.sleep(0.05)
+            else:
+                pytest.fail("Node did not persist the expected diagnostics before the deadline")
+            with pytest.raises(subprocess.TimeoutExpired):
+                future.result(timeout=20)
     finally:
         released.set()
         server.shutdown()
