@@ -14762,7 +14762,7 @@ class TestHeadlessConfigureModelSource:
         monkeypatch.setattr(
             agent,
             "list_provider_service_models",
-            lambda *a: pytest.fail("a seat relay doesn't list the service's models"),
+            lambda *a, **kw: pytest.fail("a seat relay doesn't list the service's models"),
         )
 
     SEAT_SERVICE = {

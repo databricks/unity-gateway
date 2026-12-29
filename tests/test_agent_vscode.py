@@ -219,10 +219,16 @@ class TestConfigure:
                 "maxInputTokens": 168_000,
                 "maxOutputTokens": 32_000,
             },
+            {
+                "id": "openai.gpt-oss-120b-1:0",
+                "name": "openai.gpt-oss-120b-1:0",
+                "family": "gpt-oss-120b-1:0",
+                "api": "completions",
+            },
         ]
         printed = _printed(capsys)
-        assert "with 2 models from main.default.bedrock" in printed
-        assert "that VS Code can't use: openai.gpt-oss-120b-1:0" in printed
+        assert "with 3 models from main.default.bedrock" in printed
+        assert "can't use" not in printed
 
     def test_a_openai_provider_services_models_on_responses_and_chat_completions(
         self, code, monkeypatch
@@ -239,7 +245,7 @@ class TestConfigure:
         monkeypatch.setattr(
             copilot,
             "list_provider_service_models",
-            lambda *args: (["gpt-5.5", "gpt-4.1"], None),
+            lambda *args, **kwargs: (["gpt-5.5", "gpt-4.1"], None),
         )
 
         assert vscode.configure(STATE, provider="main.default.openai")
@@ -274,7 +280,7 @@ class TestConfigure:
             databricks_module, "list_model_provider_services", lambda *a, **k: ([service], None)
         )
         monkeypatch.setattr(
-            copilot, "list_provider_service_models", lambda *args: ([], "forbidden")
+            copilot, "list_provider_service_models", lambda *args, **kwargs: ([], "forbidden")
         )
 
         assert not vscode.configure(STATE, provider="main.default.mps")

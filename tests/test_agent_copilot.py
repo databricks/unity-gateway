@@ -117,6 +117,59 @@ class TestClassifyCopilotModel:
 
 
 class TestBuildCopilotCatalog:
+    def test_a_provider_wildcard_with_a_partial_listing_warns(self, monkeypatch, capsys):
+        bedrock = "main.default.bedrock"
+        monkeypatch.setattr(
+            model_sources,
+            "get_model_provider_service",
+            lambda name, workspace, token: ({"provider_type": "amazon_bedrock"}, None),
+        )
+        seen = {}
+
+        def listing(workspace, token, name, provider, *, every_api=False):
+            seen["every_api"] = every_api
+            return ["deepseek.v3.2"], "Claude listing: HTTP 403 Forbidden"
+
+        monkeypatch.setattr(model_sources, "list_provider_service_models", listing)
+
+        models, _ = model_sources.resolve_model_sources([f"{bedrock}.*"], "copilot", WS, "token")
+
+        assert models == [f"{bedrock}.deepseek.v3.2"]
+        assert seen["every_api"] is True
+        out = " ".join(capsys.readouterr().out.split())
+        assert "may be missing: Claude listing: HTTP 403 Forbidden" in out
+
+    # A service whose name says "claude" must not make all of its models look like Claude ones.
+    @pytest.mark.parametrize("bedrock", ["main.default.bedrock", "main.default.claude-bedrock"])
+    def test_a_partial_provider_listing_keeps_the_last_configures_models(
+        self, monkeypatch, bedrock
+    ):
+        source = f"{bedrock}.*"
+        monkeypatch.setattr(
+            model_sources,
+            "get_model_provider_service",
+            lambda name, workspace, token: ({"provider_type": "amazon_bedrock"}, None),
+        )
+        monkeypatch.setattr(
+            model_sources,
+            "list_provider_service_models",
+            lambda *a, **k: (["deepseek.v3.2"], "Claude listing: HTTP 403 Forbidden"),
+        )
+        # The service has since dropped GLM; only the Claude half, which failed, keeps its models.
+        saved = [
+            f"{bedrock}.anthropic.claude-opus-5-5",
+            f"{bedrock}.deepseek.v3.2",
+            f"{bedrock}.zai.glm-5",
+        ]
+
+        models, live = model_sources.resolve_model_sources(
+            [source], "copilot", WS, "token", fallbacks={source: saved}
+        )
+
+        expected = [f"{bedrock}.deepseek.v3.2", f"{bedrock}.anthropic.claude-opus-5-5"]
+        assert models == expected
+        assert live == {source: expected}
+
     def test_provider_wildcards_reach_the_registry_with_qualified_ids(self, monkeypatch):
         services = {
             "main.default.lilly-personal-anthropic": (
@@ -133,7 +186,7 @@ class TestBuildCopilotCatalog:
         monkeypatch.setattr(
             model_sources,
             "list_provider_service_models",
-            lambda workspace, token, name, provider: (services[name][1], None),
+            lambda workspace, token, name, provider, **_: (services[name][1], None),
         )
         models, _ = model_sources.resolve_model_sources(
             [SONNET, *(f"{service}.*" for service in services)], "copilot", WS, "token"
@@ -662,6 +715,12 @@ class TestClassifyProviderModel:
             ("claude-sonnet-5", "anthropic", "anthropic"),
             ("us.anthropic.claude-sonnet-4-6", "amazon_bedrock", "anthropic"),
             ("anthropic.claude-opus-4-8", "bedrock_mantle", "anthropic"),
+            ("us.openai.gpt-5.6-sol", "amazon_bedrock", "responses"),
+            ("openai.gpt-5.6-luna", "bedrock_mantle", "responses"),
+            ("deepseek.v3.2", "amazon_bedrock", "completions"),
+            ("us.zai.glm-5.3", "amazon_bedrock", "completions"),
+            ("moonshotai.kimi-k2.5", "bedrock_mantle", "completions"),
+            ("openai.gpt-oss-120b", "bedrock_mantle", "completions"),
             ("gpt-5.5", "openai", "responses"),
             ("gpt-5-nano", "openai", "responses"),
             ("o3-mini", "openai", "responses"),
@@ -690,7 +749,7 @@ class TestClassifyProviderModel:
         ("model", "provider_type", "reason"),
         [
             ("us.anthropic.claude-sonnet-4-6", "openai", None),
-            ("amazon.titan-text-express-v1", "amazon_bedrock", "Claude models"),
+            ("gpt-5.5", "anthropic", "Claude models"),
         ],
     )
     def test_unusable_models_say_why(self, model, provider_type, reason):
@@ -763,8 +822,9 @@ def _stub_provider_service(monkeypatch, service, *, listed=(), listing_error=Non
         seen["resolve"] = (tool, name, workspace, token)
         return (dict(service, name=name), None) if service else (None, f"'{name}' was not found.")
 
-    def list_models(workspace, token, service_name, provider_type):
+    def list_models(workspace, token, service_name, provider_type, *, every_api=False):
         seen["listing"] = (service_name, provider_type)
+        seen["every_api"] = every_api
         return list(listed), listing_error
 
     monkeypatch.setattr(copilot, "resolve_provider_service", resolve)
@@ -804,6 +864,8 @@ class TestProviderCatalog:
             "us.anthropic.claude-sonnet-4-6",
         ]
         assert seen["listing"] == (MPS, "amazon_bedrock")
+        # Copilot speaks Messages and OpenAI APIs, so it takes every catalog's models.
+        assert seen["every_api"] is True
 
     @pytest.mark.parametrize("tool", ["copilot", "vscode"])
     def test_allow_all_adds_the_managed_default_for_the_cli_and_vscode(self, monkeypatch, tool):
@@ -877,6 +939,65 @@ class TestProviderCatalog:
 
         with pytest.raises(RuntimeError, match=r"text-embedding-3-large \(it isn't a chat model"):
             copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+
+    @pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
+    def test_a_bedrock_service_offers_its_gpt_and_open_models(self, monkeypatch, provider_type):
+        _stub_provider_service(
+            monkeypatch,
+            {
+                "provider_type": provider_type,
+                "targets": ["anthropic.claude-opus-4-8", "openai.gpt-5.6-sol", "deepseek.v3.2"],
+            },
+        )
+
+        models = copilot.provider_service_catalog({"workspace": WS}, MPS, "deepseek.v3.2")
+
+        assert [(m.id, m.wire) for m in models] == [
+            ("anthropic.claude-opus-4-8", "anthropic"),
+            ("openai.gpt-5.6-sol", "responses"),
+            ("deepseek.v3.2", "completions"),
+        ]
+        assert copilot.resolve_copilot_model("deepseek.v3.2", models).wire == "completions"
+
+    def test_a_partly_failed_listing_keeps_its_models_and_warns(self, monkeypatch, capsys):
+        _stub_provider_service(
+            monkeypatch,
+            {"provider_type": "amazon_bedrock", "targets": [], "allow_all_targets": True},
+            listed=["deepseek.v3.2"],
+            listing_error="Claude listing: HTTP 403 Forbidden",
+        )
+
+        models = copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+
+        assert [m.id for m in models] == ["deepseek.v3.2"]
+        out = " ".join(capsys.readouterr().out.split())
+        assert "may be missing: Claude listing: HTTP 403 Forbidden" in out
+
+    def test_a_failed_listing_without_a_model_asks_for_one(self, monkeypatch):
+        _stub_provider_service(
+            monkeypatch,
+            {"provider_type": "amazon_bedrock", "targets": [], "allow_all_targets": True},
+            listing_error="HTTP 503 Service Unavailable",
+        )
+
+        with pytest.raises(RuntimeError, match="Could not list the models.*--model"):
+            copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+
+    def test_a_requested_model_the_service_cant_serve_gives_the_services_reason(self, monkeypatch):
+        _stub_provider_service(
+            monkeypatch,
+            {
+                "provider_type": "openai",
+                "targets": ["gpt-5.5", "text-embedding-3-large"],
+                "target_api_types": {"text-embedding-3-large": ("openai/v1/embeddings",)},
+            },
+        )
+
+        with pytest.raises(RuntimeError) as raised:
+            copilot.provider_service_catalog({"workspace": WS}, MPS, "text-embedding-3-large")
+
+        assert "it isn't a chat model" in str(raised.value)
+        assert "supports Claude, GPT" not in str(raised.value)
 
     def test_warns_about_skipped_models(self, monkeypatch, capsys):
         _stub_provider_service(
