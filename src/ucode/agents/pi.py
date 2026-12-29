@@ -557,9 +557,11 @@ def _select_provider_service_model(
     selector = _provider_service_selector(provider_models)
 
     def full_name(value: str) -> str:
-        # What follows the id is a thinking level, as in `model:high`; ids can hold colons too.
-        _, found, level = value.rpartition(provider_models.start)
-        return selector + level if found else selector
+        # Pi takes a thinking level after the model, as in `opus:high`; ids can end in one too.
+        if value.endswith(provider_models.start):
+            return selector
+        level = re.search(r":[a-z]+$", value)
+        return selector + level.group() if level else selector
 
     rewritten: list[str] = []
     args = iter(tool_args)
