@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from ucode.telemetry import agent_version
+
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location(
     "model_tests_run", ROOT / "factory/model_tests/run.py"
@@ -79,10 +81,11 @@ else:
 
 
 @pytest.fixture
-def launch(monkeypatch, tmp_path, capsys):
+def launch(monkeypatch, tmp_path, capsys, request):
     """Run ``main`` for one or more models with stub executables in the given mode."""
 
     waits: list[float] = []
+    request.addfinalizer(agent_version.cache_clear)  # Don't leave a stub's version for later tests.
 
     def start(
         mode: str,
@@ -101,6 +104,7 @@ def launch(monkeypatch, tmp_path, capsys):
         event = tmp_path / "event.json"
         event.write_text(json.dumps({"inputs": {"models": models, "request_id": "req-1"}}))
         monkeypatch.setenv("PATH", f"{binaries}{os.pathsep}{os.environ['PATH']}")
+        agent_version.cache_clear()  # An earlier test may have read another stub's version.
         monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
         monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
         monkeypatch.setenv("UCODE_TEST_WORKSPACE", WORKSPACE)

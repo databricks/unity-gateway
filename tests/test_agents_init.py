@@ -1673,8 +1673,11 @@ class TestConfigureToolUserScope:
         ],
     )
     def test_kilo_machine_config_blocks_user_scope_only_over_gateway_keys(
-        self, machine_config, blocks
+        self, machine_config, blocks, tmp_path, monkeypatch
     ):
+        monkeypatch.setattr(
+            managed_files.system_cross_os, "windows_program_data_dir", lambda: tmp_path
+        )
         path = managed_files.kilo_system_config_path()
         assert path is not None
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1699,8 +1702,11 @@ class TestConfigureToolUserScope:
         ],
     )
     def test_opencode_machine_config_blocks_user_scope_only_over_gateway_keys(
-        self, machine_config, blocks
+        self, machine_config, blocks, tmp_path, monkeypatch
     ):
+        monkeypatch.setattr(
+            managed_files.system_cross_os, "windows_program_data_dir", lambda: tmp_path
+        )
         path = managed_files.opencode_system_config_path()
         assert path is not None
         path.parent.mkdir(parents=True, exist_ok=True)
