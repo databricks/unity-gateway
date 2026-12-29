@@ -40,6 +40,8 @@ test('an on-time route is kept despite a router warning', async () => {
   await hook.spawn(engine, { tool_use_id: 'warning-pick', parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } },
     async (input: any) => { child = input; return { agentId: 'child-1' }; });
   expect(child.model).toBe('sonnet');
+  engine.process.run = async () => ({ exitCode: 0, stdout: JSON.stringify({ routing_skip: 'router_miss' }), stderr: '' });
+  expect(await hook(engine, { tool: 'Agent', tool_use_id: 'guarded-skip', prompt: 'inspect' }, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
 });
 test('a guarded pick shows no model until its brief is read', async () => {
   let hook: any;
@@ -90,7 +92,7 @@ test('a refusal without a tool_use_id is denied without the fallback log', async
     ui: { invalidate() {}, log: (text: string) => logs.push(text) },
   };
   expect((await toolHook()(engine, { tool: 'Agent', prompt: 'inspect' }, async () => ({ result: 'launched' }))).deny).toBe('refused');
-  expect(logs.some(text => text.includes('original settings'))).toBe(false);
+  expect(logs.some(text => text.includes(routingModule.FALLBACK_LOG))).toBe(false);
 });
 test('a mod registered without a controls reader never denies a spawn', async () => {
   expect(await toolHook(routingModule.FAIL_CLOSED_REVISION, null)(baseEngine(), { tool: 'Agent', tool_use_id: 'no-reader', prompt: 'inspect' },
@@ -193,14 +195,16 @@ test('native launch honors session-file OFF while environment stays on', {
   on('session.model', () => ({ value: 'root' }));
   on('env.get', (_$, e) => ({ value: e.name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : '0' }));
   on('fs.read', (_$, e) => e.path === '/session/env.json'
-    ? { value: JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' }) }
+    ? { value: JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: 3 }) }
     : { deny: 'not found' });
+  expect(await registerModule.readSessionControls({ env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : undefined },
+    fs: { read: async () => JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: 3 }) } } as any)).toEqual({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' });
   on('settings.read', () => ({ value: {} }));
   on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '' } }));
   on('ui.log', (_$, e) => { logs.push(e.text); return { value: undefined }; });
   on('tool.call', () => ({ result: 'launched' }));
   expect(await $.tool.call({ tool: 'Agent', tool_use_id: 'native-file-off', prompt: 'inspect' })).toEqual({ result: 'launched' });
-  expect(logs.some(text => text.includes('original settings'))).toBe(true);
+  expect(logs.some(text => text.includes(routingModule.FALLBACK_LOG))).toBe(true);
 });
 
 for (const lost of ['cutoff during the root wait', 'throwing environment read'] as const) test(`a ${lost} leaves the spawn unguarded, logging only the cutoff`, async () => {
@@ -235,7 +239,7 @@ test('a failed final redraw keeps a guarded refusal and cancels its cutoff', asy
   expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'final-redraw', prompt: 'inspect' }, async () => ({ result: 'launched' })))
     .toEqual({ deny: incident.router_reason });
   expect(cancelled).toBe(true);
-  expect(logs.some(text => text.includes('spawn was denied'))).toBe(true);
+  expect(logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(true);
 });
 
 const lockedEngine = (run: (command: any, init: any) => Promise<any>, after = (_ms: number, _fire: () => void) => ({ cancel() {} })) => ({ ...baseEngine(),
@@ -261,7 +265,8 @@ for (const [failure, run] of [['stalls', () => new Promise(() => {})], ['crashes
     const timers: { ms: number; fire: () => void }[] = [];
     const engine = lockedEngine(run, (ms, fire) => { timers.push({ ms, fire }); return { cancel() {} }; });
     const call = toolHook()(engine, { tool: 'Agent', tool_use_id: `hook-${failure}`, prompt: 'inspect' }, async () => ({ result: 'launched' }));
-    await new Promise(resolve => setTimeout(resolve, 0));
+    for (let i = 0; !timers.length && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 0));
+    expect(timers.length).toBeGreaterThan(0);
     for (const timer of timers) if (timer.ms <= routingModule.SPAWN_ROUTE_BUDGET_MS) timer.fire();
     const unreleased = new Promise(resolve => setTimeout(() => resolve('not released'), 1000));
     expect(await Promise.race([call, unreleased])).toEqual({ result: 'launched' });

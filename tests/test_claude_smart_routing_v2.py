@@ -6932,6 +6932,9 @@ def test_guard_without_the_revision_record(monkeypatch, tmp_path, unreadable, ou
     assert {"empty_catalog": "routing_skip", "http_503": "deny"}.get(outcome, "model") in out
     rows = [row["rationale"] for row in session_log.read_decisions("claude", "lost")]
     assert rows == {"empty_catalog": [], "http_503": [v2._NO_PICK_MARKER]}.get(outcome, ["picked"])
+    if outcome == "http_503":
+        session_env.disable_session_routing()
+        assert _revision_route({**spawn, "_guarded": True}) == {"routing_skip": "router_miss"}
 
 
 def test_locked_controls_are_read_again_before_the_spawn_is_left_unguarded(monkeypatch, tmp_path):

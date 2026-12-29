@@ -1482,6 +1482,7 @@ def _route_claude_subagent(
 
     accepted = False
     fail_closed = _spawn_fails_closed(payload)
+    guarded = payload.get("_guarded") is True
     settled: list[str | None] = []
 
     def router_missed() -> bool:
@@ -1670,7 +1671,6 @@ def _route_claude_subagent(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
         if fail_closed:
-            # Both output formats deny a failed spawn; only the mod names an intentional skip.
             reason = routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool)
             if reason is None:
                 audit_unselected(routing_ms)
@@ -1678,7 +1678,7 @@ def _route_claude_subagent(
             if not hook_output:
                 note_mod_attempt(payload)
                 return {"routing_skip": reason}
-        return complete(None)
+        return complete({"routing_skip": "router_miss"} if guarded and not hook_output else None)
     decline = (
         None
         if explorer_root_fallback
