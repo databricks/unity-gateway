@@ -310,9 +310,17 @@ def is_extra_oss_model(model: str) -> bool:
     return bare_model_name(model).startswith(("amazon-ergo-", _QWEN_35))
 
 
+def extra_oss_models(models: Sequence[str]) -> list[str]:
+    """The `is_extra_oss_model` models in `models`, with Qwen3.5 122B last so it never comes before
+    another model."""
+    return sorted(
+        filter(is_extra_oss_model, models), key=lambda m: bare_model_name(m).startswith(_QWEN_35)
+    )
+
+
 def oss_goes_last(oss: Sequence[str]) -> bool:
-    """Whether the `oss` bucket follows every other one: Qwen3.5 122B sometimes fails coding tasks,
-    so it is the default only when there is nothing else."""
+    """Whether the `oss` bucket follows every other one, because it holds only Qwen3.5 122B. That
+    model sometimes fails coding tasks, so it is the default only when there is nothing else."""
     return bool(oss) and bare_model_name(oss[0]).startswith(_QWEN_35)
 
 
@@ -353,17 +361,17 @@ def discovered_models(
     """Return `opencode_models` built from the discovered family lists, without empty buckets.
 
     The buckets follow `default_model`'s order, since `ug status` shows the first model listed
-    as the default. `grok` is last, so offering it never changes a default. `claude` holds one model
-    per family. `listed` is the whole model listing, which the older Claude models, Grok and the
-    extra open-weight models are picked from. The older Claude models follow each family's newest,
-    so they never become the default."""
+    as the default. `grok` is last, so offering it changes a default only from Qwen3.5 122B.
+    `claude` holds one model per family. `listed` is the whole model listing, which the older Claude
+    models, Grok and the extra open-weight models are picked from. The older Claude models follow
+    each family's newest, so they never become the default."""
     anthropic = list(claude.values())
     if anthropic:
         anthropic += _older_claude_models(anthropic, listed)
     buckets = {
         "anthropic": anthropic,
         "gemini": gemini,
-        "oss": [*oss, *(model for model in listed if is_extra_oss_model(model))],
+        "oss": [*oss, *extra_oss_models(listed)],
         "openai": openai_models(codex),
         "grok": [model for model in listed if is_grok_model(model)],
     }

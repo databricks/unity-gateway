@@ -275,3 +275,15 @@ def test_qwen_is_the_default_only_when_nothing_else_is_available(module, others,
         # `ug status` shows the first model as the default.
         assert next(iter(buckets.values()))[0] == default
         assert buckets["oss"] == [QWEN]
+
+
+@pytest.mark.parametrize("module", [opencode, kilo])
+@pytest.mark.parametrize("other", ["system.ai.amazon-ergo-1-0", "system.ai.kimi-k3"])
+def test_qwen_follows_the_other_oss_models_even_when_listed_first(module, other):
+    kimi = [other] if "kimi" in other else []
+    discovered = opencode_family.discovered_models({}, [], [], kimi, [QWEN, other])
+    managed = bucket_by_provider([QWEN, other])
+
+    for buckets in (discovered, managed):
+        assert buckets == {"oss": [other, QWEN]}
+        assert module.default_model({"opencode_models": buckets}) == other
