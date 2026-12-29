@@ -365,9 +365,10 @@ const PICK = { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale:
 const parityReplies: Record<string, [number, (hookGuards: boolean) => typeof PICK]> = {
   pick_on_time: [0, () => PICK], pick_late: [1, () => PICK], pick_just_in_time: [-1, () => PICK],
   timeout: [0, () => { throw new Error('hook timed out'); }],
-  http_503: [0, hookGuards => ({ exitCode: 0, stdout: hookGuards ? JSON.stringify({ deny: incident.router_reason }) : '', stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' })],
-  empty_reply: [0, () => ({ exitCode: 0, stdout: '{}', stderr: '' })],
-  no_pick_no_reason: [0, () => ({ exitCode: 0, stdout: '', stderr: '' })],
+  // A guarded router failure reaches the mod as the hook's gated denial, marker included.
+  http_503: [0, hookGuards => ({ exitCode: 0, stdout: hookGuards ? JSON.stringify({ deny: incident.router_reason, fail_closed: true }) : '', stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' })],
+  empty_reply: [0, hookGuards => ({ exitCode: 0, stdout: hookGuards ? JSON.stringify({ deny: incident.router_reason, fail_closed: true }) : '{}', stderr: '' })],
+  no_pick_no_reason: [0, hookGuards => ({ exitCode: 0, stdout: hookGuards ? JSON.stringify({ deny: incident.router_reason, fail_closed: true }) : '', stderr: '' })],
   explicit_model: [0, () => ({ exitCode: 0, stdout: JSON.stringify({ routing_skip: 'explicit_model' }), stderr: '' })],
 };
 const parityReads: Record<string, () => string | Promise<string>> = { on: () => '{}', file_unreadable: () => '{not json', read_stalls: () => new Promise<string>(() => {}),
@@ -405,3 +406,15 @@ for (const [state, kind] of Object.entries(incident.parity.states) as [string, s
     });
   }
 }
+
+test('a verified mod whose hook answers empty keeps the spawn: the hook never routed', async () => {
+  // The hook's controls read saw OFF after the mod's ON: it returns nothing, and no router failure is reported.
+  const logs: string[] = [];
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+  };
+  expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'verified-off', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ result: 'launched' });
+  expect(logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(false);
+});

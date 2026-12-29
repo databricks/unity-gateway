@@ -6911,9 +6911,13 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
         expected = _PARITY["unrecordable_pick"][kind]
     assert decision == expected
     rows = session_log.read_decisions("claude", "parity")
-    # An unguarded id-less pick is still audited as main audits it; only the mod drops it.
     if kind == "guarded" or with_id:
         assert bool(rows) == (expected != "keep")
+    else:
+        # Python routes and audits an unguarded id-less pick as main does; only the mod drops it.
+        picked = _PARITY["outcomes"][outcome][kind] == "apply"
+        assert ("model" in output) == picked
+        assert bool(rows) == picked
     # Only a gated pick leaves an unrecordable denial in the audit log.
     marked = unrecordable and kind == "guarded"
     assert marked == any(r["rationale"].startswith(v2._UNRECORDABLE_MARKER) for r in rows)
@@ -7148,28 +7152,48 @@ def _gated_503_payload(event):
     return payload
 
 
+def _damage_controls(monkeypatch, controls, state, *, gate):
+    """Put the launch's controls into one damaged state after the session is recorded."""
+    if state == "missing":
+        controls.unlink()
+    elif state == "unresolvable":
+        # The selector keeps the gate's revision while the controls path is unknown.
+        monkeypatch.delenv("UCODE_SESSION_ENV_FILE")
+        if gate:
+            monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, _FAIL_CLOSED_REVISION)
+    elif state == "invalid_flag":
+        # The inherited V2 ON would hide a malformed SUBAGENT_ONLY value if the gate read it loosely.
+        controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "not-a-boolean"}))
+    elif state == "malformed":
+        controls.write_text("{not json")
+    else:
+        controls.unlink()
+        controls.mkdir()
+
+
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
-@pytest.mark.parametrize("state", ["missing", "unresolvable", "invalid_flag"])
+@pytest.mark.parametrize(
+    "state", ["missing", "unresolvable", "invalid_flag", "malformed", "unreadable"]
+)
 def test_revision_unknown_controls_fall_back_on_503(monkeypatch, tmp_path, event, state):
     controls = tmp_path / "gate" / "session.env"
-
-    def prepare():
-        if state == "missing":
-            controls.unlink()
-        elif state == "unresolvable":
-            # The selector keeps the gate's revision while the controls path is unknown.
-            monkeypatch.delenv("UCODE_SESSION_ENV_FILE")
-            monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, _FAIL_CLOSED_REVISION)
-        else:
-            # The inherited V2 ON would hide a malformed SUBAGENT_ONLY value if the gate read it loosely.
-            controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "not-a-boolean"}))
-
     gated, asked = _run_503_hook(
-        monkeypatch, tmp_path / "gate", event, _gated_503_payload(event), prepare=prepare
+        monkeypatch,
+        tmp_path / "gate",
+        event,
+        _gated_503_payload(event),
+        prepare=lambda: _damage_controls(monkeypatch, controls, state, gate=True),
     )
-    # Main's fallback: the same spawn with the revision off, where the gate never reads controls.
+    # Main's fallback for the same damaged controls: the revision is off, so the gate never reads them.
     main, main_asked = _run_503_hook(
-        monkeypatch, tmp_path / "main", event, _gated_503_payload(event), revision=""
+        monkeypatch,
+        tmp_path / "main",
+        event,
+        _gated_503_payload(event),
+        revision="",
+        prepare=lambda: _damage_controls(
+            monkeypatch, tmp_path / "main" / "session.env", state, gate=False
+        ),
     )
     assert asked and asked == main_asked  # the 503 arrived on time in both runs
     assert gated.stdout == main.stdout
@@ -7196,6 +7220,78 @@ def test_revision_stalled_controls_read_falls_back_on_503(monkeypatch, tmp_path,
     assert reads == [True]  # the stalled read ran before the spawn was routed
     assert result.stdout == ""  # no refusal: the hook leaves the spawn to main
     assert "deny" not in result.stdout
+
+
+@pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
+def test_revision_post_503_stalled_read_falls_back(monkeypatch, tmp_path, event):
+    # The pre-selection read is on time and the 503 lands on time; only the reread that follows the
+    # failure stalls past the deadline. The clock moves inside that second read, so the miss is exact.
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    real_read = v2.readable_environment
+    reads = []
+
+    def stalled_second_read(**kwargs):
+        reads.append(True)
+        if len(reads) == 2:
+            now[0] += routing.SPAWN_ROUTE_BUDGET_S + 1
+        return real_read(**kwargs)
+
+    monkeypatch.setattr(v2, "readable_environment", stalled_second_read)
+    result, asked = _run_503_hook(monkeypatch, tmp_path, event, _gated_503_payload(event))
+    assert asked  # the 503 arrived before the reread
+    assert reads == [True, True]  # the gate read first, and reread after the failure
+    assert result.stdout == ""  # no refusal: the hook leaves the spawn to main
+    assert "deny" not in result.stdout
+
+
+def test_forged_verdict_on_a_missing_controls_file_cannot_deny(monkeypatch, tmp_path):
+    # A verdict bit is the mod's protocol; on the legacy hook the controls decide, and they are missing.
+    payload = _gated_503_payload("route-subagent")
+    payload["_guarded"] = True
+    result, asked = _run_503_hook(
+        monkeypatch,
+        tmp_path,
+        "route-subagent",
+        payload,
+        prepare=lambda: (tmp_path / "session.env").unlink(),
+    )
+    assert asked
+    assert "deny" not in result.stdout
+
+
+def test_forged_verdict_under_another_revision_cannot_deny(monkeypatch, tmp_path):
+    # The session is recorded on a revision that never gates, so the verdict is ignored and the
+    # controls (ON here) cannot deny either.
+    payload = _gated_503_payload("route-subagent-mod")
+    payload["_guarded"] = True
+    result, asked = _run_503_hook(
+        monkeypatch,
+        tmp_path,
+        "route-subagent-mod",
+        payload,
+        revision=config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+    )
+    assert asked
+    assert "deny" not in result.stdout
+
+
+def test_verified_mod_with_controls_off_gets_an_empty_hook_reply(monkeypatch, tmp_path):
+    # The hook's own eligibility check reads OFF after the mod's ON, so routing never runs and the
+    # hook answers nothing. The mod must not treat that empty reply as a refusal.
+    payload = _gated_503_payload("route-subagent-mod")
+    payload["_guarded"] = True
+    result, asked = _run_503_hook(
+        monkeypatch,
+        tmp_path,
+        "route-subagent-mod",
+        payload,
+        prepare=lambda: (tmp_path / "session.env").write_text(
+            json.dumps({"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"})
+        ),
+    )
+    assert asked == []
+    assert result.stdout == ""
 
 
 def test_revision_verified_mod_verdict_is_not_reread(monkeypatch, tmp_path):
