@@ -143,19 +143,13 @@ def _is_root(event: dict, session_id: str) -> bool:
     )
 
 
-def _is_hand_back_pointer(text: str, agent_id: str) -> bool:
-    return text.removesuffix("\n") == (
-        f'This agent\'s report was delivered to you as a message from "{agent_id}" (its '
-        "SubagentHandback call). Read it there; it is not repeated here."
-    )
-
-
 # Literal formats of the notes native Claude (2.1.309, 2.1.325) adds when it builds a background
 # child's task_notification summary: notes, report blocks and harness tail joined with "\n".
 _NEUTRALIZED_MARKER = "[harness: subagent output matched instruction-shaped pattern(s): "
+_TURN_LIMIT_NOTE = "NOTE: this agent stopped at its "
 _PREPENDED_NOTES = (
     _NEUTRALIZED_MARKER,
-    "NOTE: this agent stopped at its ",
+    _TURN_LIMIT_NOTE,
     "\u26a0 ",  # "This agent switched to <model> ..." and model refusal fallback notices
     "<artifact-content-authored-by-others/>\n",
 )
@@ -182,7 +176,14 @@ def _match_summary(
     cases: list[str] = []
     text = summary
     while text.startswith(_PREPENDED_NOTES) and (end := text.find("\n\n")) >= 0:
-        cases.append("D" if text.startswith(_NEUTRALIZED_MARKER) else "G")
+        # A turn-limit note means the report below it is partial.
+        cases.append(
+            "D"
+            if text.startswith(_NEUTRALIZED_MARKER)
+            else "G-partial"
+            if text.startswith(_TURN_LIMIT_NOTE)
+            else "G"
+        )
         text = text[end + 2 :]
     if (pointer := _HAND_BACK_POINTER.match(text)) and pointer["sender"] in senders:
         rest = text[pointer.end() :]
@@ -206,6 +207,10 @@ def _match_summary(
             if report and (own.startswith(report) if cut else own == report):
                 return [*cases, *([case] if case else []), *(["D"] if escaped else [])], child
     return None
+
+
+def _missing_hand_back(agent_id: str) -> str:
+    return f"hand-back pointer for {agent_id} but no SubagentHandback captured"
 
 
 def _resolve_child(
@@ -293,7 +298,9 @@ def _resolve_child(
                         if isinstance(summary, str)
                         else None
                     )
-                    if matched is not None and (matched[1] is not None or hand_back is not None):
+                    if matched is not None and matched[1] is None and hand_back is None:
+                        raise ValueError(_missing_hand_back(agent_id))
+                    if matched is not None:
                         cases, child_answer = matched
                         if blank_tail and child_answer is not None:
                             cases.append("B")
@@ -305,11 +312,15 @@ def _resolve_child(
                             if child_answer is None
                             else (child_answer, "background_task_notification")
                         )
-                    elif child_blocks:
-                        # The child's own text is the source of truth when native's summary
+                    elif hand_back is not None or child_blocks:
+                        # The child's own report is the source of truth when native's summary
                         # differs in a way the documented transforms do not explain.
-                        answer = "".join(child_blocks)
-                        source = match = "child_text_fallback"
+                        match = "child_text_fallback"
+                        answer, source = (
+                            (hand_back, "background_subagent_handback")
+                            if hand_back is not None
+                            else ("".join(child_blocks), "child_text_fallback")
+                        )
                     else:
                         repeats = " (its notification repeats the Agent description)"
                         raise ValueError(
@@ -358,9 +369,12 @@ def _resolve_child(
             if not answer:
                 raise ValueError("selected foreground result is empty")
             source = "foreground_tool_result"
-            if hand_back is not None and _is_hand_back_pointer(answer, agent_id):
-                # A foreground child that reports through SubagentHandback returns a pointer to
-                # the hand-back message instead of repeating it.
+            # A foreground child that reports through SubagentHandback returns a pointer to the
+            # hand-back message, in native's "\n"-joined report format, instead of repeating it.
+            pointer = "\n".join(block["text"] for block in content)
+            if _match_summary(pointer, [], agent_id, senders) is not None:
+                if hand_back is None:
+                    raise ValueError(_missing_hand_back(agent_id))
                 answer, source = hand_back, "foreground_subagent_handback"
         if (
             event.get("type") == "assistant"

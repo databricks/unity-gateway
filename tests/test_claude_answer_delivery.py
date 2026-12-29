@@ -198,9 +198,6 @@ def test_delivers_a_background_childs_subagent_handback_report():
 
 
 def test_rejects_a_handback_pointer_without_its_own_report():
-    foreign = _hand_back_child()
-    foreign[3]["summary"] = foreign[3]["summary"].replace('"a"', '"b"')
-    assert _deliver(_transcript(foreign))[2]
     unreported = _hand_back_child()
     del unreported[2]
     assert _deliver(_transcript(unreported))[2]
@@ -270,7 +267,8 @@ def test_a_foreground_report_quoting_its_agent_id_is_not_replaced(report):
 def test_a_background_summary_quoting_its_agent_id_is_not_a_handback_pointer(summary):
     children = _hand_back_child()
     children[-1]["summary"] = summary
-    assert _deliver(_transcript(children))[2]
+    receipt = _deliver(_transcript(children))[1][0]
+    assert receipt["summary_match"] == "child_text_fallback"
 
 
 # Summary formats native Claude 2.1.309 and 2.1.325 build for a background child: harness notes,
@@ -378,7 +376,7 @@ _TOOL_ONLY = {"type": "tool_use", "id": "read-1", "name": "Read", "input": {"fil
                 _text_blocks("answer a"),
             ),
             "answer a",
-            "normalized-G",
+            "normalized-G-partial",
             id="G-turn-limit-note",
         ),
         pytest.param(
@@ -452,7 +450,6 @@ def test_incident_a6e040f0e81634d08_delivers_its_hand_back_behind_the_artifact_n
     events, receipts, failed = _deliver(
         _transcript(children, json.dumps({"use_agent_answer": agent}))
     )
-    assert (len(summary), len(report)) == (339, 9456)
     assert not failed and events[-1]["result"] == report
     assert receipts[0]["source"] == "background_subagent_handback"
     assert receipts[0]["summary_match"] == "normalized-G"
@@ -492,7 +489,42 @@ def test_a_child_without_text_or_that_never_started_is_rejected(children):
 def test_a_description_only_summary_names_the_missing_report():
     """Case C: native reports the Agent description when the child wrote no text."""
     _, receipts, failed = _deliver(_transcript(_background("review the diff", [_TOOL_ONLY])))
-    assert failed and receipts[0]["reason"].startswith("selected child ended without a text report")
+    assert failed and receipts[0]["reason"] == (
+        "selected child ended without a text report (its notification repeats the Agent description)"
+    )
+
+
+def test_a_recognized_pointer_without_a_captured_hand_back_is_rejected():
+    children = _background(_POINTER.format(sender="a", flag=""), _text_blocks("narration"))
+    _, receipts, failed = _deliver(_transcript(children))
+    assert failed
+    assert receipts[0]["reason"] == "hand-back pointer for a but no SubagentHandback captured"
+
+
+def test_an_unrecognized_pointer_falls_back_to_the_captured_hand_back():
+    children = _background(
+        _POINTER.format(sender="b", flag=""), _text_blocks("narration"), _HAND_BACK
+    )
+    events, receipts, failed = _deliver(_transcript(children))
+    assert not failed and events[-1]["result"] == "hand-back report"
+    assert receipts[0]["source"] == "background_subagent_handback"
+    assert receipts[0]["summary_match"] == "child_text_fallback"
+
+
+@pytest.mark.parametrize(
+    ("flag", "sender", "name"),
+    [(_FLAGGED, "a", None), ("", "reviewer", "reviewer")],
+    ids=["security-warning", "sender-name"],
+)
+def test_a_foreground_pointer_variant_delivers_the_hand_back(flag, sender, name):
+    children = _foreground_hand_back_child()
+    if name is not None:
+        children[0]["message"]["content"][0]["input"]["name"] = name
+    pointer = _POINTER.format(sender=sender, flag=flag)
+    children[-1]["tool_use_result"]["content"] = [{"type": "text", "text": pointer}]
+    events, receipts, failed = _deliver(_transcript(children))
+    assert not failed and events[-1]["result"] == "hand-back report"
+    assert receipts[0]["source"] == "foreground_subagent_handback"
 
 
 def test_recognizes_a_foreground_call_that_was_launched_asynchronously():
