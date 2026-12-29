@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import sys
@@ -66,6 +67,7 @@ ROUTING_CONTEXT = (
     "keep their original behavior."
 )
 CONFIG_FILENAME = "cowork-routing.json"
+WORKFLOW_SKILL = "orchestrator-workflow"
 HOOK_COMMAND = "cowork-router-hook"
 PLUGIN_NAME = "ug"
 ROUTE_TIMEOUT_SECONDS = routing.SPAWN_ROUTE_BUDGET_S
@@ -166,11 +168,29 @@ def hook_argv(workspace: str) -> list[str]:
     ]
 
 
+def _plugin_workflow() -> str:
+    """The workflow skill the plugin ships: out of the slash menu, loaded only when pointed to."""
+    return (
+        f"---\nname: {WORKFLOW_SKILL}\ndescription: Load only when this session's Unity Gateway "
+        "context names this skill.\nuser-invocable: false\n---\n"
+        + orchestrator.claude_workflow(PLUGIN_NAME)[1]
+    )
+
+
+def _plugin_workflow_path(plugin_root: Path) -> Path:
+    return plugin_root / "skills" / WORKFLOW_SKILL / "SKILL.md"
+
+
 def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
     config_io.atomic_write_json(plugin_root / CONFIG_FILENAME, config)
     shutil.copytree(
         orchestrator.skill_directory() / "agents", plugin_root / "agents", dirs_exist_ok=True
     )
+    # The Cowork VM reads only the plugin, so the over-cap pointer names this copy; its
+    # description answers only that pointer, so routing-off sessions never load it.
+    workflow = _plugin_workflow_path(plugin_root)
+    workflow.parent.mkdir(parents=True, exist_ok=True)
+    workflow.write_text(_plugin_workflow(), encoding="utf-8")
     skill = plugin_root / "skills/smart-router"
     skill.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(__file__).with_name("cowork_smart_router.md"), skill / "SKILL.md")
@@ -227,15 +247,51 @@ def _enabled(config: dict, payload: dict) -> bool:
     )
 
 
-def active_orchestrator_context() -> str | None:
+def active_orchestrator_context(plugin_root: Path | None = None) -> str | None:
     """The orchestrator context the Cowork hook delivers while routing is on."""
     active = orchestrator.active_context("claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE)
     if active is None:
         return None
-    return f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}"
+    context = f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}"
+    fitted = orchestrator.fit_claude_context(
+        context,
+        role_plugin=PLUGIN_NAME,
+        skill=f"{PLUGIN_NAME}:{WORKFLOW_SKILL}",
+    )
+    if fitted == context:
+        return context
+    if plugin_root is not None and not _refresh_plugin_workflow(plugin_root):
+        # A pointer to a skill the plugin lacks leaves no workflow; Claude's preview keeps some.
+        return context
+    orchestrator.log_oversized_context(context, fitted)
+    return fitted
 
 
-def _orchestrator_output(payload: dict, config: dict, controls_config: dict) -> dict:
+def _refresh_plugin_workflow(plugin_root: Path) -> bool:
+    """Rewrite the skill copy once stale; whether one exists. Root-owned MDM keeps a stale copy."""
+    path = _plugin_workflow_path(plugin_root)
+    if path.is_file() and not os.access(path.parent, os.W_OK):
+        return True
+    try:
+        workflow = _plugin_workflow()
+        if path.is_file() and path.read_text(encoding="utf-8") == workflow:
+            return True
+        path.parent.mkdir(parents=True, exist_ok=True)
+        config_io.atomic_write_text(path, workflow)
+        # The installed plugin's manifest version is derived from its content.
+        from ucode.agents.desktop import cowork
+
+        cowork.restamp_plugin_version(plugin_root)
+    except (OSError, UnicodeError, ValueError) as exc:
+        logging.getLogger(__name__).error(
+            "Could not refresh the Cowork plugin's orchestrator skill at %s: %s", path, exc
+        )
+    return path.is_file()
+
+
+def _orchestrator_output(
+    payload: dict, config: dict, controls_config: dict, plugin_root: Path | None
+) -> dict:
     """Honor saved controls and the session verdict without validating again."""
     context = orchestrator.DISABLED_CONTEXT
     path = _validation_path(controls_config, payload)
@@ -248,7 +304,7 @@ def _orchestrator_output(payload: dict, config: dict, controls_config: dict) -> 
         and _enabled(controls_config, payload)
         and verdict.get("routing_disabled") is False
     ):
-        active = active_orchestrator_context()
+        active = active_orchestrator_context(plugin_root)
         if active is None:
             return {}
         context = active
@@ -618,7 +674,13 @@ def _selection_failure(reason: str | None) -> dict:
     return {"systemMessage": message}
 
 
-def hook_output(payload: object, config: dict, controls_config: dict | None = None) -> dict:
+def hook_output(
+    payload: object,
+    config: dict,
+    controls_config: dict | None = None,
+    *,
+    plugin_root: Path | None = None,
+) -> dict:
     if not isinstance(payload, dict):
         return {}
     controls_config = controls_config if controls_config is not None else config
@@ -633,7 +695,7 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     compacted = event == "SessionStart" and payload.get("source") == "compact"
     # Before the routing check, so a session whose routing was turned off is told to stop.
     if not payload.get("agent_id") and (event == "UserPromptSubmit" or compacted):
-        return _orchestrator_output(payload, config, controls_config)
+        return _orchestrator_output(payload, config, controls_config, plugin_root)
     if not _enabled(controls_config, payload):
         return {}
     if event == "NativeDisplay":
@@ -862,7 +924,7 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
             return hook_output(payload, config)
         # Session controls retain the generated identity; validation follows current candidates.
         current = {**config, **_profile_routing_fields(profile, require_models=False)}
-        return hook_output(payload, current, controls_config=config)
+        return hook_output(payload, current, controls_config=config, plugin_root=path.parent)
     except Exception as exc:  # noqa: BLE001 -- Routing hooks preserve normal delegation on failure.
         logging.getLogger(__name__).warning(
             "Cowork Smart Routing hook failed (%s). Continuing with normal delegation.",
