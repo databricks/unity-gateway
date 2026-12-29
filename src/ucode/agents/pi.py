@@ -35,10 +35,12 @@ already uses). A token still reaches the process environment: `launch` exports
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 import shlex
 import signal
+from pathlib import Path
 
 from ucode import metrics
 from ucode.config_io import (
@@ -46,6 +48,7 @@ from ucode.config_io import (
     ToolSpec,
     backup_existing_file,
     deep_merge_dict,
+    prepare_revert,
     read_json_safe,
     write_json_file,
 )
@@ -300,6 +303,46 @@ def _named_model_provider(model: str, workspace: str, token: str) -> str | None:
     return "chat" if family is None and chat_only else "openai"
 
 
+def _without_ug_entries(config: dict) -> dict:
+    """Pi's models.json or settings.json without what ug writes: its providers and default model."""
+    ug_providers = (*PROVIDER_NAMES, *LEGACY_PROVIDER_NAMES)
+    providers = config.get("providers")
+    if isinstance(providers, dict):
+        for name in ug_providers:
+            providers.pop(name, None)
+        if not providers:
+            del config["providers"]
+    model = config.get("model")
+    if isinstance(model, str) and model.startswith(
+        (*(f"{p}/" for p in ug_providers), "system.ai.")
+    ):
+        del config["model"]
+    if config.get("defaultProvider") in ug_providers:
+        config.pop("defaultProvider")
+        config.pop("defaultModel", None)
+    return config
+
+
+def _has_ug_entries(path: Path) -> bool:
+    config = read_json_safe(path)
+    return _without_ug_entries(copy.deepcopy(config)) != config
+
+
+def prepare_config_revert() -> None:
+    """Leave only the user's own settings for revert to restore."""
+    for config_path, backup_path in (
+        (PI_CONFIG_PATH, PI_BACKUP_PATH),
+        (PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH),
+    ):
+        prepare_revert(
+            config_path,
+            backup_path,
+            read=read_json_safe,
+            write=write_json_file,
+            without_ug_entries=_without_ug_entries,
+        )
+
+
 def write_tool_config(
     state: dict,
     model: str,
@@ -308,7 +351,7 @@ def write_tool_config(
     named_model: str | None = None,
 ) -> tuple[dict, str]:
     """Write Pi's config for a launch on ``model``. ``named_model`` is the user's own ``--model``."""
-    backup_existing_file(PI_CONFIG_PATH, PI_BACKUP_PATH)
+    backup_existing_file(PI_CONFIG_PATH, PI_BACKUP_PATH, has_ug_entries=_has_ug_entries)
     if token is None:
         token = get_databricks_token(state["workspace"], state_cli_profile(state))
     pi_base_urls = state.get("base_urls", {}).get("pi") or build_pi_base_urls(state["workspace"])
@@ -363,7 +406,7 @@ def _write_settings(model_selector: str) -> None:
     provider, _, model_id = model_selector.partition("/")
     if not model_id:
         return
-    backup_existing_file(PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH)
+    backup_existing_file(PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH, has_ug_entries=_has_ug_entries)
     existing = read_json_safe(PI_SETTINGS_PATH)
     merged = deep_merge_dict(existing, {"defaultProvider": provider, "defaultModel": model_id})
     write_json_file(PI_SETTINGS_PATH, merged)

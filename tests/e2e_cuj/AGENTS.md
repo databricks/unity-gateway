@@ -51,7 +51,8 @@ In `helpers/evidence.py`, `ClaudeCujHelper` and `CodexCujHelper` implement
 
 Model evidence combines observed gateway requests/responses with native completed-turn
 records; neither routing banners nor native records alone prove an applied decision.
-`assert_models` checks a canonical native model set and `assert_served` a paired HTTP 200.
+`assert_models` checks a canonical native model set and `assert_served` a paired HTTP 200, or a
+429 whose identical resend by the agent got one.
 `Workspace.agent_configs` splits a published config by agent.
 `helpers/mcp.py` names the dashed server a managed MCP service registers as.
 
