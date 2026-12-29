@@ -510,6 +510,20 @@ class TestGeminiOnTheAnthropicRoute:
 
             assert [(m.id, m.wire) for m in models][-1] == (self.FLASH, "anthropic")
 
+    def test_a_gemini_model_the_uc_listing_lacks_comes_from_the_gateway(self):
+        gateway = AnthropicModelCatalog(
+            model_ids=["anthropic-aigw-326c0375-system.ai.gemini-3-6-flash"],
+            model_id_to_display_name={},
+            model_id_to_limits={"anthropic-aigw-326c0375-system.ai.gemini-3-6-flash": (1000, 100)},
+        )
+
+        for entries in ([ModelServiceEntry(GPT)], []):
+            models = copilot.catalog_from_listings(entries, [SONNET], gateway)
+
+            assert models is not None
+            flash = [model for model in models if model.id == self.FLASH]
+            assert [(m.wire, m.listed_limits) for m in flash] == [("anthropic", (1000, 100))]
+
     def test_they_survive_the_saved_catalog_and_a_managed_list(self):
         saved = copilot.catalog_state(copilot.catalog_from_listings(self._entries(), []))
         state = {"copilot_catalog": saved}

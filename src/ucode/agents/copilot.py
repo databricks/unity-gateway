@@ -813,11 +813,16 @@ def catalog_from_listings(
         known = {model.id for model in gateway_models}
         other_gpt = [m for m in catalog if m.wire == WIRE_RESPONSES and m.id not in known]
         return sorted([*gateway_models, *other_gpt, *open_models], key=_catalog_sort_key)
+    # Here the gateway lists only Gemini models. They are servable on the Anthropic route, with its
+    # limits, even where the UC listing lacks them.
+    gateway_gemini = {model.id: model for model in gateway_models}
+    catalog = [model for model in catalog if model.id not in gateway_gemini]
+    catalog.extend(gateway_gemini.values())
     fallback_catalog = [
         model for model in build_copilot_catalog(list(fallback)) if not is_open_model(model.id)
     ]
     if not listed:
-        return fallback_catalog or None
+        return sorted([*fallback_catalog, *gateway_gemini.values()], key=_catalog_sort_key) or None
     # A family the UC listing lacks keeps the models its gateway listing found.
     families = {
         model.wire == WIRE_ANTHROPIC
