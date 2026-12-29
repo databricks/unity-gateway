@@ -60,6 +60,9 @@ REQUEST_TIMEOUT_S = 30.0
 ROUTE_MAX_RETRIES = 2
 ROUTE_RETRYABLE_STATUS_CODES = frozenset({429, 503})
 ROUTE_RETRY_MIN_ATTEMPT_S = 5.0
+# Observed router 429 Retry-After is 60 s. Retry-After is honored up to that ceiling; a wait
+# that would overrun the caller's timeout skips the retry and fails open.
+ROUTE_RETRY_AFTER_MAX_SECONDS = 60.0
 # One spawn's whole routing wait: auth, attachment context and selection share it. A route that
 # misses it falls back as a failed selection does.
 SPAWN_ROUTE_BUDGET_S = 10.0
@@ -959,7 +962,11 @@ def _select_route(
             break
         from ucode.databricks import http_retry_delay
 
-        delay = http_retry_delay(retry_after or None, attempt - 1)
+        delay = http_retry_delay(
+            retry_after or None,
+            attempt - 1,
+            retry_after_max_seconds=ROUTE_RETRY_AFTER_MAX_SECONDS,
+        )
         # A retry only runs while it still has time for a full answer within the caller's bound.
         if time.perf_counter() + delay + ROUTE_RETRY_MIN_ATTEMPT_S > deadline:
             break
