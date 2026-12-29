@@ -167,10 +167,11 @@ class External:
     service: str
     model: str
     api: str  # The API the provider serves it on; the agent may use another.
+    on_request: bool = False  # Costs more, so a run tests it only when it's named.
 
 
 EXTERNAL_MODELS = [
-    External(entry["provider"], entry["service"], model, api)
+    External(entry["provider"], entry["service"], model, api, model in entry.get("on_request", ()))
     for entry in json.loads((HERE / "providers.json").read_text(encoding="utf-8"))
     for api, models in entry["models"].items()
     for model in models
@@ -321,8 +322,10 @@ def select_models(requested: str, models: list[str]) -> list[str]:
 def select_external(provider: str, requested: str) -> list[External]:
     """The listed models of one provider, or of all for `external`, narrowed to any named ones."""
     listed = [one for one in EXTERNAL_MODELS if provider in ("external", one.provider)]
-    if requested.strip() in ("", "families", "all"):
+    if requested.strip() == "all":
         return listed
+    if requested.strip() in ("", "families"):
+        return [one for one in listed if not one.on_request]
     names = {name.strip() for name in requested.split(",")} - {""}
     refused = len(names - {one.model for one in listed})
     if refused or not names:
@@ -793,7 +796,8 @@ class Runner:
             return False
         # Access, timeout and rate-limit errors say nothing about the API, so the harness tries.
         status = harness_api["http_status"]
-        return status == 200 or 400 <= status < 500 and status not in (401, 403, 408, 429)
+        refused_request = 400 <= status < 500 and status not in (401, 403, 408, 429)
+        return status == 200 or refused_request
 
     def direct_route(self, model: str) -> str:
         """Which `direct` request fits the model, for an agent that uses several APIs."""
