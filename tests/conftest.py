@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.integration.utils.model_names import PUBLIC_MODEL_FAMILIES
+from tests.validation_trace import ValidationTraceServer
 from ucode import metrics
 from ucode.constants import ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR
 from ucode.databricks import (
@@ -1021,8 +1022,9 @@ def stallable_router(metrics_recorder):
     answers at once. A stalled response still completes later, so its attempt and any late
     status annotation are observable. ``stalls["validate_status"]`` lists per-validate-request
     response statuses (200 once the list is exhausted). ``routes:select`` always answers with
-    a selection. Teardown hurries every in-flight response and waits for it, so a stalled
-    probe cannot record into a later test.
+    a selection. ``stalls["diagnostics"]()`` returns bounded server-side milestones.
+    Teardown hurries every in-flight response and waits for it, so a stalled probe cannot
+    record into a later test.
     """
     stalls = {
         "validations": [],
@@ -1039,14 +1041,17 @@ def stallable_router(metrics_recorder):
         protocol_version = "HTTP/1.1"
 
         def do_POST(self):
+            validate = self.path.endswith("routes:validate")
+            if validate:
+                self.server.record("headers_received")
             self.rfile.read(int(self.headers["Content-Length"]))
             requests.append(self.path)
-            validate = self.path.endswith("routes:validate")
             done = Event()
             completions.append(done)
             if validate:
                 validate_completions.append(done)
                 stalls["validation_events"].append(("request_received", time.monotonic()))
+                self.server.record("request_received")
             try:
                 stalled = validate and bool(stalls["validations"])
                 pace = stalls["validations"].pop(0) if stalled else 0
@@ -1083,12 +1088,14 @@ def stallable_router(metrics_recorder):
             finally:
                 if validate:
                     stalls["validation_events"].append(("response_ended", time.monotonic()))
+                    self.server.record("response_ended")
                 done.set()
 
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = ValidationTraceServer(("127.0.0.1", 0), Handler)
+    stalls["diagnostics"] = server.diagnostics
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield requests, f"http://127.0.0.1:{server.server_port}", stalls
