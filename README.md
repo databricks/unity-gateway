@@ -1134,6 +1134,7 @@ attachment context. While routing is on, a Claude spawn is handled as follows:
 - Routing failure or a discarded (late) pick: the spawn is denied. A spawn qualifies when any of
   its prompt, description or message is plaintext, so a plaintext description beside an encrypted
   prompt qualifies. Known limitation: a hook that prints nothing yields a deny with no audit row.
+  A denial's audit row is marked `unselected`, and `/smart-router logs` lists it as `denied`.
 - Empty model catalog: a saved pick from an earlier spawn is kept; otherwise the spawn keeps its
   original settings. A saved-pick lookup that misses the ten-second routing wait denies it.
 - Root forks and resumes keep native behavior; nested forks and resumes first run existing refusal
