@@ -865,22 +865,3 @@ test('a saved capture and session controls that carry the retired attachment key
   );
   expect(frozen.ENABLE_SMART_ROUTING_V2).toBe('0');
 });
-
-
-test('retired savings controls are discarded from saved feedback and session controls', { options: OPTIONS }, async () => {
-  const env = await freezeFeedbackEnvironment('session-1', {}, async () => '');
-  const retired = 'ENABLE_SMART_ROUTING_SAVINGS';
-  for (const value of ['0', '1']) {
-    expect(restoreFeedbackEnvironment({ ...env, [retired]: value }, 'session-1')).toEqual(env);
-    const frozen = await freezeFeedbackEnvironment(
-      'session-1', { UCODE_SESSION_ENV_FILE: '/controls.json' },
-      async () => JSON.stringify({ [retired]: value, ENABLE_SMART_ROUTING_V2: '0' }),
-    );
-    expect(frozen.ENABLE_SMART_ROUTING_V2).toBe('0');
-    expect(frozen.UCODE_SESSION_ENV_FILE).toBe('');
-    expect(frozen[retired]).toBe(undefined);
-  }
-  for (const invalid of ['unexpected', 42]) {
-    expect(restoreFeedbackEnvironment({ ...env, [retired]: invalid }, 'session-1')).toBe(undefined);
-  }
-});

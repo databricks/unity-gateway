@@ -112,12 +112,9 @@ function promptPreview(text: string): string {
   return Array.from(text.slice(0, PROMPT_PREVIEW_INPUT_LIMIT).replace(/[\s\p{C}]+/gu, ' ').trim()).slice(0, 120).join('');
 }
 
-// Older session controls and saved feedback may still contain this retired key.
-const RETIRED_SAVINGS_CONTROL = 'ENABLE_SMART_ROUTING_SAVINGS';
-
 function validControl(key: string, value: unknown): boolean {
   // Session controls from older ugs may still hold the retired attachment key.
-  return (ROUTING_CONTROL_KEYS.includes(key) || key === 'ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT' || key === RETIRED_SAVINGS_CONTROL) && typeof value === 'string'
+  return (ROUTING_CONTROL_KEYS.includes(key) || key === 'ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT') && typeof value === 'string'
     && (key === ROUTER_POLICIES_VERSION_KEY || value === '0' || value === '1');
 }
 
@@ -142,11 +139,8 @@ function feedbackEnvironmentValues(sessionId: string, values: Record<string, str
 
 export function restoreFeedbackEnvironment(value: unknown, sessionId: string): Record<string, string> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-  const legacy = (value as Record<string, unknown>)[RETIRED_SAVINGS_CONTROL];
-  if (Object.prototype.hasOwnProperty.call(value, RETIRED_SAVINGS_CONTROL)
-      && !['', '0', '1'].includes(legacy as string)) return;
-  // Retired controls are never forwarded to a resumed feedback process.
-  const { ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: _retired, [RETIRED_SAVINGS_CONTROL]: _savings, ...stored } = value as Record<string, string>;
+  // Captures from before attachment context lost its control carry the retired key; drop it.
+  const { ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: _retired, ...stored } = value as Record<string, string>;
   const env = feedbackEnvironmentValues(sessionId, stored);
   env.UCODE_SESSION_ENV_FILE = stored.UCODE_SESSION_ENV_FILE ?? '';
   const keys = Object.keys(env);
@@ -168,7 +162,6 @@ export async function freezeFeedbackEnvironment(
           || Object.entries(overrides).some(([key, value]) => !validControl(key, value))) {
         throw new Error('Invalid routing controls.');
       }
-      delete overrides[RETIRED_SAVINGS_CONTROL];
       Object.assign(env, overrides);
     } catch {
       // Let Isaac report unreadable controls instead of claiming a verified state.
