@@ -1136,7 +1136,7 @@ same routing settings and revision capabilities as `subagent_orch_v0_router_poli
 
 <a id="fail-closed"></a>`subagent_orch_v0_router_policies_v2_fail_closed` keeps V2's routing, routed effort, and attachment context. While routing is on, Claude handles spawns as follows:
 
-- Routing failure or discarded late pick: deny when the prompt, description, or message is plaintext, even beside an encrypted prompt. If the routing hook can't decide (no host, no router token, or routing off), the spawn is denied and the denial is recorded in the routing logs (best effort). A hook that crashes, times out, or gets an unreadable payload is still denied with no audit row.
+- Routing failure or discarded late pick: deny when the prompt, description, or message is plaintext, even beside an encrypted prompt. If the routing hook can't decide (no host, no router token, or routing off), the spawn is denied and the denial is recorded in the routing logs (best effort). A hook that crashes, times out, or gets an unreadable payload is still denied with no audit row. A denial's audit row is marked `unselected`, and `/smart-router logs` lists it as `denied`.
 - Empty model catalog: keep an earlier saved pick or the original settings. A saved-pick lookup that misses the ten-second routing wait denies the spawn.
 - Root forks and resumes keep native behavior; nested forks and resumes run existing refusal checks, then keep their inherited or resumed model.
 - Explicit model: the spawn keeps it.
