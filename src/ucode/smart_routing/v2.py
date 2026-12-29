@@ -1793,8 +1793,9 @@ def _route_claude_subagent(
     discarded = fail_closed and not decline and time.monotonic() >= deadline
     decision_id = None
     explanation = None
-    if fail_closed and not audit_decision and not decline and not discarded:
-        # Accept now: a deadline passing before complete() must deny, not run unrouted.
+    if fail_closed and not decline and not discarded:
+        # Accept now, before any audit: a deadline passing before complete() must deny, not run
+        # unrouted, and the optional audit below can never take back an accepted pick.
         accepted = commit(deadline, lambda: True) is not None
         discarded = not accepted
     if audit_decision:
@@ -1835,20 +1836,15 @@ def _route_claude_subagent(
         if decline:
             explanation, decision_id = audit(None)
         elif fail_closed:
-            # Accept inside the budget first. The audit is optional: a failed or stalled write
-            # drops only its row, never the on-time pick; a late pick is denied and audited marked.
-            now = time.monotonic()
-            if now >= deadline and not discarded:
-                discarded = True
-                logged = replace(logged, rationale=_marked(_DISCARDED_MARKER, logged.rationale))
-            audit_by = deadline if now < deadline else now + POST_DEADLINE_AUDIT_S
+            # The audit is optional: a failed or stalled write drops only its row, never the
+            # accepted pick. A discarded pick's marked row gets the post-deadline allowance.
+            audit_by = deadline if accepted else time.monotonic() + POST_DEADLINE_AUDIT_S
             try:
                 audited = routing.run_within(audit_by, lambda: audit(audit_by))
             except (OSError, TypeError, ValueError):
                 audited = None
             if audited is not None:
                 explanation, decision_id = audited
-            accepted = not discarded
         else:
             # Accept inside the budget first; the audit row then waits no longer than the budget left.
             audited: list[tuple[dict[str, Any] | None, str | None]] = []
