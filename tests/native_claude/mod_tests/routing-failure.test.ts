@@ -605,7 +605,8 @@ test('the control adapter rejects unknown environment keys', async () => {
 
 for (const state of ['unresolved', 'unreadable', 'malformed', 'invalid-value'] as const) {
   for (const path of ['tool', 'stream'] as const) {
-    test(`unknown ${state} controls keep the ${path} spawn on 503`, async () => {
+    // Unreadable controls stay guarded and deny; an invalid session-file value is a definite OFF.
+    test(`unknown ${state} controls ${state === 'invalid-value' ? 'keep' : 'deny'} the ${path} spawn on 503`, async () => {
       const logs: string[] = [];
       const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
       const engine = { ...baseEngine(),
@@ -627,8 +628,14 @@ for (const state of ['unresolved', 'unreadable', 'malformed', 'invalid-value'] a
         await drainStream(io, input);
       }
       const result = await hook(engine, input, async () => ({ result: 'launched' }));
-      expect(result).toEqual({ result: 'launched' });
-      expect(logs).toEqual(['Smart Router could not route subagent: router returned HTTP 503; using the original model']);
+      if (state === 'invalid-value') {
+        expect(result).toEqual({ result: 'launched' });
+        expect(logs).toEqual(['Smart Router could not route subagent: router returned HTTP 503; using the original model']);
+      } else {
+        expect(result).toEqual({ deny: incident.router_reason });
+        expect(logs).toEqual(['Smart Router could not route subagent: router returned HTTP 503',
+          'Smart Router could not route this subagent; the spawn was denied.']);
+      }
     });
   }
 }
@@ -646,8 +653,9 @@ for (const marked of [false, true]) {
     };
     const result = await hook(engine, { tool: 'Agent', tool_use_id: `unreadable-refusal-${marked}`, prompt: 'inspect' },
       async () => ({ result: 'launched' }));
-    expect(result).toEqual(marked ? { result: 'launched' } : { deny: incident.reviewer_reason });
-    expect(logs).toEqual(marked ? ['Smart Router could not route this subagent; using its original settings.'] : []);
+    // Unreadable controls keep the call guarded, so even a gate-marked refusal applies.
+    expect(result).toEqual({ deny: incident.reviewer_reason });
+    expect(logs).toEqual([]);
   });
 }
 
@@ -702,17 +710,23 @@ for (const stage of ['root-wait', 'post-route-ui'] as const) for (const path of 
   });
 }
 
-for (const state of ['revision-off', 'unknown'] as const) test(`${state} root-wait exception retains main behavior`, async () => {
+for (const state of ['revision-off', 'unknown'] as const) test(`${state} root-wait exception ${state === 'revision-off' ? 'retains main behavior' : 'denies the guarded spawn'}`, async () => {
   const logs: string[] = [];
   const hook = toolHook(state === 'revision-off' ? 'subagent_orch_v0_router_policies_v3' : incident.fail_closed_revision,
     registerModule.readSessionControls, async () => { throw new Error('root failed'); });
   const engine = { ...baseEngine(), env: { get: async () => undefined },
     ui: { invalidate() {}, log: (text: string) => logs.push(text) } };
-  let error: unknown;
-  try { await hook(engine, { tool: 'Agent', tool_use_id: `root-${state}`, prompt: 'inspect' }, async () => ({ result: 'launched' })); }
+  let error: unknown, result: unknown;
+  try { result = await hook(engine, { tool: 'Agent', tool_use_id: `root-${state}`, prompt: 'inspect' }, async () => ({ result: 'launched' })); }
   catch (caught) { error = caught; }
-  expect(error instanceof Error && error.message).toBe('root failed');
-  expect(logs).toEqual([]);
+  if (state === 'revision-off') {
+    expect(error instanceof Error && error.message).toBe('root failed');
+    expect(logs).toEqual([]);
+  } else {
+    // Unknown controls stay guarded under the fail-closed revision, so the failure denies.
+    expect(result).toEqual({ deny: incident.router_reason });
+    expect(logs).toEqual(['Smart Router could not route this subagent; the spawn was denied.']);
+  }
 });
 
 test('revision-off initial UI exception propagates without fallback log', async () => {
