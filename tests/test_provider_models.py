@@ -122,6 +122,7 @@ def test_groups_models_and_keeps_the_provider_ids(workspace):
         CHAT: f"{WS}/ai-gateway/openai/v1",
     }
     assert models.headers == {"Databricks-Model-Provider-Service": SERVICE}
+    assert models.provider_type == "amazon_bedrock"
 
 
 class TestStartModel:
