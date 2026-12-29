@@ -14,7 +14,6 @@ import pytest
 
 from ucode.constants import (
     ENABLE_SMART_ROUTING_ENV_VAR,
-    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
 )
@@ -185,9 +184,7 @@ def test_savings_footer_shows_amount_percentage_and_direction(
     assert "est." not in _labels(statusline.render(state))
 
 
-@pytest.mark.parametrize(
-    "suppression", ["off", "savings-off", "pending", "warning", "expired", "corrupt"]
-)
+@pytest.mark.parametrize("suppression", ["off", "pending", "warning", "expired", "corrupt"])
 def test_unavailable_savings_never_hides_routing_status(tmp_path, monkeypatch, suppression):
     controls = tmp_path / "controls.json"
     controls.write_text("{}")
@@ -206,8 +203,6 @@ def test_unavailable_savings_never_hides_routing_status(tmp_path, monkeypatch, s
         set_session_environment(
             {ENABLE_SMART_ROUTING_ENV_VAR: "0", ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"}
         )
-    elif suppression == "savings-off":
-        set_session_environment({ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0"})
     elif suppression in ("pending", "warning"):
         result = (
             {"pending": True}
