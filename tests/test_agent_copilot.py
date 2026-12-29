@@ -439,6 +439,116 @@ class TestModelsOfferedByTheirListing:
         assert copilot.default_model(self._state(self.GROK, other)) == other
 
 
+class TestGeminiOnTheAnthropicRoute:
+    """The gateway serves some Gemini models on the Anthropic route, the only one Copilot can use
+    for Gemini; the listings say which."""
+
+    FLASH = "system.ai.gemini-3-6-flash"
+    ARGON = "system.ai.gemini-4-argon"
+    CHAT_ONLY = "system.ai.gemini-3-flash"
+    MESSAGES = ("mlflow/v1/chat/completions", "anthropic/v1/messages")
+
+    def _entries(self):
+        return [
+            ModelServiceEntry(self.FLASH, self.MESSAGES, True),
+            ModelServiceEntry(SONNET, ("anthropic/v1/messages",), True),
+            ModelServiceEntry(self.CHAT_ONLY, ("mlflow/v1/chat/completions",), True),
+            ModelServiceEntry("system.ai.glm-5-2", ("mlflow/v1/chat/completions",), True),
+            ModelServiceEntry(GPT, ("mlflow/v1/responses",), True),
+        ]
+
+    def test_the_model_services_listing_puts_them_last_on_the_anthropic_route(self):
+        models = copilot.catalog_from_listings(self._entries(), [])
+
+        assert [(m.id, m.wire) for m in models] == [
+            (SONNET, "anthropic"),
+            (GPT, "responses"),
+            ("system.ai.glm-5-2", "completions"),
+            (self.FLASH, "anthropic"),
+        ]
+
+    def test_the_anthropic_route_listing_brings_its_gemini_models(self):
+        gateway = AnthropicModelCatalog(
+            model_ids=[
+                "anthropic-aigw-326c0375-system.ai.gemini-3-6-flash",
+                "system.ai.claude-opus-4-8",
+            ],
+            model_id_to_display_name={},
+        )
+
+        models = copilot.catalog_from_listings(self._entries(), [], gateway)
+
+        assert [(m.id, m.wire) for m in models] == [
+            ("system.ai.claude-opus-4-8", "anthropic"),
+            (GPT, "responses"),
+            ("system.ai.glm-5-2", "completions"),
+            (self.FLASH, "anthropic"),
+        ]
+        assert models[-1].ref == "databricks/gemini-3-6-flash"
+
+    def test_an_anthropic_route_listing_of_only_gemini_models_falls_back(self):
+        gateway = AnthropicModelCatalog(
+            model_ids=["anthropic-aigw-326c0375-system.ai.gemini-3-6-flash"],
+            model_id_to_display_name={},
+        )
+        entries = [ModelServiceEntry(GPT), ModelServiceEntry(self.FLASH, self.MESSAGES)]
+
+        models = copilot.catalog_from_listings(entries, [SONNET], gateway)
+
+        assert [m.id for m in models] == [SONNET, GPT, self.FLASH]
+
+    def test_a_gemini_model_only_the_gateway_lists_on_the_anthropic_route_is_kept(self):
+        gateway = AnthropicModelCatalog(
+            model_ids=["anthropic-aigw-326c0375-system.ai.gemini-3-6-flash"],
+            model_id_to_display_name={},
+        )
+        # The UC entry doesn't declare the Anthropic route, or UC refused and only ids came back.
+        for flash in (ModelServiceEntry(self.FLASH), self.FLASH):
+            models = copilot.catalog_from_listings(
+                [ModelServiceEntry(GPT), flash], [SONNET], gateway
+            )
+
+            assert [(m.id, m.wire) for m in models][-1] == (self.FLASH, "anthropic")
+
+    def test_a_gemini_model_the_uc_listing_lacks_comes_from_the_gateway(self):
+        gateway = AnthropicModelCatalog(
+            model_ids=["anthropic-aigw-326c0375-system.ai.gemini-3-6-flash"],
+            model_id_to_display_name={},
+            model_id_to_limits={"anthropic-aigw-326c0375-system.ai.gemini-3-6-flash": (1000, 100)},
+        )
+
+        for entries in ([ModelServiceEntry(GPT)], []):
+            models = copilot.catalog_from_listings(entries, [SONNET], gateway)
+
+            assert models is not None
+            flash = [model for model in models if model.id == self.FLASH]
+            assert [(m.wire, m.listed_limits) for m in flash] == [("anthropic", (1000, 100))]
+
+    def test_they_survive_the_saved_catalog_and_a_managed_list(self):
+        saved = copilot.catalog_state(copilot.catalog_from_listings(self._entries(), []))
+        state = {"copilot_catalog": saved}
+
+        assert [(m.id, m.wire) for m in copilot.copilot_catalog(state)][-1] == (
+            self.FLASH,
+            "anthropic",
+        )
+        managed = {**state, "copilot_static_models": [self.FLASH, self.ARGON]}
+        assert copilot.copilot_catalog(managed) == [copilot.CopilotModel(self.FLASH, "anthropic")]
+        assert copilot.unservable_static_models(managed) == [
+            (self.ARGON, copilot.copilot_exclusion_reason(self.ARGON))
+        ]
+
+    def test_one_the_anthropic_route_doesnt_list_says_so(self):
+        assert "Anthropic route" in copilot.copilot_exclusion_reason(self.CHAT_ONLY)
+        assert copilot.copilot_exclusion_reason(self.FLASH, self.MESSAGES) is None
+
+    @pytest.mark.parametrize("other", [SONNET, GPT, "system.ai.glm-5-2"])
+    def test_it_is_never_the_default_over_another_model(self, other):
+        state = {"copilot_catalog": {"models": [self.FLASH, other]}}
+
+        assert copilot.default_model(state) == other
+
+
 class TestCopilotCatalog:
     def test_managed_list_wins_and_skips_what_copilot_cannot_use(self):
         state = {

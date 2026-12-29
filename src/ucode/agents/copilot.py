@@ -235,6 +235,7 @@ def classify_model(
     *,
     provider_type: str | None = None,
     listed: bool = False,
+    anthropic_route: bool = False,
 ) -> tuple[str | None, str | None]:
     """The wire API Copilot uses for ``model``, or why it can't use it.
 
@@ -244,7 +245,9 @@ def classify_model(
     ``api_types`` its declared APIs: the Anthropic provider type serves only Claude, and other types
     put every model that isn't GPT 5+ or o-series on Chat Completions, except Foundry's and
     Bedrock's Claude models, which use Anthropic. ``listed`` is whether a listing shows Copilot can use ``model`` on
-    Chat Completions; it decides only for a model whose name doesn't."""
+    Chat Completions; it decides only for a model whose name doesn't. ``anthropic_route`` is whether
+    a listing shows the gateway serves ``model`` on the Anthropic route, the only one on which
+    Copilot can use Gemini models."""
     declared = tuple(api_types)
     tail = bare_model_name(model)
     if provider_type is None:
@@ -267,7 +270,12 @@ def classify_model(
         return (WIRE_RESPONSES if wire == WIRE_RESPONSES else WIRE_COMPLETIONS), None
     if wire is None:
         if "gemini-" in tail:
-            return None, "the gateway rejects the requests Copilot sends to Gemini models"
+            if not (anthropic_route or set(declared) & set(_WIRE_ROUTES[WIRE_ANTHROPIC])):
+                return None, (
+                    "Copilot can use Gemini models only on the gateway's Anthropic route, "
+                    "and the gateway doesn't list this one there"
+                )
+            return WIRE_ANTHROPIC, None
         if tail in _FAILING_MODELS:
             return None, _FAILING_MODELS[tail]
         if not (listed or _OPEN_MODEL_PATTERN.match(tail)):
@@ -305,6 +313,10 @@ def _tool_calling_chat_models(entries: Iterable[ModelServiceEntry | str]) -> set
 def is_open_model(model: str) -> bool:
     """Whether ``model`` is named like a GLM, Kimi or DeepSeek model."""
     return bool(_OPEN_MODEL_PATTERN.match(bare_model_name(model)))
+
+
+def is_gemini_model(model: str) -> bool:
+    return "gemini-" in bare_model_name(model)
 
 
 def uses_responses_api(model: str) -> bool:
@@ -537,7 +549,9 @@ def _catalog_sort_key(model: CopilotModel) -> tuple:
     )
     sort_name = _O_SERIES_PATTERN.sub("o-", _DOTTED_VERSION_PATTERN.sub("-", model.id))
     version_key = model_version_sort_key(sort_name)
+    # Gemini models use the Anthropic route, but come after Claude, GPT and open models.
     return (
+        is_gemini_model(model.id),
         tuple(PROVIDER_NAMES).index(model.wire),
         model.from_listing,
         is_open_model(model.id),
@@ -552,18 +566,25 @@ def build_catalog(
     provider_type: str | None = None,
     fallback_wire: str | None = None,
     listed: Collection[str] = (),
+    anthropic_route: Collection[str] = (),
 ) -> tuple[list[CopilotModel], list[tuple[str, str]]]:
     """The ``(model, api_types)`` pairs Copilot can use, sorted Claude first (by family, newest
     first), then GPT, then open models, then the rest, and the skipped models with the reason (see
     :func:`classify_model`). ``listed`` has the ids a listing shows Copilot can use on Chat
-    Completions, for models whose names don't say.
+    Completions, for models whose names don't say, and ``anthropic_route`` those it shows on the
+    Anthropic route.
 
     With ``fallback_wire``, a model whose name doesn't decide the wire uses it instead of being
     skipped; unsupported models are still skipped."""
     usable: dict[str, CopilotModel] = {}
     skipped: dict[str, str] = {}
     for model, api_types in models:
-        wire, reason = classify_model(model, api_types, provider_type=provider_type)
+        wire, reason = classify_model(
+            model,
+            api_types,
+            provider_type=provider_type,
+            anthropic_route=model in anthropic_route,
+        )
         if wire is None and fallback_wire and bare_model_name(model) not in _UNSUPPORTED_MODELS:
             wire = fallback_wire
         from_listing = wire is None and model in listed
@@ -581,12 +602,16 @@ def build_catalog(
 
 
 def build_copilot_catalog(
-    entries: Iterable[ModelServiceEntry | str], *, listed: Collection[str] = ()
+    entries: Iterable[ModelServiceEntry | str],
+    *,
+    listed: Collection[str] = (),
+    anthropic_route: Collection[str] = (),
 ) -> list[CopilotModel]:
     """The Databricks models Copilot can use (see :func:`build_catalog`)."""
     entries = list(entries)
     pairs = ((e, ()) if isinstance(e, str) else (e.id, e.api_types) for e in entries)
-    return build_catalog(pairs, listed={*listed, *_tool_calling_chat_models(entries)})[0]
+    listed = {*listed, *_tool_calling_chat_models(entries)}
+    return build_catalog(pairs, listed=listed, anthropic_route=anthropic_route)[0]
 
 
 def _without_registry_prefix(model: str) -> str:
@@ -708,8 +733,10 @@ def gateway_catalog(
         unwrap_anthropic_gateway_model(model): limit
         for model, limit in listing.model_id_to_limits.items()
     }
-    models = (unwrap_anthropic_gateway_model(model) for model in listing.model_ids)
-    catalog, _ = build_catalog(((model, ()) for model in models), fallback_wire=fallback_wire)
+    models = [unwrap_anthropic_gateway_model(model) for model in listing.model_ids]
+    catalog, _ = build_catalog(
+        ((model, ()) for model in models), fallback_wire=fallback_wire, anthropic_route=models
+    )
     return [replace(model, listed_limits=limits.get(model.id)) for model in catalog]
 
 
@@ -766,30 +793,42 @@ def catalog_from_listings(
     """The Copilot catalog from this run's model listings.
 
     ``gateway`` is Unity Gateway's Anthropic-route listing, which also reports the models' limits; it
-    wins whenever it lists a Claude or GPT model Copilot can use. It leaves out GPT models that
-    don't serve the Anthropic API (before 5.6), so those come from ``entries`` without limits and
-    keep Copilot's default budget. ``entries`` is the UC
+    wins whenever it lists a Claude or GPT model Copilot can use, and brings its Gemini models then.
+    It leaves out GPT models that don't serve the Anthropic API (before 5.6), so those come from
+    ``entries`` without limits and keep Copilot's default budget. ``entries`` is the UC
     model-services listing, or the caller's gateway model listing if UC refused it; ``fallback``
     holds ids found by the per-family listings. Open models, and those offered because of their
     listing, come only from ``entries`` because the Anthropic route doesn't list them all.
     None when none answered, so the caller keeps the saved catalog; an empty catalog when they
     answered with nothing Copilot can use."""
     listed = list(entries or ())
-    catalog = build_copilot_catalog(listed)
+    gateway_models = [
+        m for m in (gateway_catalog(gateway) if gateway else []) if not is_open_model(m.id)
+    ]
+    # A Gemini model the gateway lists on the Anthropic route is servable there, whatever its UC
+    # entry declares.
+    catalog = build_copilot_catalog(listed, anthropic_route={m.id for m in gateway_models})
     open_models = [model for model in catalog if is_open_model(model.id) or model.from_listing]
-    if gateway is not None and (
-        gateway_models := [m for m in gateway_catalog(gateway) if not is_open_model(m.id)]
-    ):
+    if any(not is_gemini_model(model.id) for model in gateway_models):
         known = {model.id for model in gateway_models}
         other_gpt = [m for m in catalog if m.wire == WIRE_RESPONSES and m.id not in known]
         return sorted([*gateway_models, *other_gpt, *open_models], key=_catalog_sort_key)
+    # Here the gateway lists only Gemini models. They are servable on the Anthropic route, with its
+    # limits, even where the UC listing lacks them.
+    gateway_gemini = {model.id: model for model in gateway_models}
+    catalog = [model for model in catalog if model.id not in gateway_gemini]
+    catalog.extend(gateway_gemini.values())
     fallback_catalog = [
         model for model in build_copilot_catalog(list(fallback)) if not is_open_model(model.id)
     ]
     if not listed:
-        return fallback_catalog or None
+        return sorted([*fallback_catalog, *gateway_gemini.values()], key=_catalog_sort_key) or None
     # A family the UC listing lacks keeps the models its gateway listing found.
-    families = {model.wire == WIRE_ANTHROPIC for model in catalog if model not in open_models}
+    families = {
+        model.wire == WIRE_ANTHROPIC
+        for model in catalog
+        if model not in open_models and not is_gemini_model(model.id)
+    }
     missing = [
         model for model in fallback_catalog if (model.wire == WIRE_ANTHROPIC) not in families
     ]
@@ -829,6 +868,17 @@ def discovered_models(state: dict) -> list[str]:
     return _string_list(saved.get("models")) if isinstance(saved, dict) else []
 
 
+def catalog_from_discovery(
+    models: Iterable[ModelServiceEntry | str], state: dict
+) -> list[CopilotModel]:
+    """``models`` as Copilot can use them, given what discovery saved in ``state``.
+
+    Discovery saved only models it found usable, so its Gemini models were on the Anthropic
+    route."""
+    discovered = discovered_models(state)
+    return build_copilot_catalog(models, listed=discovered, anthropic_route=discovered)
+
+
 def copilot_catalog(state: dict) -> list[CopilotModel]:
     """The models this launch registers: the managed list, else the discovered catalog.
 
@@ -837,16 +887,13 @@ def copilot_catalog(state: dict) -> list[CopilotModel]:
     GPT discovery lists."""
     saved = state.get(CATALOG_STATE_KEY)
     limits = _saved_limits(saved.get("limits")) if isinstance(saved, dict) else {}
-    discovered = discovered_models(state)
-    static = build_copilot_catalog(
-        _string_list(state.get("copilot_static_models")), listed=discovered
-    )
+    static = catalog_from_discovery(_string_list(state.get("copilot_static_models")), state)
     if static:
         return [replace(model, listed_limits=limits.get(model.id)) for model in static]
     if isinstance(saved, dict):
         return [
             replace(model, listed_limits=limits.get(model.id))
-            for model in build_copilot_catalog(discovered, listed=discovered)
+            for model in catalog_from_discovery(discovered_models(state), state)
         ]
     claude_models = state.get("claude_models")
     legacy = list(claude_models.values()) if isinstance(claude_models, dict) else []
@@ -859,8 +906,9 @@ def unservable_static_models(state: dict) -> list[tuple[str, str]]:
     Empty when none of the list is usable: the launch then reports that the whole list was
     ignored instead."""
     static = _string_list(state.get("copilot_static_models"))
+    discovered = discovered_models(state)
     usable, skipped = build_catalog(
-        ((model, ()) for model in static), listed=discovered_models(state)
+        ((model, ()) for model in static), listed=discovered, anthropic_route=discovered
     )
     return skipped if usable else []
 
