@@ -3998,6 +3998,63 @@ class TestClaudeModelFlag:
         launch_state = mock_launch.call_args.args[1]
         assert launch_state[copilot_agent.LAUNCH_PROVIDER_SERVICE_KEY] == "main.default.openai"
 
+    @pytest.mark.parametrize(
+        ("args", "requested"),
+        [
+            (["opencode"], None),
+            (["opencode", "--model", "deepseek.v3.2"], "deepseek.v3.2"),
+            (["kilo", "--model", "deepseek.v3.2"], "deepseek.v3.2"),
+            # Pi has no `--model` option in ug; its own is read from the forwarded arguments.
+            (["pi", "--model", "deepseek.v3.2:high"], "deepseek.v3.2:high"),
+        ],
+    )
+    def test_multi_api_agents_launch_on_the_provider_services_models(self, args, requested):
+        tool = args[0]
+        state = dict(MINIMAL_STATE, available_tools=[tool])
+        models = MagicMock()
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.ensure_provider_state", return_value=state),
+            patch("ucode.cli.configure_shared_state", return_value=state),
+            patch("ucode.cli.resolve_provider_models_by_api", return_value=models) as resolve,
+            patch("ucode.cli.configure_tool", return_value=state) as configure,
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli.launch_agent") as launch,
+        ):
+            result = runner.invoke(app, [*args, "--provider", "main.default.models"])
+
+        assert result.exit_code == 0, result.output
+        assert resolve.call_args.args == (tool, state, "main.default.models", requested)
+        assert configure.call_args.kwargs["models_by_api"] is models
+        options = launch.call_args.kwargs["options"]
+        assert options.provider_models is models
+        assert options.user_pinned_model == requested
+        if tool == "pi":
+            assert launch.call_args.args[2] == args[1:]
+
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_multi_api_agents_stop_when_the_provider_service_is_unusable(self, tool):
+        state = dict(MINIMAL_STATE, available_tools=[tool])
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.ensure_provider_state", return_value=state),
+            patch("ucode.cli.configure_shared_state", return_value=state),
+            patch(
+                "ucode.cli.resolve_provider_models_by_api", side_effect=RuntimeError("no such one")
+            ),
+            patch("ucode.cli.configure_tool") as configure,
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli.launch_agent") as launch,
+        ):
+            result = runner.invoke(app, [tool, "--provider", "main.default.models"])
+
+        assert result.exit_code == 1
+        assert "no such one" in result.output
+        configure.assert_not_called()
+        launch.assert_not_called()
+
     def test_model_location_sets_transient_codex_launch_marker(self):
         state = dict(MINIMAL_STATE)
         with (
@@ -14461,11 +14518,11 @@ class TestHeadlessConfigureModelSource:
         ("agent_args", "flag", "value", "unsupported"),
         [
             (["--agent", "gemini"], "--model-location", "main.models", "Gemini CLI"),
-            (["--agent", "opencode"], "--provider", "main.default.anthropic", "OpenCode"),
+            (["--agent", "antigravity"], "--provider", "main.default.anthropic", "Antigravity CLI"),
             (["--agents", "claude,gemini"], "--model-location", "main.models", "Gemini CLI"),
             (["--agents", "cursor"], "--model-location", "main.models", "the selected agents"),
         ],
-        ids=["gemini-location", "opencode-provider", "agents-mixed", "cursor-only"],
+        ids=["gemini-location", "antigravity-provider", "agents-mixed", "cursor-only"],
     )
     def test_unsupported_agent_rejected_before_setup(
         self, monkeypatch, agent_args, flag, value, unsupported
@@ -14514,6 +14571,26 @@ class TestHeadlessConfigureModelSource:
                 assert cli_mod.get_model_location(saved[-1], tool) == expected
             else:
                 assert cli_mod.get_provider_service(saved[-1], tool) == expected
+
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    def test_multi_api_agents_save_their_provider_in_each_configure_mode(self, monkeypatch, scope):
+        from ucode import published_agent_config
+
+        monkeypatch.setattr(published_agent_config, "sign_in", lambda *a, **kw: "token")
+        monkeypatch.setattr(published_agent_config, "fetch_published", lambda *a, **kw: None)
+        tools = ["opencode", "kilo", "pi"]
+        saved, calls = self._agents_patches(monkeypatch, {**MINIMAL_STATE, "available_tools": []})
+        args = ["--agents", ",".join(tools), "--provider", "main.default.mps"]
+
+        result = self._invoke(*args, *([scope] if scope else []))
+
+        assert result.exit_code == 0, result.output
+        # Pi has no machine-wide settings, so `--global` leaves it out.
+        configured = [t for t in tools if not (scope == "--global" and t == "pi")]
+        assert calls[0]["providers"] == dict.fromkeys(configured, "main.default.mps")
+        assert {t: cli_mod.get_provider_service(saved[-1], t) for t in tools} == {
+            t: "main.default.mps" if t in configured else None for t in tools
+        }
 
     def test_agents_failed_agent_keeps_its_saved_source(self, monkeypatch):
         state = {

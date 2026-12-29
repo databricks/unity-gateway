@@ -217,6 +217,13 @@ config can set one for Copilot. `ug copilot --model-location <catalog>.<schema>`
 services of one schema instead: services named like Claude or GPT models use their usual API, and
 the rest go through the gateway's Anthropic endpoint, as for Claude Code.
 
+`ug opencode --provider <catalog>.<schema>.<name>`, `ug kilo --provider ...` and
+`ug pi --provider ...` offer only the chat models of an Anthropic, Amazon Bedrock, Bedrock Mantle,
+OpenAI, Azure OpenAI or Microsoft Foundry service. Claude models use Anthropic Messages, GPT models
+OpenAI Responses, and other models, such as DeepSeek or Kimi, Chat Completions. `--model` takes the
+service's own model id, such as `deepseek.v3.2`. A service that allows every model may serve one it
+doesn't list; name it with `--model`.
+
 `ug claude --provider <catalog>.<schema>.<name>` and `ug codex --provider ...` also
 accept custom Model Provider Services. The upstream endpoint must natively support
 Anthropic Messages for Claude or OpenAI Responses for Codex; MPS calls do not translate
@@ -314,7 +321,8 @@ applies the config to every enabled agent.
 
 `--model-location <catalog>.<schema>` and `--provider <catalog>.<schema>.<name>` pick the model
 source without the interactive picker, so a script can configure it. `--model-location` applies to
-Claude Code, Codex, and Copilot (CLI, VS Code and app); `--provider` also applies to Gemini CLI. Either
+Claude Code, Codex, and Copilot (CLI, VS Code and app); `--provider` also applies to Gemini CLI,
+OpenCode, Kilo and Pi. Either
 needs `--agent`/`--agents`, and they cannot be combined. Cursor may share the run but takes no
 source. The choice is saved for later launches, and each one replaces the other. A bad Copilot
 source fails before anything is saved. A managed config that enables agents names the source itself
