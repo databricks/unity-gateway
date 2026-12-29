@@ -308,35 +308,3 @@ class TestProviderServiceOverlay:
 
         for entry in overlay["provider"].values():
             assert {**SELECTOR, **SERVICE_HEADER}.items() <= entry["options"]["headers"].items()
-
-
-@pytest.mark.parametrize(
-    ("provider_type", "version", "opted_out"),
-    [
-        ("amazon_bedrock", "1.19.6", True),
-        ("amazon_bedrock", "1.18.27", True),
-        # These versions don't know the setting and would refuse it.
-        ("amazon_bedrock", "1.18.26", False),
-        ("amazon_bedrock", "2.7.0", False),
-        ("amazon_bedrock", "unknown", False),
-        ("bedrock_mantle", "1.19.6", False),
-        ("anthropic", "1.19.6", False),
-    ],
-)
-def test_opencode_leaves_block_binding_out_for_bedrock(
-    monkeypatch, provider_type, version, opted_out
-):
-    """Bedrock refuses the `thinking.block_binding` OpenCode adds from Claude 5.1 on."""
-    monkeypatch.setattr(opencode, "agent_version", lambda *a, **k: version)
-
-    overlay, _ = opencode.render_overlay(
-        "deepseek.v3.2",
-        "tok",
-        {},
-        {},
-        provider_models=_provider_models(provider_type=provider_type),
-    )
-
-    (claude,) = overlay["provider"]["databricks-anthropic"]["models"].values()
-    expected = {"thinking": {"blockBinding": False}} if opted_out else {}
-    assert claude["options"] == {"toolStreaming": False, **expected}

@@ -424,14 +424,13 @@ def render_overlay(
     user_agent: str,
     limits: Mapping[str, LimitsLookup],
     provider_models: ProviderModels | None = None,
-    claude_options: Mapping[str, object] | None = None,
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for the agent's config file.
 
     `user_agent` is the full header value. `limits` maps a provider bucket (`anthropic`,
     `gemini`, `oss`, `openai` or `grok`) to the lookup that supplies its models' `limit`; a bucket
     that is not in the mapping gets none. `provider_models` replaces the Databricks models and URLs
-    with those of a Model Provider Service. `claude_options` adds to each Claude model's options."""
+    with those of a Model Provider Service."""
     if provider_models is not None:
         opencode_models = provider_service_models(provider_models)
         opencode_base_urls = {
@@ -478,7 +477,7 @@ def render_overlay(
             "models": {
                 m: {
                     **model_overlay(m, ua_header, limits.get("anthropic")),
-                    "options": {"toolStreaming": False, **(claude_options or {})},
+                    "options": {"toolStreaming": False},
                 }
                 for m in anthropic_models
             },

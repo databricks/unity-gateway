@@ -72,8 +72,6 @@ class ProviderModels:
     base_urls: dict[str, str]
     # Every request needs these, or the gateway looks for a Databricks model instead.
     headers: dict[str, str]
-    # As ug names it, such as `amazon_bedrock`. Providers accept different request fields.
-    provider_type: str = ""
 
 
 def model_api(
@@ -247,5 +245,4 @@ def resolve_provider_models_by_api(
             CHAT: openai_url,
         },
         headers={MODEL_PROVIDER_SERVICE_HEADER: service_name},
-        provider_type=provider_type,
     )
