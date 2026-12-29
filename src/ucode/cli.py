@@ -4631,7 +4631,7 @@ def _auto_configure_tool(
         if managed is not None:
             provider = None
 
-    model_kwargs = {"requested_model": requested_model} if provider and requested_model else {}
+    model_kwargs = {"requested_model": requested_model} if requested_model else {}
     state = configure_single_tool(tool, state, provider=provider, **model_kwargs)
     _print_first_run_summary(tool, state, _provider_summary(tool, state))
 
@@ -5449,9 +5449,10 @@ def _launch_tool(
         forwarded_model = (
             explicit_model_arg_value(ctx.args) if tool in {"claude", "codex"} else None
         )
-        # Pi takes `--model` itself, so it is always in ctx.args.
+        # Pi takes `--model` itself, so it is always in ctx.args. A forwarded `--model` wins, as it
+        # does when the agent starts.
         requested_provider_model = (
-            model or explicit_model_arg_value(ctx.args) if tool in PROVIDER_MODELS_TOOLS else None
+            explicit_model_arg_value(ctx.args) or model if tool in PROVIDER_MODELS_TOOLS else None
         )
         # `--model` is exposed by the claude and gemini launch commands. Under a provider it selects
         # which of the service's targets/tiers to launch on, rather than being rejected — see the
@@ -5528,10 +5529,11 @@ def _launch_tool(
             )
         else:
             if needs_auto_configure:
-                # Kept out of `configure_kwargs`, which configure_shared_state also takes.
+                # Kept out of `configure_kwargs`, which configure_shared_state also takes. A provider
+                # saved by `ug configure` needs the model too, not only one given with --provider.
                 model_kwargs = (
                     {"requested_model": requested_provider_model}
-                    if provider and requested_provider_model
+                    if requested_provider_model
                     else {}
                 )
                 _auto_configure_tool(tool, provider=provider, **model_kwargs, **configure_kwargs)
