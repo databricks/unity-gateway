@@ -160,6 +160,8 @@ SMART_ROUTER_RECIPE_HEADER = "Databricks-Smart-Router-Recipe"
 # reads the env var lives in ``ucode.agents.request_tags`` (it needs ``ui``).
 AI_GATEWAY_REQUEST_TAGS_HEADER = "Databricks-Ai-Gateway-Request-Tags"
 AI_GATEWAY_REQUEST_TAGS_ENV_VAR = "AI_GATEWAY_REQUEST_TAGS"
+# Per-launch Isaac attribution JSON merged into an existing managed request-tags header.
+ISAAC_REQUEST_TAG_EXTRAS_ENV_VAR = "ISAAC_REQUEST_TAG_EXTRAS"
 # Extra Databricks request headers, one `Name: value` per line; `ug --header` adds to it.
 UG_HEADERS_ENV_VAR = "UG_HEADERS"
 # Launch-scoped opt-in to the Unity Gateway's server-side Anthropic web search for Claude Code.

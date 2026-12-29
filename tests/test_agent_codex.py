@@ -1350,6 +1350,94 @@ class TestCodexLaunch:
         assert os.environ["UG_CODEX_SMART_ROUTER_RECIPE"] == "task_v3"
         assert os.environ["UG_CODEX_REQUEST_TAGS"] == tags
 
+    def test_launch_merges_isaac_request_tags_into_exported_env(self, tmp_path, monkeypatch):
+        self._patch(tmp_path, monkeypatch)
+        profile_path = tmp_path / "ucode.config.toml"
+        original_profile = (
+            'model_provider = "Databricks"\n\n'
+            "[model_providers.Databricks]\n"
+            'name = "Databricks Unity Gateway"\n'
+            'base_url = "https://example.databricks.com/ai-gateway/codex/v1"\n'
+            'wire_api = "responses"\n\n'
+            "[model_providers.Databricks.http_headers]\n"
+            'databricks-ai-gateway-request-tags = \'{"source": "isaac-cli", "org": "eng"}\'\n'
+        )
+        profile_path.write_text(original_profile, encoding="utf-8")
+        monkeypatch.setenv(
+            "ISAAC_REQUEST_TAG_EXTRAS",
+            json.dumps(
+                {
+                    "isaac_launch_id": "launch-1",
+                    "source": "isaac-omni",
+                    "omnigent_origin": "automation",
+                    "omnigent_scheduled_task_id": "task-7",
+                    "service_tier": "flex",
+                    "org": "other",
+                }
+            ),
+        )
+
+        codex.launch({"workspace": WS}, [], options=LaunchOptions())
+
+        assert json.loads(os.environ["UG_CODEX_REQUEST_TAGS"]) == {
+            "source": "isaac-omni",
+            "org": "eng",
+            "isaac_launch_id": "launch-1",
+            "omnigent_origin": "automation",
+            "omnigent_scheduled_task_id": "task-7",
+            "service_tier": "flex",
+        }
+        # Launch attribution is per-process and must not mutate the persisted profile file.
+        assert profile_path.read_text(encoding="utf-8") == original_profile
+
+    def test_smart_routing_overlay_merges_isaac_request_tags(self, monkeypatch):
+        headers = {
+            codex.SMART_ROUTER_RECIPE_HEADER: "task_v3",
+            codex.AI_GATEWAY_REQUEST_TAGS_HEADER: '{"source":"isaac-cli"}',
+        }
+        monkeypatch.setattr(
+            codex,
+            "render_overlay",
+            lambda *a, **k: {"model_providers": {"Databricks": {"http_headers": dict(headers)}}},
+        )
+        monkeypatch.setenv(
+            "ISAAC_REQUEST_TAG_EXTRAS",
+            json.dumps(
+                {
+                    "isaac_launch_id": "launch-2",
+                    "source": "isaac-omni",
+                    "service_tier": "flex-fallback",
+                }
+            ),
+        )
+
+        overlay = codex._render_launch_overlay(WS)
+
+        expected = {
+            "source": "isaac-omni",
+            "isaac_launch_id": "launch-2",
+            "service_tier": "flex-fallback",
+        }
+        assert json.loads(os.environ["UG_CODEX_REQUEST_TAGS"]) == expected
+        assert (
+            json.loads(
+                overlay["model_providers"]["Databricks"]["http_headers"][
+                    codex.AI_GATEWAY_REQUEST_TAGS_HEADER
+                ]
+            )
+            == expected
+        )
+
+    def test_launch_without_managed_request_tags_does_not_invent_header(
+        self, tmp_path, monkeypatch
+    ):
+        self._patch(tmp_path, monkeypatch)
+        monkeypatch.setenv("ISAAC_REQUEST_TAG_EXTRAS", '{"isaac_launch_id":"launch-3"}')
+
+        codex.launch({"workspace": WS}, [], options=LaunchOptions())
+
+        assert "UG_CODEX_REQUEST_TAGS" not in os.environ
+
     def test_sets_oauth_token(self, tmp_path, monkeypatch):
         monkeypatch.delenv("OAUTH_TOKEN", raising=False)
         launches = self._patch(tmp_path, monkeypatch)

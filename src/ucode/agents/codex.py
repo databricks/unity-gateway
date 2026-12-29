@@ -160,7 +160,7 @@ from .codex_catalog import (
     prepare_codex_catalog,
     validate_codex_catalog,
 )
-from .request_tags import request_tags_header_value
+from .request_tags import merge_isaac_launch_request_tags, request_tags_header_value
 
 CODEX_CONFIG_DIR = Path.home() / ".codex"
 CODEX_PROFILE_NAME = "ucode"
@@ -2311,12 +2311,35 @@ def _set_parent_schema_header(config: dict, parent_schema: str | None) -> None:
     _set_routing_header(config, MODEL_SERVICE_PARENT_SCHEMA_HEADER, parent_schema)
 
 
+def _header_key(headers: dict, name: str) -> str | None:
+    """The key in ``headers`` matching ``name`` case-insensitively, else None."""
+    target = name.casefold()
+    return next((key for key in headers if isinstance(key, str) and key.casefold() == target), None)
+
+
+def _apply_launch_request_tags(config: dict) -> None:
+    """Merge Isaac launch attribution into an existing managed request-tags header."""
+    headers = _managed_provider_headers(config)
+    if not headers:
+        return
+    key = _header_key(headers, AI_GATEWAY_REQUEST_TAGS_HEADER)
+    if key is None:
+        return
+    existing = headers.get(key)
+    if not isinstance(existing, str):
+        return
+    merged = merge_isaac_launch_request_tags(existing)
+    if merged != existing:
+        headers[key] = merged
+
+
 def _export_launch_routing_headers(config: dict) -> None:
-    """Mirror the routing headers this launch passes with ``-c`` into the variables that Windows
+    """Mirror the routing headers this launch passes with ``-c`` into the variables that
     ``requirements.toml`` reads through ``env_http_headers``."""
     headers = _managed_provider_headers(config) or {}
     for header, name in _LAUNCH_ROUTING_HEADER_ENV_VARS.items():
-        value = headers.get(header)
+        key = _header_key(headers, header)
+        value = headers.get(key) if key is not None else None
         if isinstance(value, str) and value:
             os.environ[name] = value
         else:
@@ -2325,6 +2348,7 @@ def _export_launch_routing_headers(config: dict) -> None:
 
 def _render_launch_overlay(*args, **kwargs) -> dict:
     overlay = render_overlay(*args, **kwargs)
+    _apply_launch_request_tags(overlay)
     _export_launch_routing_headers(overlay)
     _add_launch_headers(overlay)
     return overlay
@@ -3238,6 +3262,7 @@ def launch(
         )
     _set_provider_header(profile_doc, provider)
     _set_parent_schema_header(profile_doc, parent_schema if not provider else None)
+    _apply_launch_request_tags(profile_doc)
     _export_launch_routing_headers(profile_doc)
     _add_launch_headers(profile_doc)
     updating = tool_args[:1] == ["update"]

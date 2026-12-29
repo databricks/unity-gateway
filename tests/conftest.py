@@ -154,6 +154,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "ENABLE_TOOL_SEARCH",
         "ISAAC_LAUNCH_MODE",
         ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
+        "ISAAC_REQUEST_TAG_EXTRAS",
         "ISAAC_SMART_ROUTER_FEEDBACK",
         "OAUTH_TOKEN",
         "OTEL_BLRP_SCHEDULE_DELAY",
