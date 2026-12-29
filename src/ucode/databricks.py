@@ -4706,11 +4706,13 @@ _BEDROCK_CLAUDE_FAMILIES = ("opus", "sonnet", "haiku")
 _BEDROCK_REGION_RANK = {"global": 5, "us": 4, "eu": 3, "apac": 2, "": 1}
 
 
-def _bedrock_target_family(model_id: str) -> str | None:
+def _bedrock_target_family(
+    model_id: str, families: tuple[str, ...] = _BEDROCK_CLAUDE_FAMILIES
+) -> str | None:
     lowered = model_id.lower()
     if "claude" not in lowered:
         return None
-    return next((fam for fam in _BEDROCK_CLAUDE_FAMILIES if fam in lowered), None)
+    return next((fam for fam in families if fam in lowered), None)
 
 
 def _bedrock_region_rank(model_id: str) -> int:
@@ -4726,8 +4728,11 @@ def _bedrock_sort_key(model_id: str) -> tuple:
     return (version, _bedrock_region_rank(model_id))
 
 
-def map_claude_family_models(targets: list[str]) -> dict[str, str]:
-    """Map a service's Claude targets to ``{family: model_id}`` for opus/sonnet/haiku.
+def map_claude_family_models(
+    targets: list[str], families: tuple[str, ...] = _BEDROCK_CLAUDE_FAMILIES
+) -> dict[str, str]:
+    """Map a service's Claude targets to ``{family: model_id}`` for ``families``, by default
+    opus/sonnet/haiku.
 
     Chooses the highest-versioned id per family and, on a version tie, the broadest-routing region
     profile (Bedrock targets carry a region prefix; canonical Anthropic ids rank equal, so version
@@ -4737,7 +4742,7 @@ def map_claude_family_models(targets: list[str]) -> dict[str, str]:
     best_key: dict[str, tuple] = {}
     result: dict[str, str] = {}
     for model_id in targets:
-        family = _bedrock_target_family(model_id)
+        family = _bedrock_target_family(model_id, families)
         if not family:
             continue
         key = _bedrock_sort_key(model_id)

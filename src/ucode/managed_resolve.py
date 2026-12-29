@@ -200,9 +200,11 @@ def opencode_family_provider_allow_lists(managed: dict, tool: str) -> dict[str, 
         return None
     if service := managed_provider_service(managed, tool):
         # A provider's ids don't always tell which `databricks-*` provider ug puts them under, so
-        # each gets the whole list. The agent still offers only the admin's models.
-        ids = provider_model_ids(models, service)
-        return None if "*" in ids else dict.fromkeys(_BUCKET_PROVIDER_IDS.values(), ids)
+        # each gets the whole list. The agent still offers only the admin's models. An allow-list
+        # can't name the whole service, so `*` adds nothing: it keeps the ids listed when
+        # configuring, or none.
+        ids = [model for model in provider_model_ids(models, service) if model != "*"]
+        return dict.fromkeys(_BUCKET_PROVIDER_IDS.values(), ids)
     buckets = bucket_by_provider(models)
     return {
         provider_id: buckets.get(bucket, []) for bucket, provider_id in _BUCKET_PROVIDER_IDS.items()
@@ -416,9 +418,21 @@ def expand_managed_model_sources(
     wildcards = [source for source in sources if is_model_source_wildcard(source)]
     if tool not in SCHEMA_MODEL_CATALOGS or not wildcards:
         return managed, {}
+    service = managed_provider_service(managed, tool) if tool in PROVIDER_MODELS_TOOLS else None
+    whole_service = f"{service}.*" if service else None
+    others = [source for source in sources if source != whole_service]
     expanded, live_expansions = resolve_model_sources(
-        sources, tool, workspace, get_token(), fallbacks=fallbacks, strict=strict
+        others, tool, workspace, get_token(), fallbacks=fallbacks, strict=strict
     )
+    if whole_service in sources:
+        # The launch reads the wildcard as every model of the service, listed or not, and lists them
+        # itself, so a failed listing here isn't fatal. The ids listed here make the machine-wide
+        # allow-list, which can only name models.
+        listed, live = resolve_model_sources(
+            [whole_service], tool, workspace, get_token(), fallbacks=fallbacks
+        )
+        expanded = list(dict.fromkeys([whole_service, *listed, *expanded]))
+        live_expansions.update(live)
     if not expanded:
         # Every wildcard failed to expand. An empty static list reads as unset, which would
         # silently replace the admin's allow-list with workspace discovery; fail closed instead.

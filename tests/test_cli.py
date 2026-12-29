@@ -4122,6 +4122,9 @@ class TestClaudeModelFlag:
         assert cli_mod._status_models(tool, state) == ["deepseek.v3.2"]
         state[f"{tool}_static_models"] = ["main.default.models.*"]
         assert cli_mod._status_models(tool, state) == []
+        # The service's other models are allowed too, so the status doesn't list only these.
+        state[f"{tool}_static_models"] = ["main.default.models.*", "main.default.models.x"]
+        assert cli_mod._status_models(tool, state) == []
 
     @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
     def test_multi_api_agents_stop_when_the_provider_service_is_unusable(self, tool):

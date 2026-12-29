@@ -37,7 +37,7 @@ from ucode.databricks import (
 from ucode.state import mark_tool_managed
 from ucode.workspace import workspace_headers
 
-from .args import with_model_arg
+from .args import LaunchOptions, explicit_model_arg_value, with_model_arg
 from .provider_models import CHAT, MESSAGES, RESPONSES, ProviderModels
 from .request_tags import request_tags_header_value
 
@@ -400,6 +400,19 @@ def provider_model_selector(provider_models: ProviderModels) -> str:
     return resolve_model_selector(provider_models.start, provider_service_models(provider_models))
 
 
+def launch_model(
+    settings: FamilySettings, state: dict, tool_args: list[str], options: LaunchOptions
+) -> tuple[list[str], str | None]:
+    """The arguments and model a launch starts with: a provider service's model when the launch
+    has one, otherwise the requested model as a Databricks model."""
+    model = explicit_model_arg_value(tool_args) or options.user_pinned_model
+    if options.provider_models is not None:
+        return provider_launch_model(settings, tool_args, model, options.provider_models)
+    if model is not None:
+        model = resolve_explicit_model(settings, model, state)
+    return tool_args, model
+
+
 def provider_launch_model(
     settings: FamilySettings,
     tool_args: list[str],
@@ -487,6 +500,8 @@ def render_overlay(
             bucket: _PROVIDER_API_PACKAGES[api]
             for bucket, api in (("anthropic", MESSAGES), ("openai", RESPONSES), ("oss", CHAT))
         }
+        # The limits are the Databricks route's caps, not a provider's.
+        limits = {}
     else:
         npm_packages = _DATABRICKS_BUCKET_PACKAGES
     auth_headers = {"Authorization": f"Bearer {token}"}

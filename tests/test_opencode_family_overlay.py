@@ -282,6 +282,17 @@ class TestProviderServiceOverlay:
             ),
         }
 
+    def test_a_services_models_get_no_databricks_token_limits(self, agent, product, monkeypatch):
+        _pin_versions(monkeypatch, agent)
+        # Databricks caps GLM's output on its own route; a provider's GLM isn't served there.
+        assert databricks.model_token_limits("zai.glm-5") is not None
+
+        overlay, _ = agent.render_overlay(
+            "zai.glm-5", "tok", {}, {}, provider_models=_provider_models(chat=("zai.glm-5",))
+        )
+
+        assert "limit" not in overlay["provider"]["databricks-oss"]["models"]["zai.glm-5"]
+
     def test_every_request_names_the_service(self, agent, product, monkeypatch):
         _pin_versions(monkeypatch, agent)
 

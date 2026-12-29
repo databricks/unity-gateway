@@ -1222,18 +1222,26 @@ def test_a_provider_services_list_of_only_unknown_models_is_kept(tool):
     assert managed_state_overrides(managed, tool)[f"{tool}_static_models"] == ["deepseek.v3.2"]
 
 
+@pytest.mark.parametrize(
+    ("sources", "allowed"),
+    [(["deepseek.v3.2"], ["deepseek.v3.2"]), ([], [])],
+)
 @pytest.mark.parametrize("tool", ["opencode", "kilo"])
-def test_a_provider_services_whole_service_entry_sets_no_allow_list(tool):
+def test_a_provider_services_whole_service_entry_keeps_the_allow_list_closed(
+    tool, sources, allowed
+):
     service = "main.default.bedrock"
     managed = {
         "enabled_agents": {
             tool: {
                 "model_config": {
                     "model_provider_service": service,
-                    "sources": [f"{service}.*", "deepseek.v3.2"],
+                    "sources": [f"{service}.*", *sources],
                 }
             }
         }
     }
 
-    assert opencode_family_provider_allow_lists(managed, tool) is None
+    # The list can't name every model of the service, so it names the listed ones, or none.
+    lists = opencode_family_provider_allow_lists(managed, tool)
+    assert lists and all(ids == allowed for ids in lists.values())

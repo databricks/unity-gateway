@@ -27,7 +27,7 @@ from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ui import spinner
 
 from . import opencode_family
-from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
+from .args import LaunchOptions, has_explicit_model_arg
 from .provider_models import ProviderModels
 
 OPENCODE_XDG_CONFIG_HOME = APP_DIR / "opencode-xdg"
@@ -279,15 +279,8 @@ def install_plugin_package(env: dict[str, str], tool_args: list[str]) -> None:
 
 def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
     """Launch OpenCode with the selected model and on-demand token refresh."""
-    model = explicit_model_arg_value(tool_args) or options.user_pinned_model
-    provider_models = options.provider_models
-    if provider_models is not None:
-        tool_args, model = opencode_family.provider_launch_model(
-            _SETTINGS, tool_args, model, provider_models
-        )
-    elif model is not None:
-        model = resolve_explicit_model(model, state)
-    token = _configure_launch(state, model, provider_models)
+    tool_args, model = opencode_family.launch_model(_SETTINGS, state, tool_args, options)
+    token = _configure_launch(state, model, options.provider_models)
     env = build_runtime_env(token, state)
 
     if model is not None and not has_explicit_model_arg(tool_args):

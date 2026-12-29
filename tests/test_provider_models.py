@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from ucode import databricks
-from ucode.agents import provider_models
+from ucode.agents import model_sources, provider_models
 from ucode.agents.provider_models import (
     CHAT,
     MESSAGES,
@@ -13,6 +13,11 @@ from ucode.agents.provider_models import (
     RESPONSES,
     model_api,
     resolve_provider_models_by_api,
+)
+from ucode.managed_resolve import (
+    expand_managed_model_sources,
+    opencode_family_provider_allow_lists,
+    resolve_state,
 )
 
 WS = "https://example.databricks.com"
@@ -142,6 +147,12 @@ class TestStartModel:
         workspace([CLAUDE, "us.anthropic.claude-opus-5-5"])
         assert resolve("opus").start == "us.anthropic.claude-opus-5-5"
 
+    def test_fable_picks_the_fable_model(self, workspace):
+        fable = "us.anthropic.claude-fable-5"
+        workspace([CLAUDE, fable])
+        assert resolve("fable").start == fable
+        assert resolve(state={"opencode_default_model": "fable"}).start == fable
+
     def test_pi_can_add_a_thinking_level(self, workspace):
         workspace([CLAUDE, GPT])
         assert resolve(f"{GPT}:high", tool="pi").start == GPT
@@ -226,6 +237,64 @@ class TestServiceThatAllowsEveryModel:
         models = resolve()
         assert (models.messages, models.responses, models.chat) == ((CLAUDE,), (), ())
         assert warnings == []
+
+
+@pytest.mark.parametrize("tool", ["opencode", "kilo"])
+class TestManagedWholeService:
+    """An admin's `<service>.*` for OpenCode or Kilo, expanded when configuring, still allows every
+    model of the service at launch."""
+
+    @pytest.fixture
+    def configure(self, monkeypatch):
+        def configure(tool, *, listed=(), listing_error=None):
+            managed = {
+                "enabled_agents": {
+                    tool: {
+                        "model_config": {
+                            "model_provider_service": SERVICE,
+                            "sources": [f"{SERVICE}.*"],
+                        }
+                    }
+                }
+            }
+            monkeypatch.setattr(
+                model_sources,
+                "get_model_provider_service",
+                lambda *a: ({"provider_type": "amazon_bedrock"}, None),
+            )
+            monkeypatch.setattr(
+                model_sources,
+                "list_provider_service_models",
+                lambda *a: (list(listed), listing_error),
+            )
+            monkeypatch.setattr(model_sources, "print_warning", lambda *a: None)
+            expanded, _ = expand_managed_model_sources(managed, tool, WS, lambda: "tok")
+            return expanded, resolve_state(expanded, {"workspace": WS}, tool)
+
+        return configure
+
+    def test_a_model_the_listing_leaves_out_can_be_named(self, tool, workspace, configure):
+        workspace(allow_all=True, listed=[CLAUDE])
+        managed, state = configure(tool, listed=[CLAUDE])
+
+        models = resolve(DEEPSEEK, tool=tool, state=state)
+
+        assert (models.messages, models.chat, models.start) == ((CLAUDE,), (DEEPSEEK,), DEEPSEEK)
+        # The machine-wide allow-list still names only the listed model.
+        assert set(map(tuple, opencode_family_provider_allow_lists(managed, tool).values())) == {
+            (CLAUDE,)
+        }
+
+    def test_a_failed_listing_still_takes_a_named_model(self, tool, workspace, configure):
+        workspace(allow_all=True, listing_error="HTTP 500")
+        managed, state = configure(tool, listing_error="HTTP 500")
+
+        assert resolve(DEEPSEEK, tool=tool, state=state).start == DEEPSEEK
+        with pytest.raises(RuntimeError, match=f"ug {tool} --provider {SERVICE} --model"):
+            resolve(tool=tool, state=state)
+        assert all(
+            ids == [] for ids in opencode_family_provider_allow_lists(managed, tool).values()
+        )
 
 
 class TestUnusable:

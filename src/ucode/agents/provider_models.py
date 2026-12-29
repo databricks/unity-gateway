@@ -179,7 +179,7 @@ def resolve_provider_models_by_api(
     default = _requested_id(
         tool, managed_default if isinstance(managed_default, str) else None, offered, service_name
     )
-    families = map_claude_family_models(offered)
+    families = map_claude_family_models(offered, ANTHROPIC_FAMILIES)
     if failure:
         # Without the listing, a family name such as `opus` may have no model to stand for.
         unknown_family = named in ANTHROPIC_FAMILIES and named not in families
