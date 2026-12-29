@@ -38,10 +38,9 @@ wrapper buffers, including ones that opted out of the wait; launches reading
 status, and plain headless launches without the orchestrator do not run the
 wrapper at all.
 
-Managed routing and `--enable-smart-routing` default to
-`subagent_orch_v0_router_policies_v3`, with savings on and Auto off.
-Select `subagent_auto_savings_v0` explicitly for Auto with savings. `subagent_auto_v0` enables Auto without savings. The older
-`subagent_auto_v0_claude_only` version remains supported for Claude.
+Managed routing and `--enable-smart-routing` select
+`subagent_orch_v0_router_policies_v3`, with Auto off. Select `subagent_auto_v0`
+for Auto on both agents or `subagent_auto_v0_claude_only` for Claude only.
 The launcher derives its internal Auto flag and supplies the picker only for these Auto versions.
 An inherited Auto flag, managed routing, or a saved Auto row cannot enable the feature.
 
@@ -577,17 +576,15 @@ audit; that event can omit its model. Existing records are not backfilled.
 
 ## Savings estimate
 
-Select `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model` for
-Claude savings with blinded subagent routing and orchestration. Select
-`subagent_orch_savings_v1_blind_subagent_model` for the same with the router policy layer.
-Select
-`subagent_auto_savings_v0_claude_only` for Auto with savings; Codex stays unrouted.
-`subagent_auto_savings_v0` enables Auto and savings for both Claude and Codex.
-Other presets, except the default, leave savings off.
-Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing flags
-(`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
-`--enable-smart-routing` and managed routing default to `subagent_orch_v0_router_policies_v3` (savings on)
-unless another known version is selected.
+Savings accounting runs whenever Smart Routing is on in Claude; turning routing off
+stops accounting. Routed launches refresh rates using the existing workspace token and
+persist accepted usage.
+The `subagent_orch_v0_blind_subagent_model` preset uses blinded subagent routing
+and orchestration; its policy variant adds the router policy layer.
+`subagent_auto_v0_claude_only` enables Auto for Claude and leaves Codex unrouted;
+`subagent_auto_v0` enables Auto for both agents. `--enable-smart-routing` and
+managed routing select `subagent_orch_v0_router_policies_v3` unless another known version
+is selected.
 Savings amounts appear on demand. `/smart-router usage` opens a UG pane with actual and baseline
 estimated gateway costs and a request log. Each completed response shows its completion
 age, served model, baseline model, would-cost, actual cost and savings. Positive savings use green;
@@ -595,7 +592,7 @@ negative savings use yellow. Sub-cent request costs keep six decimal places (amo
 below one millionth of a dollar are labeled). The table wraps model names and uses
 labeled rows in narrow terminals. A green summary row shows savings;
 extra cost uses yellow. These figures cover completed work while Smart Routing
-and savings were enabled. A separate context row shows Claude's cached token count,
+was on. A separate context row shows Claude's cached token count,
 window size and percentage used when available; it describes the current context,
 not cumulative usage. **Session elapsed** uses Claude's session start time, including
 time away before a resume; `/clear` resets it. It is not active time or API duration.
@@ -615,9 +612,10 @@ Before the first task, the pane shows that there are no completed requests yet,
 alongside available native session figures and the button for Claude's Usage screen.
 It fills in costs after completed responses are priced. Pending, incomplete or expired
 usage keeps the pane available but hides dollar amounts.
-Without routing, enabled savings or readable session state, `/smart-router usage`
-reports that usage is unavailable and points to `/usage`.
-A panel-opening failure also points to `/usage`. The command does not change routing settings.
+If routing was off at launch, `/smart-router usage` says estimates are not enabled.
+If routing is turned off later or session state cannot be read, it reports that the
+estimate is unavailable. Both responses point to `/usage`, as does a panel-opening failure.
+The command does not change routing settings.
 UG requests full-window placement; Claude chooses
 the supported layout and scrolls overflowing content.
 
@@ -665,5 +663,4 @@ the estimate. Missing or expired rates, incomplete usage (including requests sti
 pending when the process exits), and failed usage writes also hide it without blocking model requests.
 Rates expire after 24 hours; the amount disappears when any rate it uses expires.
 Totals are retained, and a later priced turn can restore the estimate. Turning routing off
-still saves earlier accepted usage. Launches with savings disabled write no usage
-and do not refresh rates.
+still saves earlier accepted usage.

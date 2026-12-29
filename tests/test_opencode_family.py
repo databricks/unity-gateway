@@ -234,6 +234,7 @@ class TestDiscoveredClaudeModels:
             "system.ai.claude-sonnet-4",
             "system.ai.claude-opus-4",
             "system.ai.claude-sonnet-4-20250514",
+            "system.ai.claude-sonnet-4-pre-efs-zdr",
         ],
     )
     def test_models_before_4_1_are_not_added(self, older):
@@ -250,9 +251,11 @@ class TestDiscoveredClaudeModels:
     def test_custom_services_named_after_claude_are_not_added(self, custom):
         assert self._anthropic([custom]) == list(self.NEWEST.values())
 
-    def test_a_dated_name_is_added(self):
-        older = "system.ai.claude-haiku-4-5-20251001"
-
+    @pytest.mark.parametrize(
+        "older",
+        ["system.ai.claude-haiku-4-5-20251001", "system.ai.claude-fable-5-1-pre-efs-zdr"],
+    )
+    def test_a_name_with_a_date_or_suffix_is_added(self, older):
         assert self._anthropic([older]) == [*self.NEWEST.values(), older]
 
     def test_no_claude_families_means_no_claude_models(self):

@@ -1058,7 +1058,6 @@ test('off freezes routing context before clearing the environment', { options: W
   ));
   const { env, observations } = feedbackSession(on, { environment: routingContext });
   await $.command.run({ command: 'smart-router', args: 'off' });
-  expect(env.ENABLE_SMART_ROUTING_SAVINGS).toBe('0');
   expect(env.ENABLE_SMART_ROUTING_EFFORT).toBe('0');
   expect(observations).toHaveLength(1);
   expect(observations[0].env).toMatchObject(routingContext);

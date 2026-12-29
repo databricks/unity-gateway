@@ -38,7 +38,6 @@ from ucode.agents import LaunchOptions, claude
 from ucode.agents.desktop import cowork
 from ucode.constants import (
     AGENT_CLAUDE,
-    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
     SMART_ROUTING_ENV_KEYS,
@@ -1677,21 +1676,19 @@ class TestV2Launch:
         assert "main.bugbash.bedrock_mps.us.anthropic.claude-opus-5-5" in services
 
     @requires_pty
-    @pytest.mark.parametrize("savings_enabled", [False, True])
     @pytest.mark.parametrize(
         ("canonical_model", "shown_model"),
         [(None, "Claude Sonnet 5"), ("claude-sonnet-5", "claude-sonnet-5")],
         ids=["catalog-label", "canonical"],
     )
     def test_restores_model_captured_immediately_before_switch(
-        self, tmp_path, monkeypatch, savings_enabled, canonical_model, shown_model
+        self, tmp_path, monkeypatch, canonical_model, shown_model
     ):
         ucode_settings = tmp_path / "ucode-settings.json"
         user_settings = tmp_path / "settings.json"
         ucode_settings.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gw"}}))
         user_settings.write_text(json.dumps({"model": "opus", "theme": "dark"}))
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
-        monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1" if savings_enabled else "0")
         parent_estimate = '{"session_id":"parent-session","amount":"$99.00"}'
         monkeypatch.setenv("UCODE_CLAUDE_SAVINGS", parent_estimate)
         # The shell's model defaults would add its custom services to the priced list.
@@ -1752,36 +1749,31 @@ class TestV2Launch:
                 "options"
             ]
             assert mod_options["savings_statusline_receipt"] == (
-                str(controls.with_suffix(".savings-rendered.json")) if savings_enabled else ""
+                str(controls.with_suffix(".savings-rendered.json"))
             )
-            if savings_enabled:
-                cache = pricing.price_cache_path(generated.parent, "https://example.com?w=111")
-                assert cache != pricing.price_cache_path(
-                    generated.parent, "https://example.com?w=222"
-                )
-                assert mod_options["savings_pricer"][
-                    mod_options["savings_pricer"].index("--price-cache") + 1
-                ] == str(cache)
-                refresh_prices.assert_called_once_with(
-                    "https://example.com?w=111",
-                    "token",
-                    ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
-                    cache,
-                    file_writes=ANY,
-                    join_timeout=None,
-                    persistent_cache=ANY,
-                )
-                pricing.write_price_cache(
-                    cache, {"system.ai.claude-opus-4-8": pricing.ModelPrice(input=Decimal("5"))}
-                )
-                usage = Path(mod_options["savings_usage_dir"]) / "native-session.json"
-                assert usage.parent == savings.usage_directory(
-                    tmp_path, "https://example.com?w=111"
-                )
-                usage.parent.mkdir(parents=True)
-                # The native process is the launch boundary; its saved totals must outlive it.
-                usage.write_text('{"version":2,"entries":[]}')
-                captured["usage"] = usage
+            cache = pricing.price_cache_path(generated.parent, "https://example.com?w=111")
+            assert cache != pricing.price_cache_path(generated.parent, "https://example.com?w=222")
+            assert mod_options["savings_pricer"][
+                mod_options["savings_pricer"].index("--price-cache") + 1
+            ] == str(cache)
+            refresh_prices.assert_called_once_with(
+                "https://example.com?w=111",
+                "token",
+                ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
+                cache,
+                file_writes=ANY,
+                join_timeout=None,
+                persistent_cache=ANY,
+            )
+            pricing.write_price_cache(
+                cache, {"system.ai.claude-opus-4-8": pricing.ModelPrice(input=Decimal("5"))}
+            )
+            usage = Path(mod_options["savings_usage_dir"]) / "native-session.json"
+            assert usage.parent == savings.usage_directory(tmp_path, "https://example.com?w=111")
+            usage.parent.mkdir(parents=True)
+            # The native process is the launch boundary; its saved totals must outlive it.
+            usage.write_text('{"version":2,"entries":[]}')
+            captured["usage"] = usage
             # A user-selected model before the first prompt becomes the value to restore.
             user_settings.write_text(json.dumps({"model": "haiku", "theme": "dark"}))
             kwargs["prepare_model_switch"]("system.ai.claude-sonnet-5")
@@ -1811,10 +1803,7 @@ class TestV2Launch:
         assert exc.value.code == 0
         assert os.environ["UCODE_CLAUDE_SAVINGS"] == parent_estimate
         assert not captured["launch_dir"].exists()
-        if savings_enabled:
-            assert json.loads(captured["usage"].read_text()) == {"version": 2, "entries": []}
-        else:
-            refresh_prices.assert_not_called()
+        assert json.loads(captured["usage"].read_text()) == {"version": 2, "entries": []}
         assert captured["argv"][captured["argv"].index("--model") + 1] == "opus"
         assert captured["argv"][-1] == "--debug"
         assert captured["routed_model"] == claude_pty.FirstPromptRoute(
@@ -1861,7 +1850,7 @@ class TestV2Launch:
         pricer = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
             "savings_pricer"
         ]
-        assert ("--baseline-session-start" in pricer) is savings_enabled
+        assert "--baseline-session-start" in pricer
         assert "modelPicker" not in captured["settings"]
         assert captured["restored_during_run"] == {
             "model": "haiku",
@@ -2078,7 +2067,18 @@ class TestV2Launch:
         assert plugin_config == {
             "options": {
                 **captured["launch_options"],
-                **v2.CLAUDE_SAVINGS_OPTION_DEFAULTS,
+                "savings_pricer": savings.pricer_argv(
+                    python=sys.executable,
+                    price_cache=pricing.price_cache_path(
+                        captured["settings_path"].parent, "https://example.com"
+                    ),
+                    baseline_session_start=False,
+                ),
+                "savings_usage_dir": str(savings.usage_directory(tmp_path, "https://example.com")),
+                "savings_statusline_receipt": str(
+                    v2.claude_statusline.receipt_path(Path(settings["env"][v2.SESSION_ENV_VAR]))
+                ),
+                "savings_publication_ttl_ms": v2.claude_statusline.PUBLICATION_TTL_MS,
                 "logsCommand": ["/bin/ug", "smart-router-logs"],
                 "routeCommand": route_argv,
                 **validate_command,
