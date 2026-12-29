@@ -415,3 +415,107 @@ class TestWriteUserMcpServers:
         assert servers["mine"] == {"command": "z"}  # user's own kept
         assert "gone" not in servers
         assert servers["svc"] == {"command": "ug", "args": ["mcp-proxy", "u"]}
+
+
+class TestManagedMcpEmptyBatchSkipsOAuthProbe:
+    def test_empty_working_servers_does_not_probe_cursor_cimd(self, monkeypatch):
+        from ucode import mcp as mcp_mod
+
+        monkeypatch.setattr(
+            cursor,
+            "supports_cimd",
+            lambda: (_ for _ in ()).throw(AssertionError("must not probe cursor when working=[]")),
+        )
+        monkeypatch.setattr(
+            mcp_mod,
+            "_oauth_http_client",
+            lambda *a, **kw: (_ for _ in ()).throw(
+                AssertionError("must not call _oauth_http_client when working=[]")
+            ),
+        )
+
+        changed = mcp_mod.apply_mcp_server_changes(
+            [],
+            [],
+            ["cursor"],
+            WS,
+            profile=None,
+            batch_agents=frozenset({"cursor"}),
+            oauth_clients={},
+        )
+        assert changed is False
+
+    def test_removal_only_does_not_probe_cursor_cimd(self, tmp_path, monkeypatch):
+        from ucode import mcp as mcp_mod
+
+        path = tmp_path / "mcp.json"
+        path.write_text(json.dumps({"mcpServers": {"old": {"command": "ug"}, "keep": {"x": 1}}}))
+        monkeypatch.setattr(cursor, "CURSOR_MCP_CONFIG_PATH", path)
+        monkeypatch.setattr(
+            mcp_mod,
+            "_oauth_http_client",
+            lambda *a, **kw: (_ for _ in ()).throw(
+                AssertionError("must not probe OAuth during removal-only reconcile")
+            ),
+        )
+
+        changed = mcp_mod.apply_mcp_server_changes(
+            [{"name": "old", "url": f"{WS}/api/2.0/mcp/old", "clients": ["cursor"]}],
+            [],
+            ["cursor"],
+            WS,
+            profile=None,
+            batch_agents=frozenset({"cursor"}),
+            oauth_clients={},
+        )
+        assert changed is True
+        assert list(json.loads(path.read_text())["mcpServers"]) == ["keep"]
+
+    def test_unrelated_client_working_server_does_not_probe_cursor(self, monkeypatch):
+        from ucode import mcp as mcp_mod
+
+        probed: list[str] = []
+        monkeypatch.setattr(
+            mcp_mod,
+            "_oauth_http_client",
+            lambda client, *a, **kw: probed.append(client) or None,
+        )
+        monkeypatch.setattr(
+            mcp_mod._MCP_CLIENT_MODULES["claude"],
+            "write_user_mcp_servers",
+            lambda adds, removes: set(adds) | set(removes),
+        )
+
+        changed = mcp_mod.apply_mcp_server_changes(
+            [],
+            [{"name": "svc", "url": f"{WS}/api/2.0/mcp/svc", "clients": ["claude"]}],
+            ["claude", "cursor"],
+            WS,
+            profile=None,
+            batch_agents=frozenset({"claude", "cursor"}),
+            oauth_clients={},
+        )
+        assert changed is True
+        assert probed == ["claude"]
+
+    def test_reconcile_empty_managed_config_does_not_probe_cursor(self, tmp_path, monkeypatch):
+        from tests.auth_test_helpers import isolate_auth_paths
+        from ucode import mcp as mcp_mod
+
+        isolate_auth_paths(monkeypatch, tmp_path)
+        monkeypatch.setattr(mcp_mod, "load_state", lambda: {"workspace": WS})
+        monkeypatch.setattr(mcp_mod, "load_user_mcp_delivery", lambda: (None, []))
+        monkeypatch.setattr(mcp_mod, "user_mcp_delivery_pending", lambda: False)
+        monkeypatch.setattr(mcp_mod, "available_mcp_clients", lambda: ["cursor"])
+        monkeypatch.setattr(mcp_mod, "ensure_databricks_auth", lambda *_a, **_kw: None)
+        monkeypatch.setattr(mcp_mod, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mcp_mod, "save_pending_user_mcp_delivery", lambda *_a, **_kw: None)
+        monkeypatch.setattr(mcp_mod, "save_user_mcp_delivery", lambda *_a, **_kw: None)
+        monkeypatch.setattr(mcp_mod, "save_state", lambda *_a, **_kw: None)
+        monkeypatch.setattr(
+            cursor,
+            "supports_cimd",
+            lambda: (_ for _ in ()).throw(AssertionError("must not probe cursor with no servers")),
+        )
+
+        assert mcp_mod.reconcile_managed_mcp_servers({}, {"cursor"}) == []
