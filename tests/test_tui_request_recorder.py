@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -109,50 +109,45 @@ def test_chat_tool_diagnostics_follow_forwarded_requests_without_disclosing_cont
 
 
 def test_chat_tool_diagnostics_wait_for_an_inflight_response():
-    started = threading.Event()
     release = threading.Event()
+    path = "/ai-gateway/mlflow/v1/chat/completions"
+    response = (200, {"x-request-id": "delayed-response"}, b"")
+    with _protocol_upstream([response], release) as upstream, ThreadPoolExecutor() as executor:
+        with request_recorder.TuiRequestRecorder(upstream) as proxy:
+            sent = executor.submit(
+                httpx.post, proxy.url + path, json={"model": "model", "messages": []}
+            )
+            proxy.expect_request(path=path, timeout=5)
+            timer = threading.Timer(0.2, release.set)
+            timer.start()
+            try:
+                evidence = proxy.chat_tool_diagnostics(0, "model", "value")
+            finally:
+                release.set()
+                timer.join()
+            assert sent.result(timeout=5).status_code == 200
+            assert evidence[0]["status"] == 200
+            assert evidence[0]["response_request_id"] == "delayed-response"
+            assert evidence[0]["transport_error"] is False
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format, *args):
-            pass
 
-        def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            started.set()
-            release.wait(5)
-            self.send_response(200)
-            self.send_header("Content-Length", "0")
-            self.send_header("x-request-id", "delayed-response")
-            self.end_headers()
+@pytest.mark.parametrize("transport_failure", [False, True])
+def test_chat_tool_diagnostics_distinguish_upstream_and_transport_502(transport_failure):
+    path = "/ai-gateway/mlflow/v1/chat/completions"
+    with socket.socket() as unavailable:
+        unavailable.bind(("127.0.0.1", 0))
+        upstream = (
+            nullcontext(f"http://127.0.0.1:{unavailable.getsockname()[1]}")
+            if transport_failure
+            else _protocol_upstream([(502, {}, b"upstream error")])
+        )
+        with upstream as endpoint, request_recorder.TuiRequestRecorder(endpoint) as proxy:
+            response = httpx.post(proxy.url + path, json={"model": "model", "messages": []})
+            evidence = proxy.chat_tool_diagnostics(0, "model", "value")
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            with request_recorder.TuiRequestRecorder(
-                f"http://127.0.0.1:{server.server_port}"
-            ) as proxy:
-                with ThreadPoolExecutor() as executor:
-                    sent = executor.submit(
-                        httpx.post,
-                        f"{proxy.url}/ai-gateway/mlflow/v1/chat/completions",
-                        json={"model": "model", "messages": []},
-                    )
-                    assert started.wait(5)
-                    timer = threading.Timer(0.2, release.set)
-                    timer.start()
-                    try:
-                        evidence = proxy.chat_tool_diagnostics(0, "model", "value")
-                    finally:
-                        release.set()
-                        timer.join()
-                    assert sent.result(timeout=5).status_code == 200
-                    assert evidence[0]["status"] == 200
-                    assert evidence[0]["response_request_id"] == "delayed-response"
-        finally:
-            release.set()
-            server.shutdown()
-            thread.join()
+    assert response.status_code == 502
+    assert evidence[0]["status"] == 502
+    assert evidence[0]["transport_error"] is transport_failure
 
 
 def test_chat_tool_diagnostics_filter_ci_metadata():
@@ -168,25 +163,11 @@ def test_chat_tool_diagnostics_filter_ci_metadata():
     assert request_recorder._safe_ci_metadata(invalid) == dict.fromkeys(valid)
 
 
-def test_chat_tool_diagnostics_are_saved_on_success(recorder, protocol_session):
-    value = "secret-fixture-value"
-    with recorder.record_chat_tool_diagnostics(
-        protocol_session, "example-model", value, "tool.json"
-    ):
-        httpx.post(
-            f"{recorder.url}/ai-gateway/mlflow/v1/chat/completions",
-            json={"model": "example-model", "messages": [{"role": "tool", "content": value}]},
-        )
-
-    text = (protocol_session.artifacts / "tool.json").read_text()
-    assert json.loads(text)["requests"][0]["fixture_in_tool_result"] is True
-    assert value not in text
-
-
-def test_chat_tool_diagnostics_are_saved_on_task_failure(recorder, protocol_session):
+@pytest.mark.parametrize("fail", [False, True])
+def test_chat_tool_diagnostics_are_saved_after_task(recorder, protocol_session, fail):
     value = "secret-fixture-value"
     path = "/ai-gateway/mlflow/v1/chat/completions"
-    with pytest.raises(RuntimeError, match="task failed"):
+    with pytest.raises(RuntimeError, match="task failed") if fail else nullcontext():
         with recorder.record_chat_tool_diagnostics(
             protocol_session, "example-model", value, "tool.json"
         ):
@@ -194,7 +175,8 @@ def test_chat_tool_diagnostics_are_saved_on_task_failure(recorder, protocol_sess
                 f"{recorder.url}{path}",
                 json={"model": "example-model", "messages": [{"role": "tool", "content": value}]},
             )
-            raise RuntimeError("task failed")
+            if fail:
+                raise RuntimeError("task failed")
 
     text = (protocol_session.artifacts / "tool.json").read_text()
     evidence = json.loads(text)

@@ -122,6 +122,7 @@ class RecordedResponse:
     status_code: int
     headers: dict[str, str]
     body: bytes
+    transport_error: bool = False
 
     @property
     def payload(self) -> Any:
@@ -281,6 +282,7 @@ class TuiRequestRecorder:
                     "tool_messages": len(tools) if tools is not None else None,
                     "fixture_in_tool_result": matching,
                     "status": response.status_code if response else None,
+                    "transport_error": response.transport_error if response else None,
                     "response_request_id": safe_request_id(headers),
                 }
             )
@@ -551,6 +553,7 @@ class TuiRequestRecorder:
                         status_code=502,
                         headers={},
                         body=f"upstream request failed: {type(error).__name__}: {error}".encode(),
+                        transport_error=True,
                     ),
                 )
                 self._condition.notify_all()
