@@ -37,7 +37,7 @@ from ucode.databricks import (
 from ucode.state import mark_tool_managed
 from ucode.workspace import workspace_headers
 
-from .args import with_model_arg
+from .args import LaunchOptions, explicit_model_arg_value, with_model_arg
 from .provider_models import CHAT, MESSAGES, RESPONSES, ProviderModels
 from .request_tags import request_tags_header_value
 
@@ -385,19 +385,41 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     return next(iter([*grok, *oss]), None)
 
 
+# The bucket a Model Provider Service's models go under for each API they're called on. Only these
+# buckets' providers serve a provider launch.
+PROVIDER_SERVICE_API_BUCKETS = {MESSAGES: "anthropic", RESPONSES: "openai", CHAT: "oss"}
+
+
 def provider_service_models(provider_models: ProviderModels) -> dict[str, list[str]]:
     """A Model Provider Service's models in `opencode_models` form: chat models use `oss`."""
-    buckets = {
-        "anthropic": provider_models.messages,
-        "openai": provider_models.responses,
-        "oss": provider_models.chat,
+    by_api = {
+        MESSAGES: provider_models.messages,
+        RESPONSES: provider_models.responses,
+        CHAT: provider_models.chat,
     }
-    return {bucket: list(models) for bucket, models in buckets.items() if models}
+    return {
+        bucket: list(by_api[api])
+        for api, bucket in PROVIDER_SERVICE_API_BUCKETS.items()
+        if by_api[api]
+    }
 
 
 def provider_model_selector(provider_models: ProviderModels) -> str:
     """The `provider/model` selector of the model a provider launch starts on."""
     return resolve_model_selector(provider_models.start, provider_service_models(provider_models))
+
+
+def launch_model(
+    settings: FamilySettings, state: dict, tool_args: list[str], options: LaunchOptions
+) -> tuple[list[str], str | None]:
+    """The arguments and model a launch starts with: a provider service's model when the launch
+    has one, otherwise the requested model as a Databricks model."""
+    model = explicit_model_arg_value(tool_args) or options.user_pinned_model
+    if options.provider_models is not None:
+        return provider_launch_model(settings, tool_args, model, options.provider_models)
+    if model is not None:
+        model = resolve_explicit_model(settings, model, state)
+    return tool_args, model
 
 
 def provider_launch_model(
@@ -478,15 +500,17 @@ def render_overlay(
     with those of a Model Provider Service."""
     if provider_models is not None:
         opencode_models = provider_service_models(provider_models)
+        # `@ai-sdk/anthropic` wants the `/v1` the Messages base URL leaves out.
         opencode_base_urls = {
-            "anthropic": f"{provider_models.base_urls[MESSAGES]}/v1",
-            "openai": provider_models.base_urls[RESPONSES],
-            "oss": provider_models.base_urls[CHAT],
+            bucket: provider_models.base_urls[api] + ("/v1" if api == MESSAGES else "")
+            for api, bucket in PROVIDER_SERVICE_API_BUCKETS.items()
         }
         npm_packages = {
             bucket: _PROVIDER_API_PACKAGES[api]
-            for bucket, api in (("anthropic", MESSAGES), ("openai", RESPONSES), ("oss", CHAT))
+            for api, bucket in PROVIDER_SERVICE_API_BUCKETS.items()
         }
+        # The limits are the Databricks route's caps, not a provider's.
+        limits = {}
     else:
         npm_packages = _DATABRICKS_BUCKET_PACKAGES
     auth_headers = {"Authorization": f"Bearer {token}"}

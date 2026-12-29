@@ -192,6 +192,8 @@ def opencode_family_provider_allow_lists(managed: dict, tool: str) -> dict[str, 
     hides that provider's models, which is what an admin who selected none for it means. A non-empty
     list that buckets into nothing (say, only gpt-oss, which no provider serves) yields all-empty
     whitelists rather than no filter, so the list fails closed: no Databricks model stays usable.
+    Under a Model Provider Service the providers a provider launch doesn't use get empty lists, and
+    when the admin allows the whole service, the ones it uses get none.
     """
     if tool not in PROVIDER_BUCKET_TOOLS:
         return None
@@ -199,10 +201,22 @@ def opencode_family_provider_allow_lists(managed: dict, tool: str) -> dict[str, 
     if not isinstance(models, list):
         return None
     if service := managed_provider_service(managed, tool):
-        # A provider's ids don't always tell which `databricks-*` provider ug puts them under, so
-        # each gets the whole list. The agent still offers only the admin's models.
+        serving = {
+            _BUCKET_PROVIDER_IDS[bucket]
+            for bucket in opencode_family.PROVIDER_SERVICE_API_BUCKETS.values()
+        }
+        # No provider launch uses the other providers, so they stay closed.
+        closed = {pid: [] for pid in _BUCKET_PROVIDER_IDS.values() if pid not in serving}
         ids = provider_model_ids(models, service)
-        return None if "*" in ids else dict.fromkeys(_BUCKET_PROVIDER_IDS.values(), ids)
+        if "*" in ids:
+            # The admin allowed every model of the service, and a list of ids can't say that: any
+            # list would hide models added later, or every model when the listing failed. So the
+            # providers that serve the service get none, and the launch checks each model against
+            # the service instead.
+            return closed
+        # A provider's ids don't always tell which of these providers ug puts them under, so each
+        # gets the whole list.
+        return {**closed, **dict.fromkeys(sorted(serving), ids)}
     buckets = bucket_by_provider(models)
     return {
         provider_id: buckets.get(bucket, []) for bucket, provider_id in _BUCKET_PROVIDER_IDS.items()
@@ -416,9 +430,21 @@ def expand_managed_model_sources(
     wildcards = [source for source in sources if is_model_source_wildcard(source)]
     if tool not in SCHEMA_MODEL_CATALOGS or not wildcards:
         return managed, {}
+    service = managed_provider_service(managed, tool) if tool in PROVIDER_MODELS_TOOLS else None
+    whole_service = f"{service}.*" if service else None
+    others = [source for source in sources if source != whole_service]
     expanded, live_expansions = resolve_model_sources(
-        sources, tool, workspace, get_token(), fallbacks=fallbacks, strict=strict
+        others, tool, workspace, get_token(), fallbacks=fallbacks, strict=strict
     )
+    if whole_service in sources:
+        # The launch reads the wildcard as every model of the service, listed or not, and lists them
+        # itself, so outside `strict` a failed listing isn't fatal, and the entry keeps the list
+        # from being empty. No allow-list is made from these ids.
+        listed, live = resolve_model_sources(
+            [whole_service], tool, workspace, get_token(), fallbacks=fallbacks, strict=strict
+        )
+        expanded = list(dict.fromkeys([whole_service, *listed, *expanded]))
+        live_expansions.update(live)
     if not expanded:
         # Every wildcard failed to expand. An empty static list reads as unset, which would
         # silently replace the admin's allow-list with workspace discovery; fail closed instead.

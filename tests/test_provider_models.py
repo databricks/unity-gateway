@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 
 from ucode import databricks
-from ucode.agents import provider_models
+from ucode.agents import model_sources, provider_models
+from ucode.agents.opencode_family import provider_model_selector
 from ucode.agents.provider_models import (
     CHAT,
     MESSAGES,
@@ -13,6 +14,11 @@ from ucode.agents.provider_models import (
     RESPONSES,
     model_api,
     resolve_provider_models_by_api,
+)
+from ucode.managed_resolve import (
+    expand_managed_model_sources,
+    opencode_family_provider_allow_lists,
+    resolve_state,
 )
 
 WS = "https://example.databricks.com"
@@ -97,6 +103,18 @@ def test_the_name_decides_the_api(model, api):
 
 
 @pytest.mark.parametrize(
+    ("model", "declared", "api"),
+    [
+        ("gpt-6-luna", ("openai/v1/chat/completions",), CHAT),
+        ("claude-sonnet-5-5", ("openai/v1/chat/completions",), CHAT),
+        ("gpt-6-luna", ("openai/v1/chat/completions", "openai/v1/responses"), RESPONSES),
+    ],
+)
+def test_the_name_picks_only_among_the_declared_apis(model, declared, api):
+    assert model_api(model, declared, provider_type="microsoft_foundry") == (api, None)
+
+
+@pytest.mark.parametrize(
     ("declared", "provider_type", "api"),
     [
         ((), "microsoft_foundry", CHAT),
@@ -141,6 +159,12 @@ class TestStartModel:
     def test_a_claude_family_name_picks_that_family(self, workspace):
         workspace([CLAUDE, "us.anthropic.claude-opus-5-5"])
         assert resolve("opus").start == "us.anthropic.claude-opus-5-5"
+
+    def test_fable_picks_the_fable_model(self, workspace):
+        fable = "us.anthropic.claude-fable-5"
+        workspace([CLAUDE, fable])
+        assert resolve("fable").start == fable
+        assert resolve(state={"opencode_default_model": "fable"}).start == fable
 
     def test_pi_can_add_a_thinking_level(self, workspace):
         workspace([CLAUDE, GPT])
@@ -226,6 +250,69 @@ class TestServiceThatAllowsEveryModel:
         models = resolve()
         assert (models.messages, models.responses, models.chat) == ((CLAUDE,), (), ())
         assert warnings == []
+
+
+@pytest.mark.parametrize("tool", ["opencode", "kilo"])
+class TestManagedWholeService:
+    """An admin's `<service>.*` for OpenCode or Kilo, expanded when configuring, still allows every
+    model of the service at launch."""
+
+    @pytest.fixture
+    def configure(self, monkeypatch):
+        def configure(tool, *, listed=(), listing_error=None, strict=False):
+            managed = {
+                "enabled_agents": {
+                    tool: {
+                        "model_config": {
+                            "model_provider_service": SERVICE,
+                            "sources": [f"{SERVICE}.*"],
+                        }
+                    }
+                }
+            }
+            monkeypatch.setattr(
+                model_sources,
+                "get_model_provider_service",
+                lambda *a: ({"provider_type": "amazon_bedrock"}, None),
+            )
+            monkeypatch.setattr(
+                model_sources,
+                "list_provider_service_models",
+                lambda *a: (list(listed), listing_error),
+            )
+            monkeypatch.setattr(model_sources, "print_warning", lambda *a: None)
+            expanded, _ = expand_managed_model_sources(
+                managed, tool, WS, lambda: "tok", strict=strict
+            )
+            return expanded, resolve_state(expanded, {"workspace": WS}, tool)
+
+        return configure
+
+    def test_a_model_the_listing_leaves_out_can_be_named(self, tool, workspace, configure):
+        workspace(allow_all=True, listed=[CLAUDE])
+        managed, state = configure(tool, listed=[CLAUDE])
+
+        models = resolve(DEEPSEEK, tool=tool, state=state)
+
+        assert (models.messages, models.chat, models.start) == ((CLAUDE,), (DEEPSEEK,), DEEPSEEK)
+        # Nor does the machine-wide allow-list hide it.
+        provider_id = provider_model_selector(models).partition("/")[0]
+        assert provider_id not in opencode_family_provider_allow_lists(managed, tool)
+
+    def test_a_failed_listing_still_takes_a_named_model(self, tool, workspace, configure):
+        workspace(allow_all=True, listing_error="HTTP 500")
+        managed, state = configure(tool, listing_error="HTTP 500")
+
+        models = resolve(DEEPSEEK, tool=tool, state=state)
+        assert models.start == DEEPSEEK
+        provider_id = provider_model_selector(models).partition("/")[0]
+        assert provider_id not in opencode_family_provider_allow_lists(managed, tool)
+        with pytest.raises(RuntimeError, match=f"ug {tool} --provider {SERVICE} --model"):
+            resolve(tool=tool, state=state)
+
+    def test_a_failed_listing_fails_a_strict_configure(self, tool, configure):
+        with pytest.raises(RuntimeError, match="HTTP 500"):
+            configure(tool, listing_error="HTTP 500", strict=True)
 
 
 class TestUnusable:
