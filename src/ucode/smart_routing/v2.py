@@ -183,6 +183,9 @@ CODEX_INTERPOSER_TOKEN_ENV_VAR = "UG_CODEX_INTERPOSER_TOKEN"
 HEALTH_REQUEST_TIMEOUT_SECONDS = 1
 HEALTH_POLL_INTERVAL_SECONDS = 0.25
 CLAUDE_ROUTE_SELECTION_TIMEOUT_S = 20.0
+# Time an accepted pick's audit row may take past the spawn budget, so a pick accepted just
+# before the cutoff still writes its row; the row stays optional and never takes the pick back.
+POST_DEADLINE_AUDIT_S = 0.5
 CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
 # Omnigent matches the "ug-smart-router" plugin name exactly; update Omnigent if it changes.
 CLAUDE_ROUTING_PLUGIN_NAME = "ug-smart-router"
@@ -1790,7 +1793,23 @@ def _route_claude_subagent(
         else:
             # Accept inside the budget first; the audit row then waits no longer than the budget left.
             audited: list[tuple[dict[str, Any] | None, str | None]] = []
-            if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
+
+            def audit_window(budget_end: float | None) -> float | None:
+                # The pick is already accepted, so its row may run past the cutoff by the allowance.
+                return (
+                    None
+                    if budget_end is None
+                    else max(budget_end, time.monotonic()) + POST_DEADLINE_AUDIT_S
+                )
+
+            if (
+                commit(
+                    deadline,
+                    lambda: True,
+                    record=lambda _, t: audited.append(audit(audit_window(t))),
+                )
+                is None
+            ):
                 if not fail_closed:
                     return complete(None)
                 discarded = True

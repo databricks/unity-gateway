@@ -7344,6 +7344,36 @@ def test_revision_audit_deadline_controls_pick(monkeypatch, tmp_path, slow):
     assert len(rows) == 1 and not rows[0]["rationale"].startswith(v2._DISCARDED_MARKER)
 
 
+def test_pick_accepted_just_before_cutoff_gets_a_bounded_audit_allowance(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    now = [1000.0]
+    deadline = now[0] + 10
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    def pick_just_before_cutoff(*_args, **_kwargs):
+        now[0] = deadline - 0.001
+        return routing.RoutingDecision(model="model", rationale="selected"), None
+
+    monkeypatch.setattr(v2, "request_claude_routing_decision", pick_just_before_cutoff)
+    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(orchestrator, "record_owner_pick", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "allowance.jsonl")
+    audit_deadlines = []
+
+    def append_decision(*_args, **kwargs):
+        audit_deadlines.append(kwargs["deadline"])
+
+    monkeypatch.setattr(session_log, "append_decision", append_decision)
+    result = _revision_route(
+        {"session_id": "allowance", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        audit_decision=True,
+        deadline=deadline,
+    )
+    # The audit gets the post-deadline allowance, and the accepted pick is kept.
+    assert audit_deadlines == [deadline + v2.POST_DEADLINE_AUDIT_S]
+    assert result is not None and result["model"] == "model"
+
+
 def test_revision_unaudited_on_time_pick_survives_a_late_return(monkeypatch, tmp_path):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     monkeypatch.setattr(
