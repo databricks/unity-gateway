@@ -652,6 +652,23 @@ def test_a_foreground_pointer_variant_delivers_the_hand_back(blocks, name, sourc
     assert receipts[0].get("partial", False) == source.endswith("_partial")
 
 
+def test_a_foreground_pointer_without_a_captured_hand_back_is_rejected():
+    children = _foreground_hand_back_child()
+    del children[2]
+    _, receipts, failed = _deliver(_transcript(children))
+    assert failed and "a but no SubagentHandback captured" in receipts[0]["reason"]
+
+
+def test_a_composed_turn_limit_answer_is_marked_partial():
+    children = _background(_TURN_LIMIT + "answer a", _text_blocks("answer a"))
+    final = json.dumps({"answer_parts": ["A: ", {"use_agent_answer": "a"}]})
+    events, receipts, failed = _deliver(_transcript(children, final))
+    assert not failed and events[-1]["result"] == "A: answer a"
+    assert receipts[0]["partial"] is True
+    component = receipts[0]["components"][1]
+    assert (component["partial"], component["summary_match"]) == (True, "normalized-G-partial")
+
+
 def test_recognizes_a_foreground_call_that_was_launched_asynchronously():
     children = _child(background=True)
     children[0]["message"]["content"][0]["input"]["run_in_background"] = False
