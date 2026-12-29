@@ -2513,23 +2513,6 @@ def test_an_over_cap_cowork_hook_refreshes_the_plugin_skill_it_points_at(
     assert "Spawn ug:worker" in copy.read_text(encoding="utf-8")
 
 
-def test_a_refreshed_plugin_skill_restamps_the_installed_manifest_version(
-    configured, monkeypatch, tmp_path
-):
-    _oversized_skill(tmp_path, monkeypatch)
-    plugin = tmp_path / "plugin"
-    cowork_routing.write_plugin(plugin, configured, None)
-    manifest = plugin / ".claude-plugin/plugin.json"
-    manifest.parent.mkdir()
-    manifest.write_text(json.dumps({"name": "ug", "version": "0.0.0-ug-configured"}))
-    (plugin / "skills/orchestrator-workflow/SKILL.md").write_text("Spawn ug:old.\n")
-    _compacted_context(configured, plugin)
-    refreshed = json.loads(manifest.read_text())["version"]
-    assert refreshed.startswith("0.0.0-ug-") and refreshed != "0.0.0-ug-configured"
-    _compacted_context(configured, plugin)
-    assert json.loads(manifest.read_text())["version"] == refreshed
-
-
 def test_an_unwritable_plugin_keeps_pointing_at_its_stale_skill(configured, monkeypatch, tmp_path):
     # The MDM org plugin is root-owned, so the hook cannot refresh it.
     _oversized_skill(tmp_path, monkeypatch)

@@ -476,19 +476,6 @@ def _marketplace_files(root: Path) -> dict[str, tuple[bytes, int]] | None:
     }
 
 
-def restamp_plugin_version(plugin_root: Path) -> None:
-    """Re-derive a generated plugin's content version after ug rewrites one of its files."""
-    manifest = plugin_root / ".claude-plugin" / "plugin.json"
-    if not manifest.is_file():
-        return
-    plugin = json.loads(manifest.read_text(encoding="utf-8"))
-    plugin.pop("version", None)
-    files = _marketplace_files(plugin_root) or {}
-    files[".claude-plugin/plugin.json"] = (_json_bytes(plugin), 0o644)
-    plugin["version"] = "0.0.0-ug-" + _marketplace_digest(files)
-    config_io.atomic_write_text(manifest, _json_bytes(plugin).decode("utf-8"))
-
-
 def _marketplace_digest(files: dict[str, tuple[bytes, int]]) -> str:
     digest = hashlib.sha256()
     for name, (content, mode) in sorted(files.items()):

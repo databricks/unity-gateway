@@ -260,15 +260,15 @@ def active_orchestrator_context(plugin_root: Path | None = None) -> str | None:
     )
     if fitted == context:
         return context
-    if plugin_root is not None and not _refresh_plugin_workflow(plugin_root):
+    if plugin_root is not None and not _ensure_plugin_workflow(plugin_root):
         # A pointer to a skill the plugin lacks leaves no workflow; Claude's preview keeps some.
         return context
     orchestrator.log_oversized_context(context, fitted)
     return fitted
 
 
-def _refresh_plugin_workflow(plugin_root: Path) -> bool:
-    """Rewrite the skill copy once stale; whether one exists. Root-owned MDM keeps a stale copy."""
+def _ensure_plugin_workflow(plugin_root: Path) -> bool:
+    """Whether a skill copy exists, rewriting it once stale. Root-owned MDM keeps a stale copy."""
     path = _plugin_workflow_path(plugin_root)
     if path.is_file() and not os.access(path.parent, os.W_OK):
         return True
@@ -277,11 +277,8 @@ def _refresh_plugin_workflow(plugin_root: Path) -> bool:
         if path.is_file() and path.read_text(encoding="utf-8") == workflow:
             return True
         path.parent.mkdir(parents=True, exist_ok=True)
+        # plugin.json keeps the registered source's version; configure's native update owns it.
         config_io.atomic_write_text(path, workflow)
-        # The installed plugin's manifest version is derived from its content.
-        from ucode.agents.desktop import cowork
-
-        cowork.restamp_plugin_version(plugin_root)
     except (OSError, UnicodeError, ValueError) as exc:
         logging.getLogger(__name__).error(
             "Could not refresh the Cowork plugin's orchestrator skill at %s: %s", path, exc
