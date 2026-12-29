@@ -787,7 +787,7 @@ class Runner:
                 "model": model,
                 "provider": external.provider,
                 "provider_service": external.service,
-                "api": self.external_api(external),
+                "api": None,
                 "command": f"ug {self.harness} --provider {external.service} --model {model}",
                 "direct_checks": [],
             }
@@ -808,6 +808,8 @@ class Runner:
         return row
 
     def _run(self, model: str, row: dict, external: External | None = None) -> None:
+        if external:
+            row["api"] = self.external_api(external)
         if self.stopped:
             raise StopRun(self.stopped)
         if external and (problem := self.check_external(external, row)):
@@ -824,7 +826,13 @@ class Runner:
             elif row["checks"]["prompt"] == "FAIL":
                 if external:
                     api = row["api"] or external.api
-                    direct, _, reply = self.external_call(external, api, row["case_id"])
+                    first = next(one for one in row["direct_checks"] if one["api"] == api)
+                    status = first["http_status"]
+                    if first["ok"] or status in (0, 429) or status >= 500:
+                        # Ask again: the budget may have run out since, or the error have passed.
+                        direct, _, reply = self.external_call(external, api, row["case_id"])
+                    else:
+                        direct, reply = "refused", first["error"]
                 else:
                     direct, reply = self.direct_call(model)
                 if direct == "budget":
@@ -1062,10 +1070,12 @@ def main(argv: list[str] | None = None) -> int:
             text = scrub(error, gateway.workspace, gateway.token, set())
             raise SetupError(f"login error: {' '.join(text.split())[:300]}")
         found = discover(gateway.workspace, gateway.token)
+        discovered = found.chat
         if external:
             pairs = select_external(args.provider, event_input("models"))
             cases: list[tuple[str, External | None]] = [(one.model, one) for one in pairs]
-            counts = f"{len(cases)} of {len(EXTERNAL_MODELS)} listed external models selected."
+            discovered = len(select_external(args.provider, "all"))
+            counts = f"{len(cases)} of {discovered} listed {args.provider} models selected."
         else:
             cases = [(model, None) for model in select_models(event_input("models"), found.models)]
             counts = (
@@ -1117,7 +1127,7 @@ def main(argv: list[str] | None = None) -> int:
 
     summary_file = {
         **({"provider": args.provider} if external else {}),
-        "discovered": len(EXTERNAL_MODELS) if external else found.chat,
+        "discovered": discovered,
         "tested": sum(bool(row["tries"]["prompt"]) for row in rows),
         "skipped_not_public": 0 if external else found.not_public,
         "request_id": event_input("request_id"),

@@ -1107,6 +1107,10 @@ def answer_by_path(path):
     return 200, ANSWERED[api]
 
 
+def refuse_responses(path):
+    return (400, "not supported") if path.endswith("/responses") else answer_by_path(path)
+
+
 def test_an_external_model_is_launched_through_its_provider(listed, monkeypatch, tmp_path):
     row, launches, requests = external_result(
         monkeypatch, tmp_path, "codex", LUNA, (1, "", "it broke"), answer_by_path
@@ -1168,6 +1172,43 @@ def test_an_answer_in_another_apis_format_is_not_ok(listed, monkeypatch, tmp_pat
         ("chat_completions", True),
     ]
     assert requests[1][0].endswith("/openai/v1/chat/completions")
+
+
+def test_a_refused_direct_check_is_not_sent_again(listed, monkeypatch, tmp_path):
+    row, _, requests = external_result(
+        monkeypatch, tmp_path, "codex", GLM, (1, "", "it broke"), refuse_responses
+    )
+
+    assert row["status"] == "FAIL" and row["suspected_layer"] == "gateway"
+    assert [path.rsplit("/", 1)[1] for path, _, _ in requests] == ["responses", "completions"]
+
+
+def test_a_budget_that_runs_out_during_an_external_case_is_not_a_failure(
+    listed, monkeypatch, tmp_path
+):
+    replies = iter([(200, ANSWERED["responses"]), (429, "Budget 'x' has reached its limit")])
+    row, _, _ = external_result(
+        monkeypatch,
+        tmp_path,
+        "codex",
+        LUNA,
+        (1, "", "it broke"),
+        lambda path: next(replies, (429, "Budget 'x' has reached its limit")),
+    )
+
+    assert row["status"] == "NOT RUN" and "budget" in row["reason"]
+
+
+def test_a_broken_api_rule_loses_only_its_own_row(listed, monkeypatch, tmp_path):
+    def broken(self, external):
+        raise ImportError("moved")
+
+    monkeypatch.setattr(run.Runner, "external_api", broken)
+    row, launches, _ = external_result(
+        monkeypatch, tmp_path, "copilot", LUNA, (0, "", ""), answer_by_path
+    )
+
+    assert row["reason"] == "The runner failed (ImportError)." and not launches
 
 
 def test_only_listed_external_names_are_published(listed):
