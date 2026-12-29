@@ -1555,6 +1555,12 @@ the selected state. Earlier work and the parent model remain unchanged.
 Desktop keeps ownership of notification, MCP and interface settings. Session
 binding checks protect routing configuration and permissions without treating
 unrelated native setting updates as a workspace change.
+Adapter-owned chats enable native MultiAgent V2 for that thread, including while
+routing is off, so named children can retain their routing attribution. This does
+not write saved settings. V2 uses `task_name` and `fork_turns`: its default `all`
+inherits conversation history; `none` starts fresh. V1's `fork_context` argument
+does not apply. Pinned native UI and usage checks must verify these fork semantics
+and child attribution; component checks alone do not establish native acceptance.
 
 This launch uses Desktop's undocumented `CODEX_CLI_PATH` executable override and
 requires a bundled runtime exposing native dynamic tools and

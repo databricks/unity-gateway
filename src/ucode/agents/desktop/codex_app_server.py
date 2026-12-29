@@ -326,6 +326,7 @@ class DesktopControls:
             params["config"] = {
                 **overrides,
                 "responses_api_metadata": metadata,
+                "features.multi_agent_v2.enabled": True,
                 "features.multi_agent_v2.non_code_mode_only": False,
             }
             provisional = self.root / f"pending-{uuid4().hex}"

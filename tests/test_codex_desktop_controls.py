@@ -471,6 +471,100 @@ def test_fork_inherits_selected_state_and_remains_independent(controller, tmp_pa
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("method", ["thread/start", "thread/resume", "thread/fork"])
+@pytest.mark.parametrize("routing_enabled", [False, True])
+def test_owned_thread_requests_enable_named_native_children_without_changing_settings(
+    controller, tmp_path, method, routing_enabled
+):
+    async def run():
+        home = codex_routing._home()
+        home.mkdir(parents=True, exist_ok=True)
+        files = {home / "config.toml": 'model = "saved-parent"\n', home / "hooks.json": "{}\n"}
+        for path, text in files.items():
+            path.write_text(text)
+        before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in files}
+        await start(controller, tmp_path)
+        if not routing_enabled:
+            await turn(controller, "$smart-router off")
+            result(await call(controller, "off"))
+        settings = copy.deepcopy(controller.settings)
+        request = {
+            "id": "owned-thread",
+            "method": method,
+            "params": {
+                "cwd": str(tmp_path),
+                "model": "selected-parent",
+                "approvalPolicy": "on-request",
+                "sandbox": "workspace-write",
+                "config": {
+                    "model_reasoning_effort": "high",
+                    "responses_api_metadata": {"product": "retained"},
+                },
+            },
+        }
+        if method != "thread/start":
+            request["params"]["threadId"] = ROOT
+        original = copy.deepcopy(request)
+        await controller.before_client(request)
+        overrides = request["params"]["config"]
+        assert overrides["features.multi_agent_v2.enabled"] is True
+        assert overrides["features.multi_agent_v2.non_code_mode_only"] is False
+        assert overrides["model_reasoning_effort"] == "high"
+        assert overrides["responses_api_metadata"] == {
+            "product": "retained",
+            "smart_router_recipe_name": controller.recipe,
+        }
+        assert {
+            key: value
+            for key, value in request["params"].items()
+            if key not in {"config", "dynamicTools"}
+        } == {key: value for key, value in original["params"].items() if key != "config"}
+        response_id = ROOT if method == "thread/resume" else OTHER
+        await controller.observe(
+            {
+                "id": request["id"],
+                "result": {
+                    "thread": {"id": response_id},
+                    "cwd": str(tmp_path),
+                    "modelProvider": "Databricks",
+                },
+            }
+        )
+        assert result(await call(controller, "status"))["enabled"] is routing_enabled
+        if method == "thread/fork":
+            assert (
+                result(await call(controller, "status", thread_id=OTHER))["enabled"]
+                is routing_enabled
+            )
+        assert controller.settings == settings
+        assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in files} == before
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("method", ["thread/start", "thread/resume", "thread/fork"])
+def test_caller_owned_thread_keeps_native_backend_and_overrides(controller, tmp_path, method):
+    async def run():
+        request = {
+            "id": "caller-owned",
+            "method": method,
+            "params": {
+                "threadId": ROOT,
+                "cwd": str(tmp_path),
+                "model": "caller-model",
+                "approvalPolicy": "on-request",
+                "sandbox": "workspace-write",
+                "dynamicTools": [{"name": "ug_smart_router", "inputSchema": {}}],
+                "config": {"features.multi_agent_v2.enabled": False, "caller_preference": True},
+            },
+        }
+        before = copy.deepcopy(request)
+        await controller.before_client(request)
+        assert request == before
+
+    asyncio.run(run())
+
+
 def test_stdio_bridge_intercepts_native_controls_and_drains_on_native_exit(controller, tmp_path):
     streams = []
     reader_threads = []
