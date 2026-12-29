@@ -53,8 +53,9 @@ _API_TYPES = {
 _O_SERIES_PATTERN = re.compile(r"^o\d")
 # The selector prefix of the providers ug writes, as in `databricks-openai/gpt-5.5`.
 _UG_PROVIDER_PREFIX = re.compile(r"^databricks-[a-z]+/")
-# Pi takes a thinking level after the model, as in `gpt-5.5:high`. Bedrock ids end in `:0`.
-_PI_THINKING_SUFFIX = re.compile(r":[a-z]+$")
+# Pi takes a thinking level after the model, as in `gpt-5.5:high`. Ids can end in a tag of their
+# own, as in `:0` or `:latest`, so only Pi's levels match.
+PI_THINKING_SUFFIX = re.compile(r":(off|minimal|low|medium|high|xhigh)$")
 
 
 @dataclass(frozen=True)
@@ -83,11 +84,13 @@ def model_api(
     service can list an API its provider rejects and leave out one that works."""
     declared = tuple(declared)
     usable = [api for api, types in _API_TYPES.items() if set(types) & set(declared)]
-    if not is_agent_model(model):
+    name = bare_model_name(model)
+    # A listing declares no APIs, and Bedrock names embedding models `embed`, as in
+    # `cohere.embed-english-v3`.
+    if not is_agent_model(model) or "embed" in name:
         return None, "it isn't a chat model"
     if declared and not usable:
         return None, f"it isn't a chat model (it serves {', '.join(declared)})"
-    name = bare_model_name(model)
     if "claude" in name:
         return MESSAGES, None
     if (name.startswith("gpt-") and "gpt-oss" not in name) or _O_SERIES_PATTERN.match(name):
@@ -116,7 +119,7 @@ def _requested_id(
     model = _UG_PROVIDER_PREFIX.sub("", (requested or "").strip())
     model = model.removeprefix(f"{service_name}.")
     if tool == "pi" and model not in offered:
-        model = _PI_THINKING_SUFFIX.sub("", model)
+        model = PI_THINKING_SUFFIX.sub("", model)
     return model or None
 
 
@@ -188,6 +191,13 @@ def resolve_provider_models_by_api(
         print_warning(f"Could not list the models of {service_name}: {failure}.")
     if named in ANTHROPIC_FAMILIES:
         named = resolve_provider_launch_model(named, families)
+    if default in ANTHROPIC_FAMILIES:
+        if default not in families and not named:
+            print_warning(
+                f"{service_name} offers no '{default}' model, the default model of your "
+                "workspace's managed configuration, so another model was picked."
+            )
+        default = families.get(default)
     if named and named not in offered and not allow_all:
         raise RuntimeError(
             (

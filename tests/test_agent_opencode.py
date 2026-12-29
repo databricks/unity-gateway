@@ -796,6 +796,8 @@ class TestOpencodeLaunchModel:
     def test_a_machine_wide_allow_list_that_hides_the_model_stops_the_launch(
         self, tmp_path, monkeypatch
     ):
+        # Linux's path is the one the test setup moves into `tmp_path`.
+        monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.LINUX)
         machine_file = managed_files.opencode_system_config_path()
         assert machine_file is not None
         machine_file.parent.mkdir(parents=True, exist_ok=True)

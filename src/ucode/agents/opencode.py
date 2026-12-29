@@ -282,15 +282,9 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     model = explicit_model_arg_value(tool_args) or options.user_pinned_model
     provider_models = options.provider_models
     if provider_models is not None:
-        # `start` is the requested model, already checked against the provider service.
-        selector = opencode_family.provider_model_selector(provider_models)
-        opencode_family.require_allowed_provider_model(
-            "opencode", "OpenCode", selector, provider_models
+        tool_args, model = opencode_family.provider_launch_model(
+            "opencode", "OpenCode", tool_args, model, provider_models
         )
-        if model is not None:
-            # A forwarded `--model` holds the provider's own id, which OpenCode would misread.
-            model = selector
-            tool_args = opencode_family.with_model_arg(tool_args, selector)
     elif model is not None:
         model = resolve_explicit_model(model, state)
     token = _configure_launch(state, model, provider_models)

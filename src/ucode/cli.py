@@ -2219,7 +2219,7 @@ def _status_models(tool: str, state: dict) -> list[str]:
     provider_service = get_provider_service(state, tool)
     if tool == "copilot":
         models = [model.id for model in copilot_agent.copilot_catalog(state)]
-    elif tool in PROVIDER_BUCKET_TOOLS and provider_service:
+    elif tool in PROVIDER_MODELS_TOOLS and provider_service:
         models = provider_model_ids(static_models, provider_service)
     elif tool in PROVIDER_BUCKET_TOOLS:
         # OpenCode and Kilo offer the provider buckets, which drop what no provider serves. The raw
@@ -6811,7 +6811,8 @@ def pi_cmd(
         typer.Option(
             "--provider",
             help="Route through a Unity Catalog Model Provider Service "
-            "(<catalog>.<schema>.<name>), offering only that service's models. "
+            "(<catalog>.<schema>.<name>), offering only that service's models. Any other "
+            "value, such as databricks-openai, is Pi's own option and goes to Pi. "
             "Pass before any `--` separator.",
         ),
     ] = None,
@@ -6820,6 +6821,10 @@ def pi_cmd(
 ) -> None:
     """Launch Pi coding agent via Databricks."""
     _enable_force_agent_config(ctx, force_agent_config)
+    if provider is not None and not is_valid_catalog_schema_name(provider):
+        # Pi has a `--provider` of its own, as in `databricks-openai`; such values still reach it.
+        ctx.args[:0] = ["--provider", provider]
+        provider = None
     _launch_tool("pi", ctx, provider=provider, skip_preflight=skip_preflight)
 
 
