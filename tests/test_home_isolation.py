@@ -29,6 +29,7 @@ def _run_suite(tmp_path, body: str) -> tuple[subprocess.CompletedProcess, Path]:
     env = {**os.environ, "HOME": str(real), "USERPROFILE": str(real), "PYTHONPATH": str(ROOT)}
     env.update(CLAUDE_CONFIG_DIR=str(real / ".claude"), CODEX_HOME=str(real / ".codex"))
     env.update(DATABRICKS_CONFIG_FILE=str(real / ".databrickscfg"))
+    env.update(COPILOT_CACHE_HOME=str(real / "copilot"), XDG_CACHE_HOME=str(real / ".cache"))
     for name in ("UCODE_TEST_WORKSPACE", "UG_TEST_KEEP_HOME", "UG_TEST_REAL_HOME"):
         env.pop(name, None)
     # One worker, as in CI: workers start with the temporary home already set.
@@ -51,7 +52,8 @@ from ucode.agents import TOOL_SPECS
 from ucode.config_io import APP_DIR
 
 def test_writes():
-    assert "DATABRICKS_CONFIG_FILE" not in os.environ
+    for name in ("COPILOT_CACHE_HOME", "DATABRICKS_CONFIG_FILE", "XDG_CACHE_HOME"):
+        assert name not in os.environ
     paths = [spec[key] for spec in TOOL_SPECS.values() for key in ("config_path", "backup_path")]
     for path in [*paths, APP_DIR / "state.json"]:
         assert path.is_relative_to(Path.home())
@@ -222,6 +224,7 @@ def test_a_program_a_test_starts_finds_a_sudo_that_fails():
 def test_a_machine_wide_change_fails_on_windows(tmp_path):
     changes = [
         "Path(os.environ['ProgramFiles'], 'ClaudeCode', 'ug-test.json').write_text('test')",
+        "Path(os.environ['ProgramW6432'], 'ClaudeCode', 'ug-test.json').write_text('test')",
         "Path(os.environ['ProgramData'], 'UnityGateway', 'ug-test.json').write_text('test')",
     ]
 

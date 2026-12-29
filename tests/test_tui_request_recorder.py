@@ -262,6 +262,21 @@ def test_overloaded_inference_reports_rate_headers_without_secret_headers(status
     assert "secret" not in str(details)
 
 
+class _FinishedRecorder:
+    """The part of `TuiRequestRecorder` that `assert_served` reads, with every response in."""
+
+    def __init__(self, *exchanges: tuple[RecordedRequest, RecordedResponse]) -> None:
+        self._exchanges = exchanges
+
+    def response_for(self, request, *, timeout):
+        return next(response for sent, response in self._exchanges if sent == request)
+
+    recorded_response = response_for
+
+    def requests_after(self, checkpoint):
+        return tuple(sent for sent, _ in self._exchanges if sent.sequence > checkpoint)
+
+
 @pytest.mark.parametrize(
     ("status", "resent", "resend_status", "served"),
     [
@@ -274,13 +289,12 @@ def test_overloaded_inference_reports_rate_headers_without_secret_headers(status
 def test_assert_served_accepts_only_a_rate_limit_the_agent_recovered_from(
     status, resent, resend_status, served
 ):
-    recorder = TuiRequestRecorder("https://example.com")
+    limited = RecordedResponse(status, {"retry-after": "60"}, b'{"code":"REQUEST_LIMIT_EXCEEDED"}')
     first = RecordedRequest(1, "POST", "/messages", {}, b'{"model":"glm"}')
-    recorder._requests = [first, RecordedRequest(2, "POST", "/messages", {}, resent)]
-    recorder._responses = {
-        1: RecordedResponse(status, {"retry-after": "60"}, b'{"code":"REQUEST_LIMIT_EXCEEDED"}'),
-        2: RecordedResponse(resend_status, {}, b"answer"),
-    }
+    second = RecordedRequest(2, "POST", "/messages", {}, resent)
+    recorder = _FinishedRecorder(
+        (first, limited), (second, RecordedResponse(resend_status, {}, b"answer"))
+    )
 
     if served:
         request_recorder.assert_served(recorder, first, "glm")
