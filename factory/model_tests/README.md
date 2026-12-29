@@ -11,6 +11,8 @@ its own workflow, started by hand:
 - `request_id`: any ID you choose. It appears in the run's name, so you can find the run again.
 - `version`: an exact agent version, such as `1.2.3`, to test an older release. Empty tests the
   newest. Antigravity doesn't have this input, because each of its builds needs a stored checksum.
+- `provider` (Claude Code, Codex and Copilot): who serves the models. See
+  [External providers](#external-providers).
 
 Then download the results:
 
@@ -25,6 +27,34 @@ It then reads the names in Databricks'
 [public model docs](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models)
 and tests only models found there. The others are reported as a count, never by name. If the docs
 can't be read, or name far fewer models than expected, the run stops with a setup error.
+
+## External providers
+
+Unity Gateway can also reach a model through a Model Provider Service, which ug uses with
+`ug <harness> --provider <service>`. To test those models, choose a `provider`:
+
+    gh workflow run codex-model-compatibility.yml -f provider=openai -f models=gpt-6-luna
+
+- `databricks` is the default and tests `system.ai` models. `external` tests every other provider.
+- `providers.json` lists the services and their models, by the API that serves each one. `families`
+  and `all` both mean every listed model, and `models` also takes exact listed IDs. The logs and
+  results are public, so list only names that are already public.
+- Only `ug claude`, `ug codex` and `ug copilot` are tested this way. `ug antigravity` takes only
+  services with a Gemini model, and none is listed. `ug opencode`, `ug kilo` and `ug pi` have no
+  `--provider` option.
+
+Results go to their own artifact, `<harness>-external-model-compatibility`, with
+`<harness>-external-<date>.json` and `<harness>-external-summary.json`. Each row also has:
+
+- `provider`, `provider_service`, and `command`, which is what a user would type.
+- `api`: the API the agent uses for the model, or null if ug refused to start.
+- `direct_checks`: requests sent straight to the provider before the agent starts, on the agent's API
+  and on the model's own API if that differs. `ok` needs an answer in that API's format, because the
+  gateway can return HTTP 200 in another one.
+
+If ug refuses the provider or the model, the row is `NOT SUPPORTED` with ug's own words. If ug starts
+and the request fails, it is `FAIL`. If the model's own API answers a direct check with HTTP 401, 403
+or 404, the test login can't use the service, so the row is `NOT RUN` and the agent isn't started.
 
 ## Checks
 
@@ -84,6 +114,7 @@ Anyone signed in to GitHub can read the logs and artifacts.
 ## Files
 
 - `run.py`: the runner. Tests: `tests/test_model_tests_runner.py`.
+- `providers.json`: the external services and models to test.
 - `harnesses/<harness>.json`: how to launch each agent and read its output.
 - `.github/workflows/model-compatibility.yml`: the job every harness shares.
 

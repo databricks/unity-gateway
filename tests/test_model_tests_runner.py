@@ -1057,3 +1057,140 @@ def test_shared_job_uploads_results_even_after_a_failure():
         "UCODE_TEST_WORKSPACE",
         "DATABRICKS_BEARER",
     }
+
+
+LUNA = next(one for one in run.EXTERNAL_MODELS if one.provider == "openai")
+ANSWERED = {
+    "messages": json.dumps({"content": [{"type": "text", "text": "4"}]}),
+    "responses": json.dumps({"output": [{"type": "message"}]}),
+    "chat_completions": json.dumps({"choices": [{"message": {"content": "4"}}]}),
+}
+
+
+def external_result(monkeypatch, tmp_path, harness, external, result, reply, login=(200, "{}")):
+    """One external row, its launches, and the direct requests; ``reply`` answers by path."""
+    launches, requests = [], []
+
+    def command(argv, *_args):
+        if argv[1] == "configure":
+            return 0, "", ""
+        launches.append(argv)
+        return result
+
+    def request(self, path, body=None, headers=None):
+        if not body:
+            return login
+        requests.append((path, body, headers))
+        return reply(path)
+
+    monkeypatch.setattr(run, "run_command", command)
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.Gateway, "request", request)
+    environ = {"UCODE_TEST_WORKSPACE": WORKSPACE, "DATABRICKS_BEARER": TOKEN}
+    gateway = run.Gateway(environ, tmp_path / "token")
+    runner = run.Runner(harness, gateway, tmp_path, PUBLIC, {}, external=True)
+    return runner.case(external.model, external), launches, requests
+
+
+def answer_by_path(path):
+    api = next(api for api, (ending, _) in run.APIS.items() if path.endswith(ending))
+    return 200, ANSWERED[api]
+
+
+def test_an_external_model_is_launched_through_its_provider(monkeypatch, tmp_path):
+    row, launches, requests = external_result(
+        monkeypatch, tmp_path, "codex", LUNA, (1, "", "it broke"), answer_by_path
+    )
+
+    assert launches[0][:4] == ["ug", "codex", "--provider", LUNA.service]
+    assert "gpt-6-luna" in launches[0] and "system.ai" not in " ".join(launches[0])
+    assert row["provider"] == "openai" and row["provider_service"] == LUNA.service
+    assert row["model"] == "gpt-6-luna" and row["api"] == "responses"
+    assert row["command"] == f"ug codex --provider {LUNA.service} --model gpt-6-luna"
+    assert row["direct_checks"] == [
+        {"api": "responses", "ok": True, "http_status": 200, "error": ""}
+    ]
+    assert row["status"] == "FAIL"
+    path, body, headers = requests[0]
+    assert body["model"] == "gpt-6-luna"
+    assert headers["Databricks-Model-Provider-Service"] == LUNA.service
+    tags = json.loads(headers["Databricks-Ai-Gateway-Request-Tags"])
+    assert tags["ug_factory_case"] == row["case_id"]
+
+
+def test_ugs_refusal_of_a_provider_is_quoted_and_not_retried(monkeypatch, tmp_path):
+    refusal = (
+        f"ERROR Model provider service '{LUNA.service}' is a 'openai' provider,\n"
+        "which claude can't route to (supported: anthropic)."
+    )
+    row, launches, _ = external_result(
+        monkeypatch, tmp_path, "claude", LUNA, (1, "", refusal), answer_by_path
+    )
+
+    assert row["status"] == "NOT SUPPORTED" and row["suspected_layer"] == "ug"
+    assert row["api"] is None and len(launches) == 1
+    assert [check["api"] for check in row["direct_checks"]] == ["messages", "responses"]
+    assert "'openai' provider, which claude can't route to" in row["error_excerpt"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_a_service_the_login_cannot_use_is_a_setup_problem(monkeypatch, tmp_path, status):
+    row, launches, _ = external_result(
+        monkeypatch, tmp_path, "codex", LUNA, (0, "", ""), lambda path: (status, "no access")
+    )
+
+    assert row["status"] == "NOT RUN" and row["suspected_layer"] == "test-setup"
+    assert f"HTTP {status}" in row["reason"] and not launches
+
+
+def test_an_answer_in_another_apis_format_is_not_ok(monkeypatch, tmp_path):
+    glm = next(one for one in run.EXTERNAL_MODELS if one.model == "zai.glm-5")
+    row, _, requests = external_result(
+        monkeypatch,
+        tmp_path,
+        "claude",
+        glm,
+        (1, "", "it broke"),
+        lambda path: (200, ANSWERED["chat_completions"]),
+    )
+
+    assert [(one["api"], one["ok"]) for one in row["direct_checks"]] == [
+        ("messages", False),
+        ("chat_completions", True),
+    ]
+    assert requests[1][0].endswith("/openai/v1/chat/completions")
+
+
+def test_only_listed_external_names_are_published():
+    text = (
+        f"{LUNA.service} gpt-6-luna. us.openai.gpt-5.6-terra {LUNA.service}_private "
+        "secretvendor.hidden-2 secretmodel"
+    )
+    shown = run.scrub_external(text, WORKSPACE, TOKEN, PUBLIC, ["secretmodel"])
+
+    assert shown.startswith(f"{LUNA.service} gpt-6-luna. us.openai.gpt-5.6-terra ")
+    assert "_private" not in shown and "hidden" not in shown and "secretmodel" not in shown
+
+
+def test_external_models_are_selected_by_provider_and_exact_id():
+    assert run.select_external("external", "families") == run.EXTERNAL_MODELS
+    assert run.select_external("openai", "all") == [LUNA]
+    assert len(run.select_external("external", "zai.glm-5")) == 2
+    with pytest.raises(run.SetupError) as error:
+        run.select_external("openai", "gpt-6-luna, secretmodel-7")
+    assert "secretmodel" not in str(error.value)
+
+
+def test_an_agent_without_a_provider_option_refuses_one(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        run.main(["--harness", "pi", "--provider", "openai", "--output", str(tmp_path)])
+    assert "can't use any listed external provider" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("harness", run.PROVIDER_HARNESSES)
+def test_workflows_offer_every_listed_provider(harness):
+    workflow = (ROOT / f".github/workflows/{harness}-model-compatibility.yml").read_text()
+    options = re.search(r"options:\n((?: +- \w+\n)+)", workflow).group(1)
+
+    assert re.findall(r"- (\w+)", options) == [run.DATABRICKS, "external", *run.PROVIDERS]
+    assert "provider: ${{ inputs.provider }}" in workflow
