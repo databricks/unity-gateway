@@ -31,6 +31,8 @@ receipts stop the journey; no functional task is retried. A missing history ID
 fails its prerequisite check, so the dependent detail lookup is not claimed.
 The exact saved-settings comparison runs again after chat isolation, and this
 journey disables pytest's functional rerun rather than replaying native prompts.
+Thread lookup uses the first session metadata in each rollout, so parent history
+copied into a native child fork cannot satisfy a lookup for the live parent.
 The current pinned V2 runtime supplies protected child assignments. Component
 checks preserve those messages while stamping bound child-state metadata, but
 the router still requires readable assignment text and never routes from a task

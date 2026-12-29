@@ -24,6 +24,7 @@ from tests.integration.utils.codex_commands import (
     record_task_failure,
     settings_diagnostics,
     task_diagnostics,
+    thread_records,
     wait_for_command,
 )
 from tests.integration.utils.codex_desktop import (
@@ -132,6 +133,31 @@ def task_records(prompt, answer=None, *, turn="task-turn"):
             }
         )
     return records
+
+
+def test_thread_records_rejects_inherited_parent_metadata_in_a_child_fork(tmp_path):
+    session = SimpleNamespace(home=tmp_path)
+    directory = tmp_path / ".codex/sessions"
+    directory.mkdir(parents=True)
+    child = [
+        {"type": "session_meta", "payload": {"id": "child"}},
+        {"type": "session_meta", "payload": {"id": "parent"}},
+        *task_records("inherited parent work", "parent answer", turn="parent-turn"),
+        *task_records("child work", "child answer", turn="child-turn"),
+    ]
+    (directory / "child.jsonl").write_text("\n".join(json.dumps(row) for row in child) + "\n")
+
+    assert thread_records(session, "parent") == []
+    assert thread_records(session, "child") == child
+
+    parent = [
+        {"type": "session_meta", "payload": {"id": "parent"}},
+        *task_records("parent work", "current parent answer", turn="parent-turn"),
+    ]
+    (directory / "parent.jsonl").write_text("\n".join(json.dumps(row) for row in parent) + "\n")
+
+    assert thread_records(session, "parent") == parent
+    assert thread_records(session, "child") == child
 
 
 def test_task_failure_reads_fresh_public_parent_and_child_outcomes(tmp_path):

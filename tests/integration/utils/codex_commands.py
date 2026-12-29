@@ -152,10 +152,10 @@ def root_id_for_answer(session, answer: str) -> str:
 
 def thread_records(session, thread_id: str) -> list[dict]:
     for records in agent_sessions(session, "codex").values():
-        if any(
-            row.get("type") == "session_meta" and row.get("payload", {}).get("id") == thread_id
-            for row in records
-        ):
+        metadata = next(
+            (row.get("payload", {}) for row in records if row.get("type") == "session_meta"), {}
+        )
+        if metadata.get("id") == thread_id:
             return records
     return []
 

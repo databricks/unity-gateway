@@ -41,6 +41,8 @@ Task UI/completion failures reread the native rollouts at failure time. Bounded
 public parent/child results and delegation status metadata exclude prompts,
 reasoning, developer context, tool arguments and raw tool outputs. Inherited
 parent completions cannot count as completed child turns in that projection.
+Thread lookup uses the rollout's own first session metadata; copied parent
+metadata inside a child fork cannot replace the parent's live transcript.
 Command-journey task waits click the app's visible `Scroll to bottom` control
 before requiring the same exact result text. Scrolling does not satisfy the wait,
 replay a prompt or extend its deadline; other UI waiters retain their behavior.
