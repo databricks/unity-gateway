@@ -1638,7 +1638,10 @@ def _route_claude_subagent(
     )
     routing_ms = round((time.monotonic() - started) * 1000)
 
-    if route is None and (router_missed() or (fail_closed and routing_attempted and not answered)):
+    fail_closed_miss = route is None and (
+        router_missed() or (fail_closed and routing_attempted and not answered)
+    )
+    if fail_closed_miss:
         audit_unselected(routing_ms)
         return complete(_refusal(failure_reason(), hook_output), refusal=True)
     if route is None and routing_attempted and not answered:

@@ -1128,21 +1128,15 @@ versions disable routing for Codex:
 | `subagent_auto_savings_v0` |  | Claude, Codex | On | Off | On | On | Hidden | On | Off | Off | Off |
 | `subagent_auto_savings_v0_claude_only` |  | Claude | On | Off | On | On | Hidden | On | Off | Off | Off |
 
-`subagent_orch_v0_router_policies_v2_fail_closed` keeps V2's routing, routed effort, and
-attachment context. While routing is on, a Claude spawn is handled as follows:
+<a id="fail-closed"></a>`subagent_orch_v0_router_policies_v2_fail_closed` keeps V2's routing, routed effort, and attachment context. While routing is on, Claude handles spawns as follows:
 
-- Routing failure or a discarded (late) pick: the spawn is denied. A spawn qualifies when any of
-  its prompt, description or message is plaintext, so a plaintext description beside an encrypted
-  prompt qualifies. Known limitation: a hook that prints nothing yields a deny with no audit row.
-- Empty model catalog: a saved pick from an earlier spawn is kept; otherwise the spawn keeps its
-  original settings. A saved-pick lookup that misses the ten-second routing wait denies it.
-- Root forks and resumes keep native behavior; nested forks and resumes first run existing refusal
-  checks, then keep their inherited or resumed model.
+- Routing failure or discarded late pick: deny when the prompt, description, or message is plaintext, even beside an encrypted prompt. A hook that prints nothing yields a deny without an audit row.
+- Empty model catalog: keep an earlier saved pick or the original settings. A saved-pick lookup that misses the ten-second routing wait denies the spawn.
+- Root forks and resumes keep native behavior; nested forks and resumes run existing refusal checks, then keep their inherited or resumed model.
 - Explicit model: the spawn keeps it.
-- No `tool_use_id`: the mod cannot apply a pick, so the spawn is denied and the pick is audited
-  as unrecordable; a routing failure is denied as well.
+- No `tool_use_id`: the mod cannot apply a pick, so it denies the spawn and audits the pick as unrecordable; routing failure also denies it.
 - Codex ignores failure denial and behaves as V2.
-- Routing state: unreadable or late keeps the original settings; read as on, a routing failure denies the spawn.
+- Routing state: if the mod cannot read it, the hook decides; a late read keeps the original settings. Read as on, a routing failure denies the spawn.
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
@@ -1378,7 +1372,7 @@ tool input (for example `model: "opus"`) keeps that model. Blank values and `inh
 route.
 
 Claude Code, Codex and Cowork limit each spawn's routing wait to ten seconds, except as noted below. That wait covers authentication, model validation and attachment lookup in all three; in Claude Code it also covers root publication.
-- A pick that arrives late, or no answer by the deadline, leaves the spawn with its original settings. Claude's `subagent_orch_v0_router_policies_v2_fail_closed` denies eligible spawns instead: routing must be on, any of its prompt, description or message must be plaintext, and it must name no explicit model, fork or resume.
+- A late pick or no answer by the deadline leaves the spawn with its original settings, except for [fail-closed spawns](#fail-closed).
 - A refusal (the price gate denying a spawn) that lands late is enforced in Claude Code and Codex, which block the spawn. Codex enforces it only when the pick arrived in time and the gate's check lands within one more second; otherwise the spawn keeps its original settings. Cowork has no price gate; the spawn keeps its original settings.
 - The Claude Code mod releases the spawn at the cutoff, even while its hook is still starting.
 - If the Claude Code mod cannot read a start time, eligible fail-closed spawns still use a ten-second cutoff timer. Other revisions use a flat five-second routing window after the root wait and keep a late pick.

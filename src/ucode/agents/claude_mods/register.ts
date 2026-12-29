@@ -37,7 +37,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, discardFeedbackTargetUnlessManualReportActive, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult, SESSION_CHANGED_MESSAGE } from './isaac-feedback.ts';
-import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled, readControls } from './routing-state.ts';
+import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled, readControls, SessionControlsReadError } from './routing-state.ts';
 import { registerSmartRouterDebug } from './smart-router-debug.ts';
 import {
   AUTO_RETRY_HINT,
@@ -419,6 +419,7 @@ export async function readSessionControls($: EngineInterface, strict = false): P
         directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
         sessionId: () => $.session.id(),
         read: (path: string) => $.fs.read(path),
+        exists: (path: string) => $.fs.exists(path),
       });
       // Mirrors session_env._read_validate: a non-object, or a non-string control, is unreadable.
       if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides) || [...ROUTING_CONTROL_KEYS, 'ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT']
@@ -428,7 +429,7 @@ export async function readSessionControls($: EngineInterface, strict = false): P
       }
     } catch (error) {
       // Match the routing hooks' inherited-environment fallback for unreadable controls.
-      if (strict && await $.fs.exists(sessionFile).catch(() => true)) throw error;
+      if (strict && (error instanceof SessionControlsReadError || await $.fs.exists(sessionFile).catch(() => true))) throw error;
     }
   }
   return current;
