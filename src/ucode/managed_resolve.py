@@ -29,6 +29,7 @@ from ucode.agents.model_sources import (
     is_model_source_wildcard,
     resolve_model_sources,
 )
+from ucode.agents.provider_models import provider_model_ids
 from ucode.databricks import ANTHROPIC_FAMILIES, classify_model_family
 from ucode.state import MANAGED_OVERLAY_KEY
 
@@ -145,6 +146,9 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
             overrides[f"{tool}_models"] = models
     if tool in SCHEMA_MODEL_CATALOGS:
         static_models = managed_static_models(managed, tool)
+        if tool in PROVIDER_BUCKET_TOOLS and managed_provider_service(managed, tool):
+            # The legacy `models` list limits a provider service's models too.
+            static_models = static_models or _manifest_models(managed, tool)
         if static_models:
             overrides[f"{tool}_static_models"] = static_models
     default_model = _str(_agent_model_config(managed, tool).get("default_model"))
@@ -193,6 +197,11 @@ def opencode_family_provider_allow_lists(managed: dict, tool: str) -> dict[str, 
     models = _manifest_models(managed, tool)
     if not isinstance(models, list):
         return None
+    if service := managed_provider_service(managed, tool):
+        # A provider's ids don't always tell which `databricks-*` provider ug puts them under, so
+        # each gets the whole list. The agent still offers only the admin's models.
+        ids = provider_model_ids(models, service)
+        return None if "*" in ids else dict.fromkeys(_BUCKET_PROVIDER_IDS.values(), ids)
     buckets = bucket_by_provider(models)
     return {
         provider_id: buckets.get(bucket, []) for bucket, provider_id in _BUCKET_PROVIDER_IDS.items()
@@ -225,7 +234,8 @@ def managed_unservable_models(managed: dict, tool: str, *, state: dict | None = 
         listed = managed_static_models(managed, tool) or []
         usable = build_copilot_catalog(listed, listed=discovered_models(state or {}))
         return [] if usable else listed
-    if tool not in ("opencode", "kilo", "pi"):
+    if tool not in ("opencode", "kilo", "pi") or managed_provider_service(managed, tool):
+        # A provider service's models are checked against the service when the agent starts.
         return []
     models = _manifest_models(managed, tool)
     if not isinstance(models, list):

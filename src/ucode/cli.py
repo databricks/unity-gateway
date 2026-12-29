@@ -71,6 +71,7 @@ from ucode.agents import (
 from ucode.agents.args import has_explicit_model_arg
 from ucode.agents.codex import revert_legacy_shared_config
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
+from ucode.agents.provider_models import provider_model_ids
 from ucode.cloud import app as cloud_app
 from ucode.cloud_probe import probe_json as cloud_probe_json
 from ucode.codex_config import (
@@ -2215,8 +2216,11 @@ def _warn_unservable_managed_models(tool: str, unservable: list[str]) -> None:
 def _status_models(tool: str, state: dict) -> list[str]:
     """Return the effective model allow-list for one configured agent."""
     static_models = _model_values(state.get(f"{tool}_static_models"))
+    provider_service = get_provider_service(state, tool)
     if tool == "copilot":
         models = [model.id for model in copilot_agent.copilot_catalog(state)]
+    elif tool in PROVIDER_BUCKET_TOOLS and provider_service:
+        models = provider_model_ids(static_models, provider_service)
     elif tool in PROVIDER_BUCKET_TOOLS:
         # OpenCode and Kilo offer the provider buckets, which drop what no provider serves. The raw
         # static list can hold unexpanded wildcards and those models, so it is not what they show.
@@ -4626,7 +4630,8 @@ def _auto_configure_tool(
         if managed is not None:
             provider = None
 
-    state = configure_single_tool(tool, state, provider=provider, requested_model=requested_model)
+    model_kwargs = {"requested_model": requested_model} if provider and requested_model else {}
+    state = configure_single_tool(tool, state, provider=provider, **model_kwargs)
     _print_first_run_summary(tool, state, _provider_summary(tool, state))
 
 
@@ -5522,12 +5527,13 @@ def _launch_tool(
             )
         else:
             if needs_auto_configure:
-                _auto_configure_tool(
-                    tool,
-                    provider=provider,
-                    requested_model=requested_provider_model,
-                    **configure_kwargs,
+                # Kept out of `configure_kwargs`, which configure_shared_state also takes.
+                model_kwargs = (
+                    {"requested_model": requested_provider_model}
+                    if provider and requested_provider_model
+                    else {}
                 )
+                _auto_configure_tool(tool, provider=provider, **model_kwargs, **configure_kwargs)
             state = ensure_provider_state(tool)
         # Remembered before the fallback below collapses the two cases: a managed config may not
         # silently override a provider the user typed on the command line (it errors instead).
