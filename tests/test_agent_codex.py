@@ -2567,6 +2567,35 @@ class TestCodexLaunch:
         cache.stop.assert_called_once_with()
         server.shutdown.assert_called_once_with()
 
+    def test_nested_codex_login_probe_does_not_inherit_ug_summary_flag(self, monkeypatch):
+        import subprocess
+        import sys
+
+        from ucode.smart_routing import config, v2
+
+        flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+        marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+        monkeypatch.setenv(flag, "1")
+        monkeypatch.setenv(marker, "null")
+        seen = []
+
+        def run(argv, **_kwargs):
+            script = f"import json,os; print(json.dumps([os.environ.get({flag!r}),os.environ.get({marker!r})]))"
+            child = subprocess.run(
+                [sys.executable, "-c", script], capture_output=True, text=True, check=True
+            )
+            seen.append(json.loads(child.stdout))
+            return CompletedProcess(argv, 0, stdout="Logged in using ChatGPT", stderr="")
+
+        monkeypatch.setattr(codex.subprocess_cross_os, "run", run)
+        previous = config.apply_config(agent="codex")
+        try:
+            assert codex._has_chatgpt_login("codex")
+            assert seen == [[None, None]]
+        finally:
+            v2.restore_smart_routing_env(previous)
+        assert os.environ[flag] == "1" and os.environ[marker] == "null"
+
     def test_relayed_launch_logs_in_when_not_chatgpt(self, tmp_path, monkeypatch):
         self._patch(tmp_path, monkeypatch)
         run = Mock(return_value=Mock(returncode=0, stdout="", stderr="Logged in using an API key"))

@@ -2669,7 +2669,6 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
     route_command.append("route-subagent-mod")
     routes = []
     received = []
-    debug_file = tmp_path / "claude-debug.log"
 
     def route(request):
         routes.append(request)
@@ -2718,7 +2717,6 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
             extra_process_env={"CLAUDE_CODE_AGENT_PROGRESS_SUMMARIES": "1"}
             if summaries_off
             else None,
-            debug_file=debug_file if summaries_off else None,
             route_command=[*route_command, "--host", api, "--model", selected],
         ) as session,
     ):
@@ -2775,7 +2773,6 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
     assert any(route["task"]["prompt"] == "Return child result." for route in routes)
     assert any(request["model"] == selected for request in requests[1:])
     if summaries_off:
-        assert "No progress summaries" in debug_file.read_text()
         assert not any(
             "most recent action in 3-5 words" in json.dumps(request["messages"][-1:])
             for request in requests

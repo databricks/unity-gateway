@@ -50,7 +50,6 @@ class Session:
         enable_header_mod_in_launch=True,
         enable_elegant_meadow=True,
         config_dir=None,
-        debug_file=None,
     ):
         assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
             "Use env and auto_picker to configure the native session fixture"
@@ -157,7 +156,6 @@ class Session:
                 "--output-format",
                 "stream-json",
                 "--verbose",
-                *(["--debug-file", str(debug_file)] if debug_file is not None else []),
                 *resume_args,
                 *_claude_mod_launch_args(options),
                 "--setting-sources",

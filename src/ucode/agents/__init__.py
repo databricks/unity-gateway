@@ -31,6 +31,7 @@ from ucode.databricks import (
     resolve_provider_service,
 )
 from ucode.env import env_bool
+from ucode.launcher import restore_inherited_summary_setting
 from ucode.managed_config import refresh_managed_config
 from ucode.managed_files import (
     config_scope,
@@ -855,7 +856,11 @@ def launch(
     *,
     options: LaunchOptions,
 ) -> None:
-    _MODULES[tool].launch(state, tool_args, options=options)
+    if tool == AGENT_CLAUDE:
+        _MODULES[tool].launch(state, tool_args, options=options)
+        return
+    with restore_inherited_summary_setting():
+        _MODULES[tool].launch(state, tool_args, options=options)
 
 
 def check_gateway_endpoint(state: dict, tool: str) -> bool:

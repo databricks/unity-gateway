@@ -1431,9 +1431,10 @@ mapping, unknown-selector no-op behavior, routing/environment restoration, and t
 legacy and revision gates for per-prompt routing and routed effort. Compact-root tests pin the
 default and require a native routed child and decision row, with controlled upstream responses.
 The compact-root v1 launch check covers the Claude-only summary flag and nested-launch isolation;
-its native smoke requires a routed child and native suppression marker. A controlled A/B enabled
+its native smoke requires a routed child and no summary request. A controlled A/B enabled
 SDK summaries and held routed children past the 30-second timer: v0 made one summary request and
-v1 made none; each recorded one delegated row. This is not live inference.
+v1 made none; each recorded one delegated row. Non-Claude preset and dispatch tests cover
+cleanup before Gemini child and Codex preflight launches. This is not live inference.
 
 The Codex orchestration component suite is `test_codex_owner_contract.py`. It covers the
 forwarding instruction the orchestrator hook appends when the bundled skill carries

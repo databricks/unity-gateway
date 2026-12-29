@@ -1385,6 +1385,41 @@ def test_compact_v1_keeps_parent_summary_ownership():
     assert env == before
 
 
+@pytest.mark.parametrize(
+    "agent", ["codex", "gemini", "opencode", "kilo", "copilot", "pi", "antigravity"]
+)
+@pytest.mark.parametrize(
+    "selector",
+    [None, "unsupported_version", config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1],
+)
+@pytest.mark.parametrize(("owner", "expected"), [("null", None), ('"0"', "0"), (None, "1")])
+def test_non_claude_preset_clears_only_owned_summary_environment(agent, selector, owner, expected):
+    flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+    marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+    env = {flag: "1"}
+    if selector is not None:
+        env[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = selector
+    if owner is not None:
+        env[marker] = owner
+    before = env.copy()
+    previous = config.apply_config(env, agent=agent)
+    assert env.get(flag) == expected and marker not in env
+    v2.restore_smart_routing_env(previous, env)
+    assert env == before
+
+
+def test_claude_v1_preset_keeps_its_summary_environment():
+    env = {
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1
+    }
+    before = env.copy()
+    previous = config.apply_config(env, agent=AGENT_CLAUDE)
+    assert env["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] == "1"
+    assert env["UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"] == "null"
+    v2.restore_smart_routing_env(previous, env)
+    assert env == before
+
+
 @pytest.mark.parametrize("original", [None, "0", "1"])
 def test_enabled_compact_v1_restores_summary_environment(original):
     flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"

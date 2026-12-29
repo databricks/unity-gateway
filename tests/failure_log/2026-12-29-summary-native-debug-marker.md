@@ -3,4 +3,4 @@
 - kind: test bug
 - PR: #2784
 
-The foreground fixture did not enable the SDK summary path, so the marker never fired. It now enables that path and requires the native suppression marker.
+The foreground fixture did not enable the SDK summary path, so the marker never fired. It now enables that path and checks recorded requests instead of depending on debug wording.

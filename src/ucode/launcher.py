@@ -7,7 +7,7 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -18,22 +18,23 @@ from ucode.os_compatibility import subprocess_cross_os
 
 @contextmanager
 def restore_inherited_summary_setting(
-    *, retain: Callable[[], bool] | None = None
-) -> Iterator[None]:
-    if retain is not None and retain():
-        yield
-        return
-    marker = os.environ.get(CLAUDE_SUMMARIES_ORIGINAL)
-    if marker is None:
-        yield
+    *,
+    retain: Callable[[], bool] | None = None,
+    target: MutableMapping[str, str] | None = None,
+    commit: bool = False,
+) -> Iterator[dict[str, str | None]]:
+    target = os.environ if target is None else target
+    marker = target.get(CLAUDE_SUMMARIES_ORIGINAL)
+    if marker is None or (retain is not None and retain()):
+        yield {}
         return
     try:
         original = json.loads(marker)
     except ValueError:
-        yield
+        yield {}
         return
     if original is not None and not isinstance(original, str):
-        yield
+        yield {}
         return
     if original is not None:
         # A settings value can be invalid in a process environment.
@@ -42,21 +43,25 @@ def restore_inherited_summary_setting(
                 original = None
         except UnicodeEncodeError:
             original = None
-    inherited = os.environ.get(CLAUDE_SUMMARIES_FLAG)
+    inherited = target.get(CLAUDE_SUMMARIES_FLAG)
+    previous = {CLAUDE_SUMMARIES_FLAG: inherited, CLAUDE_SUMMARIES_ORIGINAL: marker}
+    completed = False
     try:
-        os.environ.pop(CLAUDE_SUMMARIES_ORIGINAL)
+        target.pop(CLAUDE_SUMMARIES_ORIGINAL)
         if inherited == "1":
             if original is None:
-                os.environ.pop(CLAUDE_SUMMARIES_FLAG, None)
+                target.pop(CLAUDE_SUMMARIES_FLAG, None)
             else:
-                os.environ[CLAUDE_SUMMARIES_FLAG] = original
-        yield
+                target[CLAUDE_SUMMARIES_FLAG] = original
+        yield previous
+        completed = True
     finally:
-        if inherited is None:
-            os.environ.pop(CLAUDE_SUMMARIES_FLAG, None)
-        else:
-            os.environ[CLAUDE_SUMMARIES_FLAG] = inherited
-        os.environ[CLAUDE_SUMMARIES_ORIGINAL] = marker
+        if not (commit and completed):
+            if inherited is None:
+                target.pop(CLAUDE_SUMMARIES_FLAG, None)
+            else:
+                target[CLAUDE_SUMMARIES_FLAG] = inherited
+            target[CLAUDE_SUMMARIES_ORIGINAL] = marker
 
 
 @restore_inherited_summary_setting()

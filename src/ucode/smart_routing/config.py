@@ -773,21 +773,29 @@ def apply_config(
         warn_retired_attachment_flag(target)
     version = target.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
     preset = _VERSIONS.get(version, {}).get(agent)
+    inherited: dict[str, str | None] = {}
+    if agent != AGENT_CLAUDE and CLAUDE_SUMMARIES_ORIGINAL in target:
+        from ucode.launcher import restore_inherited_summary_setting
+
+        with restore_inherited_summary_setting(target=target, commit=True) as inherited:
+            pass
     if preset is None:
         # Only a preset may set the policy; drop a shell export unless this
         # launch already consumed one (the wholesale clears' "0" stays).
-        # Unknown selectors stay a no-op per the contract, so a newer client's
-        # preset (or a typo) never mutates the env; only an absent selector
-        # drops. The consumed-version check applies to the launch's own env —
+        # Unknown selectors never apply a preset; non-Claude launch cleanup is independent.
+        # Only an absent selector drops the policy. The consumed-version check applies to
+        # the launch's own env —
         # a caller-owned dict carries no version scope.
         launch_consumed_preset = target is os.environ and version_chosen()
         if not version and not launch_consumed_preset:
             value = target.get(ROUTER_POLICIES_VERSION_ENV_VAR, "")
             if value not in ("", "0"):
                 target.pop(ROUTER_POLICIES_VERSION_ENV_VAR, None)
-                return {ROUTER_POLICIES_VERSION_ENV_VAR: value}
-        return {}
+                inherited[ROUTER_POLICIES_VERSION_ENV_VAR] = value
+        return inherited
     previous = {key: target.get(key) for key in _RESTORE_KEYS}
+    if inherited:
+        previous.update(inherited)
     if agent == AGENT_CLAUDE and version == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1:
         previous.update(
             {key: target.get(key) for key in (CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL)}
