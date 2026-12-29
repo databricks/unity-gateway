@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import html
 import json
+import re
 import signal
 import subprocess
 import sys
@@ -121,11 +123,16 @@ def _content(event: dict) -> list[dict]:
     )
 
 
-def _text(event: dict) -> str | None:
+def _text_blocks(event: dict) -> list[str] | None:
     blocks = [block for block in _content(event) if block.get("type") == "text"]
     if not blocks or any(not isinstance(block.get("text"), str) for block in blocks):
         return None
-    return "".join(block["text"] for block in blocks)
+    return [block["text"] for block in blocks]
+
+
+def _text(event: dict) -> str | None:
+    blocks = _text_blocks(event)
+    return None if blocks is None else "".join(blocks)
 
 
 def _is_root(event: dict, session_id: str) -> bool:
@@ -136,11 +143,87 @@ def _is_root(event: dict, session_id: str) -> bool:
     )
 
 
-def _is_hand_back_pointer(text: str, agent_id: str) -> bool:
-    return text.removesuffix("\n") == (
-        f'This agent\'s report was delivered to you as a message from "{agent_id}" (its '
-        "SubagentHandback call). Read it there; it is not repeated here."
-    )
+# Literal formats of the notes native Claude (2.1.309, 2.1.325) adds when it builds a background
+# child's task_notification summary: notes, report blocks and harness tail joined with "\n".
+_NEUTRALIZED_MARKER = "[harness: subagent output matched instruction-shaped pattern(s): "
+_TURN_LIMIT_NOTE = "NOTE: this agent stopped at its "
+# Case names recorded in a receipt's summary_match as normalized-<case>[+<case>...].
+_SUMMARY_CASES = {
+    "A": "report text blocks joined with a newline",
+    "B": "whitespace-only last turn skipped",
+    "D": "control tags neutralized, with or without the preamble",
+    "E": "saved-files harness note appended",
+    "F": "report cut to a prefix, with its harness note",
+    "G": "harness note prepended",
+    "G-partial": "turn-limit note prepended: the report is partial",
+    "H": "hand-back pointer variant",
+}
+_PREPENDED_NOTES = {
+    _NEUTRALIZED_MARKER: "D",
+    _TURN_LIMIT_NOTE: "G-partial",
+    "\u26a0 ": "G",  # "This agent switched to <model> ..." and model refusal fallback notices
+    "<artifact-content-authored-by-others/>\n": "G",
+}
+_HARNESS_TAIL = "\n[Harness note, not part of the agent's report: "
+_REPORT_CUT = _HARNESS_TAIL + "the subagent's report was cut from "
+_HAND_BACK_POINTER = re.compile(
+    r'This agent\'s report was delivered to you as a message from "(?P<sender>[^"\n]*)" \(its '
+    r"SubagentHandback call\)(?P<flagged>, under a SECURITY WARNING from auto mode \u2014 the "
+    r"warning above the report says why)?\. Read it there; it is not repeated here\.\n?"
+)
+_LATER_REPORT_REFUSED = "This agent called SubagentHandback again after that report"
+
+
+def _match_summary(
+    summary: str, blocks: list[str], agent_id: str, senders: set[str]
+) -> tuple[list[str], str | None] | None:
+    """Undo native's documented summary transforms (cases A, D-H).
+
+    Returns the cases applied and the matching child text (None for a hand-back pointer), or
+    None when the summary is not this child's report.
+    """
+    # A report may itself start like a note, so try it whole before stripping notes.
+    for join, case in (("", []), ("\n", ["A"])):
+        if blocks and summary == join.join(blocks):
+            return case, summary
+    cases: list[str] = []
+    text = summary
+    while (note := next((n for n in _PREPENDED_NOTES if text.startswith(n)), None)) and (
+        end := text.find("\n\n")
+    ) >= 0:
+        cases.append(_PREPENDED_NOTES[note])
+        text = text[end + 2 :]
+    if (pointer := _HAND_BACK_POINTER.match(text)) and pointer["sender"] in senders:
+        rest = text[pointer.end() :].lstrip("\n")
+        if rest and not rest.startswith(_LATER_REPORT_REFUSED):
+            return None
+        if pointer["flagged"] or pointer["sender"] != agent_id or rest:
+            cases.append("H")
+        return cases, None
+    cut = False
+    if (tail := text.find(_HARNESS_TAIL)) >= 0:
+        cut = text.startswith(_REPORT_CUT, tail)
+        cases.append("F" if cut else "E")
+        text = text[:tail]
+    for join, case in (("", []), ("\n", ["A"])):
+        child = join.join(blocks)
+        # The control-tag neutralizer escapes `<` as `<\`.
+        for escaped in (False, True):
+            report = text.replace("<\\", "<") if escaped else text
+            if report and (child.startswith(report) if cut else child == report):
+                return [*cases, *case, *(["D"] if escaped else [])], child
+    return None
+
+
+def _summary_match(cases: list[str]) -> str:
+    """The normalized-<case> label, naming only cases listed in _SUMMARY_CASES."""
+    if unnamed := set(cases) - _SUMMARY_CASES.keys():
+        raise ValueError(f"unnamed summary cases {sorted(unnamed)}")
+    return "normalized-" + "+".join(dict.fromkeys(cases))
+
+
+def _missing_hand_back(agent_id: str) -> str:
+    return f"hand-back pointer for {agent_id} but no SubagentHandback captured"
 
 
 def _resolve_child(
@@ -172,12 +255,20 @@ def _resolve_child(
     if not owned_start(start, root_tool_id):
         raise ValueError("selected agent is not an owned direct local_agent")
     tool_input = calls[root_tool_id].get("input")
-    background = isinstance(tool_input, dict) and tool_input.get("run_in_background") is True
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+    background = tool_input.get("run_in_background") is True
+    description = tool_input.get("description")
+    senders = {agent_id}
+    if isinstance(tool_input.get("name"), str):
+        senders.add(html.escape(tool_input["name"], quote=False))
     tool_id = root_tool_id
     pending_resume = None
-    resumed, started, failed = False, True, False
-    answer = child_text = hand_back = None
-    source = ""
+    resumed, started, failed, blank_tail, partial = False, True, False, False, False
+    verified = True
+    answer = hand_back = None
+    child_blocks: list[str] = []
+    source = match = ""
 
     for event in events[start_index + 1 :]:
         if _is_root(event, session_id):
@@ -190,7 +281,8 @@ def _resolve_child(
                     and block["input"].get("to") == agent_id
                 ):
                     pending_resume = block["id"]
-                    answer = child_text = hand_back = None
+                    answer = hand_back = None
+                    child_blocks, blank_tail, partial = [], False, False
                     resumed, started, background = True, False, True
         if event.get("type") == "system" and event.get("task_id") == agent_id:
             if event.get("subtype") == "task_started":
@@ -201,7 +293,8 @@ def _resolve_child(
                 ):
                     raise ValueError("selected child resume is not an owned root SendMessage")
                 tool_id, pending_resume = pending_resume, None
-                answer = child_text = hand_back = None
+                answer = hand_back = None
+                child_blocks, blank_tail, partial = [], False, False
                 started, failed = True, False
             elif (
                 event.get("subtype") == "task_notification"
@@ -211,21 +304,61 @@ def _resolve_child(
                 if event.get("status") != "completed":
                     answer, failed = None, True
                 elif background and not failed:
-                    summary = event.get("summary")
-                    if not started or not isinstance(summary, str) or not summary:
-                        raise ValueError(
-                            "task_notification summary does not match the complete child final text"
-                        )
-                    if summary == child_text:
-                        answer, source = summary, "background_task_notification"
-                    elif hand_back is not None and _is_hand_back_pointer(summary, agent_id):
+                    if not started:
+                        raise ValueError("selected child notification arrived before it started")
+                    summary, verified = event.get("summary"), True
+                    if not isinstance(summary, str):
+                        summary = ""
+                    matched = (
+                        _match_summary(summary, child_blocks, agent_id, senders)
+                        if summary
+                        else None
+                    )
+                    partial = (
+                        "G-partial" in matched[0]
+                        if matched is not None
+                        # Native escapes this note inside reports, so it is never report text.
+                        else _TURN_LIMIT_NOTE in summary
+                    )
+                    if matched is not None and matched[1] is None and hand_back is None:
+                        raise ValueError(_missing_hand_back(agent_id))
+                    if matched is not None:
+                        cases, child_answer = matched
+                        if blank_tail and child_answer is not None:
+                            cases.append("B")
+                        match = _summary_match(cases) if cases else "exact"
                         # A child that reports through SubagentHandback gets a notice that
                         # points at the hand-back message instead of repeating it.
-                        answer, source = hand_back, "background_subagent_handback"
-                    else:
-                        raise ValueError(
-                            "task_notification summary does not match the complete child final text"
+                        answer, source = (
+                            (hand_back, "background_subagent_handback")
+                            if child_answer is None
+                            else (child_answer, "background_task_notification")
                         )
+                    elif hand_back is not None and (
+                        reported := _match_summary(summary, [hand_back], agent_id, senders)
+                    ):
+                        match = _summary_match(reported[0]) if reported[0] else "exact"
+                        answer, source = hand_back, "background_subagent_handback"
+                    elif hand_back is not None or child_blocks:
+                        # The child's own report is the source of truth when native's summary
+                        # differs in a way the documented transforms do not explain. A plain-text
+                        # summary prefers the child's latest text over an unconfirmed hand-back.
+                        match = "child_text_fallback" if summary else "summary_missing"
+                        verified = False
+                        answer, source = (
+                            ("".join(child_blocks), "background_task_notification_unverified")
+                            if child_blocks and (summary or hand_back is None)
+                            else (hand_back, "background_subagent_handback_unverified")
+                        )
+                    else:
+                        repeats = " (its notification repeats the Agent description)"
+                        raise ValueError(
+                            "selected child ended without a text report"
+                            + (repeats if summary and summary == description else "")
+                        )
+                    if partial:
+                        # A turn-limit note marks the report as cut short by the turn limit.
+                        source += "_partial"
         if event.get("type") == "user":
             result = event.get("tool_use_result")
             if not isinstance(result, dict) or result.get("agentId") != agent_id:
@@ -268,18 +401,29 @@ def _resolve_child(
             if not answer:
                 raise ValueError("selected foreground result is empty")
             source = "foreground_tool_result"
-            if hand_back is not None and _is_hand_back_pointer(answer, agent_id):
-                # A foreground child that reports through SubagentHandback returns a pointer to
-                # the hand-back message instead of repeating it.
+            # A foreground child that reports through SubagentHandback returns a pointer to the
+            # hand-back message, in native's "\n"-joined report format, instead of repeating it.
+            pointer = "\n".join(block["text"] for block in content)
+            if _match_summary(pointer, [], agent_id, senders) is not None:
+                if hand_back is None:
+                    raise ValueError(_missing_hand_back(agent_id))
                 answer, source = hand_back, "foreground_subagent_handback"
+            # Native escapes this note inside reports, so it is never report text.
+            if partial := _TURN_LIMIT_NOTE in pointer:
+                source += "_partial"
         if (
             event.get("type") == "assistant"
             and event.get("session_id") == session_id
             and event.get("parent_tool_use_id") == root_tool_id
             and started
         ):
-            if background and (text := _text(event)) is not None:
-                child_text, answer = text, None
+            if background and (blocks := _text_blocks(event)) is not None:
+                answer = None
+                # Native skips a whitespace-only last turn and reports the latest real text.
+                if "".join(blocks).strip():
+                    child_blocks, blank_tail = blocks, False
+                else:
+                    blank_tail = True
             for block in _content(event):
                 tool_input = block.get("input")
                 if (
@@ -289,7 +433,9 @@ def _resolve_child(
                     and isinstance(tool_input.get("message"), str)
                     and tool_input["message"]
                 ):
-                    hand_back = tool_input["message"]
+                    # Native accepts one hand-back per run and refuses any later call.
+                    if hand_back is None:
+                        hand_back = tool_input["message"]
                     if background:
                         answer = None
     if failed or not answer:
@@ -302,6 +448,10 @@ def _resolve_child(
         "source_tool_use_id": root_tool_id,
         "source_session_id": session_id,
         "answer_sha256": _sha256(answer),
+        **({"summary_match": match} if match else {}),
+        **({"partial": True} if partial else {}),
+        # False when native's summary did not confirm the delivered report.
+        "verified": verified,
     }
 
 
@@ -344,11 +494,18 @@ def _resolve_selection(selection: Any, events: list[dict], session_id: str) -> t
             else {
                 "type": "child_answer",
                 "source_agent_id": part["use_agent_answer"],
-                "source": children[part["use_agent_answer"]][1]["source"],
-                "answer_sha256": children[part["use_agent_answer"]][1]["answer_sha256"],
+                **{
+                    key: children[part["use_agent_answer"]][1][key]
+                    for key in ("source", "answer_sha256", "summary_match", "partial", "verified")
+                    if key in children[part["use_agent_answer"]][1]
+                },
             }
             for part in parts
         ],
+        **(
+            {"partial": True} if any(child[1].get("partial") for child in children.values()) else {}
+        ),
+        "verified": all(child[1]["verified"] for child in children.values()),
     }
 
 
@@ -673,6 +830,25 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
         for receipt in receipts:
             if receipt.get("status") == "rejected":
                 metrics.failure(metrics.CLAUDE_ANSWER_DELIVERY_OPERATION, receipt["reason"])
+            unverified = [
+                part
+                for part in receipt.get("components", [receipt])
+                if part.get("verified") is False
+            ]
+            if unverified:
+                # Names and match labels only: the answer text never reaches logs or metrics.
+                print(
+                    "Claude answer delivery: native summary did not confirm "
+                    + ", ".join(
+                        f"{p['source_agent_id']} ({p['summary_match']})" for p in unverified
+                    ),
+                    file=sys.stderr,
+                )
+                metrics.failure(
+                    metrics.CLAUDE_ANSWER_DELIVERY_OPERATION,
+                    "answer delivered unverified",
+                    continued_with_fallback=True,
+                )
         atomic_write_json(session_path.parent / "claude-answer-delivery-receipts.json", receipts)
         unfinished = unfinished_helpers(events)
         if unfinished:
