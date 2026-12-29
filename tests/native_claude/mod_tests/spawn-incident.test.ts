@@ -242,9 +242,12 @@ for (const shape of ['fork', 'resume'] as const) {
   test(`nested ${shape} keeps only the empty deny from a routing pick`, async () => {
     const { hook, engine, handlers } = routingHarness(async () => ({ exitCode: 0, stderr: '',
       stdout: JSON.stringify({ deny: '', model: 'other-model', rationale: 'picked' }) }));
+    const logs: string[] = [];
+    engine.ui.log = (text: string) => { logs.push(text); };
     const id = `empty-deny-pick-${shape}`;
     const input = { tool: 'Agent', tool_use_id: id, agentId: incident.agent_id, prompt: 'inspect', ...inputForShape(shape) };
     expect(await hook(engine, input, async () => ({ result: 'launched' }))).toEqual({ result: 'launched' });
+    expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
     const uiEngine = { ...engine, ui: { ...engine.ui, resolve: () => ({
       Box: (props: any) => ({ type: 'Box', ...props }), Text: (props: any) => ({ type: 'Text', ...props }),
     }) } };

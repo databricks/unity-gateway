@@ -6578,11 +6578,21 @@ def test_caller_agent_after_skill_keeps_nested_spawn(skill_session, monkeypatch,
 
 
 @pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
-@pytest.mark.parametrize("shape", ["fork", "resume"])
+@pytest.mark.parametrize(
+    "tool_input",
+    [
+        {"subagent_type": "fork"},
+        {"subagentType": "fork"},
+        {"fork": True},
+        {"resume": "prior-child"},
+        {"subagent_type": "general-purpose", "resume": "prior-child"},
+    ],
+    ids=["fork", "subagentType-fork", "fork-true", "resume", "typed-resume"],
+)
 @pytest.mark.parametrize("tool_name", ["Agent", "Task"])
 @pytest.mark.parametrize("orchestrator_on", [False, True], ids=["off", "on"])
 def test_nested_fork_or_resume_skips_token_lookup(
-    monkeypatch, tmp_path, event, shape, tool_name, orchestrator_on
+    monkeypatch, tmp_path, event, tool_input, tool_name, orchestrator_on
 ):
     from ucode import cli
 
@@ -6594,9 +6604,7 @@ def test_nested_fork_or_resume_skips_token_lookup(
     monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
     payload = _incident_spawn(_nested_spawn_incident()["nested_spawn"])
     payload["tool_name"] = tool_name
-    payload["tool_input"] = (
-        {"subagent_type": "fork"} if shape == "fork" else {"resume": "prior-child"}
-    )
+    payload["tool_input"] = tool_input
     expected = orchestrator.deny_output(orchestrator.NESTED_SPAWN_DENIAL) if orchestrator_on else {}
     assert v2.installed_skill_refusal(payload, hook_output=True) == expected
     result = CliRunner().invoke(
@@ -6607,26 +6615,9 @@ def test_nested_fork_or_resume_skips_token_lookup(
     assert result.exit_code == 0, result.output
     if orchestrator_on and event == "route-subagent-mod":
         expected = {"deny": orchestrator.NESTED_SPAWN_DENIAL}
-    assert result.stdout == json.dumps(expected)
+    assert json.loads(result.stdout) == expected
     token_lookup.assert_not_called()
     resolve.assert_not_called()
-    if (
-        event == "route-subagent"
-        and shape == "fork"
-        and tool_name == "Agent"
-        and not orchestrator_on
-    ):
-        for tool_input in ({"subagentType": "fork"}, {"fork": True}):
-            alias_payload = {**payload, "tool_input": tool_input}
-            alias_result = CliRunner().invoke(
-                cli.app,
-                ["claude-router-hook", event, "--host", "https://routing.invalid"],
-                input=json.dumps(alias_payload),
-            )
-            assert alias_result.exit_code == 0, alias_result.output
-            assert alias_result.stdout == "{}"
-            token_lookup.assert_not_called()
-            resolve.assert_not_called()
     payload.pop("agent_id")
     assert v2.installed_skill_refusal(payload, hook_output=True) is None
     if event == "route-subagent" and not orchestrator_on:
