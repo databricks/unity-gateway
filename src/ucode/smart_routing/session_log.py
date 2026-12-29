@@ -548,7 +548,7 @@ def render_table(
     now = time.time() if now is None else now
     shown = records[-TABLE_MAX_ROWS:]
     rows = [_table_row(record, now) for record in shown]
-    decisions = sum(1 for record in records if not _is_validation(record))
+    decisions = sum(not _is_validation(record) and not _is_unselected(record) for record in records)
     headers = ("ID", "WHEN", "TASK", "MODEL", "EFFORT", "ROUTING")
     if markdown:
         return "\n\n".join(
@@ -635,7 +635,8 @@ def render_detail(
     record: dict[str, Any], *, now: float | None = None, markdown: bool = False
 ) -> str:
     """Render one decision like the Claude logs detail view."""
-    if _is_unselected(record) and _is_detail_record(record):
+    # Rows from releases before the `unselected` marker still render as denials.
+    if record.get("selected_model") is None and _is_detail_record({**record, "selected_model": ""}):
         rationale = _clean(" ".join((record.get("rationale") or "").split()))
         return "denied: no model selected" + (f" ({rationale})" if rationale else "")
     if not _is_detail_record(record):

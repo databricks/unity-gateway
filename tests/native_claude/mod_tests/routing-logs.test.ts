@@ -370,11 +370,12 @@ test('a fail-closed denial row is listed and opens as denied', { options }, asyn
   const ui = await $.ui.mount(pane);
   const list = JSON.stringify(await ui.drawn());
   expect(list).toContain('denied task');
+  expect(list).toContain('0 routed prompts this session');
   expect(list).not.toContain('unmarked');
   await ui.press({ key: 'd9' });
   const tree = JSON.stringify(await ui.drawn());
-  expect(tree).toContain('denied');
-  expect(tree).toContain('(denied: router returned no usable pick)');
+  expect(tree).toContain('denied: no model selected ((denied: router returned no usable pick))');
+  expect(tree).not.toContain('Selected Model');
   expect(tree).not.toContain('Could not load this routing decision.');
   await ui.unmount();
 });

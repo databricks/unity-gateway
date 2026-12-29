@@ -60,6 +60,7 @@ type Detail = {
   preview: string | null;
   subagent: string | null;
   selected: string;
+  denied?: boolean;
   selectedDisplayName?: unknown;
   // The selected service id, when the canonical name is shown in place of it.
   modelSource?: string;
@@ -154,6 +155,7 @@ function parseDecision(raw: string, id: string): Detail {
     subagent: typeof original?.subagent_type === 'string' && !/(^|:)ucode-route-/.test(original.subagent_type)
       ? original.subagent_type : null,
     selected,
+    denied: d.selected_model === null,
     selectedDisplayName: d.selected_model_display_name,
     modelSource: typeof d.selected_model_source === 'string' && d.selected_model_source
       ? d.selected_model_source : undefined,
@@ -508,6 +510,9 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
       if (detail.failed) {
         children.push(Text({ children: ['Could not load this routing decision.'] }));
         if (detail.hint) children.push(Text({ dimColor: true, children: [detail.hint.slice(0, columns)] }));
+      } else if (detail.denied) {
+        const rationale = (detail.rationale ?? '').split(/\s+/).filter(Boolean).join(' ');
+        children.push(Text({ children: [`denied: no model selected${rationale ? ` (${rationale})` : ''}`] }));
       } else {
         // The label column is the longest label plus a one-space gutter, so no label wraps.
         const labelWidth = Math.max('Prompt preview: '.length, 'Launched Effort: '.length) + 1;
@@ -543,7 +548,8 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
       if (cliError) children.push(Text({ dimColor: true, children: [cliError.slice(0, columns)] }));
       return Box({ flexDirection: 'column', children });
     }
-    const children = [Text({ dimColor: true, children: [`${rows.length} routed prompt${rows.length === 1 ? '' : 's'} this session`] })];
+    const routed = rows.filter(row => row.selected_model !== null).length;
+    const children = [Text({ dimColor: true, children: [`${routed} routed prompt${routed === 1 ? '' : 's'} this session`] })];
     if (!rows.length) children.push(Text({ dimColor: true, children: ['No routed subagents in this session yet.'] }));
     const entries: (Decision | RouteValidation)[] = [...rows, ...validations].sort((a, b) => b.at - a.at);
     for (const row of entries) {
