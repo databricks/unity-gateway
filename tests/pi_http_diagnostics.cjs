@@ -7,6 +7,15 @@ try {
     ? process.env.UG_PI_HTTP_CASE_ID : null;
   const filename = path.join(process.env.UG_PI_HTTP_DIAGNOSTICS_DIR,
     `pi-launch-diagnostics-http-${caseId || 'unavailable'}-${process.pid}.jsonl`);
+  if (process.env.UG_PI_HTTP_NODE_OPTIONS_WAS_SET === '1') {
+    process.env.NODE_OPTIONS = process.env.UG_PI_HTTP_ORIGINAL_NODE_OPTIONS;
+  } else {
+    delete process.env.NODE_OPTIONS;
+  }
+  delete process.env.UG_PI_HTTP_ORIGINAL_NODE_OPTIONS;
+  delete process.env.UG_PI_HTTP_NODE_OPTIONS_WAS_SET;
+  delete process.env.UG_PI_HTTP_DIAGNOSTICS_DIR;
+  delete process.env.UG_PI_HTTP_CASE_ID;
   const requests = new WeakMap();
   const rows = [];
   const temporary = filename + '.tmp';
@@ -17,13 +26,24 @@ try {
     writing = false;
     if (dirty) { dirty = false; flush(); }
   }
+  function renameSnapshot(attempt) {
+    try {
+      fs.rename(temporary, filename, (error) => {
+        if (error && ['EPERM', 'EBUSY', 'EACCES'].includes(error.code) && attempt < 20) {
+          setTimeout(() => renameSnapshot(attempt + 1), 25).unref();
+          return;
+        }
+        finish();
+      });
+    } catch (_) { finish(); }
+  }
   function flush() {
     if (writing) { dirty = true; return; }
     writing = true;
     try {
       fs.writeFile(temporary, rows.join('\n') + '\n', (error) => {
         if (error) { finish(); return; }
-        try { fs.rename(temporary, filename, finish); } catch (_) { finish(); }
+        renameSnapshot(0);
       });
     } catch (_) { writing = false; }
   }

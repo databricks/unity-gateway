@@ -242,6 +242,8 @@ def run_pi(command, env, timeout, family, model):
             ),
             "UG_PI_HTTP_DIAGNOSTICS_DIR": env["RUNNER_TEMP"],
             "UG_PI_HTTP_CASE_ID": _case_id(env) or "unavailable",
+            "UG_PI_HTTP_ORIGINAL_NODE_OPTIONS": env.get("NODE_OPTIONS", ""),
+            "UG_PI_HTTP_NODE_OPTIONS_WAS_SET": "1" if "NODE_OPTIONS" in env else "0",
         }
     try:
         process = subprocess_cross_os.popen(
