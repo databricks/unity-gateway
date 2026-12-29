@@ -2471,12 +2471,13 @@ writes from their matched native replies; IDs and request/config values stay
 private. The setup wait fails if completion cannot be verified within 180 seconds.
 Every later setting remains in the same exact final byte comparison. No write is
 suppressed, no key is excluded, and functional commands are not replayed.
-`test_ug_codex_desktop_macos_usage_schema` reuses the existing CI credential through
-an isolated public CLI profile and resolves the usage fields with `WHERE false`.
-It records the exact workspace/query and structured metadata result, without usage
-rows. This checks access/schema only; both native journeys and correlated usage
-rows remain required for acceptance. It does not use personal credentials or
-change workspace permissions.
+Usage verification requires a separate read-only check with an explicitly selected
+readable profile in the same workspace as the native tests. Resolve required fields
+with `WHERE false` before querying exact native test thread/child IDs within bounded
+UTC windows. Keep every matching invocation, retry and continuation. Explicit off
+requires `DISABLED`; empty attribution is not off. Keep user credentials out of CI
+and preserve workspace permissions. Both full native journeys and correlated usage
+rows remain required for acceptance; CI does not automate this SQL check.
 Spawn-hook evidence retains only approved stage/reason enums. Binding failures add
 fixed guard and file-role labels, without paths, IDs, values or exception text.
 Report content is transported as literal Unicode; the reply comparison remains exact.

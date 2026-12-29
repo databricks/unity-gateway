@@ -48,9 +48,10 @@ config/plugin write RPCs already in flight to finish. It requires complete bound
 activity records from the observed adapter processes, and refuses missing, invalid
 or incomplete tracking. Later settings still require exact byte preservation;
 startup observations neither exempt roots nor replay commands.
-The macOS routing lane separately verifies usage-schema query access in its own CI
-workspace through the public Databricks CLI and the existing runner credential.
-Its metadata-only SELECT returns no rows; actual usage correlation remains required.
+Usage-schema access and actual usage correlation require a separate read-only
+check with an explicitly selected readable profile in the same workspace as native
+CI traffic. The metadata-only query returns no rows; actual request attribution
+still requires both completed native journeys and their matching usage records.
 Native report transport retains literal Unicode and the exact decoded report;
 the UI journey still requires an unchanged fenced reply, including box spacing.
 The detail journey selects an ID from the actual native logs table, independently
