@@ -244,6 +244,9 @@ def test_overloaded_inference_reports_rate_headers_without_secret_headers(status
     request = RecordedRequest(1, "POST", "/messages", {}, b'{"model":"glm"}')
 
     class Rejected:
+        def requests_after(self, checkpoint):
+            return ()
+
         def response_for(self, request, timeout):
             return RecordedResponse(
                 status,
@@ -257,6 +260,34 @@ def test_overloaded_inference_reports_rate_headers_without_secret_headers(status
     assert details["response_headers"] == {"retry-after": "30", "x-ratelimit-remaining": "0"}
     assert "OVERLOADED" in details["response_body"]
     assert "secret" not in str(details)
+
+
+@pytest.mark.parametrize(
+    ("status", "resent", "resend_status", "served"),
+    [
+        (429, b'{"model":"glm"}', 200, True),
+        (429, b'{"model":"glm"}', 429, False),
+        (429, b'{"model":"glm","messages":[]}', 200, False),
+        (503, b'{"model":"glm"}', 200, False),
+    ],
+)
+def test_assert_served_accepts_only_a_rate_limit_the_agent_recovered_from(
+    status, resent, resend_status, served
+):
+    recorder = TuiRequestRecorder("https://example.com")
+    first = RecordedRequest(1, "POST", "/messages", {}, b'{"model":"glm"}')
+    recorder._requests = [first, RecordedRequest(2, "POST", "/messages", {}, resent)]
+    recorder._responses = {
+        1: RecordedResponse(status, {"retry-after": "60"}, b'{"code":"REQUEST_LIMIT_EXCEEDED"}'),
+        2: RecordedResponse(resend_status, {}, b"answer"),
+    }
+
+    if served:
+        request_recorder.assert_served(recorder, first, "glm")
+    else:
+        with pytest.raises(AssertionError) as error:
+            request_recorder.assert_served(recorder, first, "glm")
+        assert error.value.args[0]["status"] == status
 
 
 def test_overloaded_response_evidence_includes_allowlisted_headers_and_body():
