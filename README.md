@@ -217,6 +217,15 @@ config can set one for Copilot. `ug copilot --model-location <catalog>.<schema>`
 services of one schema instead: services named like Claude or GPT models use their usual API, and
 the rest go through the gateway's Anthropic endpoint, as for Claude Code.
 
+`ug opencode --provider <catalog>.<schema>.<name>`, `ug kilo --provider ...` and
+`ug pi --provider ...` offer only the chat models of an Anthropic, Amazon Bedrock, Bedrock Mantle,
+OpenAI, Azure OpenAI or Microsoft Foundry service. Claude models use Anthropic Messages, GPT models
+OpenAI Responses, and other models, such as DeepSeek or Kimi, Chat Completions. `--model` takes the
+service's own model id, such as `deepseek.v3.2`. A service that allows every model may serve one it
+doesn't list; name it with `--model`. Pi has a `--provider` option of its own: ug takes a value
+shaped like `<catalog>.<schema>.<name>` and passes any other value, such as `databricks-openai`, to
+Pi. To give Pi a value with that shape, put it after `--`: `ug pi -- --provider <name>`.
+
 `ug claude --provider <catalog>.<schema>.<name>` and `ug codex --provider ...` also
 accept custom Model Provider Services. The upstream endpoint must natively support
 Anthropic Messages for Claude or OpenAI Responses for Codex; MPS calls do not translate
@@ -314,7 +323,8 @@ applies the config to every enabled agent.
 
 `--model-location <catalog>.<schema>` and `--provider <catalog>.<schema>.<name>` pick the model
 source without the interactive picker, so a script can configure it. `--model-location` applies to
-Claude Code, Codex, and Copilot (CLI, VS Code and app); `--provider` also applies to Gemini CLI. Either
+Claude Code, Codex, and Copilot (CLI, VS Code and app); `--provider` also applies to Gemini CLI,
+OpenCode, Kilo and Pi. Either
 needs `--agent`/`--agents`, and they cannot be combined. Cursor may share the run but takes no
 source. The choice is saved for later launches, and each one replaces the other. A bad Copilot
 source fails before anything is saved. A managed config that enables agents names the source itself
@@ -343,7 +353,12 @@ models, ug also writes each `provider.databricks-*` entry's `whitelist` there (t
 for that provider, or an empty list when none is listed; when the list names only models the agent
 can't serve, every provider gets an empty list), so developers can't use other Databricks models
 through ug's Databricks providers (note: OpenCode v2 ignores `provider.*.whitelist`, while OpenCode
-v1 and Kilo enforce it). ug removes these keys once the workspace stops enabling the agent or drops
+v1 and Kilo enforce it). Under a `model_provider_service`, a list that names the service's models
+gives exactly those ids to `databricks-anthropic`, `databricks-openai` and `databricks-oss`, the
+providers a provider launch uses, and `databricks-google` and `databricks-grok` get empty lists.
+When the list allows the whole service (`<service>.*`), those three providers get no `whitelist`,
+since a list of ids can't name models the service adds later: the gateway's permissions decide
+which of the service's models a developer can call. ug removes these keys once the workspace stops enabling the agent or drops
 the list. `ug configure --global` writes those files too. Reconfigure refreshes
 these settings, preserves unrelated settings, and drops values the admin removed; `ug revert`
 removes them. Machines already provisioned with `--global` continue to use their installed policy;
