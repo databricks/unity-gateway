@@ -123,6 +123,8 @@ class RecordedResponse:
     headers: dict[str, str]
     body: bytes
     transport_error: bool = False
+    upstream_status: int | None = None
+    upstream_request_id: str | None = None
 
     @property
     def payload(self) -> Any:
@@ -236,14 +238,11 @@ class TuiRequestRecorder:
         self, after: int, model: str, value: str, *, response_wait: float = 1
     ) -> list[dict]:
         """Report whether a tool message reached this recorder, without recording content."""
-        with self._condition:
-            requests = [
-                request
-                for request in self._requests
-                if request.sequence > after
-                and request.method == "POST"
-                and request.path == "/ai-gateway/mlflow/v1/chat/completions"
-            ]
+        requests = [
+            request
+            for request in self.requests_after(after)
+            if request.method == "POST" and request.path == "/ai-gateway/mlflow/v1/chat/completions"
+        ]
         result = []
         deadline = time.monotonic() + response_wait
         for request in requests:
@@ -285,7 +284,12 @@ class TuiRequestRecorder:
                     "fixture_in_tool_result": matching,
                     "status": response.status_code if response else None,
                     "transport_error": response.transport_error if response else None,
-                    "response_request_id": safe_request_id(headers),
+                    "upstream_status": response.upstream_status
+                    if response and response.transport_error
+                    else None,
+                    "response_request_id": response.upstream_request_id
+                    if response and response.transport_error
+                    else safe_request_id(headers),
                 }
             )
         return result
@@ -473,6 +477,8 @@ class TuiRequestRecorder:
         }
         stream_started = time.monotonic()
         last_chunk = None
+        upstream_status = None
+        upstream_request_id = None
         try:
             with self._client.stream(
                 handler.command,
@@ -481,6 +487,8 @@ class TuiRequestRecorder:
                 content=body,
                 extensions={"trace": trace} if request.path == ROUTE_VALIDATION_PATH else None,
             ) as response:
+                upstream_status = response.status_code
+                upstream_request_id = safe_request_id(response.headers.raw)
                 with self._condition:
                     timing = self._stream_timings[request.sequence]
                     timing["status_code"] = response.status_code
@@ -556,6 +564,8 @@ class TuiRequestRecorder:
                         headers={},
                         body=f"upstream request failed: {type(error).__name__}: {error}".encode(),
                         transport_error=True,
+                        upstream_status=upstream_status,
+                        upstream_request_id=upstream_request_id,
                     ),
                 )
                 self._condition.notify_all()

@@ -152,6 +152,43 @@ def test_chat_tool_diagnostics_distinguish_upstream_and_transport_502(transport_
     assert evidence[0]["transport_error"] is transport_failure
 
 
+def test_chat_tool_diagnostics_preserve_headers_after_truncated_response():
+    path = "/ai-gateway/mlflow/v1/chat/completions"
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.send_header("Content-Length", "1000000")
+            self.send_header("x-request-id", "upstream-header-id")
+            self.end_headers()
+            self.wfile.write(b"partial")
+            self.close_connection = True
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with request_recorder.TuiRequestRecorder(
+                f"http://127.0.0.1:{server.server_port}"
+            ) as proxy:
+                with httpx.stream(
+                    "POST", proxy.url + path, json={"model": "model", "messages": []}, timeout=10
+                ) as response:
+                    assert response.status_code in (200, 502)
+                evidence = proxy.chat_tool_diagnostics(0, "model", "value", response_wait=10)
+        finally:
+            server.shutdown()
+            thread.join()
+
+    assert evidence[0]["transport_error"] is True
+    assert evidence[0]["upstream_status"] == 200
+    assert evidence[0]["response_request_id"] == "upstream-header-id"
+
+
 def test_chat_tool_diagnostics_filter_ci_metadata():
     valid = {
         "GITHUB_RUN_ID": "123",
@@ -190,15 +227,15 @@ recorder = TuiRequestRecorder('http://127.0.0.1:1')
 with recorder.record_chat_tool_diagnostics(session, 'model', 'fixture', 'tool.json'):
     pass
 """
-    subprocess.run(
+    result = subprocess.run(
         [sys.executable, "-c", script, str(tmp_path)],
         cwd=Path(__file__).resolve().parents[1],
         env=env,
         timeout=30,
-        check=True,
         capture_output=True,
         text=True,
     )
+    assert result.returncode == 0, result.stderr
     text = (tmp_path / "artifacts/tool.json").read_text()
     assert json.loads(text)["ci"] == {
         "GITHUB_RUN_ID": "123",
