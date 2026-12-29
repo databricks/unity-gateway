@@ -3582,3 +3582,10 @@ precedence have component regressions in `../test_cloud.py` and
 
 Router throttle retries and remaining-timeout accounting have component coverage in
 `../test_codex_routing.py`; these checks do not establish live gateway retry behavior.
+
+The Codex Desktop command journey records fixed settings-key/equality snapshots
+before and after each command/task while retaining its exact final byte comparison.
+Adapter metadata distinguishes the public native config read/write/import and
+plugin list/install/uninstall method names; request parameters stay private.
+These observations identify the point of a settings change without establishing
+its writer or exempting any changed setting.

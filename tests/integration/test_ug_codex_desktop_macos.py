@@ -381,8 +381,33 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
                     session.record("desktop-baseline-failure-ui.json", {"tree": app.read_tree()})
         config_paths = [session.home / ".codex/config.toml", session.home / ".codex/hooks.json"]
         settings = {path: path.read_bytes() for path in config_paths if path.is_file()}
+        settings_timeline = []
+        previous_settings = settings
+
+        def record_settings(phase, action):
+            nonlocal previous_settings
+            current = {path: path.read_bytes() for path in settings}
+            settings_timeline.append(
+                {
+                    "at": utc_now(),
+                    "phase": phase,
+                    "action": action,
+                    "since_baseline": settings_diagnostics(settings, current),
+                    "since_previous": settings_diagnostics(previous_settings, current),
+                }
+            )
+            previous_settings = current
+            session.record("smart-router-settings-timeline.json", settings_timeline)
+
+        record_settings("baseline", "none")
 
         def command(text, *, thread_id=root, state=None):
+            action = (
+                "logs-detail"
+                if text.startswith("$smart-router logs --id ")
+                else text.rsplit(" ", 1)[-1]
+            )
+            record_settings("command_before", action)
             previous = completed_turn_ids(thread_records(session, thread_id))
             started = utc_now()
             type_prompt(app, text)
@@ -401,6 +426,7 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
                         macos_process_handoff(app.proc.pid, CHATGPT_APP),
                     )
                 raise
+            record_settings("command_after", action)
             assert evidence["models"] == [SMART_ROUTING_CODEX_MODEL], evidence
             if state is not None:
                 assert all(result.get("enabled") is state for result in evidence["results"]), (
@@ -422,6 +448,7 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
             ("off", SubagentCalculation("32 + 44", "76")),
             ("on-again", SubagentCalculation("33 + 44", "77")),
         ):
+            record_settings("task_before", phase)
             before = routing_decisions(session, root)
             started = utc_now()
             prompt = task.prompt
@@ -444,6 +471,7 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace):
                 with suppress(OSError, ValueError):
                     record_task_failure(session, root, prompt, task.value, phase)
                 raise
+            record_settings("task_after", phase)
             task.assert_completed(session, "codex", child=True)
             assert_completed_task_model(session, "codex", task.value, SMART_ROUTING_CODEX_MODEL)
             after = routing_decisions(session, root)

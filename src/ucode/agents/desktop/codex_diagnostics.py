@@ -36,6 +36,13 @@ EVENTS = frozenset(
 METHODS = frozenset(
     {
         "initialize",
+        "config/read",
+        "config/value/write",
+        "config/batchWrite",
+        "externalAgentConfig/import",
+        "plugin/list",
+        "plugin/install",
+        "plugin/uninstall",
         "thread/start",
         "thread/resume",
         "thread/fork",

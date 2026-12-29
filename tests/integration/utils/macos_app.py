@@ -42,6 +42,13 @@ def codex_adapter_diagnostics(log: str) -> dict:
         "mode": {"session", "passthrough"},
         "method": {
             "initialize",
+            "config/read",
+            "config/value/write",
+            "config/batchWrite",
+            "externalAgentConfig/import",
+            "plugin/list",
+            "plugin/install",
+            "plugin/uninstall",
             "thread/start",
             "thread/resume",
             "thread/fork",

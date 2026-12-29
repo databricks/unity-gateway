@@ -121,6 +121,20 @@ def test_unit_shards_retain_failure_and_timeout_diagnostics():
     assert "${{ runner.temp }}/junit.xml" in report
     assert "${{ runner.temp }}/unit-lifecycle.jsonl" in report
     run = workflow.split("      - &unit-run\n", 1)[1].split("      - &unit-report\n", 1)[0]
+    assert "timeout-minutes: 9\n" in run
+    assert "continue-on-error" not in run
+    assert "|| true" not in run
+    for job_name, next_job in (
+        ("unit-linux", "unit-windows"),
+        ("unit-windows", "windows-provisioning"),
+    ):
+        job = workflow.split(f"  {job_name}:\n", 1)[1].split(f"\n  {next_job}:\n", 1)[0]
+        assert "    timeout-minutes: 10\n" in job
+        assert job.index(
+            "      - &unit-run" if job_name == "unit-linux" else "      - *unit-run"
+        ) < job.index(
+            "      - &unit-report" if job_name == "unit-linux" else "      - *unit-report"
+        )
     assert "-o faulthandler_timeout=60" in run
     assert "faulthandler_exit_on_timeout" not in run
 

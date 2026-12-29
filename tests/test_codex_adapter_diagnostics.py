@@ -222,6 +222,42 @@ def test_controller_records_registration_and_action_without_request_material(con
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "method",
+    [
+        "config/read",
+        "config/value/write",
+        "config/batchWrite",
+        "externalAgentConfig/import",
+        "plugin/list",
+        "plugin/install",
+        "plugin/uninstall",
+    ],
+)
+def test_native_config_methods_preserve_requests_and_hide_parameters(controller, method):
+    from tests.integration.utils.macos_app import codex_adapter_diagnostics
+
+    async def run():
+        stream = io.StringIO()
+        controller.diagnostics = diagnostics.AdapterDiagnostics(stream)
+        request = {
+            "id": SECRET,
+            "method": method,
+            "params": {"keyPath": PRIVATE_PATH, "value": {"token": SECRET}},
+        }
+        before = copy.deepcopy(request)
+        await controller.before_client(request)
+        await controller.before_client(request)
+        assert request == before
+        rows = codex_adapter_diagnostics(stream.getvalue())
+        assert rows["invalid_count"] == 0
+        assert rows["records"] == [{"event": "client_method", "sequence": 1, "method": method}]
+        assert PRIVATE_PATH not in stream.getvalue()
+        assert SECRET not in stream.getvalue()
+
+    asyncio.run(run())
+
+
 def test_registration_error_reports_only_category(controller, tmp_path, monkeypatch):
     async def run():
         stream = io.StringIO()

@@ -82,9 +82,12 @@ app-server, while preserving utility and non-stdio passthrough. Regression cases
 cover the observed config-prefixed shape and configuration values that look like
 commands or utility flags.
 
-Unit CI requests thread stacks after sixty seconds and retains JUnit/lifecycle
-artifacts even when the job is cancelled. Test limits and coverage gates remain
-enforced; diagnostics do not establish a Windows bridge shutdown fix.
+Unit CI requests thread stacks after sixty seconds. Its test step fails after nine
+minutes within the existing ten-minute job ceiling, leaving time for the existing
+always-upload step to retain JUnit/lifecycle artifacts. Hard job cancellation can
+still prevent upload; the observed Windows shard 23 timeout never reached that step.
+Selection, assertions and coverage gates remain enforced; diagnostics do not
+establish the cause of that timeout.
 The existing lifecycle artifact also records planned test module/class/function
 names with parameters removed and fixed setup/call/teardown phases. It caps test
 transitions at 4,096, concurrent active entries at 64 and planned names at 8,192;

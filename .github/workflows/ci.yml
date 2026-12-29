@@ -298,6 +298,7 @@ jobs:
           path: ${{ runner.temp }}/quarantine
       - &unit-run
         name: Run this shard
+        timeout-minutes: 9
         shell: bash
         # Only this shard's files, so it imports and collects only what it runs.
         run: |
