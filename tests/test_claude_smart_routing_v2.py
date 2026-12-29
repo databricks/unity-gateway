@@ -7086,6 +7086,51 @@ def test_revision_fork_resume_cli_hook_keeps_spawn(monkeypatch, tmp_path, event,
     resolve.assert_not_called()
 
 
+def _invoke_503_hook(monkeypatch, tmp_path, event, payload):
+    from urllib.error import HTTPError
+
+    from ucode import cli
+
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
+
+    def fail(request, **_kwargs):
+        raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b"unavailable"))
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
+    result = CliRunner().invoke(
+        cli.app,
+        ["claude-router-hook", event, "--host", "https://example.com", "--model", "model"],
+        input=json.dumps(payload),
+    )
+    assert result.exit_code == 0
+    return result.stdout
+
+
+@pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
+@pytest.mark.parametrize("shape", ["fork", "resume"])
+def test_revision_root_fork_resume_503_is_not_denied(monkeypatch, tmp_path, event, shape):
+    payload = _incident_spawn(_nested_spawn_incident()["http_503_spawn"])
+    del payload["agent_id"]
+    payload["tool_input"]["subagent_type"] = "fork" if shape == "fork" else "general-purpose"
+    if shape == "resume":
+        payload["tool_input"]["resume"] = "prior-child"
+    if event == "route-subagent-mod":
+        payload.update(_guarded=True, _routing_cutoff_epoch_ms=(time.time() + 60) * 1000)
+    assert "deny" not in _invoke_503_hook(monkeypatch, tmp_path, event, payload)
+
+
+def test_revision_mod_spawn_without_cutoff_skips_the_gate(monkeypatch, tmp_path):
+    gate_read = Mock(wraps=v2.readable_environment)
+    monkeypatch.setattr(v2, "readable_environment", gate_read)
+    payload = _incident_spawn(_nested_spawn_incident()["http_503_spawn"])
+    payload["tool_input"]["subagent_type"] = "general-purpose"
+    payload["_guarded"] = True
+    assert "deny" not in _invoke_503_hook(monkeypatch, tmp_path, "route-subagent-mod", payload)
+    gate_read.assert_not_called()
+
+
 @pytest.mark.parametrize("hook_output", [False, True])
 @pytest.mark.parametrize("shape", ["fork", "resume"])
 def test_revision_delegated_fork_resume_is_still_denied(monkeypatch, tmp_path, hook_output, shape):
