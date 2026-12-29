@@ -1547,7 +1547,7 @@ def _route_claude_subagent(
             ), True
 
         found = routing.run_within(deadline, existing_pick)
-        if found is None and not hook_output:
+        if found is None:
             # A lookup that misses the budget is a fail-closed miss, not an empty catalog.
             return complete(_refusal(failure_reason(), hook_output), refusal=True)
         if found is not None:

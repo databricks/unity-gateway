@@ -6951,7 +6951,8 @@ def test_revision_empty_catalog_lookup_timeout_denies(monkeypatch, tmp_path, hoo
         hook_output=hook_output,
         deadline=time.monotonic() - 1,
     )
-    assert result == (None if hook_output else {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON})
+    reason = orchestrator.ROUTER_SPAWN_FAILURE_REASON
+    assert result == (orchestrator.deny_output(reason) if hook_output else {"deny": reason})
 
 
 def test_revision_empty_catalog_preserves_existing_pinned_pick(monkeypatch, tmp_path):

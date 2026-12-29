@@ -1152,6 +1152,8 @@ def resolve_spawn_route(
         return None
     tool_input = payload["tool_input"]
     task = spawn_assignment(tool_input)
+    if task is None:  # Narrows the type; spawn_skip_reason has already ruled this out.
+        return None
     with metrics.subagent_routing():
         if deadline is None:
             decision, reason = decision_fn(task)
