@@ -765,14 +765,12 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   if (tool_use_id) attempted.add(tool_use_id)
   let guarded = false
   if (guardDeadline) {
-    const readState = async (read: () => Promise<boolean>) => {
-      try {
-        const value = await Promise.race([guardDeadline, read()])
-        return value === expired ? true : value
-      } catch { return true }
-    }
-    guarded = await readState(() => typeof $.sessionRoutingEnabled === 'function'
-      ? $.sessionRoutingEnabled() : $.routingEnabled())
+    // A read that misses the cutoff counts as on; a read that throws leaves the call unguarded.
+    try {
+      const value = await Promise.race([guardDeadline, typeof $.sessionRoutingEnabled === 'function'
+        ? $.sessionRoutingEnabled() : $.routingEnabled()])
+      guarded = value === expired || value
+    } catch {}
     if (!guarded) guardTimer?.cancel()
   }
   let selected = ''
@@ -875,7 +873,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
     // A pick is applied only if it arrives inside the spawn's budget. A call with no start clock
     // cannot check arrival, so its pick is kept.
-    const late = budgetStart !== undefined && await routeWindowEnded($, budgetStart)
+    // A guarded call that loses its clock uses its cutoff timer, so an on-time pick is kept.
+    const current = budgetStart === undefined ? undefined : await now($)
+    const late = budgetStart !== undefined && (current === undefined ? !guarded || cutoffPassed : current - budgetStart > SPAWN_ROUTE_BUDGET_MS)
     // An empty response means routing is disabled or no model could be selected.
     let parsedValue
     try { parsedValue = result.stdout.trim() ? JSON.parse(result.stdout) : undefined }

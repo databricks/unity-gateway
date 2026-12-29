@@ -7116,6 +7116,17 @@ def test_revision_intentional_keep_has_explicit_native_skip(
     assert _revision_route(payload, hook_output=True) is None
 
 
+@pytest.mark.parametrize("hook_output", [False, True])
+def test_revision_no_pick_without_reason_denies(monkeypatch, tmp_path, hook_output):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setattr(v2, "request_claude_routing_decision", lambda *_a, **_k: (None, None))
+    payload = {"session_id": "s1", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
+    reason = orchestrator.ROUTER_SPAWN_FAILURE_REASON
+    expected = orchestrator.deny_output(reason) if hook_output else {"deny": reason}
+    assert _revision_route(payload, hook_output=hook_output) == expected
+
+
 @pytest.mark.parametrize("phase", ["attachments", "selection"])
 @pytest.mark.parametrize("audit_decision", [False, True])
 def test_revision_timeout_is_synchronously_audited(monkeypatch, tmp_path, phase, audit_decision):
@@ -7140,7 +7151,7 @@ def test_revision_timeout_is_synchronously_audited(monkeypatch, tmp_path, phase,
     assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON}
     if audit_decision:
         assert record["router_model"] is None and record["requested_model"] is None
-        assert len(rows) == 1 and rows[0]["selected_model"] is None
+        assert len(rows) == 1 and rows[0]["selected_model"] == ""
         assert "discarded" in rows[0]["rationale"]
         assert "no router answer within the spawn budget" in rows[0]["rationale"]
     else:

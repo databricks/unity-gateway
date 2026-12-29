@@ -338,7 +338,7 @@ and subagent routing with provider catalogs and managed static lists. Component 
 verify subscription credential and provider isolation, default user-scope and MCP arguments,
 provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
 `test_revision_off_hook_503_matches_main_bytes` and `test_revision_off_empty_catalog_matches_main`
-check that non-fail-closed revisions keep main's fallback. The other `test_revision_*` cases cover
+check that non-fail-closed revisions keep main's fallback. Its other `test_revision_*` cases cover
 the fail-closed revision: router failures and late picks are denied and audited, an empty catalog
 keeps the spawn unless its pick lookup times out, forks, resumes and explicit models keep native
 behavior, and nested forks and resumes still get the orchestrator's nested-spawn denial. `routing-failure.test.ts` checks `subagent_orch_v0_router_policies_v2_fail_closed` and replays the

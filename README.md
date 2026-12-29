@@ -1110,7 +1110,7 @@ versions disable routing for Codex:
 | `subagent_orch_v1_blind_subagent_model` | `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off | On | On | On |
 | `subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
 | `subagent_orch_v0_router_policies_v2` | `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
-| `subagent_orch_v0_router_policies_v2_fail_closed` | `subagent_orch_v0_router_policies_v2` | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
+| `subagent_orch_v0_router_policies_v2_fail_closed` |  | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
 | `subagent_orch_v0_router_policies_v3` | `subagent_orch_v0_router_policies_v2` | Claude, Codex | On | Off | On | Off | Shown | On | On | On | On |
 | `subagent_orch_v0_router_policies_v1_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Shown | Off | On | Off | Off |
 | `subagent_orch_v0_blind_subagent_model_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off | Off |
@@ -1139,12 +1139,15 @@ attachment context. While routing is on, a Claude spawn is handled as follows:
 - Root forks and resumes keep native behavior; nested forks and resumes first run existing refusal
   checks, then keep their inherited or resumed model.
 - Explicit model: the spawn keeps it.
-- No `tool_use_id`: the mod cannot apply a pick, so the spawn keeps its original settings.
+- No `tool_use_id`: the mod cannot apply a pick, so a successful pick is dropped and the spawn
+  keeps its original settings; a routing failure is still denied.
 - Codex ignores failure denial and behaves as V2.
 
-A routing-state read that fails or misses the cutoff counts as on, except a session file that
-exists but cannot be read: the spawn is not guarded, and a routing failure keeps its original
-settings as in V2. A missing session file falls back to the launch environment.
+Routing state is read before routing:
+- A read that misses the cutoff counts as on.
+- A read that fails, including an existing session file that cannot be read, leaves the spawn
+  unguarded, so a routing failure keeps its original settings as in V2.
+- A missing session file falls back to the launch environment.
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.

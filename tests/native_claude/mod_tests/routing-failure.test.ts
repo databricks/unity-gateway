@@ -118,6 +118,16 @@ test('a clock that cannot schedule the cutoff leaves the call unguarded', async 
     .toEqual({ result: 'launched' });
 });
 
+test('a clock lost after the start keeps an on-time guarded pick', async () => {
+  let reads = 0;
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' }) },
+    clock: { now: () => { if (reads++) throw new Error('clock lost'); return 0; }, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+  };
+  expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'lost-clock', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ result: 'launched' });
+});
+
 test('a failed redraw does not deny a guarded spawn', async () => {
   let redraws = 0;
   const engine = { ...baseEngine(),
@@ -249,8 +259,8 @@ for (const state of ['environment-unreadable', 'file-off-environment-unreadable'
       ui: { invalidate() {}, log: (text: string) => logs.push(text) },
     };
     const result = await hook(engine, { tool: 'Agent', tool_use_id: state, prompt: 'inspect' }, async () => ({ result: 'launched' }));
-    // An existing but unreadable file leaves the call unguarded even while the environment is on.
-    if (state !== 'environment-unreadable' && state !== 'file-missing') {
+    // An unreadable environment or existing file leaves the call unguarded.
+    if (state !== 'file-missing') {
       expect(result).toEqual({ result: 'launched' });
       expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
     } else {

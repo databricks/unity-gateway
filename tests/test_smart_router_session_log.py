@@ -28,6 +28,15 @@ def write(payload, decision, task="inspect parser"):
     session_log.append_decision("claude", payload, task, decision, "requested", routing_ms=840)
 
 
+def test_unselected_decision_is_listed_and_opens(log_dir):
+    payload = {"session_id": "s1", "tool_use_id": "tool1", "tool_input": {}}
+    denied = routing.UnselectedRoutingDecision(rationale="(denied: router returned no usable pick)")
+    session_log.append_decision("claude", payload, "inspect parser", denied, None, routing_ms=5)
+    records = session_log.read_decisions("claude", "s1")
+    assert "inspect parser" in session_log.render_table(records)
+    assert "(denied: router returned no usable pick)" in session_log.render_detail(records[0])
+
+
 def test_record_shape(log_dir, decision):
     payload = {
         "session_id": "s1",

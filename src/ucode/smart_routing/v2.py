@@ -1671,12 +1671,14 @@ def _route_claude_subagent(
                 return complete(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
-        if fail_closed and not hook_output:
+        if fail_closed:
+            # Both output formats deny a failed spawn; only the mod names an intentional skip.
             reason = routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool)
             if reason is None:
                 return complete(_refusal(failure_reason(), hook_output), refusal=True)
-            note_mod_attempt(payload)
-            return {"routing_skip": reason}
+            if not hook_output:
+                note_mod_attempt(payload)
+                return {"routing_skip": reason}
         return complete(None)
     decline = (
         None
