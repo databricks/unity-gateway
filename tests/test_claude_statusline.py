@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from ucode.smart_routing import claude_statusline
+from ucode.smart_routing import claude_statusline, session_env
 
 
 @pytest.fixture
@@ -117,6 +117,18 @@ def test_off_or_unreadable_controls_hide_the_estimate(active, controls_value):
     else:
         controls.write_text(controls_value)
     assert claude_statusline.render({"session_id": "native-session"}, env) == ""
+
+
+def test_estimate_uses_payload_session_controls(active):
+    controls, _, env = active
+    (controls.parent / session_env.SESSION_CONTROLS_DIRECTORY).mkdir()
+    session = {**env, session_env.CLAUDE_SESSION_ID_ENV_VAR: "native-session"}
+    session_env.disable_session_routing(env=session)
+    env[session_env.CLAUDE_SESSION_ID_ENV_VAR] = "another-session"
+
+    assert claude_statusline.render({"session_id": "native-session"}, env) == ""
+    session_env.set_session_environment({}, env=session)
+    assert "savings: $0.05" in claude_statusline.render({"session_id": "native-session"}, env)
 
 
 def test_default_off_missing_payload_and_subcent_amount(active):

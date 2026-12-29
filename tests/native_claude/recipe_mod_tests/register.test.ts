@@ -432,29 +432,37 @@ test('a failed body write releases the route gate for the next request', async (
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)[RECIPE_FIELD]).toBe('task_v3');
 });
 
-test('session controls override the launch flags', async ($, on) => {
+for (const scoped of [false, true]) test(`${scoped ? 'session' : 'launch'} controls override the launch flags`, async ($, on) => {
   const env = setup(on, {
     ...routed, SMART_ROUTER_NAME: 'task_v3', UCODE_SESSION_ENV_FILE: '/session/env.json',
+    ...(scoped ? { UCODE_SESSION_CONTROLS_DIR: '/session/sessions' } : {}),
     CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${RECIPE_FIELD}":"task_v3"}`,
   });
-  let enabled = false;
-  on('fs.read', () => ({ value: JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: enabled ? '1' : '0' }) }));
-  const event = { turnId: 'parent', index: 0, model: 'system.ai.claude-opus-4-8', messageCount: 1 } as const;
-  const chunk = { kind: 'text', index: 0, text: 'Answer' } as const;
-  const result = { turnId: event.turnId, index: event.index, answer: chunk.text, toolUses: [], stopReason: 'end_turn', usage: null } as const;
-  on('turn.step', async function* () { yield chunk; return result; });
+  let enabled = false, session = 'session-a';
+  on('session.id', () => ({ value: session }));
+  on('fs.read', ($, e) => {
+    if (scoped && (e.path === '/session/env.json' || e.path === '/session/sessions/sibling.json')) return { value: '{}' };
+    if (e.path === (scoped ? '/session/sessions/session-a.json' : '/session/env.json'))
+      return { value: JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: enabled ? '1' : '0' }) };
+    return { deny: 'ENOENT' };
+  });
+  const { event, chunk, result } = turn(on);
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'DISABLED' });
   for (const value of [true, false] as const) {
     enabled = value;
     // Settings can reload between steps and restore a stale body.
     env.CLAUDE_CODE_EXTRA_BODY = `{"caller_field":"keep","${RECIPE_FIELD}":"stale"}`;
-    const stream = $.turn.step(event);
-    expect(await stream.next()).toEqual({ done: false, value: chunk });
-    expect(await stream.next()).toEqual({ done: true, value: result });
+    await stepTurn($.turn.step(event), chunk, result);
     expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
       caller_field: 'keep', [RECIPE_FIELD]: value ? 'task_v3' : 'DISABLED',
     });
+  }
+  if (scoped) {
+    session = 'sibling';
+    env.CLAUDE_CODE_EXTRA_BODY = `{"caller_field":"keep","${RECIPE_FIELD}":"stale"}`;
+    await stepTurn($.turn.step(event), chunk, result);
+    expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)[RECIPE_FIELD]).toBe('task_v3');
   }
 });
 

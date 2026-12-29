@@ -45,6 +45,17 @@ def process_group_options() -> dict:
     return {}
 
 
+def codex_desktop_diagnostic_environment(artifacts: Path) -> dict[str, str]:
+    return {
+        **{
+            key: os.environ[key]
+            for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA")
+            if key in os.environ
+        },
+        "UG_CODEX_DESKTOP_DIAGNOSTICS_PATH": str(artifacts / "codex-desktop-routing-handoff.jsonl"),
+    }
+
+
 def clean_environment(home: Path) -> dict[str, str]:
     # An allowlist prevents a developer's agent keys, settings, plugins, Python
     # imports, and routing flags from silently changing the tested combination.
