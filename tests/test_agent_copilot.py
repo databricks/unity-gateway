@@ -486,6 +486,16 @@ class TestGeminiOnTheAnthropicRoute:
         ]
         assert models[-1].ref == "databricks/gemini-3-6-flash"
 
+        # The gateway lists Claude but not the Gemini model the UC listing puts on the route.
+        claude_only = AnthropicModelCatalog(
+            model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
+        )
+
+        models = copilot.catalog_from_listings(self._entries(), [], claude_only)
+
+        assert [(m.id, m.wire) for m in models][-1] == (self.FLASH, "anthropic")
+        assert self.CHAT_ONLY not in [m.id for m in models]
+
     def test_an_anthropic_route_listing_of_only_gemini_models_falls_back(self):
         gateway = AnthropicModelCatalog(
             model_ids=["anthropic-aigw-326c0375-system.ai.gemini-3-6-flash"],
