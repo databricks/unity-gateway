@@ -183,10 +183,8 @@ def test_copilot_app_quarantine_routes_to_both_desktop_legs(tmp_path):
         ("copilot-app", "macos-latest", "GitHub-Copilot-darwin-arm64.zip"),
         ("copilot-app", "windows-latest", "GitHub-Copilot-windows-x64-setup.exe"),
     }
-    app_job = _integration_yml_jobs()["copilot-app"]
     for leg in matrix:
         assert (plan / leg["ids_file"]).read_text() == f"{test_id}\n"
-        assert f"- os: {leg['os']}\n            app_asset: {leg['app_asset']}" in app_job
 
 
 def test_copilot_app_assets_mirror_integration_yml_legs():
