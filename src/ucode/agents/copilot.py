@@ -802,11 +802,13 @@ def catalog_from_listings(
     None when none answered, so the caller keeps the saved catalog; an empty catalog when they
     answered with nothing Copilot can use."""
     listed = list(entries or ())
-    catalog = build_copilot_catalog(listed)
-    open_models = [model for model in catalog if is_open_model(model.id) or model.from_listing]
     gateway_models = [
         m for m in (gateway_catalog(gateway) if gateway else []) if not is_open_model(m.id)
     ]
+    # A Gemini model the gateway lists on the Anthropic route is servable there, whatever its UC
+    # entry declares.
+    catalog = build_copilot_catalog(listed, anthropic_route={m.id for m in gateway_models})
+    open_models = [model for model in catalog if is_open_model(model.id) or model.from_listing]
     if any(not is_gemini_model(model.id) for model in gateway_models):
         known = {model.id for model in gateway_models}
         other_gpt = [m for m in catalog if m.wire == WIRE_RESPONSES and m.id not in known]
