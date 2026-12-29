@@ -358,6 +358,29 @@ test('route validation reasons map codes and pass server sentences through', () 
   expect(modelReason('toString')).toBe('Not eligible for routing');
 });
 
+test('a fail-closed denial row is listed and opens as denied', { options }, async ($, on) => {
+  const denied = { decision_id: 'd9', at: now - 1, preview: 'blocked task', selected_model: null, unselected: true, routing_ms: 10000 };
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+    ? { v: 1, decision: { ...decision.decision, decision_id: 'd9', selected_model: null, unselected: true, selected_model_display_name: 'denied', candidates: [], rationale: '(denied: router returned no usable pick)' } }
+    : { v: 1, decisions: [denied, { ...denied, decision_id: 'd8', preview: 'unmarked', unselected: undefined }] }) } }));
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  const list = JSON.stringify(await ui.drawn());
+  expect(list).toContain('blocked task');
+  expect(list).toContain('denied'); // a row without a display name still names the denial
+  expect(list).toContain('0 routed prompts this session');
+  expect(list).not.toContain('unmarked');
+  await ui.press({ key: 'd9' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('denied: no model selected (router returned no usable pick)');
+  expect(tree).not.toContain('Selected Model');
+  expect(tree).not.toContain('Could not load this routing decision.');
+  await ui.unmount();
+});
+
 test('pressing a row fetches the decision and Back returns to the list', { options }, async ($, on) => {
   const runs: string[][] = [];
   on('session.id', () => ({ value: 'session-one' }));

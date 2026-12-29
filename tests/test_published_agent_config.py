@@ -2696,6 +2696,28 @@ class TestOrdinaryKiloNativeConfig:
             "whitelist": ["system.ai.gpt-5-5"]
         }
 
+    def test_names_the_file_whose_allow_list_hides_a_model(self):
+        def hidden_by(selector: str) -> Path | None:
+            return machine.opencode_family_model_hidden_by("kilo", selector)
+
+        assert hidden_by("databricks-openai/gpt-6-luna") is None
+
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED))
+        assert hidden_by("databricks-openai/system.ai.gpt-5-5") is None
+        assert hidden_by("databricks-openai/gpt-6-luna") == self.path()
+        # An empty list hides every model of its provider.
+        assert hidden_by("databricks-grok/system.ai.grok-4-6") == self.path()
+        # The allow-list covers only ug's providers; the developer's own stay usable.
+        assert hidden_by("corp-proxy/any-model") is None
+
+    @pytest.mark.parametrize(
+        "text", ["not json", '{"provider": []}', '{"provider": {"databricks-oss": {}}}']
+    )
+    def test_a_file_without_a_readable_allow_list_hides_nothing(self, text):
+        self.path().parent.mkdir(parents=True, exist_ok=True)
+        self.path().write_text(text)
+        assert machine.opencode_family_model_hidden_by("kilo", "databricks-oss/zai.glm-5") is None
+
     def test_single_agent_configure_keeps_the_installed_allow_list(self, monkeypatch):
         # A bare `ug configure` installs the allow-list from the state it resolves for Kilo. The
         # single-agent `ug configure --agent kilo` path must resolve the same managed config, or

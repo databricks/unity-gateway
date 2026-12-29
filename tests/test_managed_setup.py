@@ -430,9 +430,14 @@ class TestProviderServiceSupport:
             assert supports_provider_service("copilot", provider_type), provider_type
         assert not supports_provider_service("copilot", "gemini_enterprise")
 
-    def test_other_agents_have_no_provider_support(self):
-        for tool in ("gemini", "opencode", "pi"):
-            assert not supports_provider_service(tool, "anthropic"), tool
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_multi_api_agents_support_claude_and_gpt_providers(self, tool):
+        assert supports_provider_service(tool, "anthropic")
+        assert supports_provider_service(tool, "openai")
+        assert not supports_provider_service(tool, "gemini_enterprise")
+
+    def test_gemini_has_no_anthropic_provider_support(self):
+        assert not supports_provider_service("gemini", "anthropic")
 
 
 class TestClaudeSlots:

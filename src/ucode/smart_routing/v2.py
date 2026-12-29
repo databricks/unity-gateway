@@ -1362,10 +1362,13 @@ def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
 
 
 def _nested_fork_or_resume(payload: dict) -> bool:
+    return bool(payload.get("agent_id")) and _fork_or_resume(payload)
+
+
+def _fork_or_resume(payload: dict) -> bool:
     tool_input = payload.get("tool_input")
     return bool(
-        payload.get("agent_id")
-        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
         and isinstance(tool_input, dict)
         and (
             tool_input.get("fork") is True
@@ -1448,10 +1451,15 @@ def route_claude_subagent(
         )
 
 
-def _spawn_fails_closed(payload: dict) -> bool:
-    """``_guarded`` False opts out, True opts in, anything else follows the session revision."""
+def _spawn_fails_closed(payload: dict, *, hook_output: bool) -> bool:
+    """``_guarded`` False opts out, True opts in, anything else follows the session revision.
+
+    Forks and resumes never fail closed, and a mod spawn without its start clock has no gate.
+    """
     return (
-        (guard := payload.get("_guarded")) is not False
+        not _fork_or_resume(payload)
+        and (hook_output or payload.get("_routing_cutoff_epoch_ms") is not None)
+        and (guard := payload.get("_guarded")) is not False
         and (guard is True or spawn_failure_denial_enabled(session_revision()))
         and (controls := readable_environment(agent=AGENT_CLAUDE)) is not None
         and smart_routing_enabled(controls, default=False, agent=AGENT_CLAUDE)
@@ -1487,7 +1495,7 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     accepted = False
-    fail_closed = _spawn_fails_closed(payload)
+    fail_closed = _spawn_fails_closed(payload, hook_output=hook_output)
     guarded = payload.get("_guarded") is True
     settled: list[str | None] = []
 

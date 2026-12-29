@@ -16,6 +16,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from ucode.config_io import (
     apply_json_mcp_diff,
@@ -36,6 +37,8 @@ from ucode.databricks import (
 from ucode.state import mark_tool_managed
 from ucode.workspace import workspace_headers
 
+from .args import LaunchOptions, explicit_model_arg_value, with_model_arg
+from .provider_models import CHAT, MESSAGES, RESPONSES, ProviderModels
 from .request_tags import request_tags_header_value
 
 # The providers ug writes into the config, and the ones the auth plugin refreshes tokens for.
@@ -382,6 +385,87 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     return next(iter([*grok, *oss]), None)
 
 
+# The bucket a Model Provider Service's models go under for each API they're called on. Only these
+# buckets' providers serve a provider launch.
+PROVIDER_SERVICE_API_BUCKETS = {MESSAGES: "anthropic", RESPONSES: "openai", CHAT: "oss"}
+
+
+def provider_service_models(provider_models: ProviderModels) -> dict[str, list[str]]:
+    """A Model Provider Service's models in `opencode_models` form: chat models use `oss`."""
+    by_api = {
+        MESSAGES: provider_models.messages,
+        RESPONSES: provider_models.responses,
+        CHAT: provider_models.chat,
+    }
+    return {
+        bucket: list(by_api[api])
+        for api, bucket in PROVIDER_SERVICE_API_BUCKETS.items()
+        if by_api[api]
+    }
+
+
+def provider_model_selector(provider_models: ProviderModels) -> str:
+    """The `provider/model` selector of the model a provider launch starts on."""
+    return resolve_model_selector(provider_models.start, provider_service_models(provider_models))
+
+
+def launch_model(
+    settings: FamilySettings, state: dict, tool_args: list[str], options: LaunchOptions
+) -> tuple[list[str], str | None]:
+    """The arguments and model a launch starts with: a provider service's model when the launch
+    has one, otherwise the requested model as a Databricks model."""
+    model = explicit_model_arg_value(tool_args) or options.user_pinned_model
+    if options.provider_models is not None:
+        return provider_launch_model(settings, tool_args, model, options.provider_models)
+    if model is not None:
+        model = resolve_explicit_model(settings, model, state)
+    return tool_args, model
+
+
+def provider_launch_model(
+    settings: FamilySettings,
+    tool_args: list[str],
+    model: str | None,
+    provider_models: ProviderModels,
+) -> tuple[list[str], str | None]:
+    """The arguments and model of a provider launch. Stops the launch when the agent's
+    machine-wide allow-list hides the model."""
+    # Local import: published_agent_config imports the agents package while it loads.
+    from ucode.published_agent_config import opencode_family_model_hidden_by
+
+    # `start` is the requested model, already checked against the provider service.
+    selector = provider_model_selector(provider_models)
+    tool = settings.tool
+    path = opencode_family_model_hidden_by(tool, selector)
+    if path is not None:
+        raise RuntimeError(
+            f"{settings.display} can't use '{provider_models.start}' of '{provider_models.service}': it "
+            f"isn't on the list of allowed models in {path}. If that list is from another "
+            f"workspace, run `ug configure --agent {tool}` to update it. Otherwise ask your "
+            "administrator to add the model."
+        )
+    if model is None:
+        return tool_args, None
+    # A forwarded `--model` holds the provider's own id, which the agent would misread.
+    return with_model_arg(tool_args, selector), selector
+
+
+# The AI SDK package for each API a Model Provider Service's models are called on.
+# `@ai-sdk/openai` calls Responses, which providers don't serve open models on.
+_PROVIDER_API_PACKAGES = {
+    MESSAGES: "@ai-sdk/anthropic",
+    RESPONSES: "@ai-sdk/openai",
+    CHAT: "@ai-sdk/openai-compatible",
+}
+# The AI SDK package for each bucket of Databricks models.
+_DATABRICKS_BUCKET_PACKAGES = {
+    "anthropic": "@ai-sdk/anthropic",
+    "gemini": "@ai-sdk/google",
+    "oss": "@ai-sdk/openai",
+    "openai": "@ai-sdk/openai",
+    "grok": "@ai-sdk/openai",
+}
+
 # Looks up the `limit` entry (context and output) for a model id, or None when there is none.
 LimitsLookup = Callable[[str], dict[str, int] | None]
 
@@ -406,12 +490,29 @@ def render_overlay(
     *,
     user_agent: str,
     limits: Mapping[str, LimitsLookup],
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for the agent's config file.
 
     `user_agent` is the full header value. `limits` maps a provider bucket (`anthropic`,
     `gemini`, `oss`, `openai` or `grok`) to the lookup that supplies its models' `limit`; a bucket
-    that is not in the mapping gets none."""
+    that is not in the mapping gets none. `provider_models` replaces the Databricks models and URLs
+    with those of a Model Provider Service."""
+    if provider_models is not None:
+        opencode_models = provider_service_models(provider_models)
+        # `@ai-sdk/anthropic` wants the `/v1` the Messages base URL leaves out.
+        opencode_base_urls = {
+            bucket: provider_models.base_urls[api] + ("/v1" if api == MESSAGES else "")
+            for api, bucket in PROVIDER_SERVICE_API_BUCKETS.items()
+        }
+        npm_packages = {
+            bucket: _PROVIDER_API_PACKAGES[api]
+            for api, bucket in PROVIDER_SERVICE_API_BUCKETS.items()
+        }
+        # The limits are the Databricks route's caps, not a provider's.
+        limits = {}
+    else:
+        npm_packages = _DATABRICKS_BUCKET_PACKAGES
     auth_headers = {"Authorization": f"Bearer {token}"}
     # OpenCode sets its own `User-Agent` for every provider after the AI SDK merges headers,
     # which overrides the provider-level `headers`. Per-model `headers` are merged after that
@@ -424,6 +525,9 @@ def render_overlay(
     selector = workspace_headers(gateway_url) if gateway_url else {}
     auth_headers.update(selector)
     ua_header.update(selector)
+    if provider_models is not None:
+        auth_headers.update(provider_models.headers)
+        ua_header.update(provider_models.headers)
 
     anthropic_models = opencode_models.get("anthropic") or []
     gemini_models = opencode_models.get("gemini") or []
@@ -439,7 +543,7 @@ def render_overlay(
         # contains "claude", so each model opts out here. The setting is read from the per-model
         # `options`, not the provider `options`.
         providers["databricks-anthropic"] = {
-            "npm": "@ai-sdk/anthropic",
+            "npm": npm_packages["anthropic"],
             "options": {
                 "baseURL": opencode_base_urls["anthropic"],
                 "apiKey": token,
@@ -456,7 +560,7 @@ def render_overlay(
         keys.append(["provider", "databricks-anthropic"])
     if gemini_models:
         providers["databricks-google"] = {
-            "npm": "@ai-sdk/google",
+            "npm": npm_packages["gemini"],
             "options": {
                 "baseURL": opencode_base_urls["gemini"],
                 "apiKey": token,
@@ -467,7 +571,7 @@ def render_overlay(
         keys.append(["provider", "databricks-google"])
     if oss_models:
         providers["databricks-oss"] = {
-            "npm": "@ai-sdk/openai",
+            "npm": npm_packages["oss"],
             "options": {
                 "baseURL": opencode_base_urls["oss"],
                 "apiKey": token,
@@ -478,7 +582,7 @@ def render_overlay(
         keys.append(["provider", "databricks-oss"])
     if gpt_models:
         providers["databricks-openai"] = {
-            "npm": "@ai-sdk/openai",
+            "npm": npm_packages["openai"],
             "options": {
                 "baseURL": opencode_base_urls["openai"],
                 "apiKey": token,
@@ -489,7 +593,7 @@ def render_overlay(
         keys.append(["provider", "databricks-openai"])
     if grok_models:
         providers["databricks-grok"] = {
-            "npm": "@ai-sdk/openai",
+            "npm": npm_packages["grok"],
             "options": {
                 "baseURL": opencode_base_urls["oss"],
                 "apiKey": token,
@@ -505,6 +609,18 @@ def render_overlay(
     return overlay, keys
 
 
+class RenderOverlay(Protocol):
+    def __call__(
+        self,
+        model: str,
+        token: str,
+        opencode_base_urls: dict[str, str],
+        opencode_models: dict[str, list[str]],
+        *,
+        provider_models: ProviderModels | None = None,
+    ) -> tuple[dict, list[list[str]]]: ...
+
+
 def write_tool_config(
     settings: FamilySettings,
     state: dict,
@@ -514,10 +630,11 @@ def write_tool_config(
     config_path: Path,
     backup_path: Path,
     get_token: Callable[[str, str | None], str],
-    render_overlay: Callable[[str, str, dict, dict], tuple[dict, list[list[str]]]],
+    render_overlay: RenderOverlay,
     write_auth_plugin: Callable[[dict], None],
     save_state: Callable[[dict], None],
     build_base_urls: Callable[[str], dict],
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, str]:
     """Write the agent's config file and record it as managed. Returns the new state and token.
 
@@ -535,6 +652,7 @@ def write_tool_config(
         token,
         opencode_base_urls,
         state.get("opencode_models") or {},
+        provider_models=provider_models,
     )
     existing = read_jsonc_safe(config_path)
     write_auth_plugin(state)
