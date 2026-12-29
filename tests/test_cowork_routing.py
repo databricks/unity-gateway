@@ -2443,3 +2443,137 @@ def test_compaction_restores_the_startup_routing_note_within_claudes_context_cap
         {**session, "hook_event_name": "UserPromptSubmit", "prompt": "Fix it"}, configured
     )
     assert cowork_routing.ROUTING_CONTEXT not in prompt["hookSpecificOutput"]["additionalContext"]
+
+
+def _oversized_skill(tmp_path, monkeypatch):
+    skill = tmp_path / "oversized" / "smart-router-orchestrator"
+    (skill / "agents").mkdir(parents=True)
+    oversized = "# Orchestration\n\nSpawn ug-smart-router:worker.\n" + "Delegate it.\n" * 800
+    (skill / "SKILL.claude.md").write_text(oversized, encoding="utf-8")
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: skill)
+    return skill
+
+
+def _compacted_context(configured, plugin_root=None):
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    cowork_routing.hook_output(session, configured)
+    compacted = cowork_routing.hook_output(
+        {**session, "source": "compact"}, configured, plugin_root=plugin_root
+    )
+    return compacted["hookSpecificOutput"]["additionalContext"]
+
+
+def test_an_over_cap_workflow_reaches_cowork_as_a_pointer_to_its_skill(
+    configured, monkeypatch, tmp_path
+):
+    skill = _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    text = _compacted_context(configured, plugin)
+    assert len(text) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    # The VM loads the plugin's ug:-rewritten copy; it cannot read the host install path.
+    assert "Load the `ug:orchestrator-workflow` skill" in text
+    assert str(skill / "SKILL.claude.md") not in text
+    assert cowork_routing.ORCHESTRATOR_NOTE in text
+    assert orchestrator.CLAUDE_AGENT_DESCRIPTION in text
+    assert "Spawn ug:worker" not in text
+
+
+def test_plugin_ships_the_orchestrator_skill_with_cowork_role_names(
+    configured, monkeypatch, tmp_path
+):
+    _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    shipped = (plugin / "skills/orchestrator-workflow/SKILL.md").read_text(encoding="utf-8")
+    assert "Spawn ug:worker" in shipped
+    assert "ug-smart-router:" not in shipped
+
+
+def _hook_context(payload, plugin):
+    output = cowork_routing.run_hook(payload, plugin / cowork_routing.CONFIG_FILENAME, WORKSPACE)
+    return output["hookSpecificOutput"]["additionalContext"]
+
+
+def test_an_over_cap_cowork_hook_refreshes_the_stale_plugin_skill_it_points_at(
+    configured, monkeypatch, tmp_path
+):
+    # After an upgrade without a reconfigure, the copy from configure time no longer matches.
+    skill = _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    copy = plugin / "skills/orchestrator-workflow/SKILL.md"
+    copy.write_text("Spawn ug:old.\n", encoding="utf-8")
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    _hook_context(session, plugin)
+    text = _hook_context({**session, "source": "compact"}, plugin)
+    assert "Load the `ug:orchestrator-workflow` skill" in text
+    assert str(skill / "SKILL.claude.md") not in text
+    assert "Spawn ug:worker" in copy.read_text(encoding="utf-8")
+
+
+def test_a_missing_plugin_skill_is_written_for_the_next_session(
+    configured, monkeypatch, tmp_path, caplog
+):
+    # Skills are listed at session start, so this session cannot load a copy written now.
+    _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    (copy := plugin / "skills/orchestrator-workflow/SKILL.md").unlink()
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    _hook_context(session, plugin)
+    for _ in range(2):
+        text = _hook_context({**session, "source": "compact"}, plugin)
+        assert "Load the `ug:orchestrator-workflow` skill" not in text
+        assert "Spawn ug:worker" in text
+    assert "Spawn ug:worker" in copy.read_text(encoding="utf-8")
+    _hook_context(following := {**session, "session_id": "following"}, plugin)
+    assert "Load the `ug:orchestrator-workflow` skill" in _hook_context(
+        {**following, "source": "compact"}, plugin
+    )
+    # A skill directory that cannot be created logs once per session, not on every prompt.
+    copy.unlink()
+    copy.parent.rmdir()
+    copy.parent.write_text("not a directory", encoding="utf-8")
+    _hook_context(third := {**session, "session_id": "third"}, plugin)
+    with caplog.at_level("ERROR", logger=cowork_routing.__name__):
+        [_hook_context({**third, "source": "compact"}, plugin) for _ in range(2)]
+    assert len([r for r in caplog.records if r.name == cowork_routing.__name__]) == 1
+
+
+def test_an_unwritable_plugin_keeps_pointing_at_its_stale_skill(configured, monkeypatch, tmp_path):
+    # The MDM org plugin is root-owned, so the hook cannot refresh it.
+    _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    copy = plugin / "skills/orchestrator-workflow/SKILL.md"
+    copy.write_text("Spawn ug:old.\n", encoding="utf-8")
+    monkeypatch.setattr(cowork_routing.os, "access", lambda *args: False)
+    text = _compacted_context(configured, plugin)
+    assert "Load the `ug:orchestrator-workflow` skill" in text
+    assert copy.read_text(encoding="utf-8") == "Spawn ug:old.\n"
+
+
+def test_a_plugin_without_a_skill_it_cannot_write_gets_the_full_context(
+    configured, monkeypatch, tmp_path, caplog
+):
+    _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    plugin.write_text("not a directory", encoding="utf-8")
+    with caplog.at_level("ERROR", logger=cowork_routing.__name__):
+        text = _compacted_context(configured, plugin)
+    assert "Load the `ug:orchestrator-workflow` skill" not in text
+    assert "Spawn ug:worker" in text
+    assert cowork_routing.ORCHESTRATOR_NOTE in text
+    assert any(r.levelname == "ERROR" and r.name == cowork_routing.__name__ for r in caplog.records)
+
+
+def test_plugin_workflow_skill_cannot_trigger_on_its_own(configured, tmp_path):
+    # Every Cowork session lists plugin skills, including ones with routing off.
+    cowork_routing.write_plugin(tmp_path, configured, None)
+    shipped = (tmp_path / "skills/orchestrator-workflow/SKILL.md").read_text(encoding="utf-8")
+    frontmatter = shipped.split("---\n")[1]
+    assert "user-invocable: false" in frontmatter
+    assert "Use by default" not in frontmatter
+    # Users type /smart-router on|off; no other skill may share that prefix.
+    assert [p.name for p in (tmp_path / "skills").glob("smart-router*")] == ["smart-router"]

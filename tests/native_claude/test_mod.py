@@ -548,7 +548,6 @@ def test_savings_mod_resolves_the_starting_alias(native_binary, tmp_path, alias,
         native_binary,
         root,
         {
-            "ENABLE_SMART_ROUTING_SAVINGS": "1",
             "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
             **({f"ANTHROPIC_DEFAULT_{family}_MODEL": model} if family is not None else {}),
         },
@@ -636,7 +635,6 @@ def test_savings_mod_tracks_native_main_and_subagent_usage(native_binary, tmp_pa
             native_binary,
             root,
             {
-                "ENABLE_SMART_ROUTING_SAVINGS": "1",
                 "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL": child,
             },
@@ -695,7 +693,6 @@ def test_savings_baseline_uses_manual_model_before_first_prompt(native_binary, t
             native_binary,
             root,
             {
-                "ENABLE_SMART_ROUTING_SAVINGS": "1",
                 "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL": selected,
             },
@@ -728,7 +725,7 @@ def test_savings_clear_uses_a_new_native_session(native_binary, tmp_path):
         Session(
             native_binary,
             root,
-            {"ENABLE_SMART_ROUTING_SAVINGS": "1", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"},
+            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"},
             api=api,
             options=options,
         ) as session,
@@ -775,7 +772,6 @@ def test_savings_baseline_survives_routed_replay_and_later_model_change(
         "ENABLE_SMART_ROUTING_V2": "1",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0",
-        "ENABLE_SMART_ROUTING_SAVINGS": "1",
         "ANTHROPIC_DEFAULT_OPUS_MODEL": selected,
         "ANTHROPIC_DEFAULT_SONNET_MODEL": routed,
         "ANTHROPIC_DEFAULT_HAIKU_MODEL": later,
@@ -876,7 +872,6 @@ def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
         "ENABLE_SMART_ROUTING_V2": "0",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0",
-        "ENABLE_SMART_ROUTING_SAVINGS": "1",
         "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
     }
     controls = session_env.start_session(env)
@@ -907,7 +902,7 @@ def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
                 assert result.returncode == 0, result.stderr
                 saved_controls = json.loads(controls.read_text())
                 if action == "disable":
-                    assert saved_controls["ENABLE_SMART_ROUTING_SAVINGS"] == "0"
+                    assert saved_controls["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
                 else:
                     assert saved_controls == {}
                 assert session.send("Reply with done again.")["result"] == "done"
@@ -1173,14 +1168,27 @@ def test_default_model_reaches_the_gateway_request_body(
         assert switched_models == {"system.ai.claude-haiku-4-5"}
 
 
-@pytest.mark.parametrize("flag", [None, "", "0"])
-def test_disabled_savings_does_not_create_usage_file(native_binary, tmp_path, flag):
+@pytest.mark.parametrize("value", [None, "", "0"])
+def test_savings_does_not_record_when_routing_is_off(native_binary, tmp_path, value):
     root = tmp_path / "session"
     options = _savings_options(root)
-    env = {} if flag is None else {"ENABLE_SMART_ROUTING_SAVINGS": flag}
-    # Stale savings options must not enable the feature without an explicit flag.
-    with Session(native_binary, root, env, options=options) as session:
-        session.observe()
+    env = (
+        {}
+        if value is None
+        else {"ENABLE_SMART_ROUTING_V2": value, "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": value}
+    )
+    replies = [
+        {
+            "content": [{"type": "text", "text": "done"}],
+            "usage": {"input_tokens": 7, "output_tokens": 5},
+        }
+    ]
+    with (
+        messages_api(replies) as (api, requests),
+        Session(native_binary, root, env, api=api, options=options) as session,
+    ):
+        assert session.send("Reply with done.")["result"] == "done"
+    assert requests
     assert not Path(options["savings_usage_dir"]).exists()
 
 
@@ -1415,7 +1423,6 @@ print(reader.render({'session_id': 'reader-session'}), end='')
         tmp_path / "reader",
         {
             "UCODE_SESSION_ENV_FILE": str(controls),
-            "ENABLE_SMART_ROUTING_SAVINGS": "1",
             "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
         },
         route_command=[sys.executable, "-P", "-c", script],

@@ -38,7 +38,6 @@ from ucode.agents import LaunchOptions, claude
 from ucode.agents.desktop import cowork
 from ucode.constants import (
     AGENT_CLAUDE,
-    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
     SMART_ROUTING_ENV_KEYS,
@@ -1677,21 +1676,19 @@ class TestV2Launch:
         assert "main.bugbash.bedrock_mps.us.anthropic.claude-opus-5-5" in services
 
     @requires_pty
-    @pytest.mark.parametrize("savings_enabled", [False, True])
     @pytest.mark.parametrize(
         ("canonical_model", "shown_model"),
         [(None, "Claude Sonnet 5"), ("claude-sonnet-5", "claude-sonnet-5")],
         ids=["catalog-label", "canonical"],
     )
     def test_restores_model_captured_immediately_before_switch(
-        self, tmp_path, monkeypatch, savings_enabled, canonical_model, shown_model
+        self, tmp_path, monkeypatch, canonical_model, shown_model
     ):
         ucode_settings = tmp_path / "ucode-settings.json"
         user_settings = tmp_path / "settings.json"
         ucode_settings.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gw"}}))
         user_settings.write_text(json.dumps({"model": "opus", "theme": "dark"}))
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
-        monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1" if savings_enabled else "0")
         parent_estimate = '{"session_id":"parent-session","amount":"$99.00"}'
         monkeypatch.setenv("UCODE_CLAUDE_SAVINGS", parent_estimate)
         # The shell's model defaults would add its custom services to the priced list.
@@ -1752,36 +1749,31 @@ class TestV2Launch:
                 "options"
             ]
             assert mod_options["savings_statusline_receipt"] == (
-                str(controls.with_suffix(".savings-rendered.json")) if savings_enabled else ""
+                str(controls.with_suffix(".savings-rendered.json"))
             )
-            if savings_enabled:
-                cache = pricing.price_cache_path(generated.parent, "https://example.com?w=111")
-                assert cache != pricing.price_cache_path(
-                    generated.parent, "https://example.com?w=222"
-                )
-                assert mod_options["savings_pricer"][
-                    mod_options["savings_pricer"].index("--price-cache") + 1
-                ] == str(cache)
-                refresh_prices.assert_called_once_with(
-                    "https://example.com?w=111",
-                    "token",
-                    ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
-                    cache,
-                    file_writes=ANY,
-                    join_timeout=None,
-                    persistent_cache=ANY,
-                )
-                pricing.write_price_cache(
-                    cache, {"system.ai.claude-opus-4-8": pricing.ModelPrice(input=Decimal("5"))}
-                )
-                usage = Path(mod_options["savings_usage_dir"]) / "native-session.json"
-                assert usage.parent == savings.usage_directory(
-                    tmp_path, "https://example.com?w=111"
-                )
-                usage.parent.mkdir(parents=True)
-                # The native process is the launch boundary; its saved totals must outlive it.
-                usage.write_text('{"version":2,"entries":[]}')
-                captured["usage"] = usage
+            cache = pricing.price_cache_path(generated.parent, "https://example.com?w=111")
+            assert cache != pricing.price_cache_path(generated.parent, "https://example.com?w=222")
+            assert mod_options["savings_pricer"][
+                mod_options["savings_pricer"].index("--price-cache") + 1
+            ] == str(cache)
+            refresh_prices.assert_called_once_with(
+                "https://example.com?w=111",
+                "token",
+                ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
+                cache,
+                file_writes=ANY,
+                join_timeout=None,
+                persistent_cache=ANY,
+            )
+            pricing.write_price_cache(
+                cache, {"system.ai.claude-opus-4-8": pricing.ModelPrice(input=Decimal("5"))}
+            )
+            usage = Path(mod_options["savings_usage_dir"]) / "native-session.json"
+            assert usage.parent == savings.usage_directory(tmp_path, "https://example.com?w=111")
+            usage.parent.mkdir(parents=True)
+            # The native process is the launch boundary; its saved totals must outlive it.
+            usage.write_text('{"version":2,"entries":[]}')
+            captured["usage"] = usage
             # A user-selected model before the first prompt becomes the value to restore.
             user_settings.write_text(json.dumps({"model": "haiku", "theme": "dark"}))
             kwargs["prepare_model_switch"]("system.ai.claude-sonnet-5")
@@ -1811,10 +1803,7 @@ class TestV2Launch:
         assert exc.value.code == 0
         assert os.environ["UCODE_CLAUDE_SAVINGS"] == parent_estimate
         assert not captured["launch_dir"].exists()
-        if savings_enabled:
-            assert json.loads(captured["usage"].read_text()) == {"version": 2, "entries": []}
-        else:
-            refresh_prices.assert_not_called()
+        assert json.loads(captured["usage"].read_text()) == {"version": 2, "entries": []}
         assert captured["argv"][captured["argv"].index("--model") + 1] == "opus"
         assert captured["argv"][-1] == "--debug"
         assert captured["routed_model"] == claude_pty.FirstPromptRoute(
@@ -1861,7 +1850,7 @@ class TestV2Launch:
         pricer = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
             "savings_pricer"
         ]
-        assert ("--baseline-session-start" in pricer) is savings_enabled
+        assert "--baseline-session-start" in pricer
         assert "modelPicker" not in captured["settings"]
         assert captured["restored_during_run"] == {
             "model": "haiku",
@@ -2078,7 +2067,18 @@ class TestV2Launch:
         assert plugin_config == {
             "options": {
                 **captured["launch_options"],
-                **v2.CLAUDE_SAVINGS_OPTION_DEFAULTS,
+                "savings_pricer": savings.pricer_argv(
+                    python=sys.executable,
+                    price_cache=pricing.price_cache_path(
+                        captured["settings_path"].parent, "https://example.com"
+                    ),
+                    baseline_session_start=False,
+                ),
+                "savings_usage_dir": str(savings.usage_directory(tmp_path, "https://example.com")),
+                "savings_statusline_receipt": str(
+                    v2.claude_statusline.receipt_path(Path(settings["env"][v2.SESSION_ENV_VAR]))
+                ),
+                "savings_publication_ttl_ms": v2.claude_statusline.PUBLICATION_TTL_MS,
                 "logsCommand": ["/bin/ug", "smart-router-logs"],
                 "routeCommand": route_argv,
                 **validate_command,
@@ -6854,7 +6854,6 @@ _PARITY_ROUTER = {
         for state, kind in _PARITY["states"].items()
         for outcome in _PARITY["outcomes"]
         for with_id in (True, False)
-        # An unguarded mod drops a pick it cannot record, so only its own table half covers that row.
         if with_id or kind == "guarded"
     ],
 )
@@ -6871,7 +6870,6 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
         "file_unreadable": lambda: controls.write_text("{not json"),
         "file_missing": controls.unlink,
         "read_throws": lambda: (controls.unlink(), controls.mkdir()),
-        # The hook reads a stalled file once the mod gives up on it, and a transiently failed one again.
         **dict.fromkeys(("on", "read_stalls", "read_transient"), lambda: None),
     }
     setups[state]()  # A fixture state without a setup here raises KeyError.
@@ -6932,7 +6930,10 @@ def test_guard_without_the_revision_record(monkeypatch, tmp_path, unreadable, ou
     out = _revision_route({**spawn, "_guarded": True}, available_models=models, audit_decision=True)
     assert {"empty_catalog": "routing_skip", "http_503": "deny"}.get(outcome, "model") in out
     rows = [row["rationale"] for row in session_log.read_decisions("claude", "lost")]
-    assert outcome != "http_503" or rows == [v2._NO_PICK_MARKER]
+    assert rows == {"empty_catalog": [], "http_503": [v2._NO_PICK_MARKER]}.get(outcome, ["picked"])
+    if outcome == "http_503":
+        session_env.disable_session_routing()
+        assert _revision_route({**spawn, "_guarded": True}) == {"routing_skip": "router_miss"}
 
 
 def test_locked_controls_are_read_again_before_the_spawn_is_left_unguarded(monkeypatch, tmp_path):
@@ -6996,7 +6997,6 @@ def test_subagent_start_after_a_denial_reconciles_the_real_pick(monkeypatch, tmp
     spawn = {"session_id": "s1", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
     assert "deny" in _revision_route(spawn, audit_decision=True)
     assert _revision_route(spawn, audit_decision=True)["model"] == "model"
-    # Claude may not report the child's model, so reconciliation falls back to a pending row.
     record = v2.claude_routing.record_subagent_start({"session_id": "s1", "agent_id": "child"})
     assert record["router_model"] == "model" and record["requested_model"] == "model"
 
@@ -7090,20 +7090,6 @@ def test_revision_empty_catalog_lookup_timeout_denies(monkeypatch, tmp_path, hoo
     assert result == (orchestrator.deny_output(reason) if hook_output else {"deny": reason})
     rows = session_log.read_decisions("claude", "late")
     assert [row["rationale"] for row in rows] == [v2._NO_ANSWER_MARKER]
-
-
-def test_revision_empty_catalog_preserves_existing_pinned_pick(monkeypatch, tmp_path):
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    monkeypatch.setattr(
-        orchestrator,
-        "pinned_pick",
-        lambda *_args, **_kwargs: routing.RoutingDecision(model="pinned"),
-    )
-    result = _revision_route(
-        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}}, available_models=[]
-    )
-    assert result is not None
-    assert result["model"] == "pinned"
 
 
 @pytest.mark.parametrize("hook_output", [False, True])
@@ -7291,8 +7277,8 @@ def test_revision_audit_deadline_controls_pick(monkeypatch, tmp_path, slow):
     rows = session_log.read_decisions("claude", "audit")
     assert result is not None and result["model"] == "model"
     assert len(records) == 1 and records[0]["requested_model"] == "model"
-    assert "discarded" not in records[0]["rationale"]
-    assert len(rows) == 1 and "discarded" not in rows[0]["rationale"]
+    assert not records[0]["rationale"].startswith(v2._DISCARDED_MARKER)
+    assert len(rows) == 1 and not rows[0]["rationale"].startswith(v2._DISCARDED_MARKER)
 
 
 def test_revision_unaudited_on_time_pick_survives_a_late_return(monkeypatch, tmp_path):

@@ -50,7 +50,6 @@ from ucode.constants import (
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
-    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
     LOOPBACK_HOST,
@@ -510,19 +509,11 @@ def _claude_mod_launch_options(
     }
 
 
-def savings_enabled(env: Mapping[str, str] | None = None, *, agent: str = AGENT_CLAUDE) -> bool:
-    """Whether a routed launch explicitly enables the savings feature."""
-    source = resolve_environment(env, agent=agent)
-    return source.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "1"
-
-
 def _claude_savings_launch_options(
     usage_dir: Path, *, price_cache: Path, baseline_session_start: bool
 ) -> dict[str, str | int | list[str]]:
-    """The pricer and durable session directory for the opt-in usage report."""
+    """The pricer and durable session directory for the usage report."""
     options = dict(CLAUDE_SAVINGS_OPTION_DEFAULTS)
-    if not savings_enabled():
-        return options
     options["savings_pricer"] = savings.pricer_argv(
         python=sys.executable,
         price_cache=price_cache,
@@ -901,7 +892,7 @@ def _start_savings_price_refresh(
 def _codex_session_files(controls: Path, file_writes: SessionFileWrites):
     """Retire session writers before removing launch controls and temporary catalogs.
 
-    These files also belong to savings-off launches; durable usage is stored elsewhere.
+    Durable usage is stored elsewhere.
     """
     try:
         yield
@@ -921,15 +912,12 @@ def _codex_savings_launch(
     file_writes: SessionFileWrites,
     prompt_route_launch: bool,
 ):
-    """Prepare rates for orchestration and optional native savings accounting.
+    """Prepare rates for orchestration and native savings accounting.
 
     The caller passes the launch's rate-wait gate verdict.
     """
-    show_savings = savings_enabled(agent=AGENT_CODEX)
     orchestration_enabled = orchestrator.feature_enabled(agent=AGENT_CODEX)
-    if not (show_savings or orchestration_enabled) or (
-        not interactive and not orchestration_enabled
-    ):
+    if not interactive and not orchestration_enabled:
         yield
         return
     workspace = state_workspace_key(state) or state["workspace"]
@@ -940,7 +928,7 @@ def _codex_savings_launch(
     try:
         if not interactive:
             price_cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if interactive and show_savings:
+        if interactive:
             (controls.parent / "savings-spawns").mkdir(exist_ok=True)
             config_io.atomic_write_json(
                 codex_savings.config_path(controls),
@@ -1494,6 +1482,7 @@ def _route_claude_subagent(
 
     accepted = False
     fail_closed = _spawn_fails_closed(payload)
+    guarded = payload.get("_guarded") is True
     settled: list[str | None] = []
 
     def router_missed() -> bool:
@@ -1638,7 +1627,10 @@ def _route_claude_subagent(
     )
     routing_ms = round((time.monotonic() - started) * 1000)
 
-    if route is None and (router_missed() or (fail_closed and routing_attempted and not answered)):
+    fail_closed_miss = route is None and (
+        router_missed() or (fail_closed and routing_attempted and not answered)
+    )
+    if fail_closed_miss:
         audit_unselected(routing_ms)
         return complete(_refusal(failure_reason(), hook_output), refusal=True)
     if route is None and routing_attempted and not answered:
@@ -1679,7 +1671,6 @@ def _route_claude_subagent(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
         if fail_closed:
-            # Both output formats deny a failed spawn; only the mod names an intentional skip.
             reason = routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool)
             if reason is None:
                 audit_unselected(routing_ms)
@@ -1687,7 +1678,7 @@ def _route_claude_subagent(
             if not hook_output:
                 note_mod_attempt(payload)
                 return {"routing_skip": reason}
-        return complete(None)
+        return complete({"routing_skip": "router_miss"} if guarded and not hook_output else None)
     decline = (
         None
         if explorer_root_fallback
@@ -2131,7 +2122,6 @@ def launch_claude(
     env[ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR] = (
         "1" if orchestrator.feature_enabled(agent=AGENT_CLAUDE) else "0"
     )
-    env[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] = "1" if savings_enabled() else "0"
     # The mod's routing command inherits Claude's settings env, not ug's process
     # env, so the preset's policy version must ride along for the hook to see it.
     env[ROUTER_POLICIES_VERSION_ENV_VAR] = routing.configured_policy_version()
@@ -2334,41 +2324,39 @@ def launch_claude(
             else:
                 env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = ""
                 env[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = ""
-            if savings_enabled() or orchestrator.feature_enabled(agent=AGENT_CLAUDE):
-                if savings_enabled():
-                    mod_options["savings_statusline_receipt"] = str(
-                        claude_statusline.receipt_path(session_path)
-                    )
-                model_services = _savings_model_services(
-                    [
-                        *model_ids,
-                        launch_model,
-                        start_model,
-                        explicit_model_arg_value(remaining),
-                        default_model,
-                        orchestrator_root_model,
-                    ],
-                    {**settings, "env": effective_model_env},
-                )
-                # A per-prompt-routed launch prices its first turn, so it waits
-                # for missing rates.
-                claude_workspace = state_workspace_key(state) or workspace
-                claude_plan = _prepare_launch_price_refresh(
-                    AGENT_CLAUDE,
-                    claude_workspace,
-                    model_services,
-                    price_cache,
-                    prompt_route_launch=prompt_route.rate_wait,
-                )
-                _start_savings_price_refresh(
-                    claude_workspace,
-                    token,
-                    model_services,
-                    price_cache,
-                    file_writes=file_writes,
-                    join_timeout=claude_plan.join_timeout,
-                    persistent_cache=claude_plan.persistent_cache,
-                )
+            mod_options["savings_statusline_receipt"] = str(
+                claude_statusline.receipt_path(session_path)
+            )
+            model_services = _savings_model_services(
+                [
+                    *model_ids,
+                    launch_model,
+                    start_model,
+                    explicit_model_arg_value(remaining),
+                    default_model,
+                    orchestrator_root_model,
+                ],
+                {**settings, "env": effective_model_env},
+            )
+            # A per-prompt-routed launch prices its first turn, so it waits
+            # for missing rates.
+            claude_workspace = state_workspace_key(state) or workspace
+            claude_plan = _prepare_launch_price_refresh(
+                AGENT_CLAUDE,
+                claude_workspace,
+                model_services,
+                price_cache,
+                prompt_route_launch=prompt_route.rate_wait,
+            )
+            _start_savings_price_refresh(
+                claude_workspace,
+                token,
+                model_services,
+                price_cache,
+                file_writes=file_writes,
+                join_timeout=claude_plan.join_timeout,
+                persistent_cache=claude_plan.persistent_cache,
+            )
             try:
                 if relayed:
                     # The normal dry-run writer prints settings, which may contain OAuth.
