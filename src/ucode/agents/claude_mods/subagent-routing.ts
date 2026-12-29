@@ -661,7 +661,9 @@ function classifyRoute(parsed: any, late: boolean, warning: boolean, guarded: bo
   const usable = typeof parsed?.model === 'string' && Boolean(parsed.model) && typeof parsed.rationale === 'string'
   if (typeof parsed?.routing_skip === 'string' && parsed.routing_skip) return 'discard'
   if (routerRefusal) return 'keep'
-  if (guarded && (late || parsed === undefined || (warning && !usable))) return 'deny'
+  // An empty reply is no refusal: the hook answers a gated failure with its own denial, and an
+  // empty reply also means the hook never routed (its controls read OFF), so only a late or warned reply denies.
+  if (guarded && (late || (warning && !usable))) return 'deny'
   if (late) return 'discard'
   return 'keep'
 }
