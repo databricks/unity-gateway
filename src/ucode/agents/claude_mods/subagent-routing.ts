@@ -622,11 +622,14 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
 const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
   [input.effort, input.reasoning_effort].some(value => typeof value === 'string' && Boolean(value.trim()))
 
+// An encrypted (Fernet) message carries no assignment the router can judge, so it is never guarded.
+const isEncryptedPayload = (text: string): boolean => /^gAAAAA[A-Za-z0-9_-]+={0,2}$/.test(text)
+
 function failsClosedOnRouteError(input: Record<string, unknown>): boolean {
   return !isForkOrResume(input)
     && !(typeof input.model === 'string' && input.model.trim() && input.model.trim().toLowerCase() !== 'inherit')
     && ['prompt', 'description', 'message'].some(key =>
-      typeof input[key] === 'string' && input[key].trim() && !/^gAAAAA[A-Za-z0-9_-]+={0,2}$/.test(input[key]))
+      typeof input[key] === 'string' && input[key].trim() && !isEncryptedPayload(input[key]))
 }
 
 function routeFailureReason(input: Record<string, unknown>): string {

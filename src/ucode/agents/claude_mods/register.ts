@@ -851,7 +851,15 @@ export function streamRouteIo($: any) {
     }),
     routingEnabled: async () => isRoutingEnabled(await environment()),
     sessionRoutingEnabled: () => sessionRoutingEnabled({
-      controls: () => readSessionControls($),
+      controls: () => readSessionControls({
+        env: {get: (name: string) => {
+          if (name === 'UCODE_SESSION_ENV_FILE') return $.env.get('UCODE_SESSION_ENV_FILE');
+          if (name === 'UCODE_SESSION_CONTROLS_DIR') return $.env.get('UCODE_SESSION_CONTROLS_DIR');
+          throw new Error('Unsupported session control environment key');
+        }},
+        fs: {read: (path: string) => $.fs.read(path)},
+        session: {id: () => $.session.id()},
+      } as EngineInterface),
       environment,
     }),
     process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
