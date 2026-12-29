@@ -43,11 +43,43 @@ export function withEntrypoint(headers: string | undefined, interactive: boolean
   return lines.join(headers.includes('\r\n') ? '\r\n' : '\n');
 }
 
-async function applyEntrypoint($: EngineInterface, interactive: boolean | undefined, version: string | undefined): Promise<void> {
+// Published configurations run this policy mod without the per-launch header mod.
+// Only fill attribution fields in an existing managed gateway header.
+function withLaunchTags(headers: string, extras: string | undefined): string {
+  if (!extras) return headers;
+  try {
+    const launch = JSON.parse(extras);
+    if (typeof launch?.isaac_launch_id !== 'string' || !launch.isaac_launch_id.trim()) return headers;
+    return headers.replace(/^(Databricks-Ai-Gateway-Request-Tags:[ \t]*)([^\r\n]*)/im, (line, prefix, value) => {
+      const tags = JSON.parse(value);
+      if (!tags || typeof tags !== 'object' || Array.isArray(tags) ||
+          Object.values(tags).some(v => typeof v !== 'string')) return line;
+      let changed = false;
+      for (const key of ['isaac_launch_id', 'isaac_session_template', 'omnigent_origin', 'omnigent_scheduled_task_id']) {
+        if (!(key in tags) && typeof launch[key] === 'string') {
+          tags[key] = launch[key];
+          changed = true;
+        }
+      }
+      if (tags.source === 'isaac-cli' && launch.source === 'isaac-omni') {
+        tags.source = launch.source;
+        changed = true;
+      }
+      return changed ? prefix + JSON.stringify(tags) : line;
+    });
+  } catch {
+    return headers;
+  }
+}
+
+async function applyAttribution($: EngineInterface, interactive: boolean | undefined, version: string | undefined): Promise<void> {
   try {
     const headers = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
-    const tagged = withEntrypoint(headers, interactive, version);
-    if (tagged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged);
+    if (!headers) return;
+    const base = withEntrypoint(headers, interactive, version) ?? headers;
+    const extras = await $.env.get('ISAAC_REQUEST_TAG_EXTRAS').catch(() => undefined);
+    const tagged = withLaunchTags(base, extras);
+    if (tagged !== headers) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged);
   } catch {
     // Attribution is best-effort; never block the recipe or the turn.
   }
@@ -278,7 +310,7 @@ export function register(on: On): void {
     } catch {
       runningVersion = undefined;
     }
-    await applyEntrypoint($, interactive, runningVersion);
+    await applyAttribution($, interactive, runningVersion);
     await applyForRoute($, {legacyWire: !supportsDispatch(runningVersion), ownership});
     return next(e);
   });
@@ -297,7 +329,7 @@ export function register(on: On): void {
       return acquired;
     };
     try {
-      await applyEntrypoint($, interactive, runningVersion);
+      await applyAttribution($, interactive, runningVersion);
       const options = {model: e.model, enterRoute: legacyWire ? undefined : enterRoute, legacyWire, readSettings, warning, ownership};
       if (!e.agentId) currentMainTurn = e.turnId;
       if (await isCowork($)) {
