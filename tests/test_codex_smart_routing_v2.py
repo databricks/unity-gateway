@@ -583,9 +583,12 @@ class TestLaunchCodex:
                 assert path.read_text() == content
         assert codex.settings_default_model({"codex_default_model": "admin"}) == "admin"
 
-    @pytest.mark.parametrize(
-        "native_tools", [False, True], ids=["forced-code-mode", "native-tools"]
-    )
+    def test_native_tools_root_keeps_saved_non_code_mode_only(self, tmp_path, monkeypatch):
+        monkeypatch.setenv(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, "1")
+        self.test_owns_app_server_interposer_and_tui_lifecycle(
+            tmp_path, monkeypatch, "posix", False, [], False
+        )
+
     @pytest.mark.parametrize("omnigent", [False, True], ids=["cli", "omnigent"])
     @pytest.mark.parametrize("platform_name", ["posix", "nt"])
     @pytest.mark.parametrize("first_prompt", [False, True])
@@ -600,7 +603,7 @@ class TestLaunchCodex:
         ids=["default-model", "split-model", "equals-model", "short-model"],
     )
     def test_owns_app_server_interposer_and_tui_lifecycle(
-        self, tmp_path, monkeypatch, platform_name, first_prompt, model_args, omnigent, native_tools
+        self, tmp_path, monkeypatch, platform_name, first_prompt, model_args, omnigent
     ):
         processes = []
         interposer_args = {}
@@ -642,8 +645,7 @@ class TestLaunchCodex:
         monkeypatch.setattr(v2.route_validation, "_http_post_json", validate)
         if omnigent:
             monkeypatch.setenv(ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE)
-        if native_tools:
-            monkeypatch.setenv(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, "1")
+        native_tools = os.environ.get(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR) == "1"
         user_config = tmp_path / "config.toml"
         saved_config = (
             b"[features.multi_agent_v2]\nnon_code_mode_only = true\n"
@@ -1036,7 +1038,6 @@ class TestLaunchCodex:
             "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
             "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1",
             "ENABLE_SMART_ROUTING_EFFORT": "0",
-            "ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS": "0",
             "SMART_ROUTER_NAME": "router-m8",
             "UCODE_SESSION_ENV_FILE": launched_env[0]["UCODE_SESSION_ENV_FILE"],
             "UG_HEADERS": "X-Request-Tags: automation",

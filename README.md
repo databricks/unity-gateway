@@ -950,10 +950,13 @@ For a routed launch, UG's `-c` overrides take precedence over saved values for
 `features.multi_agent_v2.root_agent_usage_hint_text`, and
 `features.multi_agent_v2.subagent_usage_hint_text` (set to UG's collaboration guidance).
 Custom values for these fields do not apply during that session. UG also sets
-`multi_agent_tools_in_code_mode` to `true` on every entry of the session's model catalog.
-`ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS=1` (default `0` in every preset) skips both
-forced values, so the routed root keeps the catalog's own code-mode metadata and native tools,
-and a managed catalog that disables code mode no longer blocks routing. The saved config
+`multi_agent_tools_in_code_mode` to `true` on every entry of a UG-generated session catalog;
+a managed catalog is used unchanged, and one with an entry set to `false` blocks routing.
+`ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS=1` keeps native code mode for the routed root: the
+saved `non_code_mode_only` applies, UG-generated catalog entries keep their own
+`multi_agent_tools_in_code_mode`, and that managed catalog no longer blocks routing. The hint
+texts stay forced. No preset sets the flag, so an exported value applies with or without a
+version selector, and routed environments omit it otherwise. The saved config
 files are unchanged, as are native delegation-mode controls. Requests use the
 configured Databricks provider directly. Routed terminal launches, including fresh positional
 prompts, retain the app-server interposer for native session controls, current user-instruction
