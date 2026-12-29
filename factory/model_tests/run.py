@@ -713,7 +713,9 @@ class Runner:
         """Like ``direct_call``, for one API of a provider service, with the HTTP status."""
         ending, answer_field = APIS[api]
         # The harness's own request if it has one; the other two files cover every API.
-        shared = [json.loads((SPECS / f"{name}.json").read_text()) for name in EXAMPLES]
+        shared = [
+            json.loads((SPECS / f"{name}.json").read_text(encoding="utf-8")) for name in EXAMPLES
+        ]
         own = next(
             one
             for spec in (self.spec, *shared)
@@ -777,7 +779,7 @@ class Runner:
         return ""
 
     def api_not_served(self, external: External, row: dict) -> bool:
-        """Whether the gateway refused the harness's API for a model that has another one."""
+        """Whether the gateway refused the harness's API for a model that answers on its own."""
         if row["api"] in (None, external.api):
             return False
         from ucode.databricks import tool_supports_provider_type
@@ -785,9 +787,13 @@ class Runner:
         provider_type = UG_PROVIDER_TYPES.get(external.provider, external.provider)
         if not tool_supports_provider_type(self.harness, provider_type):
             return False  # ug refuses it too, before any model request, and says why.
-        first = next(one for one in row["direct_checks"] if one["api"] == row["api"])
-        status = first["http_status"]
-        return not first["ok"] and (status == 200 or 400 <= status < 500 and status != 429)
+        checks = {one["api"]: one for one in row["direct_checks"]}
+        harness_api, own = checks[row["api"]], checks.get(external.api)
+        if harness_api["ok"] or not (own and own["ok"]):
+            return False
+        # Access, timeout and rate-limit errors say nothing about the API, so the harness tries.
+        status = harness_api["http_status"]
+        return status == 200 or 400 <= status < 500 and status not in (401, 403, 408, 429)
 
     def direct_route(self, model: str) -> str:
         """Which `direct` request fits the model, for an agent that uses several APIs."""

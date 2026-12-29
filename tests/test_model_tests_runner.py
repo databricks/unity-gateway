@@ -1158,8 +1158,12 @@ def test_an_external_model_is_launched_through_its_provider(listed, monkeypatch,
 def test_ugs_refusal_of_a_provider_is_quoted_and_not_retried(
     listed, monkeypatch, tmp_path, harness, refusal
 ):
+    def reply(path):
+        # A refused API alone would skip the harness; ug's own refusal must still be shown.
+        return (400, "no") if path.endswith("/messages") else answer_by_path(path)
+
     row, launches, _ = external_result(
-        monkeypatch, tmp_path, harness, LUNA, (1, "", f"ERROR {refusal}"), answer_by_path
+        monkeypatch, tmp_path, harness, LUNA, (1, "", f"ERROR {refusal}"), reply
     )
 
     assert row["status"] == "NOT SUPPORTED" and row["suspected_layer"] == "ug"
@@ -1256,7 +1260,7 @@ def test_a_harness_is_not_started_on_an_api_the_gateway_refuses(
     assert row["checks"]["prompt"] == "NOT RUN" and not launches
 
 
-@pytest.mark.parametrize("status", [0, 429, 503])
+@pytest.mark.parametrize("status", [0, 401, 403, 408, 429, 503])
 def test_a_passing_error_on_the_direct_check_still_starts_the_harness(
     listed, monkeypatch, tmp_path, status
 ):
@@ -1268,6 +1272,17 @@ def test_a_passing_error_on_the_direct_check_still_starts_the_harness(
     )
 
     assert launches
+
+
+def test_a_model_that_refuses_its_own_api_too_is_tried_by_the_harness(
+    listed, monkeypatch, tmp_path
+):
+    row, launches, _ = external_result(
+        monkeypatch, tmp_path, "codex", GLM, (1, "", "it broke"), lambda path: (400, "no")
+    )
+
+    assert [one["ok"] for one in row["direct_checks"]] == [False, False]
+    assert launches and row["status"] == "FAIL"
 
 
 def test_a_gemini_model_is_named_in_the_path_of_its_direct_request(listed, monkeypatch, tmp_path):
@@ -1509,11 +1524,11 @@ def test_only_listed_external_names_are_published(listed):
 
 
 def test_a_providers_aws_role_and_account_are_not_published(listed):
-    text = "User: arn:aws:sts::123456789012:assumed-role/some-role/me in 123456789012 can't use zai.glm-5"
+    text = "User: arn:aws:iam::123456789012:role/ciRole in 123456789012 can't use zai.glm-5"
 
     shown = run.scrub_external(text, WORKSPACE, TOKEN, PUBLIC)
 
-    assert "123456789012" not in shown and "some-role" not in shown
+    assert "123456789012" not in shown and "ciRole" not in shown and "<arn>" in shown
     assert shown.endswith("can't use zai.glm-5")
 
 
