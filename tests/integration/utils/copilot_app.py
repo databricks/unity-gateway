@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .evidence import agent_sessions
 from .harness import process_group_options
-from .macos_app import AX_CLIENT_SOURCE, OSASCRIPT
+from .macos_app import AX_CLIENT_SOURCE, OSASCRIPT, ax_diagnostics, ci_metadata
 from .windows_app import UIA_CLIENT, WindowsUIAProcess
 
 LATEST_RELEASE_API = "https://api.github.com/repos/github/app/releases/latest"
@@ -490,8 +490,19 @@ class AppDesktop:
             self.session.record("copilot-app-actions.json", self.actions)
             self.session.record("copilot-app-versions.json", self.versions)
         finally:
-            self._record_lifecycle(kind)
-            self._stop()
+            if self.platform == "darwin":
+                with contextlib.suppress(Exception):
+                    self._observe(
+                        "before_cleanup",
+                        processes=[
+                            {"pid": proc.pid, "returncode": proc.poll()}
+                            for proc in self.launched[-16:]
+                        ],
+                    )
+            try:
+                self._stop()
+            finally:
+                self._record_lifecycle(kind)
 
     def _observe(self, event: str, **fields) -> None:
         if self.platform == "darwin":
@@ -511,24 +522,7 @@ class AppDesktop:
         # Diagnostics must not replace the original test failure or capture app labels.
         with contextlib.suppress(Exception):
             self._observe("exit", error_type=error_type.__name__ if error_type else None)
-            ci = {
-                key: os.environ.get(key, "")[:160] or None
-                for key in (
-                    "GITHUB_RUN_ID",
-                    "GITHUB_RUN_ATTEMPT",
-                    "GITHUB_REPOSITORY",
-                    "GITHUB_JOB",
-                    "GITHUB_SHA",
-                )
-            }
-            ci["run_url"] = (
-                f"https://github.com/{ci['GITHUB_REPOSITORY']}/actions/runs/"
-                f"{ci['GITHUB_RUN_ID']}/attempts/{ci['GITHUB_RUN_ATTEMPT']}"
-                if all(
-                    ci[key] for key in ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
-                )
-                else None
-            )
+            ci = ci_metadata()
             self.session.record(
                 "copilot-app-lifecycle.json",
                 {
@@ -547,27 +541,8 @@ class AppDesktop:
 
     def _observe_mac_tree(self, started, pid, result, error_type) -> None:
         with contextlib.suppress(Exception):
-            keys = (
-                "ax_trusted",
-                "running_application",
-                "active",
-                "hidden",
-                "finished_launching",
-                "windowserver_windows",
-                "windowserver_onscreen_windows",
-            )
-            metadata = dict.fromkeys(keys)
+            metadata = ax_diagnostics(result)
             stderr = result.stderr if result is not None else ""
-            for line in stderr.splitlines():
-                if line.startswith("AX diagnostics: ") and len(line) < 2048:
-                    try:
-                        raw = json.loads(line.removeprefix("AX diagnostics: "))
-                        for key in keys:
-                            value = raw.get(key)
-                            if value is None or type(value) in (bool, int):
-                                metadata[key] = value
-                    except (ValueError, AttributeError):
-                        metadata["metadata_invalid"] = True
             self._observe(
                 "tree",
                 pid=pid,

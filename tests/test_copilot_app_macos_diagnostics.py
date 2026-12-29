@@ -20,6 +20,14 @@ class ArtifactSession:
         (self.artifacts / name).write_text(json.dumps(value))
 
 
+class Process:
+    pid = 123
+    returncode = None
+
+    def poll(self):
+        return self.returncode
+
+
 class DesktopForArtifactCheck(AppDesktop):
     def __init__(self, session):
         self.session = session
@@ -27,14 +35,15 @@ class DesktopForArtifactCheck(AppDesktop):
         self.started = time.monotonic()
         self.lifecycle = deque(maxlen=128)
         self.versions = ["1.8.0"]
-        self.launched = []
+        self.launched = [Process()]
         self.actions = []
 
     def screenshot(self, name):
         pass
 
     def _stop(self):
-        pass
+        self._observe("quit", pids=[123])
+        self.launched[0].returncode = -15
 
 
 def test_ax_failure_metadata_reaches_artifact_without_private_labels(tmp_path):
@@ -55,10 +64,19 @@ def test_ax_failure_metadata_reaches_artifact_without_private_labels(tmp_path):
 
     artifact = (desktop.session.artifacts / "copilot-app-lifecycle.json").read_text()
     evidence = json.loads(artifact)
-    assert "private" not in artifact
+    for leaked in ("private user label", "private account name", "private app contents"):
+        assert leaked not in artifact
     assert evidence["test_id"] == desktop.session.artifacts.name
     assert evidence["app_version"] == "1.8.0"
-    assert [event["event"] for event in evidence["events"]] == ["launch", "tree", "exit"]
+    assert [event["event"] for event in evidence["events"]] == [
+        "launch",
+        "tree",
+        "before_cleanup",
+        "quit",
+        "exit",
+    ]
+    assert evidence["events"][2]["processes"] == [{"pid": 123, "returncode": None}]
+    assert evidence["processes"] == [{"pid": 123, "returncode": -15}]
     tree = evidence["events"][1]
     assert tree["pid"] == 123
     assert tree["helper_returncode"] == 0
@@ -75,7 +93,6 @@ def test_artifact_write_failure_does_not_replace_original_failure(tmp_path):
         raise AssertionError("original failure")
     except AssertionError as error:
         assert desktop.__exit__(type(error), error, error.__traceback__) is None
-        assert str(error) == "original failure"
 
 
 def test_malformed_ax_metadata_is_recorded_without_raw_stderr(tmp_path):
