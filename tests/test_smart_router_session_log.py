@@ -376,6 +376,12 @@ def test_render_detail_shows_a_denial_with_no_selected_model():
     # A row written before the `unselected` marker existed still renders as a denial.
     unmarked = {**denied, "unselected": None}
     assert session_log.render_detail(unmarked) == "denied: no model selected (short reason)"
+    # The stored no-pick marker is already parenthesized, so the view prints it once.
+    marker = {**denied, "rationale": "(denied: router returned no usable pick)"}
+    assert (
+        session_log.render_detail(marker)
+        == "denied: no model selected (denied: router returned no usable pick)"
+    )
 
 
 def test_marked_denial_rows_are_listed_as_denied():

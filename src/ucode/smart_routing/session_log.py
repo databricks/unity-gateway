@@ -631,13 +631,25 @@ def _labeled(label: str, value: str) -> list[str]:
     ) or [label]
 
 
+def _unwrap_parens(text: str) -> str:
+    """Drop one pair of parentheses that encloses all of `text`, such as the no-pick marker."""
+    if not (text.startswith("(") and text.endswith(")")):
+        return text
+    depth = 0
+    for char in text[1:-1]:
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            return text
+    return text[1:-1].strip() if depth == 0 else text
+
+
 def render_detail(
     record: dict[str, Any], *, now: float | None = None, markdown: bool = False
 ) -> str:
     """Render one decision like the Claude logs detail view."""
     # Rows from releases before the `unselected` marker still render as denials.
     if record.get("selected_model") is None and _is_detail_record({**record, "selected_model": ""}):
-        rationale = _clean(" ".join((record.get("rationale") or "").split()))
+        rationale = _unwrap_parens(_clean(" ".join((record.get("rationale") or "").split())))
         return "denied: no model selected" + (f" ({rationale})" if rationale else "")
     if not _is_detail_record(record):
         raise ValueError("Could not load this routing decision.")

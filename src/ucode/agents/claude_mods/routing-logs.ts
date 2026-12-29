@@ -171,6 +171,17 @@ function parseDecision(raw: string, id: string): Detail {
   };
 }
 
+// Drops one pair of parentheses that encloses all of `text`, such as the no-pick marker.
+function unwrapParens(text: string): string {
+  if (!(text.startsWith('(') && text.endsWith(')'))) return text;
+  let depth = 0;
+  for (const char of text.slice(1, -1)) {
+    depth += Number(char === '(') - Number(char === ')');
+    if (depth < 0) return text;
+  }
+  return depth === 0 ? text.slice(1, -1).trim() : text;
+}
+
 function failedDetail(id: string): Detail {
   return {
     id, failed: true, preview: null,
@@ -511,7 +522,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         children.push(Text({ children: ['Could not load this routing decision.'] }));
         if (detail.hint) children.push(Text({ dimColor: true, children: [detail.hint.slice(0, columns)] }));
       } else if (detail.denied) {
-        const rationale = (detail.rationale ?? '').split(/\s+/).filter(Boolean).join(' ');
+        const rationale = unwrapParens((detail.rationale ?? '').split(/\s+/).filter(Boolean).join(' '));
         children.push(Text({ children: [`denied: no model selected${rationale ? ` (${rationale})` : ''}`] }));
       } else {
         // The label column is the longest label plus a one-space gutter, so no label wraps.
