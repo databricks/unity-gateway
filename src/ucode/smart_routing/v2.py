@@ -1341,6 +1341,20 @@ def validate_claude_model_list(
 EMPTY_CATALOG_SKIP = "empty_catalog"
 
 
+def _spawn_skip_reason(payload: dict) -> str | None:
+    """Why ``routing.resolve_spawn_route`` would skip this payload, or None if it routes."""
+    tool_input = payload.get("tool_input")
+    if not claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
+        return "not_a_spawn"
+    if not isinstance(tool_input, dict):
+        return "invalid_input"
+    if routing.explicit_spawn_model(tool_input.get("model")):
+        return "explicit_model"
+    if routing.spawn_assignment(tool_input) is None:
+        return "no_assignment"
+    return None
+
+
 def _refusal(reason: str, hook_output: bool) -> dict:
     return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
 
@@ -1523,14 +1537,10 @@ def _route_claude_subagent(
     selected_decision: routing.RoutingDecision | None = None
     explorer_root_fallback = False
     preselected: routing.RoutingDecision | None = None
-    tool_input = payload.get("tool_input")
     if (
         fail_closed
         and not claude_route_options(available_models)
-        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
-        and isinstance(tool_input, dict)
-        and routing.explicit_spawn_model(tool_input.get("model")) is None
-        and routing.spawn_assignment(tool_input) is not None
+        and _spawn_skip_reason(payload) is None
     ):
 
         def existing_pick():
@@ -1660,16 +1670,7 @@ def _route_claude_subagent(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
         if fail_closed and not hook_output:
-            tool_input = payload.get("tool_input")
-            if not claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
-                reason = "not_a_spawn"
-            elif not isinstance(tool_input, dict):
-                reason = "invalid_input"
-            elif routing.explicit_spawn_model(tool_input.get("model")):
-                reason = "explicit_model"
-            elif routing.spawn_assignment(tool_input) is None:
-                reason = "no_assignment"
-            else:
+            if (reason := _spawn_skip_reason(payload)) is None:
                 return complete(_refusal(failure_reason(), hook_output), refusal=True)
             note_mod_attempt(payload)
             return {"routing_skip": reason}
@@ -1732,6 +1733,10 @@ def _route_claude_subagent(
     discarded = fail_closed and not decline and time.monotonic() >= deadline
     decision_id = None
     explanation = None
+    if fail_closed and not audit_decision and not decline and not discarded:
+        # Accept now: a deadline passing before complete() must deny, not run unrouted.
+        accepted = commit(deadline, lambda: True) is not None
+        discarded = not accepted
     if audit_decision:
         audit_task = (
             routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None

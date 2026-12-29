@@ -336,7 +336,10 @@ class UnselectedRoutingDecision:
     model: None = None
     route_options: tuple[tuple[str, str | None], ...] = ()
     router_name: str = ""
-    raw_rationale = explanation = reasoning_effort = canonical_model = None
+    raw_rationale: None = None
+    explanation: None = None
+    reasoning_effort: None = None
+    canonical_model: None = None
 
 
 @dataclass(frozen=True)
