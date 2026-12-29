@@ -585,6 +585,13 @@ _PLAIN_POINTER = _POINTER.format(sender="a", flag="")
             id="plain-text-summary-with-hand-back",
         ),
         pytest.param(
+            _background("hand-back report", _text_blocks("narration"), _HAND_BACK),
+            "hand-back report",
+            "background_subagent_handback",
+            "exact",
+            id="summary-equals-hand-back",
+        ),
+        pytest.param(
             _background("partial answer", _text_blocks("draft"), _text_blocks("final answer")),
             "final answer",
             "background_task_notification_unverified",
@@ -600,22 +607,6 @@ def test_summary_and_hand_back_paths_deliver_the_childs_report(children, answer,
     assert (receipts[0]["source"], receipts[0]["summary_match"]) == (source, match)
     assert receipts[0].get("partial", False) == source.endswith("_partial")
     assert events[-1]["ug_answer_delivery"]["verified"] == ("_unverified" not in source)
-
-
-@pytest.mark.parametrize(
-    ("children", "answer"),
-    [
-        (
-            _background("hand-back report", _text_blocks("narration"), _HAND_BACK),
-            "hand-back report",
-        ),
-    ],
-    ids=["summary-equals-hand-back"],
-)
-def test_a_matching_summary_is_verified(children, answer):
-    events, _, failed = _deliver(_transcript(children))
-    assert not failed and events[-1]["result"] == answer
-    assert events[-1]["ug_answer_delivery"]["verified"] is True
 
 
 def test_a_non_string_summary_is_treated_as_empty():
