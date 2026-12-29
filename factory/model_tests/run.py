@@ -663,7 +663,8 @@ class Runner:
             status, response = self.gateway.request(
                 path, json.loads(body.replace("{prompt}", QUESTION)), headers
             )
-            if wait is None or not (status in (0, 429) or status >= 500):
+            passing = status in (0, 429) or status >= 500
+            if wait is None or not passing or time.time() > self.deadline:
                 break
             time.sleep(wait)
         verdict, response = self.judge_direct(status, response)
@@ -678,12 +679,13 @@ class Runner:
         apis = dict.fromkeys(api for api in (row["api"], external.api) if api)
         for api in apis:
             verdict, status, response = self.external_call(external, api, row["case_id"])
-            error = "" if verdict == "accepted" else self.clean(response)[-900:]
+            accepted = verdict == "accepted"
+            error = "" if accepted else self.clean(response)[-900:]
             row["direct_checks"].append(
-                {"api": api, "ok": not error, "http_status": status, "error": error}
+                {"api": api, "ok": accepted, "http_status": status, "error": error}
             )
             if verdict == "budget":
-                if self.spent_budget(external.model):
+                if self.spent_budget(budget_name(row)):
                     raise StopRun("Run stopped, budget error on a direct request.")
                 problem = "Not tested, budget."
             elif api == external.api and status in (401, 403, 404):
@@ -760,7 +762,7 @@ class Runner:
         # ug wraps its messages, so compare them with the line breaks removed.
         found = re.search(rf"(?:{'|'.join(reasons)}).*", " ".join(stderr.split()))
         # The rest lists every model of the service, which may not all be public.
-        return found.group(0).split(" Available models:")[0][:900] if found else ""
+        return found.group(0).split(" Available models:")[0] if found else ""
 
     def case(self, model: str, external: External | None = None) -> dict:
         case_id = f"{self.harness}-{uuid.uuid4().hex}"
@@ -812,6 +814,9 @@ class Runner:
             row["api"] = self.external_api(external)
         if self.stopped:
             raise StopRun(self.stopped)
+        if external and time.time() > self.deadline:
+            row["reason"] = "prompt: the run's time limit was reached first."
+            return
         if external and (problem := self.check_external(external, row)):
             row["reason"] = problem
             return
@@ -840,7 +845,7 @@ class Runner:
                     row["checks"]["prompt"] = "NOT RUN"
                     row["reason"] = "prompt: not tested, budget."
                     row["error_excerpt"] = self.clean(reply)[-900:]
-                    if self.spent_budget(model):
+                    if self.spent_budget(budget_name(row)):
                         raise StopRun("Run stopped, budget error on a direct request.")
                     return
                 row["status"] = "FAIL"
@@ -883,7 +888,7 @@ class Runner:
                 return f"ug doesn't offer this model for {self.harness}."
             if kinds[-1] == "budget":
                 # A model that just worked means the login's budget ran out.
-                if not self.spent_budget(model) and row["checks"]["prompt"] != "PASS":
+                if not self.spent_budget(budget_name(row)) and row["checks"]["prompt"] != "PASS":
                     return f"{check}: not tested, budget."
             if kinds[-1] in ("login", "budget"):
                 raise StopRun(f"Run stopped, {kinds[-1]} error: {attempt['error']}")
@@ -932,7 +937,8 @@ class Runner:
             # Scrub before cutting, so no secret is split. The last message is usually the cause.
             refused = kind == NOT_OFFERED and self.external
             error = output if refused else excerpt(output, self.spec["errors"])
-            attempt["error"] = self.clean(error)[-900:]
+            cleaned = self.clean(error)
+            attempt["error"] = cleaned[:900] if refused else cleaned[-900:]
         return attempt
 
     def _launch(
@@ -1020,6 +1026,11 @@ def untestable(row: dict) -> bool:
 def row_name(row: dict) -> str:
     """The model, with its provider's name first if that isn't Databricks."""
     return f"{row['provider']}: {row['model']}" if row.get("provider") else row["model"]
+
+
+def budget_name(row: dict) -> str:
+    """The model on its service: one model can be on several, even of one provider."""
+    return f"{row.get('provider_service', '')}/{row['model']}"
 
 
 def summary(rows: list[dict]) -> str:

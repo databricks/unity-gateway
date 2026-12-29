@@ -609,10 +609,8 @@ OFFER_REFUSALS = {
 }
 
 
-def launch_result(
-    monkeypatch, tmp_path, harness, result, gateway_reply=(200, "{}"), login_reply=(200, "{}")
-):
-    """One row for a harness whose launch, after a good setup, gives ``result``."""
+def stub_launches(monkeypatch, result):
+    """Make every launch, after a good setup, give ``result``; return the list they're added to."""
     launches = []
 
     def command(argv, *_args):
@@ -623,12 +621,24 @@ def launch_result(
 
     monkeypatch.setattr(run, "run_command", command)
     monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    return launches
+
+
+def stub_runner(tmp_path, harness, **options):
+    environ = {"UCODE_TEST_WORKSPACE": WORKSPACE, "DATABRICKS_BEARER": TOKEN}
+    gateway = run.Gateway(environ, tmp_path / "token")
+    return run.Runner(harness, gateway, tmp_path, PUBLIC, {}, **options)
+
+
+def launch_result(
+    monkeypatch, tmp_path, harness, result, gateway_reply=(200, "{}"), login_reply=(200, "{}")
+):
+    """One row for a harness whose launch, after a good setup, gives ``result``."""
+    launches = stub_launches(monkeypatch, result)
     monkeypatch.setattr(
         run.Gateway, "request", lambda self, path, body=None: gateway_reply if body else login_reply
     )
-    environ = {"UCODE_TEST_WORKSPACE": WORKSPACE, "DATABRICKS_BEARER": TOKEN}
-    gateway = run.Gateway(environ, tmp_path / "token")
-    return run.Runner(harness, gateway, tmp_path, PUBLIC, {}).case("gpt-6-1-sol"), launches
+    return stub_runner(tmp_path, harness).case("gpt-6-1-sol"), launches
 
 
 @pytest.mark.parametrize("harness", OFFER_REFUSALS)
@@ -1077,38 +1087,24 @@ ANSWERED = {
 }
 
 
-def external_result(monkeypatch, tmp_path, harness, external, result, reply, login=(200, "{}")):
+def external_result(monkeypatch, tmp_path, harness, external, result, reply, minutes=200):
     """One external row, its launches, and the direct requests; ``reply`` answers by path."""
-    launches, requests = [], []
-
-    def command(argv, *_args):
-        if argv[1] == "configure":
-            return 0, "", ""
-        launches.append(argv)
-        return result
+    launches, requests = stub_launches(monkeypatch, result), []
 
     def request(self, path, body=None, headers=None):
         if not body:
-            return login
+            return 200, "{}"
         requests.append((path, body, headers))
         return reply(path)
 
-    monkeypatch.setattr(run, "run_command", command)
-    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(run.Gateway, "request", request)
-    environ = {"UCODE_TEST_WORKSPACE": WORKSPACE, "DATABRICKS_BEARER": TOKEN}
-    gateway = run.Gateway(environ, tmp_path / "token")
-    runner = run.Runner(harness, gateway, tmp_path, PUBLIC, {}, external=True)
+    runner = stub_runner(tmp_path, harness, minutes=minutes, external=True)
     return runner.case(external.model, external), launches, requests
 
 
 def answer_by_path(path):
     api = next(api for api, (ending, _) in run.APIS.items() if path.endswith(ending))
     return 200, ANSWERED[api]
-
-
-def refuse_responses(path):
-    return (400, "not supported") if path.endswith("/responses") else answer_by_path(path)
 
 
 def test_an_external_model_is_launched_through_its_provider(listed, monkeypatch, tmp_path):
@@ -1174,12 +1170,29 @@ def test_an_answer_in_another_apis_format_is_not_ok(listed, monkeypatch, tmp_pat
     assert requests[1][0].endswith("/openai/v1/chat/completions")
 
 
-def test_a_refused_direct_check_is_not_sent_again(listed, monkeypatch, tmp_path):
+def test_a_long_refusal_is_scrubbed_before_it_is_cut(listed, monkeypatch, tmp_path):
+    start = f"Model provider service '{LUNA.service}' is a 'openai' provider, which claude can't route to "
+    # The cut at 900 characters falls inside the private name.
+    refusal = start + "x" * (900 - len(start) - 13) + " secretvendor.hidden-2"
+    row, _, _ = external_result(
+        monkeypatch, tmp_path, "claude", LUNA, (1, "", refusal), answer_by_path
+    )
+
+    assert row["error_excerpt"].startswith("Model provider service")
+    assert "secretvendor" not in row["error_excerpt"]
+
+
+@pytest.mark.parametrize("error", ["not supported", ""])
+def test_a_refused_direct_check_is_not_sent_again(listed, monkeypatch, tmp_path, error):
+    def reply(path):
+        return (400, error) if path.endswith("/responses") else answer_by_path(path)
+
     row, _, requests = external_result(
-        monkeypatch, tmp_path, "codex", GLM, (1, "", "it broke"), refuse_responses
+        monkeypatch, tmp_path, "codex", GLM, (1, "", "it broke"), reply
     )
 
     assert row["status"] == "FAIL" and row["suspected_layer"] == "gateway"
+    assert [one["ok"] for one in row["direct_checks"]] == [False, True]
     assert [path.rsplit("/", 1)[1] for path, _, _ in requests] == ["responses", "completions"]
 
 
@@ -1197,6 +1210,41 @@ def test_a_budget_that_runs_out_during_an_external_case_is_not_a_failure(
     )
 
     assert row["status"] == "NOT RUN" and "budget" in row["reason"]
+
+
+def test_nothing_is_sent_after_the_time_limit(listed, monkeypatch, tmp_path):
+    row, launches, requests = external_result(
+        monkeypatch, tmp_path, "codex", LUNA, (0, "", ""), answer_by_path, minutes=-1
+    )
+
+    assert row["status"] == "NOT RUN" and "time limit" in row["reason"]
+    assert not launches and not requests
+
+
+def test_a_direct_request_is_not_repeated_after_the_time_limit(listed, monkeypatch, tmp_path):
+    runner = stub_runner(tmp_path, "codex", external=True)
+    requests = []
+
+    def request(self, path, body=None, headers=None):
+        requests.append(path)
+        runner.deadline = 0
+        return 503, "busy"
+
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.Gateway, "request", request)
+
+    assert runner.external_call(LUNA, "responses", "case")[:2] == ("refused", 503)
+    assert len(requests) == 1
+
+
+def test_one_model_out_of_budget_on_two_services_stops_the_run(listed, monkeypatch, tmp_path):
+    runner = stub_runner(tmp_path, "copilot", external=True)
+    spent = (429, "Budget 'x' has reached its limit")
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None, headers=None: spent)
+
+    assert runner.case(GLM.model, GLM)["reason"] == "Not tested, budget."
+    assert "Run stopped" in runner.case(GLM_MANTLE.model, GLM_MANTLE)["reason"]
 
 
 def test_a_broken_api_rule_loses_only_its_own_row(listed, monkeypatch, tmp_path):
