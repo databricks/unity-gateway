@@ -45,7 +45,9 @@ type Decision = {
   decision_id: string;
   at: number;
   preview: string | null;
-  selected_model: string;
+  // A fail-closed denial row names no model and carries `unselected: true`.
+  selected_model: string | null;
+  unselected?: boolean;
   selected_model_display_name?: unknown;
   routing_ms: number;
   effort?: string;
@@ -76,11 +78,13 @@ type Detail = {
 const modelName = (model: string, displayName?: unknown): string =>
   typeof displayName === 'string' && displayName.trim() ? displayName : model;
 
+const isSelection = (d: { selected_model?: unknown; unselected?: unknown }): boolean =>
+  typeof d.selected_model === 'string' || (d.unselected === true && d.selected_model === null);
+
 const isDecision = (d: Decision): boolean =>
   Boolean(d) && typeof d.decision_id === 'string' && Boolean(d.decision_id) &&
   Number.isFinite(d.at) && Number.isFinite(new Date(d.at * 1000).getTime()) &&
-  (d.preview === null || typeof d.preview === 'string') && typeof d.selected_model === 'string' &&
-  Number.isFinite(d.routing_ms);
+  (d.preview === null || typeof d.preview === 'string') && isSelection(d) && Number.isFinite(d.routing_ms);
 
 const isNullableString = (value: unknown): boolean => value === null || typeof value === 'string';
 
@@ -128,14 +132,15 @@ function parseDecision(raw: string, id: string): Detail {
     candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate) &&
     typeof (candidate as { model?: unknown }).model === 'string');
   if (data?.v !== 1 || !d || d.decision_id !== id || !validPrompt || !validOriginal ||
-    typeof d.selected_model !== 'string' || !Number.isFinite(d.routing_ms) ||
+    !isSelection(d) || !Number.isFinite(d.routing_ms) ||
     (d.rationale !== null && typeof d.rationale !== 'string') || !validCandidates) {
     throw new Error('invalid decision response');
   }
   const offeredModels = candidates.map(candidate => (candidate as { model: string }).model);
+  const selected = typeof d.selected_model === 'string' ? d.selected_model : '';
   const explanation = d.explanation === undefined ? undefined : parseRoutingExplanation(
     d.explanation,
-    d.selected_model,
+    selected,
     typeof d.session_id === 'string' ? d.session_id : undefined,
     typeof d.tool_use_id === 'string' ? d.tool_use_id : undefined,
     offeredModels,
@@ -148,7 +153,7 @@ function parseDecision(raw: string, id: string): Detail {
     // would contradict the selected model, so only other subagent types are shown.
     subagent: typeof original?.subagent_type === 'string' && !/(^|:)ucode-route-/.test(original.subagent_type)
       ? original.subagent_type : null,
-    selected: d.selected_model,
+    selected,
     selectedDisplayName: d.selected_model_display_name,
     modelSource: typeof d.selected_model_source === 'string' && d.selected_model_source
       ? d.selected_model_source : undefined,
@@ -555,7 +560,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         }));
         continue;
       }
-      const name = modelName(row.selected_model, row.selected_model_display_name);
+      const name = modelName(row.selected_model ?? '', row.selected_model_display_name);
       // The routed level trails the model, so the row reads "model · effort".
       const routedEffort = claudeEffort(row.effort);
       const effortSuffix = routedEffort ? ` · ${routedEffort}` : '';

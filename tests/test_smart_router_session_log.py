@@ -368,11 +368,21 @@ def test_render_detail_keeps_the_label_for_an_empty_value():
 
 
 def test_render_detail_shows_a_denial_with_no_selected_model():
-    denied = _detail_record(selected_model=None)
+    denied = _detail_record(selected_model=None, unselected=True)
     assert session_log.render_detail(denied) == "denied: no model selected (short reason)"
     assert session_log.render_detail({**denied, "rationale": None}) == "denied: no model selected"
     with pytest.raises(ValueError, match="Could not load"):
         session_log.render_detail({**denied, "routing_ms": None})
+    with pytest.raises(ValueError, match="Could not load"):
+        session_log.render_detail({**denied, "unselected": None})
+
+
+def test_marked_denial_rows_are_listed_as_denied():
+    marked = {**_detail_record(selected_model=None, unselected=True), "v": 1, "type": "decision"}
+    unmarked = {**marked, "decision_id": "fedcba9876543210", "unselected": None}
+    assert session_log.overview(marked)["selected_model_display_name"] == "denied"
+    table = session_log.render_table([marked, unmarked], now=2_000.0)
+    assert "abcdef01" in table and "denied" in table and "fedcba98" not in table
 
 
 def test_render_detail_decodes_model_aliases_and_preserves_malformed_aliases():
