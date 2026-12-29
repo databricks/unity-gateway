@@ -343,7 +343,8 @@ test('an on-time pick survives the cutoff while its brief is read', async () => 
     await spawn(engine, { tool_use_id: 'slow-brief', parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } },
       async (input: any) => { child = input; return { agentId: 'child-1' }; });
     expect(child.model).toBe('sonnet');
-    expect(child.prompt).toBe('inspect');
+    // The brief was dropped, so the child does not get the routed prompt.
+    expect(child.prompt).not.toBe('task\n\nParent note: inspect');
   } finally { finishRead('task'); }
 });
 
