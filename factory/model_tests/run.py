@@ -723,9 +723,11 @@ class Runner:
         body = json.dumps(own["body"]).replace("{model}", external.model)
         # The gateway serves providers on its `openai` route, as ug does; `mlflow` refuses them.
         path = own["path"].replace("/mlflow/", "/openai/").replace("{model}", external.model)
+        from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER, MODEL_PROVIDER_SERVICE_HEADER
+
         headers = {
-            "Databricks-Model-Provider-Service": external.service,
-            "Databricks-Ai-Gateway-Request-Tags": json.dumps(
+            MODEL_PROVIDER_SERVICE_HEADER: external.service,
+            AI_GATEWAY_REQUEST_TAGS_HEADER: json.dumps(
                 {"ug_factory_case": case_id, "check": "direct"}
             ),
         }
@@ -1119,8 +1121,9 @@ def untestable(row: dict) -> bool:
 
 
 def row_name(row: dict) -> str:
-    """The model, with its provider's name first if that isn't Databricks."""
-    return f"{row['provider']}: {row['model']}" if row.get("provider") else row["model"]
+    """The model, with its service first if that isn't Databricks."""
+    service = row.get("provider_service")
+    return f"{service}: {row['model']}" if service else row["model"]
 
 
 def budget_name(row: dict) -> str:
