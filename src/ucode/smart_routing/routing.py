@@ -60,8 +60,8 @@ REQUEST_TIMEOUT_S = 30.0
 ROUTE_MAX_RETRIES = 2
 ROUTE_RETRYABLE_STATUS_CODES = frozenset({429, 503})
 ROUTE_RETRY_MIN_ATTEMPT_S = 5.0
-# Observed router 429 Retry-After is 60 s. Retry-After is honored up to that, so a retry
-# never lands inside the cooldown; a wait that would overrun the caller's timeout fails open.
+# Observed router 429 Retry-After is 60 s. Retry-After is honored up to that ceiling; a wait
+# that would overrun the caller's timeout skips the retry and fails open.
 ROUTE_RETRY_AFTER_MAX_SECONDS = 60.0
 # One spawn's whole routing wait: auth, attachment context and selection share it. A route that
 # misses it falls back as a failed selection does.
