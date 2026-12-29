@@ -239,6 +239,23 @@ class TestDiscoveredClaudeModels:
     def test_models_before_4_1_are_not_added(self, older):
         assert self._anthropic([older]) == list(self.NEWEST.values())
 
+    @pytest.mark.parametrize(
+        "custom",
+        [
+            "cat.sch.my-claude-opus-4-5-distill",
+            "cat.sch.claude-opus-4-5-distill",
+            "system.ai.my-claude-opus-4-5",
+        ],
+    )
+    def test_custom_services_named_after_claude_are_not_added(self, custom):
+        assert self._anthropic([custom]) == list(self.NEWEST.values())
+
+    @pytest.mark.parametrize(
+        "older", ["databricks-claude-opus-4-5", "system.ai.claude-haiku-4-5-20251001"]
+    )
+    def test_prefixed_and_dated_names_are_added(self, older):
+        assert self._anthropic([older]) == [*self.NEWEST.values(), older]
+
     def test_no_claude_families_means_no_claude_models(self):
         assert (
             opencode_family.discovered_models(

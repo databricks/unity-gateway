@@ -311,8 +311,10 @@ def is_grok_model(model: str) -> bool:
     return bare_model_name(model).startswith("grok-")
 
 
+# The whole name, with an optional release date, so a custom service such as
+# `my-claude-opus-4-5-distill` isn't taken for a Claude model.
 _CLAUDE_VERSION = re.compile(
-    rf"claude-(?:{'|'.join(ANTHROPIC_FAMILIES)})-(\d+)(?:-(\d{{1,2}}))?(?!\d)"
+    rf"claude-(?:{'|'.join(ANTHROPIC_FAMILIES)})-(\d+)(?:-(\d{{1,2}}))?(?:-\d{{8}})?"
 )
 
 
@@ -323,7 +325,7 @@ def _older_claude_models(newest: list[str], listed: Sequence[str]) -> list[str]:
     left out."""
 
     def supported(model: str) -> bool:
-        match = _CLAUDE_VERSION.search(model)
+        match = _CLAUDE_VERSION.fullmatch(bare_model_name(model))
         return match is not None and (int(match[1]), int(match[2] or 0)) >= (4, 1)
 
     return sorted(
