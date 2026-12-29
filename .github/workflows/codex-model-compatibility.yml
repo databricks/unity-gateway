@@ -28,6 +28,7 @@ on:
           - microsoft_foundry
           - bedrock_runtime
           - bedrock_mantle
+          - gemini_enterprise
 
 permissions:
   contents: read
