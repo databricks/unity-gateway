@@ -4031,6 +4031,16 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
         "github_copilot",
     ),
 }
+# These agents speak every API their providers serve; see `agents/provider_models.py`.
+for _tool in ("opencode", "kilo", "pi"):
+    _TOOL_PROVIDER_TYPES[_tool] = (
+        "anthropic",
+        "amazon_bedrock",
+        "bedrock_mantle",
+        "openai",
+        "azure_openai",
+        "microsoft_foundry",
+    )
 # Copilot Chat in VS Code can use the same provider types as Copilot CLI.
 _TOOL_PROVIDER_TYPES["vscode"] = _TOOL_PROVIDER_TYPES["copilot"]
 

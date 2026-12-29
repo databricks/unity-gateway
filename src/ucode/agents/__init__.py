@@ -58,6 +58,9 @@ from ucode.ui import (
 from . import antigravity, claude, codex, copilot, gemini, kilo, opencode, pi
 from .args import LaunchOptions as LaunchOptions
 from .args import explicit_model_arg_value as explicit_model_arg_value
+from .provider_models import PROVIDER_MODELS_TOOLS as PROVIDER_MODELS_TOOLS
+from .provider_models import ProviderModels
+from .provider_models import resolve_provider_models_by_api as resolve_provider_models_by_api
 
 _MODULES = {
     "codex": codex,
@@ -767,6 +770,7 @@ def configure_tool(
     parent_schema: str | None = None,
     picker_catalog: AnthropicModelCatalog | None = None,
     derive_managed_model_inputs: bool = False,
+    models_by_api: ProviderModels | None = None,
 ) -> dict:
     metrics.annotate(config_scope=config_scope())
     result: dict | tuple[dict, str]
@@ -798,6 +802,10 @@ def configure_tool(
         if not model and not provider and not parent_schema:
             raise RuntimeError(f"A {tool} model must be selected before configuration.")
         result = copilot.write_tool_config(state, model)
+    elif models_by_api is not None:
+        # Only the `PROVIDER_MODELS_TOOLS` writers take `provider_models`.
+        write: Callable[..., dict | tuple[dict, str]] = _MODULES[tool].write_tool_config
+        result = write(state, models_by_api.start, provider_models=models_by_api)
     else:
         # Every tool in this branch needs a model — including gemini under a provider,
         # which still pins the service's target model in the URL.
@@ -989,9 +997,10 @@ def configure_single_tool(
     parent_schema: str | None = None,
     provider: str | None = None,
     with_vscode: bool = False,
+    requested_model: str | None = None,
 ) -> dict:
     """Check availability, configure, and persist state for one tool only. ``with_vscode`` also
-    sets up VS Code after Copilot."""
+    sets up VS Code after Copilot. ``requested_model`` is as in :func:`_configure_one`."""
     parent_schema = parent_schema or _persisted_model_location(tool, state, provider)
     provider = None if parent_schema else provider or get_provider_service(state, tool)
     # A Model Provider Service or parent schema routes through the same gateway and pins no
@@ -1005,7 +1014,9 @@ def configure_single_tool(
                 f"{TOOL_SPECS[tool]['display']} is not available on this workspace.{detail}"
             )
     with managed_write_batch(_managed_settings_displays([tool])):
-        state = _configure_one(tool, state, provider, parent_schema=parent_schema)
+        state = _configure_one(
+            tool, state, provider, parent_schema=parent_schema, requested_model=requested_model
+        )
     if tool == AGENT_COPILOT:
         # Every Copilot launch through a seat relay needs it, the first-run auto-configure too.
         configure_copilot_seat_relay(state, provider=provider)
@@ -1030,9 +1041,17 @@ def _persisted_model_location(tool: str, state: dict, provider: str | None) -> s
 
 
 def _configure_one(
-    tool: str, state: dict, provider: str | None, *, parent_schema: str | None = None
+    tool: str,
+    state: dict,
+    provider: str | None,
+    *,
+    parent_schema: str | None = None,
+    requested_model: str | None = None,
 ) -> dict:
-    """Write one tool's config, routing through ``provider`` when set."""
+    """Write one tool's config, routing through ``provider`` when set.
+
+    ``requested_model`` is the ``--model`` of the launch that configures ``tool`` for the first
+    time; only the ``PROVIDER_MODELS_TOOLS`` use it."""
     if parent_schema:
         return configure_tool(tool, state, parent_schema=parent_schema)
     if provider:
@@ -1048,6 +1067,9 @@ def _configure_one(
             if error:
                 raise RuntimeError(error)
             return configure_tool(tool, state, model, provider=provider)
+        if tool in PROVIDER_MODELS_TOOLS:
+            models_by_api = resolve_provider_models_by_api(tool, state, provider, requested_model)
+            return configure_tool(tool, state, provider=provider, models_by_api=models_by_api)
         provider_models, error, relayed = resolve_provider_models(tool, state, provider)
         if error:
             raise RuntimeError(error)
