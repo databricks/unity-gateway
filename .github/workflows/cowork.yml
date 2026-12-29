@@ -42,7 +42,7 @@ on:
       macos_sources:
         description: JSON array of the macOS leg matrix (the full table, or the quarantined legs)
         type: string
-        default: '[{"id": "databricks", "name": "Databricks Hosted", "provider": "", "model": "system.ai.claude-haiku-4-5", "relay": false, "checks": ["file", "skill", "mcp", "routing-on", "routing-off"], "timeout": 352}, {"id": "anthropic-relay", "name": "Anthropic relay MPS", "provider": "main.ucode.ci_e2e_anthropic_relay_mps", "model": "claude-haiku-4-5-20251001", "relay": true, "checks": ["file", "skill", "mcp"], "timeout": 242}, {"id": "databricks-gpt", "name": "Databricks Hosted GPT", "provider": "", "model": "system.ai.gpt-6-luna", "relay": false, "checks": ["file"], "timeout": 142}, {"id": "databricks-oss", "name": "Databricks Hosted OSS", "provider": "", "model": "system.ai.glm-5-3-flash", "relay": false, "checks": ["file"], "timeout": 142}]'
+        default: '[{"id": "databricks", "name": "Databricks Hosted", "provider": "", "model": "system.ai.claude-haiku-4-5", "relay": false, "checks": ["file", "skill", "mcp", "routing-on", "routing-off"], "timeout": 353}, {"id": "anthropic-relay", "name": "Anthropic relay MPS", "provider": "main.ucode.ci_e2e_anthropic_relay_mps", "model": "claude-haiku-4-5-20251001", "relay": true, "checks": ["file", "skill", "mcp"], "timeout": 243}, {"id": "databricks-gpt", "name": "Databricks Hosted GPT", "provider": "", "model": "system.ai.gpt-6-luna", "relay": false, "checks": ["file"], "timeout": 143}, {"id": "databricks-oss", "name": "Databricks Hosted OSS", "provider": "", "model": "system.ai.glm-5-3-flash", "relay": false, "checks": ["file"], "timeout": 143}]'
         required: false
       staging_checks:
         description: JSON array of the staging leg matrix (the full table, or the quarantined checks)
@@ -136,7 +136,9 @@ jobs:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
           filter: blob:limit=10m
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            tests/integration/utils
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
         with:
@@ -332,8 +334,14 @@ jobs:
             & $python scripts/cowork-inference/desktop-pat.py revoke --state "$env:RUNNER_TEMP/cowork-pat-id"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - name: Upload Cowork inference evidence
+      - name: Hide models that aren't announced in the evidence
+        id: hide-models
         if: always()
+        continue-on-error: true
+        shell: bash
+        run: python .ug-ci-trusted/tests/integration/utils/model_names.py "$RUNNER_TEMP/cowork-inference"
+      - name: Upload Cowork inference evidence
+        if: ${{ always() && steps.hide-models.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: cowork-inference-${{ matrix.source.id }}
@@ -793,9 +801,16 @@ jobs:
           if [ -n "${UG_COWORK_PYTHON:-}" ]; then
             "$UG_COWORK_PYTHON" scripts/cowork-inference/desktop-pat.py revoke --state "$RUNNER_TEMP/cowork-pat-id"
           fi
+      - name: Hide models that aren't announced in the evidence
+        id: hide-models
+        timeout-minutes: 1
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: python .ug-ci-trusted/tests/integration/utils/model_names.py "$RUNNER_TEMP/macos-cowork-evidence"
       - name: Upload Cowork inference evidence
         timeout-minutes: 3
-        if: always()
+        if: ${{ always() && steps.hide-models.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: cowork-inference-macos-${{ matrix.source.id }}
@@ -1067,8 +1082,14 @@ jobs:
           $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
           & $python scripts/cowork-inference/desktop-pat.py revoke --state "$env:RUNNER_TEMP/cowork-pat-id"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Upload Cowork evidence
+      - name: Hide models that aren't announced in the evidence
+        id: hide-models
         if: ${{ !cancelled() && steps.desktop-dependencies.outcome != 'skipped' }}
+        continue-on-error: true
+        shell: bash
+        run: python .ug-ci-trusted/tests/integration/utils/model_names.py "$RUNNER_TEMP/cowork-inference"
+      - name: Upload Cowork evidence
+        if: ${{ !cancelled() && steps.desktop-dependencies.outcome != 'skipped' && steps.hide-models.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: cowork-inference-staging-${{ matrix.check.id }}

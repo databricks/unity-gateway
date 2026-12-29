@@ -10,22 +10,6 @@ COPILOT_GPT_TEST_MODEL = "system.ai.gpt-6-luna"
 COPILOT_GLM_TEST_MODEL = "system.ai.glm-5-2"
 COPILOT_KIMI_TEST_MODEL = "system.ai.kimi-k3"
 COPILOT_DEEPSEEK_TEST_MODEL = "system.ai.deepseek-v4-1-flash-1017"
-# Model families with public names. Anyone can read this suite's logs and artifacts, and a listing
-# can hold a model that isn't announced, so other names are removed from both.
-PUBLIC_MODEL_FAMILIES = (
-    "amazon-",
-    "claude-",
-    "deepseek-",
-    "gemini-",
-    "gemma-",
-    "glm-",
-    "gpt-",
-    "grok-",
-    "kimi-",
-    "llama-",
-    "meta-llama-",
-    "qwen",
-)
 
 # Models Copilot is offered because of what the listing says, not their names.
 # Amazon Ergo rejects the `temperature: 0` that Copilot sent before 1.0.106, ug's minimum version.

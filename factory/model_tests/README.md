@@ -9,6 +9,8 @@ its own workflow, started by hand:
 - `models`: `families` (the newest model of each family, the default), `all`, or a comma-separated
   list of live model names.
 - `request_id`: any ID you choose. It appears in the run's name, so you can find the run again.
+- `version`: an exact agent version, such as `1.2.3`, to test an older release. Empty tests the
+  newest. Antigravity doesn't have this input, because each of its builds needs a stored checksum.
 
 Then download the results:
 
@@ -115,8 +117,9 @@ run the agent and read its output:
   download.
 
 Agents come from npm at their newest version, or the newest of the major version a workflow names, as
-in `@1`. Antigravity isn't on npm, so its workflow names a build whose checksum is stored in
-`scripts/run_integration.py`. To test a newer build, add its checksum there.
+in `@1`, unless the run asks for an exact `version`. Antigravity isn't on npm, so its workflow names a
+build whose checksum is stored in `scripts/run_integration.py`. To test a newer build, add its checksum
+there.
 
 Don't list models in it.
 
