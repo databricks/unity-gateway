@@ -57,6 +57,15 @@ for (const [input, reason] of [
   });
 }
 
+for (const fork of [{ fork: true }, { subagentType: 'fork' }]) {
+  test(`a child's nested fork ${JSON.stringify(fork)} keeps its inherited model`, async () => {
+    const engine = { ...baseEngine(), process: { run: async () => ({ exitCode: 0, stdout: '{}', stderr: '' }) } };
+    const result = await toolHook()(engine, { tool: 'Agent', tool_use_id: `nested-${JSON.stringify(fork)}`, agentId: 'child-1', prompt: 'inspect', ...fork },
+      async () => ({ result: 'launched' }));
+    expect(result).toEqual({ result: 'launched' });
+  });
+}
+
 for (const picked of incident.wave_one_routes) {
   test(`revision-gated captured pick ${picked.selected_model} at ${picked.latency_s}s is denied after cutoff`, async () => {
     expect(picked.status).toBe(200);

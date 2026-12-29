@@ -623,7 +623,7 @@ const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
   [input.effort, input.reasoning_effort].some(value => typeof value === 'string' && Boolean(value.trim()))
 
 function failsClosedOnRouteError(input: Record<string, unknown>): boolean {
-  return input.subagent_type !== 'fork' && !input.resume
+  return !isForkOrResume(input)
     && !(typeof input.model === 'string' && input.model.trim() && input.model.trim().toLowerCase() !== 'inherit')
     && ['prompt', 'description', 'message'].some(key =>
       typeof input[key] === 'string' && input[key].trim() && !/^gAAAAA[A-Za-z0-9_-]+={0,2}$/.test(input[key]))
