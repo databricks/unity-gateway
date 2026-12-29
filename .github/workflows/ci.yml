@@ -300,11 +300,10 @@ jobs:
         with:
           name: quarantine-list
           path: ${{ runner.temp }}/quarantine
-      - &unit-run
-        name: Run this shard
-        timeout-minutes: 9
+      - &unit-launch
+        name: Launch this shard and freeze a checkpoint
+        timeout-minutes: 2
         shell: bash
-        # Only this shard's files, so it imports and collects only what it runs.
         run: |
           mapfile -t files < "$RUNNER_TEMP/files.txt"
           # Skips quarantined tests (tests/quarantine.py); every event type applies the skips,
@@ -315,60 +314,26 @@ jobs:
           fi
           UG_UNIT_LIFECYCLE_PATH="$RUNNER_TEMP/unit-lifecycle.jsonl" \
             UG_TEST_SHARD_REPORT="$RUNNER_TEMP/shard-report.json" \
-            "$VENV_BIN/python" - "${files[@]}" -o faulthandler_timeout=60 --junitxml="$RUNNER_TEMP/junit.xml" <<'PY'
-          import os
-          import signal
-          import subprocess
-          import sys
-          import time
-
-          from ucode.os_compatibility import subprocess_cross_os
-          from ucode.os_compatibility.system_cross_os import windows_system32_dir
-
-          def run_with_deadline(command, deadline):
-              remaining = min(480, deadline - time.time())
-              if remaining <= 0:
-                  print("::error::Unit shard exceeded its diagnostics deadline.", flush=True)
-                  return 124
-              process = subprocess_cross_os.popen(
-                  command,
-                  stdin=subprocess.DEVNULL,
-                  start_new_session=os.name != "nt",
-                  creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
-              )
-              try:
-                  return process.wait(timeout=min(remaining, max(0, deadline - time.time())))
-              except subprocess.TimeoutExpired:
-                  print("::error::Unit shard exceeded its diagnostics deadline.", flush=True)
-                  try:
-                      if os.name == "nt":
-                          subprocess_cross_os.run(
-                              [str(windows_system32_dir() / "taskkill.exe"),
-                               "/PID", str(process.pid), "/T", "/F"],
-                              stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL,
-                              timeout=10,
-                              check=False,
-                          )
-                      else:
-                          os.killpg(process.pid, signal.SIGKILL)
-                  except (OSError, subprocess.TimeoutExpired):
-                      print("::error::Unit process-tree cleanup failed.", flush=True)
-                  try:
-                      process.wait(timeout=5)
-                  except subprocess.TimeoutExpired:
-                      process.kill()
-                      try:
-                          process.wait(timeout=5)
-                      except subprocess.TimeoutExpired:
-                          print("::error::Unit process cleanup did not settle.", flush=True)
-                  return 124
-
-          if __name__ == "__main__":
-              command = [sys.executable, "-m", "pytest", *sys.argv[1:]]
-              raise SystemExit(run_with_deadline(command, float(os.environ["UG_UNIT_DEADLINE"])))
-          PY
+            "$VENV_BIN/python" scripts/ci_unit_shard.py launch --directory "$RUNNER_TEMP/unit-private" -- "${files[@]}" -o faulthandler_timeout=60 --junitxml="$RUNNER_TEMP/junit.xml"
+      - &unit-checkpoint
+        name: Upload this shard's diagnostic checkpoint
+        if: ${{ always() }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: unit-diagnostic-checkpoint-${{ runner.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/unit-checkpoint/
+      - &unit-run
+        name: Run this shard
+        if: ${{ always() }}
+        timeout-minutes: 9
+        shell: bash
+        run: '"$VENV_BIN/python" scripts/ci_unit_shard.py wait --directory "$RUNNER_TEMP/unit-private"'
+      - &unit-snapshot
+        name: Freeze final unit diagnostics before cleanup
+        if: ${{ always() }}
+        shell: bash
+        run: '"$VENV_BIN/python" scripts/ci_unit_shard.py snapshot --directory "$RUNNER_TEMP/unit-private" --destination "$RUNNER_TEMP/unit-final-diagnostics"'
       - &unit-report
         name: Upload this shard's timings
         if: ${{ always() }}
@@ -380,6 +345,19 @@ jobs:
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/shard-report.json
             ${{ runner.temp }}/unit-lifecycle.jsonl
+            ${{ runner.temp }}/unit-final-diagnostics/
+      - &unit-cleanup
+        name: Clean up this shard's owned processes
+        if: ${{ always() }}
+        timeout-minutes: 1
+        shell: bash
+        run: '"$VENV_BIN/python" scripts/ci_unit_shard.py cleanup --directory "$RUNNER_TEMP/unit-private"'
+      - &unit-replay
+        name: Replay retained unit console output
+        if: ${{ always() }}
+        timeout-minutes: 1
+        shell: bash
+        run: '"$VENV_BIN/python" scripts/ci_unit_shard.py replay --directory "$RUNNER_TEMP/unit-private"'
       - *budget-check
 
   unit-windows:
@@ -421,8 +399,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "UG_TEST_OS_TRUSTED_CA_DIR=$directory" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - *quarantine-download
+      - *unit-launch
+      - *unit-checkpoint
       - *unit-run
+      - *unit-snapshot
       - *unit-report
+      - *unit-cleanup
+      - *unit-replay
       - *budget-check
 
   windows-provisioning:

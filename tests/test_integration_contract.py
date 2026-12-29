@@ -120,46 +120,64 @@ def test_windows_uia_observer_is_compiled_before_desktop_launch():
 
 def test_unit_shards_retain_failure_and_timeout_diagnostics():
     workflow = _workflow("ci.yml")
-    report = workflow.split("      - &unit-report\n", 1)[1].split("\n\n  unit-windows:", 1)[0]
+    assert "unit-diagnostic-checkpoint-${{ runner.os }}-${{ matrix.shard }}" in workflow
+    report = workflow.split("      - &unit-report\n", 1)[1].split("      - &unit-cleanup\n", 1)[0]
     assert "if: ${{ always() }}" in report
-    assert "${{ runner.temp }}/junit.xml" in report
-    assert "${{ runner.temp }}/unit-lifecycle.jsonl" in report
+    for path in ("junit.xml", "shard-report.json", "unit-lifecycle.jsonl"):
+        assert "${{ runner.temp }}/" + path in report
     assert "timeout-minutes: 1\n" in report
-    run = workflow.split("      - &unit-run\n", 1)[1].split("      - &unit-report\n", 1)[0]
+    assert "unit-private" not in report
+    launch = workflow.split("      - &unit-launch\n", 1)[1].split("      - &unit-checkpoint\n", 1)[
+        0
+    ]
+    run = workflow.split("      - &unit-run\n", 1)[1].split("      - &unit-snapshot\n", 1)[0]
     assert "timeout-minutes: 9\n" in run
-    assert "continue-on-error" not in run
-    assert "|| true" not in run
+    assert "ci_unit_shard.py wait" in run
+    assert "cleanup" not in run
+    assert "continue-on-error" not in launch + run
+    assert "|| true" not in launch + run
     for job_name, next_job in (
         ("unit-linux", "unit-windows"),
         ("unit-windows", "windows-provisioning"),
     ):
         job = workflow.split(f"  {job_name}:\n", 1)[1].split(f"\n  {next_job}:\n", 1)[0]
         assert "    timeout-minutes: 10\n" in job
-        deadline = (
-            "      - &unit-deadline" if job_name == "unit-linux" else "      - *unit-deadline"
-        )
-        assert job.index(deadline) < job.index("      - *checkout")
-        assert job.index(
-            "      - &unit-run" if job_name == "unit-linux" else "      - *unit-run"
-        ) < job.index(
-            "      - &unit-report" if job_name == "unit-linux" else "      - *unit-report"
-        )
-    assert "-o faulthandler_timeout=60" in run
-    assert "faulthandler_exit_on_timeout" not in run
+        marker = "&" if job_name == "unit-linux" else "*"
+        assert job.index(f"      - {marker}unit-deadline") < job.index("      - *checkout")
+        positions = [
+            job.index(f"      - {marker}unit-{phase}")
+            for phase in ("launch", "checkpoint", "run", "snapshot", "report", "cleanup", "replay")
+        ]
+        assert positions == sorted(positions)
+    assert "-o faulthandler_timeout=60" in launch
+    assert '"${files[@]}"' in launch
+    assert "faulthandler_exit_on_timeout" not in launch
     assert "UG_UNIT_DEADLINE=$(($(date +%s) + 480))" in workflow
-    assert 'run_with_deadline(command, float(os.environ["UG_UNIT_DEADLINE"]))' in run
 
 
 def _unit_deadline_source():
-    workflow = _workflow("ci.yml")
-    step = workflow.split("      - &unit-run\n", 1)[1].split("      - &unit-report\n", 1)[0]
-    return textwrap.dedent(step.split("<<'PY'\n", 1)[1].rsplit("          PY\n", 1)[0])
+    return (Path(__file__).parent.parent / "scripts/ci_unit_shard.py").read_text()
 
 
 def _unit_deadline_runner(tmp_path):
-    path = tmp_path / "unit_deadline.py"
-    path.write_text(_unit_deadline_source(), encoding="utf-8")
-    return runpy.run_path(str(path))["run_with_deadline"]
+    from scripts import ci_unit_shard
+
+    def run(command, deadline):
+        directory = tmp_path / "private"
+        process = ci_unit_shard.launch(directory, command, deadline)
+        try:
+            ci_unit_shard.wait_status(directory, until=time.time() + 0.05)
+            ci_unit_shard.snapshot(directory, tmp_path / "checkpoint")
+            result = ci_unit_shard.wait_status(directory)
+            ci_unit_shard.snapshot(directory, tmp_path / "final")
+        finally:
+            ci_unit_shard.cleanup(directory)
+            if process is not None:
+                process.wait(timeout=3)
+        ci_unit_shard.replay(directory)
+        return result
+
+    return run
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])
@@ -261,11 +279,12 @@ def test_unit_deadline_kills_hanging_test_and_descendant(tmp_path, capfd):
 
 def test_unit_deadline_preserves_pytest_selection_and_uses_bounded_tree_cleanup():
     source = _unit_deadline_source()
-    assert 'command = [sys.executable, "-m", "pytest", *sys.argv[1:]]' in source
-    assert '"/PID", str(process.pid), "/T", "/F"' in source
+    assert '[sys.executable, "-m", "pytest", *command]' in source
+    for flag in ('"/PID"', '"/T"', '"/F"'):
+        assert flag in source
     assert "timeout=10" in source
-    assert "os.killpg(process.pid, signal.SIGKILL)" in source
-    assert "process.wait(timeout=5)" in source
+    assert "os.killpg(" in source and "signal.SIGKILL" in source
+    assert "process.wait(timeout=2)" in source
     assert "stdin=subprocess.DEVNULL" in source
 
 

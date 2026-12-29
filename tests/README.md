@@ -91,14 +91,18 @@ app-server, while preserving utility and non-stdio passthrough. Regression cases
 cover the observed config-prefixed shape and configuration values that look like
 commands or utility flags.
 
-Unit CI requests thread stacks after sixty seconds. A child-process deadline expires
-eight minutes after the job's first step, charging setup time and reserving two
-minutes within the existing ten-minute job ceiling for bounded process-tree cleanup
-and the always-upload step. Timeout exits fail with status 124; normal pytest status
-and output pass through. The nine-minute step timeout remains a fallback. Its
-cancellation did not settle in the observed Windows shard 23 timeout, so upload
-never started despite only twelve seconds of setup. A lost runner or hard job
-cancellation can still prevent upload.
+Unit CI requests thread stacks after sixty seconds. Pytest runs in a job-scoped
+background worker with private file-backed output and status. After completion or
+sixty seconds, a distinct `unit-diagnostic-checkpoint-*` artifact retains validated
+lifecycle records and projected counts; it never substitutes for coverage. The
+foreground gate returns pytest's actual status or 124 at the existing eight-minute
+absolute deadline, charging setup time. The final `unit-shard-*` artifact preserves
+the original full shard report and JUnit before separate owned-process cleanup;
+console bytes replay afterwards. The nine-minute step fallback and ten-minute job
+ceiling remain unchanged. Snapshots expose invalid/partial/capped data explicitly,
+including both active and reported lifecycle phases. No raw logs or private PID
+state are uploaded. Constructor/host failures can still prevent a checkpoint;
+actual Windows runner retention remains to be verified.
 Selection, assertions and coverage gates remain enforced; diagnostics do not
 establish the cause of that timeout.
 The existing lifecycle artifact also records planned test module/class/function
