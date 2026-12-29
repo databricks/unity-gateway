@@ -246,6 +246,19 @@ def test_a_live_run_keeps_its_home(live, argv, monkeypatch):
     assert environ["HOME"] == "/home/me"
 
 
+@pytest.mark.parametrize("other", ["tests/test_home_isolation.py", "tests"])
+def test_the_live_suite_does_not_run_with_other_tests(other):
+    """It keeps the real home folder, which would leave the other tests unprotected."""
+    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
+    command += ["tests/connector_behavior", other]
+    env = {k: v for k, v in os.environ.items() if k != "UCODE_TEST_WORKSPACE"}
+
+    result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
+    assert "run tests/connector_behavior on its own" in result.stderr
+
+
 @pytest.mark.parametrize(
     "options",
     [

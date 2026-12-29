@@ -1,21 +1,7 @@
-"""Run the unit tests in a temporary home folder, so they can't touch the developer's own files.
+"""Run the unit tests in a temporary home folder, and stop writes to the developer's own settings.
 
 ug works out most of its paths from the home folder when it is imported, so this plugin must load
-before any `ucode` module. Programs that a test starts inherit the same folder.
-
-- The folder is emptied after each test. A test once left a Codex backup that a later revert test
-  restored over the developer's real profile.
-- A test that still reaches the real agent folders, for example through an absolute path, fails
-  before it writes. This covers the test process, not the programs it starts, and it goes by the path
-  the test used: it doesn't follow links or see a path relative to an open folder.
-- A test that runs `sudo` or writes to machine-wide settings (`/etc`, or ug's folders in
-  `/Library/Application Support`, Program Files and ProgramData) fails too.
-  Programs that a test starts find a `sudo` on PATH that always fails. That doesn't stop one that runs
-  `/usr/bin/sudo`, as ug does.
-
-Live suites sign in with the real home folder, so a run with `UCODE_TEST_WORKSPACE`, or of
-`tests/connector_behavior`, keeps it. So does any run that inherits `UG_TEST_KEEP_HOME`, which is how
-the connector suite tells its pytest-xdist workers.
+before any `ucode` module. tests/README.md lists what it covers, its limits and how to turn it off.
 """
 
 import atexit
@@ -173,12 +159,14 @@ def forbid_machine_wide_changes(environ=os.environ) -> None:
     environ["PATH"] = f"{stubs}{os.pathsep}{environ.get('PATH', '')}"
 
 
+def _is_live(path: str) -> bool:
+    return Path(path.split("::")[0]).resolve().is_relative_to(_LIVE_SUITE)
+
+
 def _runs_live_suite(argv: list[str]) -> bool:
     """Whether a path argument names the live suite, or a test in it."""
     return any(
-        not argument.startswith("-")
-        and previous not in _FILTERS
-        and Path(argument.split("::")[0]).resolve().is_relative_to(_LIVE_SUITE)
+        not argument.startswith("-") and previous not in _FILTERS and _is_live(argument)
         for previous, argument in zip(["", *argv], argv, strict=False)
     )
 
@@ -221,6 +209,15 @@ HOME = use_temporary_home()
 if HOME is not None:
     forbid_writes_to(_REAL_HOME)
     forbid_machine_wide_changes()
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Refuse a run that mixes the live suite with tests that need the temporary home."""
+    if _runs_live_suite(sys.argv) and not all(_is_live(path) for path in config.args):
+        raise pytest.UsageError(
+            "run tests/connector_behavior on its own: it uses your real home folder, so other tests "
+            "in the same run could change your settings"
+        )
 
 
 def _empty(home: Path) -> None:
