@@ -23,7 +23,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field, replace
@@ -5332,6 +5332,29 @@ def model_version_sort_key(name: str) -> tuple:
     suffix = "-".join(tokens[end:])
     # Negate version components for descending order within a prefix group.
     return (0, prefix, tuple(-v for v in padded), suffix)
+
+
+# The whole name, with an optional release date, so a custom service such as
+# `my-claude-opus-4-5-distill` isn't taken for a Claude model.
+_CLAUDE_VERSION = re.compile(
+    rf"claude-(?:{'|'.join(ANTHROPIC_FAMILIES)})-(\d+)(?:-(\d{{1,2}}))?(?:-\d{{8}})?"
+)
+
+
+def older_claude_models(
+    newest: Collection[str], listed: Iterable[str], *, oldest: tuple[int, int]
+) -> list[str]:
+    """The listed Claude models beyond each family's ``newest``, from version ``oldest`` on.
+
+    For agents that pick a model by its name, so they can offer more than one per family."""
+
+    def supported(model: str) -> bool:
+        match = _CLAUDE_VERSION.fullmatch(bare_model_name(model))
+        return match is not None and (int(match[1]), int(match[2] or 0)) >= oldest
+
+    return sorted(
+        (m for m in listed if m not in newest and supported(m)), key=model_version_sort_key
+    )
 
 
 def discover_endpoints_with_api_type(

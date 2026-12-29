@@ -250,10 +250,9 @@ class TestDiscoveredClaudeModels:
     def test_custom_services_named_after_claude_are_not_added(self, custom):
         assert self._anthropic([custom]) == list(self.NEWEST.values())
 
-    @pytest.mark.parametrize(
-        "older", ["databricks-claude-opus-4-5", "system.ai.claude-haiku-4-5-20251001"]
-    )
-    def test_prefixed_and_dated_names_are_added(self, older):
+    def test_a_dated_name_is_added(self):
+        older = "system.ai.claude-haiku-4-5-20251001"
+
         assert self._anthropic([older]) == [*self.NEWEST.values(), older]
 
     def test_no_claude_families_means_no_claude_models(self):

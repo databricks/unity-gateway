@@ -556,6 +556,56 @@ class TestNamedModel:
             "databricks-openai": ["system.ai.gpt-6-luna", "system.ai.glm-5-4"],
         }
 
+    def test_older_claude_models_follow_the_newest_of_each_family(self, configured, monkeypatch):
+        names = [
+            "claude-haiku-4-5",
+            "claude-opus-4-1",
+            "claude-opus-4-5",
+            "claude-opus-4-8",
+            "claude-opus-5-6",
+            "claude-sonnet-4-5",
+            "claude-sonnet-4-6",
+        ]
+        live = [ModelServiceEntry(f"system.ai.{name}", (CHAT,)) for name in names]
+        monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: live)
+        newest = {
+            "opus": "system.ai.claude-opus-5-6",
+            "sonnet": "system.ai.claude-sonnet-4-6",
+            "haiku": "system.ai.claude-haiku-4-5",
+        }
+
+        models = configured(claude_models=newest)["databricks-claude"]
+
+        assert models == [
+            *newest.values(),
+            "system.ai.claude-opus-4-8",
+            "system.ai.claude-opus-4-5",
+            "system.ai.claude-sonnet-4-5",
+        ]
+        settings = json.loads(pi.PI_SETTINGS_PATH.read_text())
+        assert settings["defaultModel"] == newest["opus"]
+
+    def test_older_claude_models_are_not_added_to_an_admins_list(self, configured, monkeypatch):
+        monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: self.LIVE)
+
+        models = configured(pi_models=["system.ai.claude-opus-5-6"])
+
+        assert models == {"databricks-claude": ["system.ai.claude-opus-5-6"]}
+
+    def test_a_workspace_with_only_open_source_models_starts_on_one(self, configured):
+        open_only = {"claude_models": {}, "codex_models": [], "oss_models": ["system.ai.glm-5-4"]}
+
+        assert configured(**open_only) == {"databricks-openai": ["system.ai.glm-5-4"]}
+        settings = json.loads(pi.PI_SETTINGS_PATH.read_text())
+        assert settings["defaultProvider"] == "databricks-openai"
+        assert settings["defaultModel"] == "system.ai.glm-5-4"
+
+    def test_a_workspace_with_no_model_family_pi_lists_stops(self, configured):
+        nothing = {"claude_models": {}, "codex_models": [], "oss_models": []}
+
+        with pytest.raises(RuntimeError, match="No Pi model is available"):
+            configured("--model", "system.ai.grok-4-7", **nothing)
+
     @pytest.mark.parametrize(
         ("name", "provider"),
         [

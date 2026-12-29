@@ -28,11 +28,10 @@ from ucode.config_io import (
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
-    ANTHROPIC_FAMILIES,
     bare_model_name,
     build_auth_token_argv,
     is_mcp_proxy_argv,
-    model_version_sort_key,
+    older_claude_models,
 )
 from ucode.state import mark_tool_managed
 from ucode.workspace import workspace_headers
@@ -311,26 +310,8 @@ def is_grok_model(model: str) -> bool:
     return bare_model_name(model).startswith("grok-")
 
 
-# The whole name, with an optional release date, so a custom service such as
-# `my-claude-opus-4-5-distill` isn't taken for a Claude model.
-_CLAUDE_VERSION = re.compile(
-    rf"claude-(?:{'|'.join(ANTHROPIC_FAMILIES)})-(\d+)(?:-(\d{{1,2}}))?(?:-\d{{8}})?"
-)
-
-
-def _older_claude_models(newest: list[str], listed: Sequence[str]) -> list[str]:
-    """The listed Claude models beyond each family's newest that can still call tools.
-
-    Opus 4.1 is the oldest known to complete tool calls in these agents, so models before 4.1 are
-    left out."""
-
-    def supported(model: str) -> bool:
-        match = _CLAUDE_VERSION.fullmatch(bare_model_name(model))
-        return match is not None and (int(match[1]), int(match[2] or 0)) >= (4, 1)
-
-    return sorted(
-        (m for m in listed if m not in newest and supported(m)), key=model_version_sort_key
-    )
+# Opus 4.1 is the oldest Claude model known to complete tool calls in these agents.
+_OLDEST_CLAUDE_VERSION = (4, 1)
 
 
 def discovered_models(
@@ -349,7 +330,7 @@ def discovered_models(
     so they never become the default."""
     anthropic = list(claude.values())
     if anthropic:
-        anthropic += _older_claude_models(anthropic, listed)
+        anthropic += older_claude_models(anthropic, listed, oldest=_OLDEST_CLAUDE_VERSION)
     buckets = {
         "anthropic": anthropic,
         "gemini": gemini,
