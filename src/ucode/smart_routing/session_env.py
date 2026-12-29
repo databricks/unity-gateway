@@ -33,7 +33,7 @@ from ucode.constants import (
 from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.smart_routing import routing
-from ucode.smart_routing.config import resolve_environment, spawn_failure_denial_enabled
+from ucode.smart_routing.config import resolve_environment
 
 AUTO_MODEL = "ug-auto-codex"
 SESSION_ENV_VAR = "UCODE_SESSION_ENV_FILE"
@@ -434,19 +434,20 @@ def effective_environment(
     agent: str,
     strict: bool = False,
     retry: bool = True,
+    spawn_gate: bool = False,
 ) -> dict[str, str]:
     """Overlay the latest session controls on the hook process environment.
 
     A Claude session of an agent-view launch reads its own controls; the environment names it.
+
+    ``spawn_gate`` is the fail-closed spawn gate's read: it also rejects a missing control
+    file and routing values other than 0/1, so only confirmed controls can deny a spawn.
     """
     effective = resolve_environment(env, agent=agent)
-    strict_gate = (
-        strict and agent == AGENT_CLAUDE and spawn_failure_denial_enabled(session_revision(env))
-    )
     try:
         path = session_env_path(effective)
     except RuntimeError:
-        if strict_gate:
+        if spawn_gate:
             raise ValueError("Smart Router session controls are unavailable") from None
         return effective
     if agent == AGENT_CLAUDE:
@@ -457,9 +458,9 @@ def effective_environment(
         logging.getLogger(__name__).debug(
             "Smart Router could not read session controls at %s: %s", path, exc
         )
-        if strict:
+        if strict or spawn_gate:
             raise
-    if strict_gate and any(
+    if spawn_gate and any(
         effective.get(key) not in (None, "0", "1")
         for key in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
     ):

@@ -7316,10 +7316,7 @@ def test_unknown_controls_keep_real_hook_503_fallback(monkeypatch, tmp_path, eve
 
 
 @pytest.mark.parametrize("control", ["unresolved", "missing", "invalid-value"])
-def test_strict_effective_environment_rejects_unknown_routing_controls(
-    tmp_path, monkeypatch, control
-):
-    monkeypatch.setattr(session_env, "session_revision", lambda _env=None: _FAIL_CLOSED_REVISION)
+def test_spawn_gate_environment_rejects_unknown_routing_controls(tmp_path, control):
     controls = tmp_path / "session.env"
     env = {"ENABLE_SMART_ROUTING_V2": "1", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}
     if control != "unresolved":
@@ -7327,6 +7324,9 @@ def test_strict_effective_environment_rejects_unknown_routing_controls(
     if control == "invalid-value":
         controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "invalid"}))
     with pytest.raises((RuntimeError, OSError, ValueError)):
+        session_env.effective_environment(env, agent=AGENT_CLAUDE, strict=True, spawn_gate=True)
+    if control != "missing":
+        # Other strict readers (statusline, prompt hook) keep their launch-env behaviour.
         session_env.effective_environment(env, agent=AGENT_CLAUDE, strict=True)
 
 
@@ -7581,7 +7581,35 @@ def test_timeout_audit_cannot_hold_the_spawn(monkeypatch, tmp_path):
         release_audit.set()
         worker.join(5)
     assert completed
+    assert audit_started.is_set()
     assert results == [None]
+
+
+def test_pick_past_deadline_still_writes_discarded_row(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    records = []
+    deadline = time.monotonic() + 0.3
+
+    def late_selection(*_args, **_kwargs):
+        return routing.RoutingDecision(model="model"), None
+
+    def late_pick(*_args, **_kwargs):
+        # Selection answered in time; the owner-pick write then runs past the budget.
+        time.sleep(max(0.0, deadline - time.monotonic()) + 0.05)
+
+    monkeypatch.setattr(v2, "request_claude_routing_decision", late_selection)
+    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(orchestrator, "record_owner_pick", late_pick)
+    monkeypatch.setattr(
+        routing, "write_decision_record", lambda _path, _payload, _task, logged, _model: records.append(logged)
+    )
+    result = _revision_route(
+        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        audit_decision=True,
+        deadline=deadline,
+    )
+    assert result == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON, "gate": "fail_closed"}
+    assert len(records) == 1 and records[0].rationale.startswith("(discarded: past spawn budget)")
 
 
 def test_on_time_pick_with_stalled_audit_does_not_hold_spawn(monkeypatch, tmp_path):
@@ -7623,4 +7651,5 @@ def test_on_time_pick_with_stalled_audit_does_not_hold_spawn(monkeypatch, tmp_pa
         release_audit.set()
         worker.join(5)
     assert completed
-    assert results == [{"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON, "gate": "fail_closed"}]
+    # The stalled audit drops only its row; the on-time pick is still returned.
+    assert len(results) == 1 and results[0]["model"] == "model" and "deny" not in results[0]

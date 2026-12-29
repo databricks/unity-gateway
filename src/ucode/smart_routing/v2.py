@@ -183,6 +183,9 @@ CODEX_INTERPOSER_TOKEN_ENV_VAR = "UG_CODEX_INTERPOSER_TOKEN"
 HEALTH_REQUEST_TIMEOUT_SECONDS = 1
 HEALTH_POLL_INTERVAL_SECONDS = 0.25
 CLAUDE_ROUTE_SELECTION_TIMEOUT_S = 20.0
+# Time a row for a timed-out or discarded pick may take once the spawn budget is spent, so a
+# paid router call stays in the audit without holding the hook open.
+POST_DEADLINE_AUDIT_S = 0.5
 CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
 # Omnigent matches the "ug-smart-router" plugin name exactly; update Omnigent if it changes.
 CLAUDE_ROUTING_PLUGIN_NAME = "ug-smart-router"
@@ -1518,7 +1521,10 @@ def _route_claude_subagent(
             else:
                 try:
                     environment = routing.run_within(
-                        deadline, lambda: effective_environment(agent=AGENT_CLAUDE, strict=True)
+                        deadline,
+                        lambda: effective_environment(
+                            agent=AGENT_CLAUDE, strict=True, spawn_gate=True
+                        ),
                     )
                     gate_state = environment is not None and smart_routing_enabled(
                         environment, default=False, agent=AGENT_CLAUDE
@@ -1661,33 +1667,43 @@ def _route_claude_subagent(
 
     def audit_unselected() -> None:
         # Every fail-closed denial without a pick writes this one marked audit row.
-        if audit_decision:
-            timed_out = settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON
-            logged = routing.UnselectedRoutingDecision(
-                rationale=_NO_ANSWER_MARKER if timed_out else _NO_PICK_MARKER
+        if not audit_decision:
+            return
+        timed_out = settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON
+        logged = routing.UnselectedRoutingDecision(
+            rationale=_NO_ANSWER_MARKER if timed_out else _NO_PICK_MARKER
+        )
+        task = routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
+        audit_by = max(deadline, time.monotonic() + POST_DEADLINE_AUDIT_S)
+
+        def audit_miss() -> None:
+            routing.write_decision_record(
+                claude_routing.DECISIONS_PATH, payload, task or "", logged, None
             )
-            task = routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
+            session_log.append_decision(
+                AGENT_CLAUDE,
+                payload,
+                task or "",
+                logged,
+                None,
+                routing_ms=routing_ms,
+                deadline=audit_by,
+            )
 
-            def audit_timeout() -> None:
-                routing.write_decision_record(
-                    claude_routing.DECISIONS_PATH, payload, task or "", logged, None
-                )
-                session_log.append_decision(
-                    AGENT_CLAUDE,
-                    payload,
-                    task or "",
-                    logged,
-                    None,
-                    routing_ms=routing_ms,
-                    deadline=deadline,
-                )
-
-            routing.run_within(deadline, audit_timeout)
+        try:
+            routing.run_within(audit_by, audit_miss)
+        except (OSError, TypeError, ValueError):
+            pass
 
     if route is not None and fail_closed:
         gate_enabled()
     if route is None and router_missed():
         audit_unselected()
+        if settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON:
+            # A timeout keeps the original spawn: the mod's own cutoff already decided it.
+            if not hook_output:
+                note_mod_attempt(payload)
+            return None
         if gate_enabled():
             return complete(None)
     if route is None and routing_attempted and not answered:
@@ -1831,18 +1847,28 @@ def _route_claude_subagent(
                 deadline=deadline_s,
             )
 
-        if discarded or decline:
+        if decline:
             explanation, decision_id = audit(None)
+        elif fail_closed:
+            # Accept inside the budget first. The audit is optional: a failed or stalled write
+            # drops only its row, never the on-time pick; a late pick is denied and audited marked.
+            now = time.monotonic()
+            if now >= deadline and not discarded:
+                discarded = True
+                logged = replace(logged, rationale=_marked(_DISCARDED_MARKER, logged.rationale))
+            audit_by = deadline if now < deadline else now + POST_DEADLINE_AUDIT_S
+            try:
+                audited = routing.run_within(audit_by, lambda: audit(audit_by))
+            except (OSError, TypeError, ValueError):
+                audited = None
+            if audited is not None:
+                explanation, decision_id = audited
+            accepted = not discarded
         else:
             # Accept inside the budget first; the audit row then waits no longer than the budget left.
             audited: list[tuple[dict[str, Any] | None, str | None]] = []
             if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
-                if not fail_closed:
-                    return complete(None)
-                # Fail-closed denies only a late pick, and audits it marked.
-                discarded = True
-                logged = replace(logged, rationale=_marked(_DISCARDED_MARKER, logged.rationale))
-                explanation, decision_id = audit(None)
+                return complete(None)
             else:
                 accepted = True
                 explanation, decision_id = audited[0]
