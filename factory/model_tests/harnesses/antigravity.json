@@ -5,6 +5,7 @@
   "not_offered": "Antigravity model '{model}' is not configured",
   "answers": [{"where": {"status": "SUCCESS"}, "text": "response"}],
   "errors": [{"where": {"status": "ERROR"}, "text": "error"}],
+  "provider_api": "generate_content",
   "direct_route": "antigravity",
   "direct": {
     "gemini": {

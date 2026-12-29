@@ -1079,6 +1079,9 @@ def test_shared_job_uploads_results_even_after_a_failure():
 LUNA = run.External("openai", "main.ucode.test_openai", "gpt-6-luna", "responses")
 GLM = run.External("bedrock_runtime", "main.ucode.test_runtime", "zai.glm-5", "chat_completions")
 GLM_MANTLE = run.External("bedrock_mantle", "main.ucode.test_mantle", GLM.model, GLM.api)
+FLASH = run.External(
+    "gemini_enterprise", "main.ucode.test_gemini", "gemini-3.8-flash", "generate_content"
+)
 HAIKU = run.External("anthropic", "main.ucode.test_anthropic", "claude-haiku-5-5", "messages")
 OTHER = run.External("azure_openai", "main.ucode.test_azure", "gpt-4.1", "chat_completions")
 SERVICE = f"Model provider service '{LUNA.service}'"
@@ -1086,7 +1089,7 @@ SERVICE = f"Model provider service '{LUNA.service}'"
 
 @pytest.fixture
 def listed(monkeypatch):
-    monkeypatch.setattr(run, "EXTERNAL_MODELS", [LUNA, GLM, GLM_MANTLE, HAIKU])
+    monkeypatch.setattr(run, "EXTERNAL_MODELS", [LUNA, GLM, GLM_MANTLE, FLASH, HAIKU])
 
 
 ANSWERED = {
@@ -1095,6 +1098,7 @@ ANSWERED = {
         {"output": [{"type": "message", "content": [{"type": "output_text", "text": "4"}]}]}
     ),
     "chat_completions": json.dumps({"choices": [{"message": {"content": "4"}}]}),
+    "generate_content": json.dumps({"candidates": [{"content": {"parts": [{"text": "4"}]}}]}),
 }
 
 
@@ -1154,8 +1158,12 @@ def test_an_external_model_is_launched_through_its_provider(listed, monkeypatch,
 def test_ugs_refusal_of_a_provider_is_quoted_and_not_retried(
     listed, monkeypatch, tmp_path, harness, refusal
 ):
+    def reply(path):
+        # A refused API alone would skip the harness; ug's own refusal must still be shown.
+        return (400, "no") if path.endswith("/messages") else answer_by_path(path)
+
     row, launches, _ = external_result(
-        monkeypatch, tmp_path, harness, LUNA, (1, "", f"ERROR {refusal}"), answer_by_path
+        monkeypatch, tmp_path, harness, LUNA, (1, "", f"ERROR {refusal}"), reply
     )
 
     assert row["status"] == "NOT SUPPORTED" and row["suspected_layer"] == "ug"
@@ -1230,12 +1238,61 @@ def test_a_refused_direct_check_is_not_sent_again(listed, monkeypatch, tmp_path,
         return (400, error) if path.endswith("/responses") else answer_by_path(path)
 
     row, _, requests = external_result(
-        monkeypatch, tmp_path, "codex", GLM, (1, "", "it broke"), reply
+        monkeypatch, tmp_path, "codex", LUNA, (1, "", "it broke"), reply
     )
 
     assert row["status"] == "FAIL" and row["suspected_layer"] == "gateway"
-    assert [one["ok"] for one in row["direct_checks"]] == [False, True]
-    assert [path.rsplit("/", 1)[1] for path, _, _ in requests] == ["responses", "completions"]
+    assert [one["ok"] for one in row["direct_checks"]] == [False]
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("refusal", [(400, "no"), (404, ""), (200, ANSWERED["chat_completions"])])
+def test_a_harness_is_not_started_on_an_api_the_gateway_refuses(
+    listed, monkeypatch, tmp_path, refusal
+):
+    def reply(path):
+        return refusal if path.endswith("/responses") else answer_by_path(path)
+
+    row, launches, _ = external_result(monkeypatch, tmp_path, "codex", GLM, (0, "", ""), reply)
+
+    assert row["status"] == "NOT SUPPORTED" and row["suspected_layer"] == "gateway"
+    assert row["reason"].startswith("API not served: ") and f"HTTP {refusal[0]}" in row["reason"]
+    assert row["checks"]["prompt"] == "NOT RUN" and not launches
+
+
+@pytest.mark.parametrize("status", [0, 401, 403, 408, 429, 503])
+def test_a_passing_error_on_the_direct_check_still_starts_the_harness(
+    listed, monkeypatch, tmp_path, status
+):
+    def reply(path):
+        return (status, "busy") if path.endswith("/responses") else answer_by_path(path)
+
+    _, launches, _ = external_result(
+        monkeypatch, tmp_path, "codex", GLM, (1, "", "it broke"), reply
+    )
+
+    assert launches
+
+
+def test_a_model_that_refuses_its_own_api_too_is_tried_by_the_harness(
+    listed, monkeypatch, tmp_path
+):
+    row, launches, _ = external_result(
+        monkeypatch, tmp_path, "codex", GLM, (1, "", "it broke"), lambda path: (400, "no")
+    )
+
+    assert [one["ok"] for one in row["direct_checks"]] == [False, False]
+    assert launches and row["status"] == "FAIL"
+
+
+def test_a_gemini_model_is_named_in_the_path_of_its_direct_request(listed, monkeypatch, tmp_path):
+    row, launches, requests = external_result(
+        monkeypatch, tmp_path, "antigravity", FLASH, (1, "", "it broke"), answer_by_path
+    )
+
+    assert launches[0][:4] == ["ug", "antigravity", "--provider", FLASH.service]
+    assert requests[0][0].endswith(f"/models/{FLASH.model}:generateContent")
+    assert row["direct_checks"][0]["ok"] and row["api"] == "generate_content"
 
 
 def test_a_budget_that_runs_out_during_an_external_case_is_not_a_failure(
@@ -1283,6 +1340,43 @@ def test_a_direct_request_is_not_repeated_without_time_or_budget(
     runner.external_call(LUNA, "responses", "case")
 
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize("busy", [(429, "slow down"), (503, "busy")])
+def test_a_direct_request_is_repeated_after_a_passing_error(listed, monkeypatch, tmp_path, busy):
+    runner = stub_runner(tmp_path, "codex", external=True)
+    replies = [busy, answer_by_path("/ai-gateway/openai/v1/responses")]
+
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.Gateway, "request", lambda self, *args: replies.pop(0))
+    answer = runner.external_call(LUNA, "responses", "case")
+
+    assert answer[1] == 200 and not replies
+
+
+def test_ugs_list_of_a_services_models_is_left_out(listed, monkeypatch, tmp_path):
+    refusal = SPECS["copilot"]["not_offered"].replace("{model}", LUNA.model)
+    row, _, _ = external_result(
+        monkeypatch,
+        tmp_path,
+        "copilot",
+        LUNA,
+        (1, "", f"ERROR {refusal} Available models: gpt-9-secret,\nclaude-hidden-1"),
+        answer_by_path,
+    )
+
+    assert row["error_excerpt"] == " ".join(refusal.split())
+    assert "Available" not in row["error_excerpt"] and "secret" not in row["error_excerpt"]
+
+
+def test_a_model_on_two_services_of_one_provider_has_two_names():
+    rows = [
+        {"provider": "openai", "provider_service": service, "model": "gpt-6-luna"}
+        for service in ("main.ucode.a", "main.ucode.b")
+    ]
+
+    assert len({run.row_name(row) for row in rows}) == 2
+    assert run.row_name({"model": "system.ai.x"}) == "system.ai.x"
 
 
 def test_the_time_limit_is_checked_between_direct_requests(listed, monkeypatch, tmp_path):
@@ -1427,6 +1521,15 @@ def test_only_listed_external_names_are_published(listed):
 
     assert shown.startswith(f"{LUNA.service} gpt-6-luna. zai.glm-5 ")
     assert "_private" not in shown and "hidden" not in shown and "secretmodel" not in shown
+
+
+def test_a_providers_aws_role_and_account_are_not_published(listed):
+    text = "User: arn:aws:iam::123456789012:role/ciRole in 123456789012 can't use zai.glm-5"
+
+    shown = run.scrub_external(text, WORKSPACE, TOKEN, PUBLIC)
+
+    assert "123456789012" not in shown and "ciRole" not in shown and "<arn>" in shown
+    assert shown.endswith("can't use zai.glm-5")
 
 
 @pytest.mark.parametrize(

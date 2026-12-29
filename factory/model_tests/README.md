@@ -43,9 +43,9 @@ Add `--ref <branch>` to test a branch before it merges.
   results are public, so list only names that are already public. Every other service and model name
   that the login can list is removed from errors, and so is any other word shaped like a model name.
   The run stops if that list is incomplete.
-- Only `ug claude`, `ug codex` and `ug copilot` are tested this way. `ug antigravity` takes only
-  services with a Gemini model, and none is listed. `ug opencode`, `ug kilo` and `ug pi` have no
-  `--provider` option.
+- `ug claude`, `ug codex`, `ug copilot` and `ug antigravity` are tested this way. Antigravity takes
+  only `gemini_enterprise` services, and the others take none of those. `ug opencode`, `ug kilo` and
+  `ug pi` have no `--provider` option.
 
 Results go to their own artifact, `<harness>-external-model-compatibility`, with
 `<harness>-external-<date>.json` and `<harness>-external-summary.json`. Each row also has:
@@ -56,9 +56,15 @@ Results go to their own artifact, `<harness>-external-model-compatibility`, with
   and on the model's own API if that differs. `ok` needs an answer in that API's format, because the
   gateway can return HTTP 200 in another one.
 
-If ug refuses the provider or the model, the row is `NOT SUPPORTED` with ug's own words. If ug starts
-and the request fails, it is `FAIL`. If the model's own API answers a direct check with HTTP 401, 403
-or 404, the test login can't use the service, so the row is `NOT RUN` and the agent isn't started.
+A row is `NOT SUPPORTED` in two cases:
+
+- ug refuses the provider or the model. The row has ug's own words.
+- `API not served`: the gateway refuses the direct check on the harness's API, and the model has
+  another API of its own. The harness isn't started, because it would send the same kind of request.
+
+If ug starts and the request fails, the row is `FAIL`. If the model's own API answers a direct check
+with HTTP 401, 403 or 404, the test login can't use the service, so the row is `NOT RUN` and the
+harness isn't started.
 
 ## Checks
 
@@ -140,11 +146,12 @@ run the agent and read its output:
 - `direct_route` (with several APIs): which of ug's rules picks the request for a model:
   `antigravity`, `copilot`, `opencode` or `pi`. Without it, the provider at the start of the model's
   name does.
-- `provider_api` (optional): turns on [external providers](#external-providers) for an agent whose ug
-  command takes `--provider`. It says which API the agent uses for an external model: `messages`,
-  `responses` or `chat_completions` if it's always the same one, `listed` for the model's own API in
-  `providers.json`, or `copilot` for ug's Copilot rule. The agent's workflow also needs the `provider`
-  input; copy it from `codex-model-compatibility.yml`, with the `provider:` line under `with:`.
+- `provider_api` (optional): turns on [external providers](#external-providers) for an agent whose
+  ug command takes `--provider`. It says which API the agent uses for an external model: `messages`,
+  `responses`, `chat_completions` or `generate_content` if it's always the same one, `listed` for
+  the model's own API in `providers.json`, or `copilot` for ug's Copilot rule. The agent's workflow
+  also needs the `provider` input; copy it from `codex-model-compatibility.yml`, with the
+  `provider:` line under `with:`.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
   launch error is judged as usual.
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex`
