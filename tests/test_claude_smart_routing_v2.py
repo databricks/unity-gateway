@@ -7581,14 +7581,16 @@ def test_timeout_audit_cannot_hold_the_spawn(monkeypatch, tmp_path):
 def test_pick_past_deadline_still_writes_discarded_row(monkeypatch, tmp_path):
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     records, rows = [], []
-    deadline = time.monotonic() + 0.3
+    now = [1000.0]
+    deadline = now[0] + 10
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
     def late_selection(*_args, **_kwargs):
         return routing.RoutingDecision(model="model"), None
 
     def late_pick(*_args, **_kwargs):
         # Selection answered in time; the owner-pick write then runs past the budget.
-        time.sleep(max(0.0, deadline - time.monotonic()) + 0.05)
+        now[0] = deadline + 1
 
     monkeypatch.setattr(v2, "request_claude_routing_decision", late_selection)
     monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
@@ -7635,6 +7637,8 @@ def test_on_time_pick_with_stalled_audit_does_not_hold_spawn(monkeypatch, tmp_pa
     _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
     audit_started, release_audit, returned = threading.Event(), threading.Event(), threading.Event()
     results = []
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
     monkeypatch.setattr(
         v2,
         "request_claude_routing_decision",
@@ -7655,7 +7659,9 @@ def test_on_time_pick_with_stalled_audit_does_not_hold_spawn(monkeypatch, tmp_pa
                 _revision_route(
                     {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
                     audit_decision=True,
-                    deadline=time.monotonic() + 0.4,
+                    # Frozen clock: only the audit's bounded wait (0.4 s) runs in real time,
+                    # so a slow runner cannot push selection past the budget.
+                    deadline=now[0] + 0.4,
                 )
             )
         finally:
