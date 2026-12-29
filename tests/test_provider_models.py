@@ -58,7 +58,7 @@ def workspace(monkeypatch):
         monkeypatch.setattr(
             provider_models,
             "list_provider_service_models",
-            lambda *a: (list(listed), listing_error),
+            lambda *a, **k: (list(listed), listing_error),
         )
         return warnings
 
@@ -376,6 +376,50 @@ def test_managed_list_entries_from_other_sources_are_left_out(workspace):
     # A list with nothing from this service still limits it.
     with pytest.raises(RuntimeError, match="none of the models in your workspace's managed"):
         resolve(state={"opencode_static_models": other})
+
+
+@pytest.fixture
+def bedrock_catalogs(monkeypatch):
+    """Fakes a Bedrock service's two gateway catalogs: Claude models, and every other model."""
+
+    def serve(claude=(), others=(), *, claude_error=None):
+        monkeypatch.setattr(
+            provider_models, "list_provider_service_models", databricks.list_provider_service_models
+        )
+        monkeypatch.setattr(
+            databricks,
+            "list_anthropic_provider_models",
+            lambda *a, **k: (list(claude), claude_error),
+        )
+        monkeypatch.setattr(
+            databricks, "list_codex_provider_models", lambda *a, **k: (list(others), None)
+        )
+
+    return serve
+
+
+@pytest.mark.parametrize("tool", PROVIDER_MODELS_TOOLS)
+@pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
+def test_an_allow_all_bedrock_service_offers_its_gpt_and_open_models(
+    tool, provider_type, workspace, bedrock_catalogs
+):
+    workspace(provider_type=provider_type, allow_all=True)
+    bedrock_catalogs(claude=[CLAUDE], others=[GPT, DEEPSEEK])
+
+    models = resolve(tool=tool)
+
+    assert (models.messages, models.responses, models.chat) == ((CLAUDE,), (GPT,), (DEEPSEEK,))
+
+
+@pytest.mark.parametrize("tool", PROVIDER_MODELS_TOOLS)
+def test_a_failed_claude_listing_still_offers_the_other_models(tool, workspace, bedrock_catalogs):
+    warnings = workspace(allow_all=True)
+    bedrock_catalogs(others=[GPT, DEEPSEEK], claude_error="HTTP 403 Forbidden")
+
+    models = resolve(tool=tool)
+
+    assert (models.messages, models.responses, models.chat) == ((), (GPT,), (DEEPSEEK,))
+    assert any("may be missing" in warning and "HTTP 403" in warning for warning in warnings)
 
 
 def test_a_name_that_is_not_a_service_is_explained(workspace):
