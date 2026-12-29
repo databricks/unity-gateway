@@ -24,7 +24,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Sequence
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -176,6 +176,9 @@ def _anthropic_request_headers(url: str, token: str, headers: dict[str, str]) ->
         "Accept": "application/json",
         **headers,
     }
+
+
+_CODEX_CATALOG_ROUTE_DISABLED = "codex/v1/models is not enabled for this workspace"
 
 
 class CodexMpsModelCatalogUnavailable(RuntimeError):
@@ -355,7 +358,12 @@ def _network_error_reason(error: object) -> str:
     )
 
 
-def http_retry_delay(retry_after: str | None, retry_index: int) -> float:
+def http_retry_delay(
+    retry_after: str | None,
+    retry_index: int,
+    *,
+    retry_after_max_seconds: float = _HTTP_GET_RETRY_MAX_SECONDS,
+) -> float:
     if retry_after is not None:
         try:
             retry_after_seconds = float(retry_after)
@@ -363,7 +371,7 @@ def http_retry_delay(retry_after: str | None, retry_index: int) -> float:
             pass
         else:
             if retry_after_seconds >= 0:
-                return min(retry_after_seconds, _HTTP_GET_RETRY_MAX_SECONDS) + random.uniform(
+                return min(retry_after_seconds, retry_after_max_seconds) + random.uniform(
                     0, _HTTP_GET_RETRY_AFTER_JITTER_SECONDS
                 )
 
@@ -4003,6 +4011,16 @@ def build_skills_mcp_url(workspace: str, locations: list[str]) -> str:
     return base + "?" + urlencode([("schema", loc) for loc in locations])
 
 
+# The provider types whose every API an agent can call: Anthropic Messages, OpenAI Responses and
+# Chat Completions.
+_MULTI_API_PROVIDER_TYPES = (
+    "anthropic",
+    "amazon_bedrock",
+    "bedrock_mantle",
+    "openai",
+    "azure_openai",
+    "microsoft_foundry",
+)
 # MPS routes preserve each tool's native API; custom providers must expose that same API.
 _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
     "claude": ("anthropic", "amazon_bedrock", "bedrock_mantle", "microsoft_foundry", "custom"),
@@ -4016,15 +4034,9 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
     ),
     "gemini": ("gemini_enterprise",),
     "antigravity": ("gemini_enterprise",),
-    "copilot": (
-        "anthropic",
-        "amazon_bedrock",
-        "bedrock_mantle",
-        "openai",
-        "azure_openai",
-        "microsoft_foundry",
-        "github_copilot",
-    ),
+    "copilot": (*_MULTI_API_PROVIDER_TYPES, "github_copilot"),
+    # These agents speak every API their providers serve; see `agents/provider_models.py`.
+    **dict.fromkeys(("opencode", "kilo", "pi"), _MULTI_API_PROVIDER_TYPES),
 }
 # Copilot Chat in VS Code can use the same provider types as Copilot CLI.
 _TOOL_PROVIDER_TYPES["vscode"] = _TOOL_PROVIDER_TYPES["copilot"]
@@ -4640,8 +4652,6 @@ def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
         api_type = API_ANTHROPIC_MESSAGES if tool == "claude" else API_OPENAI_RESPONSES
         target_api_types = service.get("target_api_types") or {}
         return [target for target in targets if api_type in (target_api_types.get(target) or ())]
-    if tool in ("copilot", "vscode") and service.get("provider_type") in BEDROCK_PROVIDER_TYPES:
-        return [target for target in targets if _bedrock_target_family(target) is not None]
     return targets
 
 
@@ -4697,11 +4707,13 @@ _BEDROCK_CLAUDE_FAMILIES = ("opus", "sonnet", "haiku")
 _BEDROCK_REGION_RANK = {"global": 5, "us": 4, "eu": 3, "apac": 2, "": 1}
 
 
-def _bedrock_target_family(model_id: str) -> str | None:
+def _bedrock_target_family(
+    model_id: str, families: tuple[str, ...] = _BEDROCK_CLAUDE_FAMILIES
+) -> str | None:
     lowered = model_id.lower()
     if "claude" not in lowered:
         return None
-    return next((fam for fam in _BEDROCK_CLAUDE_FAMILIES if fam in lowered), None)
+    return next((fam for fam in families if fam in lowered), None)
 
 
 def _bedrock_region_rank(model_id: str) -> int:
@@ -4717,8 +4729,11 @@ def _bedrock_sort_key(model_id: str) -> tuple:
     return (version, _bedrock_region_rank(model_id))
 
 
-def map_claude_family_models(targets: list[str]) -> dict[str, str]:
-    """Map a service's Claude targets to ``{family: model_id}`` for opus/sonnet/haiku.
+def map_claude_family_models(
+    targets: list[str], families: tuple[str, ...] = _BEDROCK_CLAUDE_FAMILIES
+) -> dict[str, str]:
+    """Map a service's Claude targets to ``{family: model_id}`` for ``families``, by default
+    opus/sonnet/haiku.
 
     Chooses the highest-versioned id per family and, on a version tie, the broadest-routing region
     profile (Bedrock targets carry a region prefix; canonical Anthropic ids rank equal, so version
@@ -4728,7 +4743,7 @@ def map_claude_family_models(targets: list[str]) -> dict[str, str]:
     best_key: dict[str, tuple] = {}
     result: dict[str, str] = {}
     for model_id in targets:
-        family = _bedrock_target_family(model_id)
+        family = _bedrock_target_family(model_id, families)
         if not family:
             continue
         key = _bedrock_sort_key(model_id)
@@ -5336,10 +5351,9 @@ def model_version_sort_key(name: str) -> tuple:
     return (0, prefix, tuple(-v for v in padded), suffix)
 
 
-# The whole name, with an optional release date, so a custom service such as
-# `my-claude-opus-4-5-distill` isn't taken for a Claude model.
+# Groups: major, minor, and what follows them and an optional release date.
 _CLAUDE_VERSION = re.compile(
-    rf"claude-(?:{'|'.join(ANTHROPIC_FAMILIES)})-(\d+)(?:-(\d{{1,2}}))?(?:-\d{{8}})?"
+    rf"claude-(?:{'|'.join(ANTHROPIC_FAMILIES)})-(\d+)(?:-(\d{{1,2}})(?=-|$))?(?:-\d{{8}})?(-.+)?"
 )
 
 
@@ -5352,7 +5366,11 @@ def older_claude_models(
 
     def supported(model: str) -> bool:
         match = _CLAUDE_VERSION.fullmatch(bare_model_name(model))
-        return match is not None and (int(match[1]), int(match[2] or 0)) >= oldest
+        if match is None or (int(match[1]), int(match[2] or 0)) < oldest:
+            return False
+        # Databricks' own names can end in more, such as `claude-fable-5-1-pre-efs-zdr`. A custom
+        # service's can't: `claude-opus-4-5-distill` may not be a Claude model.
+        return match[3] is None or model.startswith(_MODEL_SERVICE_REQUIRED_PREFIX)
 
     return sorted(
         (m for m in listed if m not in newest and supported(m)), key=model_version_sort_key
@@ -5693,7 +5711,7 @@ def _fetch_codex_model_catalog(
     )
     if reason:
         message = f"Could not discover Codex models for {identifier}: {reason}"
-        if "codex/v1/models is not enabled for this workspace" in reason.lower():
+        if _CODEX_CATALOG_ROUTE_DISABLED in reason.lower():
             raise CodexMpsModelCatalogUnavailable(message)
         raise RuntimeError(message)
     if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
@@ -5713,7 +5731,10 @@ def _anthropic_listing(workspace: str, token: str, **source: str) -> tuple[list[
 
 
 def _codex_listing(
-    workspace: str, token: str, source: CodexCatalogSource, identifier: str
+    workspace: str,
+    token: str,
+    source: CodexCatalogSource,
+    identifier: str,
 ) -> tuple[list[str], str | None]:
     """The Codex-catalog models for ``identifier``, and why listing failed. An empty listing is
     not a failure.
@@ -5782,15 +5803,62 @@ def list_codex_schema_models(
     return _codex_listing(workspace, token, CodexCatalogSource.PARENT_SCHEMA, schema)
 
 
+_ProviderListing = tuple[list[str], str | None]
+
+# Agents whose providers speak both the Anthropic and the OpenAI APIs, so they list every model
+# of a Bedrock service rather than one API's.
+EVERY_API_PROVIDER_LISTING_TOOLS = frozenset({"copilot", "vscode", "opencode", "kilo", "pi"})
+
+
+def _unmeasured(listing: Callable[[], _ProviderListing]) -> _ProviderListing:
+    with metrics.without_measurement():
+        return listing()
+
+
 def list_provider_service_models(
-    workspace: str, token: str, service_name: str, provider_type: str
+    workspace: str,
+    token: str,
+    service_name: str,
+    provider_type: str,
+    *,
+    every_api: bool = False,
 ) -> tuple[list[str], str | None]:
     """The models the gateway lists for Model Provider Service ``service_name``, and why listing
     failed. An empty listing is not a failure.
 
-    Anthropic-API providers use the Anthropic catalog; other providers use the Codex catalog.
+    Anthropic-API providers use the Anthropic catalog; other providers use the Codex catalog. A
+    Bedrock service's Anthropic catalog has only its Claude models, and its Codex catalog the
+    others, so ``every_api``, for an agent that speaks both APIs, lists both. If one of them
+    fails, its reason comes back with the other's models, so callers can warn that some are
+    missing. A workspace without the Codex catalog route has no others to list, unless there's
+    no Claude model either.
     """
 
+    if every_api and provider_type in BEDROCK_PROVIDER_TYPES:
+        listings: list[Callable[[], _ProviderListing]] = [
+            functools.partial(list_anthropic_provider_models, workspace, token, service_name),
+            functools.partial(list_codex_provider_models, workspace, token, service_name),
+        ]
+        # Each listing runs in a copy of this context, so request headers carry over, detached
+        # from the caller's measurement so the two don't relabel it at once.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [
+                pool.submit(contextvars.copy_context().run, _unmeasured, listing)
+                for listing in listings
+            ]
+            # Context.run's result type doesn't reach the Future, so restore it here.
+            (claude, claude_reason), (others, others_reason) = [
+                cast("_ProviderListing", job.result()) for job in jobs
+            ]
+        if claude and others_reason and _CODEX_CATALOG_ROUTE_DISABLED in others_reason.lower():
+            # A workspace without the Codex catalog route has no other models to list.
+            others_reason = None
+        reasons = [
+            f"{api} listing: {reason}"
+            for api, reason in (("Claude", claude_reason), ("other models'", others_reason))
+            if reason is not None
+        ]
+        return [*claude, *others], "; ".join(reasons) or None
     if provider_type in ANTHROPIC_API_PROVIDER_TYPES:
         return list_anthropic_provider_models(workspace, token, service_name)
     return list_codex_provider_models(workspace, token, service_name)

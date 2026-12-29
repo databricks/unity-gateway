@@ -135,7 +135,7 @@ function hasLegacyRoutingHook(settings: unknown, tool: string): boolean {
 }
 
 // The spawn's routing budget, covering root publication, the settings read and the router.
-const SPAWN_ROUTE_BUDGET_MS = 10000
+export const SPAWN_ROUTE_BUDGET_MS = 10000
 // Time to mark a call so a retained legacy hook cannot route it again.
 const ROUTER_MARK_RESERVE_MS = 2000
 // Interpreter startup, which the hook's own clock does not include.
@@ -145,11 +145,11 @@ const SETTINGS_WAIT_CAP_MS = 5000
 // Routing keeps this much time ahead of the settings read.
 const ROUTE_WINDOW_MS = SPAWN_ROUTE_BUDGET_MS / 2
 // Shared log text and warning line for a call that falls back.
-const FALLBACK_LOG = 'Smart Router could not route this subagent; using its original settings.'
+export const FALLBACK_LOG = 'Smart Router could not route this subagent; using its original settings.'
 export const FAIL_CLOSED_REVISION = 'subagent_orch_v0_router_policies_v2_fail_closed'
 export const ROUTER_SPAWN_FAILURE_REASON = 'Smart Router could not select a model for this agent; handle the task directly instead.'
 export const REVIEW_ROUTER_FAILURE_REASON = "Smart Router could not select a reviewer; the fallback would use this session's root model. Review the task in this session."
-const DENIED_LOG = 'Smart Router could not route this subagent; the spawn was denied.'
+export const DENIED_LOG = 'Smart Router could not route this subagent; the spawn was denied.'
 const ROUTER_WARNING = /^Smart Router could not route subagent:/m
 
 // Without a start clock every call gets five seconds.
@@ -645,9 +645,7 @@ export async function sessionRoutingEnabled(io: {
   controls: () => Promise<Record<string, string | undefined>>
   environment: () => Promise<Record<string, string | undefined>>
 }): Promise<boolean> {
-  let controls
-  // An existing session file that cannot be read leaves the spawn unguarded.
-  try { controls = await io.controls() } catch { return false }
+  const controls = await io.controls()
   if (controls.ENABLE_SMART_ROUTING_V2 === '0' && controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '0') return false
   // Only the session file's own values must be 0/1; inherited ones are read as routingEnabled reads them.
   if ([controls.ENABLE_SMART_ROUTING_V2, controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY]
@@ -721,7 +719,7 @@ export function routeIo($: any, readControls?: (io: any, strict: boolean) => Pro
     sessionRoutingEnabled: () => readControls ? sessionRoutingEnabled({
       controls: () => readControls(sessionControlsIo($), true),
       environment,
-    }) : environment().then(isRoutingEnabled),
+    }) : Promise.resolve(false),
     process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
     clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
     ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
@@ -759,24 +757,24 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       guardDeadline = deadline
     } catch {}
   }
-  // Routing state that is not read by the cutoff, or whose read throws, leaves the call unguarded.
+  // Under the fail-closed revision a control read that fails or misses the cutoff stays guarded;
+  // only a definite OFF (or invalid session-file values) lifts the guard.
   const staysGuarded = async (cutoff: Promise<typeof expired>) => {
     try {
-      const value = await Promise.race([cutoff, typeof $.sessionRoutingEnabled === 'function'
+      const enabled = await Promise.race([cutoff, typeof $.sessionRoutingEnabled === 'function'
         ? $.sessionRoutingEnabled() : $.routingEnabled()])
-      return value === true
-    } catch { return false }
+      return enabled !== false
+    } catch { return true }
   }
-  const reserved = () => Boolean(tool_use_id && (records.has(tool_use_id) || attempted.has(tool_use_id)))
   try {
     await routing.waitForRoot?.($)
   } catch (error) {
-    // Another waiter on this call already reserved it, before or during the control read;
-    // its outcome stands.
-    if (reserved()) { guardTimer?.cancel(); return }
-    const guardedFailure = guardDeadline ? await staysGuarded(guardDeadline) : false
-    if (reserved()) { guardTimer?.cancel(); return }
-    if (!guardedFailure) { guardTimer?.cancel(); throw error }
+    // Another waiter on this call already reserved it; its outcome stands.
+    if (tool_use_id && (records.has(tool_use_id) || attempted.has(tool_use_id))) {
+      guardTimer?.cancel()
+      return
+    }
+    if (!guardDeadline || !await staysGuarded(guardDeadline)) { guardTimer?.cancel(); throw error }
     const reason = routeFailureReason(input)
     if (tool_use_id) {
       attempted.add(tool_use_id)
@@ -787,7 +785,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     return reason
   }
   // Reserve the call before another waiter can resume.
-  if (reserved()) {
+  if (tool_use_id && (records.has(tool_use_id) || attempted.has(tool_use_id))) {
     guardTimer?.cancel()
     return
   }
@@ -844,7 +842,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     try {
       spinner = $.clock.every(SPINNER_INTERVAL_MS, () => $.ui.invalidate('ui.render'))
     } catch {}
-    // A failed redraw cannot deny a guarded spawn the router has not been asked about yet.
     try { $.ui.invalidate('ui.render') } catch (error) { if (!guarded) throw error }
   }
   try {
@@ -862,10 +859,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const cutoffEpochMs = budgetStart !== undefined && sentAt !== undefined
       ? Date.now() + (budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt)
       : undefined
-    // A guarded call past its cutoff is denied without starting the hook or asking the router.
     if (guarded && cutoffPassed) throw new Error('Routing released at the cutoff')
     const run = $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs }),
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs, _guarded: guarded }),
       timeoutMs: timeoutMs + HOOK_STARTUP_ALLOWANCE_MS,
     })
     // The spawn is released at its cutoff even if the hook is still starting; the hook's later
@@ -897,7 +893,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
     // A pick is applied only if it arrives inside the spawn's budget. A call with no start clock
     // cannot check arrival, so its pick is kept.
-    // A guarded call that loses its clock uses its cutoff timer, so an on-time pick is kept.
     const current = budgetStart === undefined ? undefined : await now($)
     const late = budgetStart !== undefined && (current === undefined ? !guarded || cutoffPassed : current - budgetStart > SPAWN_ROUTE_BUDGET_MS)
     // An empty response means routing is disabled or no model could be selected.
@@ -905,7 +900,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     try { parsedValue = result.stdout.trim() ? JSON.parse(result.stdout) : undefined }
     catch (error) { if (!nestedForkOrResume) throw error }
     // A nested fork/resume keeps its inherited model; only a refusal applies to it.
-    // A guarded call reads an empty `{}` reply as a failed route.
     const emptyGuardedReply = guarded && parsedValue && typeof parsedValue === 'object' && !Array.isArray(parsedValue)
       && Object.keys(parsedValue).length === 0
     const parsed = nestedForkOrResume ? refusalOnly(parsedValue) : emptyGuardedReply ? undefined : parsedValue
@@ -938,11 +932,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         typeof route.rationale !== 'string')) {
       throw new Error('Invalid routing response')
     }
-    if (guarded && route && !tool_use_id) {
-      // No record can carry a pick without a tool_use_id, so the spawn keeps its original settings.
-      route = undefined
-      $.ui.log(FALLBACK_LOG)
-    }
+    if (guarded && route && !tool_use_id) throw new Error('Unrecordable routing pick')
   } catch {
     route = undefined
     if (guarded) {
@@ -956,14 +946,14 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   }
   const seconds = tool_use_id ? await secondsSince($, pending.get(tool_use_id)) : undefined
   if (tool_use_id) {
-    // A guarded pick stays pending until its record is published below.
     if (!(route && guarded)) pending.delete(tool_use_id)
     if (route && guarded) {
       try {
         // The pick arrived in time; a task read still running at the cutoff drops only the brief.
         const task = typeof route.prompt === 'string' ? await Promise.race([guardDeadline!, $.readTask()]) : undefined
-        const brief = typeof route.prompt === 'string' && task !== expired ? routedBrief(route.prompt, input.prompt, task) : undefined
-        // Published only once the brief is ready, so no card shows a pick the catch below denies.
+        if (cutoffPassed) throw new Error('Routing released at the cutoff')
+        const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, task) : undefined
+        // Published only once the brief is ready and past the last await, so a cutoff during the reads denies.
         records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
       } catch {
         refusal = routeFailureReason(input)
@@ -1041,7 +1031,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
         discardBrief(record)
         rewritten.set(index, JSON.stringify(changed))
       } catch {
-        $.ui.log('Smart Router could not route this subagent; using its original settings.')
+        $.ui.log(FALLBACK_LOG)
       }
     }))
     for (const owner of refusedOwners) pendingRetry.add(owner)

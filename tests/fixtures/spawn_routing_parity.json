@@ -1,0 +1,25 @@
+{
+  "states": {
+    "on": "guarded",
+    "off": "off",
+    "file_missing": "guarded",
+    "file_unreadable": "unguarded",
+    "read_stalls": "unguarded",
+    "read_throws": "unguarded",
+    "read_transient": "guarded", "read_locked_off": "unguarded",
+    "wrong_shape_list": "unguarded", "wrong_shape_null": "unguarded", "wrong_shape_value": "unguarded"
+  },
+  "mod_read_fails": ["file_unreadable", "read_locked_off", "read_throws", "read_transient", "wrong_shape_list", "wrong_shape_null", "wrong_shape_value"],
+  "wrong_shapes": {"wrong_shape_list": [], "wrong_shape_null": null, "wrong_shape_value": {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": true}},
+  "outcomes": {
+    "pick_on_time": {"guarded": "apply", "unguarded": "apply", "off": "keep"},
+    "pick_late": {"guarded": "deny", "unguarded": "keep", "off": "keep"},
+    "pick_just_in_time": {"guarded": "apply", "unguarded": "apply", "off": "keep"},
+    "timeout": {"guarded": "deny", "unguarded": "keep", "off": "keep"},
+    "http_503": {"guarded": "deny", "unguarded": "keep", "off": "keep"},
+    "empty_reply": {"guarded": "deny", "unguarded": "keep", "off": "keep"},
+    "no_pick_no_reason": {"guarded": "deny", "unguarded": "keep", "off": "keep"},
+    "explicit_model": {"guarded": "keep", "unguarded": "keep", "off": "keep"}
+  },
+  "unrecordable_pick": {"guarded": "deny", "unguarded": "keep", "off": "keep"}
+}

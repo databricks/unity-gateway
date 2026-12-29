@@ -2062,13 +2062,13 @@ class TestResolveProviderService:
         assert error is None
         assert service["provider_type"] == "openai"
 
-    def test_copilot_rejects_bedrock_without_claude(self, monkeypatch):
+    def test_copilot_accepts_bedrock_without_claude(self, monkeypatch):
         self._patch(monkeypatch)
         service, error = db_mod.resolve_provider_service(
             "copilot", "main.schema2.bedrock-titan-svc", WS, "token"
         )
-        assert service is None
-        assert "no compatible models for copilot" in error
+        assert error is None
+        assert service["provider_type"] == "amazon_bedrock"
 
     def test_copilot_rejects_a_subscription_relay(self, monkeypatch):
         payload = {
@@ -2290,6 +2290,135 @@ class TestListProviderServiceModels:
             db_mod.list_provider_service_models(WS, "token", "main.a.b", provider_type) == expected
         )
 
+    @pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
+    def test_every_api_lists_a_bedrock_services_claude_and_other_models(
+        self, monkeypatch, provider_type
+    ):
+        monkeypatch.setattr(
+            db_mod,
+            "list_anthropic_provider_models",
+            lambda *a: (["anthropic.claude-opus-5-5"], None),
+        )
+        monkeypatch.setattr(
+            db_mod, "list_codex_provider_models", lambda *a, **k: (["deepseek.v3.2"], None)
+        )
+
+        assert db_mod.list_provider_service_models(
+            WS, "token", "main.a.b", provider_type, every_api=True
+        ) == (["anthropic.claude-opus-5-5", "deepseek.v3.2"], None)
+        assert db_mod.list_provider_service_models(WS, "token", "main.a.b", provider_type) == (
+            ["anthropic.claude-opus-5-5"],
+            None,
+        )
+
+    def test_every_api_reports_each_listing_that_fails(self, monkeypatch):
+        codex = {"result": ([], "HTTP 503 Service Unavailable")}
+        monkeypatch.setattr(
+            db_mod, "list_anthropic_provider_models", lambda *a: ([], "HTTP 403 Forbidden")
+        )
+        monkeypatch.setattr(db_mod, "list_codex_provider_models", lambda *a, **k: codex["result"])
+
+        ids, reason = db_mod.list_provider_service_models(
+            WS, "token", "main.a.b", "amazon_bedrock", every_api=True
+        )
+        assert ids == []
+        assert "HTTP 403" in reason
+        assert "HTTP 503" in reason
+
+        # One listing failing keeps the other's models and still says which ones are missing.
+        codex["result"] = (["deepseek.v3.2"], None)
+        ids, reason = db_mod.list_provider_service_models(
+            WS, "token", "main.a.b", "amazon_bedrock", every_api=True
+        )
+        assert ids == ["deepseek.v3.2"]
+        assert "HTTP 403" in reason
+        assert "HTTP 503" not in reason
+
+    def test_every_api_listings_see_the_callers_context(self, monkeypatch):
+        import contextvars
+
+        marker = contextvars.ContextVar("marker", default=None)
+        seen = []
+
+        def listing(*a, **k):
+            seen.append(marker.get())
+            return [], None
+
+        monkeypatch.setattr(db_mod, "list_anthropic_provider_models", listing)
+        monkeypatch.setattr(db_mod, "list_codex_provider_models", listing)
+        marker.set("launch")
+
+        db_mod.list_provider_service_models(
+            WS, "token", "main.a.b", "amazon_bedrock", every_api=True
+        )
+
+        assert seen == ["launch", "launch"]
+
+    def test_every_api_treats_a_missing_codex_route_as_no_other_models(self, monkeypatch):
+        monkeypatch.setattr(
+            db_mod,
+            "list_anthropic_provider_models",
+            lambda *a: (["anthropic.claude-opus-5-5"], None),
+        )
+
+        def no_route(*a, **k):
+            raise db_mod.CodexMpsModelCatalogUnavailable(
+                "Could not discover Codex models for main.a.b: "
+                "codex/v1/models is not enabled for this workspace"
+            )
+
+        monkeypatch.setattr(db_mod, "_fetch_codex_model_catalog", no_route)
+
+        assert db_mod.list_provider_service_models(
+            WS, "token", "main.a.b", "amazon_bedrock", every_api=True
+        ) == (["anthropic.claude-opus-5-5"], None)
+        # Without every_api, the missing route is still the listing's failure.
+        ids, reason = db_mod.list_provider_service_models(WS, "token", "main.a.b", "openai")
+        assert ids == []
+        assert "not enabled" in reason
+
+    def test_every_api_reports_a_missing_codex_route_when_nothing_was_listed(self, monkeypatch):
+        monkeypatch.setattr(db_mod, "list_anthropic_provider_models", lambda *a: ([], None))
+
+        def no_route(*a, **k):
+            raise db_mod.CodexMpsModelCatalogUnavailable(
+                "Could not discover Codex models for main.a.b: "
+                "codex/v1/models is not enabled for this workspace"
+            )
+
+        monkeypatch.setattr(db_mod, "_fetch_codex_model_catalog", no_route)
+
+        ids, reason = db_mod.list_provider_service_models(
+            WS, "token", "main.a.b", "amazon_bedrock", every_api=True
+        )
+
+        # A service with only non-Claude models must not look empty without a reason.
+        assert ids == []
+        assert "not enabled for this workspace" in reason
+
+    def test_every_api_listings_leave_the_callers_measurement_alone(
+        self, monkeypatch, metrics_recorder
+    ):
+        from ucode import metrics
+
+        def failing_listing(*a, **k):
+            metrics.annotate(http_status_code=403)
+            return [], "HTTP 403 Forbidden"
+
+        monkeypatch.setattr(db_mod, "list_anthropic_provider_models", failing_listing)
+        monkeypatch.setattr(db_mod, "list_codex_provider_models", failing_listing)
+
+        with metrics.measure("route_validation_duration_ms", workspace=WS):
+            db_mod.list_provider_service_models(
+                WS, "token", "main.a.b", "amazon_bedrock", every_api=True
+            )
+
+        # The listings run in parallel, so their labels would race on the caller's measurement.
+        [row] = [
+            r for r in metrics_recorder.pending if r[1] == metrics.ROUTE_VALIDATION_DURATION_MS
+        ]
+        assert "http_status_code" not in row[3]
+
     def test_reports_a_codex_listing_failure(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -2349,6 +2478,22 @@ def test_provider_targets_preserve_other_tool_combinations(tool, provider_type):
     }
 
     assert db_mod.provider_targets_for_tool(tool, service) == targets
+
+
+@pytest.mark.parametrize("tool", ["copilot", "vscode"])
+@pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
+def test_a_bedrock_service_without_claude_targets_is_usable_in_copilot(tool, provider_type):
+    service = {
+        "name": "main.a.b",
+        "provider_type": provider_type,
+        "targets": ["openai.gpt-5.6-sol", "deepseek.v3.2"],
+    }
+
+    assert db_mod.provider_targets_for_tool(tool, service) == [
+        "openai.gpt-5.6-sol",
+        "deepseek.v3.2",
+    ]
+    assert db_mod.service_usable_for_tool(tool, service)
 
 
 @pytest.mark.parametrize(
@@ -2418,10 +2563,6 @@ class TestServiceUsableForTool:
             ("claude", "custom"),
             ("claude", "amazon_bedrock"),
             ("claude", "bedrock_mantle"),
-            ("copilot", "amazon_bedrock"),
-            ("copilot", "bedrock_mantle"),
-            ("vscode", "amazon_bedrock"),
-            ("vscode", "bedrock_mantle"),
         ],
     )
     def test_missing_compatible_targets_error(self, tool, provider_type):
@@ -2506,8 +2647,9 @@ class TestServiceUsableForTool:
         }
         assert not db_mod.service_usable_for_tool("claude", service)
         assert db_mod.service_usable_for_tool("codex", service)
-        assert not db_mod.service_usable_for_tool("copilot", service)
+        assert db_mod.service_usable_for_tool("copilot", service)
 
+    @pytest.mark.parametrize("tool", ["copilot", "opencode", "kilo", "pi"])
     @pytest.mark.parametrize(
         "provider_type",
         [
@@ -2519,14 +2661,15 @@ class TestServiceUsableForTool:
             "microsoft_foundry",
         ],
     )
-    def test_copilot_routes_anthropic_and_openai_services(self, provider_type):
+    def test_multi_api_agents_route_anthropic_and_openai_services(self, tool, provider_type):
         service = {"provider_type": provider_type, "targets": [], "allow_all_targets": True}
-        assert db_mod.service_usable_for_tool("copilot", service)
+        assert db_mod.service_usable_for_tool(tool, service)
 
+    @pytest.mark.parametrize("tool", ["copilot", "opencode", "kilo", "pi"])
     @pytest.mark.parametrize("provider_type", ["gemini_enterprise", "custom"])
-    def test_copilot_skips_other_provider_types(self, provider_type):
+    def test_multi_api_agents_skip_other_provider_types(self, tool, provider_type):
         service = {"provider_type": provider_type, "targets": [], "allow_all_targets": True}
-        assert not db_mod.service_usable_for_tool("copilot", service)
+        assert not db_mod.service_usable_for_tool(tool, service)
 
     def test_openai_relay_is_codex_only(self):
         service = {
@@ -5892,6 +6035,11 @@ class TestHttpGetJsonRetries:
         assert reason is None
         assert len(calls) == 2
         assert sleeps == [1.25]
+
+    def test_retry_after_stays_capped_for_http_get_callers(self, monkeypatch):
+        monkeypatch.setattr(db_mod.random, "uniform", lambda low, high: 0.0)
+
+        assert db_mod.http_retry_delay("60", 0) == 5.0
 
     def test_retries_network_error_with_exponential_backoff(self, monkeypatch):
         from urllib.error import URLError

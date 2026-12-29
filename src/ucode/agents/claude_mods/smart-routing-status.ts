@@ -66,6 +66,7 @@ async function readRoutingState($: any): Promise<RoutingState> {
         directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
         sessionId: () => $.session.id(),
         read: (path: string) => $.fs.read(path),
+        exists: (path: string) => $.fs.exists(path),
       })
       if (overrides && typeof overrides === 'object') {
         if (SMART_ROUTING_KEY in overrides) full = overrides[SMART_ROUTING_KEY]

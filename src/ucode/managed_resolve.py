@@ -29,6 +29,7 @@ from ucode.agents.model_sources import (
     is_model_source_wildcard,
     resolve_model_sources,
 )
+from ucode.agents.provider_models import PROVIDER_MODELS_TOOLS, provider_model_ids
 from ucode.databricks import ANTHROPIC_FAMILIES, classify_model_family
 from ucode.state import MANAGED_OVERLAY_KEY
 
@@ -143,8 +144,12 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
                 overrides["opencode_models"] = buckets
         else:
             overrides[f"{tool}_models"] = models
-    if tool in SCHEMA_MODEL_CATALOGS:
+    limits_provider = tool in PROVIDER_MODELS_TOOLS and managed_provider_service(managed, tool)
+    if tool in SCHEMA_MODEL_CATALOGS or limits_provider:
         static_models = managed_static_models(managed, tool)
+        if limits_provider:
+            # The legacy `models` list limits a provider service's models too.
+            static_models = static_models or _manifest_models(managed, tool)
         if static_models:
             overrides[f"{tool}_static_models"] = static_models
     default_model = _str(_agent_model_config(managed, tool).get("default_model"))
@@ -187,12 +192,31 @@ def opencode_family_provider_allow_lists(managed: dict, tool: str) -> dict[str, 
     hides that provider's models, which is what an admin who selected none for it means. A non-empty
     list that buckets into nothing (say, only gpt-oss, which no provider serves) yields all-empty
     whitelists rather than no filter, so the list fails closed: no Databricks model stays usable.
+    Under a Model Provider Service the providers a provider launch doesn't use get empty lists, and
+    when the admin allows the whole service, the ones it uses get none.
     """
     if tool not in PROVIDER_BUCKET_TOOLS:
         return None
     models = _manifest_models(managed, tool)
     if not isinstance(models, list):
         return None
+    if service := managed_provider_service(managed, tool):
+        serving = {
+            _BUCKET_PROVIDER_IDS[bucket]
+            for bucket in opencode_family.PROVIDER_SERVICE_API_BUCKETS.values()
+        }
+        # No provider launch uses the other providers, so they stay closed.
+        closed = {pid: [] for pid in _BUCKET_PROVIDER_IDS.values() if pid not in serving}
+        ids = provider_model_ids(models, service)
+        if "*" in ids:
+            # The admin allowed every model of the service, and a list of ids can't say that: any
+            # list would hide models added later, or every model when the listing failed. So the
+            # providers that serve the service get none, and the launch checks each model against
+            # the service instead.
+            return closed
+        # A provider's ids don't always tell which of these providers ug puts them under, so each
+        # gets the whole list.
+        return {**closed, **dict.fromkeys(sorted(serving), ids)}
     buckets = bucket_by_provider(models)
     return {
         provider_id: buckets.get(bucket, []) for bucket, provider_id in _BUCKET_PROVIDER_IDS.items()
@@ -220,12 +244,13 @@ def managed_unservable_models(managed: dict, tool: str, *, state: dict | None = 
     models are then denied by the machine-wide allow-list when installed, not left usable.
     """
     if tool == "copilot":
-        from ucode.agents.copilot import build_copilot_catalog, discovered_models
+        from ucode.agents.copilot import catalog_from_discovery
 
         listed = managed_static_models(managed, tool) or []
-        usable = build_copilot_catalog(listed, listed=discovered_models(state or {}))
+        usable = catalog_from_discovery(listed, state or {})
         return [] if usable else listed
-    if tool not in ("opencode", "kilo", "pi"):
+    if tool not in ("opencode", "kilo", "pi") or managed_provider_service(managed, tool):
+        # A provider service's models are checked against the service when the agent starts.
         return []
     models = _manifest_models(managed, tool)
     if not isinstance(models, list):
@@ -405,9 +430,21 @@ def expand_managed_model_sources(
     wildcards = [source for source in sources if is_model_source_wildcard(source)]
     if tool not in SCHEMA_MODEL_CATALOGS or not wildcards:
         return managed, {}
+    service = managed_provider_service(managed, tool) if tool in PROVIDER_MODELS_TOOLS else None
+    whole_service = f"{service}.*" if service else None
+    others = [source for source in sources if source != whole_service]
     expanded, live_expansions = resolve_model_sources(
-        sources, tool, workspace, get_token(), fallbacks=fallbacks, strict=strict
+        others, tool, workspace, get_token(), fallbacks=fallbacks, strict=strict
     )
+    if whole_service in sources:
+        # The launch reads the wildcard as every model of the service, listed or not, and lists them
+        # itself, so outside `strict` a failed listing isn't fatal, and the entry keeps the list
+        # from being empty. No allow-list is made from these ids.
+        listed, live = resolve_model_sources(
+            [whole_service], tool, workspace, get_token(), fallbacks=fallbacks, strict=strict
+        )
+        expanded = list(dict.fromkeys([whole_service, *listed, *expanded]))
+        live_expansions.update(live)
     if not expanded:
         # Every wildcard failed to expand. An empty static list reads as unset, which would
         # silently replace the admin's allow-list with workspace discovery; fail closed instead.

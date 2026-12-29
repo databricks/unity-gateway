@@ -232,6 +232,19 @@ def run_pi_validation(command, env, timeout, family, model):
 
 def run_pi(command, env, timeout, family, model):
     started = time.monotonic()
+    observer = Path(__file__).with_name("pi_http_diagnostics.cjs")
+    if env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_TEMP") and observer.is_file():
+        env = {
+            **env,
+            "NODE_OPTIONS": (
+                f"{env.get('NODE_OPTIONS', '')} "
+                f"--require={json.dumps(observer.as_posix(), ensure_ascii=False)}"
+            ),
+            "UG_PI_HTTP_DIAGNOSTICS_DIR": env["RUNNER_TEMP"],
+            "UG_PI_HTTP_CASE_ID": _case_id(env) or "unavailable",
+            "UG_PI_HTTP_ORIGINAL_NODE_OPTIONS": env.get("NODE_OPTIONS", ""),
+            "UG_PI_HTTP_NODE_OPTIONS_WAS_SET": "1" if "NODE_OPTIONS" in env else "0",
+        }
     try:
         process = subprocess_cross_os.popen(
             command,

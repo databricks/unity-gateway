@@ -37,7 +37,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, discardFeedbackTargetUnlessManualReportActive, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult, SESSION_CHANGED_MESSAGE } from './isaac-feedback.ts';
-import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled, readControls } from './routing-state.ts';
+import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled, readControls, SessionControlsReadError } from './routing-state.ts';
 import { registerSmartRouterDebug } from './smart-router-debug.ts';
 import {
   AUTO_RETRY_HINT,
@@ -399,16 +399,15 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
     ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
     ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
     ENABLE_SMART_ROUTER_ORCHESTRATOR: await $.env.get('ENABLE_SMART_ROUTER_ORCHESTRATOR'),
-    ENABLE_SMART_ROUTING_SAVINGS: await readSavingsFlag($),
     ENABLE_SMART_ROUTER_AUTO_MODE: await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
     ENABLE_SMART_ROUTING_EFFORT: await $.env.get('ENABLE_SMART_ROUTING_EFFORT'),
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS: await $.env.get('ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS'),
     ENABLE_SMART_ROUTER_PROMPT_ROUTE: await $.env.get('ENABLE_SMART_ROUTER_PROMPT_ROUTE'),
     ROUTER_POLICIES_VERSION: await $.env.get('ROUTER_POLICIES_VERSION'),
   };
 }
 
-// `strict` rethrows when the file exists but cannot be read; a missing file still yields no controls.
 export async function readSessionControls($: EngineInterface, strict = false): Promise<Environment> {
   const current: Environment = {};
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
@@ -419,16 +418,17 @@ export async function readSessionControls($: EngineInterface, strict = false): P
         directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
         sessionId: () => $.session.id(),
         read: (path: string) => $.fs.read(path),
+        exists: (path: string) => $.fs.exists(path),
+        strict,
       });
-      if (strict && (!overrides || typeof overrides !== 'object' || Array.isArray(overrides))) {
-        throw new Error('Invalid Smart Router session controls');
-      }
+      if (strict && (!overrides || typeof overrides !== 'object' || Array.isArray(overrides) || [...ROUTING_CONTROL_KEYS, 'ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT']
+        .some(key => key in overrides && typeof overrides[key] !== 'string'))) throw new Error('invalid session environment');
       for (const key of ROUTING_CONTROL_KEYS) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }
     } catch (error) {
       // Match the routing hooks' inherited-environment fallback for unreadable controls.
-      if (strict && await $.fs.exists(sessionFile).catch(() => true)) throw error;
+      if (strict && (error instanceof SessionControlsReadError || await $.fs.exists(sessionFile).catch(() => true))) throw error;
     }
   }
   return current;
@@ -497,11 +497,10 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
   await $.env.set('ENABLE_SMART_ROUTING_V2', env.ENABLE_SMART_ROUTING_V2);
   await $.env.set('ENABLE_SMART_ROUTING_SUBAGENT_ONLY', env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY);
   await $.env.set('ENABLE_SMART_ROUTER_ORCHESTRATOR', env.ENABLE_SMART_ROUTER_ORCHESTRATOR);
-  // Optional accounting must not block routing controls or their rollback.
-  try { await $.env.set('ENABLE_SMART_ROUTING_SAVINGS', env.ENABLE_SMART_ROUTING_SAVINGS); } catch {}
   await $.env.set('ENABLE_SMART_ROUTER_AUTO_MODE', env.ENABLE_SMART_ROUTER_AUTO_MODE);
   await $.env.set('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', env.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI);
   await $.env.set('ENABLE_SMART_ROUTING_EFFORT', env.ENABLE_SMART_ROUTING_EFFORT);
+  await $.env.set('ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS', env.ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS === '0' ? undefined : env.ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS);
   await $.env.set('ENABLE_SMART_ROUTER_PROMPT_ROUTE', env.ENABLE_SMART_ROUTER_PROMPT_ROUTE);
   await $.env.set('ROUTER_POLICIES_VERSION', env.ROUTER_POLICIES_VERSION);
   // `CLAUDE_CODE_EXTRA_BODY` is never written here: the guard denies that variable to the user
@@ -621,10 +620,10 @@ async function applyRouting(
     ENABLE_SMART_ROUTING_V2: enabled ? original('ENABLE_SMART_ROUTING_V2') : '0',
     ENABLE_SMART_ROUTING_SUBAGENT_ONLY: enabled ? original('ENABLE_SMART_ROUTING_SUBAGENT_ONLY') : '0',
     ENABLE_SMART_ROUTER_ORCHESTRATOR: enabled ? original('ENABLE_SMART_ROUTER_ORCHESTRATOR') : '0',
-    ENABLE_SMART_ROUTING_SAVINGS: enabled ? original('ENABLE_SMART_ROUTING_SAVINGS') : '0',
     ENABLE_SMART_ROUTER_AUTO_MODE: original('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: enabled ? original('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI') : '0',
     ENABLE_SMART_ROUTING_EFFORT: enabled ? original('ENABLE_SMART_ROUTING_EFFORT') : '0',
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS: enabled ? original('ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS') : '0',
     ENABLE_SMART_ROUTER_PROMPT_ROUTE: enabled ? original('ENABLE_SMART_ROUTER_PROMPT_ROUTE') : '0',
     // The preset-scoped policy version is preserved across toggles, never cleared.
     ROUTER_POLICIES_VERSION: original('ROUTER_POLICIES_VERSION'),
@@ -637,7 +636,7 @@ async function applyRouting(
       ? await writeControls()
       : { kind: 'transition', changed: isRoutingEnabled(previous) !== enabled };
     savingsControlRevision += 1;
-    setSavingsActive($, environment.ENABLE_SMART_ROUTING_SAVINGS === '1');
+    setSavingsActive($, savingsConfigured && isRoutingEnabled(environment));
     $.ui.invalidate('tool.describe');
     return result;
   } catch (error) {
@@ -840,9 +839,8 @@ function scheduleAutoFallback($: EngineInterface, auto: AutoPicker, state: Routi
   });
 }
 
-// The stream router takes the few calls it needs. Claude's mod validator lets `$`
-// pass only into functions declared in this file, so this io is declared here and
-// must stay in sync with subagent-routing's `routeIo`.
+// The stream router takes the few calls it needs. The mod validator lets `$` pass into
+// a function declared in the mod's own files, and must stay in sync with `routeIo`.
 export function streamRouteIo($: any) {
   const environment = () => readRoutingEnvironment({
     v2: () => $.env.get('ENABLE_SMART_ROUTING_V2'),
@@ -2060,21 +2058,11 @@ async function loadUsage($: any, state: SessionUsage): Promise<void> {
   } catch {}
 }
 
-async function readSavingsFlag($: EngineInterface): Promise<string | undefined> {
-  try {
-    return await $.env.get('ENABLE_SMART_ROUTING_SAVINGS');
-  } catch {
-    return undefined;
-  }
-}
-
 async function readSavingsState($: EngineInterface, snapshot?: Environment): Promise<boolean | undefined> {
   if (!savingsConfigured) return false;
   try {
-    if (snapshot) return isRoutingEnabled(snapshot) && snapshot.ENABLE_SMART_ROUTING_SAVINGS === '1';
+    if (snapshot) return isRoutingEnabled(snapshot);
     const controls = await readSessionControls($);
-    if ((controls.ENABLE_SMART_ROUTING_SAVINGS ?? await $.env.get('ENABLE_SMART_ROUTING_SAVINGS')) !== '1') return false;
-    // A denied optional flag write must not undo a successful routing OFF.
     // Either known ON flag is sufficient when the other read is denied.
     let full: string | undefined;
     let subagent: string | undefined;
@@ -2592,13 +2580,14 @@ async function usageLinkUrl($: EngineInterface, options: PluginOptions): Promise
 }
 
 function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | undefined, rootPublication: RootPublicationState): void {
-  // Handle usage before the routing controls, including when savings is disabled.
+  const launchedWithRouting = isRoutingEnabled(options);
+  // Handle usage before the routing controls, including when routing is off.
   // Claude's native /usage command remains unchanged.
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
     if (e.args.trim().toLowerCase() !== 'usage') return next(e);
     const url = await usageLinkUrl($, options);
     const withLink = (text: string) => ({ text: url ? `${text}\n\n${USAGE_LINK_LABEL} ${USAGE_LINK_NOTE}: ${url}` : text });
-    if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') {
+    if (!launchedWithRouting) {
       return withLink('Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.');
     }
     let attemptedPane = false;
@@ -2639,7 +2628,7 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
   });
 
   // Native confirmations retain switches away and back between model requests.
-  if (options.ENABLE_SMART_ROUTING_SAVINGS === '1' || options.orchestratorInstructions) {
+  if (launchedWithRouting || options.orchestratorInstructions) {
     on('session.append', { door: 'command' }, async ($, e, next) => {
       const content = e.message?.content;
       const modelText = Array.isArray(content) ? content.find(block =>
@@ -2663,14 +2652,15 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
       } finally {
         finishAppend?.();
       }
-      if (!e.agentId && setModel && options.ENABLE_SMART_ROUTING_SAVINGS === '1') {
+      if (!e.agentId && setModel && launchedWithRouting) {
         await recordSavingsModelSwitch($, auto);
       }
       return result;
     });
   }
 
-  if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') return;
+  if (!launchedWithRouting) return;
+
   const raw = options as Record<string, unknown>;
   pricer =
     Array.isArray(raw.savings_pricer) && raw.savings_pricer.every(arg => typeof arg === 'string')

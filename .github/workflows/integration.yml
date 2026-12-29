@@ -807,48 +807,12 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Resolve the latest GitHub Copilot app release
-        id: app
-        shell: bash
-        env:
-          APP_ASSET: ${{ matrix.app_asset }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          release=$(gh api repos/github/app/releases/latest --jq '[.tag_name, ([.assets[] | select(.name == env.APP_ASSET) | .digest] | first // "")] | @tsv')
-          IFS=$'\t' read -r tag digest <<< "$release"
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::The latest GitHub Copilot app release has no $APP_ASSET with a SHA-256 digest: $release"
-            exit 1
-          fi
-          {
-            echo "version=${tag#v}"
-            echo "sha256=${digest#sha256:}"
-          } >> "$GITHUB_OUTPUT"
-          echo "GitHub Copilot app under test: $tag ($APP_ASSET, $digest)" | tee -a "$GITHUB_STEP_SUMMARY"
-      # The build is a few hundred megabytes; cache it so only the hash check runs.
-      - name: Cache the GitHub Copilot app release
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/copilot-app
-          key: copilot-app-${{ steps.app.outputs.sha256 }}
-      - name: Download the GitHub Copilot app release
-        shell: bash
-        env:
-          APP_ASSET: ${{ matrix.app_asset }}
-          APP_VERSION: ${{ steps.app.outputs.version }}
-          APP_SHA256: ${{ steps.app.outputs.sha256 }}
-        run: |
-          file="$RUNNER_TEMP/copilot-app/$APP_SHA256-$APP_ASSET"
-          mkdir -p "$RUNNER_TEMP/copilot-app"
-          if [ ! -f "$file" ]; then
-            curl -fsSL --retry 3 -o "$file" "https://github.com/github/app/releases/download/v$APP_VERSION/$APP_ASSET"
-          fi
-          if [ "$RUNNER_OS" = Windows ]; then
-            echo "$APP_SHA256  $file" | sha256sum -c
-          else
-            echo "$APP_SHA256  $file" | shasum -a 256 -c
-          fi
       - *live-steps-checkout
+      - name: Prepare the GitHub Copilot app
+        id: app
+        uses: ./.ug-ci-trusted/.github/actions/setup-copilot-app
+        with:
+          asset: ${{ matrix.app_asset }}
       - uses: ./.ug-ci-trusted/.github/actions/live-steps
         env:
           UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app

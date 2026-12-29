@@ -1,4 +1,5 @@
 {
+  "provider_api": "listed",
   "command": ["ug", "kilo", "--model", "{model}", "run", "--auto", "--format", "json", "{prompt}"],
   "env": {"KILO_DISABLE_AUTOUPDATE": "1"},
   "not_offered": "Kilo model '{model}' is not configured",
