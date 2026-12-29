@@ -2,8 +2,10 @@
 
 import json
 import subprocess
+import sys
 import time
 from collections import deque
+from pathlib import Path
 
 from tests.integration.utils.copilot_app import AppDesktop
 
@@ -18,6 +20,9 @@ class ArtifactSession:
         if name == "copilot-app-lifecycle.json" and self.fail_lifecycle:
             raise OSError("artifact unavailable")
         (self.artifacts / name).write_text(json.dumps(value))
+
+    def redact(self, text):
+        return text
 
 
 class Process:
@@ -37,6 +42,12 @@ class DesktopForArtifactCheck(AppDesktop):
         self.versions = ["1.8.0"]
         self.launched = [Process()]
         self.actions = []
+        self.client = Path(sys.executable)
+        self.private = set()
+        self.raw_labels = {}
+
+    def ui_pid(self):
+        return 123
 
     def screenshot(self, name):
         pass
@@ -93,6 +104,32 @@ def test_artifact_write_failure_does_not_replace_original_failure(tmp_path):
         raise AssertionError("original failure")
     except AssertionError as error:
         assert desktop.__exit__(type(error), error, error.__traceback__) is None
+
+
+def test_tree_records_real_helper_exit(tmp_path):
+    desktop = DesktopForArtifactCheck(ArtifactSession(tmp_path))
+    desktop.tree()
+    desktop.__exit__(AssertionError, AssertionError("original failure"), None)
+    artifact = json.loads((desktop.session.artifacts / "copilot-app-lifecycle.json").read_text())
+    tree = artifact["events"][0]
+    assert tree["event"] == "tree"
+    assert tree["pid"] == 123
+    assert tree["helper_returncode"] is not None
+
+
+def test_timed_out_helper_retains_partial_ax_metadata(tmp_path):
+    desktop = DesktopForArtifactCheck(ArtifactSession(tmp_path))
+    error = subprocess.TimeoutExpired(
+        ["ax"], 60, stderr=b'AX diagnostics: {"ax_trusted": true, "windowserver_windows": 0}\n'
+    )
+    desktop._observe_mac_tree(time.monotonic(), 123, error, "TimeoutExpired")
+    desktop.__exit__(AssertionError, AssertionError("original failure"), None)
+    artifact = json.loads((desktop.session.artifacts / "copilot-app-lifecycle.json").read_text())
+    tree = artifact["events"][0]
+    assert tree["error_type"] == "TimeoutExpired"
+    assert tree["helper_returncode"] is None
+    assert tree["ax_trusted"] is True
+    assert tree["windowserver_windows"] == 0
 
 
 def test_malformed_ax_metadata_is_recorded_without_raw_stderr(tmp_path):

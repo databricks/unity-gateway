@@ -542,12 +542,14 @@ class AppDesktop:
     def _observe_mac_tree(self, started, pid, result, error_type) -> None:
         with contextlib.suppress(Exception):
             metadata = ax_diagnostics(result)
-            stderr = result.stderr if result is not None else ""
+            stderr = (result.stderr or "") if result is not None else ""
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
             self._observe(
                 "tree",
                 pid=pid,
                 duration_seconds=time.monotonic() - started,
-                helper_returncode=result.returncode if result is not None else None,
+                helper_returncode=getattr(result, "returncode", None),
                 error_type=error_type,
                 ax_error_count=sum(line.startswith("AX error: ") for line in stderr.splitlines()),
                 **metadata,
@@ -850,6 +852,8 @@ class AppDesktop:
                 output = result.stdout
             except Exception as error:
                 error_type = type(error).__name__
+                if isinstance(error, subprocess.TimeoutExpired):
+                    result = error
                 raise
             finally:
                 self._observe_mac_tree(started, pid, result, error_type)
