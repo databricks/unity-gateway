@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -2566,3 +2567,144 @@ def test_off_uses_native_session_control_writer(native_binary, tmp_path, mode, s
             assert json.loads(observed["route"]["stdout"]) == feedback_settings
     finally:
         shutil.rmtree(controls.parent)
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [
+        config.DEFAULT_ENABLED_VERSION,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
+    ],
+)
+def test_root_menu_and_routed_spawn_at_native_messages_boundary(
+    native_binary, tmp_path, monkeypatch, revision
+):
+    """The selected revision changes root guidance without breaking a routed native child."""
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    env = {
+        "SMART_ROUTER_CONFIG_VERSION": revision,
+        "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+        "DATABRICKS_BEARER": "fixture-dummy-token",
+        "NO_PROXY": "127.0.0.1,localhost",
+        "no_proxy": "127.0.0.1,localhost",
+    }
+    controls = tmp_path / "controls"
+    controls.mkdir()
+    session_env.start_session(env, directory=controls)
+    session_env.record_session_revision(revision, env=env)
+    hooks = {}
+    orchestrator.sync_hooks(hooks, agent="claude")
+    plugin = tmp_path / "plugin"
+    _write_routed_claude_plugin(plugin)
+    selected = "claude-opus-4-6"
+    assignment = {
+        "description": "Delegate task",
+        "prompt": "Return child result.",
+        "subagent_type": "general-purpose",
+        "run_in_background": False,
+    }
+    route_command = [sys.executable, "-P", "-m", "ucode.cli", "claude-router-hook"]
+    route_command.append("route-subagent-mod")
+    routes = []
+    received = []
+
+    def route(request):
+        routes.append(request)
+        return {
+            "route_selection": [{"route_option": {"model": selected, "harness": "claude"}}],
+            "rationale": "fixture route",
+        }
+
+    def reply(request):
+        blocks = [
+            block
+            for message in request["messages"]
+            if isinstance(message.get("content"), list)
+            for block in message["content"]
+            if isinstance(block, dict)
+        ]
+        if request["model"] == selected:
+            content = [{"type": "text", "text": "child result"}]
+        elif any(
+            block.get("type") == "tool_use" and block.get("id") == "toolu_root" for block in blocks
+        ):
+            received.extend(
+                block
+                for block in blocks
+                if block.get("type") == "tool_result"
+                and block.get("tool_use_id") == "toolu_root"
+                and not block.get("is_error")
+                and "child result" in json.dumps(block.get("content"))
+            )
+            content = [{"type": "text", "text": "done" if received else "missing child result"}]
+        else:
+            content = [
+                {"type": "tool_use", "id": "toolu_root", "name": "Agent", "input": assignment}
+            ]
+        return {"content": content, "usage": {"input_tokens": 7, "output_tokens": 2}}
+
+    with (
+        messages_api(reply, route=route) as (api, requests),
+        Session(
+            native_binary,
+            tmp_path / "run",
+            env,
+            api=api,
+            plugin_root=plugin,
+            hooks=hooks["hooks"],
+            route_command=[*route_command, "--host", api, "--model", selected],
+        ) as session,
+    ):
+        result = session.send("Delegate this simple task.", timeout=90)
+        assert result["result"] == "done"
+        assert received
+    description = next(
+        tool["description"] for tool in requests[0]["tools"] if tool["name"] == "Agent"
+    )
+    prefix = description.split("\n\n## Usage notes", 1)[0]
+    if revision == config.DEFAULT_ENABLED_VERSION:
+        assert hashlib.sha256(prefix.encode()).hexdigest() == (
+            "96ef920cd6eadee691cd05003fd1fa01243d6b6b79395786d051f29d56eccb97"
+        )
+    else:
+        assert prefix == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
+    hook_context = next(
+        block["text"]
+        for block in requests[0]["messages"][0]["content"]
+        if "UserPromptSubmit hook additional context:" in block.get("text", "")
+    )
+    assert prefix in hook_context
+    if revision != config.DEFAULT_ENABLED_VERSION:
+        assert orchestrator.CLAUDE_AGENT_DESCRIPTION not in hook_context
+    menu = next(
+        block["text"]
+        for block in requests[0]["messages"][0]["content"]
+        if "Available agent types for the Agent tool:" in block.get("text", "")
+    )
+    assert {
+        line.removeprefix("- ").split(": ", 1)[0]
+        for line in menu.splitlines()
+        if line.startswith("- ug-smart-router:")
+    } == {
+        f"ug-smart-router:{role}"
+        for role in ("explorer", "researcher", "reviewer", "tester", "worker")
+    }
+    legacy_plugin = tmp_path / "legacy-plugin"
+    _write_routed_claude_plugin(legacy_plugin, [selected])
+    legacy_slug = _routed_claude_agent_name(selected).partition(":")[2]
+    assert (legacy_plugin / "agents" / f"{legacy_slug}.md").is_file()
+    receipt = "\n".join(block.get("text", "") for block in received[0]["content"])
+    decision_id = re.search(r'"decision_id"\s*:\s*"([a-f0-9]+)"', receipt)
+    assert decision_id
+    command = [sys.executable, "-P", "-m", "ucode.cli", "smart-router-logs"]
+    command += ["--session", result["session_id"], "--decision", decision_id.group(1)]
+    log_env = {**os.environ, "HOME": str(session.root), "PYTHONPATH": env["PYTHONPATH"]}
+    detail = subprocess.run(
+        command, env=log_env, capture_output=True, text=True, timeout=30, check=True
+    )
+    decision = json.loads(detail.stdout)["decision"]
+    assert decision["tool_use_id"] == "toolu_root"
+    assert decision["kind"] == "subagent" and decision["selected_model"] == selected
+    assert any(route["task"]["prompt"] == "Return child result." for route in routes)
+    assert any(request["model"] == selected for request in requests[1:])

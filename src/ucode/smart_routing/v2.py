@@ -484,7 +484,7 @@ def _claude_mod_launch_options(
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": (
-            orchestrator.CLAUDE_AGENT_DESCRIPTION
+            orchestrator.claude_agent_description(version)
             if orchestrator.enabled(source, agent=AGENT_CLAUDE)
             or (
                 # Auto begins with routing off until the native picker resolves.

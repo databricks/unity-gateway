@@ -4,8 +4,10 @@ UG bundles the `smart-router-orchestrator` workflow and five Claude role definit
 Smart-routed Claude and Codex launches install and activate this skill alongside
 `smart-router` with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0`, `subagent_orch_v0`, `subagent_orch_v1`, or
 `subagent_orch_v2`. With `--enable-smart-routing` or workspace smart routing and no other
-version set, the default `subagent_orch_v0_router_policies_v3` installs both skills for Claude and Codex. An
-explicitly selected `subagent_orch_v0_claude_only` keeps Codex unrouted.
+version set, the default `subagent_orch_v0_router_policies_v3` installs both skills for Claude and Codex.
+Its opt-in `subagent_orch_v0_router_policies_v3_compact_root_v0` revision also activates both
+skills and shortens Claude's root guidance. An explicitly selected
+`subagent_orch_v0_claude_only` keeps Codex unrouted.
 UG expands the selected version into the session's feature flags. The `_v1` revision
 enables both V2 and subagent-only routing flags alongside orchestration; subagent-only still
 takes precedence, so the first prompt is not routed. `first_prompt_and_subagent_orch_v0`

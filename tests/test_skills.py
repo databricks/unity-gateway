@@ -1,5 +1,6 @@
 """Tests for skills shipped with Unity Gateway."""
 
+import hashlib
 import json
 import shlex
 from pathlib import Path
@@ -191,6 +192,51 @@ REPLY = {"type": "assistant", "message": {"content": []}}
 def _reminder(context: str) -> str:
     context_id = orchestrator._CONTEXT_ID_PATTERN.match(context).group(1)
     return f"{orchestrator.REMINDER_ID_PREFIX}{context_id}] {orchestrator.CLAUDE_REMINDER}"
+
+
+@pytest.mark.parametrize("event", ["prompt", "compact", "unpriced", "router_failure"])
+@pytest.mark.parametrize(
+    "revision",
+    ["subagent_orch_v0_router_policies_v3", "subagent_orch_v0_router_policies_v3_compact_root_v0"],
+)
+def test_claude_standing_context_follows_recorded_revision(
+    orchestrator_session, monkeypatch, revision, event
+):
+    from ucode.smart_routing import prompt_route
+
+    session_env.record_session_revision(revision)
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "prompt": "Implement this",
+    }
+    launch, calls = None, []
+    if event == "compact":
+        payload.update(hook_event_name="SessionStart", source="compact")
+    elif event in ("unpriced", "router_failure"):
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_PROMPT_ROUTE", "1")
+        prices = {} if event == "unpriced" else {"other": object()}
+        monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", prices))
+        monkeypatch.setattr(
+            prompt_route, "prompt_route_decision", lambda *_args, **_kwargs: calls.append(True)
+        )
+        launch = {"host": "https://example.test", "models": ["model"]}
+    output = orchestrator.hook_output(payload, agent="claude", launch=launch)
+    context = output["hookSpecificOutput"]["additionalContext"]
+    if launch:
+        assert bool(calls) is (event == "router_failure")
+    if revision.endswith("compact_root_v0"):
+        assert orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION in context
+        assert orchestrator.CLAUDE_AGENT_DESCRIPTION not in context
+        for phrase in ("end the turn", "fabricate", "output file"):
+            assert phrase in context
+    else:
+        assert orchestrator.CLAUDE_AGENT_DESCRIPTION in context
+        standing = orchestrator.active_context("claude", revision=revision)
+        normalized = standing.replace(str(orchestrator.skill_directory()), "<skill-dir>")
+        assert hashlib.sha256(normalized.encode()).hexdigest() == (
+            "4efcb5d69fd6c942e84c1171f845c6eecc87b25177c9410b243d9e71dae9ab45"
+        )
 
 
 @pytest.mark.parametrize("preview", [False, True])
