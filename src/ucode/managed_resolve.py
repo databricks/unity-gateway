@@ -276,7 +276,6 @@ def bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
     """
     buckets: dict[str, list[str]] = {}
     codex: list[str] = []
-    extra_oss: list[str] = []
     grok: list[str] = []
     for model in models:
         family = classify_model_family(model)
@@ -286,17 +285,17 @@ def bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
             buckets.setdefault(family, []).append(model)
         elif family == "codex":
             codex.append(model)
-        elif opencode_family.is_extra_oss_model(model):
-            extra_oss.append(model)
         elif opencode_family.is_grok_model(model):
             grok.append(model)
-    if extra_oss:
+    if extra_oss := opencode_family.extra_oss_models(models):
         # After the others, as in discovery, so an admin's existing default doesn't change.
         buckets.setdefault("oss", []).extend(extra_oss)
     if openai := opencode_family.openai_models(codex):
         buckets["openai"] = openai
     if grok:
         buckets["grok"] = grok
+    if opencode_family.oss_goes_last(buckets.get("oss", [])):
+        buckets["oss"] = buckets.pop("oss")
     return buckets
 
 

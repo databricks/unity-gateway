@@ -299,10 +299,28 @@ def openai_models(codex_models: list[str]) -> list[str]:
     return [model for model in codex_models if "gpt-oss" not in bare_model_name(model)]
 
 
+_QWEN_35 = "qwen35-122b-"
+
+
 def is_extra_oss_model(model: str) -> bool:
-    """Amazon Ergo: open-weight, but only OpenCode and Kilo offer it. `_OSS_MODEL_FAMILIES` in
-    `databricks.py` also feeds Codex routing and Pi, so it isn't listed there."""
-    return bare_model_name(model).startswith("amazon-ergo-")
+    """Amazon Ergo and Qwen3.5 122B: open-weight, but only OpenCode and Kilo offer them.
+    `_OSS_MODEL_FAMILIES` in `databricks.py` also feeds Codex routing and Pi, so they aren't listed
+    there."""
+    return bare_model_name(model).startswith(("amazon-ergo-", _QWEN_35))
+
+
+def extra_oss_models(models: Sequence[str]) -> list[str]:
+    """The `is_extra_oss_model` models in `models`, with Qwen3.5 122B last so it never comes before
+    another model."""
+    return sorted(
+        filter(is_extra_oss_model, models), key=lambda m: bare_model_name(m).startswith(_QWEN_35)
+    )
+
+
+def oss_goes_last(oss: Sequence[str]) -> bool:
+    """Whether the `oss` bucket follows every other one, because it holds only Qwen3.5 122B. That
+    model sometimes fails coding tasks, so it is the default only when there is nothing else."""
+    return bool(oss) and bare_model_name(oss[0]).startswith(_QWEN_35)
 
 
 def is_grok_model(model: str) -> bool:
@@ -324,20 +342,22 @@ def discovered_models(
     """Return `opencode_models` built from the discovered family lists, without empty buckets.
 
     The buckets follow `default_model`'s order, since `ug status` shows the first model listed
-    as the default. `grok` is last, so offering it never changes a default. `claude` holds one model
-    per family. `listed` is the whole model listing, which the older Claude models, Grok and the
-    extra open-weight models are picked from. The older Claude models follow each family's newest,
-    so they never become the default."""
+    as the default. `grok` is last, so offering it changes a default only from Qwen3.5 122B.
+    `claude` holds one model per family. `listed` is the whole model listing, which the older Claude
+    models, Grok and the extra open-weight models are picked from. The older Claude models follow
+    each family's newest, so they never become the default."""
     anthropic = list(claude.values())
     if anthropic:
         anthropic += older_claude_models(anthropic, listed, oldest=_OLDEST_CLAUDE_VERSION)
     buckets = {
         "anthropic": anthropic,
         "gemini": gemini,
-        "oss": [*oss, *(model for model in listed if is_extra_oss_model(model))],
+        "oss": [*oss, *extra_oss_models(listed)],
         "openai": openai_models(codex),
         "grok": [model for model in listed if is_grok_model(model)],
     }
+    if oss_goes_last(buckets["oss"]):
+        buckets["oss"] = buckets.pop("oss")
     return {bucket: models for bucket, models in buckets.items() if models}
 
 
@@ -353,13 +373,13 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     if gemini:
         return gemini[0]
     oss = opencode_models.get("oss") or []
-    if oss:
+    if oss and not oss_goes_last(oss):
         return oss[0]
     openai = opencode_models.get("openai") or []
     if openai:
         return openai[0]
     grok = opencode_models.get("grok") or []
-    return grok[0] if grok else None
+    return next(iter([*grok, *oss]), None)
 
 
 # Looks up the `limit` entry (context and output) for a model id, or None when there is none.

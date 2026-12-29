@@ -634,6 +634,13 @@ class TestModelTokenLimits:
     def test_uncapped_model_returns_none(self):
         assert db_mod.model_token_limits("system.ai.kimi-k2-7-code") is None
 
+    def test_qwen_35_limits_fit_what_the_gateway_accepts(self):
+        assert db_mod.model_token_limits("system.ai.qwen35-122b-a10b") == {
+            "context": 256_000,
+            "output": 25_000,
+        }
+        assert db_mod.model_token_limits("system.ai.qwen3-next-80b-a3b-instruct") is None
+
 
 def _patch_gateway_flight_waiting(monkeypatch) -> threading.Event:
     """Signal when a caller starts waiting on an in-flight gateway listing."""
