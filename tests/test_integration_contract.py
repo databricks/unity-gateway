@@ -5732,6 +5732,18 @@ def test_flaky_integration_lanes_run_exact_ids_in_their_lanes_environment():
     # leg uses the CI workspace bearer.
     assert "matrix.workspace == 'staging'" in job
     assert "secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET" in job
+    assert (
+        "COPILOT_APP_LOGIN: ${{ matrix.lane == 'copilot-app' && secrets.COPILOT_APP_LOGIN || '' }}"
+        in job
+    )
+    assert "DESKTOP_APP: ${{ matrix.desktop_app && 'true' || '' }}" in job
+    setup = job.split("      - name: Prepare the GitHub Copilot app\n", 1)[1]
+    setup = setup.split("\n      - ", 1)[0]
+    assert "if: ${{ matrix.lane == 'copilot-app' }}" in setup
+    assert "uses: ./.ug-ci-trusted/.github/actions/setup-copilot-app" in setup
+    assert "asset: ${{ matrix.app_asset }}" in setup
+    assert "UG_INTEGRATION_COPILOT_APP_VERSION: ${{ steps.app.outputs.version }}" in job
+    assert "UG_INTEGRATION_COPILOT_APP_SHA256: ${{ steps.app.outputs.sha256 }}" in job
     # JUnit evidence keeps flaky-* names the automation can parse.
     assert re.search(r"ARTIFACT_NAME: \$\{\{ matrix\.artifact \}\}", job)
     managed = _job_of(flaky, "flaky-managed")

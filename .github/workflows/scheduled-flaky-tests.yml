@@ -459,7 +459,7 @@ jobs:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.oauth && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
       CODEX_ACCESS_TOKEN: ${{ matrix.lane == 'codex-relay' && secrets.CODEX_OAUTH_TOKEN || '' }}
       COPILOT_APP_LOGIN: ${{ matrix.lane == 'copilot-app' && secrets.COPILOT_APP_LOGIN || '' }}
-      DESKTOP_APP: ${{ matrix.lane == 'copilot-app' && 'true' || '' }}
+      DESKTOP_APP: ${{ matrix.desktop_app && 'true' || '' }}
       PACKAGE_INDEX: ${{ matrix.proxy && 'https://pypi-proxy.cloud.databricks.com/simple' || 'https://pypi.org/simple' }}
       NPM_REGISTRY: ${{ matrix.proxy && 'https://npm-proxy.cloud.databricks.com' || 'https://registry.npmjs.org' }}
     steps:

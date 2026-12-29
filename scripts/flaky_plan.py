@@ -715,6 +715,7 @@ def main(argv: list[str] | None = None) -> int:
                         "model_ledger": lane.get("model_ledger", ""),
                         "codex_version": lane.get("codex_version", ""),
                         "proxy": bool(lane.get("proxy")),
+                        "desktop_app": bool(lane.get("desktop_app")),
                         "app_asset": lane.get("app_asset", {}).get(os_name, ""),
                     }
                 )

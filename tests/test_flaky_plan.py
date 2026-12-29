@@ -169,11 +169,16 @@ def test_copilot_app_quarantine_routes_to_both_desktop_legs(tmp_path):
         "test_ug_configure_copilot_app_adds_databricks_models"
     )
     missing_id = "tests/integration/test_ug_copilot_app.py::test_missing"
-    entries, plan, _ = _run_plan(tmp_path, [_entry(test_id), _entry(missing_id)])
+    cli_id = "tests/integration/test_ug_copilot_headless.py::test_ug_copilot_headless_completes_file_task"
+    entries, plan, _ = _run_plan(tmp_path, [_entry(test_id), _entry(missing_id), _entry(cli_id)])
     summary = json.loads((plan / "plan.json").read_text())
-    assert summary["integration"] == {"copilot-app": [test_id]}
+    assert summary["integration"] == {"copilot-app": [test_id], "copilot": [cli_id]}
     assert summary["unrouted"] == [missing_id]
-    matrix = json.loads(entries["integration_matrix"])
+    all_legs = json.loads(entries["integration_matrix"])
+    matrix = [leg for leg in all_legs if leg["lane"] == "copilot-app"]
+    cli_legs = [leg for leg in all_legs if leg["lane"] == "copilot"]
+    assert cli_legs and all(not leg["desktop_app"] for leg in cli_legs)
+    assert all(leg["desktop_app"] for leg in matrix)
     assert {(leg["lane"], leg["os"], leg["app_asset"]) for leg in matrix} == {
         ("copilot-app", "macos-latest", "GitHub-Copilot-darwin-arm64.zip"),
         ("copilot-app", "windows-latest", "GitHub-Copilot-windows-x64-setup.exe"),
