@@ -28,7 +28,7 @@ class LaunchOptions:
         default=None, repr=False, compare=False
     )
     codex_managed_hooks: bool = False
-    # Set when OpenCode, Kilo or Pi launches on a Model Provider Service (`--provider`).
+    # A Model Provider Service's models by API, for agents whose `launch` reads it.
     provider_models: ProviderModels | None = None
 
 

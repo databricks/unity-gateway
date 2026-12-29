@@ -38,6 +38,8 @@ OPENCODE_AUTH_PLUGIN_PATH = OPENCODE_CONFIG_DIR / "plugin" / "ucode-auth.js"
 OPENCODE_NPM_PACKAGE = "opencode-ai"
 MINIMUM_OPENCODE_VERSION = (1, 0, 220)
 MINIMUM_OPENCODE_VERSION_TEXT = "1.0.220"
+# The first version whose config can turn off `thinking.block_binding`.
+BLOCK_BINDING_OPT_OUT_VERSION = (1, 18, 27)
 
 # Left for a day after an install that failed or timed out, so an unreachable npm registry doesn't
 # cost the extra wait on every launch.
@@ -107,6 +109,19 @@ def resolve_explicit_model(model: str, state: dict) -> str:
     return opencode_family.resolve_explicit_model(_SETTINGS, model, state)
 
 
+def _claude_options(provider_models: ProviderModels | None) -> dict[str, object]:
+    """Options for the Claude models of a provider that refuses a field OpenCode sends.
+
+    From Claude 5.1 on, OpenCode adds `thinking.block_binding`, and Bedrock answers it with HTTP 400
+    "Extra inputs are not permitted". Older versions of OpenCode would fail on the opt-out."""
+    if provider_models is None or provider_models.provider_type != "amazon_bedrock":
+        return {}
+    version = _parse_version(agent_version(SPEC["binary"]))
+    if version is None or not BLOCK_BINDING_OPT_OUT_VERSION <= version < (2, 0, 0):
+        return {}
+    return {"thinking": {"blockBinding": False}}
+
+
 def render_overlay(
     model: str,
     token: str,
@@ -124,6 +139,7 @@ def render_overlay(
         user_agent=ucode_user_agent(ug_version(), f"opencode/{agent_version('opencode')}"),
         limits={"oss": model_token_limits},
         provider_models=provider_models,
+        claude_options=_claude_options(provider_models),
     )
 
 

@@ -12,6 +12,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from ucode.agents.copilot import SYSTEM_AI_PREFIX
 from ucode.constants import (
     API_ANTHROPIC_MESSAGES,
     API_CODEX_RESPONSES,
@@ -71,6 +72,8 @@ class ProviderModels:
     base_urls: dict[str, str]
     # Every request needs these, or the gateway looks for a Databricks model instead.
     headers: dict[str, str]
+    # As ug names it, such as `amazon_bedrock`. Providers accept different request fields.
+    provider_type: str = ""
 
 
 def model_api(
@@ -101,8 +104,10 @@ def model_api(
 
 def provider_model_ids(listed: Iterable[str], service_name: str) -> list[str]:
     """The provider's own ids in an admin's model list, which can name a model as
-    `<service>.<model>`."""
-    return list(dict.fromkeys(model.removeprefix(f"{service_name}.") for model in listed))
+    `<service>.<model>`. `*` stands for the whole service. Entries that can only name another
+    source are left out: Databricks models and other wildcards."""
+    ids = dict.fromkeys(model.removeprefix(f"{service_name}.") for model in listed)
+    return [i for i in ids if not i.startswith(SYSTEM_AI_PREFIX) and not i.endswith(".*")]
 
 
 def _requested_id(tool: str, requested: str | None, offered: Iterable[str]) -> str | None:
@@ -124,8 +129,8 @@ def resolve_provider_models_by_api(
     """The models ``tool`` can use from Model Provider Service ``service_name``.
 
     ``requested`` is the launch's ``--model``. Without one, ``tool`` starts on ``managed_default``
-    or the managed configuration's default in ``state``, or else on a model picked here. Raises RuntimeError when the service or the requested model
-    can't be used."""
+    or the managed configuration's default in ``state``, or else on a model picked here. Raises
+    RuntimeError when the service or the requested model can't be used."""
     # Local import: the agents package imports this module while it loads.
     from ucode.agents import TOOL_SPECS
 
@@ -147,21 +152,21 @@ def resolve_provider_models_by_api(
     listed: list[str] = []
     failure: str | None = None
     # The managed configuration's model list, when there is one, is all that may be offered.
-    allowed = provider_model_ids(state.get(f"{tool}_static_models") or (), service_name)
-    if "*" in allowed:
-        allowed = []
-    if allow_all and not allowed:
+    managed_list = state.get(f"{tool}_static_models") or []
+    allowed = provider_model_ids(managed_list, service_name)
+    limited = bool(managed_list) and "*" not in allowed
+    if allow_all and not limited:
         listed, failure = list_provider_service_models(
             workspace, token, service_name, provider_type
         )
     offered = list(dict.fromkeys([*targets, *listed]))
-    if allowed:
+    if limited:
         offered = [model for model in allowed if allow_all or model in targets]
         allow_all = False
         if not offered:
             raise RuntimeError(
                 f"Model provider service '{service_name}' offers none of the models in your "
-                f"workspace's managed configuration for {agent}: {', '.join(allowed)}."
+                f"workspace's managed configuration for {agent}: {', '.join(managed_list)}."
             )
 
     named = _requested_id(tool, requested, offered)
@@ -169,20 +174,23 @@ def resolve_provider_models_by_api(
     default = _requested_id(
         tool, managed_default if isinstance(managed_default, str) else None, offered
     )
-    if named in ANTHROPIC_FAMILIES:
-        named = resolve_provider_launch_model(named, map_claude_family_models(offered))
+    families = map_claude_family_models(offered)
     if failure:
-        if not (targets or named or default):
+        # Without the listing, a family name such as `opus` may have no model to stand for.
+        unknown_family = named in ANTHROPIC_FAMILIES and named not in families
+        if unknown_family or not (targets or named or default):
             raise RuntimeError(
                 f"Could not list the models of '{service_name}': {failure}. "
                 f"Name the one to start on with `ug {tool} --model <id>`."
             )
         print_warning(f"Could not list the models of {service_name}: {failure}.")
+    if named in ANTHROPIC_FAMILIES:
+        named = resolve_provider_launch_model(named, families)
     if named and named not in offered and not allow_all:
         raise RuntimeError(
             (
                 f"Your workspace's managed configuration doesn't allow '{named}'. "
-                if allowed
+                if limited
                 else f"Model provider service '{service_name}' doesn't offer '{named}'. "
             )
             + f"Available models: {', '.join(offered)}."
@@ -239,4 +247,5 @@ def resolve_provider_models_by_api(
             CHAT: openai_url,
         },
         headers={MODEL_PROVIDER_SERVICE_HEADER: service_name},
+        provider_type=provider_type,
     )
