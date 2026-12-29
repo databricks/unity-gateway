@@ -169,7 +169,7 @@ def test_a_config_left_by_another_workspace_is_removed_too(tool, tmp_path):
     assert files_with_a_token(tmp_path) == []
 
 
-@pytest.mark.parametrize("tool", ["kilo", "opencode"])
+@pytest.mark.parametrize("tool", JSON_AGENTS)
 def test_an_original_with_comments_comes_back_unchanged(tool, tmp_path):
     config, _ = paths(tool)
     config.parent.mkdir(parents=True)
@@ -180,6 +180,81 @@ def test_an_original_with_comments_comes_back_unchanged(tool, tmp_path):
     revert()
 
     assert config.read_text() == original
+
+
+def annotate(tool):
+    """Add a provider, a comment and a trailing comma to the config, as a user editing it could."""
+    config, _ = paths(tool)
+    key = "providers" if tool == "pi" else "provider"
+    settings = json.loads(config.read_text())
+    settings.setdefault(key, {})["added-later"] = MINE
+    text = json.dumps(settings, indent=2)
+    config.write_text(text.replace("{", "{\n  // my note", 1).removesuffix("\n}") + ",\n}\n")
+    return key
+
+
+@pytest.mark.parametrize("launches", [0, 1, 2])
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("tool", JSON_AGENTS)
+def test_settings_added_with_a_comment_are_kept(tool, existing, launches, tmp_path):
+    if existing:
+        save(tool, BEFORE[tool])
+    write(tool)
+    key = annotate(tool)
+    write(tool, launches)
+    if launches:
+        assert read(tool)[key]["added-later"] == MINE
+
+    revert()
+
+    kept = BEFORE[tool] if existing else {}
+    assert read(tool) == {**kept, key: {**kept.get(key, {}), "added-later": MINE}}
+    assert files_with_a_token(tmp_path) == []
+
+
+@pytest.mark.parametrize("launches", [0, 1, 2])
+@pytest.mark.parametrize("tool", JSON_AGENTS)
+def test_settings_only_in_an_earlier_ugs_backup_are_kept(tool, launches, tmp_path):
+    # An earlier ug couldn't read a config with a comment: it backed it up as the user's original,
+    # and wrote a new one without their settings.
+    write(tool)
+    config, backup = paths(tool)
+    ugs = config.read_text()
+    key = annotate(tool)
+    backup.write_text(config.read_text())
+    config.write_text(ugs)
+    write(tool, launches)
+
+    revert()
+
+    assert read(tool) == {key: {"added-later": MINE}}
+    assert files_with_a_token(tmp_path) == []
+
+
+def test_pi_settings_with_a_comment_are_kept(monkeypatch):
+    # cli has its own copies of these paths, which the shared test setup doesn't replace.
+    monkeypatch.setattr(cli, "PI_SETTINGS_PATH", pi.PI_SETTINGS_PATH)
+    monkeypatch.setattr(cli, "PI_SETTINGS_BACKUP_PATH", pi.PI_SETTINGS_BACKUP_PATH)
+    pi.PI_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    pi.PI_SETTINGS_PATH.write_text('{\n  // mine\n  "theme": "dark",\n}\n')
+    original = pi.PI_SETTINGS_PATH.read_text()
+    write("pi", 2)
+    assert json.loads(pi.PI_SETTINGS_PATH.read_text())["theme"] == "dark"
+
+    revert()
+
+    assert pi.PI_SETTINGS_PATH.read_text() == original
+
+
+@pytest.mark.parametrize("tool", ["kilo", "opencode"])
+def test_changing_mcp_servers_keeps_settings_with_a_comment(tool):
+    config, _ = paths(tool)
+    config.parent.mkdir(parents=True)
+    config.write_text('{\n  // mine\n  "theme": "dark",\n  "mcp": {"old": {"type": "local"}},\n}\n')
+
+    AGENTS[tool].write_mcp_server_config("docs", build_mcp_proxy_argv(f"{WS}/mcp", WS))
+    assert read(tool)["theme"] == "dark"
+    assert set(read(tool)["mcp"]) == {"old", "docs"}
 
 
 @pytest.mark.parametrize("tool", JSON_AGENTS)
