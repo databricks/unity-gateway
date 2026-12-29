@@ -6780,7 +6780,12 @@ def test_nested_spawn_hook_is_empty_when_routing_off(monkeypatch, tmp_path, even
 
 
 def _revision_route(payload, **kwargs):
-    payload = {"tool_use_id": "call-test", **payload}  # The mod applies a pick by its tool_use_id.
+    # The mod applies a pick by its tool_use_id and sends its start clock with every spawn.
+    payload = {
+        "tool_use_id": "call-test",
+        "_routing_cutoff_epoch_ms": (time.time() + 60) * 1000,
+        **payload,
+    }
     kwargs.setdefault("workspace", "https://example.com")
     kwargs.setdefault("token", "token")
     kwargs.setdefault("available_models", ["model"])
@@ -6890,6 +6895,7 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     payload = {"session_id": "parity", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
+    payload["_routing_cutoff_epoch_ms"] = (time.time() + 60) * 1000
     payload["tool_input"].update({"model": "haiku"} if outcome == "explicit_model" else {})
     payload.update({"tool_use_id": "call-parity"} if with_id else {})
     kind = _PARITY["states"][state]
@@ -6911,6 +6917,7 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
         expected = _PARITY["unrecordable_pick"][kind]
     assert decision == expected
     rows = session_log.read_decisions("claude", "parity")
+    assert all((r.get("unselected") is True) == (r["selected_model"] is None) for r in rows)
     if kind == "guarded" or with_id:
         assert bool(rows) == (expected != "keep")
     else:
@@ -7015,6 +7022,56 @@ def test_subagent_start_after_a_denial_reconciles_the_real_pick(monkeypatch, tmp
     assert record["router_model"] == "model" and record["requested_model"] == "model"
 
 
+@pytest.mark.parametrize("revision", ["", config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3])
+def test_revision_off_hook_503_keeps_original_model(monkeypatch, tmp_path, revision):
+    import http.server
+    import subprocess
+
+    requests = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(503)
+            self.end_headers()
+            self.wfile.write(b"private detail")
+
+        def log_message(self, _format, *_args):
+            pass
+
+    _record_test_revision(monkeypatch, tmp_path, revision)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setenv("DATABRICKS_BEARER", "test-token")
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ucode.cli",
+                "claude-router-hook",
+                "route-subagent-mod",
+                "--host",
+                f"http://127.0.0.1:{server.server_port}",
+                "--model",
+                "system.ai.claude-sonnet-5-5",
+            ],
+            input=json.dumps({"tool_name": "Agent", "tool_input": {"prompt": "inspect"}}),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert result.returncode == 0
+    assert result.stdout == ""
+    assert requests and all(r["task"]["prompt"] == "inspect" for r in requests)
+
+
 @pytest.mark.parametrize("hook_output", [False, True])
 @pytest.mark.parametrize("models", [[], [""]])
 def test_revision_empty_catalog_keeps_spawn(monkeypatch, tmp_path, caplog, hook_output, models):
@@ -7025,6 +7082,7 @@ def test_revision_empty_catalog_keeps_spawn(monkeypatch, tmp_path, caplog, hook_
     monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
     caplog.set_level("WARNING", logger="ucode.smart_routing.routing")
     payload = {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
+    payload["_routing_cutoff_epoch_ms"] = (time.time() + 60) * 1000
     expected = None if hook_output else {"routing_skip": v2.EMPTY_CATALOG_SKIP}
     assert _revision_route(payload, available_models=models, hook_output=hook_output) == expected
     event = "route-subagent" if hook_output else "route-subagent-mod"
@@ -7147,6 +7205,62 @@ def _run_503_hook(
     )
     assert result.exit_code == 0
     return result, asked
+
+
+def _invoke_503_hook(monkeypatch, tmp_path, event, payload):
+    from urllib.error import HTTPError
+
+    from ucode import cli
+
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
+
+    calls = []
+
+    def fail(request, **_kwargs):
+        calls.append(request.full_url)
+        raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b"unavailable"))
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
+    result = CliRunner().invoke(
+        cli.app,
+        ["claude-router-hook", event, "--host", "https://example.com", "--model", "model"],
+        input=json.dumps(payload),
+    )
+    assert result.exit_code == 0
+    assert calls, "the spawn never reached the router"
+    return result.stdout
+
+
+@pytest.mark.parametrize("event", ["route-subagent", "route-subagent-mod"])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        {"fork": True},
+        {"subagentType": "fork"},
+        {"subagent_type": "fork"},
+        {"resume": "prior-child"},
+    ],
+)
+def test_revision_root_fork_resume_503_is_not_denied(monkeypatch, tmp_path, event, shape):
+    payload = _incident_spawn(_nested_spawn_incident()["http_503_spawn"])
+    del payload["agent_id"]
+    payload["tool_input"]["subagent_type"] = "general-purpose"
+    payload["tool_input"].update(shape)
+    if event == "route-subagent-mod":
+        payload.update(_guarded=True, _routing_cutoff_epoch_ms=(time.time() + 60) * 1000)
+    assert "deny" not in _invoke_503_hook(monkeypatch, tmp_path, event, payload)
+
+
+def test_revision_mod_spawn_without_cutoff_skips_the_gate(monkeypatch, tmp_path):
+    gate_read = Mock(wraps=v2.readable_environment)
+    monkeypatch.setattr(v2, "readable_environment", gate_read)
+    payload = _incident_spawn(_nested_spawn_incident()["http_503_spawn"])
+    payload["tool_input"]["subagent_type"] = "general-purpose"
+    payload["_guarded"] = True
+    assert "deny" not in _invoke_503_hook(monkeypatch, tmp_path, "route-subagent-mod", payload)
+    gate_read.assert_not_called()
 
 
 def _gated_503_payload(event):

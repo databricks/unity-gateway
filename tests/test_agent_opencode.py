@@ -13,8 +13,10 @@ from unittest.mock import patch
 import pytest
 
 from tests.conftest import metric_observations, write_fake_executable
+from ucode import managed_files
 from ucode.agents import opencode
 from ucode.agents.args import LaunchOptions
+from ucode.agents.provider_models import ProviderModels
 from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
@@ -710,6 +712,124 @@ class TestOpencodeLaunchModel:
         assert tool_args == original_args
         assert state["opencode_models"] == original_state["opencode_models"]
         assert state["opencode_default_model"] == original_state["opencode_default_model"]
+
+    @pytest.mark.parametrize(
+        ("tool_args", "requested", "expected_args"),
+        [
+            (["run", "prompt"], None, ["run", "prompt"]),
+            (
+                ["run", "prompt"],
+                "deepseek.v3.2",
+                ["run", "prompt", "--model", "databricks-oss/deepseek.v3.2"],
+            ),
+            # A forwarded `--model` holds the provider's own id, which OpenCode can't place.
+            (
+                ["run", "--model", "deepseek.v3.2", "prompt"],
+                None,
+                ["run", "prompt", "--model", "databricks-oss/deepseek.v3.2"],
+            ),
+        ],
+    )
+    def test_provider_launch_writes_and_starts_on_the_services_model(
+        self, tmp_path, monkeypatch, tool_args, requested, expected_args
+    ):
+        config_file = tmp_path / "opencode.json"
+        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", config_file)
+        monkeypatch.setattr(opencode, "OPENCODE_BACKUP_PATH", tmp_path / "opencode-backup.json")
+        # The previous launch used Databricks models; none of them may stay on offer.
+        config_file.write_text(
+            json.dumps(
+                {
+                    "theme": "mine",
+                    "provider": {
+                        "databricks-google": {"models": {"gemini-2": {}}},
+                        "own": {"npm": "own-package"},
+                    },
+                }
+            )
+        )
+        state = {
+            "workspace": WS,
+            "base_urls": {"opencode": _base_urls()},
+            "opencode_models": {"anthropic": ["claude-sonnet"], "gemini": ["gemini-2"]},
+            "managed_configs": {
+                "opencode": {
+                    "managed_keys": [["model"], ["provider", "databricks-google"]],
+                }
+            },
+        }
+        saved_models = deepcopy(state["opencode_models"])
+        gateway = f"{WS}/ai-gateway/openai/v1"
+        provider_models = ProviderModels(
+            service="main.default.models",
+            messages=(),
+            responses=("gpt-6-luna",),
+            chat=("deepseek.v3.2",),
+            start="deepseek.v3.2",
+            base_urls={"messages": gateway, "responses": gateway, "chat": gateway},
+            headers={"Databricks-Model-Provider-Service": "main.default.models"},
+        )
+        with (
+            patch("ucode.agents.opencode.get_databricks_token", return_value="tok"),
+            patch("ucode.agents.opencode.agent_version", return_value="1.0.220"),
+            patch("ucode.agents.opencode.save_state"),
+            patch("ucode.agents.opencode.install_plugin_package"),
+            patch("ucode.agents.opencode.subprocess_cross_os.popen") as popen,
+        ):
+            popen.return_value.wait.return_value = 0
+            with pytest.raises(SystemExit):
+                opencode.launch(
+                    state,
+                    tool_args,
+                    options=LaunchOptions(
+                        user_pinned_model=requested, provider_models=provider_models
+                    ),
+                )
+
+        written = json.loads(config_file.read_text())
+        assert written["model"] == "databricks-oss/deepseek.v3.2"
+        assert set(written["provider"]) == {"own", "databricks-openai", "databricks-oss"}
+        assert written["theme"] == "mine"
+        assert popen.call_args.args[0] == ["opencode", *expected_args]
+        assert state["opencode_models"] == saved_models
+
+    def test_a_machine_wide_allow_list_that_hides_the_model_stops_the_launch(
+        self, tmp_path, monkeypatch
+    ):
+        # Linux's path is the one the test setup moves into `tmp_path`.
+        monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.LINUX)
+        machine_file = managed_files.opencode_system_config_path()
+        assert machine_file is not None
+        machine_file.parent.mkdir(parents=True, exist_ok=True)
+        machine_file.write_text(
+            json.dumps({"provider": {"databricks-oss": {"whitelist": ["zai.glm-5"]}}})
+        )
+        config_file = tmp_path / "opencode.json"
+        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", config_file)
+        gateway = f"{WS}/ai-gateway/openai/v1"
+        provider_models = ProviderModels(
+            service="main.default.models",
+            messages=(),
+            responses=(),
+            chat=("deepseek.v3.2",),
+            start="deepseek.v3.2",
+            base_urls={"messages": gateway, "responses": gateway, "chat": gateway},
+            headers={"Databricks-Model-Provider-Service": "main.default.models"},
+        )
+
+        with (
+            patch("ucode.agents.opencode.subprocess_cross_os.popen") as popen,
+            pytest.raises(RuntimeError) as error,
+        ):
+            opencode.launch(
+                {"workspace": WS}, [], options=LaunchOptions(provider_models=provider_models)
+            )
+
+        assert "deepseek.v3.2" in str(error.value)
+        assert str(machine_file) in str(error.value)
+        assert "ug configure --agent opencode" in str(error.value)
+        assert not config_file.exists()
+        popen.assert_not_called()
 
     def test_ctrl_c_during_the_install_never_starts_the_session(self):
         with (

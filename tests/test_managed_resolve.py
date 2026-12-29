@@ -24,6 +24,7 @@ from ucode.managed_resolve import (
     managed_supplies_models,
     managed_unity_catalog_location,
     managed_unservable_models,
+    opencode_family_provider_allow_lists,
     opencode_provider_allow_lists,
     recommended_agent,
     resolve_state,
@@ -1141,3 +1142,103 @@ class TestKiloProviderAllowLists:
             "databricks-openai": [],
             "databricks-grok": [],
         }
+
+
+@pytest.mark.parametrize("tool", ["opencode", "kilo"])
+@pytest.mark.parametrize("key", ["sources", "models"])
+def test_a_provider_services_list_is_not_sorted_by_model_name(tool, key):
+    """`deepseek.v3.2` names no family ug knows, but the admin allowed it all the same."""
+    service = "main.default.bedrock"
+    managed = {
+        "enabled_agents": {
+            tool: {
+                "model_config": {
+                    "model_provider_service": service,
+                    key: ["deepseek.v3.2", f"{service}.us.anthropic.claude-sonnet-5-5"],
+                }
+            }
+        }
+    }
+    allowed = ["deepseek.v3.2", "us.anthropic.claude-sonnet-5-5"]
+
+    lists = opencode_family_provider_allow_lists(managed, tool)
+
+    assert lists == {
+        "databricks-anthropic": allowed,
+        "databricks-oss": allowed,
+        "databricks-openai": allowed,
+        # No provider launch uses these.
+        "databricks-google": [],
+        "databricks-grok": [],
+    }
+    assert managed_unservable_models(managed, tool) == []
+    # The launch reads the same list from state.
+    assert managed_state_overrides(managed, tool)[f"{tool}_static_models"] == [
+        "deepseek.v3.2",
+        f"{service}.us.anthropic.claude-sonnet-5-5",
+    ]
+
+
+@pytest.mark.parametrize("key", ["sources", "models"])
+def test_pi_keeps_the_admins_list_for_a_provider_service(key):
+    """Pi has no machine-wide allow-list, so the launch is what holds it to the admin's models."""
+    managed = {
+        "enabled_agents": {
+            "pi": {
+                "model_config": {
+                    "model_provider_service": "main.default.bedrock",
+                    key: ["deepseek.v3.2"],
+                }
+            }
+        }
+    }
+
+    assert managed_unservable_models(managed, "pi") == []
+    assert managed_state_overrides(managed, "pi")["pi_static_models"] == ["deepseek.v3.2"]
+
+
+@pytest.mark.parametrize("tool", ["opencode", "kilo"])
+def test_a_provider_services_list_of_only_unknown_models_is_kept(tool):
+    service = "main.default.bedrock"
+    managed = {
+        "enabled_agents": {
+            tool: {
+                "model_config": {"model_provider_service": service, "sources": ["deepseek.v3.2"]}
+            }
+        }
+    }
+
+    lists = opencode_family_provider_allow_lists(managed, tool)
+
+    assert lists == {
+        "databricks-anthropic": ["deepseek.v3.2"],
+        "databricks-google": [],
+        "databricks-oss": ["deepseek.v3.2"],
+        "databricks-openai": ["deepseek.v3.2"],
+        "databricks-grok": [],
+    }
+    assert managed_unservable_models(managed, tool) == []
+    assert managed_state_overrides(managed, tool)[f"{tool}_static_models"] == ["deepseek.v3.2"]
+
+
+@pytest.mark.parametrize("sources", [["deepseek.v3.2"], []])
+@pytest.mark.parametrize("tool", ["opencode", "kilo"])
+def test_a_provider_services_whole_service_entry_lists_no_model_it_allows(tool, sources):
+    service = "main.default.bedrock"
+    managed = {
+        "enabled_agents": {
+            tool: {
+                "model_config": {
+                    "model_provider_service": service,
+                    "sources": [f"{service}.*", *sources],
+                }
+            }
+        }
+    }
+
+    # A list of ids can't name every model of the service, so the providers that serve it get none,
+    # and the others stay closed.
+    assert opencode_family_provider_allow_lists(managed, tool) == {
+        "databricks-google": [],
+        "databricks-grok": [],
+    }

@@ -485,7 +485,7 @@ def _claude_mod_launch_options(
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": (
-            orchestrator.CLAUDE_AGENT_DESCRIPTION
+            orchestrator.claude_agent_description(version)
             if orchestrator.enabled(source, agent=AGENT_CLAUDE)
             or (
                 # Auto begins with routing off until the native picker resolves.
@@ -1360,10 +1360,13 @@ def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
 
 
 def _nested_fork_or_resume(payload: dict) -> bool:
+    return bool(payload.get("agent_id")) and _fork_or_resume(payload)
+
+
+def _fork_or_resume(payload: dict) -> bool:
     tool_input = payload.get("tool_input")
     return bool(
-        payload.get("agent_id")
-        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
         and isinstance(tool_input, dict)
         and (
             tool_input.get("fork") is True
@@ -1454,12 +1457,19 @@ def _gate_still_on(deadline: float) -> bool:
     )
 
 
-def _spawn_fails_closed(payload: dict, *, verdict: bool, revision: str, deadline: float) -> bool:
+def _spawn_fails_closed(
+    payload: dict, *, verdict: bool, revision: str, deadline: float, hook_output: bool
+) -> bool:
     """``_guarded`` False opts out, True opts in, anything else follows the session revision.
 
+    Forks and resumes never fail closed, and a mod spawn without its start clock has no gate.
     ``verdict`` is the mod's validated ON verdict. Without it the controls decide, and only on the
     fail-closed revision.
     """
+    if _fork_or_resume(payload):
+        return False
+    if not hook_output and payload.get("_routing_cutoff_epoch_ms") is None:
+        return False
     if verdict:
         return True
     if payload.get("_guarded") is False or not spawn_failure_denial_enabled(revision):
@@ -1506,7 +1516,7 @@ def _route_claude_subagent(
         and spawn_failure_denial_enabled(recorded)
     )
     fail_closed = _spawn_fails_closed(
-        payload, verdict=verdict, revision=revision, deadline=deadline
+        payload, verdict=verdict, revision=revision, deadline=deadline, hook_output=hook_output
     )
     guarded = verdict
     settled: list[str | None] = []

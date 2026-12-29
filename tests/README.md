@@ -337,7 +337,7 @@ these controlled AX-boundary tests do not establish a native macOS recovery.
 and subagent routing with provider catalogs and managed static lists. Component checks
 verify subscription credential and provider isolation, default user-scope and MCP arguments,
 provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
-`test_revision_off_empty_catalog_matches_main` checks that non-fail-closed revisions keep main's fallback.
+`test_revision_off_hook_503_keeps_original_model` and `test_revision_off_empty_catalog_matches_main` check that non-fail-closed revisions keep main's fallback.
 `fixtures/spawn_routing_parity.json` maps routing states and outcomes to decisions (apply, keep or deny; all but keep write a session-log row, except a deny for an empty reply).
 `test_spawn_routing_parity_table` runs it against the hook and
 `routing-failure.test.ts` against the mod, via `test_mod.py`'s `_routing_failure_fixture`. Unreadable per-session controls defer to the hook; missing controls fall back to launch defaults on both mod paths. Other
@@ -1175,7 +1175,7 @@ header at the gateway.
 original model selector, agent type and tool-call ID alongside the routed target.
 Omitted selectors stay null. These local audit checks do not establish a resolved
 inherited model, an executed-model match, or a remote metrics export.
-`test_smart_router_session_log.py` covers per-session records, privacy, retention,
+`test_smart_router_session_log.py` covers per-session records, marked denial rows, privacy, retention,
 permissions, failure handling and Claude subagent wiring; these are local component checks,
 not live agent, Windows, or gateway coverage.
 Record-shape assertions live here; missing/unreadable reader behavior is covered through
@@ -1428,8 +1428,8 @@ complete per-agent validation, session precedence, and preserving the preset sel
 until managed-default agent selection.
 They also cover the `subagent_orch_v2` alias of the V1 mapping, Claude's preserved V1
 mapping, unknown-selector no-op behavior, routing/environment restoration, and the distinct
-legacy and revision gates for per-prompt routing and routed effort. These checks do not
-establish live agent coverage.
+legacy and revision gates for per-prompt routing and routed effort. Compact-root tests pin the
+default and require a native routed child and decision row, with controlled upstream responses.
 
 The Codex orchestration component suite is `test_codex_owner_contract.py`. It covers the
 forwarding instruction the orchestrator hook appends when the bundled skill carries

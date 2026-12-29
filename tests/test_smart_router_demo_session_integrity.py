@@ -227,6 +227,9 @@ def test_stale_or_other_session_routing_log_is_not_positive_proof(tmp_path):
         ]
     )
     assert not evidence.document()["enabled_proven"]
+    denied = {"type": "decision", "session_id": "this-session", "at": 101, "unselected": True}
+    evidence.observe_records([denied, {**denied, "selected_model": ""}])
+    assert not evidence.document()["enabled_proven"]
     evidence.observe_records(
         [{"type": "decision", "session_id": "this-session", "at": 101, "selected_model": "cheap"}]
     )
