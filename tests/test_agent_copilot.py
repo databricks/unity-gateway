@@ -489,6 +489,19 @@ class TestGeminiOnTheAnthropicRoute:
 
         assert [m.id for m in models] == [SONNET, GPT, self.FLASH]
 
+    def test_a_gemini_model_only_the_gateway_lists_on_the_anthropic_route_is_kept(self):
+        gateway = AnthropicModelCatalog(
+            model_ids=["anthropic-aigw-326c0375-system.ai.gemini-3-6-flash"],
+            model_id_to_display_name={},
+        )
+        # The UC entry doesn't declare the Anthropic route, or UC refused and only ids came back.
+        for flash in (ModelServiceEntry(self.FLASH), self.FLASH):
+            models = copilot.catalog_from_listings(
+                [ModelServiceEntry(GPT), flash], [SONNET], gateway
+            )
+
+            assert [(m.id, m.wire) for m in models][-1] == (self.FLASH, "anthropic")
+
     def test_they_survive_the_saved_catalog_and_a_managed_list(self):
         saved = copilot.catalog_state(copilot.catalog_from_listings(self._entries(), []))
         state = {"copilot_catalog": saved}
