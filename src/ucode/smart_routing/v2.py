@@ -1520,8 +1520,10 @@ def _route_claude_subagent(
                 gate_state = False
             else:
                 try:
+                    # Read only on a deny path, so it never spends an on-time pick's budget;
+                    # past the deadline it still gets the post-deadline allowance.
                     environment = routing.run_within(
-                        deadline,
+                        max(deadline, time.monotonic() + POST_DEADLINE_AUDIT_S),
                         lambda: effective_environment(
                             agent=AGENT_CLAUDE, strict=True, spawn_gate=True
                         ),
@@ -1596,8 +1598,6 @@ def _route_claude_subagent(
                 payload, available_models, agent=AGENT_CLAUDE
             ), True
 
-        # The gate is read first: a lookup that uses the whole budget leaves none for it.
-        gate_enabled()
         found = routing.run_within(deadline, existing_pick)
         if found is None:
             # A lookup that misses the budget is a fail-closed miss, not an empty catalog.
@@ -1696,14 +1696,14 @@ def _route_claude_subagent(
         except (OSError, TypeError, ValueError):
             pass
 
-    if route is not None and fail_closed:
-        gate_enabled()
     if route is None and router_missed():
         audit_unselected()
         if settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON:
-            # A timeout keeps the original spawn: the mod's own cutoff already decided it.
-            if not hook_output:
-                note_mod_attempt(payload)
+            if hook_output:
+                # The native hook has no mod cutoff behind it, so it denies the timeout itself.
+                return complete(gated_refusal(), refusal=True)
+            # A mod timeout keeps the original spawn: the mod's own cutoff already decided it.
+            note_mod_attempt(payload)
             return None
         if gate_enabled():
             return complete(None)

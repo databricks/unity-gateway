@@ -6993,9 +6993,12 @@ def test_revision_empty_catalog_lookup_timeout_denies(monkeypatch, tmp_path, hoo
         hook_output=hook_output,
         deadline=time.monotonic() - 1,
     )
-    # No budget is left to confirm the gate, so the hook denies nothing; a guarded mod still
-    # denies the spawn itself on the empty reply.
-    assert result is None
+    # The gate is read with the post-deadline allowance, so confirmed controls still deny.
+    reason = orchestrator.ROUTER_SPAWN_FAILURE_REASON
+    expected = (
+        orchestrator.deny_output(reason) if hook_output else {"deny": reason, "gate": "fail_closed"}
+    )
+    assert result == expected
 
 
 @pytest.mark.parametrize("hook_output", [False, True])
@@ -7353,6 +7356,77 @@ def test_unknown_controls_keep_real_hook_503_fallback(monkeypatch, tmp_path, eve
     assert baseline.exit_code == actual.exit_code == 0
     assert actual.stdout == baseline.stdout == ""
     assert actual.stderr == baseline.stderr
+
+
+@pytest.mark.parametrize(
+    ("inherited", "session", "routed"),
+    [
+        ({"ENABLE_SMART_ROUTING_V2": "", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"}, {}, True),
+        ({"ENABLE_SMART_ROUTING_V2": "yes", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}, {}, False),
+        (
+            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"},
+            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "yes"},
+            None,
+        ),
+    ],
+)
+def test_spawn_gate_matches_the_mod_session_routing_check(tmp_path, inherited, session, routed):
+    # The same table as the mod's sessionRoutingEnabled test: only session-file values must be
+    # 0/1 (None: rejected), and inherited ones are read as the routing check reads them.
+    controls = tmp_path / "session.env"
+    controls.write_text(json.dumps(session), encoding="utf-8")
+    env = {**inherited, "UCODE_SESSION_ENV_FILE": str(controls)}
+    if routed is None:
+        with pytest.raises(ValueError):
+            session_env.effective_environment(env, agent=AGENT_CLAUDE, strict=True, spawn_gate=True)
+        return
+    effective = session_env.effective_environment(
+        env, agent=AGENT_CLAUDE, strict=True, spawn_gate=True
+    )
+    assert v2.smart_routing_enabled(effective, default=False, agent=AGENT_CLAUDE) is routed
+
+
+def test_on_time_pick_survives_a_stalled_gate_read(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    monkeypatch.setattr(
+        v2,
+        "request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
+    )
+    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(orchestrator, "record_owner_pick", lambda *_args, **_kwargs: None)
+    real = v2.effective_environment
+
+    def stalled_gate(*args, **kwargs):
+        if kwargs.get("spawn_gate"):
+            time.sleep(1.5)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(v2, "effective_environment", stalled_gate)
+    result = _revision_route(
+        {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+        deadline=time.monotonic() + 1,
+    )
+    # The gate is read only on a deny path, so a slow read never costs an on-time pick.
+    assert result is not None and result["model"] == "model"
+
+
+def test_native_hook_denies_a_fail_closed_timeout(monkeypatch, tmp_path):
+    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
+    release = threading.Event()
+    monkeypatch.setattr(
+        v2, "request_claude_routing_decision", lambda *_args, **_kwargs: (release.wait(5), None)
+    )
+    try:
+        result = _revision_route(
+            {"tool_name": "Agent", "tool_input": {"prompt": "inspect"}},
+            hook_output=True,
+            deadline=time.monotonic() + 0.3,
+        )
+    finally:
+        release.set()
+    # The native hook has no mod cutoff behind it, so it denies the timeout itself.
+    assert result == orchestrator.deny_output(orchestrator.ROUTER_SPAWN_FAILURE_REASON)
 
 
 @pytest.mark.parametrize("control", ["unresolved", "missing", "invalid-value"])
