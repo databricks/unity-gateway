@@ -646,6 +646,17 @@ def _job_env(job: str, key: str) -> str:
     return match.group(1)
 
 
+def test_ci_and_flaky_pi_lanes_retain_all_pi_diagnostics():
+    for workflow, job_name in (
+        ("ci.yml", "e2e-shards"),
+        ("scheduled-flaky-tests.yml", "flaky-e2e"),
+    ):
+        job = _workflow_jobs(workflow)[job_name]
+        upload = job.split("- name: Upload Pi launch diagnostics", 1)[1].split("\n      - ", 1)[0]
+        assert "path: ${{ runner.temp }}/pi-launch-diagnostics*.jsonl" in upload
+        assert "always() && matrix.group == 'pi'" in upload
+
+
 def test_codex_desktop_app_pins_mirror_integration_yml():
     """Recovery must drive the same ChatGPT build the integration lanes pin, or a bump
     there silently moves the quarantined desktop ids onto a different app."""

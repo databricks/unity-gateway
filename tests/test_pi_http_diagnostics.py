@@ -89,6 +89,45 @@ def test_pi_http_diagnostics_survive_timeout_without_private_data(tmp_path, send
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
+def test_pi_http_diagnostics_keep_recent_events_under_the_cap(tmp_path):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    env = {
+        **os.environ,
+        "GITHUB_ACTIONS": "true",
+        "RUNNER_TEMP": str(tmp_path),
+        "AI_GATEWAY_REQUEST_TAGS": json.dumps({"ug_ci_case": "a" * 24}),
+    }
+    script = (
+        "(async()=>{for(let i=0;i<50;i++){"
+        f"const r=await fetch('http://127.0.0.1:{server.server_port}/');"
+        "await r.text()}})().catch(()=>process.exit(1))"
+    )
+    try:
+        result = run_pi([shutil.which("node"), "-e", script], env, 30, "gemini", "system.ai.test")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert result.returncode == 0
+    artifact = next(tmp_path.glob("pi-launch-diagnostics-http-*.jsonl"))
+    rows = [json.loads(line) for line in artifact.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 128
+    assert rows[0]["local_request_id"] > 1
+    assert rows[-1]["event"] == "response_complete" and rows[-1]["local_request_id"] == 50
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
 @pytest.mark.parametrize("observer_present", [True, False])
 def test_pi_observer_handles_unicode_path_and_missing_file(tmp_path, observer_present):
     from tests import pi_timeout_diagnostics

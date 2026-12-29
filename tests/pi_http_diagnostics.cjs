@@ -8,17 +8,35 @@ try {
   const filename = path.join(process.env.UG_PI_HTTP_DIAGNOSTICS_DIR,
     `pi-launch-diagnostics-http-${caseId || 'unavailable'}-${process.pid}.jsonl`);
   const requests = new WeakMap();
+  const rows = [];
+  const temporary = filename + '.tmp';
   let nextId = 0;
-  let count = 0;
+  let writing = false;
+  let dirty = false;
+  function finish() {
+    writing = false;
+    if (dirty) { dirty = false; flush(); }
+  }
+  function flush() {
+    if (writing) { dirty = true; return; }
+    writing = true;
+    try {
+      fs.writeFile(temporary, rows.join('\n') + '\n', (error) => {
+        if (error) { finish(); return; }
+        try { fs.rename(temporary, filename, finish); } catch (_) { finish(); }
+      });
+    } catch (_) { writing = false; }
+  }
   function record(event, request, status) {
     try {
-      if (count++ >= 128) return;
       const info = request ? requests.get(request) : null;
       const row = {event, at: new Date().toISOString(), case_id: caseId, pid: process.pid,
         node_version: process.versions.node, local_request_id: info?.id ?? null,
         request_kind: info?.kind ?? null};
       if (Number.isInteger(status) && status >= 100 && status <= 599) row.status = status;
-      fs.appendFile(filename, JSON.stringify(row) + '\n', () => {});
+      rows.push(JSON.stringify(row));
+      if (rows.length > 128) rows.shift();
+      flush();
     } catch (_) { /* Instrumentation must not break the agent. */ }
   }
   function observe(name, callback) {
