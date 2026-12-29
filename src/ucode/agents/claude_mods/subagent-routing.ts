@@ -767,8 +767,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   let hookDecides = false
   if (guardDeadline) {
     // Routing state not read by the cutoff leaves the call unguarded; a failed read lets the hook decide.
-    const value = await Promise.race([guardDeadline, typeof $.sessionRoutingEnabled === 'function'
-      ? $.sessionRoutingEnabled() : $.routingEnabled()]).catch(() => expired)
+    const value = await Promise.race([guardDeadline, $.sessionRoutingEnabled()]).catch(() => undefined)
     guarded = value === true
     hookDecides = value === undefined
     if (value === expired) $.ui.log('Smart Router could not read routing state in time; this subagent spawn is not guarded.')
