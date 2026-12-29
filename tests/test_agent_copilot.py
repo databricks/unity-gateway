@@ -139,6 +139,29 @@ class TestBuildCopilotCatalog:
         out = " ".join(capsys.readouterr().out.split())
         assert "may be missing: Claude listing: HTTP 403 Forbidden" in out
 
+    def test_a_partial_provider_listing_keeps_the_last_configures_models(self, monkeypatch):
+        bedrock = "main.default.bedrock"
+        source = f"{bedrock}.*"
+        monkeypatch.setattr(
+            model_sources,
+            "get_model_provider_service",
+            lambda name, workspace, token: ({"provider_type": "amazon_bedrock"}, None),
+        )
+        monkeypatch.setattr(
+            model_sources,
+            "list_provider_service_models",
+            lambda *a, **k: (["deepseek.v3.2"], "Claude listing: HTTP 403 Forbidden"),
+        )
+        saved = [f"{bedrock}.anthropic.claude-opus-5-5", f"{bedrock}.deepseek.v3.2"]
+
+        models, live = model_sources.resolve_model_sources(
+            [source], "copilot", WS, "token", fallbacks={source: saved}
+        )
+
+        expected = [f"{bedrock}.deepseek.v3.2", f"{bedrock}.anthropic.claude-opus-5-5"]
+        assert models == expected
+        assert live == {source: expected}
+
     def test_provider_wildcards_reach_the_registry_with_qualified_ids(self, monkeypatch):
         services = {
             "main.default.lilly-personal-anthropic": (

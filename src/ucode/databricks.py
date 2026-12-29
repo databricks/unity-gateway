@@ -24,7 +24,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Sequence
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -5719,15 +5719,22 @@ def _anthropic_listing(workspace: str, token: str, **source: str) -> tuple[list[
 
 
 def _codex_listing(
-    workspace: str, token: str, source: CodexCatalogSource, identifier: str
+    workspace: str,
+    token: str,
+    source: CodexCatalogSource,
+    identifier: str,
+    *,
+    missing_route_is_empty: bool = False,
 ) -> tuple[list[str], str | None]:
     """The Codex-catalog models for ``identifier``, and why listing failed. An empty listing is
-    not a failure.
+    not a failure, nor, with ``missing_route_is_empty``, a workspace without the catalog route.
     """
     try:
         catalog = _fetch_codex_model_catalog(workspace, token, source=source, identifier=identifier)
     except CodexModelCatalogEmpty:
         return [], None
+    except CodexMpsModelCatalogUnavailable as exc:
+        return [], None if missing_route_is_empty else str(exc)
     except RuntimeError as exc:
         return [], str(exc)
     return catalog_slugs(catalog), None
@@ -5771,9 +5778,15 @@ def list_anthropic_provider_models(
 
 
 def list_codex_provider_models(
-    workspace: str, token: str, service_name: str
+    workspace: str, token: str, service_name: str, *, missing_route_is_empty: bool = False
 ) -> tuple[list[str], str | None]:
-    return _codex_listing(workspace, token, CodexCatalogSource.PROVIDER, service_name)
+    return _codex_listing(
+        workspace,
+        token,
+        CodexCatalogSource.PROVIDER,
+        service_name,
+        missing_route_is_empty=missing_route_is_empty,
+    )
 
 
 def list_anthropic_schema_models(
@@ -5808,12 +5821,23 @@ def list_provider_service_models(
     Bedrock service's Anthropic catalog has only its Claude models, and its Codex catalog the
     others, so ``every_api``, for an agent that speaks both APIs, lists both. If one of them
     fails, its reason comes back with the other's models, so callers can warn that some are
-    missing.
+    missing. A workspace without the Codex catalog route has no others to list.
     """
 
     if every_api and provider_type in BEDROCK_PROVIDER_TYPES:
-        claude, claude_reason = list_anthropic_provider_models(workspace, token, service_name)
-        others, others_reason = list_codex_provider_models(workspace, token, service_name)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claude_listing = pool.submit(
+                list_anthropic_provider_models, workspace, token, service_name
+            )
+            others_listing = pool.submit(
+                list_codex_provider_models,
+                workspace,
+                token,
+                service_name,
+                missing_route_is_empty=True,
+            )
+            claude, claude_reason = claude_listing.result()
+            others, others_reason = others_listing.result()
         reasons = [
             f"{api} listing: {reason}"
             for api, reason in (("Claude", claude_reason), ("other models'", others_reason))

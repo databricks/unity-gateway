@@ -109,9 +109,16 @@ def resolve_model_sources(
             except RuntimeError as exc:
                 targets, reason = [], str(exc)
             if targets:
-                live[source] = list(targets)
                 if reason:
-                    print_warning(f"Some models of {source} may be missing: {reason}.")
+                    # Keep what the last configure listed, so a passing failure isn't saved as
+                    # the next fallback without the models it hid.
+                    kept = (fallbacks or {}).get(source) or []
+                    targets = list(dict.fromkeys([*targets, *kept]))
+                    print_warning(
+                        f"Some models of {source} may be missing: {reason}."
+                        + (" Keeping the ones from the last configure." if kept else "")
+                    )
+                live[source] = list(targets)
             else:
                 detail = f" ({reason})" if reason else ""
                 prefix = f"Could not expand managed model source {source}{detail}; "

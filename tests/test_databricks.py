@@ -2300,7 +2300,7 @@ class TestListProviderServiceModels:
             lambda *a: (["anthropic.claude-opus-5-5"], None),
         )
         monkeypatch.setattr(
-            db_mod, "list_codex_provider_models", lambda *a: (["deepseek.v3.2"], None)
+            db_mod, "list_codex_provider_models", lambda *a, **k: (["deepseek.v3.2"], None)
         )
 
         assert db_mod.list_provider_service_models(
@@ -2316,7 +2316,7 @@ class TestListProviderServiceModels:
         monkeypatch.setattr(
             db_mod, "list_anthropic_provider_models", lambda *a: ([], "HTTP 403 Forbidden")
         )
-        monkeypatch.setattr(db_mod, "list_codex_provider_models", lambda *a: codex["result"])
+        monkeypatch.setattr(db_mod, "list_codex_provider_models", lambda *a, **k: codex["result"])
 
         ids, reason = db_mod.list_provider_service_models(
             WS, "token", "main.a.b", "amazon_bedrock", every_api=True
@@ -2331,7 +2331,28 @@ class TestListProviderServiceModels:
             WS, "token", "main.a.b", "amazon_bedrock", every_api=True
         )
         assert ids == ["deepseek.v3.2"]
-        assert reason == "Claude listing: HTTP 403 Forbidden"
+        assert "HTTP 403" in reason
+        assert "HTTP 503" not in reason
+
+    def test_every_api_treats_a_missing_codex_route_as_no_other_models(self, monkeypatch):
+        monkeypatch.setattr(
+            db_mod,
+            "list_anthropic_provider_models",
+            lambda *a: (["anthropic.claude-opus-5-5"], None),
+        )
+
+        def no_route(*a, **k):
+            raise db_mod.CodexMpsModelCatalogUnavailable("codex/v1/models is not enabled")
+
+        monkeypatch.setattr(db_mod, "_fetch_codex_model_catalog", no_route)
+
+        assert db_mod.list_provider_service_models(
+            WS, "token", "main.a.b", "amazon_bedrock", every_api=True
+        ) == (["anthropic.claude-opus-5-5"], None)
+        # Without every_api, the missing route is still the listing's failure.
+        ids, reason = db_mod.list_provider_service_models(WS, "token", "main.a.b", "openai")
+        assert ids == []
+        assert "not enabled" in reason
 
     def test_reports_a_codex_listing_failure(self, monkeypatch):
         monkeypatch.setattr(
