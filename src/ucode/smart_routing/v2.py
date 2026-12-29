@@ -1343,6 +1343,7 @@ EMPTY_CATALOG_SKIP = "empty_catalog"
 
 _DISCARDED_MARKER = "(discarded: past spawn budget)"
 _NO_ANSWER_MARKER = "(discarded: no router answer within the spawn budget)"
+_NO_PICK_MARKER = "(denied: router returned no usable pick)"
 
 
 def _marked(marker: str, rationale: str) -> str:
@@ -1616,8 +1617,11 @@ def _route_claude_subagent(
     )
     routing_ms = round((time.monotonic() - started) * 1000)
     if route is None and router_missed():
-        if audit_decision and settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON:
-            logged = routing.UnselectedRoutingDecision(rationale=_NO_ANSWER_MARKER)
+        if audit_decision:
+            timed_out = settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON
+            logged = routing.UnselectedRoutingDecision(
+                rationale=_NO_ANSWER_MARKER if timed_out else _NO_PICK_MARKER
+            )
             task = routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
             routing.write_decision_record(
                 claude_routing.DECISIONS_PATH, payload, task or "", logged, None

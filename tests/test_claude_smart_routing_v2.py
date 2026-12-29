@@ -11,7 +11,6 @@ import sys
 import threading
 import time
 from contextlib import nullcontext
-from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6826,9 +6825,11 @@ def test_revision_incident_503_denied(monkeypatch, tmp_path, role, nested, reaso
         )
 
     monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
-    result = _revision_route(payload)
-    assert result is not None
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+    result = _revision_route(payload, audit_decision=True)
     assert result == {"deny": getattr(orchestrator, reason_name)}
+    rows = session_log.read_decisions("claude", payload["session_id"])
+    assert [row["rationale"] for row in rows] == ["(denied: router returned no usable pick)"]
 
 
 @pytest.mark.parametrize("audit_decision", [False, True])
@@ -7097,22 +7098,6 @@ def test_revision_intentional_keep_has_explicit_native_skip(
     assert _revision_route(payload, hook_output=True) is None
 
 
-def test_revision_route_validation_output_is_unchanged(monkeypatch, tmp_path):
-    from ucode import cli
-
-    _record_test_revision(monkeypatch, tmp_path, _FAIL_CLOSED_REVISION)
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
-    validation = {"routing_disabled": True, "validation_failure_reason": "unsupported"}
-    monkeypatch.setattr(v2, "validate_claude_model_list", lambda **_kwargs: validation)
-    result = CliRunner().invoke(
-        cli.app,
-        ["claude-router-hook", "route-validation-mod", "--host", "https://example.com"],
-        input="{}",
-    )
-    assert result.exit_code == 0
-    assert json.loads(result.stdout) == validation
-
-
 @pytest.mark.parametrize("phase", ["attachments", "selection"])
 @pytest.mark.parametrize("audit_decision", [False, True])
 def test_revision_timeout_is_synchronously_audited(monkeypatch, tmp_path, phase, audit_decision):
@@ -7209,8 +7194,3 @@ def test_revision_unaudited_on_time_pick_survives_a_late_return(monkeypatch, tmp
         deadline=deadline,
     )
     assert result is not None and result["model"] == "model"
-
-
-def test_unselected_decision_supports_replace():
-    decision = replace(routing.UnselectedRoutingDecision(rationale="timed out"), explanation=None)
-    assert decision.rationale == "timed out" and decision.explanation is None

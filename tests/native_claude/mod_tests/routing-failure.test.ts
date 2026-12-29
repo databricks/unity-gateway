@@ -229,7 +229,7 @@ for (const kind of ['helper-failure', 'late-pick'] as const) {
   }
 }
 
-for (const state of ['environment-unreadable', 'file-off-environment-unreadable', 'file-unreadable'] as const) {
+for (const state of ['environment-unreadable', 'file-off-environment-unreadable', 'file-unreadable', 'file-unreadable-environment-off'] as const) {
   test(`gated failure respects ${state}`, async () => {
     const logs: string[] = [];
     const hook = toolHook(incident.fail_closed_revision, registerModule.readSessionControls);
@@ -237,11 +237,11 @@ for (const state of ['environment-unreadable', 'file-off-environment-unreadable'
       env: { get: async (name: string) => {
         if (name === 'UCODE_SESSION_ENV_FILE') return '/session/env.json';
         if (name === 'UCODE_SESSION_CONTROLS_DIR') return undefined;
-        if (state !== 'file-unreadable') throw new Error('environment unavailable');
-        return name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : '0';
+        if (!state.startsWith('file-unreadable')) throw new Error('environment unavailable');
+        return state === 'file-unreadable' && name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : '0';
       } },
       fs: { read: async () => {
-        if (state === 'file-unreadable') throw new Error('file unavailable');
+        if (state.startsWith('file-unreadable')) throw new Error('file unavailable');
         return state === 'file-off-environment-unreadable'
           ? JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' }) : '{}';
       } },
@@ -249,7 +249,7 @@ for (const state of ['environment-unreadable', 'file-off-environment-unreadable'
       ui: { invalidate() {}, log: (text: string) => logs.push(text) },
     };
     const result = await hook(engine, { tool: 'Agent', tool_use_id: state, prompt: 'inspect' }, async () => ({ result: 'launched' }));
-    if (state === 'file-off-environment-unreadable') {
+    if (state === 'file-off-environment-unreadable' || state === 'file-unreadable-environment-off') {
       expect(result).toEqual({ result: 'launched' });
       expect(logs).toEqual(['Smart Router could not route this subagent; using its original settings.']);
     } else {

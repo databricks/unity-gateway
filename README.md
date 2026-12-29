@@ -1129,15 +1129,21 @@ versions disable routing for Codex:
 | `subagent_auto_savings_v0_claude_only` |  | Claude | On | Off | On | On | Hidden | On | Off | Off | Off |
 
 `subagent_orch_v0_router_policies_v2_fail_closed` keeps V2's routing, routed effort, and
-attachment context. While routing is on, it denies Claude spawns with no explicit model when
-routing fails or a pick is discarded. A routing-state read that fails or misses the cutoff counts
-as on. An unreadable session file also ignores an earlier `/smart-router off`. A spawn qualifies
-when any of its prompt, description or message is plaintext, so a
-plaintext description still triggers the deny beside an encrypted prompt. With an empty model
-catalog, an existing pinned or explorer-root pick is kept; otherwise the spawn keeps its original
-settings, unless the pinned or explorer-root pick lookup misses the budget, which denies it.
-Root forks and resumes keep native behavior; nested forks and resumes first run existing refusal
-checks, then keep their inherited or resumed model. Codex ignores failure denial and behaves as V2.
+attachment context. While routing is on, a Claude spawn is handled as follows:
+
+- Routing failure or a discarded (late) pick: the spawn is denied. A spawn qualifies when any of
+  its prompt, description or message is plaintext, so a plaintext description still triggers the
+  deny beside an encrypted prompt.
+- Empty model catalog: an existing pinned or explorer-root pick is kept; otherwise the spawn keeps
+  its original settings. A pinned or explorer-root lookup that misses the budget denies it.
+- Root forks and resumes keep native behavior; nested forks and resumes first run existing refusal
+  checks, then keep their inherited or resumed model.
+- Explicit model: the spawn keeps it.
+- No `tool_use_id`: the mod cannot apply a pick, so the spawn keeps its original settings.
+- Codex ignores failure denial and behaves as V2.
+
+A routing-state read that fails or misses the cutoff counts as on. An unreadable session file
+falls back to the launch environment, so it also ignores an earlier `/smart-router off`.
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
