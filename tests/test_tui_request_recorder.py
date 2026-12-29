@@ -94,13 +94,28 @@ def test_chat_tool_diagnostics_follow_forwarded_requests_without_disclosing_cont
         [{"role": "tool", "content": [{"text": value}]}],
     ):
         httpx.post(f"{recorder.url}{path}", json={"model": model, "messages": messages})
+    httpx.post(f"{recorder.url}{path}", json={"model": "another-model", "messages": []})
     httpx.post(f"{recorder.url}{path}", content=b"not json")
     httpx.post(f"{recorder.url}/unrelated", json={"model": model})
 
     evidence = recorder.chat_tool_diagnostics(checkpoint, model, value)
-    assert [item["fixture_in_tool_result"] for item in evidence] == [False, True, False, None, None]
-    assert [item["tool_messages"] for item in evidence] == [0, 1, 1, 1, None]
-    assert [item["requested_model_matches"] for item in evidence] == [True, True, True, True, None]
+    assert [item["fixture_in_tool_result"] for item in evidence] == [
+        False,
+        True,
+        False,
+        None,
+        False,
+        None,
+    ]
+    assert [item["tool_messages"] for item in evidence] == [0, 1, 1, 1, 0, None]
+    assert [item["requested_model_matches"] for item in evidence] == [
+        True,
+        True,
+        True,
+        True,
+        False,
+        None,
+    ]
     assert all(
         item["status"] == 200 and item["response_request_id"] == "test-request-id"
         for item in evidence

@@ -252,6 +252,7 @@ class TuiRequestRecorder:
             except (ValueError, UnicodeDecodeError):
                 payload = None
             messages = payload.get("messages") if isinstance(payload, dict) else None
+            # Malformed messages are unknown; a valid list with no tool messages is negative.
             tools = (
                 [
                     message
