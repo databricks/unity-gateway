@@ -37,6 +37,7 @@ from ucode.databricks import (
 from ucode.state import mark_tool_managed
 from ucode.workspace import workspace_headers
 
+from .args import with_model_arg
 from .provider_models import CHAT, MESSAGES, RESPONSES, ProviderModels
 from .request_tags import request_tags_header_value
 
@@ -425,21 +426,6 @@ def provider_launch_model(
         return tool_args, None
     # A forwarded `--model` holds the provider's own id, which the agent would misread.
     return with_model_arg(tool_args, selector), selector
-
-
-def with_model_arg(tool_args: list[str], selector: str) -> list[str]:
-    """``tool_args`` with every ``--model`` before ``--`` replaced by one for ``selector``."""
-    end = tool_args.index("--") if "--" in tool_args else len(tool_args)
-    kept: list[str] = []
-    index = 0
-    while index < end:
-        arg = tool_args[index]
-        if arg in {"--model", "-m"}:
-            index += 1 if index + 1 < end and not tool_args[index + 1].startswith("-") else 0
-        elif not arg.startswith(("--model=", "-m")):
-            kept.append(arg)
-        index += 1
-    return [*kept, "--model", selector, *tool_args[end:]]
 
 
 # The AI SDK package for each API a Model Provider Service's models are called on.

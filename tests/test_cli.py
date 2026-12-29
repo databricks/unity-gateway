@@ -4033,7 +4033,67 @@ class TestClaudeModelFlag:
         if tool == "pi":
             assert launch.call_args.args[2] == args[1:]
 
-    def test_pis_own_provider_option_still_reaches_pi(self):
+    def test_a_forwarded_model_wins_over_ugs_own_under_a_provider(self):
+        state = dict(MINIMAL_STATE, available_tools=["opencode"])
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.ensure_provider_state", return_value=state),
+            patch("ucode.cli.configure_shared_state", return_value=state),
+            patch("ucode.cli.resolve_provider_models_by_api") as resolve,
+            patch("ucode.cli.configure_tool", return_value=state),
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli.launch_agent"),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "opencode",
+                    "--provider",
+                    "main.default.models",
+                    "--model",
+                    "a.b",
+                    "--",
+                    "-m",
+                    "c.d",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        # OpenCode starts on its own `-m` after `--`, so the provider's models are resolved for it.
+        assert resolve.call_args.args[3] == "c.d"
+
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_a_saved_provider_gets_the_launch_model_when_first_configured(self, tool):
+        saved = {"provider_services": {tool: "main.default.models"}}
+        initial = {**MINIMAL_STATE, **saved, "available_tools": []}
+        configured = {**initial, "available_tools": [tool]}
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.load_state", return_value=initial),
+            patch("ucode.cli.configure_shared_state", return_value=configured),
+            patch("ucode.cli.configure_single_tool", return_value=configured) as configure,
+            patch("ucode.cli.ensure_provider_state", return_value=configured),
+            patch("ucode.cli.resolve_provider_models_by_api"),
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli.configure_tool", return_value=configured),
+            patch("ucode.cli.launch_agent"),
+        ):
+            result = runner.invoke(app, [tool, "--model", "deepseek.v3.2"])
+
+        assert result.exit_code == 0, result.output
+        # A service that can't list its models needs the model named here, or setup fails again.
+        assert configure.call_args.kwargs["requested_model"] == "deepseek.v3.2"
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["--provider", "databricks-openai", "-p", "hi"],
+            # A `<catalog>.<schema>.<name>` value is ug's unless it comes after `--`.
+            ["--", "--provider", "main.default.models", "-p", "hi"],
+        ],
+    )
+    def test_pis_own_provider_option_still_reaches_pi(self, args):
         state = dict(MINIMAL_STATE, available_tools=["pi"])
         with (
             patch("ucode.cli.ensure_bootstrap_dependencies"),
@@ -4045,11 +4105,11 @@ class TestClaudeModelFlag:
             patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
             patch("ucode.cli.launch_agent") as launch,
         ):
-            result = runner.invoke(app, ["pi", "--provider", "databricks-openai", "-p", "hi"])
+            result = runner.invoke(app, ["pi", *args])
 
         assert result.exit_code == 0, result.output
         resolve.assert_not_called()
-        assert launch.call_args.args[2] == ["--provider", "databricks-openai", "-p", "hi"]
+        assert launch.call_args.args[2] == [arg for arg in args if arg != "--"]
         assert launch.call_args.kwargs["options"].provider_models is None
 
     @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])

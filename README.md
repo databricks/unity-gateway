@@ -222,7 +222,9 @@ the rest go through the gateway's Anthropic endpoint, as for Claude Code.
 OpenAI, Azure OpenAI or Microsoft Foundry service. Claude models use Anthropic Messages, GPT models
 OpenAI Responses, and other models, such as DeepSeek or Kimi, Chat Completions. `--model` takes the
 service's own model id, such as `deepseek.v3.2`. A service that allows every model may serve one it
-doesn't list; name it with `--model`.
+doesn't list; name it with `--model`. Pi has a `--provider` option of its own: ug takes a value
+shaped like `<catalog>.<schema>.<name>` and passes any other value, such as `databricks-openai`, to
+Pi. To give Pi a value with that shape, put it after `--`: `ug pi -- --provider <name>`.
 
 `ug claude --provider <catalog>.<schema>.<name>` and `ug codex --provider ...` also
 accept custom Model Provider Services. The upstream endpoint must natively support

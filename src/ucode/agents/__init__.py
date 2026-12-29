@@ -802,22 +802,13 @@ def configure_tool(
         if not model and not provider and not parent_schema:
             raise RuntimeError(f"A {tool} model must be selected before configuration.")
         result = copilot.write_tool_config(state, model)
-    elif models_by_api is not None:
-        if tool == "opencode":
-            result = opencode.write_tool_config(
-                state, models_by_api.start, provider_models=models_by_api
-            )
-        elif tool == "kilo":
-            result = kilo.write_tool_config(
-                state, models_by_api.start, provider_models=models_by_api
-            )
-        elif tool == "pi":
-            result = pi.write_tool_config(state, models_by_api.start, provider_models=models_by_api)
-        else:
-            raise RuntimeError(
-                f"{TOOL_SPECS[tool]['display']} can't use a provider service's models."
-            )
     else:
+        if models_by_api is not None:
+            if tool not in PROVIDER_MODELS_TOOLS:
+                raise RuntimeError(
+                    f"{TOOL_SPECS[tool]['display']} can't use a provider service's models."
+                )
+            model = models_by_api.start
         # Every tool in this branch needs a model — including gemini under a provider,
         # which still pins the service's target model in the URL.
         if not model:
@@ -827,11 +818,11 @@ def configure_tool(
         elif tool == "antigravity":
             result = antigravity.write_tool_config(state, model, provider=provider)
         elif tool == "pi":
-            result = pi.write_tool_config(state, model)
+            result = pi.write_tool_config(state, model, provider_models=models_by_api)
         elif tool == "kilo":
-            result = kilo.write_tool_config(state, model)
+            result = kilo.write_tool_config(state, model, provider_models=models_by_api)
         else:
-            result = opencode.write_tool_config(state, model)
+            result = opencode.write_tool_config(state, model, provider_models=models_by_api)
     # gemini/opencode/kilo/pi return (state, token); codex/claude/copilot/antigravity return state
     if isinstance(result, tuple):
         return result[0]
