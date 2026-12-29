@@ -1132,21 +1132,20 @@ versions disable routing for Codex:
 attachment context. While routing is on, a Claude spawn is handled as follows:
 
 - Routing failure or a discarded (late) pick: the spawn is denied. A spawn qualifies when any of
-  its prompt, description or message is plaintext, so a plaintext description still triggers the
-  deny beside an encrypted prompt. A hook that prints nothing yields a deny with no audit row;
-  see 2698-FU-silent-deny.
+  its prompt, description or message is plaintext, so a plaintext description beside an encrypted
+  prompt qualifies. Known limitation: a hook that prints nothing yields a deny with no audit row.
 - Empty model catalog: an existing pinned or explorer-root pick is kept; otherwise the spawn keeps
   its original settings. A pinned or explorer-root lookup that misses the budget denies it.
 - Root forks and resumes keep native behavior; nested forks and resumes first run existing refusal
   checks, then keep their inherited or resumed model.
 - Explicit model: the spawn keeps it.
 - No `tool_use_id`: the mod cannot apply a pick, so the spawn is denied and the pick is audited
-  as discarded; a routing failure is denied as well.
+  as unrecordable; a routing failure is denied as well.
 - Codex ignores failure denial and behaves as V2.
 
 Routing state is read before routing:
-- A read that misses the cutoff or fails, including an existing session file that cannot be
-  read, leaves the spawn unguarded, so a routing failure keeps its original settings as in V2.
+- A read that misses the cutoff or fails, such as an unreadable session file, keeps the spawn's
+  original settings, so broken controls never block work. Fail-closed covers router failures.
 - A missing session file falls back to the launch environment.
 
 For Codex Auto with savings, launch with

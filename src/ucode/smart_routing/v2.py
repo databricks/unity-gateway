@@ -1343,6 +1343,7 @@ EMPTY_CATALOG_SKIP = "empty_catalog"
 
 
 _DISCARDED_MARKER = "(discarded: past spawn budget)"
+_UNRECORDABLE_MARKER = "(denied: pick could not be recorded without a tool_use_id)"
 _NO_ANSWER_MARKER = "(discarded: no router answer within the spawn budget)"
 _NO_PICK_MARKER = "(denied: router returned no usable pick)"
 
@@ -1741,8 +1742,7 @@ def _route_claude_subagent(
                 ),
             ),
         )
-    # The mod's cutoff decides lateness; Python keeps its returned verdict consistent. A mod
-    # call without a tool_use_id has no record to carry the pick, so the mod denies it too.
+    # As in the mod, a pick past the cutoff or without a tool_use_id to record it is denied.
     unrecordable = not hook_output and not payload.get("tool_use_id")
     discarded = fail_closed and not decline and (unrecordable or time.monotonic() >= deadline)
     decision_id = None
@@ -1756,7 +1756,8 @@ def _route_claude_subagent(
             routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
         )
         # A declined pick is still audited, marked, so the router call it cost is visible.
-        marker = _DISCARDED_MARKER if discarded else "(declined)" if decline else ""
+        late = _UNRECORDABLE_MARKER if unrecordable else _DISCARDED_MARKER
+        marker = late if discarded else "(declined)" if decline else ""
         logged = (
             replace(route.decision, rationale=_marked(marker, route.decision.rationale))
             if marker

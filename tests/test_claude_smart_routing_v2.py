@@ -6889,7 +6889,7 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     payload = {"session_id": "parity", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
     payload["tool_input"].update({"model": "haiku"} if outcome == "explicit_model" else {})
     payload.update({"tool_use_id": "call-parity"} if with_id else {})
-    payload["_guarded"] = _PARITY["states"][state] == "guarded"
+    payload["_guarded"] = (kind := _PARITY["states"][state]) == "guarded"
     result = CliRunner().invoke(
         cli.app,
         ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"]
@@ -6899,12 +6899,12 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     assert result.exit_code == 0, result.output
     output = json.loads(result.stdout) if result.stdout else {}
     decision = "deny" if "deny" in output else "apply" if "model" in output else "keep"
-    kind = _PARITY["states"][state]
     expected = _PARITY["outcomes"][outcome][kind]
     if not with_id and expected == "apply":
         expected = _PARITY["unrecordable_pick"][kind]
     assert decision == expected
-    assert bool(session_log.read_decisions("claude", "parity")) == (expected != "keep")
+    assert bool(rows := session_log.read_decisions("claude", "parity")) == (expected != "keep")
+    assert with_id or outcome.endswith("time") == any("tool_use_id" in r["rationale"] for r in rows)
 
 
 @pytest.mark.parametrize("audit_decision", [False, True])
