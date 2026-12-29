@@ -182,8 +182,10 @@ def _match_summary(
     Returns the cases applied and the matching child text (None for a hand-back pointer), or
     None when the summary is not this child's report.
     """
-    if blocks and summary == "".join(blocks):
-        return [], summary
+    # A report may itself start like a note, so try it whole before stripping notes.
+    for join, case in (("", []), ("\n", ["A"])):
+        if blocks and summary == join.join(blocks):
+            return case, summary
     cases: list[str] = []
     text = summary
     while (note := next((n for n in _PREPENDED_NOTES if text.startswith(n)), None)) and (
@@ -203,15 +205,13 @@ def _match_summary(
         cut = text.startswith(_REPORT_CUT, tail)
         cases.append("F" if cut else "E")
         text = text[:tail]
-    for join, case in (("", None), ("\n", "A")):
+    for join, case in (("", []), ("\n", ["A"])):
         child = join.join(blocks)
-        # The control-tag neutralizer only inserts backslashes (`<` becomes `<\`).
+        # The control-tag neutralizer escapes `<` as `<\`.
         for escaped in (False, True):
-            report, own = (
-                (text.replace("\\", ""), child.replace("\\", "")) if escaped else (text, child)
-            )
-            if report and (own.startswith(report) if cut else own == report):
-                return [*cases, *([case] if case else []), *(["D"] if escaped else [])], child
+            report = text.replace("<\\", "<") if escaped else text
+            if report and (child.startswith(report) if cut else child == report):
+                return [*cases, *case, *(["D"] if escaped else [])], child
     return None
 
 
@@ -265,6 +265,7 @@ def _resolve_child(
     tool_id = root_tool_id
     pending_resume = None
     resumed, started, failed, blank_tail, partial = False, True, False, False, False
+    verified = True
     answer = hand_back = None
     child_blocks: list[str] = []
     source = match = ""
@@ -305,7 +306,7 @@ def _resolve_child(
                 elif background and not failed:
                     if not started:
                         raise ValueError("selected child notification arrived before it started")
-                    summary = event.get("summary")
+                    summary, verified = event.get("summary"), True
                     if not isinstance(summary, str):
                         summary = ""
                     matched = (
@@ -333,14 +334,21 @@ def _resolve_child(
                             if child_answer is None
                             else (child_answer, "background_task_notification")
                         )
+                    elif hand_back is not None and (
+                        reported := _match_summary(summary, [hand_back], agent_id, senders)
+                    ):
+                        match = _summary_match(reported[0]) if reported[0] else "exact"
+                        answer, source = hand_back, "background_subagent_handback"
                     elif hand_back is not None or child_blocks:
                         # The child's own report is the source of truth when native's summary
-                        # differs in a way the documented transforms do not explain.
+                        # differs in a way the documented transforms do not explain. A plain-text
+                        # summary prefers the child's latest text over an unconfirmed hand-back.
                         match = "child_text_fallback" if summary else "summary_missing"
+                        verified = False
                         answer, source = (
-                            (hand_back, "background_subagent_handback_unverified")
-                            if hand_back is not None
-                            else ("".join(child_blocks), "background_task_notification_unverified")
+                            ("".join(child_blocks), "background_task_notification_unverified")
+                            if child_blocks and (summary or hand_back is None)
+                            else (hand_back, "background_subagent_handback_unverified")
                         )
                     else:
                         repeats = " (its notification repeats the Agent description)"
@@ -442,6 +450,8 @@ def _resolve_child(
         "answer_sha256": _sha256(answer),
         **({"summary_match": match} if match else {}),
         **({"partial": True} if partial else {}),
+        # False when native's summary did not confirm the delivered report.
+        "verified": verified,
     }
 
 
@@ -486,7 +496,7 @@ def _resolve_selection(selection: Any, events: list[dict], session_id: str) -> t
                 "source_agent_id": part["use_agent_answer"],
                 **{
                     key: children[part["use_agent_answer"]][1][key]
-                    for key in ("source", "answer_sha256", "summary_match", "partial")
+                    for key in ("source", "answer_sha256", "summary_match", "partial", "verified")
                     if key in children[part["use_agent_answer"]][1]
                 },
             }
@@ -495,6 +505,7 @@ def _resolve_selection(selection: Any, events: list[dict], session_id: str) -> t
         **(
             {"partial": True} if any(child[1].get("partial") for child in children.values()) else {}
         ),
+        "verified": all(child[1]["verified"] for child in children.values()),
     }
 
 

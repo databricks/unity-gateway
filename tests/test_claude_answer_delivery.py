@@ -416,6 +416,10 @@ def test_delivers_the_childs_report_through_native_summary_transforms(children, 
     assert receipts[0]["summary_match"] == match
 
 
+# The incident's real hand-back report length; it stays under native's report cut.
+_INCIDENT_REPORT_CHARS = 9456
+
+
 def test_incident_a6e040f0e81634d08_delivers_its_hand_back_behind_the_artifact_note():
     """Claude Code 2.1.325 run pr_review_2943990: the summary is byte-exact; the report is redacted."""
     agent = "a6e040f0e81634d08"
@@ -426,7 +430,7 @@ def test_incident_a6e040f0e81634d08_delivers_its_hand_back_behind_the_artifact_n
         '"a6e040f0e81634d08" (its SubagentHandback call). Read it there; it is not repeated here.\n'
     )
     shape = '{"findings":[{"file_path":"src/module.py","line_number":1,"description":"%s"}]}'
-    report = shape % ("x" * (9456 - len(shape) + 2))
+    report = shape % ("x" * (_INCIDENT_REPORT_CHARS - len(shape) + 2))
     children = _background(
         summary,
         [
@@ -519,15 +523,15 @@ _PLAIN_POINTER = _POINTER.format(sender="a", flag="")
             _background(
                 _POINTER.format(sender="b", flag=""), _text_blocks("narration"), _HAND_BACK
             ),
-            "hand-back report",
-            "background_subagent_handback_unverified",
+            "narration",
+            "background_task_notification_unverified",
             "child_text_fallback",
             id="foreign-sender",
         ),
         pytest.param(
             _background(_PLAIN_POINTER + "\nmore text", _text_blocks("narration"), _HAND_BACK),
-            "hand-back report",
-            "background_subagent_handback_unverified",
+            "narration",
+            "background_task_notification_unverified",
             "child_text_fallback",
             id="pointer-with-other-trailing-text",
         ),
@@ -539,25 +543,11 @@ _PLAIN_POINTER = _POINTER.format(sender="a", flag="")
             id="empty-summary-child-text",
         ),
         pytest.param(
-            _background(None, _text_blocks("answer a")),
-            "answer a",
-            "background_task_notification_unverified",
-            "summary_missing",
-            id="non-string-summary-child-text",
-        ),
-        pytest.param(
             _background("", _text_blocks("narration"), _HAND_BACK),
             "hand-back report",
             "background_subagent_handback_unverified",
             "summary_missing",
             id="empty-summary-hand-back",
-        ),
-        pytest.param(
-            _background(7, _HAND_BACK),
-            "hand-back report",
-            "background_subagent_handback_unverified",
-            "summary_missing",
-            id="non-string-summary-hand-back",
         ),
         pytest.param(
             _background(_TURN_LIMIT + "answer a", _text_blocks("answer a")),
@@ -602,6 +592,56 @@ def test_summary_and_hand_back_paths_deliver_the_childs_report(children, answer,
     assert events[-1]["result"] == answer
     assert (receipts[0]["source"], receipts[0]["summary_match"]) == (source, match)
     assert receipts[0].get("partial", False) == source.endswith("_partial")
+    assert events[-1]["ug_answer_delivery"]["verified"] == ("_unverified" not in source)
+
+
+def test_a_plain_text_summary_delivers_the_latest_child_text_unverified():
+    children = _background("an unrelated report", _text_blocks("narration"), _HAND_BACK)
+    events, receipts, failed = _deliver(_transcript(children))
+    assert not failed and events[-1]["result"] == "narration"
+    assert events[-1]["ug_answer_delivery"]["verified"] is False
+
+
+@pytest.mark.parametrize(
+    ("children", "answer"),
+    [
+        (_child(background=True), "answer a"),
+        (
+            _background("hand-back report", _text_blocks("narration"), _HAND_BACK),
+            "hand-back report",
+        ),
+    ],
+    ids=["exact-child-text", "summary-equals-hand-back"],
+)
+def test_a_matching_summary_is_verified(children, answer):
+    events, _, failed = _deliver(_transcript(children))
+    assert not failed and events[-1]["result"] == answer
+    assert events[-1]["ug_answer_delivery"]["verified"] is True
+
+
+def test_a_non_string_summary_is_treated_as_empty():
+    outcomes = [
+        _deliver(_transcript(_background(summary, _text_blocks("answer a"))))
+        for summary in ("", None)
+    ]
+    (empty, empty_receipts, _), (other, other_receipts, failed) = outcomes
+    assert not failed and other[-1]["result"] == empty[-1]["result"] == "answer a"
+    assert other_receipts == empty_receipts
+    assert other_receipts[0]["summary_match"] == "summary_missing"
+
+
+def test_a_report_that_starts_like_a_note_matches_whole():
+    blocks = ["\u26a0 Breaking change in the API.\n\nDetails follow.", "Second block."]
+    children = _background("\n".join(blocks), _text_blocks(*blocks))
+    events, receipts, failed = _deliver(_transcript(children))
+    assert not failed and events[-1]["result"] == "\n".join(blocks)
+    assert receipts[0]["summary_match"] == "normalized-A"
+
+
+def test_only_the_neutralizer_escape_is_undone():
+    children = _background("path C:\\temp\\x", _text_blocks("path C:tempx"))
+    receipt = _deliver(_transcript(children))[1][0]
+    assert receipt["summary_match"] == "child_text_fallback"
 
 
 @pytest.mark.parametrize(
