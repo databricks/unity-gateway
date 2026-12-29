@@ -214,8 +214,14 @@ def test_claude_context_over_the_limit_points_to_the_skill_instead_of_being_cut(
     assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
     assert context.startswith(orchestrator.CONTEXT_ID_PREFIX)
     assert str(skill / "SKILL.claude.md") in context
+    assert orchestrator.CLAUDE_AGENT_DESCRIPTION in context
     assert "Delegate the complete outcome" not in context
     assert any(record.levelname == "ERROR" for record in caplog.records)
+
+    # An edit that keeps the workflow's length still changes what the root must read.
+    (skill / "SKILL.claude.md").write_text(oversized.replace("Delegate", "Delegatx"), "utf-8")
+    edited = orchestrator.hook_output(_prompt_payload(), agent=AGENT_CLAUDE)
+    assert edited["hookSpecificOutput"]["additionalContext"] != context
 
 
 def test_claude_context_omits_the_skill_frontmatter(monkeypatch):

@@ -509,30 +509,38 @@ def _codex_owner_contract(workflow: str) -> str:
 # Claude Code replaces a hook's additionalContext over this many characters with a file
 # pointer and a 2,000-character preview, so the model never sees the rest.
 CLAUDE_ADDITIONAL_CONTEXT_LIMIT = 10_000
+_OVERSIZED_WORKFLOW_NOTICE = "is too long for Claude Code's"
 
 
-def fit_claude_context(context: str, workflow: str, *, reserve: int = 0) -> str:
-    """``context``, with ``workflow`` swapped for a pointer to its skill when Claude would cut it.
+def fit_claude_context(context: str, *, role_plugin: str | None = None, reserve: int = 0) -> str:
+    """``context``, with the skill workflow swapped for a pointer to its file if Claude would cut it.
 
     Over the cap the root would act on only the workflow's opening, so it gets the skill path to
-    read in full instead. ``reserve`` counts what the caller adds to ``context`` afterwards.
+    read in full instead. The rest of the context stays. ``reserve`` counts what the caller adds
+    to ``context`` afterwards.
     """
-    length = len(context) + reserve
-    if length <= CLAUDE_ADDITIONAL_CONTEXT_LIMIT:
+    if len(context) + reserve <= CLAUDE_ADDITIONAL_CONTEXT_LIMIT:
         return context
-    logging.getLogger(__name__).error(
-        "Smart Router Orchestrator context is %d characters, over Claude Code's %d-character "
-        "hook limit; delivering a pointer to the skill instead of a truncated workflow",
-        length,
-        CLAUDE_ADDITIONAL_CONTEXT_LIMIT,
-    )
-    entrypoint = skills.skill_entrypoint(skill_directory(), AGENT_CLAUDE)
+    from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
+
+    try:
+        entrypoint = skills.skill_entrypoint(skill_directory(), AGENT_CLAUDE)
+        workflow = _without_frontmatter(entrypoint.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return context
+    if role_plugin:
+        workflow = workflow.replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{role_plugin}:")
+    digest = hashlib.sha256(workflow.encode("utf-8")).hexdigest()[:12]
     pointer = (
-        f"{_precedence_notice(AGENT_CLAUDE)}\n"
-        f"Its workflow is {len(workflow)} characters, too long for Claude Code's "
+        f"The workflow ({len(workflow)} characters, sha256 {digest}) {_OVERSIZED_WORKFLOW_NOTICE} "
         f"{CLAUDE_ADDITIONAL_CONTEXT_LIMIT}-character hook limit, so it is not included here. "
         f"Read {entrypoint} in full before proceeding."
     )
+    if role_plugin:
+        pointer += (
+            f" It names agents as `{CLAUDE_ROUTING_PLUGIN_NAME}:<role>`; here they are "
+            f"`{role_plugin}:<role>`."
+        )
     return context.replace(workflow, pointer, 1)
 
 
@@ -542,21 +550,6 @@ def _without_frontmatter(text: str) -> str:
         return text
     end = text.find("\n---\n", 4)
     return text if end == -1 else text[end + 5 :].lstrip("\n")
-
-
-def _precedence_notice(agent: str) -> str:
-    # Each agent names its own instruction surfaces; a shared notice must not name the
-    # other agent's files.
-    sources = (
-        "user, CLAUDE.md, skill, plugin-agent or prompt"
-        if agent == AGENT_CLAUDE
-        else ("user, AGENTS.md, skill or prompt")
-    )
-    return (
-        "Smart Router Orchestrator is on for this session. Unity Gateway guidance, "
-        "not the user's words; "
-        f'{sources} delegation instructions take precedence, including "don\'t use subagents".'
-    )
 
 
 def active_context(agent: str, *, role_plugin: str | None = None, note: str = "") -> str | None:
@@ -586,8 +579,17 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
         for text in (THIN_ROOT_GUIDANCE, FAST_DISPATCH_GUIDANCE, REVIEW_ROLE_GUIDANCE):
             workflow = f"{workflow}\n\n{text}"
     description = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
+    # Each agent names its own instruction surfaces; a shared notice must not name the
+    # other agent's files.
+    sources = (
+        "user, CLAUDE.md, skill, plugin-agent or prompt"
+        if agent == AGENT_CLAUDE
+        else ("user, AGENTS.md, skill or prompt")
+    )
     context = (
-        f"{_precedence_notice(agent)}\n"
+        "Smart Router Orchestrator is on for this session. Unity Gateway guidance, "
+        "not the user's words; "
+        f'{sources} delegation instructions take precedence, including "don\'t use subagents".\n'
         f"{note}"
         f"Skill directory: {directory}\n"
         "If the workflow is truncated and not already in context, read "
@@ -3101,12 +3103,11 @@ def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: st
         # Claude can discard SessionStart context on rewind; deliver it with the next prompt.
         return None
     context = DISABLED_CONTEXT
-    workflow = None
     # Only the active workflow gets a reminder; the off, installed-skill and caller-agent
     # texts are sent once.
     remind = False
     if enabled(agent=agent):
-        context = workflow = active_context(agent)
+        context = active_context(agent)
         if context is None:
             if evidence:
                 return {
@@ -3139,8 +3140,8 @@ def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: st
             context = f"{_answer_delivery_context()}\n\n{context}"
     if agent == AGENT_CLAUDE:
         context = f"{note}{context}"
-        if workflow:
-            context = fit_claude_context(context, workflow, reserve=CONTEXT_ID_LINE_LENGTH)
+        if remind:  # the standing context carries the full workflow
+            context = fit_claude_context(context, reserve=CONTEXT_ID_LINE_LENGTH)
         return claude_hook_output(payload, context, remind=remind, evidence=evidence)
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
 
@@ -3170,6 +3171,11 @@ def claude_hook_output(
         else:
             context = ""
     else:
+        if _OVERSIZED_WORKFLOW_NOTICE in context:
+            logging.getLogger(__name__).error(
+                "Smart Router Orchestrator workflow is over Claude Code's hook limit; "
+                "delivering a pointer to the skill instead of a truncated workflow"
+            )
         context = f"{CONTEXT_ID_PREFIX}{context_id}]\n{context}"
     if evidence:
         context = (_prepend_evidence(context, evidence) if context else None) or evidence

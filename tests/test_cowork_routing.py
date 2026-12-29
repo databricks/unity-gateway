@@ -2411,7 +2411,7 @@ def test_an_over_cap_workflow_reaches_cowork_as_a_pointer_to_its_skill(
 ):
     skill = tmp_path / "oversized" / "smart-router-orchestrator"
     skill.mkdir(parents=True)
-    oversized = "# Orchestration\n\n" + "Delegate the complete outcome to one owner.\n" * 300
+    oversized = "# Orchestration\n\nSpawn ug-smart-router:worker.\n" + "Delegate it.\n" * 800
     (skill / "SKILL.claude.md").write_text(oversized, encoding="utf-8")
     monkeypatch.setattr(orchestrator, "skill_directory", lambda: skill)
     session = {"hook_event_name": "SessionStart", "session_id": "session"}
@@ -2420,4 +2420,6 @@ def test_an_over_cap_workflow_reaches_cowork_as_a_pointer_to_its_skill(
     text = compacted["hookSpecificOutput"]["additionalContext"]
     assert len(text) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
     assert str(skill / "SKILL.claude.md") in text
-    assert "Delegate the complete outcome" not in text
+    assert cowork_routing.ORCHESTRATOR_NOTE in text
+    assert "`ug-smart-router:<role>`; here they are `ug:<role>`" in text
+    assert "Spawn ug-smart-router:worker" not in text

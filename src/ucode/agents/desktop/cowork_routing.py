@@ -230,7 +230,7 @@ def active_orchestrator_context() -> str | None:
     if active is None:
         return None
     return orchestrator.fit_claude_context(
-        f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}", active
+        f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}", role_plugin=PLUGIN_NAME
     )
 
 
