@@ -2919,6 +2919,19 @@ class TestServiceUsableForTool:
         anthropic = {"provider_type": "anthropic", "targets": [], "relayed": True}
         assert not db_mod.service_usable_for_tool("codex", anthropic)
 
+    @pytest.mark.parametrize("provider_type", ["openai", "azure_openai"])
+    def test_claude_refuses_a_relayed_translated_service(self, provider_type):
+        # The gateway translates Messages only for API-key services, so a relay mustn't pass as a
+        # Claude subscription.
+        service = {
+            "provider_type": provider_type,
+            "targets": [],
+            "relayed": True,
+            "allow_all_targets": True,
+        }
+        assert not db_mod.service_usable_for_tool("claude", service)
+        assert "relays" in db_mod._provider_service_unusable_reason("claude", service, "svc")
+
     def test_copilot_skips_a_subscription_relay(self):
         service = {
             "provider_type": "anthropic",

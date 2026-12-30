@@ -4693,6 +4693,14 @@ def _provider_service_unusable_reason(tool: str, service: dict, service_name: st
                 f"which only {display} can use. Pick a Model Provider Service with an API key "
                 f"for {tool}."
             )
+        if tool == AGENT_CLAUDE and provider_type in MESSAGES_TRANSLATED_PROVIDER_TYPES:
+            # An unknown relayed type falls back to the Claude entry, but the gateway translates
+            # Messages only for API-key services.
+            return (
+                f"Model provider service '{service_name}' relays a subscription, which Claude "
+                f"Code can't use on a '{provider_type}' provider. Pick a Model Provider Service "
+                f"with an API key for {tool}."
+            )
     elif provider_type == GITHUB_COPILOT_PROVIDER_TYPE:
         return (
             f"Model provider service '{service_name}' is a GitHub Copilot provider that doesn't "
