@@ -6909,22 +6909,20 @@ def test_spawn_routing_parity_table(monkeypatch, tmp_path, state, outcome, with_
     )
     assert result.exit_code == 0, result.output
     output = json.loads(result.stdout) if result.stdout else {}
-    # Without a tool_use_id the mod cannot record a pick, so an unguarded model is never applied.
-    decision = "deny" if "deny" in output else "apply" if "model" in output and with_id else "keep"
     expected = _PARITY["outcomes"][outcome][kind]
     unrecordable = not with_id and expected == "apply"
-    if unrecordable:
+    if unrecordable and kind == "guarded":
         expected = _PARITY["unrecordable_pick"][kind]
-    assert decision == expected
+    if expected == "apply":
+        assert output["model"] == _PARITY_PICK.model
+        assert "deny" not in output
+    elif expected == "deny":
+        assert output == {"deny": orchestrator.ROUTER_SPAWN_FAILURE_REASON, "fail_closed": True}
+    else:
+        assert "model" not in output and "deny" not in output
     rows = session_log.read_decisions("claude", "parity")
     assert all((r.get("unselected") is True) == (r["selected_model"] is None) for r in rows)
-    if kind == "guarded" or with_id:
-        assert bool(rows) == (expected != "keep")
-    else:
-        # Python routes and audits an unguarded id-less pick as main does; only the mod drops it.
-        picked = _PARITY["outcomes"][outcome][kind] == "apply"
-        assert ("model" in output) == picked
-        assert bool(rows) == picked
+    assert bool(rows) == (expected != "keep")
     # Only a gated pick leaves an unrecordable denial in the audit log.
     marked = unrecordable and kind == "guarded"
     assert marked == any(r["rationale"].startswith(v2._UNRECORDABLE_MARKER) for r in rows)

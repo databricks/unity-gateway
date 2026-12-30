@@ -651,7 +651,7 @@ export async function sessionRoutingEnabled(io: {
   let controls
   try { controls = await io.controls() } catch { return undefined }
   const environment = { ...await io.environment(), ...controls }
-  // Match session_env.py:464-485: validate the effective environment after controls are applied.
+  // Match session_env.readable_environment: validate the effective environment after controls are applied.
   const recognized = (value: string | undefined) => value === undefined || value === '0' || value === '1'
   if (!recognized(environment[SMART_ROUTING_KEY]) || !recognized(environment[SUBAGENT_ONLY_KEY])) return undefined
   return isRoutingEnabled(environment)
@@ -932,13 +932,28 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   const seconds = tool_use_id ? await secondsSince($, pending.get(tool_use_id)) : undefined
   if (tool_use_id) {
     if (!(route && verifiedPick)) pending.delete(tool_use_id)
+    const recordPick = async (pick: any, verified: boolean) => {
+      let task: unknown
+      try {
+        if (typeof pick.prompt === 'string') {
+          task = guarded ? await Promise.race([guardDeadline!, $.readTask()]) : await $.readTask()
+        }
+        if (task === expired) throw new Error('Routing released at the cutoff')
+      } catch (error) {
+        if (verified || !guarded) throw error
+        return false
+      }
+      if (verified && cutoffPassed) throw new Error('Routing released at the cutoff')
+      const brief = typeof pick.prompt === 'string' ? routedBrief(pick.prompt, input.prompt, task) : undefined
+      if (!verified && (!await cutoffHolds($, budgetStart) || (guarded && cutoffPassed))) return false
+      // Publish only after the brief and cutoff checks complete.
+      records.set(tool_use_id, routeRecord(pick, input, names.get(tool_use_id)!, sessionId, seconds, brief))
+      if (verified) pending.delete(tool_use_id)
+      return true
+    }
     if (route && verifiedPick) {
       try {
-        const task = typeof route.prompt === 'string' ? await Promise.race([guardDeadline!, $.readTask()]) : undefined
-        if (cutoffPassed) throw new Error('Routing released at the cutoff')
-        const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, task) : undefined
-        // Published only once the brief is ready and past the last await, so a cutoff during the reads denies.
-        records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
+        await recordPick(route, true)
       } catch {
         refusal = routeFailureReason(input)
         denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
@@ -947,24 +962,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         pending.delete(tool_use_id)
       }
     } else if (route) {
-      let task: unknown
-      try {
-        task = typeof route.prompt === 'string'
-          ? guarded ? await Promise.race([guardDeadline!, $.readTask()]) : await $.readTask()
-          : undefined
-        if (task === expired) throw new Error('Routing released at the cutoff')
-      } catch (error) {
-        if (!guarded) throw error
-        $.ui.log(FALLBACK_LOG)
-        route = undefined
-      }
-      if (route) {
-        const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, task) : undefined
-        const holds = await cutoffHolds($, budgetStart)
-        if (holds && !(guarded && cutoffPassed)) {
-          records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
-        } else if (guarded) $.ui.log(FALLBACK_LOG)
-      }
+      if (!await recordPick(route, false) && guarded) $.ui.log(FALLBACK_LOG)
     }
     try { $.ui.invalidate('ui.render') } catch (error) { if (!guarded) throw error }
   }
