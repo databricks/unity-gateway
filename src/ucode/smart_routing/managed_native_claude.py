@@ -230,13 +230,21 @@ def _publish(root: Path, files: dict[Path, str]) -> None:
 def revert() -> None:
     path = claude.managed_settings_path()
     if (
-        path is not None
-        and sys.platform in ("darwin", "linux")
-        and system_cross_os.is_admin()
-        and not env_bool(managed_files.SKIP_OS_SETTINGS_ENV)
-        and (path.parent / RECORD).is_file()
+        path is None
+        or sys.platform not in ("darwin", "linux")
+        or env_bool(managed_files.SKIP_OS_SETTINGS_ENV)
+        or not (path.parent / RECORD).is_file()
     ):
-        set_enabled(False)
+        return
+    if not system_cross_os.is_admin():
+        from ucode.ui import print_warning
+
+        print_warning(
+            "Machine-wide Smart Router for Claude stays on. An administrator removes it with "
+            "`ug smart-router disable --global --agents claude`."
+        )
+        return
+    set_enabled(False)
 
 
 def set_enabled(enabled: bool) -> None:

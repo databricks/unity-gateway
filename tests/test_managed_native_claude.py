@@ -258,3 +258,15 @@ def test_stale_policy_allows_user_opt_out(monkeypatch):
     assert saved[native.ENABLED_KEY] is False
     with pytest.raises(RuntimeError, match="Missing managed agent"):
         native.set_enabled(True)
+
+
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")
+def test_non_admin_revert_warns_that_the_machine_hook_stays(machine, monkeypatch):
+    path, _ = machine
+    managed.set_enabled(True)
+    warnings = []
+    monkeypatch.setattr("ucode.ui.print_warning", warnings.append)
+    monkeypatch.setattr(managed.system_cross_os, "is_admin", lambda: False)
+    managed.revert()
+    assert (path.parent / managed.DROP_IN).exists()
+    assert len(warnings) == 1 and "disable --global" in warnings[0]
