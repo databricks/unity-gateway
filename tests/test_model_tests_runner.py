@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import http.client
 import importlib.util
 import io
@@ -11,6 +12,9 @@ import re
 import subprocess
 import sys
 import textwrap
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -27,6 +31,8 @@ _spec.loader.exec_module(run)
 
 WORKSPACE = "https://my-test-workspace.cloud.databricks.com"
 STAGING_WORKSPACE = "https://my-staging-workspace.staging.cloud.databricks.com"
+CLIENT_ID = "my-client-id"
+CLIENT_SECRET = "my-client-secret"
 SWAP_HEADER = "x-databricks-traffic-id: testenv://liteswap/my-swap"
 TOKEN = "secret-token-value"
 PUBLIC = {"claude-haiku-5-5", "gpt-6-1-sol"}
@@ -117,12 +123,14 @@ def launch(monkeypatch, tmp_path, capsys, request):
         monkeypatch.setenv("UCODE_TEST_WORKSPACE", WORKSPACE)
         monkeypatch.setenv("DATABRICKS_BEARER", TOKEN)
         if target == "staging":
-            # The workflow gives a staging run only the staging secrets.
+            # The workflow gives a staging run only the staging credentials.
             monkeypatch.delenv("UCODE_TEST_WORKSPACE")
             monkeypatch.delenv("DATABRICKS_BEARER")
             if staging_secrets:
                 monkeypatch.setenv("STAGING_TEST_WORKSPACE", STAGING_WORKSPACE)
-                monkeypatch.setenv("STAGING_DATABRICKS_BEARER", TOKEN)
+                monkeypatch.setenv("DATABRICKS_CLIENT_ID", CLIENT_ID)
+                monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", CLIENT_SECRET)
+            monkeypatch.setattr(run.Gateway, "mint", lambda self: TOKEN)
         monkeypatch.setattr(run.time, "sleep", waits.append)
         monkeypatch.setattr(
             run.Gateway,
@@ -1077,7 +1085,7 @@ def test_a_staging_run_without_its_secrets_stops_instead_of_testing_prod(launch)
     code, rows, public, _ = launch("works", target="staging", staging_secrets=False)
 
     assert code == 3 and rows == []
-    assert "Set the STAGING_TEST_WORKSPACE and STAGING_DATABRICKS_BEARER secrets." in public
+    assert "Set the `staging` environment's STAGING_TEST_WORKSPACE and STAGING_CLIENT_ID" in public
 
 
 @posix_only
@@ -1132,9 +1140,9 @@ def test_gateway_requests_carry_the_headers(monkeypatch, tmp_path):
         return Response()
 
     monkeypatch.setattr(run.urllib.request, "urlopen", urlopen)
-    environ = {"STAGING_TEST_WORKSPACE": STAGING_WORKSPACE, "STAGING_DATABRICKS_BEARER": TOKEN}
+    monkeypatch.setattr(run.Gateway, "mint", lambda self: TOKEN)
     headers = {"x-databricks-traffic-id": "testenv://liteswap/my-swap"}
-    gateway = run.Gateway(environ, tmp_path / "token", "staging", headers)
+    gateway = run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging", headers)
 
     assert gateway.request("/x") == (200, "{}")
     assert sent["x-databricks-traffic-id"] == "testenv://liteswap/my-swap"
@@ -1144,6 +1152,93 @@ def test_gateway_requests_carry_the_headers(monkeypatch, tmp_path):
     )
 
 
+STAGING_ENVIRON = {
+    "STAGING_TEST_WORKSPACE": STAGING_WORKSPACE,
+    "DATABRICKS_CLIENT_ID": CLIENT_ID,
+    "DATABRICKS_CLIENT_SECRET": CLIENT_SECRET,
+}
+
+
+class TokenEndpoint:
+    """The workspace's OAuth token endpoint: hands out numbered tokens, or fails with ``status``."""
+
+    def __init__(self, monkeypatch, status: int = 200):
+        self.requests: list[urllib.request.Request] = []
+        self.status = status
+        monkeypatch.setattr(run.urllib.request, "urlopen", self.urlopen)
+
+    def urlopen(self, request, timeout):
+        self.requests.append(request)
+        if self.status != 200:
+            raise urllib.error.HTTPError(request.full_url, self.status, "no", {}, io.BytesIO(b""))
+        return io.BytesIO(json.dumps({"access_token": f"minted-{len(self.requests)}"}).encode())
+
+
+def test_a_staging_gateway_logs_in_with_client_credentials(monkeypatch, tmp_path, capsys):
+    endpoint = TokenEndpoint(monkeypatch)
+
+    gateway = run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging")
+
+    [request] = endpoint.requests
+    assert request.full_url == f"{STAGING_WORKSPACE}/oidc/v1/token"
+    assert (
+        request.get_header("Authorization")
+        == "Basic " + base64.b64encode(f"{CLIENT_ID}:{CLIENT_SECRET}".encode()).decode()
+    )
+    assert urllib.parse.parse_qs(request.data.decode()) == {
+        "grant_type": ["client_credentials"],
+        "scope": ["all-apis"],
+    }
+    assert gateway.token == "minted-1"
+    assert (tmp_path / "token").read_text() == "minted-1"
+    # Only the mask command names the token; Actions hides it everywhere after that.
+    assert capsys.readouterr().out == "::add-mask::minted-1\n"
+
+
+def test_a_staging_token_is_replaced_before_it_expires(monkeypatch, tmp_path):
+    endpoint = TokenEndpoint(monkeypatch)
+    now = [1000.0]
+    monkeypatch.setattr(run.time, "monotonic", lambda: now[0])
+    gateway = run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging")
+
+    now[0] += run.TOKEN_REFRESH_SECONDS - 1
+    gateway.refresh()
+    assert gateway.token == "minted-1" and len(endpoint.requests) == 1
+
+    now[0] += 1
+    gateway.refresh()
+    assert gateway.token == "minted-2"
+    assert (tmp_path / "token").read_text() == "minted-2"
+    runner = run.Runner.__new__(run.Runner)
+    runner.gateway, runner.external, runner.public, runner.private = gateway, False, set(), set()
+    assert "minted-1" not in runner.clean("old minted-1 new minted-2")
+
+    # A failed refresh keeps the token, which is still valid for a while.
+    endpoint.status = 503
+    now[0] += run.TOKEN_REFRESH_SECONDS
+    gateway.refresh()
+    assert gateway.token == "minted-2"
+
+
+def test_a_refused_staging_login_stops_without_naming_the_credentials(monkeypatch, tmp_path):
+    TokenEndpoint(monkeypatch, status=401)
+
+    with pytest.raises(run.SetupError, match="login error") as error:
+        run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging")
+
+    assert CLIENT_ID not in str(error.value) and CLIENT_SECRET not in str(error.value)
+
+
+def test_a_prod_gateway_ignores_client_credentials(monkeypatch, tmp_path):
+    endpoint = TokenEndpoint(monkeypatch)
+    environ = {**STAGING_ENVIRON, "UCODE_TEST_WORKSPACE": WORKSPACE, "DATABRICKS_BEARER": TOKEN}
+
+    gateway = run.Gateway(environ, tmp_path / "token")
+    gateway.refresh()
+
+    assert endpoint.requests == [] and gateway.token == TOKEN
+
+
 def test_workflows_give_each_target_only_its_own_secrets():
     workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
 
@@ -1151,17 +1246,21 @@ def test_workflows_give_each_target_only_its_own_secrets():
         assert (
             f"{secret}: ${{{{ inputs.target != 'staging' && secrets.{secret} || '' }}}}" in workflow
         )
-    for secret in ("STAGING_TEST_WORKSPACE", "STAGING_DATABRICKS_BEARER"):
-        assert (
-            f"{secret}: ${{{{ inputs.target == 'staging' && secrets.{secret} || '' }}}}" in workflow
-        )
+    for name, source in (
+        ("STAGING_TEST_WORKSPACE", "vars.STAGING_TEST_WORKSPACE"),
+        ("DATABRICKS_CLIENT_ID", "vars.STAGING_CLIENT_ID"),
+        ("DATABRICKS_CLIENT_SECRET", "secrets.STAGING_CLIENT_SECRET"),
+    ):
+        assert f"{name}: ${{{{ inputs.target == 'staging' && {source} || '' }}}}" in workflow
+    # The environment admits only protected branches, so a pull request can't read its secret.
+    assert "    environment: ${{ inputs.target == 'staging' && 'staging' || '' }}\n" in workflow
     assert '--target "$TARGET"' in workflow
     for harness in run.HARNESSES:
         caller = (ROOT / f".github/workflows/{harness}-model-compatibility.yml").read_text()
         trigger = caller.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
         assert "      target:\n" in trigger and "      ug_headers:\n" in trigger, harness
         assert "      target: ${{ inputs.target }}\n" in caller, harness
-        assert "STAGING_DATABRICKS_BEARER: ${{ secrets.STAGING_DATABRICKS_BEARER }}" in caller
+        assert "STAGING_" not in caller.split("\njobs:\n", 1)[1], harness
 
 
 def test_runs_of_one_harness_queue_without_cancelling_each_other():
@@ -1200,8 +1299,7 @@ def test_shared_job_uploads_results_even_after_a_failure():
     assert set(re.findall(r"secrets\.(\w+)", workflow)) == {
         "UCODE_TEST_WORKSPACE",
         "DATABRICKS_BEARER",
-        "STAGING_TEST_WORKSPACE",
-        "STAGING_DATABRICKS_BEARER",
+        "STAGING_CLIENT_SECRET",
     }
 
 

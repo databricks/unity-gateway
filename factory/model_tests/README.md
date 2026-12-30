@@ -13,9 +13,11 @@ its own workflow, started by hand:
   newest. Antigravity doesn't have this input, because each of its builds needs a stored checksum.
 - `provider` (Claude Code, Codex and Copilot): who serves the models. See
   [External providers](#external-providers).
-- `target`: `prod` (the default) or `staging`. A staging run gets only the `STAGING_TEST_WORKSPACE`
-  and `STAGING_DATABRICKS_BEARER` secrets, and stops with a setup error when they aren't set. Its
-  results go to `<harness>-[external-]staging-model-compatibility`, and each row and the summary
+- `target`: `prod` (the default) or `staging`. A staging run uses the repo's `staging`
+  environment, which admits only protected branches: it logs in as that environment's service
+  principal (the `STAGING_TEST_WORKSPACE` and `STAGING_CLIENT_ID` variables and the
+  `STAGING_CLIENT_SECRET` secret), minting a new token before each one expires. It gets none of the
+  prod credentials, and stops with a setup error when a staging one isn't set. Its results go to `<harness>-[external-]staging-model-compatibility`, and each row and the summary
   say `"target": "staging"`. A prod run's results are unchanged.
 - `ug_headers`: extra `Name: value` request headers, one per line, that ug and the agent send as
   `UG_HEADERS`, such as a test deployment's routing header. The runner reads them from the event

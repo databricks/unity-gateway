@@ -4,5 +4,5 @@
 - PR: #2799
 
 The test pins the shared job's exact artifact name and secret set. The new `target` input adds a
-`staging-` part to a staging run's artifact name and two optional staging secrets, so the expected
-name and set were extended to match. Prod runs keep the same artifact name.
+`staging-` part to a staging run's artifact name and the `staging` environment's client secret, so
+the expected name and set were extended to match. Prod runs keep the same artifact name.

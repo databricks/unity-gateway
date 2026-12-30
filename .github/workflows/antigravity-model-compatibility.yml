@@ -27,7 +27,7 @@ on:
           - bedrock_mantle
           - gemini_enterprise
       target:
-        description: Which test workspace to use. `staging` uses the STAGING_TEST_WORKSPACE and STAGING_DATABRICKS_BEARER secrets
+        description: Which test workspace to use. `staging` runs in the repo's `staging` environment, so only from a protected branch
         type: choice
         default: prod
         options:
@@ -53,5 +53,3 @@ jobs:
     secrets:
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-      STAGING_TEST_WORKSPACE: ${{ secrets.STAGING_TEST_WORKSPACE }}
-      STAGING_DATABRICKS_BEARER: ${{ secrets.STAGING_DATABRICKS_BEARER }}

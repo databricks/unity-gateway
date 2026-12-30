@@ -30,10 +30,6 @@ on:
         required: true
       DATABRICKS_BEARER:
         required: true
-      STAGING_TEST_WORKSPACE:
-        required: false
-      STAGING_DATABRICKS_BEARER:
-        required: false
 
 permissions:
   contents: read
@@ -53,6 +49,9 @@ jobs:
     concurrency:
       group: model-compatibility-${{ inputs.harness }}
       queue: max
+    # A staging run logs in as the `staging` environment's service principal. The environment
+    # admits only protected branches, so a pull request's branch can't read its secret.
+    environment: ${{ inputs.target == 'staging' && 'staging' || '' }}
     env:
       UV_INDEX_URL: https://pypi-proxy.cloud.databricks.com/simple
       NPM_CONFIG_REGISTRY: https://npm-proxy.cloud.databricks.com
@@ -107,14 +106,15 @@ jobs:
       # The runner reads the `models` and `ug_headers` inputs from the event file, because Actions
       # prints step environment variables and reusable-workflow inputs. It refuses other names
       # unprinted, and masks the header values.
-      # Each target gets only its own secrets, so a missing staging secret stops the run instead
+      # Each target gets only its own credentials, so a missing staging one stops the run instead
       # of testing prod.
       - name: Test the models
         env:
           UCODE_TEST_WORKSPACE: ${{ inputs.target != 'staging' && secrets.UCODE_TEST_WORKSPACE || '' }}
           DATABRICKS_BEARER: ${{ inputs.target != 'staging' && secrets.DATABRICKS_BEARER || '' }}
-          STAGING_TEST_WORKSPACE: ${{ inputs.target == 'staging' && secrets.STAGING_TEST_WORKSPACE || '' }}
-          STAGING_DATABRICKS_BEARER: ${{ inputs.target == 'staging' && secrets.STAGING_DATABRICKS_BEARER || '' }}
+          STAGING_TEST_WORKSPACE: ${{ inputs.target == 'staging' && vars.STAGING_TEST_WORKSPACE || '' }}
+          DATABRICKS_CLIENT_ID: ${{ inputs.target == 'staging' && vars.STAGING_CLIENT_ID || '' }}
+          DATABRICKS_CLIENT_SECRET: ${{ inputs.target == 'staging' && secrets.STAGING_CLIENT_SECRET || '' }}
         run: |
           .venv/bin/python factory/model_tests/run.py --harness "$HARNESS" --provider "$PROVIDER" \
             --target "$TARGET" --output "$RUNNER_TEMP/model-compatibility"

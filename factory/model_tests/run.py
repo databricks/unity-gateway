@@ -8,6 +8,7 @@ and a model whose name isn't in Databricks' public docs is never named.
 from __future__ import annotations
 
 import argparse
+import base64
 import concurrent.futures
 import datetime
 import http.client
@@ -20,6 +21,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -36,10 +38,10 @@ HARNESSES = tuple(sorted(path.stem for path in SPECS.glob("*.json")))
 DATABRICKS = "databricks"
 TARGETS = ("prod", "staging")
 # The secrets that hold each target's workspace URL and token.
-TARGET_SECRETS = {
-    "prod": ("UCODE_TEST_WORKSPACE", "DATABRICKS_BEARER"),
-    "staging": ("STAGING_TEST_WORKSPACE", "STAGING_DATABRICKS_BEARER"),
-}
+# A staging run logs in as a service principal with OAuth client credentials. Its tokens last an
+# hour, so the runner mints a new one well before that.
+STAGING_CREDENTIALS = ("STAGING_TEST_WORKSPACE", "DATABRICKS_CLIENT_ID", "DATABRICKS_CLIENT_SECRET")
+TOKEN_REFRESH_SECONDS = 40 * 60
 # The agents whose `ug` command takes `--provider` for a listed provider.
 PROVIDER_HARNESSES = tuple(
     name
@@ -515,18 +517,81 @@ class Gateway:
         target: str = "prod",
         headers: dict[str, str] | None = None,
     ) -> None:
-        workspace_secret, token_secret = TARGET_SECRETS[target]
-        workspace = environ.get(workspace_secret, "").strip()
-        self.token = environ.get(token_secret, "").strip()
-        if not workspace or not self.token:
-            raise SetupError(f"Set the {workspace_secret} and {token_secret} secrets.")
+        self.client: tuple[str, str] | None = None
+        if target == "staging":
+            workspace, client_id, client_secret = (
+                environ.get(name, "").strip() for name in STAGING_CREDENTIALS
+            )
+            if not (workspace and client_id and client_secret):
+                raise SetupError(
+                    "Set the `staging` environment's STAGING_TEST_WORKSPACE and STAGING_CLIENT_ID "
+                    "variables and its STAGING_CLIENT_SECRET secret, and run from a protected branch."
+                )
+            self.client = (client_id, client_secret)
+        else:
+            workspace = environ.get("UCODE_TEST_WORKSPACE", "").strip()
+            self.token = environ.get("DATABRICKS_BEARER", "").strip()
+            if not workspace or not self.token:
+                raise SetupError("Set the UCODE_TEST_WORKSPACE and DATABRICKS_BEARER secrets.")
         # Sent on every request, ug's and the agents', as UG_HEADERS; their values are never shown.
         self.headers = headers or {}
         workspace = workspace if "://" in workspace else f"https://{workspace}"
         self.workspace = workspace.rstrip("/")
+        # Tokens replaced by a newer one, still removed from anything saved.
+        self.retired: list[str] = []
+        self.lock = threading.Lock()
+        if self.client:
+            self.token = self.mint()
+        self.minted = time.monotonic()
         self.token_file = token_file
         token_file.touch(mode=0o600)
         token_file.write_text(self.token, encoding="utf-8")
+
+    def mint(self) -> str:
+        """A new token from the service principal's client credentials."""
+        if self.client is None:
+            raise SetupError("This target has no client credentials.")
+        basic = base64.b64encode(":".join(self.client).encode()).decode()
+        request = urllib.request.Request(
+            self.workspace + "/oidc/v1/token",
+            data=urllib.parse.urlencode(
+                {"grant_type": "client_credentials", "scope": "all-apis"}
+            ).encode(),
+            headers={
+                "Authorization": f"Basic {basic}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                token = json.load(response).get("access_token")
+        except urllib.error.HTTPError as exc:
+            raise SetupError(f"login error: the token request returned HTTP {exc.code}.") from None
+        except (OSError, ValueError) as exc:
+            raise SetupError(
+                f"login error: the token request failed ({type(exc).__name__})."
+            ) from None
+        if not isinstance(token, str) or not token:
+            raise SetupError("login error: the token response had no access token.")
+        print(f"::add-mask::{token}", flush=True)
+        return token
+
+    def refresh(self) -> None:
+        """Mint a new token before the current one expires. Agents read it from the token file, so
+        each new case starts with a fresh one; a failed refresh keeps the current token."""
+        if self.client is None:
+            return
+        with self.lock:
+            if time.monotonic() - self.minted < TOKEN_REFRESH_SECONDS:
+                return
+            try:
+                token = self.mint()
+            except SetupError as exc:
+                print(f"Kept the current token: {exc}", flush=True)
+                return
+            self.retired.append(self.token)
+            self.token, self.minted = token, time.monotonic()
+            self.token_file.write_text(token, encoding="utf-8")
 
     def request(
         self, path: str, body: dict | None = None, headers: dict[str, str] | None = None
@@ -644,6 +709,8 @@ class Runner:
     def clean(self, text: str) -> str:
         remove = scrub_external if self.external else scrub
         text = hide_headers(text, self.gateway.headers)
+        for token in self.gateway.retired:
+            text = text.replace(token, "<token>")
         return remove(text, self.gateway.workspace, self.gateway.token, self.public, self.private)
 
     def environment(self, home: Path, case_id: str, check: str) -> dict[str, str]:
@@ -885,6 +952,7 @@ class Runner:
         return found.group(0).split(" Available models:")[0] if found else ""
 
     def case(self, model: str, external: External | None = None) -> dict:
+        self.gateway.refresh()
         case_id = f"{self.harness}-{uuid.uuid4().hex}"
         row: dict = {
             "harness": self.harness,
