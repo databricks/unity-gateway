@@ -1,0 +1,54 @@
+name: external-model-compatibility
+
+# Once a day, starts an `external` run on every harness that takes a provider, so each one's own
+# workflow tests and publishes its results. See factory/model_tests/README.md.
+on:
+  schedule:
+    - cron: '0 16 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: external-model-compatibility
+  cancel-in-progress: false
+
+jobs:
+  start:
+    name: Start the external runs
+    # The org's IP allow list refuses GitHub API calls from GitHub-hosted runners, and this job's
+    # only work is starting the harness runs through that API.
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Start one run per harness
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          request_id="external-daily-$(date -u +%Y-%m-%d)"
+          failed=0
+          # A harness takes providers when its file says which API it uses for them.
+          for spec in factory/model_tests/harnesses/*.json; do
+            grep -q '"provider_api"' "$spec" || continue
+            harness=$(basename "$spec" .json)
+            # One harness that can't start mustn't cost the others their run.
+            if gh workflow run "$harness-model-compatibility.yml" --ref "$GITHUB_REF_NAME" \
+              -f provider=external -f models=families -f request_id="$request_id"; then
+              echo "Started $harness ($request_id)"
+            else
+              echo "::error::Couldn't start the $harness run."
+              failed=1
+            fi
+          done
+          exit "$failed"

@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
+import shutil
+import subprocess
+import sys
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
 
 from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import pi
+from ucode.agents.args import LaunchOptions
+from ucode.agents.provider_models import ProviderModels
+from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
+from ucode.databricks import ModelServiceEntry, build_pi_base_urls, model_token_limits
 from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
@@ -44,6 +53,39 @@ def _overlay(model: str, token: str = "tok", **kwargs):
         bundle["codex_models"],
         bundle["gemini_models"],
     )
+
+
+class TestOutdatedVersion:
+    @pytest.fixture
+    def launch(self, monkeypatch, capfd):
+        def start(installed: str) -> tuple[int, str]:
+            monkeypatch.setattr(pi, "agent_version", lambda _binary: installed)
+            monkeypatch.setattr(pi, "_configure_launch", lambda *_args: "tok")
+            command = [sys.executable, "-c", "print('pi started')"]
+            real = pi.subprocess_cross_os.popen
+            monkeypatch.setattr(
+                pi.subprocess_cross_os, "popen", lambda _argv, env: real(command, env=env)
+            )
+            with pytest.raises(SystemExit) as stopped:
+                pi.launch({"workspace": WS}, [], options=LaunchOptions())
+            output = capfd.readouterr()
+            assert output.out.split() == ["pi", "started"]
+            return stopped.value.code, " ".join(output.err.split())
+
+        return start
+
+    def test_an_old_pi_starts_with_the_commands_to_upgrade_it(self, launch):
+        # npm won't install the new package over the old one's `pi` command.
+        code, warning = launch("0.73.1")
+
+        assert code == 0
+        assert warning.index("npm uninstall -g @mariozechner/pi-coding-agent") < warning.index(
+            "npm install -g @earendil-works/pi-coding-agent"
+        )
+
+    @pytest.mark.parametrize("installed", ["0.74.0", "1.11.0", "unknown"])
+    def test_a_current_or_unreadable_version_starts_quietly(self, launch, installed):
+        assert launch(installed) == (0, "")
 
 
 class TestPiSpec:
@@ -230,6 +272,18 @@ class TestRenderOverlayModelSelector:
         overlay, _ = _overlay("custom/whatever")
         assert overlay["model"] == "custom/whatever"
 
+    @pytest.mark.parametrize(
+        ("model", "selector"),
+        [
+            ("system.ai.claude-opus-4-1", "databricks-claude/system.ai.claude-opus-4-1"),
+            ("system.ai.gpt-6-1-sol", "databricks-openai/system.ai.gpt-6-1-sol"),
+            ("system.ai.gemini-4-neon", "databricks-gemini/system.ai.gemini-4-neon"),
+            ("main.default.mystery", "main.default.mystery"),
+        ],
+    )
+    def test_one_model_gets_its_familys_provider(self, model, selector):
+        assert pi.model_selector(model) == selector
+
 
 class TestPiDefaultModel:
     def test_prefers_claude_opus(self):
@@ -251,6 +305,9 @@ class TestPiDefaultModel:
     def test_falls_back_to_gemini(self):
         state = {"claude_models": {}, "codex_models": [], "gemini_models": ["gemini-2"]}
         assert pi.default_model(state) == "gemini-2"
+
+    def test_falls_back_to_open_source(self):
+        assert pi.default_model({"oss_models": ["system.ai.glm-5-4"]}) == "system.ai.glm-5-4"
 
     def test_returns_none_when_empty(self):
         assert pi.default_model({}) is None
@@ -448,6 +505,602 @@ class TestWriteToolConfig:
         assert merged["theme"] == "Default Dark"
 
 
+CHAT = "mlflow/v1/chat/completions"
+
+
+class TestNamedModel:
+    """`ug pi --model <plain name>`: Pi accepts a plain name only if its config lists it."""
+
+    LIVE = [
+        ModelServiceEntry("system.ai.claude-opus-5-6", (CHAT,)),
+        ModelServiceEntry("system.ai.claude-opus-4-8", (CHAT,)),
+        ModelServiceEntry("system.ai.gemini-9-old", (CHAT,)),
+        ModelServiceEntry("system.ai.grok-4-7", (CHAT, "openai/v1/responses")),
+        ModelServiceEntry("system.ai.meta-llama-3-3-70b-instruct", (CHAT,)),
+        ModelServiceEntry("system.ai.untyped-1"),
+        ModelServiceEntry("system.ai.gemini-embedding-9", ("mlflow/v1/embeddings",)),
+        ModelServiceEntry("system.ai.gte-large-en", ("mlflow/v1/embeddings",)),
+        # An image-generation model, as the gateway lists it: on the chat route, but without tools.
+        ModelServiceEntry("system.ai.gemini-nano-banana-2-1", (CHAT,), tool_calling=False),
+        ModelServiceEntry("system.ai.no-tools-1", (CHAT,), tool_calling=False),
+        ModelServiceEntry("system.ai.tools-1", (CHAT,), tool_calling=True),
+    ]
+
+    @pytest.fixture
+    def configured(self, tmp_path, monkeypatch):
+        """Launch with the given arguments and return each provider's model names."""
+        config = tmp_path / "models.json"
+        monkeypatch.setattr(pi, "PI_CONFIG_PATH", config)
+        monkeypatch.setattr(pi, "PI_BACKUP_PATH", tmp_path / "models.backup.json")
+        monkeypatch.setattr(pi, "PI_SETTINGS_PATH", tmp_path / "settings.json")
+        monkeypatch.setattr(pi, "PI_SETTINGS_BACKUP_PATH", tmp_path / "settings.backup.json")
+        monkeypatch.setattr(pi, "save_state", lambda _state: None)
+        monkeypatch.setattr(pi, "get_databricks_token", lambda *_args: "tok")
+        monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: None)
+        monkeypatch.setattr(pi, "list_model_service_entries", lambda *_args: (self.LIVE, None))
+        command = [sys.executable, "-c", ""]
+        real = pi.subprocess_cross_os.popen
+        monkeypatch.setattr(
+            pi.subprocess_cross_os, "popen", lambda _argv, env: real(command, env=env)
+        )
+
+        def start(*args: str, **state) -> dict[str, list[str]]:
+            state = {
+                "workspace": WS,
+                "claude_models": {"opus": "system.ai.claude-opus-5-6"},
+                "codex_models": ["system.ai.gpt-6-luna"],
+                "oss_models": ["system.ai.glm-5-4"],
+                **state,
+            }
+            with pytest.raises(SystemExit):
+                pi.launch(state, list(args), options=LaunchOptions())
+            providers = json.loads(config.read_text())["providers"]
+            return {name: [m["id"] for m in p["models"]] for name, p in providers.items()}
+
+        return start
+
+    def test_open_source_models_are_always_listed(self, configured):
+        assert configured() == {
+            "databricks-claude": ["system.ai.claude-opus-5-6"],
+            "databricks-openai": ["system.ai.gpt-6-luna", "system.ai.glm-5-4"],
+        }
+
+    def test_older_claude_models_follow_the_newest_of_each_family(self, configured, monkeypatch):
+        names = [
+            "claude-haiku-4-5",
+            "claude-opus-4-1",
+            "claude-opus-4-5",
+            "claude-opus-4-8",
+            "claude-opus-5-6",
+            "claude-sonnet-4-5",
+            "claude-sonnet-4-6",
+        ]
+        live = [ModelServiceEntry(f"system.ai.{name}", (CHAT,)) for name in names]
+        monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: live)
+        newest = {
+            "opus": "system.ai.claude-opus-5-6",
+            "sonnet": "system.ai.claude-sonnet-4-6",
+            "haiku": "system.ai.claude-haiku-4-5",
+        }
+
+        models = configured(claude_models=newest)["databricks-claude"]
+
+        assert models == [
+            *newest.values(),
+            "system.ai.claude-opus-4-8",
+            "system.ai.claude-opus-4-5",
+            "system.ai.claude-sonnet-4-5",
+        ]
+        settings = json.loads(pi.PI_SETTINGS_PATH.read_text())
+        assert settings["defaultModel"] == newest["opus"]
+
+    def test_older_claude_models_are_not_added_to_an_admins_list(self, configured, monkeypatch):
+        monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: self.LIVE)
+
+        models = configured(pi_models=["system.ai.claude-opus-5-6"])
+
+        assert models == {"databricks-claude": ["system.ai.claude-opus-5-6"]}
+
+    def test_a_workspace_with_only_open_source_models_starts_on_one(self, configured):
+        open_only = {"claude_models": {}, "codex_models": [], "oss_models": ["system.ai.glm-5-4"]}
+
+        assert configured(**open_only) == {"databricks-openai": ["system.ai.glm-5-4"]}
+        settings = json.loads(pi.PI_SETTINGS_PATH.read_text())
+        assert settings["defaultProvider"] == "databricks-openai"
+        assert settings["defaultModel"] == "system.ai.glm-5-4"
+
+    def test_a_workspace_with_no_model_family_pi_lists_stops(self, configured):
+        nothing = {"claude_models": {}, "codex_models": [], "oss_models": []}
+
+        with pytest.raises(RuntimeError, match="No Pi model is available"):
+            configured("--model", "system.ai.grok-4-7", **nothing)
+
+    @pytest.mark.parametrize(
+        ("name", "provider"),
+        [
+            ("claude-opus-4-8", "databricks-claude"),
+            ("gemini-9-old", "databricks-gemini"),
+            ("grok-4-7", "databricks-openai"),
+            ("untyped-1", "databricks-openai"),
+            ("meta-llama-3-3-70b-instruct", "databricks-chat"),
+        ],
+    )
+    def test_a_live_model_is_added_for_that_launch_only(self, configured, name, provider):
+        model = f"system.ai.{name}"
+
+        assert model in configured("--model", model)[provider]
+        assert model not in sum(configured().values(), [])
+
+    def test_a_thinking_level_after_the_name_is_ignored(self, configured):
+        models = configured("--model", "system.ai.grok-4-7:high")
+
+        assert "system.ai.grok-4-7" in models["databricks-openai"]
+
+    def test_an_unreadable_model_list_is_explained(self, configured, monkeypatch, capfd):
+        monkeypatch.setattr(pi, "list_model_service_entries", lambda *_args: ([], "HTTP 403"))
+
+        configured("--model", "system.ai.grok-4-7")
+
+        output = capfd.readouterr()
+        assert "system.ai.grok-4-7" in output.err and "HTTP 403" in output.err
+        assert output.out == ""
+
+    def test_a_launch_without_a_model_list_shows_progress_while_fetching_it(
+        self, configured, monkeypatch
+    ):
+        # `--skip-preflight` skips discovery, and the listing can take a while.
+        showing: list[str] = []
+
+        @contextmanager
+        def spinner(message):
+            showing.append(message)
+            yield
+            showing.clear()
+
+        def listing(*_args):
+            assert showing
+            return self.LIVE, None
+
+        monkeypatch.setattr(pi, "spinner", spinner)
+        monkeypatch.setattr(pi, "list_model_service_entries", listing)
+
+        models = configured("--model", "system.ai.grok-4-7")
+
+        assert "system.ai.grok-4-7" in models["databricks-openai"]
+
+    def test_models_already_fetched_at_launch_are_not_listed_again(self, configured, monkeypatch):
+        monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: self.LIVE)
+        monkeypatch.setattr(
+            pi, "list_model_service_entries", lambda *_args: pytest.fail("listed again")
+        )
+
+        assert (
+            "system.ai.grok-4-7" in configured("--model", "system.ai.grok-4-7")["databricks-openai"]
+        )
+
+    @pytest.mark.parametrize(
+        ("model", "reason"),
+        [
+            # Pi would only say it can't find these, which reads as a failure rather than a refusal.
+            (
+                "system.ai.gemini-nano-banana-2-1",
+                "the gateway says it can't call tools, which Pi needs",
+            ),
+            ("system.ai.no-tools-1", "the gateway says it can't call tools, which Pi needs"),
+            ("system.ai.gemini-embedding-9", "it isn't a chat model"),
+            ("system.ai.gte-large-en", "it offers no chat API"),
+            ("system.ai.no-tools-1:high", "the gateway says it can't call tools, which Pi needs"),
+        ],
+    )
+    def test_a_model_ug_does_not_serve_is_refused_before_pi_starts(
+        self, configured, monkeypatch, model, reason
+    ):
+        # As after a launch's discovery, which reads the gateway's listing.
+        monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: self.LIVE)
+        bare = model.removesuffix(":high")
+
+        with pytest.raises(RuntimeError) as refused:
+            configured("--model", model)
+
+        assert str(refused.value).startswith(f"Pi model '{bare}' is not configured: {reason}.")
+        assert not pi.PI_CONFIG_PATH.exists()
+
+    def test_a_model_the_gateway_says_calls_tools_is_added(self, configured):
+        assert "system.ai.tools-1" in configured("--model", "system.ai.tools-1")["databricks-chat"]
+
+    def test_a_model_named_through_a_provider_is_left_to_pi(self, configured):
+        listed = configured()
+
+        assert configured("--model", "databricks-openai/system.ai.grok-4-7") == listed
+
+    @pytest.mark.parametrize("listing", [([], "HTTP 403"), (LIVE[:2], None)])
+    def test_a_model_ug_did_not_find_is_left_to_pi(self, configured, monkeypatch, listing):
+        # A failed listing, or one cut short by a failed later page, mustn't refuse a live model.
+        monkeypatch.setattr(pi, "list_model_service_entries", lambda *_args: listing)
+        listed = configured()
+
+        assert configured("--model", "system.ai.not-live") == listed
+
+    def test_an_image_or_embedding_name_is_refused_without_fetching_the_list(
+        self, configured, monkeypatch
+    ):
+        monkeypatch.setattr(
+            pi, "list_model_service_entries", lambda *_args: pytest.fail("listing fetched")
+        )
+
+        with pytest.raises(RuntimeError, match="it isn't a chat model"):
+            configured("--model", "system.ai.gemini-embedding-9")
+
+    def test_an_admins_list_is_not_extended(self, configured):
+        with pytest.raises(RuntimeError) as refused:
+            configured("--model", "system.ai.claude-opus-4-8", pi_models=["system.ai.gpt-6-luna"])
+
+        assert str(refused.value).startswith(
+            "Pi model 'system.ai.claude-opus-4-8' is not configured: "
+            "your admin's Pi model list doesn't include it."
+        )
+
+    def test_an_admins_listed_model_pi_cannot_serve_is_refused_as_such(self, configured):
+        admins = ["system.ai.gpt-6-luna", "system.ai.meta-llama-3-3-70b-instruct"]
+
+        with pytest.raises(RuntimeError) as refused:
+            configured("--model", admins[1], pi_models=admins)
+
+        assert "ug can't give Pi that model from your admin's Pi model list" in str(refused.value)
+
+    def test_a_model_on_an_admins_list_is_offered(self, configured):
+        models = configured("--model", "system.ai.gpt-6-luna", pi_models=["system.ai.gpt-6-luna"])
+
+        assert models == {"databricks-openai": ["system.ai.gpt-6-luna"]}
+
+    def test_an_admins_list_pi_cannot_serve_does_not_block_a_named_model(self, configured):
+        # Pi falls back to the discovered models then, so naming one works as without a list.
+        named = ("--model", "system.ai.claude-opus-4-8")
+
+        models = configured(*named, pi_models=["system.ai.grok-4-7"])
+
+        assert models == configured(*named)
+        assert "system.ai.claude-opus-4-8" in models["databricks-claude"]
+
+
+def test_the_chat_provider_uses_chat_completions_without_the_store_field():
+    # The server behind Llama 3.3 rejects `store` as an unknown field.
+    urls = build_pi_base_urls(WS)
+
+    overlay, keys = pi.render_overlay("m", "key", urls, {}, [], [], ["system.ai.chat-only"])
+
+    provider = overlay["providers"]["databricks-chat"]
+    assert provider["api"] == "openai-completions"
+    assert provider["baseUrl"] == f"{WS}/ai-gateway/mlflow/v1"
+    assert provider["compat"] == {"supportsStore": False}
+    assert ["providers", "databricks-chat"] in keys
+
+
+class TestProviderService:
+    """`ug pi --provider <service>`: Pi runs on that Model Provider Service's models only."""
+
+    CLAUDE = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+    GPT = "us.openai.gpt-5.6-terra"
+    CHAT = "deepseek.v3.2"
+    STATE = {
+        "workspace": WS,
+        "claude_models": {"opus": "system.ai.claude-opus-5-6"},
+        "codex_models": ["system.ai.gpt-6-luna"],
+        "gemini_models": ["system.ai.gemini-3-pro"],
+    }
+
+    @pytest.fixture
+    def start_pi(self, tmp_path, monkeypatch):
+        """Launch Pi and return its models.json, its settings.json and its arguments."""
+        config, settings = tmp_path / "models.json", tmp_path / "settings.json"
+        monkeypatch.setattr(pi, "PI_CONFIG_PATH", config)
+        monkeypatch.setattr(pi, "PI_BACKUP_PATH", tmp_path / "models.backup.json")
+        monkeypatch.setattr(pi, "PI_SETTINGS_PATH", settings)
+        monkeypatch.setattr(pi, "PI_SETTINGS_BACKUP_PATH", tmp_path / "settings.backup.json")
+        monkeypatch.setattr(pi, "save_state", lambda _state: None)
+        monkeypatch.setattr(pi, "get_databricks_token", lambda *_args: "tok")
+        monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: None)
+        launched: list[str] = []
+        real = pi.subprocess_cross_os.popen
+
+        def popen(argv, env):
+            launched[:] = argv[1:]
+            return real([sys.executable, "-c", ""], env=env)
+
+        monkeypatch.setattr(pi.subprocess_cross_os, "popen", popen)
+
+        def start(
+            *args: str, model: str | None = None, gemini: tuple[str, ...] = (), **state
+        ) -> tuple[dict, dict, list[str]]:
+            provider_models = model and ProviderModels(
+                service="main.ucode.bedrock",
+                messages=(self.CLAUDE,),
+                responses=(self.GPT,),
+                chat=(self.CHAT,),
+                start=model,
+                base_urls={
+                    "messages": f"{WS}/ai-gateway/anthropic",
+                    "responses": f"{WS}/ai-gateway/openai/v1",
+                    "gemini": f"{WS}/ai-gateway/gemini/v1beta",
+                    "chat": f"{WS}/ai-gateway/openai/v1",
+                },
+                headers={MODEL_PROVIDER_SERVICE_HEADER: "main.ucode.bedrock"},
+                gemini=gemini,
+            )
+            with pytest.raises(SystemExit):
+                pi.launch(
+                    {**self.STATE, **state},
+                    list(args),
+                    options=LaunchOptions(provider_models=provider_models or None),
+                )
+            return json.loads(config.read_text()), json.loads(settings.read_text()), launched
+
+        return start
+
+    def test_each_model_uses_its_api_through_the_service(self, start_pi):
+        config, _, _ = start_pi(model=self.CLAUDE)
+
+        assert {
+            name: (p["api"], p["baseUrl"], [m["id"] for m in p["models"]])
+            for name, p in config["providers"].items()
+        } == {
+            "databricks-claude": (
+                "anthropic-messages",
+                f"{WS}/ai-gateway/anthropic",
+                [self.CLAUDE],
+            ),
+            "databricks-openai": ("openai-responses", f"{WS}/ai-gateway/openai/v1", [self.GPT]),
+            "databricks-chat": ("openai-completions", f"{WS}/ai-gateway/openai/v1", [self.CHAT]),
+        }
+        for provider in config["providers"].values():
+            assert provider["headers"][MODEL_PROVIDER_SERVICE_HEADER] == "main.ucode.bedrock"
+            assert "User-Agent" in provider["headers"]
+
+    @pytest.mark.parametrize(
+        ("model", "provider"),
+        [
+            (CLAUDE, "databricks-claude"),
+            (GPT, "databricks-openai"),
+            (CHAT, "databricks-chat"),
+        ],
+    )
+    def test_it_starts_on_the_services_model(self, start_pi, model, provider):
+        _, settings, args = start_pi("--print", "hi", model=model)
+
+        assert (settings["defaultProvider"], settings["defaultModel"]) == (provider, model)
+        assert args == ["--print", "hi"]
+
+    def test_a_vertex_service_gets_its_gemini_models_on_generate_content(self, start_pi):
+        gemini = ("gemini-3.8-flash", "gemini-4-neon")
+        config, settings, _ = start_pi(model=gemini[1], gemini=gemini)
+
+        provider = config["providers"]["databricks-gemini"]
+        assert provider["api"] == "google-generative-ai"
+        assert provider["baseUrl"] == f"{WS}/ai-gateway/gemini/v1beta"
+        assert [m["id"] for m in provider["models"]] == list(gemini)
+        assert provider["headers"][MODEL_PROVIDER_SERVICE_HEADER] == "main.ucode.bedrock"
+        assert (settings["defaultProvider"], settings["defaultModel"]) == (
+            "databricks-gemini",
+            gemini[1],
+        )
+
+    def test_an_admins_model_list_adds_nothing(self, start_pi):
+        config, settings, _ = start_pi(
+            model=self.CHAT,
+            pi_models=["system.ai.claude-opus-5-6"],
+            pi_default_model="system.ai.claude-opus-5-6",
+        )
+
+        assert "system.ai." not in json.dumps([config, settings])
+
+    def test_a_workspace_without_models_still_starts(self, start_pi):
+        config, _, _ = start_pi(
+            model=self.CHAT, claude_models={}, codex_models=[], gemini_models=[]
+        )
+
+        assert "databricks-chat" in config["providers"]
+
+    # Pi's built-in providers list some of the same ids, so a plain one can pick another provider.
+    @pytest.mark.parametrize(
+        ("args", "model", "expected"),
+        [
+            (["--model", CHAT], CHAT, ["--model", f"databricks-chat/{CHAT}"]),
+            (["--model", f"{GPT}:high"], GPT, ["--model", f"databricks-openai/{GPT}:high"]),
+            (["--model", CLAUDE], CLAUDE, ["--model", f"databricks-claude/{CLAUDE}"]),
+            (["--model", f"{CLAUDE}:low"], CLAUDE, ["--model", f"databricks-claude/{CLAUDE}:low"]),
+            (["--model", "sonnet:high"], CLAUDE, ["--model", f"databricks-claude/{CLAUDE}:high"]),
+            ([f"--model=databricks-chat/{CHAT}"], CHAT, ["--model", f"databricks-chat/{CHAT}"]),
+            (["-m", CHAT, "-p", "hi"], CHAT, ["-p", "hi", "--model", f"databricks-chat/{CHAT}"]),
+            ([f"-m{CLAUDE}:low"], CLAUDE, ["--model", f"databricks-claude/{CLAUDE}:low"]),
+            (["-p", "--", "--model", "x"], CHAT, ["-p", "--", "--model", "x"]),
+            (["-p", "hi", "--model"], CHAT, ["-p", "hi", "--model"]),
+        ],
+    )
+    def test_the_named_model_can_only_be_the_services(self, start_pi, args, model, expected):
+        assert start_pi(*args, model=model)[2] == expected
+
+    def test_the_next_launch_without_a_provider_is_as_before(self, start_pi):
+        args = ("--model", "system.ai.gpt-6-luna:high")
+        before = json.dumps(start_pi(*args))
+        start_pi(model=self.CHAT)
+
+        after = json.dumps(start_pi(*args))
+
+        assert after == before
+        assert MODEL_PROVIDER_SERVICE_HEADER not in after
+
+    def test_revert_removes_the_services_entries(self, start_pi):
+        start_pi(model=self.CHAT)
+
+        assert pi._without_ug_entries(json.loads(pi.PI_CONFIG_PATH.read_text())) == {}
+        assert pi._without_ug_entries(json.loads(pi.PI_SETTINGS_PATH.read_text())) == {}
+
+
+class TestLaunchHeaders:
+    """`ug --header` / UG_HEADERS reach Pi's model requests for that launch only."""
+
+    TRAFFIC = "x-databricks-traffic-id: testenv://liteswap/a"
+
+    @pytest.fixture
+    def start_pi(self, tmp_path, monkeypatch):
+        """Launch Pi and return its models.json text, its arguments and its environment."""
+        config = tmp_path / "models.json"
+        monkeypatch.setattr(pi, "PI_CONFIG_PATH", config)
+        monkeypatch.setattr(pi, "PI_BACKUP_PATH", tmp_path / "models.backup.json")
+        monkeypatch.setattr(pi, "PI_SETTINGS_PATH", tmp_path / "settings.json")
+        monkeypatch.setattr(pi, "PI_SETTINGS_BACKUP_PATH", tmp_path / "settings.backup.json")
+        monkeypatch.setattr(
+            pi, "PI_LAUNCH_HEADERS_EXTENSION_PATH", tmp_path / "pi-home" / "ug-launch-headers.js"
+        )
+        monkeypatch.setattr(pi, "save_state", lambda _state: None)
+        monkeypatch.setattr(pi, "get_databricks_token", lambda *_args: "tok")
+        monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: None)
+        monkeypatch.setattr(pi, "agent_version", lambda _binary: "1.12.0")
+        launched: dict = {}
+        real = pi.subprocess_cross_os.popen
+
+        def popen(argv, env):
+            launched.update(argv=argv[1:], env=env)
+            return real([sys.executable, "-c", ""], env=env)
+
+        monkeypatch.setattr(pi.subprocess_cross_os, "popen", popen)
+
+        def start(*args: str) -> tuple[str, list[str], dict[str, str]]:
+            launched.clear()
+            with pytest.raises(SystemExit):
+                pi.launch(TestProviderService.STATE, list(args), options=LaunchOptions())
+            return config.read_text(), launched["argv"], launched["env"]
+
+        return start
+
+    def test_an_extension_loaded_for_the_launch_reads_them_from_its_environment(
+        self, start_pi, monkeypatch
+    ):
+        monkeypatch.setenv("UG_HEADERS", f"{self.TRAFFIC}\nX-Odd: !echo $HOME")
+
+        _, argv, env = start_pi("--print", "hi")
+
+        extension = pi.PI_LAUNCH_HEADERS_EXTENSION_PATH
+        assert argv == ["--extension", str(extension), "--print", "hi"]
+        assert extension.read_text() == pi._LAUNCH_HEADERS_EXTENSION
+        assert json.loads(env[pi.LAUNCH_HEADERS_ENV]) == {
+            "x-databricks-traffic-id": "testenv://liteswap/a",
+            "X-Odd": "!echo $HOME",
+        }
+
+    def test_models_json_is_the_same_with_or_without_them(self, start_pi, monkeypatch):
+        # Every launch rewrites models.json and a running Pi reloads it on `/model`, so headers in
+        # it would reach, or fail, another session.
+        without, _, _ = start_pi()
+        monkeypatch.setenv("UG_HEADERS", self.TRAFFIC)
+
+        with_headers, _, _ = start_pi()
+
+        assert with_headers == without
+        assert "liteswap" not in pi.PI_LAUNCH_HEADERS_EXTENSION_PATH.read_text()
+
+    def test_a_launch_without_them_loads_no_extension(self, start_pi, monkeypatch):
+        monkeypatch.delenv("UG_HEADERS", raising=False)
+
+        _, argv, env = start_pi("--print", "hi")
+
+        assert argv == ["--print", "hi"]
+        assert pi.LAUNCH_HEADERS_ENV not in env
+        assert not pi.PI_LAUNCH_HEADERS_EXTENSION_PATH.exists()
+
+    def test_a_pi_subcommand_gets_no_extension(self, start_pi, monkeypatch):
+        # Pi reads a subcommand only as its first argument, and a subcommand sends no model request.
+        monkeypatch.setenv("UG_HEADERS", self.TRAFFIC)
+
+        _, argv, env = start_pi("install", "npm:some-package")
+
+        assert argv == ["install", "npm:some-package"]
+        assert pi.LAUNCH_HEADERS_ENV not in env
+
+    @pytest.mark.parametrize(
+        ("installed", "who"),
+        [("0.80.3", "Pi 0.80.3"), ("unknown", "Pi, whose version ug couldn't read,")],
+    )
+    def test_a_pi_without_the_extension_event_launches_without_them(
+        self, start_pi, monkeypatch, capfd, installed, who
+    ):
+        monkeypatch.setenv("UG_HEADERS", self.TRAFFIC)
+        monkeypatch.setattr(pi, "agent_version", lambda _binary: installed)
+
+        _, argv, env = start_pi()
+
+        warning = " ".join(capfd.readouterr().err.split())
+        assert f"{who} won't send your `ug --header` / UG_HEADERS headers" in warning
+        assert "liteswap" not in warning
+        assert argv == []
+        assert pi.LAUNCH_HEADERS_ENV not in env
+
+
+class TestLaunchHeadersExtension:
+    """The extension adds the launch's headers to ug's own requests, as given."""
+
+    UG_USER_AGENT = "ucode/1.0 pi/1.12.0 (linux 6; x86_64)"
+
+    def run_extension(self, tmp_path, launch_headers: dict, request_headers: dict) -> dict:
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node isn't installed")
+        # `.mjs` loads as an ES module on any Node version, as Pi loads the extension.
+        module = tmp_path / "extension.mjs"
+        module.write_text(pi._LAUNCH_HEADERS_EXTENSION)
+        script = tmp_path / "run.mjs"
+        script.write_text(
+            "const { default: extension } = await import(process.argv[2]);\n"
+            "let handler;\n"
+            "extension({ on: (event, fn) => { if (event === 'before_provider_headers') handler = fn; } });\n"
+            "const event = { type: 'before_provider_headers', headers: JSON.parse(process.argv[3]) };\n"
+            "handler(event, {});\n"
+            "process.stdout.write(JSON.stringify(event.headers));\n"
+        )
+        result = subprocess.run(
+            [node, str(script), module.as_uri(), json.dumps(request_headers)],
+            env={**os.environ, pi.LAUNCH_HEADERS_ENV: json.dumps(launch_headers)},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(result.stdout)
+
+    def test_a_ug_request_gets_them_and_keeps_the_headers_it_already_has(self, tmp_path):
+        headers = self.run_extension(
+            tmp_path,
+            {
+                "x-databricks-traffic-id": "testenv://liteswap/a",
+                "user-agent": "other",
+                "X-Odd": "!x $HOME",
+            },
+            {"User-Agent": self.UG_USER_AGENT},
+        )
+
+        assert headers == {
+            "User-Agent": self.UG_USER_AGENT,
+            "x-databricks-traffic-id": "testenv://liteswap/a",
+            "X-Odd": "!x $HOME",
+        }
+
+    def test_a_request_to_your_own_provider_gets_none(self, tmp_path):
+        headers = self.run_extension(
+            tmp_path, {"x-databricks-traffic-id": "a"}, {"user-agent": "pi/1.12.0"}
+        )
+
+        assert headers == {"user-agent": "pi/1.12.0"}
+
+
+class TestModelLimits:
+    def test_known_limits_are_written_so_the_gateway_accepts_the_request(self):
+        overlay, _ = _overlay("m", codex_models=["system.ai.glm-5-4", "system.ai.gpt-5"])
+
+        glm, gpt = overlay["providers"]["databricks-openai"]["models"]
+        limits = model_token_limits("system.ai.glm-5-4") or {}
+        assert (glm["contextWindow"], glm["maxTokens"]) == (limits["context"], limits["output"])
+        assert gpt == {"id": "system.ai.gpt-5"}
+
+
 class TestManagedModels:
     """A managed config's models arrive as `pi_models` and must not come from the shared keys."""
 
@@ -480,15 +1133,22 @@ class TestManagedModels:
         assert pi._managed_model_families({"claude_models": {"opus": "x"}}) is None
 
     def test_none_when_no_managed_model_is_servable(self):
-        # Pi has no OSS provider, so an oss-only list yields no families. Returning an all-empty
-        # tuple would be truthy and suppress the fallback, writing a config with zero providers.
-        assert pi._managed_model_families({"pi_models": ["system.ai.kimi-k2-7-code"]}) is None
+        # Returning an all-empty tuple would be truthy and suppress the fallback, writing a config
+        # with zero providers.
+        assert pi._managed_model_families({"pi_models": ["system.ai.llama-4-maverick"]}) is None
 
     def test_partially_servable_list_still_splits(self):
         families = pi._managed_model_families(
-            {"pi_models": ["system.ai.kimi-k2-7-code", "system.ai.claude-opus-4-8"]}
+            {"pi_models": ["system.ai.llama-4-maverick", "system.ai.claude-opus-4-8"]}
         )
         assert families == ({"opus": "system.ai.claude-opus-4-8"}, [], [])
+
+    def test_open_source_and_same_family_models_are_all_kept(self):
+        models = ["system.ai.kimi-k3", "system.ai.claude-opus-5-6", "system.ai.claude-opus-4-8"]
+
+        claude, openai, _ = pi._managed_model_families({"pi_models": models}) or ({}, [], [])
+
+        assert openai == models[:1] and list(claude.values()) == models[1:]
 
 
 class TestManagedDefaultModel:

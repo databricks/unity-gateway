@@ -1,8 +1,8 @@
 set -euo pipefail
 test "$GITHUB_ACTIONS" = true
 test "$(uname -s)" = Darwin
-"$RUNNER_TEMP/cowork-claude-2.1.290/node_modules/.bin/claude" --version
-echo "$RUNNER_TEMP/cowork-claude-2.1.290/node_modules/.bin" >> "$GITHUB_PATH"
+"$RUNNER_TEMP/cowork-claude-2.1.323/node_modules/.bin/claude" --version
+echo "$RUNNER_TEMP/cowork-claude-2.1.323/node_modules/.bin" >> "$GITHUB_PATH"
 runtime="$RUNNER_TEMP/macos-desktop-runtime"
 if [ "${COWORK_RUNTIME_CACHE_HIT:-}" != true ]; then
   "$runtime/bin/uv" export --frozen --no-dev --no-emit-project --format requirements-txt \

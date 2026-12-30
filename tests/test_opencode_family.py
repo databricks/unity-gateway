@@ -23,6 +23,7 @@ MANAGED_PROVIDER_IDS = [
     "databricks-google",
     "databricks-oss",
     "databricks-openai",
+    "databricks-grok",
 ]
 
 
@@ -135,6 +136,7 @@ MODELS = {
     "gemini": ["gemini-a"],
     "oss": ["oss-a", "oss-b"],
     "openai": ["gpt-a"],
+    "grok": ["system.ai.grok-4-7"],
 }
 UA = "ucode/1 tool/2 test"
 
@@ -174,6 +176,7 @@ class TestSharedRenderOverlay:
             "gemini": {"context": 3, "output": 4},
             "oss": {"context": 5, "output": 6},
             "openai": {"context": 7, "output": 8},
+            "grok": {"context": 9, "output": 10},
         }
 
         providers = self._render({b: (lambda model, b=b: limits[b]) for b in limits})
@@ -183,6 +186,7 @@ class TestSharedRenderOverlay:
             ("gemini", "databricks-google"),
             ("oss", "databricks-oss"),
             ("openai", "databricks-openai"),
+            ("grok", "databricks-grok"),
         ]:
             for entry in providers[name]["models"].values():
                 assert entry["limit"] == limits[bucket]
@@ -196,3 +200,84 @@ class TestSharedRenderOverlay:
         assert all(
             "limit" not in entry for p in providers.values() for entry in p["models"].values()
         )
+
+
+class TestDiscoveredClaudeModels:
+    """OpenCode picks a model by its id, so it gets more than one per Claude family."""
+
+    NEWEST = {"opus": "system.ai.claude-opus-5-5", "sonnet": "system.ai.claude-sonnet-4-6"}
+
+    def _anthropic(self, ids: list[str]) -> list[str]:
+        return opencode_family.discovered_models(self.NEWEST, [], [], [], listed=ids)["anthropic"]
+
+    def test_older_models_follow_the_newest_of_each_family(self):
+        ids = [
+            "system.ai.claude-sonnet-4-5",
+            "system.ai.claude-sonnet-4-6",
+            "system.ai.claude-opus-4-1",
+            "system.ai.claude-opus-4-8",
+            "system.ai.claude-opus-5-5",
+            "system.ai.gpt-5",
+        ]
+
+        assert self._anthropic(ids) == [
+            "system.ai.claude-opus-5-5",
+            "system.ai.claude-sonnet-4-6",
+            "system.ai.claude-opus-4-8",
+            "system.ai.claude-opus-4-1",
+            "system.ai.claude-sonnet-4-5",
+        ]
+
+    @pytest.mark.parametrize(
+        "older",
+        [
+            "system.ai.claude-sonnet-4",
+            "system.ai.claude-opus-4",
+            "system.ai.claude-sonnet-4-20250514",
+            "system.ai.claude-sonnet-4-pre-efs-zdr",
+        ],
+    )
+    def test_models_before_4_1_are_not_added(self, older):
+        assert self._anthropic([older]) == list(self.NEWEST.values())
+
+    @pytest.mark.parametrize(
+        "custom",
+        [
+            "cat.sch.my-claude-opus-4-5-distill",
+            "cat.sch.claude-opus-4-5-distill",
+            "system.ai.my-claude-opus-4-5",
+        ],
+    )
+    def test_custom_services_named_after_claude_are_not_added(self, custom):
+        assert self._anthropic([custom]) == list(self.NEWEST.values())
+
+    @pytest.mark.parametrize(
+        "older",
+        ["system.ai.claude-haiku-4-5-20251001", "system.ai.claude-fable-5-1-pre-efs-zdr"],
+    )
+    def test_a_name_with_a_date_or_suffix_is_added(self, older):
+        assert self._anthropic([older]) == [*self.NEWEST.values(), older]
+
+    def test_no_claude_families_means_no_claude_models(self):
+        assert (
+            opencode_family.discovered_models(
+                {}, [], [], [], listed=["system.ai.claude-sonnet-4-5"]
+            )
+            == {}
+        )
+
+    @pytest.mark.parametrize(
+        "settings", [opencode._SETTINGS, kilo._SETTINGS], ids=["opencode", "kilo"]
+    )
+    def test_an_older_model_can_be_launched_and_never_becomes_the_default(self, settings):
+        older = "system.ai.claude-opus-4-8"
+        state = {
+            "opencode_models": opencode_family.discovered_models(
+                self.NEWEST, [], [], [], listed=[older, *self.NEWEST.values()]
+            )
+        }
+
+        launched = opencode_family.resolve_explicit_model(settings, older, state)
+
+        assert launched == f"databricks-anthropic/{older}"
+        assert opencode_family.default_model(settings, state) == self.NEWEST["opus"]

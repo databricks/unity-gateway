@@ -64,6 +64,10 @@ ANTIGRAVITY_ARCHIVES = {
 # (`<updater>/manifests/<platform>.json`). A build without an entry needs --antigravity-sha512.
 ANTIGRAVITY_SHA512 = {
     (
+        "1.6.4-4620199824064512",
+        "linux-x64/cli_linux_x64.tar.gz",
+    ): "ec5844c3130cd78b9ccdb10ec9bf6f6ec960933b4cc3efe7c23c6a80b4635591d2a4b3cc9d8e25c5afe0b60adddca3452cbea67112bade42f09240ad5e1d3272",
+    (
         "1.5.4-5037094733742080",
         "linux-x64/cli_linux_x64.tar.gz",
     ): "1431a409ef7c7bce23f4abf03f988afab728ba87d91d24ed7db0d5eea3ab71a4b590bf0bf2c79cec84f79b32b674ea38df0417356ce8d5d4f698cd62ea9ee6be",
@@ -106,8 +110,13 @@ WINDOWS_UNSUPPORTED_MODULES = {
     # Uses sudo and the Linux/macOS OS-managed settings paths.
     "test_ug_configure_scope.py",
 }
-# Drive the installed ChatGPT desktop app, so they run only with --desktop-app (the desktop CI jobs).
-DESKTOP_APP_MODULES = {"test_ug_codex_desktop_macos.py", "test_ug_codex_desktop_windows.py"}
+# Drive an installed desktop app (the ChatGPT app, or the GitHub Copilot app they install), so they
+# run only with --desktop-app (the desktop CI jobs).
+DESKTOP_APP_MODULES = {
+    "test_ug_codex_desktop_macos.py",
+    "test_ug_codex_desktop_windows.py",
+    "test_ug_copilot_app.py",
+}
 WINDOWS_UNSUPPORTED_NODES = {
     # Seeds machine-wide managed settings, which ug has no Windows path for.
     "test_ug_configure_claude_lifecycle.py::test_unmanaged_claude_preserves_preexisting_family_defaults",
@@ -133,6 +142,17 @@ def agent_version_output(agent: str, output: str) -> str:
         # "1.144.0", then the commit and the architecture on later lines.
         return output.splitlines()[0] if output else output
     return output
+
+
+def copilot_app_login_values(raw: str) -> list[str]:
+    """The GitHub Copilot app login's token and account names, redacted like the login itself."""
+    try:
+        login = json.loads(raw) if raw else None
+    except ValueError:
+        return []
+    if not isinstance(login, dict):
+        return []
+    return [str(login[key]) for key in ("token", "login", "account_id") if login.get(key)]
 
 
 def redact_secrets(value: str, secrets: Iterable[str]) -> str:
@@ -734,7 +754,7 @@ def install_native_agent(
 def exact_npm_version(value: str) -> str:
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", value):
         raise argparse.ArgumentTypeError(
-            "Use an exact version, for example 2.1.268; not latest/^/~."
+            "Use an exact version, for example 2.1.323; not latest/^/~."
         )
     return value
 
@@ -784,19 +804,29 @@ def quarantined_skips(junit: Path) -> int:
     )
 
 
-def require_only_quarantine_skips(junit: Path, skipped_total: int) -> int:
-    """Return the quarantined skip count; any other skip means a requested test did not run."""
+def require_only_quarantine_skips(
+    junit: Path, skipped_total: int, *, recovery: bool = False
+) -> int:
+    """Return the quarantine skip count; recovery requires every selected test to run."""
     quarantined = quarantined_skips(junit)
-    if skipped_total != quarantined:
+    if skipped_total != quarantined or (recovery and skipped_total):
         raise RuntimeError("Requested integration tests were skipped; see junit.xml.")
     return quarantined
 
 
-def require_tests_executed(totals: dict, quarantined: int, exitcode: int) -> None:
-    """Fail unless at least one selected test ran: JUnit counts skips in `tests`, so a lane
-    whose every case is quarantined (or none was selected) would otherwise pass running nothing."""
-    if totals["tests"] == quarantined and not exitcode:
+def check_test_execution(totals: dict, quarantined: int, exitcode: int) -> bool:
+    """Distinguish an empty selection from a lane entirely covered by quarantine.
+
+    Returns whether every selected test was quarantined: such a lane passes having run nothing,
+    so it is surfaced as a CI warning and in the report rather than only in the log."""
+    if exitcode:
+        return False
+    if not totals["tests"]:
         raise RuntimeError("No integration tests executed; see the selected pytest filters.")
+    if totals["tests"] != quarantined:
+        return False
+    print(f"::warning::All {quarantined} selected integration tests are quarantined; none ran.")
+    return True
 
 
 def arguments(
@@ -1049,7 +1079,7 @@ def arguments(
         # /integration-test runs the default branch's workflow, which may still pass the old name.
         "--macos-desktop",
         action="store_true",
-        help="Also collect the journeys that drive the installed ChatGPT desktop app.",
+        help="Also collect the journeys that drive a desktop app (ChatGPT, GitHub Copilot).",
     )
     parser.add_argument(
         "--test-shard",
@@ -1164,11 +1194,20 @@ def isolated_base_environment(environment: Mapping[str, str]) -> dict[str, str]:
         "HTTPS_PROXY",
         "HTTP_PROXY",
         "NO_PROXY",
+        "GITHUB_RUN_ID",
+        "GITHUB_RUN_ATTEMPT",
+        "GITHUB_REPOSITORY",
+        "GITHUB_JOB",
+        "GITHUB_SHA",
         "UG_UIA_BASELINE_SAMPLE",
         "UG_UIA_PROBE_ASSEMBLY",
         "UG_MODEL_LEDGER",
         "UG_INTEGRATION_OLD_CODEX_BIN_DIR",
         "UG_INTEGRATION_NPM_CACHE",
+        "UG_INTEGRATION_COPILOT_APP_CACHE",
+        "UG_INTEGRATION_COPILOT_APP_VERSION",
+        "UG_INTEGRATION_COPILOT_APP_SHA256",
+        "UG_INTEGRATION_COPILOT_APP_REPLACE",
     )
     return {key: environment[key] for key in keep if key in environment}
 
@@ -1243,6 +1282,7 @@ def main() -> int:
     oauth_token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
     codex_access_token = os.environ.get("CODEX_ACCESS_TOKEN", "").strip()
     copilot_seat_github_token = os.environ.get("COPILOT_SEAT_GITHUB_TOKEN", "").strip()
+    copilot_app_login = os.environ.get("COPILOT_APP_LOGIN", "").strip()
     client_secrets = (os.environ.get("DATABRICKS_CLIENT_SECRET", ""),)
 
     def redact(value: str) -> str:
@@ -1254,6 +1294,8 @@ def main() -> int:
                 oauth_token,
                 codex_access_token,
                 copilot_seat_github_token,
+                copilot_app_login,
+                *copilot_app_login_values(copilot_app_login),
                 *client_secrets,
             ),
         )
@@ -1339,7 +1381,11 @@ def main() -> int:
     manifest = output / "versions.json"
     exitcode = 1
     post_test_started = None
+    recovery = bool(args.tests_file or os.environ.get("UG_QUARANTINE_ONLY"))
     try:
+        quarantine_file = quarantine_list_path()
+        if recovery and (not quarantine_file or not Path(quarantine_file).is_file()):
+            raise RuntimeError("Recovery requires the quarantine list file.")
         print(f"Installing selected versions. Results: {output}", flush=True)
         uv = binaries["uv"]
         runtime, testenv = output / "ug-runtime", output / "test-runtime"
@@ -1541,12 +1587,10 @@ def main() -> int:
                 else:
                     (tool_bin / name).symlink_to(source)
         runtime_env = dict(base_env)
-        quarantine_file = quarantine_list_path()
         if quarantine_file:
             runtime_env["UG_QUARANTINE_FILE"] = quarantine_file
-            if os.environ.get("UG_QUARANTINE_ONLY"):
-                # The flaky-run lanes invert the plugin: quarantined cases run for real.
-                runtime_env["UG_QUARANTINE_ONLY"] = os.environ["UG_QUARANTINE_ONLY"]
+        if recovery:
+            runtime_env["UG_QUARANTINE_ONLY"] = "1"
         runtime_paths = [runtime_bin, agent_bin, native_bin, tool_bin]
         if "vscode" in agents:
             # ug finds VS Code through its `code` command on PATH, as for a user.
@@ -1677,6 +1721,7 @@ def main() -> int:
                 "UG_INTEGRATION_CODEX_ACCESS_TOKEN": codex_access_token,
                 "UG_INTEGRATION_COPILOT_SEAT_PROVIDER": args.copilot_seat_provider,
                 "UG_INTEGRATION_COPILOT_SEAT_GITHUB_TOKEN": copilot_seat_github_token,
+                "UG_INTEGRATION_COPILOT_APP_LOGIN": copilot_app_login,
                 "UG_INTEGRATION_CODEX_CUSTOM_PROVIDER": args.codex_custom_provider,
                 "UG_INTEGRATION_CODEX_PROVIDER_MODEL": args.codex_provider_model,
                 "UG_INTEGRATION_CODEX_CUSTOM_PROVIDER_MODEL": args.codex_custom_provider_model,
@@ -1761,9 +1806,11 @@ def main() -> int:
                 for key in totals:
                     totals[key] += int(suite_result.get(key, "0"))
             report["results"] = totals
-            quarantined = require_only_quarantine_skips(junit, totals["skipped"])
+            quarantined = require_only_quarantine_skips(junit, totals["skipped"], recovery=recovery)
             report["results"]["quarantined"] = quarantined
-            require_tests_executed(totals, quarantined, exitcode)
+            report["results"]["all_quarantined"] = check_test_execution(
+                totals, quarantined, exitcode
+            )
             if args.headless_only and not args.tests_file and totals["tests"] != len(agents):
                 raise RuntimeError(
                     f"Expected {len(agents)} headless integration tests, "

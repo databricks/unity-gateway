@@ -1,0 +1,19 @@
+[
+  {"name": "snake-case","input": {"subagent_type": "fork"},"expected": true},
+  {"name": "camel-case","input": {"subagentType": "fork"},"expected": true},
+  {"name": "fork-flag","input": {"fork": true},"expected": true},
+  {"name": "resume","input": {"resume": "prior-child"},"expected": true},
+  {"name": "resume-whitespace","input": {"resume": " "},"expected": true},
+  {"name": "resume-empty","input": {"resume": ""},"expected": false},
+  {"name": "resume-object","input": {"resume": {}},"expected": false},
+  {"name": "resume-array","input": {"resume": []},"expected": false},
+  {"name": "resume-number","input": {"resume": 1},"expected": false},
+  {"name": "resume-null","input": {"resume": null},"expected": false},
+  {"name": "resume-boolean","input": {"resume": true},"expected": false},
+  {"name": "fork-string","input": {"fork": "true"},"expected": false},
+  {"name": "fork-number","input": {"fork": 1},"expected": false},
+  {"name": "fork-false","input": {"fork": false},"expected": false},
+  {"name": "type-case","input": {"subagent_type": "Fork"},"expected": false},
+  {"name": "type-space","input": {"subagent_type": "fork "},"expected": false},
+  {"name": "empty","input": {},"expected": false}
+]

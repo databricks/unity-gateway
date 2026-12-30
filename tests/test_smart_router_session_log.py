@@ -65,6 +65,18 @@ def test_record_shape(log_dir, decision):
     }
 
 
+def test_record_keeps_the_canonical_model_beside_the_raw_selection(log_dir):
+    write(
+        {"session_id": "s1"},
+        routing.RoutingDecision("system.ai.selected", "reason", canonical_model="selected"),
+    )
+    record = json.loads((log_dir / "claude-s1.jsonl").read_text())
+    assert (record["selected_model"], record["canonical_model"]) == (
+        "system.ai.selected",
+        "selected",
+    )
+
+
 def test_preview_first_nonblank_line_truncated(log_dir, decision):
     task = "\n  \n  " + "x" * 161 + "  \nsecond line"
     write({"session_id": "s1"}, decision, task)
@@ -229,14 +241,14 @@ def test_render_table_decodes_desktop_and_legacy_model_aliases():
         ),
         listed(
             decision_id="legacy",
-            selected_model="anthropic-aigw-12345678-system.ai.databricks-gpt-5-6-sol",
+            selected_model="anthropic-aigw-12345678-system.ai.gpt-5-6-sol",
         ),
     ]
 
     text = session_log.render_table(rows, now=1000.0)
 
-    assert "glm-5-3" in text
-    assert "gpt-5-6-sol" in text
+    assert "system.ai.glm-5-3" in text
+    assert "system.ai.gpt-5-6-sol" in text
     assert "anthropic-aigw-115121" not in text
     assert "anthropic-aigw-12345678" not in text
 
@@ -247,7 +259,11 @@ def test_render_table_with_no_listable_records_is_boxed_empty_message():
 
 
 def test_render_table_shrinks_task_column_to_fit_the_box():
-    long = listed(prompt={"preview": "t" * 200}, selected_model="system.ai.gpt-5-6-sol")
+    long = listed(
+        prompt={"preview": "t" * 200},
+        selected_model="system.ai.gpt-5-6-sol",
+        canonical_model="gpt-5-6-sol",
+    )
     lines = session_log.render_table([long], now=1000.0).splitlines()
     assert lines[0] == "1 routed subagents this session (showing last 1)"
     assert lines[1] == ""
@@ -273,6 +289,7 @@ def test_render_detail_exact_boxed_layout_with_hanging_indent():
         "prompt": {"preview": "Investigate the service named ai-gateway. " * 3},
         "original": {"subagent_type": None},
         "selected_model": "system.ai.databricks-gpt-5-6-terra",
+        "canonical_model": "gpt-5-6-terra",
         "routing_ms": 4040,
         "rationale": "This task involves several related components. " * 2,
         "candidates": [
@@ -287,14 +304,15 @@ def test_render_detail_exact_boxed_layout_with_hanging_indent():
             "Prompt preview:  Investigate the service named ai-gateway. Investigate",
             "                 the service named ai-gateway. Investigate the service",
             "                 named ai-gateway.",
-            "Selected:        gpt-5-6-terra",
+            "Selected Model:  gpt-5-6-terra",
+            "Model Source:    system.ai.databricks-gpt-5-6-terra",
             "Routing time:    4.0s",
             "Rationale:       This task involves several related components. This task",
             "                 involves several related components.",
             "",
             "Candidates",
-            "  ○ gpt-6-astra",
-            "  ● gpt-5-6-terra  (selected)",
+            "  ○ system.ai.gpt-6-astra",
+            "  ● system.ai.databricks-gpt-5-6-terra  (selected)",
         ),
         "Back to the list: $smart-router logs",
     ]
@@ -349,6 +367,33 @@ def test_render_detail_keeps_the_label_for_an_empty_value():
     assert "Prompt preview:" in out
 
 
+def test_render_detail_shows_a_denial_with_no_selected_model():
+    denied = _detail_record(selected_model=None, unselected=True)
+    assert session_log.render_detail(denied) == "denied: no model selected (short reason)"
+    assert session_log.render_detail({**denied, "rationale": None}) == "denied: no model selected"
+    with pytest.raises(ValueError, match="Could not load"):
+        session_log.render_detail({**denied, "routing_ms": None})
+    # A row written before the `unselected` marker existed still renders as a denial.
+    unmarked = {**denied, "unselected": None}
+    assert session_log.render_detail(unmarked) == "denied: no model selected (short reason)"
+    # The stored no-pick marker is already parenthesized, so the view prints it once.
+    marker = {**denied, "rationale": "(denied: router returned no usable pick)"}
+    assert (
+        session_log.render_detail(marker)
+        == "denied: no model selected (router returned no usable pick)"
+    )
+
+
+def test_marked_denial_rows_are_listed_as_denied():
+    marked = {**_detail_record(selected_model=None, unselected=True), "v": 1, "type": "decision"}
+    unmarked = {**marked, "decision_id": "fedcba9876543210", "unselected": None}
+    assert session_log.overview(marked)["selected_model_display_name"] == "denied"
+    table = session_log.render_table([marked, unmarked], now=2_000.0)
+    assert "abcdef01" in table and "denied" in table and "fedcba98" not in table
+    # Denials are listed but never counted as routed.
+    assert table.startswith("0 routed subagents this session")
+
+
 def test_render_detail_decodes_model_aliases_and_preserves_malformed_aliases():
     record = _detail_record(
         selected_model="anthropic-aigw-115121115116101109.097105.103108109045053045051",
@@ -360,7 +405,8 @@ def test_render_detail_decodes_model_aliases_and_preserves_malformed_aliases():
 
     output = session_log.render_detail(record, now=2_000.0)
 
-    assert "Selected:        glm-5-3" in output
-    assert "● glm-5-3  (selected)" in output
+    assert "Selected Model:  system.ai.glm-5-3" in output
+    assert "Model Source" not in output
+    assert "● system.ai.glm-5-3  (selected)" in output
     assert "○ anthropic-aigw-999" in output
     assert "anthropic-aigw-115121" not in output

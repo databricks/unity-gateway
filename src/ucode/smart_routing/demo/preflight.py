@@ -704,7 +704,6 @@ class WorkspaceGateway:
         self.workspace_info: dict = {}
         self._token: str | None = None
         self._providers: dict[str, str | None] = {}
-        self._billing_aliases: dict[str, str] = {}
 
     def prepare_workspace(
         self, *, harness: str = "claude", interactive: bool, yes: bool, confirm, announce
@@ -921,7 +920,7 @@ class WorkspaceGateway:
         name = savings_model_service(model)
         if name is None:
             return False, "Not a gateway model service id."
-        if name.startswith("system.ai.") or name in self._billing_aliases:
+        if name.startswith("system.ai."):
             return True, "Databricks-hosted gateway model service."
         workspace, token = self._credentials()
         service, reason = get_model_service(name, workspace, token)
@@ -937,32 +936,25 @@ class WorkspaceGateway:
         )
 
     def prices(self, models: list[str]) -> dict[str, ModelPrice]:
-        from dataclasses import replace
-
         from ucode.databricks import fetch_endpoint_rates
         from ucode.smart_routing.pricing import prices_from_endpoint_rates
-        from ucode.smart_routing.v2 import savings_billing_models, savings_model_service
+        from ucode.smart_routing.v2 import savings_model_service
 
         workspace, token = self._credentials()
         services = list(
             dict.fromkeys(name for model in models if (name := savings_model_service(model)))
         )
-        aliases, _unavailable = savings_billing_models(workspace, token, services)
-        self._billing_aliases.update(aliases)
-        hosted = sorted(
-            {name for name in services if name.startswith("system.ai.")} | set(aliases.values())
-        )
-        if not hosted:
+        if not services:
             return {}
-        rates, reason = fetch_endpoint_rates(workspace, token, hosted)
+        rates, reason = fetch_endpoint_rates(workspace, token, services)
         if reason:
             raise RuntimeError(reason)
-        prices = prices_from_endpoint_rates(rates)
-        by_model = {model_key(name): price for name, price in prices.items()}
-        for name, billing_model in aliases.items():
-            if (price := by_model.get(model_key(billing_model))) is not None:
-                prices[name] = replace(price, billing_model=billing_model)
-        return prices
+        service_keys = {model_key(name) for name in services}
+        return {
+            name: price
+            for name, price in prices_from_endpoint_rates(rates).items()
+            if model_key(name) in service_keys
+        }
 
     def probe(self, harness: str, model: str) -> str | None:
         from ucode.databricks import probe_model_usage

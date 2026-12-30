@@ -212,6 +212,14 @@ class TestClearState:
         assert FAKE_WS not in full.get("workspaces", {})
         assert load_user_mcp_delivery() == (None, [])
 
+    def test_forgets_agent_configs_of_every_workspace_but_keeps_the_rest(self):
+        other = "https://other.example.com"
+        for workspace in (other, FAKE_WS):
+            save_state({"workspace": workspace, "managed_configs": {"codex": {}}, "profile": "p"})
+        clear_state()
+        block = load_full_state()["workspaces"][other]
+        assert "managed_configs" not in block and block["profile"] == "p"
+
     def test_resets_config_scope(self):
         save_config_scope("user")
         clear_state()

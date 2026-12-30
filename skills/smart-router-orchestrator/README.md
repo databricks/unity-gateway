@@ -4,9 +4,15 @@ UG bundles the `smart-router-orchestrator` workflow and five Claude role definit
 Smart-routed Claude and Codex launches install and activate this skill alongside
 `smart-router` with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0`, `subagent_orch_v0`, `subagent_orch_v1`, or
 `subagent_orch_v2`. With `--enable-smart-routing` or workspace smart routing and no other
-version set, the default `subagent_orch_savings_v1_blind_subagent_model` installs both skills for Claude and Codex. An
-explicitly selected `subagent_orch_v0_claude_only` keeps Codex unrouted.
-UG expands the selected version into the session's feature flags. The `_v1` revision
+version set, the default `subagent_orch_v0_router_policies_v3` installs both skills for Claude and Codex.
+Its opt-in `subagent_orch_v0_router_policies_v3_compact_root_v0` revision also activates both
+skills and shortens Claude's root guidance. The opt-in
+`subagent_orch_v0_router_policies_v3_compact_codex_v0` revision instead shortens Codex's
+hook workflow without changing Claude or routing. An explicitly selected
+`subagent_orch_v0_claude_only` keeps Codex unrouted.
+The `subagent_orch_v0_router_policies_v3_compact_root_v1` revision also activates both skills,
+shortens Claude's root guidance, and disables Claude subagent progress summaries.
+UG expands the selected version into the session's feature flags. The `subagent_orch_v1` revision
 enables both V2 and subagent-only routing flags alongside orchestration; subagent-only still
 takes precedence, so the first prompt is not routed. `first_prompt_and_subagent_orch_v0`
 routes the first prompt with orchestration on; for Claude, the workflow reaches the prompt UG
@@ -22,10 +28,14 @@ Otherwise the feature is off; routing alone installs only `smart-router`.
 ## Codex owner-contract delivery
 
 Routed `ug codex` sessions have no local provider relay. The orchestrator hook delivers
-the complete bundled skill on every root turn, and when the bundled skill carries
-delegated-owner markers it appends the hash-bound owner contract so the parent includes
-it in each child brief. Without those markers the hook delivers the workflow only and
-the parent's existing delegation instructions apply.
+the complete bundled skill on every root turn, except the compact Codex revision, which
+delivers a compact workflow and the full marked owner contract with a pointer to the full
+skill. When the bundled skill carries delegated-owner markers the hook instructs the parent
+to include the contract in each child brief. Without those markers the hook delivers the
+workflow only and the parent's existing delegation instructions apply. Long paths shorten the
+compact workflow to keep the full path intact. If the owner contract itself cannot fit, the
+hook directs the root to read it from that path before delegating. If even the path cannot fit,
+the hook supersedes earlier orchestration guidance and directs the root to work directly.
 
 `SKILL.claude.md` and `SKILL.codex.md` hold each agent's instructions. UG installs
 the selected file as `SKILL.md` and injects that same version through the hooks.
@@ -85,8 +95,9 @@ accepted child answer verbatim. The parent ends with a selection or a compositio
 {"answer_parts":["Introduction\n\n",{"use_agent_answer":"<agentId>"},"\n\nAdditional findings"]}
 ```
 
-Parts are joined unchanged; the parent remains responsible for acceptance. Each child
-must belong directly to this session and have completed its latest revision successfully.
+Parts are joined unchanged; a composition without a child must contain non-whitespace text.
+The parent remains responsible for acceptance. Each child must belong directly to this session
+and have completed its latest revision successfully.
 A `SendMessage` resume invalidates its previous answer. Background answers must match
 their completion notification. A child that reports through `SubagentHandback` instead
 delivers its latest hand-back message when its background notification or foreground

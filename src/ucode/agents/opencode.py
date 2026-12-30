@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
+import sys
+import time
+from contextlib import suppress
 
 from ucode import metrics
 from ucode.config_io import (
@@ -16,21 +20,32 @@ from ucode.databricks import (
     get_databricks_token,
     model_token_limits,
 )
+from ucode.managed_files import explicit_managed_writes
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ui import spinner
 
 from . import opencode_family
-from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
+from .args import LaunchOptions, has_explicit_model_arg
+from .provider_models import ProviderModels
 
 OPENCODE_XDG_CONFIG_HOME = APP_DIR / "opencode-xdg"
 OPENCODE_CONFIG_DIR = OPENCODE_XDG_CONFIG_HOME / "opencode"
 OPENCODE_CONFIG_PATH = OPENCODE_CONFIG_DIR / "opencode.json"
 OPENCODE_BACKUP_PATH = APP_DIR / "opencode-config.backup.json"
 OPENCODE_AUTH_PLUGIN_PATH = OPENCODE_CONFIG_DIR / "plugin" / "ucode-auth.js"
+# OpenCode deep-merges this JSON over its config files.
+OPENCODE_CONFIG_CONTENT_ENV_VAR = "OPENCODE_CONFIG_CONTENT"
 OPENCODE_NPM_PACKAGE = "opencode-ai"
 MINIMUM_OPENCODE_VERSION = (1, 0, 220)
 MINIMUM_OPENCODE_VERSION_TEXT = "1.0.220"
+
+# Left for a day after an install that failed or timed out, so an unreachable npm registry doesn't
+# cost the extra wait on every launch.
+_INSTALL_FAILED_PATH = APP_DIR / "opencode-plugin-install-failed"
+_INSTALL_RETRY_SECONDS = 24 * 60 * 60
+_PLUGIN_INSTALL_TIMEOUT_SECONDS = 180
 
 SPEC: ToolSpec = {
     "binary": "opencode",
@@ -99,6 +114,8 @@ def render_overlay(
     token: str,
     opencode_base_urls: dict[str, str],
     opencode_models: dict[str, list[str]],
+    *,
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for opencode.json."""
     return opencode_family.render_overlay(
@@ -108,6 +125,7 @@ def render_overlay(
         opencode_models,
         user_agent=ucode_user_agent(ug_version(), f"opencode/{agent_version('opencode')}"),
         limits={"oss": model_token_limits},
+        provider_models=provider_models,
     )
 
 
@@ -115,8 +133,10 @@ def write_tool_config(
     state: dict,
     model: str,
     token: str | None = None,
+    *,
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, str]:
-    return opencode_family.write_tool_config(
+    result = opencode_family.write_tool_config(
         _SETTINGS,
         state,
         model,
@@ -128,10 +148,26 @@ def write_tool_config(
         write_auth_plugin=write_auth_plugin,
         save_state=save_state,
         build_base_urls=build_opencode_base_urls,
+        provider_models=provider_models,
     )
+    if explicit_managed_writes():
+        # Local import: published_agent_config imports the agents package while it loads.
+        from ucode.published_agent_config import reconcile_opencode_native_config
+
+        reconcile_opencode_native_config(state)
+    return result
 
 
 build_mcp_server_entry = opencode_family.build_mcp_server_entry
+
+
+def prepare_config_revert() -> None:
+    """Leave only the user's own settings for revert to restore; ug's config holds a token."""
+    opencode_family.prepare_config_revert(
+        OPENCODE_CONFIG_PATH,
+        OPENCODE_BACKUP_PATH,
+        OPENCODE_CONFIG_PATH.parent / "plugin" / OPENCODE_AUTH_PLUGIN_PATH.name,
+    )
 
 
 def write_mcp_server_config(name: str, argv: list[str]) -> bool:
@@ -155,11 +191,13 @@ def default_model(state: dict) -> str | None:
     return opencode_family.default_model(_SETTINGS, state)
 
 
-def _configure_launch(state: dict, model: str | None = None) -> str:
-    model = model or default_model(state)
+def _configure_launch(
+    state: dict, model: str | None = None, provider_models: ProviderModels | None = None
+) -> str:
+    model = model or (provider_models.start if provider_models else default_model(state))
     if not model:
         raise RuntimeError("No OpenCode model is configured.")
-    _, token = write_tool_config(state, model)
+    _, token = write_tool_config(state, model, provider_models=provider_models)
     return token
 
 
@@ -167,15 +205,87 @@ def build_runtime_env(token: str, state: dict | None = None) -> dict[str, str]:
     env = os.environ.copy()
     env["OAUTH_TOKEN"] = token
     env["XDG_CONFIG_HOME"] = str(OPENCODE_XDG_CONFIG_HOME)
+    opencode_family.set_launch_header_config(
+        _SETTINGS.display, OPENCODE_CONFIG_PATH, env, OPENCODE_CONFIG_CONTENT_ENV_VAR
+    )
     return env
+
+
+def _in_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _plugin_package_installed() -> bool:
+    """Whether the two things OpenCode itself checks are there; a finished install leaves both."""
+    folder = OPENCODE_CONFIG_PATH.parent
+    return (folder / "node_modules").exists() and (folder / "package-lock.json").exists()
+
+
+def _install_failed_recently() -> bool:
+    try:
+        age = time.time() - _INSTALL_FAILED_PATH.stat().st_mtime
+    except OSError:
+        return False
+    return age < _INSTALL_RETRY_SECONDS
+
+
+def _load_config_in_opencode(env: dict[str, str]) -> None:
+    """Run `opencode debug config`, but wait only so long for it.
+
+    After a timeout it is left to finish. OpenCode takes a lock per folder to install, so the
+    launch waits for that install instead of starting a second one. Killing it would leave the lock
+    behind, and the launch would then wait about a minute for the lock to expire.
+    """
+    # The output holds the resolved config, including the token, so it is discarded.
+    process = subprocess_cross_os.popen(
+        [SPEC["binary"], "debug", "config"],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    returncode = process.wait(timeout=_PLUGIN_INSTALL_TIMEOUT_SECONDS)
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, process.args)
+
+
+def install_plugin_package(env: dict[str, str], tool_args: list[str]) -> None:
+    """Show progress while OpenCode installs its plugin package, before its screen opens.
+
+    OpenCode installs `@opencode-ai/plugin` into a new config folder and, because ug adds a plugin,
+    holds the first message until that finishes. Its full-screen view would hide anything ug prints
+    about the wait. `debug config` loads the config, which does the same install, and exits. Any
+    failure leaves the install to the launch itself.
+    """
+    if _plugin_package_installed() or _install_failed_recently() or not _in_terminal():
+        return
+    if {"-h", "--help", "-v", "--version"}.intersection(tool_args):
+        return
+    try:
+        with (
+            metrics.measure(
+                metrics.DEPENDENCY_INSTALL_DURATION_MS,
+                operation=metrics.DEPENDENCY_INSTALL_OPERATION,
+                dependency="opencode_plugin",
+                action="install",
+                continued_with_fallback=True,
+            ),
+            spinner("First launch: OpenCode is installing a package. This can take a minute..."),
+        ):
+            _load_config_in_opencode(env)
+            # OpenCode exits normally even when npm failed.
+            if not _plugin_package_installed():
+                raise OSError("OpenCode did not install its plugin package.")
+        _INSTALL_FAILED_PATH.unlink(missing_ok=True)
+    except (OSError, subprocess.SubprocessError):
+        with suppress(OSError):
+            _INSTALL_FAILED_PATH.touch()
 
 
 def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
     """Launch OpenCode with the selected model and on-demand token refresh."""
-    model = explicit_model_arg_value(tool_args) or options.user_pinned_model
-    if model is not None:
-        model = resolve_explicit_model(model, state)
-    token = _configure_launch(state, model)
+    tool_args, model = opencode_family.launch_model(_SETTINGS, state, tool_args, options)
+    token = _configure_launch(state, model, options.provider_models)
     env = build_runtime_env(token, state)
 
     if model is not None and not has_explicit_model_arg(tool_args):
@@ -190,6 +300,7 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
             *tool_args[separator:],
         ]
 
+    install_plugin_package(env, tool_args)
     metrics.agent_handoff()
     proc = subprocess_cross_os.popen([SPEC["binary"], *tool_args], env=env)
     try:

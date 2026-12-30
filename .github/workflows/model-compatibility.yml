@@ -1,0 +1,138 @@
+name: model-compatibility
+
+# Shared job of the <harness>-model-compatibility workflows; see factory/model_tests/README.md.
+# No pull request event reaches it, so a fork never gets its secrets.
+on:
+  workflow_call:
+    inputs:
+      harness:
+        description: Agent command, with a matching factory/model_tests/harnesses/<harness>.json
+        type: string
+        required: true
+      package:
+        description: The agent's npm package and version, or Antigravity's build, which isn't on npm
+        type: string
+        required: true
+      version:
+        description: Exact npm version to install instead of the one in `package`
+        type: string
+        default: ''
+      provider:
+        description: Who serves the models, one of the choices in the calling workflow
+        type: string
+        default: databricks
+      target:
+        description: Which test workspace to use, `prod` or `staging`
+        type: string
+        default: prod
+    secrets:
+      UCODE_TEST_WORKSPACE:
+        required: true
+      DATABRICKS_BEARER:
+        required: true
+      # The `staging` environment's secrets. A called workflow gets an environment secret only when
+      # its caller passes it by name, even though the value comes from the job's environment.
+      STAGING_TEST_WORKSPACE:
+        required: false
+      STAGING_CLIENT_ID:
+        required: false
+      STAGING_CLIENT_SECRET:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  models:
+    name: Models
+    # Protected runners reach the internal package proxies, so this job, which holds a workspace
+    # token, installs nothing straight from public PyPI or npm.
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    # The runner starts nothing new after 200 minutes, which leaves time to finish and upload.
+    timeout-minutes: 240
+    # Runs of one harness on one target share that workspace's rate limits, so they take turns.
+    # `queue: max` keeps every waiting run; by default a newer one would cancel it.
+    concurrency:
+      group: model-compatibility-${{ inputs.harness }}-${{ inputs.target || 'prod' }}
+      queue: max
+    # A staging run logs in as the `staging` environment's service principal. The environment
+    # admits only protected branches, so a pull request's branch can't read its secret.
+    environment: ${{ inputs.target == 'staging' && 'staging' || '' }}
+    env:
+      UV_INDEX_URL: https://pypi-proxy.cloud.databricks.com/simple
+      NPM_CONFIG_REGISTRY: https://npm-proxy.cloud.databricks.com
+      HARNESS: ${{ inputs.harness }}
+      PROVIDER: ${{ inputs.provider }}
+      TARGET: ${{ inputs.target || 'prod' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22.19.0
+          uv: 'true'
+          uv-version: 0.13.5
+          databricks-cli-version: 1.17.0
+      - name: Install ug and the agent
+        env:
+          AGENT_PACKAGE: ${{ inputs.package }}
+          AGENT_VERSION: ${{ inputs.version }}
+        run: |
+          uv sync --locked --no-dev
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          if [ "$HARNESS" = antigravity ]; then
+            # Checks the download against the SHA-512 stored in scripts/run_integration.py.
+            .venv/bin/python -c 'import pathlib, sys; from scripts.run_integration import install_native_agent; install_native_agent("antigravity", sys.argv[1], pathlib.Path(sys.argv[2]))' "$AGENT_PACKAGE" "$RUNNER_TEMP/antigravity"
+            echo "$RUNNER_TEMP/antigravity" >> "$GITHUB_PATH"
+            "$RUNNER_TEMP/antigravity/agy" --version
+          else
+            if [ -n "$AGENT_VERSION" ]; then
+              # npm also accepts tags, aliases and URLs here, which could install something else.
+              if ! [[ "$AGENT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                echo "::error::version must be an exact release, such as 1.2.3."
+                exit 1
+              fi
+              AGENT_PACKAGE="${AGENT_PACKAGE%@*}@$AGENT_VERSION"
+            fi
+            npm install -g "$AGENT_PACKAGE"
+            "$HARNESS" --version
+          fi
+      - name: Check that the Codex sandbox can start
+        if: ${{ inputs.harness == 'codex' }}
+        run: |
+          # Newer Ubuntu images restrict the user namespaces the sandbox is built on.
+          if ! unshare --user --map-root-user true; then
+            limit=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)
+            echo "USERNS_LIMIT=$limit" >> "$GITHUB_ENV"
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            unshare --user --map-root-user true
+          fi
+      # The runner reads the `models`, `ug_headers` and `deferred_tool` inputs from the event file,
+      # because Actions prints step environment variables and reusable-workflow inputs. It refuses
+      # other names unprinted, and masks the header values.
+      # Each target gets only its own credentials, so a missing staging one stops the run instead
+      # of testing prod.
+      - name: Test the models
+        env:
+          UCODE_TEST_WORKSPACE: ${{ inputs.target != 'staging' && secrets.UCODE_TEST_WORKSPACE || '' }}
+          DATABRICKS_BEARER: ${{ inputs.target != 'staging' && secrets.DATABRICKS_BEARER || '' }}
+          STAGING_TEST_WORKSPACE: ${{ inputs.target == 'staging' && secrets.STAGING_TEST_WORKSPACE || '' }}
+          DATABRICKS_CLIENT_ID: ${{ inputs.target == 'staging' && secrets.STAGING_CLIENT_ID || '' }}
+          DATABRICKS_CLIENT_SECRET: ${{ inputs.target == 'staging' && secrets.STAGING_CLIENT_SECRET || '' }}
+        run: |
+          .venv/bin/python factory/model_tests/run.py --harness "$HARNESS" --provider "$PROVIDER" \
+            --target "$TARGET" --output "$RUNNER_TEMP/model-compatibility"
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: ${{ inputs.harness }}-${{ inputs.provider != 'databricks' && 'external-' || '' }}${{ inputs.target == 'staging' && 'staging-' || '' }}model-compatibility
+          path: ${{ runner.temp }}/model-compatibility/*.json
+          if-no-files-found: warn
+      - name: Restore the user namespace limit
+        if: ${{ always() && env.USERNS_LIMIT != '' }}
+        run: sudo sysctl -w "kernel.apparmor_restrict_unprivileged_userns=$USERNS_LIMIT"

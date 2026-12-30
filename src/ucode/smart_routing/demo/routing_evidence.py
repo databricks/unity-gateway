@@ -140,7 +140,12 @@ class RoutingEvidence:
                 continue
             if record.get("routing_disabled") is True:
                 self.disabled_reason = "Routing disabled by launch-time validation."
-            if record.get("type") == "decision" and isinstance(record.get("selected_model"), str):
+            # A fail-closed denial row (`unselected`) selected no model, so it proves no routing.
+            if (
+                record.get("type") == "decision"
+                and isinstance(record.get("selected_model"), str)
+                and record.get("unselected") is not True
+            ):
                 self.decisions.add(
                     str(record.get("decision_id") or json.dumps(record, sort_keys=True))
                 )

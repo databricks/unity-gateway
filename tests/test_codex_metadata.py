@@ -245,6 +245,7 @@ def running_interposer(tmp_path, monkeypatch):
         validate_model_list=None,
         savings=False,
         startup_verdict=None,
+        launch=None,
     ):
         controls = tmp_path / "controls.json"
         if controls_text is not None:
@@ -279,6 +280,7 @@ def running_interposer(tmp_path, monkeypatch):
                 auto_picker=auto_picker,
                 validate_model_list=validate_model_list,
                 startup_verdict=startup_verdict,
+                launch=launch,
             )
         )
         try:
@@ -794,11 +796,12 @@ def test_child_navigation_does_not_change_child_attribution(tmp_path):
     assert metadata.children == {"child"}
 
 
-async def register_native_router(upstream, tui):
+async def register_native_router(upstream, tui, method="thread/start", params=None):
     thread_id = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
-    tui.incoming.put_nowait({"id": "native-start", "method": "thread/start", "params": {}})
+    tui.incoming.put_nowait({"id": "native-start", "method": method, "params": params or {}})
     request = await asyncio.wait_for(upstream.outgoing.get(), 2)
-    assert request["params"]["dynamicTools"][0]["name"] == "ug_smart_router"
+    if method == "thread/start":
+        assert request["params"]["dynamicTools"][0]["name"] == "ug_smart_router"
     reply = {"id": "native-start", "result": {"thread": {"id": thread_id}}}
     upstream.incoming.put_nowait(reply)
     assert await asyncio.wait_for(tui.outgoing.get(), 2) == reply
@@ -866,6 +869,138 @@ def test_native_tool_is_serviced_by_host_and_other_requests_forward(
             assert await asyncio.wait_for(tui.outgoing.get(), 2) == foreign
             assert request not in tui.messages
             assert not task.done()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("method", ["thread/start", "thread/resume", "thread/fork"])
+def test_native_launch_preserves_controls_policy_input_and_turn_metadata(
+    running_interposer, monkeypatch, method
+):
+    from ucode.smart_routing import feedback
+    from ucode.smart_routing.codex_launch import CodexLaunch
+
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
+    monkeypatch.setenv("ROUTER_POLICIES_VERSION", "v1")
+    # Keep automatic feedback upload outside this in-memory protocol test.
+    observation = Mock(return_value=None)
+    monkeypatch.setattr(feedback, "queue_routing_off_observation", observation)
+
+    async def run():
+        launch = CodexLaunch.parse(["--no-daemon", "--approve-for-me", "resume", "saved"])
+        async with running_interposer(launch=launch) as (_, upstream, tui, controls):
+            native_params = (
+                {
+                    "sandbox": "workspace-write",
+                    "approvalPolicy": "on-request",
+                    "approvalsReviewer": "auto_review",
+                }
+                if method == "thread/start"
+                else {}
+            )
+            thread_id = await register_native_router(upstream, tui, method, native_params)
+            startup = next(m for m in upstream.messages if m.get("method") == method)
+            assert startup["params"]["sandbox"] == "workspace-write"
+            assert startup["params"]["approvalPolicy"] == "on-request"
+            assert startup["params"]["approvalsReviewer"] == "auto_review"
+            assert session_env.read_latest_user_instruction(controls) == "$smart-router off"
+            turn = next(m for m in upstream.messages if m.get("method") == "turn/start")
+            assert turn["params"]["responsesapiClientMetadataPatch"][ROUTING_STATE_KEY] == "on"
+            upstream.incoming.put_nowait(native_tool_request(thread_id))
+            response = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert response["result"]["success"] is True
+            assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+            assert observation.call_count == 1
+            tui.incoming.put_nowait(
+                {
+                    "id": "next",
+                    "method": "turn/start",
+                    "params": {
+                        "threadId": thread_id,
+                        "input": [{"type": "text", "text": "New sample task"}],
+                    },
+                }
+            )
+            followup = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert followup["params"]["responsesapiClientMetadataPatch"][ROUTING_STATE_KEY] == "off"
+            assert session_env.read_latest_user_instruction(controls) == "New sample task"
+
+    asyncio.run(run())
+
+
+def test_directory_launch_forwards_confirmed_root_inputs_through_interposer(
+    running_interposer, tmp_path
+):
+    from ucode.smart_routing.codex_launch import CodexLaunch
+
+    async def run():
+        launch = CodexLaunch.parse(["--add-dir", "extra dir", "--sandbox", "read-only"])
+        async with running_interposer(launch=launch) as (_, upstream, tui, _):
+            tui.incoming.put_nowait(
+                {
+                    "id": "new",
+                    "method": "thread/start",
+                    "params": {"cwd": str(tmp_path), "sandbox": "read-only"},
+                }
+            )
+            config = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert config["method"] == "config/read"
+            upstream.incoming.put_nowait(
+                {
+                    "id": config["id"],
+                    "result": {
+                        "config": {
+                            "sandbox_workspace_write": {
+                                "writable_roots": [str(tmp_path / "configured")]
+                            }
+                        }
+                    },
+                }
+            )
+            startup = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert startup["id"] == "new"
+            assert startup["params"]["sandbox"] == "read-only"
+            assert startup["params"]["runtimeWorkspaceRoots"] == [
+                str(tmp_path),
+                str(tmp_path / "configured"),
+                str(tmp_path / "extra dir"),
+            ]
+            assert startup["params"]["dynamicTools"][0]["name"] == "ug_smart_router"
+            assert all(m.get("id") != config["id"] for m in tui.messages)
+
+    asyncio.run(run())
+
+
+def test_resume_launch_retains_validation_log_and_warning_lifecycle(
+    running_interposer, monkeypatch, tmp_path
+):
+    from ucode.smart_routing.codex_launch import CodexLaunch
+
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "validation-logs")
+
+    async def run():
+        launch = CodexLaunch.parse(["--no-daemon", "resume", "saved", "--sandbox", "read-only"])
+        async with running_interposer(launch=launch) as (_, upstream, tui, controls):
+            session_env.validation_result_path(controls).write_text(
+                json.dumps(
+                    {"routing_disabled": True, "validation_failed": True, "router_name": "stable"}
+                )
+            )
+            thread_id = await register_native_router(upstream, tui, "thread/resume")
+            dismissed = session_env.validation_dismissed_path(controls)
+            assert not dismissed.exists()
+            for method in ("turn/started", "turn/completed"):
+                message = {
+                    "method": method,
+                    "params": {"threadId": thread_id, "turn": {"id": "turn"}},
+                }
+                upstream.incoming.put_nowait(message)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == message
+            assert dismissed.exists()
+            records = session_log.read_records(
+                "codex", thread_id, session_log.ROUTE_VALIDATION_TYPE
+            )
+            assert len(records) == 1 and records[0]["validation_failed"] is True
 
     asyncio.run(run())
 
@@ -2522,3 +2657,66 @@ def test_warning_stays_through_a_turn_already_running_when_it_arrives(tmp_path):
     _prompt(metadata, "second")
     _complete(metadata, "second")
     assert dismissed.exists()
+
+
+def test_initial_and_followup_turns_keep_policy_input_and_per_turn_state(
+    running_interposer, monkeypatch
+):
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setenv("ROUTER_POLICIES_VERSION", "router-policies-v1")
+
+    async def run():
+        async with running_interposer() as (_, upstream, tui, controls):
+            for index, instruction in enumerate(
+                ("initial argv prompt", "follow-up user instruction")
+            ):
+                tui.incoming.put_nowait(
+                    {
+                        "id": index,
+                        "method": "turn/start",
+                        "params": {
+                            "threadId": "main",
+                            "input": [{"type": "text", "text": instruction}],
+                        },
+                    }
+                )
+                forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+                assert (
+                    forwarded["params"]["responsesapiClientMetadataPatch"]["smart_router_state"]
+                    == "on"
+                )
+                assert session_env.read_latest_user_instruction(controls) == instruction
+
+    asyncio.run(run())
+
+
+def test_native_skill_off_remains_available_with_feedback_required(running_interposer, monkeypatch):
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
+    monkeypatch.setenv("ISAAC_FEEDBACK_SAMPLING_DISABLED", "1")
+    monkeypatch.delenv("ISAAC_LAUNCH_MODE", raising=False)
+
+    async def run():
+        async with running_interposer() as (_, upstream, tui, controls):
+            thread_id = await register_native_router(upstream, tui)
+            upstream.incoming.put_nowait(native_tool_request(thread_id))
+            response = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert response["result"]["success"] is True
+            assert "Smart Router is off" in response["result"]["contentItems"][0]["text"]
+            assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+            tui.incoming.put_nowait(
+                {
+                    "id": "after-off",
+                    "method": "turn/start",
+                    "params": {
+                        "threadId": thread_id,
+                        "input": [{"type": "text", "text": "follow-up after off"}],
+                    },
+                }
+            )
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert (
+                forwarded["params"]["responsesapiClientMetadataPatch"]["smart_router_state"]
+                == "off"
+            )
+
+    asyncio.run(run())

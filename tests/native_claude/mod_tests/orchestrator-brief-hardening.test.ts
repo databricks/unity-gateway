@@ -55,7 +55,7 @@ test('a stream the guard will review forwards the routed heading', async () => {
     reviewableSpawn: async () => true, reviewableRewrite: async () => true,
     session: { id: async () => 'session-1', model: async () => 'root' },
     process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+      model: 'system.ai.claude-sonnet-5', canonical_model: 'claude-sonnet-5', rationale: 'Small task',
     }) }) },
     clock: { now: () => 0, every: () => ({ cancel() {} }) },
     ui: { invalidate() {}, log() {} },
@@ -80,7 +80,7 @@ test('an oversize request drops its brief on the size cap alone', async () => {
     session: { id: async () => 'session-1', model: async () => 'root' },
     env: { get: async () => undefined },
     process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+      model: 'system.ai.claude-sonnet-5', canonical_model: 'claude-sonnet-5', rationale: 'Small task',
       prompt: `${task}\n\nParent note: ${originalInput.prompt}`,
     }) }) },
     clock: { now: () => 0, every: () => ({ cancel() {} }) },
@@ -104,7 +104,7 @@ test('a fresh session without a remembered request keeps its own prompt', async 
     session: { id: async () => 'session-1', model: async () => 'root' },
     env: { get: async () => undefined },
     process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt: routedBriefText,
+      model: 'system.ai.claude-sonnet-5', canonical_model: 'claude-sonnet-5', rationale: 'Small task', prompt: routedBriefText,
     }) }) },
     clock: { now: () => 0, every: () => ({ cancel() {} }) },
     ui: { invalidate() {}, log() {} },

@@ -29,6 +29,7 @@ from ucode.agents.model_sources import (
     is_model_source_wildcard,
     resolve_model_sources,
 )
+from ucode.agents.provider_models import PROVIDER_MODELS_TOOLS, provider_model_ids
 from ucode.databricks import ANTHROPIC_FAMILIES, classify_model_family
 from ucode.state import MANAGED_OVERLAY_KEY
 
@@ -42,16 +43,17 @@ _CLAUDE_FAMILY_SLOTS = {
     "default_fable_model": "fable",
 }
 
-# Agents whose workspace model list is bucketed by provider (see `_bucket_by_provider`).
+# Agents whose workspace model list is bucketed by provider (see `bucket_by_provider`).
 PROVIDER_BUCKET_TOOLS = ("opencode", "kilo")
 
-# The provider bucket each `_bucket_by_provider` key lands in, and the Kilo/OpenCode provider id
+# The provider bucket each `bucket_by_provider` key lands in, and the Kilo/OpenCode provider id
 # ug writes for it.
 _BUCKET_PROVIDER_IDS = {
     "anthropic": "databricks-anthropic",
     "gemini": "databricks-google",
     "oss": "databricks-oss",
     "openai": "databricks-openai",
+    "grok": "databricks-grok",
 }
 
 # Agents whose writers support the per-agent managed OTLP tracing flag.
@@ -93,6 +95,10 @@ def managed_otel_tracing_enabled(managed: dict, tool: str) -> bool:
     return _agent_entry(managed, tool).get("otel_tracing_enabled") is True
 
 
+def managed_smart_routing_enabled(managed: dict | None, tool: str) -> bool:
+    return _agent_entry(managed or {}, tool).get("smart_routing_enabled") is True
+
+
 def native_config_section(entry: dict, variant: str, field: str) -> dict | None:
     native = _as_dict(entry.get(variant))
     value = native.get(field)
@@ -131,15 +137,19 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
             # OpenCode and Kilo select `provider/model`, so their state is bucketed by provider
             # rather than flat; Kilo reads OpenCode's `opencode_models` view. No override when
             # nothing buckets: an empty dict would replace the developer's own models, leaving the
-            # agent with none at all. Kilo's machine-wide allow-list still denies those models
-            # (see `kilo_provider_allow_lists`).
-            buckets = _bucket_by_provider(models)
+            # agent with none at all. The machine-wide allow-list still denies those models
+            # (see `opencode_family_provider_allow_lists`).
+            buckets = bucket_by_provider(models)
             if buckets:
                 overrides["opencode_models"] = buckets
         else:
             overrides[f"{tool}_models"] = models
-    if tool in SCHEMA_MODEL_CATALOGS:
+    limits_provider = tool in PROVIDER_MODELS_TOOLS and managed_provider_service(managed, tool)
+    if tool in SCHEMA_MODEL_CATALOGS or limits_provider:
         static_models = managed_static_models(managed, tool)
+        if limits_provider:
+            # The legacy `models` list limits a provider service's models too.
+            static_models = static_models or _manifest_models(managed, tool)
         if static_models:
             overrides[f"{tool}_static_models"] = static_models
     default_model = _str(_agent_model_config(managed, tool).get("default_model"))
@@ -158,64 +168,100 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
             overrides["claude_settings_passthrough"] = settings
         if claude_legacy_settings_ignored(claude_entry):
             overrides["claude_legacy_native_settings_ignored"] = True
-    if tool == "codex":
-        if isinstance(_agent_entry(managed, tool).get("codex"), dict):
-            overrides["codex_native_config_manifest"] = managed
-    if tool == "kilo" and (
-        isinstance(_agent_entry(managed, tool).get("kilo"), dict)
-        or kilo_provider_allow_lists(managed)
+    if tool == "codex" and (
+        isinstance(_agent_entry(managed, tool).get("codex"), dict)
+        or managed_smart_routing_enabled(managed, tool)
     ):
-        # Written to Kilo's machine-wide file, so the admin's keys and the model allow-lists ride
-        # along with the manifest.
-        overrides["kilo_native_config_manifest"] = managed
+        overrides["codex_native_config_manifest"] = managed
+    if tool in PROVIDER_BUCKET_TOOLS and (
+        isinstance(_agent_entry(managed, tool).get(tool), dict)
+        or opencode_family_provider_allow_lists(managed, tool)
+    ):
+        # Written to the agent's machine-wide file, so the admin's keys and the model allow-lists
+        # ride along with the manifest.
+        overrides[f"{tool}_native_config_manifest"] = managed
     return overrides
 
 
-def kilo_provider_allow_lists(managed: dict) -> dict[str, list[str]] | None:
-    """Each Databricks provider's model allow-list for Kilo, or None when the config sets no list.
+def opencode_family_provider_allow_lists(managed: dict, tool: str) -> dict[str, list[str]] | None:
+    """Each Databricks provider's model allow-list for Kilo or OpenCode, or None when no list is set.
 
-    Kilo's machine-wide file carries these as `provider.<id>.whitelist`, so only the admin's models
-    are usable through any Databricks provider, whatever a developer adds to their own config.
-    Every provider gets an entry once there is a list, even an empty one: an empty whitelist hides
-    that provider's models, which is what an admin who selected none for it means. A non-empty list
-    that buckets into nothing (say, only gpt-oss, which no Kilo provider serves) yields all-empty
+    The machine-wide config file carries these as `provider.<id>.whitelist`, so only the admin's
+    models are usable through any Databricks provider, whatever a developer adds to their own
+    config. Every provider gets an entry once there is a list, even an empty one: an empty whitelist
+    hides that provider's models, which is what an admin who selected none for it means. A non-empty
+    list that buckets into nothing (say, only gpt-oss, which no provider serves) yields all-empty
     whitelists rather than no filter, so the list fails closed: no Databricks model stays usable.
+    Under a Model Provider Service the providers a provider launch doesn't use get empty lists, and
+    when the admin allows the whole service, the ones it uses get none.
     """
-    models = _manifest_models(managed, "kilo")
+    if tool not in PROVIDER_BUCKET_TOOLS:
+        return None
+    models = _manifest_models(managed, tool)
     if not isinstance(models, list):
         return None
-    buckets = _bucket_by_provider(models)
+    if service := managed_provider_service(managed, tool):
+        serving = {
+            _BUCKET_PROVIDER_IDS[bucket]
+            for bucket in opencode_family.PROVIDER_SERVICE_API_BUCKETS.values()
+        }
+        # No provider launch uses the other providers, so they stay closed.
+        closed = {pid: [] for pid in _BUCKET_PROVIDER_IDS.values() if pid not in serving}
+        ids = provider_model_ids(models, service)
+        if "*" in ids:
+            # The admin allowed every model of the service, and a list of ids can't say that: any
+            # list would hide models added later, or every model when the listing failed. So the
+            # providers that serve the service get none, and the launch checks each model against
+            # the service instead.
+            return closed
+        # A provider's ids don't always tell which of these providers ug puts them under, so each
+        # gets the whole list.
+        return {**closed, **dict.fromkeys(sorted(serving), ids)}
+    buckets = bucket_by_provider(models)
     return {
         provider_id: buckets.get(bucket, []) for bucket, provider_id in _BUCKET_PROVIDER_IDS.items()
     }
 
 
-def managed_unservable_models(managed: dict, tool: str) -> list[str]:
+def kilo_provider_allow_lists(managed: dict) -> dict[str, list[str]] | None:
+    """Each Databricks provider's model allow-list for Kilo, or None when the config sets no list."""
+    return opencode_family_provider_allow_lists(managed, "kilo")
+
+
+def opencode_provider_allow_lists(managed: dict) -> dict[str, list[str]] | None:
+    """Each Databricks provider's model allow-list for OpenCode, or None when the config sets no list."""
+    return opencode_family_provider_allow_lists(managed, "opencode")
+
+
+def managed_unservable_models(managed: dict, tool: str, *, state: dict | None = None) -> list[str]:
     """The models the manifest names for ``tool`` when it has no provider to serve any of them.
 
     Only non-empty when *every* named model is unservable, which is when the translation yields
-    nothing, so the caller can say why the admin's list had no effect. opencode leaves out gpt-oss
-    and pi has no OSS provider, so each can be handed a valid model FQN it cannot route, and copilot
-    serves only Claude and GPT. For Kilo the developer's own Databricks models are then denied by the
-    machine-wide allow-list, not left usable.
+    nothing, so the caller can say why the admin's list had no effect. opencode and kilo leave out
+    gpt-oss and pi takes only the families ug recognizes, so each can be handed a valid model FQN it
+    cannot route, and copilot leaves some models out unless discovery, saved in ``state``, found
+    them usable. For Kilo and OpenCode the developer's own Databricks
+    models are then denied by the machine-wide allow-list when installed, not left usable.
     """
     if tool == "copilot":
-        from ucode.agents.copilot import classify_copilot_model
+        from ucode.agents.copilot import catalog_from_discovery
 
         listed = managed_static_models(managed, tool) or []
-        return [] if any(classify_copilot_model(m) for m in listed) else listed
-    if tool not in ("opencode", "kilo", "pi"):
+        usable = catalog_from_discovery(listed, state or {})
+        return [] if usable else listed
+    if tool not in ("opencode", "kilo", "pi") or managed_provider_service(managed, tool):
+        # A provider service's models are checked against the service when the agent starts.
         return []
     models = _manifest_models(managed, tool)
     if not isinstance(models, list):
         return []
     servable = (
-        _bucket_by_provider(models)
+        bucket_by_provider(models)
         if tool in ("opencode", "kilo")
         else [
             m
             for m in models
-            if classify_model_family(m) in (*ANTHROPIC_FAMILIES, "codex", "gemini")
+            if classify_model_family(m) in (*ANTHROPIC_FAMILIES, "codex", "gemini", "oss")
         ]
     )
     return [] if servable else models
@@ -245,16 +291,17 @@ def _manifest_models(managed: dict, tool: str) -> dict | list | None:
     return None
 
 
-def _bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
+def bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
     """Group model FQNs into OpenCode's provider buckets, mirroring how discovery builds them.
 
     Discovery derives these from the per-family lists (claude -> anthropic, gemini/oss as-is, and
     codex -> openai through `opencode_family.openai_models`), so the same family classification
-    recovers them from a flat manifest list. `openai` goes last, as in discovery. Models whose
+    recovers them from a flat manifest list. `openai` then `grok` go last, as in discovery. Models whose
     family can't be identified are dropped.
     """
     buckets: dict[str, list[str]] = {}
     codex: list[str] = []
+    grok: list[str] = []
     for model in models:
         family = classify_model_family(model)
         if family in ANTHROPIC_FAMILIES:
@@ -263,8 +310,17 @@ def _bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
             buckets.setdefault(family, []).append(model)
         elif family == "codex":
             codex.append(model)
+        elif opencode_family.is_grok_model(model):
+            grok.append(model)
+    if extra_oss := opencode_family.extra_oss_models(models):
+        # After the others, as in discovery, so an admin's existing default doesn't change.
+        buckets.setdefault("oss", []).extend(extra_oss)
     if openai := opencode_family.openai_models(codex):
         buckets["openai"] = openai
+    if grok:
+        buckets["grok"] = grok
+    if opencode_family.oss_goes_last(buckets.get("oss", [])):
+        buckets["oss"] = buckets.pop("oss")
     return buckets
 
 
@@ -310,7 +366,7 @@ def managed_supplies_models(managed: dict | None, tool: str) -> bool:
     if _str(model_config.get("model_provider_service")) or _str(model_config.get("default_model")):
         return True
     listed = _manifest_models(managed or {}, tool) if tool in PROVIDER_BUCKET_TOOLS else None
-    if isinstance(listed, list) and _bucket_by_provider(listed):
+    if isinstance(listed, list) and bucket_by_provider(listed):
         # A list that buckets into at least one provider is complete for OpenCode and Kilo.
         return True
     models = model_config.get("models")
@@ -374,9 +430,21 @@ def expand_managed_model_sources(
     wildcards = [source for source in sources if is_model_source_wildcard(source)]
     if tool not in SCHEMA_MODEL_CATALOGS or not wildcards:
         return managed, {}
+    service = managed_provider_service(managed, tool) if tool in PROVIDER_MODELS_TOOLS else None
+    whole_service = f"{service}.*" if service else None
+    others = [source for source in sources if source != whole_service]
     expanded, live_expansions = resolve_model_sources(
-        sources, tool, workspace, get_token(), fallbacks=fallbacks, strict=strict
+        others, tool, workspace, get_token(), fallbacks=fallbacks, strict=strict
     )
+    if whole_service in sources:
+        # The launch reads the wildcard as every model of the service, listed or not, and lists them
+        # itself, so outside `strict` a failed listing isn't fatal, and the entry keeps the list
+        # from being empty. No allow-list is made from these ids.
+        listed, live = resolve_model_sources(
+            [whole_service], tool, workspace, get_token(), fallbacks=fallbacks, strict=strict
+        )
+        expanded = list(dict.fromkeys([whole_service, *listed, *expanded]))
+        live_expansions.update(live)
     if not expanded:
         # Every wildcard failed to expand. An empty static list reads as unset, which would
         # silently replace the admin's allow-list with workspace discovery; fail closed instead.
@@ -487,6 +555,14 @@ def resolve_state(managed: dict, state: dict, tool: str) -> dict:
         if value != state.get(key):
             overlay[key] = state.get(key)
             resolved[key] = value
+    if tool in PROVIDER_BUCKET_TOOLS and managed_unservable_models(managed, tool):
+        # The developer's own models stay in state here, and only the machine-wide allow-list hides
+        # them. One installed before `databricks-grok` existed doesn't cover that provider, so drop
+        # its models rather than let them through.
+        own = _as_dict(resolved.get("opencode_models"))
+        if "grok" in own:
+            overlay["opencode_models"] = state.get("opencode_models")
+            resolved["opencode_models"] = {k: v for k, v in own.items() if k != "grok"}
     provider = managed_provider_service(managed, tool)
     if provider:
         providers = dict(_as_dict(state.get("provider_services")))

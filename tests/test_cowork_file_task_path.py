@@ -21,6 +21,7 @@ def test_file_prompt_identifies_the_selected_file_without_exposing_its_contents(
         [sys.executable, "-c", code, str(scripts)],
         cwd=tmp_path,
         env={**os.environ, "HOME": str(home), "USERPROFILE": str(home)},
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         check=True,
@@ -31,4 +32,5 @@ def test_file_prompt_identifies_the_selected_file_without_exposing_its_contents(
     assert task["expected"] not in task["prompt"]
     assert Path(task["expectedFile"]).read_text() == task["expected"]
     assert Path(task["expectedFile"]).parent == Path(task["folder"])
-    assert re.fullmatch(r"file-proof-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}", task["expected"])
+    assert re.fullmatch(r"[0-9a-f]{6}", task["expected"])
+    assert Path(task["folder"]).is_relative_to(home)

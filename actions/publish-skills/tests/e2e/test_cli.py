@@ -321,3 +321,86 @@ def test_lowercase_proxies_do_not_escape_local_fixture(
     monkeypatch.setenv("no_proxy", "example.invalid")
     result, report = run_cli(checkout, tmp_path, host)
     assert result.returncode == 0, (result.stderr, report)
+
+
+def test_azure_template_payload_with_fixture_pat(api, checkout, tmp_path):
+    """Test Bash/SDK payload with a fixture PAT; Azure OAuth M2M is unverified."""
+    import yaml
+
+    runtime_python = os.environ.get("PUBLISHER_TEST_PYTHON")
+    if not runtime_python:
+        if os.environ.get("CI"):
+            pytest.fail("CI must configure PUBLISHER_TEST_PYTHON for the Azure test")
+        pytest.skip("Set PUBLISHER_TEST_PYTHON to the hash-locked runtime interpreter")
+    assert Path(runtime_python).is_file(), runtime_python
+
+    template = yaml.safe_load(
+        (PUBLISHER.parent / "examples/azure-pipelines/steps.yml").read_text()
+    )
+    script = next(
+        step["bash"]
+        for step in template["steps"]
+        if step.get("displayName") == "Validate or publish skills"
+    )
+    publisher_root = tmp_path / "publisher"
+    publisher_root.mkdir()
+    runtime = Path(runtime_python).parent.parent
+    (publisher_root / "venv").symlink_to(runtime, target_is_directory=True)
+    (publisher_root / "actions").mkdir()
+    (publisher_root / "actions/publish-skills").symlink_to(PUBLISHER.parent)
+    host, state = api
+    (checkout / "skills.yaml").rename(checkout / "custom mappings.yaml")
+    # An allowlist keeps real credentials, profiles, and proxies out of subprocesses.
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "PUBLISHER_ROOT": str(publisher_root),
+        "SOURCE_DIRECTORY": str(checkout),
+        "MAPPING_FILE": "custom mappings.yaml",
+        "REPORT_DIRECTORY": str(tmp_path / "reports with spaces"),
+        "DRY_RUN": "true",
+    }
+
+    def run():
+        report_path = Path(env["REPORT_DIRECTORY"]) / "report.json"
+        report_path.unlink(missing_ok=True)
+        result = subprocess.run(
+            ["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30
+        )
+        assert report_path.exists(), (result.returncode, result.stdout, result.stderr)
+        report = json.loads(report_path.read_text())
+        assert "local-test-only" not in result.stdout + result.stderr + json.dumps(
+            report
+        )
+        return result, report
+
+    result, report = run()
+    assert result.returncode == 0, result.stderr
+    assert report["dry_run"] and report["results"][0]["status"] == "validated"
+    assert not state["requests"]
+    env.update(
+        DRY_RUN="false",
+        DATABRICKS_HOST=host,
+        DATABRICKS_CLIENT_ID="fixture-client",
+        DATABRICKS_CLIENT_SECRET="local-test-only",
+        DATABRICKS_TOKEN="local-test-only",
+        DATABRICKS_AUTH_TYPE="pat",
+        DATABRICKS_CONFIG_FILE=str(tmp_path / "absent-config"),
+        NO_PROXY="127.0.0.1,localhost",
+    )
+    result, report = run()
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert report["results"][0]["status"] == "created"
+    writes = list(state["writes"])
+    result, report = run()
+    assert result.returncode == 0
+    assert report["results"][0]["status"] == "unchanged"
+    assert state["writes"] == writes
+    state["schema_failure"] = True
+    result, report = run()
+    assert result.returncode == 1
+    assert "must already exist" in report["error"]
+    output = result.stdout + result.stderr + json.dumps(report)
+    assert "private-data" not in output
+    assert "local-test-only" not in output
+    assert state["writes"] == writes

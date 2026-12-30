@@ -23,6 +23,7 @@ from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_loc
 from ucode.smart_routing.routing import (
     ROUTING_BOX_WIDTH,
     RoutingDecision,
+    UnselectedRoutingDecision,
     draw_box,
     unwrap_anthropic_gateway_model,
 )
@@ -53,12 +54,13 @@ TABLE_MODEL_COLUMN = 3
 TABLE_COLUMN_GAP = 2
 TABLE_MIN_TASK_WIDTH = 12
 TABLE_EMPTY_CELL = "—"
+# The model cell of a fail-closed denial row, which selected no model.
+UNSELECTED_LABEL = "denied"
 ID_PREFIX_CHARS = 8
 MAX_EPOCH_SECONDS = 8.64e12  # largest time a JavaScript Date accepts
 PROMPT_PLACEHOLDER = "(prompt not recorded)"
 MIN_ID_PREFIX_CHARS = 4
 DETAIL_LABEL_WIDTH = 17
-MODEL_PREFIXES = ("system.ai.", "databricks-")
 ROUTE_VALIDATION_REASONS = {
     "insufficient_eligible_options": "At least two supported models are required. Please reach out to your workspace admin",
     "missing_required_tier_option": "Required models are missing from this list",
@@ -111,8 +113,8 @@ def append_decision(
     harness: str,
     payload: dict[str, Any],
     task_text: str,
-    decision: RoutingDecision,
-    requested_model: str,
+    decision: RoutingDecision | UnselectedRoutingDecision,
+    requested_model: str | None,
     *,
     routing_ms: int,
     display_model: str | None = None,
@@ -158,6 +160,8 @@ def append_decision(
                 "subagent_type": original.get("subagent_type"),
             },
             "selected_model": decision.model,
+            **({"unselected": True} if decision.model is None else {}),
+            **({"canonical_model": decision.canonical_model} if decision.canonical_model else {}),
             "requested_model": requested_model,
             **({"effort": decision.reasoning_effort} if decision.reasoning_effort else {}),
             "candidates": candidates,
@@ -315,6 +319,17 @@ def read_records(
     return records
 
 
+def _is_unselected(record: dict[str, Any]) -> bool:
+    """A fail-closed denial row: it names no model and says so explicitly."""
+    return record.get("unselected") is True and record.get("selected_model") is None
+
+
+def _selected_display(record: dict[str, Any]) -> str:
+    if _is_unselected(record):
+        return UNSELECTED_LABEL
+    return _display_model(record.get("selected_model"), canonical=record.get("canonical_model"))
+
+
 def overview(record: dict[str, Any]) -> dict[str, Any]:
     """Return the summary fields a UI pane shows for one decision record."""
     prompt = record.get("prompt")
@@ -325,7 +340,8 @@ def overview(record: dict[str, Any]) -> dict[str, Any]:
         "kind": record.get("kind"),
         "preview": preview,
         "selected_model": record.get("selected_model"),
-        "selected_model_display_name": _short_model(record.get("selected_model")),
+        **({"unselected": True} if _is_unselected(record) else {}),
+        "selected_model_display_name": _selected_display(record),
         **({"effort": record.get("effort")} if record.get("effort") else {}),
         "routing_ms": record.get("routing_ms"),
     }
@@ -335,7 +351,9 @@ def with_display_names(record: dict[str, Any]) -> dict[str, Any]:
     """Project decoded CLI names without changing stored IDs or Desktop profile labels."""
     projected = dict(record)
     if record.get("type") == DECISION_TYPE:
-        projected["selected_model_display_name"] = _short_model(record.get("selected_model"))
+        projected["selected_model_display_name"] = _selected_display(record)
+        if source := _model_source(record):
+            projected["selected_model_source"] = source
     for key in (
         "candidates",
         "eligible_route_options",
@@ -345,7 +363,7 @@ def with_display_names(record: dict[str, Any]) -> dict[str, Any]:
         options = record.get(key)
         if isinstance(options, list):
             projected[key] = [
-                {**option, "display_name": _short_model(option.get("model"))}
+                {**option, "display_name": _model_name(option.get("model"))}
                 if isinstance(option, dict)
                 else option
                 for option in options
@@ -382,19 +400,34 @@ def _truncate(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
-def _short_model(model: object) -> str:
+def _model_name(model: object) -> str:
     if not isinstance(model, str):
         return "?"
-    model = unwrap_anthropic_gateway_model(model, hosted_only=False)
-    for prefix in MODEL_PREFIXES:
-        model = model.removeprefix(prefix)
-    return _clean(model)
+    return _clean(unwrap_anthropic_gateway_model(model, hosted_only=False))
 
 
-def _display_model(model: object, display_name: object = None, *, harness: object = None) -> str:
+def _model_source(record: dict[str, Any]) -> str | None:
+    """The selected service id, when the canonical id names the selection by another name."""
+    canonical = record.get("canonical_model")
+    if not isinstance(canonical, str) or not canonical.strip():
+        return None
+    source = _model_name(record.get("selected_model"))
+    return source if source != _clean(canonical) else None
+
+
+def _display_model(
+    model: object,
+    display_name: object = None,
+    *,
+    harness: object = None,
+    canonical: object = None,
+) -> str:
+    """The router's canonical id when the record has one, else the model as recorded."""
+    if isinstance(canonical, str) and canonical.strip():
+        return _clean(canonical)
     if harness == COWORK_HARNESS and isinstance(display_name, str) and display_name.strip():
-        return _clean(display_name.removeprefix("system.ai."))
-    return _short_model(model)
+        return _clean(display_name)
+    return _model_name(model)
 
 
 def _is_number(value: object) -> bool:
@@ -417,7 +450,7 @@ def _is_listed(record: dict[str, Any]) -> bool:
         and _is_number(summary["at"])
         and abs(summary["at"]) <= MAX_EPOCH_SECONDS
         and (preview is None or isinstance(preview, str))
-        and isinstance(summary["selected_model"], str)
+        and (isinstance(summary["selected_model"], str) or summary.get("unselected") is True)
         and _is_number(summary["routing_ms"])
     )
 
@@ -464,8 +497,13 @@ def _table_row(record: dict[str, Any], now: float) -> tuple[str, ...]:
         _short_id(summary["decision_id"]),
         _age(summary["at"], now),
         _clean(" ".join((summary["preview"] or PROMPT_PLACEHOLDER).split())),
-        _display_model(
-            summary["selected_model"], record.get("display_model"), harness=record.get("harness")
+        UNSELECTED_LABEL
+        if _is_unselected(record)
+        else _display_model(
+            summary["selected_model"],
+            record.get("display_model"),
+            harness=record.get("harness"),
+            canonical=record.get("canonical_model"),
         ),
         routed_effort or TABLE_EMPTY_CELL,
         f"{round(summary['routing_ms'])} ms",
@@ -510,7 +548,7 @@ def render_table(
     now = time.time() if now is None else now
     shown = records[-TABLE_MAX_ROWS:]
     rows = [_table_row(record, now) for record in shown]
-    decisions = sum(1 for record in records if not _is_validation(record))
+    decisions = sum(not _is_validation(record) and not _is_unselected(record) for record in records)
     headers = ("ID", "WHEN", "TASK", "MODEL", "EFFORT", "ROUTING")
     if markdown:
         return "\n\n".join(
@@ -575,7 +613,7 @@ def _is_detail_record(record: dict[str, Any]) -> bool:
             original is None
             or (_is_object(original) and isinstance(original.get("subagent_type", 0), str | None))
         )
-        and isinstance(record.get("selected_model"), str)
+        and (isinstance(record.get("selected_model"), str) or _is_unselected(record))
         and _is_number(record.get("routing_ms"))
         and isinstance(record.get("rationale", 0), str | None)
         and isinstance(candidates, list)
@@ -593,10 +631,27 @@ def _labeled(label: str, value: str) -> list[str]:
     ) or [label]
 
 
+def _unwrap_parens(text: str) -> str:
+    """Drop one pair of parentheses that encloses all of `text`, such as the no-pick marker."""
+    if not (text.startswith("(") and text.endswith(")")):
+        return text
+    depth = 0
+    for char in text[1:-1]:
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            return text
+    return text[1:-1].strip() if depth == 0 else text
+
+
 def render_detail(
     record: dict[str, Any], *, now: float | None = None, markdown: bool = False
 ) -> str:
     """Render one decision like the Claude logs detail view."""
+    # Rows from releases before the `unselected` marker still render as denials.
+    if record.get("selected_model") is None and _is_detail_record({**record, "selected_model": ""}):
+        rationale = _unwrap_parens(_clean(" ".join((record.get("rationale") or "").split())))
+        rationale = rationale.removeprefix("denied:").lstrip()  # the line already says denied
+        return "denied: no model selected" + (f" ({rationale})" if rationale else "")
     if not _is_detail_record(record):
         raise ValueError("Could not load this routing decision.")
     now = time.time() if now is None else now
@@ -621,11 +676,18 @@ def render_detail(
         fields.append(("Agent type:", _clean(subagent)))
     fields += [
         (
-            "Selected:",
-            _display_model(selected, record.get("display_model"), harness=record.get("harness")),
+            "Selected Model:",
+            _display_model(
+                selected,
+                record.get("display_model"),
+                harness=record.get("harness"),
+                canonical=record.get("canonical_model"),
+            ),
         ),
-        ("Routing time:", f"{record['routing_ms'] / 1000:.1f}s"),
     ]
+    if source := _model_source(record):
+        fields.append(("Model Source:", source))
+    fields.append(("Routing time:", f"{record['routing_ms'] / 1000:.1f}s"))
     # Only the router's effort request is shown; a spawn or turn that kept its own
     # level is reconciled by its receipt, not by this record.
     if isinstance(record.get("effort"), str) and record["effort"]:
@@ -646,9 +708,8 @@ def render_detail(
         for candidate in record["candidates"]:
             is_selected = candidate["model"] == selected
             suffix = "  (selected)" if is_selected else ""
-            display_model = _display_model(
-                candidate["model"], candidate.get("display_model"), harness=record.get("harness")
-            )
+            # Candidates name their service id as offered; canonical ids are not shown here.
+            display_model = _model_name(candidate["model"])
             if markdown:
                 lines.append(f"- {_markdown_text(display_model)}{suffix}")
                 continue
@@ -713,9 +774,9 @@ def render_validation_detail(record: dict[str, Any], *, markdown: bool = False) 
     if eligible or ineligible:
         lines += ["", "**Models**", ""] if markdown else ["", "Models"]
         lines += [
-            f"- {_markdown_text(_short_model(option['model']))} (eligible)"
+            f"- {_markdown_text(_model_name(option['model']))} (eligible)"
             if markdown
-            else f"✓ {_short_model(option['model'])}"
+            else f"✓ {_model_name(option['model'])}"
             for option in eligible
         ]
         for option in ineligible:
@@ -723,16 +784,16 @@ def render_validation_detail(record: dict[str, Any], *, markdown: bool = False) 
             suffix = f"  {reason}" if reason else ""
             markdown_suffix = f": {_markdown_text(reason)}" if reason else ""
             lines.append(
-                f"- {_markdown_text(_short_model(option['model']))} (ineligible){markdown_suffix}"
+                f"- {_markdown_text(_model_name(option['model']))} (ineligible){markdown_suffix}"
                 if markdown
-                else f"✗ {_short_model(option['model'])}{suffix}"
+                else f"✗ {_model_name(option['model'])}{suffix}"
             )
     if record["available_route_options"]:
         lines += ["", "**Supported models**", ""] if markdown else ["", "Supported models"]
         lines += [
-            f"- {_markdown_text(_short_model(option['model']))}"
+            f"- {_markdown_text(_model_name(option['model']))}"
             if markdown
-            else f"  {_short_model(option['model'])}"
+            else f"  {_model_name(option['model'])}"
             for option in record["available_route_options"]
         ]
     if markdown:

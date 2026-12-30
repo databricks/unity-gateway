@@ -277,8 +277,11 @@ async function runExtension(t, options, { joinFails = false, config = {}, appPid
   });
   const errors = [];
   t.mock.method(console, "error", (line) => errors.push(line));
+  // The extension runs in this process, so its exit would end the test file early, as a pass.
+  const exits = [];
+  t.mock.method(process, "exit", (code) => exits.push(code));
   await import(pathToFileURL(join(dir, "extension.mjs")).href);
-  return { dir, joins: globalThis.ugJoinCalls, errors, optionUpdates: globalThis.ugOptionUpdates };
+  return { dir, exits, joins: globalThis.ugJoinCalls, errors, optionUpdates: globalThis.ugOptionUpdates };
 }
 
 const hookSkip = skip || (typeof nodeModule.registerHooks === "function" ? false : "this Node can't stub the SDK import");
@@ -286,7 +289,8 @@ const extensionTest = (name, fn) => nodeTest(name, { skip: hookSkip }, fn);
 
 extensionTest("in remove mode the extension removes ug and joins its session without serving", async (t) => {
   const { app, path, options } = await setup(t);
-  const { joins, errors, optionUpdates } = await runExtension(t, options);
+  const { exits, joins, errors, optionUpdates } = await runExtension(t, options);
+  assert.deepEqual(exits, []);
   assert.deepEqual(joins, [[]]);
   assert.deepEqual(errors, []);
   assert.deepEqual(optionUpdates, [{ copilotUrl: null }]);
@@ -297,10 +301,11 @@ extensionTest("in remove mode the extension removes ug and joins its session wit
 extensionTest("outside the desktop app the extension joins nothing and leaves the session's models alone", async (t) => {
   const { app, path, options } = await setup(t);
   // The Copilot CLI and VS Code's runtime load the same plugin; neither is a descendant of the app.
-  const { dir, joins, errors, optionUpdates } = await runExtension(t, options, {
+  const { dir, exits, joins, errors, optionUpdates } = await runExtension(t, options, {
     config: { remove: false, seatRelay: { gatewayBase: "http://127.0.0.1:9", providerService: "main.default.seat", askGitHub: false } },
     appPid: 2 ** 22 - 2,
   });
+  assert.deepEqual(exits, [0]);
   assert.deepEqual(joins, []);
   assert.deepEqual(optionUpdates, []);
   assert.deepEqual(errors, []);
@@ -313,7 +318,8 @@ extensionTest("outside the desktop app the extension joins nothing and leaves th
 
 extensionTest("outside the desktop app remove mode still removes ug, without joining", async (t) => {
   const { path, options } = await setup(t);
-  const { joins, optionUpdates } = await runExtension(t, options, { appPid: 2 ** 22 - 2 });
+  const { exits, joins, optionUpdates } = await runExtension(t, options, { appPid: 2 ** 22 - 2 });
+  assert.deepEqual(exits, [0]);
   assert.deepEqual(joins, []);
   assert.deepEqual(optionUpdates, []);
   assert.deepEqual(read(path), {});

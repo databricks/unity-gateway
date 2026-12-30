@@ -9,20 +9,25 @@ from utils.codex_desktop import (
     MCP_SERVICE,
     SKILL_NAME,
     assert_desktop_skill_mcp_session,
+    assert_only_ug_hook_newly_trusted,
+    assert_user_hooks_unchanged_without_ug,
     configure_databricks_token_profile,
     wait_for_skill_answer,
     wait_for_submitted_prompt,
     write_search_skill,
+    write_trusted_user_hooks,
 )
 from utils.evidence import (
+    SubagentCalculation,
     agent_sessions,
     assert_completed_task_model,
+    assert_subagent_routed,
     assistant_answers,
     completed_task_models,
     fresh_id,
 )
 from utils.macos_app import OSASCRIPT, MacApp, matches
-from utils.managed import use_managed_config_fixture
+from utils.managed import use_managed_config_fixture, use_smart_routing_fixture
 
 pytestmark = [pytest.mark.managed_fixture, pytest.mark.macos_desktop, pytest.mark.codex]
 
@@ -33,13 +38,21 @@ CHATGPT_APP = Path("/Applications/ChatGPT.app")
 PINNED_APP_VERSION = os.environ.get("CHATGPT_APP_VERSION") or None
 # The managed_workspace_default fixture's Codex default model.
 MANAGED_CODEX_MODEL = "system.ai.gpt-5-6-sol"
+SMART_ROUTING_CODEX_MODEL = "system.ai.gpt-6-sol"
 
 
 def select_engineering_onboarding(app: MacApp) -> None:
-    """Select Engineering in either desktop onboarding control variant."""
+    """Select Engineering in either desktop onboarding control variant.
+
+    26.1218+ can keep launch windows ordered out, so a still-windowless app is revealed once."""
     deadline = time.monotonic() + 180
+    reveal_at = time.monotonic() + 20
     while True:
         tree = app.read_tree()
+        if reveal_at and time.monotonic() >= reveal_at:
+            if not any(row[0] == "AXWindow" for row in tree):
+                app.reveal()
+            reveal_at = None
         for role in ("AXRadioButton", "AXCheckBox"):
             if any(matches(row, role, "Engineering") for row in tree):
                 app.click(role, "Engineering")
@@ -165,6 +178,96 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         assert tree_rows, lines
         assert all(len(row.split("\t")) == 4 for row in tree_rows), tree_rows
         assert any(row.split("\t")[0].startswith("AX") for row in tree_rows), tree_rows
+
+
+@pytest.mark.codex_smart_routing
+def test_ug_codex_desktop_macos_routes_a_completed_subagent(live_session, workspace):
+    """Scenario: configure routing-enabled Codex and delegate a calculation in Desktop.
+
+    Expected: the registered Desktop hook records a real router decision, a native child completes
+    the tagged calculation on that selected model, and the parent completes on its configured
+    model. The Codex UI is driven through visible onboarding controls and real keystrokes. Disabled
+    routing and explicit child-model choices are covered by component and CLI hook tests.
+    """
+    session = live_session
+    task = SubagentCalculation("41 + 44", "85")
+    use_smart_routing_fixture(session, "codex", workspace)
+    session.run(
+        "configure", "--agents", "codex", "--workspace", workspace, "--skip-upgrade", timeout=240
+    )
+
+    with MacApp(session, CHATGPT_APP, "chatgpt") as app:
+        assert not PINNED_APP_VERSION or app.version == PINNED_APP_VERSION, app.version
+        select_engineering_onboarding(app)
+        app.click("AXButton", "Continue")
+        app.click("AXButton", "Skip")
+        dismiss_skip_setup_dialog(app)
+        type_prompt(app, task.prompt)
+        app.click("AXButton", "Send")
+        try:
+            wait_for_submitted_prompt(session, task.prompt)
+            app.wait_for("AXStaticText", task.value, 300)
+        finally:
+            session.record("agent-sessions.json", agent_sessions(session, "codex"))
+        deadline = time.monotonic() + 60
+        while not completed_task_models(session, "codex", task.value):
+            assert time.monotonic() < deadline, "The parent never recorded the completed turn"
+            time.sleep(1)
+
+    task.assert_completed(session, "codex", child=True)
+    assert_subagent_routed(session, "codex", task)
+    assert_completed_task_model(session, "codex", task.value, SMART_ROUTING_CODEX_MODEL)
+
+
+@pytest.mark.codex_smart_routing
+def test_ug_codex_desktop_macos_personal_opt_in_routes_a_completed_subagent(
+    live_session, workspace
+):
+    """Scenario: on a workspace that does not turn Smart Routing on, a user with their own trusted
+    Codex hook configures Codex, runs `ug chatgpt-desktop-smart-routing on`, starts Desktop and
+    delegates a calculation, then quits Desktop and runs `off`.
+
+    Expected: `on` leaves exactly one newly trusted hook, ug's, in the pinned Codex's own listing.
+    The Desktop session started after `on` records a real router decision, a native child
+    completes the tagged calculation on that selected model, and the parent completes on the
+    workspace default. After `off`, ug's hook and trust record are gone and the user's hooks and
+    trust are unchanged. Desktop launches once, after `on`, which stands in for the restart ug
+    asks for; reloading the hook inside an already-running app is not covered.
+    """
+    session = live_session
+    task = SubagentCalculation("37 + 46", "83")
+    user_trust = write_trusted_user_hooks(session)
+    use_smart_routing_fixture(session, "codex", workspace, smart_routing=False)
+    session.run(
+        "configure", "--agents", "codex", "--workspace", workspace, "--skip-upgrade", timeout=240
+    )
+    session.run("chatgpt-desktop-smart-routing", "on", timeout=120)
+    assert_only_ug_hook_newly_trusted(session, user_trust)
+
+    with MacApp(session, CHATGPT_APP, "chatgpt") as app:
+        assert not PINNED_APP_VERSION or app.version == PINNED_APP_VERSION, app.version
+        select_engineering_onboarding(app)
+        app.click("AXButton", "Continue")
+        app.click("AXButton", "Skip")
+        dismiss_skip_setup_dialog(app)
+        type_prompt(app, task.prompt)
+        app.click("AXButton", "Send")
+        try:
+            wait_for_submitted_prompt(session, task.prompt)
+            app.wait_for("AXStaticText", task.value, 300)
+        finally:
+            session.record("agent-sessions.json", agent_sessions(session, "codex"))
+        deadline = time.monotonic() + 60
+        while not completed_task_models(session, "codex", task.value):
+            assert time.monotonic() < deadline, "The parent never recorded the completed turn"
+            time.sleep(1)
+
+    task.assert_completed(session, "codex", child=True)
+    assert_subagent_routed(session, "codex", task)
+    assert_completed_task_model(session, "codex", task.value, SMART_ROUTING_CODEX_MODEL)
+
+    session.run("chatgpt-desktop-smart-routing", "off", timeout=120)
+    assert_user_hooks_unchanged_without_ug(session, user_trust)
 
 
 def test_ug_codex_desktop_macos_skill_calls_mcp(live_session, workspace):

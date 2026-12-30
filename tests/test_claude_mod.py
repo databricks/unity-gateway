@@ -14,6 +14,7 @@ from ucode.agents import claude
 from ucode.constants import (
     AGENT_CLAUDE,
     ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
+    SMART_ROUTER_USAGE_BASE_URL_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
 )
 from ucode.smart_routing import config, prompt_route, route_validation, routing, v2
@@ -27,10 +28,12 @@ def test_plugin_contains_mod_entry_point(tmp_path):
     manifest = json.loads((tmp_path / ".claude-plugin/plugin.json").read_text())
     instructions = manifest["userConfig"]["debugInstructions"]["default"]
     assert instructions.strip()
+    assert manifest["userConfig"][SMART_ROUTER_USAGE_BASE_URL_ENV_VAR]["default"] == ""
     assert instructions == (mods / "smart-router-debug.md").read_text(encoding="utf-8")
     # The entry point imports these, so they ship beside it unmodified.
     filenames = (
         "register.ts",
+        "usage.ts",
         "background-wait.ts",
         "auto-model.ts",
         "constants.ts",
@@ -216,7 +219,7 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         "ENABLE_SMART_ROUTING_V2": "0",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0",
-        "ENABLE_SMART_ROUTING_SAVINGS": "0",
+        SMART_ROUTER_USAGE_BASE_URL_ENV_VAR: "https://savings.example",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "0",
         "SMART_ROUTER_NAME": " custom_recipe ",
@@ -231,8 +234,14 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         expected = preset
         unset = []
     isaac = shutil.which("isaac")
+    fail_closed = version == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
+    revision = version if fail_closed else None
+    explicit = v2._claude_mod_launch_options({}, config_version=version)
+    assert explicit.get("routingRevision") == revision
     assert v2._claude_mod_launch_options(env) == {
         **expected,
+        SMART_ROUTER_USAGE_BASE_URL_ENV_VAR: env[SMART_ROUTER_USAGE_BASE_URL_ENV_VAR],
+        **({"routingRevision": revision} if revision else {}),
         "unset": unset,
         "routeCommand": [],
         "logsCommand": [],
@@ -253,10 +262,11 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SMART_ROUTING_V2": "",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": "",
-        "ENABLE_SMART_ROUTING_SAVINGS": "",
+        SMART_ROUTER_USAGE_BASE_URL_ENV_VAR: "",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
         "ENABLE_SMART_ROUTING_EFFORT": "",
+        "ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS": "",
         "ENABLE_SMART_ROUTER_PROMPT_ROUTE": "",
         "ROUTER_POLICIES_VERSION": "",
         "unset": [

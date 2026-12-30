@@ -37,11 +37,12 @@ from tests.e2e_cuj.helpers.session import (
     UserSession,
     dirty_runner_message,
     record_machine_wide_leak,
+    temporary_session_environment,
 )
 from tests.e2e_cuj.helpers.skills import codex_exec_final_answer
 from tests.e2e_cuj.helpers.terminal import Terminal
 from tests.e2e_cuj.helpers.workspace import Workspace
-from tests.e2e_cuj.test_cuj3_models import _catalog_display_names
+from tests.e2e_cuj.test_cuj3_models import _catalog_display_names, _record_codex_catalog_mismatch
 
 
 def _client(headers):
@@ -59,6 +60,18 @@ def test_bearer_returns_the_token_from_the_authorization_header():
 def test_bearer_rejects_a_missing_or_non_bearer_authorization(headers):
     with pytest.raises(RuntimeError, match="did not return a bearer token"):
         bearer(_client(headers))
+
+
+def test_temporary_session_environment_restores_values_after_failure():
+    session = SimpleNamespace(env={"existing": "before", "empty": "", "removed": "keep"})
+    original = session.env.copy()
+    with pytest.raises(RuntimeError, match="test failure"):
+        with temporary_session_environment(
+            session, {"existing": "during", "empty": None, "removed": None, "new": "value"}
+        ):
+            assert session.env == {"existing": "during", "new": "value"}
+            raise RuntimeError("test failure")
+    assert session.env == original
 
 
 def test_refresh_bearer_keeps_a_journey_selected_workspace_bearer(tmp_path):
@@ -545,13 +558,50 @@ def test_agent_configs_rejects_a_duplicate_agent():
 
 def _catalog_workspace(pages):
     calls = []
+    # A parametrized list is shared by a test's reruns, so consume a copy.
+    remaining = list(pages)
 
     def do(method, path, headers, query):
         calls.append((path, dict(headers), dict(query)))
-        return pages.pop(0)
+        return remaining.pop(0)
 
     workspace = SimpleNamespace(client=SimpleNamespace(api_client=SimpleNamespace(do=do)))
     return workspace, calls
+
+
+def test_codex_catalog_mismatch_records_only_bounded_request_evidence(tmp_path):
+    def do(method, path, headers, response_headers):
+        assert method == "GET"
+        assert path == "/ai-gateway/codex/v1/models"
+        assert headers == {"Databricks-Model-Service-Parent-Schema": "ug_e2e.models"}
+        assert response_headers == ["X-Databricks-Request-Id", "X-Request-Id"]
+        return {
+            "X-Databricks-Request-Id": "request-123",
+            "X-Request-Id": "Bearer private-token",
+            "models": [{"slug": "ug_e2e.models.gemini_flash", "visibility": "list"}],
+            "secret": "private-token",
+        }
+
+    workspace = SimpleNamespace(client=SimpleNamespace(api_client=SimpleNamespace(do=do)))
+    session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "token")
+    evidence = {}
+    catalog = _catalog_display_names(workspace, CODEX, "ug_e2e.models", evidence=evidence)
+    assert set(catalog) == {"ug_e2e.models.gemini_flash"}
+    _record_codex_catalog_mismatch(session, evidence)
+
+    text = (session.artifacts / "codex-parent-catalog-mismatch.json").read_text()
+    record = json.loads(text)
+    assert record["request_ids"] == {"X-Databricks-Request-Id": "request-123", "X-Request-Id": None}
+    assert record["started_at"] <= record["completed_at"]
+    assert record["parent_schema"] == "ug_e2e.models"
+    assert "private-token" not in text
+
+
+def test_codex_catalog_diagnostics_do_not_mask_storage_failure(tmp_path):
+    session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "token")
+    session.artifacts = tmp_path / "missing" / "artifacts"
+    _record_codex_catalog_mismatch(session, {"started_at": "now"})
+    assert not (session.artifacts / "codex-parent-catalog-mismatch.json").exists()
 
 
 def _anthropic_page(models, last_id=None):
@@ -989,7 +1039,7 @@ def test_cuj_inference_rejects_unverified_safeguards_recovery(
             served_inference_request(recorder, requests, inference, agent)
 
 
-def _codex_5xx_exchange(*statuses):
+def _codex_retry_exchange(*statuses):
     """One Codex request per status, each resending the same request to the same model."""
     payload = {
         "model": "system.ai.gpt-6-luna",
@@ -1008,12 +1058,12 @@ def _codex_5xx_exchange(*statuses):
         SimpleNamespace(
             status_code=status,
             headers={},
-            body=b'{"code": "INTERNAL_ERROR"}' if status >= 500 else b"successful stream",
+            body=b'{"code": "FAILED"}' if status != 200 else b"successful stream",
         )
         for status in statuses
     ]
     recorder = SimpleNamespace(
-        requests_after=lambda checkpoint: requests,
+        requests_after=lambda checkpoint: [r for r in requests if r.sequence > checkpoint],
         response_for=lambda request, timeout: responses[requests.index(request)],
         recorded_response=lambda request, timeout: responses[requests.index(request)],
     )
@@ -1022,45 +1072,50 @@ def _codex_5xx_exchange(*statuses):
 
 @pytest.mark.parametrize("status", [500, 502, 504])
 def test_served_inference_accepts_codex_retry_after_gateway_5xx(status):
-    recorder, requests, _ = _codex_5xx_exchange(status, 200)
+    recorder, requests, _ = _codex_retry_exchange(status, 200)
     assert served_inference_request(recorder, requests, requests[0], CODEX) is requests[1]
 
 
+@pytest.mark.parametrize("agent", [CLAUDE, CODEX, COPILOT])
+def test_served_inference_accepts_any_agents_retry_after_repeated_rate_limits(agent):
+    recorder, requests, _ = _codex_retry_exchange(429, 429, 200)
+    assert served_inference_request(recorder, requests, requests[0], agent) is requests[2]
+
+
 def test_served_inference_accepts_codex_retry_after_repeated_5xx_and_interleaved_traffic():
-    recorder, requests, _ = _codex_5xx_exchange(502, 200, 502, 200)
+    recorder, requests, _ = _codex_retry_exchange(502, 200, 502, 200)
     # Parent traffic on the same endpoint between the attempts is not the retry.
     requests[1].payload["input"] = [{"role": "user", "content": "parent turn"}]
     assert served_inference_request(recorder, requests, requests[0], CODEX) is requests[3]
     assert served_inference_request(recorder, requests, requests[2], CODEX) is requests[3]
 
 
+@pytest.mark.parametrize("status", [429, 502])
 @pytest.mark.parametrize(
     "failure",
     [
         "no_retry",
         "earlier_success",
-        "retry_still_5xx",
+        "retry_still_failing",
         "empty_retry",
         "retry_in_flight",
         "changed_input",
         "changed_effort",
+        "changed_model",
         "other_path",
-        "not_a_5xx",
-        "claude",
     ],
 )
-def test_served_inference_rejects_unverified_codex_5xx_recovery(failure):
-    recorder, requests, responses = _codex_5xx_exchange(502, 200)
-    agent = CODEX
+def test_served_inference_rejects_unverified_codex_recovery(status, failure):
+    recorder, requests, responses = _codex_retry_exchange(status, 200)
     failed = 0
     if failure == "no_retry":
         requests.pop()
     elif failure == "earlier_success":
         # Only a later request can be the retry.
-        recorder, requests, responses = _codex_5xx_exchange(200, 502)
+        recorder, requests, responses = _codex_retry_exchange(200, status)
         failed = 1
-    elif failure == "retry_still_5xx":
-        responses[1].status_code = 502
+    elif failure == "retry_still_failing":
+        responses[1].status_code = status
     elif failure == "empty_retry":
         responses[1].body = b""
     elif failure == "retry_in_flight":
@@ -1070,15 +1125,20 @@ def test_served_inference_rejects_unverified_codex_5xx_recovery(failure):
     elif failure == "changed_effort":
         # Any field counts, not only the conversation: the whole request must match.
         requests[1].payload["reasoning"] = {"effort": "low"}
+    elif failure == "changed_model":
+        requests[1].payload["model"] = "system.ai.other"
     elif failure == "other_path":
         requests[1].path = "/other"
-    elif failure == "not_a_5xx":
-        responses[0].status_code = 429
-    elif failure == "claude":
-        # Only Codex's native retry is evidenced; another agent's 5xx still fails.
-        agent = CLAUDE
     with pytest.raises(AssertionError, match="status"):
-        served_inference_request(recorder, requests, requests[failed], agent)
+        served_inference_request(recorder, requests, requests[failed], CODEX)
+
+
+@pytest.mark.parametrize(("status", "agent"), [(403, CODEX), (404, CODEX), (502, CLAUDE)])
+def test_served_inference_rejects_other_errors_even_when_a_retry_succeeds(status, agent):
+    # Only a rate limit, or a gateway 5xx that Codex retried, is transient.
+    recorder, requests, _ = _codex_retry_exchange(status, 200)
+    with pytest.raises(AssertionError, match="status"):
+        served_inference_request(recorder, requests, requests[0], agent)
 
 
 def test_assert_models_maps_native_aliases():
@@ -1423,6 +1483,31 @@ def test_cuj9_resolves_provider_case_without_changing_other_models(provider):
         assert cuj9._resolved_models(models, contract) == expected
 
 
+def test_cuj9_usage_results_ignore_previous_and_child_sessions(monkeypatch):
+    def result(report):
+        return {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "DynamicToolCall",
+                    "tool": "ug_smart_router",
+                    "arguments": {"action": "usage"},
+                    "status": "completed",
+                    "success": True,
+                    "content_items": [
+                        {"type": "inputText", "text": json.dumps({"report": report})}
+                    ],
+                },
+            },
+        }
+
+    child = {"type": "session_meta", "payload": {"source": {"subagent": {}}}}
+    sessions = {"parent": [result("old"), result("new")], "child": [child, result("child")]}
+    monkeypatch.setattr(cuj9, "agent_sessions", lambda session, agent: sessions)
+    assert cuj9._codex_usage_results(None, {"parent": 1}) == [{"report": "new"}]
+
+
 def test_cuj2_mcp_listing_retries_a_banner_only_claude_listing(tmp_path, monkeypatch):
     suffix = ".EXE" if sys.platform == "win32" else ""
     for agent in (CLAUDE, CODEX, COPILOT):
@@ -1520,3 +1605,63 @@ def test_cuj2_marker_request_ignores_title_generation(title_first):
     )
     request = cuj2._served_marker_request(recorder, 0, CLAUDE, marker)
     assert request.payload["model"] == "claude-sonnet-5-5[1m]"
+
+
+def _picker_fake_body(label_row, wrap):
+    """A fake Codex 0.180.0-style native picker that answers arrow keys on a real PTY."""
+    return f"""import sys, tty
+tty.setraw(sys.stdin.fileno())
+rows = [
+    "Auto (current)  Choose your main model; smart-route subagents.",
+    "GPT-6.1 Sol     Previous generation model for coding and everyday work.",
+    {label_row!r} + "     Fast and affordable model for easier tasks.",
+]
+index = 0
+
+def show():
+    menu = "Select Model and Effort\\n\\n" + "\\n".join(
+        ("› " if i == index else "  ") + str(i + 1) + ". " + row for i, row in enumerate(rows)
+    ) + "\\n\\n  enter select"
+    print("\\x1b[2J\\x1b[H" + menu.replace("\\n", "\\r\\n"), end="", flush=True)
+
+show()
+while True:
+    key = sys.stdin.read(1)
+    if key == "\\r":
+        print("\\x1b[2J\\x1b[Hselected: " + rows[index], end="", flush=True)
+        break
+    assert key == "\\x1b" and sys.stdin.read(2) == "[B", repr(key)
+    index = index + 1
+    if {wrap!r}:
+        index = index % len(rows)
+    else:
+        index = min(index, len(rows) - 1)
+    show()
+"""
+
+
+@requires_pty
+@pytest.mark.parametrize("picker_label", ["GPT-6-Luna", "GPT-6 Luna"])
+def test_choose_catalog_label_selects_the_row_across_picker_renderings(tmp_path, picker_label):
+    """The catalog displayName must select its row however the picker reformats separators.
+
+    Codex 0.180.0 began rendering the catalog label "GPT-6-Luna" as "GPT-6 Luna" in its
+    native picker; CUJ4's Auto main-model selection failed on the exact-substring match.
+    """
+    session = _fake_ug(tmp_path, _picker_fake_body(picker_label, wrap=False))
+    with Terminal(session, "picker-label", [], agent=CODEX) as tui:
+        tui.choose_catalog_label("Select", "GPT-6-Luna")
+        assert "selected: " + picker_label in tui.visible
+
+
+@requires_pty
+@pytest.mark.parametrize(
+    ("picker_label", "label"),
+    [("GPT-6 Luna", "GPT-6.1-Luna"), ("GPT-61-Luna", "GPT-6-Luna"), ("GPT-61-Luna", "GPT-6")],
+)
+def test_choose_catalog_label_still_fails_without_a_matching_row(tmp_path, picker_label, label):
+    """A label no row renders must still fail instead of selecting a look-alike version."""
+    session = _fake_ug(tmp_path, _picker_fake_body(picker_label, wrap=True))
+    with Terminal(session, "picker-label", [], agent=CODEX) as tui:
+        with pytest.raises(AssertionError, match="Menu does not offer"):
+            tui.choose_catalog_label("Select", label)

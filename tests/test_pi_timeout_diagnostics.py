@@ -208,23 +208,44 @@ def test_pi_diagnostics_discard_untrusted_metadata(tmp_path, monkeypatch):
         )
 
 
-def test_pi_validation_disables_side_effects_before_a_possible_retry():
+@pytest.mark.parametrize(
+    ("pi_version", "expected_flags"),
+    [
+        ("0.74.0", ["--no-tools", "--no-extensions", "--no-session"]),
+        ("1.11.0", ["--no-tools", "--no-extensions", "--no-mcp", "--no-session"]),
+    ],
+)
+def test_pi_validation_disables_side_effects_before_a_possible_retry(pi_version, expected_flags):
     from tests.pi_timeout_diagnostics import run_pi_validation
 
     result = run_pi_validation(
         [sys.executable, "-c", "import json, sys; print(json.dumps(sys.argv[1:]))"],
-        dict(os.environ),
+        {**os.environ, "UG_CI_PI_VERSION": pi_version},
         2,
         "gemini",
         "system.ai.gemini-4-neon",
     )
     assert result.returncode == 0
-    assert json.loads(result.stdout) == [
-        "--no-tools",
-        "--no-extensions",
-        "--no-mcp",
-        "--no-session",
-    ]
+    assert json.loads(result.stdout) == expected_flags
+
+
+@pytest.mark.parametrize(
+    ("pi_version", "passes_no_mcp"),
+    [
+        ("0.74.0", False),
+        ("1.0.3", False),
+        ("1.0.4", True),
+        ("1.11.0", True),
+        ("unknown", True),
+    ],
+)
+def test_pi_validation_passes_no_mcp_only_to_pi_that_accepts_it(pi_version, passes_no_mcp):
+    # Pi older than 1.0.4 exits with "Unknown option: --no-mcp" before reaching the model.
+    from tests.pi_timeout_diagnostics import pi_validation_flags
+
+    flags = pi_validation_flags(pi_version)
+    assert ("--no-mcp" in flags) is passes_no_mcp
+    assert {"--no-tools", "--no-extensions", "--no-session"} <= set(flags)
 
 
 _WORKSPACE_QUOTA_ERROR = (

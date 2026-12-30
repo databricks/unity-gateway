@@ -267,8 +267,9 @@ def test_codex_routing_toggle_preserves_busy_child_and_nested_registry(
 def test_codex_routing_toggle_without_children_and_repeated_state(
     live_session, workspace, tmp_path
 ):
-    """Scenario: turn routing off and back on without children, repeat on through the public
-    session CLI, then complete a task in the same TUI.
+    """Scenario: launch a fresh app-server with an additional directory, turn routing off
+    with feedback required, turn it back on, repeat on through the public session CLI,
+    then complete a task in the same TUI.
 
     Expected: both transitions complete; repeated on leaves the controls file unchanged,
     causes no interruption, and a subsequent answer completes in the original root.
@@ -281,8 +282,14 @@ def test_codex_routing_toggle_without_children_and_repeated_state(
         "configure", "--workspace", workspace, "--skip-upgrade", "--disable-databricks-ai-tools"
     )
     marker = fresh_id()
+    additional_dir = session.home / "additional native root"
+    additional_dir.mkdir()
+    session.env["ISAAC_SMART_ROUTER_FEEDBACK"] = "1"
     with AgentTerminal(
-        session, "codex", [str(session.binary), "codex"], "routing-metadata-empty-tree"
+        session,
+        "codex",
+        [str(session.binary), "codex", "--", "--no-daemon", "--add-dir", str(additional_dir)],
+        "routing-metadata-empty-tree",
     ) as tui:
         tui.boot()
         _toggle_with_skill(tui, session, "codex", False, False)

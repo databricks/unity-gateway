@@ -15,6 +15,7 @@ CLAUDE_MODELS = frozenset(
         f"{MODEL_SCHEMA}.kimi",
     }
 )
-CODEX_MODELS = frozenset({CODEX_DEFAULT, f"{MODEL_SCHEMA}.kimi"})
+# The gateway's Codex route also lists and serves gemini_flash.
+CODEX_MODELS = frozenset({CODEX_DEFAULT, GEMINI_MODEL, f"{MODEL_SCHEMA}.kimi"})
 CLAUDE_DECOY = f"{OTHER_MODEL_SCHEMA}.claude_decoy"
 CODEX_DECOY = f"{OTHER_MODEL_SCHEMA}.codex_decoy"

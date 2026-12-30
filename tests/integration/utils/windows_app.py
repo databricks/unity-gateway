@@ -13,7 +13,12 @@ import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .harness import WindowsJob, process_group_options, stop_process
+from .harness import (
+    WindowsJob,
+    codex_desktop_diagnostic_environment,
+    process_group_options,
+    stop_process,
+)
 
 UIA_CLIENT = Path(__file__).with_name("windows_uia.ps1")
 # How long each screen gets to show the control a step waits for.
@@ -534,6 +539,9 @@ class WindowsUIAProcess:
                 "composer_focus_at_first_key",
                 "composer_focus_wait_ms",
                 "composer_refocuses",
+                "composer_replacements",
+                "composer_visible_edits",
+                "composer_matching_edits",
                 "click_to_first_key_ms",
                 "polls",
             }
@@ -587,7 +595,10 @@ class WindowsApp:
         # Chromium exposes its web content to UI Automation only when asked.
         self.proc = start(
             [self.executable, "--force-renderer-accessibility"],
-            env=self.session.env,
+            env={
+                **self.session.env,
+                **codex_desktop_diagnostic_environment(self.session.artifacts),
+            },
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

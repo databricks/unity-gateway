@@ -98,6 +98,25 @@ def test_launch_dispatches_invocation_options(monkeypatch):
     assert calls == [({"workspace": "ws"}, ["prompt"], options)]
 
 
+@pytest.mark.parametrize(
+    "tool", ["claude", "codex", "gemini", "opencode", "kilo", "copilot", "pi", "antigravity"]
+)
+def test_agent_dispatch_isolates_injected_summary_setting(monkeypatch, tool):
+    flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+    marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+    monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv(marker, "null")
+    seen = []
+    monkeypatch.setattr(
+        getattr(agents_mod, tool),
+        "launch",
+        lambda *_args, **_kwargs: seen.append((os.environ.get(flag), os.environ.get(marker))),
+    )
+    agents_mod.launch(tool, {}, [], options=LaunchOptions())
+    assert seen == ([("1", "null")] if tool == "claude" else [(None, None)])
+    assert os.environ[flag] == "1" and os.environ[marker] == "null"
+
+
 class TestInstallAiToolsForAgents:
     def _capture(self, monkeypatch, *, managed=None):
         captured = {}
@@ -663,6 +682,84 @@ class TestResolveProviderModels:
         ]
 
 
+class TestAntigravityProviderModel:
+    _STATE = {"workspace": "https://ws.databricks.com", "profile": None}
+    _SERVICE = {
+        "name": "c.s.bedrock",
+        "provider_type": "amazon_bedrock",
+        "targets": ["us.anthropic.claude-sonnet-4-6", "openai.gpt-oss-120b-1:0"],
+        "target_api_types": {
+            "us.anthropic.claude-sonnet-4-6": ("anthropic/v1/messages",),
+            "openai.gpt-oss-120b-1:0": ("openai/v1/chat/completions",),
+        },
+    }
+
+    def _resolve(self, explicit=None, service=None, state=None):
+        return agents_mod.resolve_gemini_provider_model(
+            state or self._STATE,
+            "c.s.bedrock",
+            explicit,
+            service=service or self._SERVICE,
+            tool="antigravity",
+            pick_newest=True,
+        )
+
+    def test_picks_a_chat_model(self):
+        assert self._resolve() == ("openai.gpt-oss-120b-1:0", None)
+
+    def test_refuses_a_model_served_only_on_another_api(self):
+        model, error = self._resolve("us.anthropic.claude-sonnet-4-6")
+
+        assert model is None
+        assert error.startswith(
+            "Antigravity model 'us.anthropic.claude-sonnet-4-6' is not configured"
+        )
+
+    def test_refuses_a_service_with_no_chat_model(self):
+        service = {**self._SERVICE, "targets": ["us.anthropic.claude-sonnet-4-6"]}
+
+        model, error = self._resolve(service=service)
+
+        assert model is None
+        assert "has no models Antigravity CLI can use" in error
+
+    def test_skips_a_persisted_model_it_cant_use(self):
+        state = {**self._STATE, "antigravity_provider_model": "us.anthropic.claude-sonnet-4-6"}
+
+        assert self._resolve(state=state) == ("openai.gpt-oss-120b-1:0", None)
+
+    def test_allow_all_refuses_an_explicit_model_served_on_another_api(self):
+        service = {**self._SERVICE, "allow_all_targets": True}
+
+        model, error = self._resolve("us.anthropic.claude-sonnet-4-6", service=service)
+
+        assert model is None
+        assert error.startswith(
+            "Antigravity model 'us.anthropic.claude-sonnet-4-6' is not configured"
+        )
+
+    def test_allow_all_with_no_usable_target_still_takes_an_explicit_chat_model(self):
+        service = {
+            **self._SERVICE,
+            "targets": ["us.anthropic.claude-sonnet-4-6"],
+            "allow_all_targets": True,
+        }
+
+        assert self._resolve("openai.gpt-oss-20b-1:0", service=service) == (
+            "openai.gpt-oss-20b-1:0",
+            None,
+        )
+
+    def test_gemini_enterprise_keeps_every_target(self):
+        service = {
+            "name": "c.s.g",
+            "provider_type": "gemini_enterprise",
+            "targets": ["gemini-3.5-flash", "gemini-3.8-flash"],
+        }
+
+        assert self._resolve(service=service) == ("gemini-3.8-flash", None)
+
+
 class TestConfigureOneGeminiProvider:
     _STATE = {"workspace": "https://ws.databricks.com", "profile": None}
 
@@ -997,6 +1094,153 @@ class TestInstallToolBinary:
         monkeypatch.setattr("ucode.agents.shutil.which", lambda _: None)
 
         assert install_tool_binary("opencode", strict=False) is False
+
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_skip_installs_leaves_a_missing_agent_uninstalled(self, monkeypatch, strict, capsys):
+        commands = []
+        monkeypatch.setattr("ucode.agents.shutil.which", lambda _: None)
+        monkeypatch.setattr(
+            agents_mod.subprocess_cross_os, "run", lambda *a, **k: commands.append(a)
+        )
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+
+        assert install_tool_binary("opencode", strict=strict) is False
+
+        assert commands == []
+        assert "skip-installs skips installing OpenCode" in capsys.readouterr().out
+
+    @staticmethod
+    def _skip_installs_installed_agent(monkeypatch, *, minimum_error=None):
+        """An installed agent under --skip-installs, with the minimum-version gate stubbed and
+        every modification path refused. The too-new gate runs its agent's real checker."""
+        commands = []
+        monkeypatch.setattr("ucode.agents.shutil.which", lambda binary: f"/usr/bin/{binary}")
+        monkeypatch.setattr("ucode.agents._minimum_version_error", lambda _: minimum_error)
+        # Record every launch through the compatibility runner, and drop cached version reads,
+        # so a subprocess that slips past the flag cannot hide behind a warm cache.
+        agents_mod.agent_version.cache_clear()
+        monkeypatch.setattr(
+            agents_mod.subprocess_cross_os,
+            "run",
+            lambda args, **kwargs: commands.append(args) or subprocess.CompletedProcess(args, 0),
+        )
+        for prompt in ("prompt_yes_no", "prompt_yes_no_default"):
+
+            def refuse(prompt, **_kwargs):
+                raise AssertionError("should not prompt")
+
+            monkeypatch.setattr(f"ucode.agents.{prompt}", refuse)
+        monkeypatch.setattr(
+            agents_mod,
+            "_update_installed_tool_binary",
+            lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not update")),
+        )
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+        return commands
+
+    def test_skip_installs_uses_an_installed_agent_without_updates(self, monkeypatch, capsys):
+        commands = self._skip_installs_installed_agent(monkeypatch)
+
+        assert install_tool_binary("claude") is True
+
+        assert commands == []
+        assert capsys.readouterr().out == ""
+
+    def test_skip_installs_warns_for_a_too_old_agent_without_updating(self, monkeypatch, capsys):
+        self._skip_installs_installed_agent(
+            monkeypatch,
+            minimum_error="ug requires Claude Code 2.1.300 or newer. "
+            "Your current version is Claude Code 2.1.290.",
+        )
+
+        assert install_tool_binary("claude") is True
+
+        # Rich wraps long warnings across lines; compare on flattened whitespace.
+        out = " ".join(capsys.readouterr().out.split())
+        assert "ug requires Claude Code 2.1.300 or newer" in out
+        assert (
+            "--skip-installs leaves Claude Code unchanged; an administrator must update it" in out
+        )
+
+    @staticmethod
+    def _too_new_gemini(monkeypatch, version):
+        """Gemini installed above its safe ceiling (0.45.0), read by the real checker."""
+        from ucode.agents import gemini
+
+        monkeypatch.setattr(gemini, "agent_version", lambda _binary, **_k: version)
+
+    def test_skip_installs_warns_for_a_too_new_agent_without_downgrading(self, monkeypatch, capsys):
+        self._too_new_gemini(monkeypatch, "0.46.0")
+        commands = self._skip_installs_installed_agent(monkeypatch)
+
+        assert install_tool_binary("gemini") is True
+
+        assert commands == []
+        out = " ".join(capsys.readouterr().out.split())
+        assert (
+            "Gemini CLI 0.46.0 is newer than the latest version known to work with the "
+            "Databricks Unity Gateway" in out
+        )
+        assert "--skip-installs leaves it unchanged; an administrator must update it" in out
+
+    def test_skip_installs_warns_for_a_too_new_agent_without_npm(self, monkeypatch, capsys):
+        # The too-new warning reads the installed version alone: a machine above its agent's
+        # ceiling warns even when npm is absent, and no npm lookup runs.
+        self._too_new_gemini(monkeypatch, "0.46.0")
+        self._skip_installs_installed_agent(monkeypatch)
+        monkeypatch.setattr(
+            agents_mod.shutil,
+            "which",
+            lambda binary: None if binary == "npm" else f"/usr/bin/{binary}",
+        )
+        monkeypatch.setattr(
+            agents_mod.subprocess_cross_os,
+            "run",
+            lambda args, **_k: (_ for _ in ()).throw(AssertionError("should not run a subprocess")),
+        )
+
+        assert install_tool_binary("gemini") is True
+
+        captured = capsys.readouterr()
+        out = " ".join(captured.out.split())
+        assert (
+            "Gemini CLI 0.46.0 is newer than the latest version known to work with the "
+            "Databricks Unity Gateway" in out
+        )
+        assert "--skip-installs leaves it unchanged; an administrator must update it" in out
+        # No npm lookup ran for a downgrade target; its stderr notice never appears.
+        assert "Cannot query published versions" not in captured.err
+
+    def test_skip_installs_still_writes_settings_for_a_missing_agent(self, monkeypatch, capsys):
+        # --skip-installs gates installation only: the settings file lands without the binary,
+        # and the web-search MCP registration warns instead of failing on the missing CLI.
+        from ucode.agents import claude
+        from ucode.managed_config import ManagedConfigResult
+
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+        monkeypatch.setattr("ucode.agents.shutil.which", lambda _binary: None)
+        monkeypatch.setattr(
+            claude, "refresh_managed_config", lambda state, **_k: ManagedConfigResult(None, False)
+        )
+
+        def missing_cli(args, **kwargs):
+            raise FileNotFoundError(args[0])
+
+        monkeypatch.setattr(claude.subprocess_cross_os, "run", missing_cli)
+
+        assert install_tool_binary("claude", strict=True) is False
+        # Drop the install step's own warning so only the configure output is asserted below.
+        capsys.readouterr()
+
+        state = {"workspace": "https://w.com", "codex_models": ["databricks-gpt-5"]}
+        agents_mod.configure_tool("claude", state, "databricks-claude-sonnet-4")
+
+        settings = json.loads(claude.CLAUDE_SETTINGS_PATH.read_text(encoding="utf-8"))
+        assert settings["env"]["ANTHROPIC_BASE_URL"]
+        assert settings["env"]["ENABLE_PROMPT_CACHING_1H"] == "1"
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Failed to add MCP server 'web_search' via claude CLI" in out
+        assert "Web search will be unavailable; re-run `ug claude` to retry." in out
 
     @pytest.mark.parametrize(
         "install_error",
@@ -1526,8 +1770,11 @@ class TestConfigureToolUserScope:
         ],
     )
     def test_kilo_machine_config_blocks_user_scope_only_over_gateway_keys(
-        self, machine_config, blocks
+        self, machine_config, blocks, tmp_path, monkeypatch
     ):
+        monkeypatch.setattr(
+            managed_files.system_cross_os, "windows_program_data_dir", lambda: tmp_path
+        )
         path = managed_files.kilo_system_config_path()
         assert path is not None
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1539,6 +1786,50 @@ class TestConfigureToolUserScope:
                 agents_mod.refuse_user_scope_over_managed_files(["kilo"])
         else:
             agents_mod.refuse_user_scope_over_managed_files(["kilo"])
+
+    @pytest.mark.parametrize(
+        "machine_config,blocks",
+        [
+            ({"share": "disabled"}, False),
+            ({"model": "databricks-anthropic/x"}, True),
+            ({"provider": {"databricks-openai": {"options": {}}}}, True),
+            ({"provider": {"databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]}}}, False),
+            ({"providers": {"databricks-openai": {"settings": {}}}}, True),
+            ({"provider": {"other": {"options": {}}}}, False),
+        ],
+    )
+    def test_opencode_machine_config_blocks_user_scope_only_over_gateway_keys(
+        self, machine_config, blocks, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(
+            managed_files.system_cross_os, "windows_program_data_dir", lambda: tmp_path
+        )
+        path = managed_files.opencode_system_config_path()
+        assert path is not None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(machine_config), encoding="utf-8")
+        managed_files.set_config_scope("user")
+
+        if blocks:
+            with pytest.raises(RuntimeError, match=r"--user.*OpenCode managed settings exist"):
+                agents_mod.refuse_user_scope_over_managed_files(["opencode"])
+        else:
+            agents_mod.refuse_user_scope_over_managed_files(["opencode"])
+
+    def test_user_scope_note_names_kilo_and_opencode_native_config(self, capsys):
+        managed_files.set_config_scope("user")
+        managed = {
+            "enabled_agents": {
+                "kilo": {"kilo": {"managed_config": {"share": "disabled"}}},
+                "opencode": {"opencode": {"managed_config": {"share": "disabled"}}},
+            }
+        }
+        agents_mod.note_user_scope_over_managed_config(
+            "https://ws.example.com", managed, tools=["kilo", "opencode"]
+        )
+        out = " ".join(capsys.readouterr().out.split())
+        expected = ", ".join(agents_mod.TOOL_SPECS[t]["display"] for t in ("kilo", "opencode"))
+        assert f"for {expected} (machine-wide only)" in out
 
     def test_user_scope_note_names_kilo_native_config(self, capsys):
         managed_files.set_config_scope("user")
@@ -1729,7 +2020,7 @@ class TestAntigravityDispatch:
     def test_old_off_path_install_is_caught_and_upgraded_in_place(self, monkeypatch):
         # `~/.local/bin` is not on PATH: probing bare `agy` would read "unknown" and pass.
         installed = "/home/u/.local/bin/agy"
-        versions = iter(["1.2.14", "1.4.9"])
+        versions = iter(["1.6.1", "1.6.4"])
         probed = []
         monkeypatch.setattr(agents_mod.shutil, "which", lambda b: None)
         monkeypatch.setattr(agents_mod.antigravity, "resolve_binary", lambda: installed)
@@ -1772,3 +2063,20 @@ class TestAntigravityDispatch:
 
         with pytest.raises(RuntimeError, match="antigravity.google/cli/install.sh"):
             agents_mod.ensure_tool_binary_available("antigravity")
+
+
+class TestCopilotSeatRelayWarning:
+    def test_failed_provider_lookup_with_stray_closing_tag_is_skipped_with_its_text(
+        self, monkeypatch, capsys
+    ):
+        # Brackets in the lookup error must not turn a skipped relay into a failed launch.
+        def lookup_fails(state, provider_service, **kwargs):
+            raise RuntimeError("HTTP 500 [/x]")
+
+        monkeypatch.setattr(agents_mod.copilot, "uses_seat_relay", lookup_fails)
+
+        agents_mod.configure_copilot_seat_relay({}, provider="main.default.copilot")
+
+        out = capsys.readouterr().out
+        assert "Skipped ug's GitHub Copilot seat relay" in out
+        assert "HTTP 500 [/x]" in out

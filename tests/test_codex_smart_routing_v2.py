@@ -16,6 +16,7 @@ from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.constants import (
     AGENT_CODEX,
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
@@ -75,6 +76,44 @@ def test_plaintext_catalog_preserves_source_menu_and_other_metadata(tmp_path):
         model["multi_agent_tools_in_code_mode"] = True
     assert json.loads(output.read_text()) == expected
     assert source.read_bytes() == before
+
+
+@pytest.mark.parametrize("native_tools", [False, True])
+def test_plaintext_catalog_forces_code_mode_unless_root_keeps_native_tools(
+    tmp_path, monkeypatch, native_tools
+):
+    if native_tools:
+        monkeypatch.setenv(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, "1")
+    source = tmp_path / "user.json"
+    models = [{"slug": name, "multi_agent_version": "v2"} for name in ("a", "b")]
+    models[0]["multi_agent_tools_in_code_mode"] = False
+    source.write_text(json.dumps({"models": models}))
+    output = tmp_path / "session.json"
+    v2._codex_routing_catalog(
+        "codex", str(source), [], output, workspace=WS, get_token=lambda: "token"
+    )
+    modes = [
+        m.get("multi_agent_tools_in_code_mode") for m in json.loads(output.read_text())["models"]
+    ]
+    assert modes == ([False, None] if native_tools else [True, True])
+
+
+def test_managed_catalog_that_disables_code_mode_is_kept_when_root_keeps_native_tools(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, "1")
+    source = tmp_path / "admin.json"
+    source.write_text(
+        json.dumps({"models": [{"slug": "admin-model", "multi_agent_tools_in_code_mode": False}]})
+    )
+    before = source.read_bytes()
+    (tmp_path / "managed.toml").write_text('model_catalog_json = "admin.json"\n')
+    output = tmp_path / "session.json"
+    assert v2._codex_routing_catalog(
+        "codex", tmp_path / "ignored-user.json", [], output, workspace=WS, get_token=lambda: "token"
+    ) == str(source)
+    assert source.read_bytes() == before
+    assert not output.exists()
 
 
 def test_plaintext_catalog_uses_native_builder_without_existing_catalog(tmp_path, monkeypatch):
@@ -201,6 +240,64 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
 
 
 class TestLaunchCodex:
+    def test_nested_codex_clears_ug_owned_summary_flag_before_launch(self, monkeypatch, tmp_path):
+        from ucode.smart_routing import config
+
+        flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+        marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+        monkeypatch.setenv(flag, "1")
+        monkeypatch.setenv(marker, "null")
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+        for key in ("OAUTH_TOKEN", session_env.SESSION_ENV_VAR, session_env.SESSION_PYTHON_ENV_VAR):
+            monkeypatch.setenv(key, "")
+        directory = tmp_path / "codex-session"
+        directory.mkdir()
+        monkeypatch.setattr(v2, "launch_token", lambda *_args: "fixture-token")
+        monkeypatch.setattr(v2, "codex_app_server_session_directory", lambda: None)
+        monkeypatch.setattr(
+            v2,
+            "_prepare_smart_router_session",
+            lambda *_args, **_kwargs: session_env.start_session(directory=directory),
+        )
+        monkeypatch.setattr(v2, "custom_catalog_path", lambda: None)
+        monkeypatch.setattr(v2, "skip_codex_catalog_build", lambda *_args: True)
+        monkeypatch.setattr(
+            v2.route_validation, "is_route_validation_enabled", lambda *_args: False
+        )
+        seen = []
+
+        def handoff(argv):
+            assert argv[0] == "codex"
+            script = f"import json,os; print(json.dumps([os.environ.get({flag!r}),os.environ.get({marker!r})]))"
+            child = subprocess.run(
+                [sys.executable, "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            )
+            seen.append(json.loads(child.stdout))
+            raise SystemExit(0)
+
+        monkeypatch.setattr(v2, "exec_or_spawn", handoff)
+        previous = config.apply_config(agent=AGENT_CODEX)
+        try:
+            with pytest.raises(SystemExit) as exc:
+                v2.launch_codex(
+                    {"workspace": "https://example.com"},
+                    ["exec", "task"],
+                    binary="codex",
+                    start_model="model",
+                    render_overlay=lambda *_args: {},
+                    launch_config={},
+                    available_models=["model"],
+                )
+            assert exc.value.code == 0 and seen == [[None, None]]
+        finally:
+            v2.restore_smart_routing_env(previous)
+        assert os.environ[flag] == "1" and os.environ[marker] == "null"
+
     @pytest.mark.parametrize(
         ("installed_version", "accept_upgrade", "upgraded_version", "auto_upgrade"),
         [
@@ -306,6 +403,7 @@ class TestLaunchCodex:
                     "launch_config": None,
                     "available_models": None,
                     "configured_catalog_path": None,
+                    "managed_hooks": options.codex_managed_hooks,
                 },
             )
         ]
@@ -532,6 +630,17 @@ class TestLaunchCodex:
                 assert path.read_text() == content
         assert codex.settings_default_model({"codex_default_model": "admin"}) == "admin"
 
+    def test_native_tools_root_keeps_saved_non_code_mode_only(self, tmp_path, monkeypatch):
+        monkeypatch.setenv(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, "1")
+        self.test_owns_app_server_interposer_and_tui_lifecycle(
+            tmp_path,
+            monkeypatch,
+            platform_name="posix",
+            first_prompt=False,
+            model_args=[],
+            omnigent=False,
+        )
+
     @pytest.mark.parametrize("omnigent", [False, True], ids=["cli", "omnigent"])
     @pytest.mark.parametrize("platform_name", ["posix", "nt"])
     @pytest.mark.parametrize("first_prompt", [False, True])
@@ -565,7 +674,6 @@ class TestLaunchCodex:
             return prepare_catalog(binary, models, **kwargs)
 
         monkeypatch.setattr(codex_catalog, "prepare_codex_catalog", catalog)
-        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1")
         monkeypatch.setattr(
             v2,
             "_start_savings_price_refresh",
@@ -588,6 +696,7 @@ class TestLaunchCodex:
         monkeypatch.setattr(v2.route_validation, "_http_post_json", validate)
         if omnigent:
             monkeypatch.setenv(ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE)
+        native_tools = os.environ.get(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR) == "1"
         user_config = tmp_path / "config.toml"
         saved_config = (
             b"[features.multi_agent_v2]\nnon_code_mode_only = true\n"
@@ -712,8 +821,12 @@ class TestLaunchCodex:
         # caller passes.
         assert "default_model" not in config["responses_api_metadata"]
         native_overrides = config["features"]["multi_agent_v2"]
-        assert native_overrides["non_code_mode_only"] is False
-        assert "features.multi_agent_v2.non_code_mode_only=false" in config_values
+        if native_tools:
+            # The saved config's own value stays in effect for the routed root.
+            assert "non_code_mode_only" not in native_overrides
+        else:
+            assert native_overrides["non_code_mode_only"] is False
+            assert "features.multi_agent_v2.non_code_mode_only=false" in config_values
         for key, role in (
             ("root_agent_usage_hint_text", "You are /root,"),
             ("subagent_usage_hint_text", "You are a child agent"),
@@ -813,9 +926,11 @@ class TestLaunchCodex:
         assert interposer_args["kwargs"]["session_controls"] == Path(
             os.environ["UCODE_SESSION_ENV_FILE"]
         )
-        assert interposer_args["kwargs"]["workspace"] == (WS if first_prompt else None)
+        assert interposer_args["kwargs"]["workspace"] == (
+            WS if first_prompt and not model_args else None
+        )
         assert token_calls == [(WS, "myprof")]
-        if first_prompt:
+        if first_prompt and not model_args:
             assert interposer_args["kwargs"]["token_provider"]() == "token-2"
             assert token_calls == [(WS, "myprof"), (WS, "myprof")]
         else:
@@ -970,7 +1085,6 @@ class TestLaunchCodex:
             "ENABLE_SMART_ROUTING_V2": "1",
             "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
             "ENABLE_SMART_ROUTER_ORCHESTRATOR": "1",
-            "ENABLE_SMART_ROUTING_SAVINGS": "0",
             "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
             "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1",
             "ENABLE_SMART_ROUTING_EFFORT": "0",
@@ -2820,12 +2934,11 @@ class TestInterposerSession:
         assert sess.take_upstream_requests()[0]["params"] == {"threadId": "t1", "effort": "low"}
         assert sess.routed_effort is None
 
-    def test_restore_falls_back_to_target_default_when_target_rejects_pre_route(self, monkeypatch):
+    def test_restore_falls_back_to_target_default_when_target_rejects_pre_route(self):
         # glm-5-2 takes only high or max, so the pre-route low cannot be restored there.
         sess = self._routed_effort_session(
             effort="max", thread_effort="low", routed_model="glm-5-2"
         )
-        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
         sess.on_engine_frame(self._model_list(["glm-5-2"], ["high", "max"], default="high"))
         sess.on_tui_frame(self._turn_start("gpt-6-astra"))
         sess.note_effort_applied()
@@ -2850,16 +2963,14 @@ class TestInterposerSession:
         sess.on_tui_frame(self._turn_start("gpt-6-astra"))
         assert sess.routed_effort == "high"
 
-    def test_hosted_model_resolves_its_effort_from_the_catalog(self, monkeypatch):
-        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
+    def test_hosted_model_resolves_its_effort_from_the_catalog(self):
         sess = self._routed_effort_session(
             effort="max", thread_effort="high", routed_model="glm-5-2"
         )
         sess.on_tui_frame(self._turn_start("gpt-6-astra"))
         assert sess.routed_effort == "max"
 
-    def test_hosted_model_variant_resolves_its_effort_by_family_prefix(self, monkeypatch):
-        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
+    def test_hosted_model_variant_resolves_its_effort_by_family_prefix(self):
         sess = self._routed_effort_session(
             effort="max", thread_effort="high", routed_model="system.ai.databricks-glm-5-2-fast"
         )
@@ -3181,8 +3292,16 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
 
 @pytest.mark.parametrize(
     ("tool_args", "picker"),
-    [([], True), (["resume"], False), (["--model", "gpt-pinned"], False)],
-    ids=["fresh", "resume", "pinned-model"],
+    [
+        ([], True),
+        (["--cd", "resume"], True),
+        (["resume"], False),
+        (["-c", "developer_instructions=isaac", "resume", "session-name"], False),
+        (["--cd", "/tmp", "fork", "--last"], False),
+        (["--model", "gpt-pinned"], False),
+        (["initial prompt"], True),
+    ],
+    ids=["fresh", "directory", "resume", "config-resume", "fork", "pinned-model", "initial-prompt"],
 )
 @pytest.mark.parametrize(
     "version",
@@ -3221,9 +3340,11 @@ def test_codex_session_routing_under_default_and_auto_versions(
 
     monkeypatch.setattr(codex_interposer, "start_interposer_thread", start_interposer)
 
+    commands = []
+
     class Child:
-        def __init__(self, *_args, **_kwargs):
-            pass
+        def __init__(self, argv, **_kwargs):
+            commands.append(argv)
 
         def terminate(self):
             pass
@@ -3269,7 +3390,11 @@ def test_codex_session_routing_under_default_and_auto_versions(
             pass
     [launch] = interposers
     assert launch.get("auto_picker", False) is (picker and auto)
-    routed = version == "subagent_orch_savings_v2_blind_subagent_model" and tool_args != [
+    tui = commands[-1]
+    assert ("gpt-start" in tui) is picker
+    if tool_args:
+        assert tui[-len(tool_args) :] == tool_args
+    routed = version in (None, "subagent_orch_savings_v2_blind_subagent_model") and tool_args != [
         "--model",
         "gpt-pinned",
     ]
@@ -3278,6 +3403,71 @@ def test_codex_session_routing_under_default_and_auto_versions(
     # Routing is never switched off for the session; subagent routing and orchestration stay on.
     assert session_updates == []
     assert os.environ.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY") != "0"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--add-dir", "relative dir", "--add-dir=/work"],
+        ["--no-daemon", "resume", "--last"],
+        ["resume", "--last", "--sandbox", "read-only"],
+        ["resume", "--last", "--full-auto"],
+        ["-aon-request", "fork", "--last"],
+        ["--add-dir", "/work", "-mchosen"],
+        ["--add-dir", "/work", "-c", 'model="chosen"'],
+    ],
+)
+def test_directory_and_resume_flags_keep_the_full_interposer(tmp_path, monkeypatch, args):
+    from ucode.smart_routing import config
+    from ucode.smart_routing.codex_launch import CodexLaunch
+
+    monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0)
+    monkeypatch.setattr(v2, "launch_token", lambda *a, **k: "token")
+    monkeypatch.setattr(v2, "_codex_routing_catalog", lambda *a, **k: str(tmp_path / "c.json"))
+    monkeypatch.setattr(v2, "_start_savings_price_refresh", lambda *a, **k: None)
+    commands = []
+    launches = []
+
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda *a, **k: True)
+    monkeypatch.setattr(
+        codex_interposer,
+        "start_interposer_thread",
+        lambda *a, **k: (launches.append(k) or 1234, lambda: None),
+    )
+
+    def launch(argv, **kwargs):
+        commands.append(argv)
+        return SimpleNamespace(wait=lambda **kwargs: 7, terminate=lambda: None)
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", launch)
+    with config.version_scope(), pytest.raises(SystemExit) as exc:
+        config.apply_enabled_version(agent="codex")
+        v2.launch_codex(
+            {"workspace": WS},
+            args,
+            binary="codex",
+            start_model="gpt-start",
+            render_overlay=codex.render_overlay,
+            available_models=["gpt-start"],
+        )
+    assert exc.value.code == 7
+    server, command = commands
+    native = CodexLaunch.parse(args)
+    assert command[-len(native.tui_args) :] == native.tui_args if native.tui_args else True
+    assert "--remote" in command
+    if not v2.codex_model_pinned_by_args(args) and not any(a in args for a in ("resume", "fork")):
+        assert command[
+            -len(native.tui_args) - 2 : -len(native.tui_args) if native.tui_args else None
+        ] == ["--model", "gpt-start"]
+    else:
+        assert "--model" not in command
+    assert any("codex-router-hook route-subagent" in arg for arg in server)
+    assert any("responses_api_metadata.smart_router_recipe_name=" in arg for arg in server)
+    assert launches[0]["launch"].tui_args == native.tui_args
+    assert launches[0]["session_controls"]
+    assert "--no-daemon" not in command
+    if "chosen" in " ".join(args):
+        assert "gpt-start" not in command
 
 
 def test_config_catalog_is_enriched_for_routing_without_changing_source(monkeypatch, tmp_path):
@@ -3511,6 +3701,8 @@ def test_pinned_launch_on_a_hold_revision_waits_for_the_rates_its_hook_routes_wi
     )
     for agent, args in (
         (v2.AGENT_CODEX, ["-m", "gpt-6-luna"]),
+        (v2.AGENT_CODEX, ["-mgpt-6-luna"]),
+        (v2.AGENT_CODEX, ["-c", 'model="gpt-6-luna"']),
         (v2.AGENT_CLAUDE, ["--model", "x"]),
     ):
         route = v2._launch_prompt_route(agent, args, None)
@@ -3617,3 +3809,86 @@ def test_a_refused_resolver_launch_notices_once_on_stderr_and_proceeds(
     notice = capsys.readouterr()
     assert notice.err == ""
     assert notice.out == ""
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["summarize the diff"],
+        ["--dangerously-bypass-hook-trust", "--approve-for-me", "summarize the diff"],
+        ["-c", 'model="gpt-pinned"', "--sandbox", "read-only", "summarize the diff"],
+        ["--model", "gpt-pinned", "summarize the diff"],
+        ["-mgpt-pinned", "summarize the diff"],
+        ["-m=gpt-pinned", "summarize the diff"],
+        ["--no-daemon", "--approve-for-me", "summarize the diff"],
+        ["-p", "selected-profile", "summarize the diff"],
+        ["-mgpt-pinned"],
+        ["-c", 'model="gpt-pinned"'],
+        ["--", "--help"],
+    ],
+)
+def test_initial_prompt_retains_interposer_and_native_options(tmp_path, monkeypatch, args):
+    from ucode.smart_routing import config
+
+    monkeypatch.setenv(
+        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0,
+    )
+    monkeypatch.setattr(v2, "launch_token", lambda *_a, **_k: "token")
+    monkeypatch.setattr(
+        v2, "_codex_routing_catalog", lambda *_a, **_k: str(tmp_path / "catalog.json")
+    )
+    monkeypatch.setattr(v2, "_start_savings_price_refresh", lambda *_a, **_k: None)
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda *_a, **_k: True)
+    interposers = []
+    monkeypatch.setattr(
+        codex_interposer,
+        "start_interposer_thread",
+        lambda *_a, **kwargs: (interposers.append(kwargs) or 1234, lambda: None),
+    )
+    commands = []
+
+    class Process:
+        def __init__(self, argv, **_kwargs):
+            commands.append(argv)
+
+        def wait(self, timeout=None):
+            return 7
+
+        def terminate(self):
+            pass
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Process)
+    with config.version_scope(), pytest.raises(SystemExit) as exited:
+        config.apply_enabled_version(agent="codex")
+        v2.launch_codex(
+            {"workspace": WS},
+            args,
+            binary="codex",
+            start_model="gpt-start",
+            render_overlay=codex.render_overlay,
+            available_models=["gpt-start", "gpt-pinned"],
+        )
+    assert exited.value.code == 7
+    server, tui = commands
+    forwarded = [arg for arg in args if arg != "--no-daemon"]
+    assert tui[-len(forwarded) :] == forwarded
+    assert "--remote" in tui
+    assert "app-server" in server
+    assert server[server.index("--listen") + 1].startswith("ws://127.0.0.1:")
+    assert "--ws-auth" in server
+    assert "--no-daemon" not in tui
+    assert len(interposers) == 1
+    assert interposers[0]["session_controls"].name == "env.json"
+    assert any("codex-router-hook route-subagent" in arg for arg in server)
+    assert any("responses_api_metadata.smart_router_recipe_name=" in arg for arg in server)
+    assert ("--dangerously-bypass-hook-trust" in server) is (
+        "--dangerously-bypass-hook-trust" in args
+    )
+    if 'model="gpt-pinned"' in args:
+        assert 'model="gpt-pinned"' in server
+        assert "--model" not in tui[: -len(args)]
+        assert (
+            f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR}="
+            '"gpt-pinned"'
+        ) in server

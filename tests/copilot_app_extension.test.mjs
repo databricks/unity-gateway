@@ -18,7 +18,7 @@ import { FakeApp } from "./copilot_app_fake.mjs";
 // The entry point runs in a child process, the way the Copilot runtime starts it, with the SDK
 // import redirected to a fake that writes every call to a log file this test reads.
 const skip = typeof WebSocket === "function" ? false : "this Node has no global WebSocket";
-const test = (name, fn) => nodeTest(name, { skip }, fn);
+const test = (name, fn, options = {}) => nodeTest(name, { skip, ...options }, fn);
 
 const SOURCE = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "ucode", "agents", "desktop", "copilot_app_plugin");
 const PLUGIN_FILES = [
@@ -40,7 +40,7 @@ const PLUGIN_FILES = [
 const CLAUDE = "11111111-1111-5111-8111-111111111111";
 const LOGIN_HINT = "Run `databricks auth login` and restart the app.";
 // Variables a Copilot CLI session running these tests would pass on, which change the extension's mode.
-const INHERITED_ENV = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "COPILOT_EXTENSION_SANDBOXED", "COPILOT_CLI_BINARY_VERSION"];
+const INHERITED_ENV = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "COPILOT_EXTENSION_SANDBOXED", "COPILOT_CLI_BINARY_VERSION", "COPILOT_MCP_CIMD_CLIENT_ID_URL", "COPILOT_SDK_PATH"];
 
 const FAKE_SDK = `
 import { appendFileSync } from "node:fs";
@@ -98,6 +98,8 @@ const REGISTER = `
 import { registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
 const fake = pathToFileURL(process.env.UG_FAKE_SDK).href;
+// The runtime's bootstrap watches its parent with a timer, which keeps the process alive.
+if (process.env.UG_FAKE_BOOTSTRAP_WATCH) setInterval(() => {}, 1000);
 const checks = { "./app-host.mjs": process.env.UG_FAKE_HOST, "./app-proxy.mjs": process.env.UG_FAKE_PROXY };
 registerHooks({
   resolve: (specifier, context, next) => {
@@ -376,7 +378,9 @@ test("with NO_PROXY covering loopback the env proxy doesn't stop the redirect", 
 });
 
 test("outside the app, as in a Copilot CLI session, the extension joins nothing and exits", async (t) => {
-  const run = await setup(t, { appPid: 2 ** 22 - 2 });
+  // The CLI's runtime sets the marker from 1.0.106.
+  const env = { COPILOT_EXTENSION_SANDBOXED: "0", UG_FAKE_BOOTSTRAP_WATCH: "1" };
+  const run = await setup(t, { appPid: 2 ** 22 - 2, env });
   const { code } = await run.exited;
 
   assert.equal(code, 0);
@@ -391,7 +395,7 @@ test("outside the app, as in a Copilot CLI session, the extension joins nothing 
   const host = events.find((event) => event.event === "host.check");
   assert.equal(host.app, false);
   assert.equal(events.at(-1).event, "exit");
-});
+}, { timeout: 10_000 });
 
 test("an unreadable config ends the extension once, as an uncaught error would", async (t) => {
   const run = await setup(t, { rawConfig: "not json" });
