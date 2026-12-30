@@ -1,7 +1,7 @@
 - date: 2026-12-30
 - test: `tests/e2e_cuj/test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent[subagent_orch_v0_router_policies_v3-claude]`
 - kind: pending investigation
-- PR: #TBD
+- PR: #2828
 
 Scheduled flaky run 52726959022 failed with `assert bool(routed_requests) == subagent_routed`
 (`('claude', [])`). The screen showed "Selecting a model… 8s", then "Smart Router could not route
