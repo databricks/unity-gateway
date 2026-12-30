@@ -141,8 +141,8 @@ _CHAT_API_TYPES = _RESPONSES_API_TYPES | {
 # a running Pi reloads it, so another session would gain or lose them. The extension sets each value
 # as is, which Pi would otherwise read as a shell command after a leading `!` or expand at `$`.
 LAUNCH_HEADERS_ENV = "UG_PI_LAUNCH_HEADERS"
-# Pi's `before_provider_headers` extension event.
-_LAUNCH_HEADERS_VERSION = (0, 80, 4)
+# Pi's `before_provider_headers` extension event. The model-compat runner reads it too.
+UG_HEADERS_VERSION = (0, 80, 4)
 # The event sees only the headers. Every ug provider sends ug's `ucode/` User-Agent, so a request
 # without it goes to one of your own providers and is left alone.
 _LAUNCH_HEADERS_EXTENSION = """\
@@ -622,7 +622,7 @@ def _launch_headers(tool_args: list[str]) -> LaunchHeaders:
         return LaunchHeaders()
     installed = agent_version(SPEC["binary"])
     parsed = parse_version(installed)
-    if parsed is None or parsed < _LAUNCH_HEADERS_VERSION:
+    if parsed is None or parsed < UG_HEADERS_VERSION:
         which = f"Pi {installed}" if parsed else "Pi, whose version ug couldn't read,"
         print_warning_err(
             f"{which} won't send your `ug --header` / UG_HEADERS headers: "

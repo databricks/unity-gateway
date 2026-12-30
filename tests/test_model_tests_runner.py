@@ -53,7 +53,7 @@ STUB = """#!{python}
 import json, os, pathlib, sys
 args = sys.argv[1:]
 if "--version" in args:
-    print("2.1.358")
+    print("{version}")
     sys.exit()
 if args[0] == "configure":
     sys.exit()
@@ -106,12 +106,17 @@ def launch(monkeypatch, tmp_path, capsys, request):
         target: str = "prod",
         ug_headers: str = "",
         staging_secrets: bool = True,
+        version: str = "2.1.358",
     ):
         binaries = tmp_path / f"bin-{mode}"
         binaries.mkdir()
-        for name in ("ug", "claude", "codex"):
+        for name in ("ug", "claude", "codex", "pi"):
             path = binaries / name
-            path.write_text(STUB.format(python=sys.executable, workspace=WORKSPACE, token=TOKEN))
+            path.write_text(
+                STUB.format(
+                    python=sys.executable, workspace=WORKSPACE, token=TOKEN, version=version
+                )
+            )
             path.chmod(0o755)
         event = tmp_path / "event.json"
         inputs = {"models": models, "request_id": "req-1", "ug_headers": ug_headers}
@@ -1095,6 +1100,36 @@ def test_headers_go_only_to_a_harness_that_sends_them_on_model_requests(launch):
     assert code == 3 and rows == []
     assert "ug claude doesn't send UG_HEADERS on its model requests" in public
     assert not (binaries / "env.json").exists()
+
+
+@posix_only
+def test_headers_are_refused_for_a_pi_that_would_drop_them(launch):
+    # ug only warns about a Pi too old to send them, so its requests would go to regular staging.
+    code, rows, public, binaries = launch(
+        "works", harness="pi", target="staging", ug_headers=SWAP_HEADER, version="0.80.3"
+    )
+
+    assert code == 3 and rows == []
+    assert "ug pi sends UG_HEADERS only with pi 0.80.4 or later, and this run installed 0.80.3" in (
+        " ".join(public.split())
+    )
+    assert not (binaries / "env.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("version", "refused"),
+    [("0.80.3", True), ("0.9.9", True), ("0.80.4", False), ("1.12.0", False)],
+)
+def test_ug_headers_need_the_agent_version_that_sends_them(monkeypatch, version, refused):
+    monkeypatch.setattr(run, "installed_version", lambda harness: version)
+
+    assert bool(run.ug_headers_version_error("pi")) is refused
+
+
+def test_an_agent_ug_always_sends_them_for_has_no_version_floor(monkeypatch):
+    monkeypatch.setattr(run, "installed_version", lambda harness: pytest.fail("version read"))
+
+    assert run.ug_headers_version_error("codex") == ""
 
 
 @posix_only

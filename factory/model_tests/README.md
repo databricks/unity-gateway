@@ -29,7 +29,7 @@ its own workflow, started by hand:
   never a credential. Test anything that must stay private from a local run instead. Results say `"ug_headers": true`, never the values. Only
   a harness whose file sets `forwards_ug_headers` takes them, because the others' model requests
   would go elsewhere without them and pass for the headers' target. Only those harnesses' workflows
-  offer the input. Today they are Codex, OpenCode, Kilo, Copilot and Antigravity.
+  offer the input. Today they are Codex, OpenCode, Kilo, Copilot, Antigravity and Pi.
 
 Then download the results:
 
@@ -179,7 +179,9 @@ run the agent and read its output:
   `provider:` line under `with:`.
 - `forwards_ug_headers` (optional): `true` when ug sends `UG_HEADERS` on the agent's model requests,
   so a run can take the `ug_headers` input. Add that input to the agent's workflow too; copy it from
-  `codex-model-compatibility.yml`.
+  `codex-model-compatibility.yml`. If ug sends them only from some agent version on, its agent
+  module's `UG_HEADERS_VERSION` says which, and a run with `ug_headers` and an older agent stops
+  before it tests anything.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
   launch error is judged as usual.
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex`
