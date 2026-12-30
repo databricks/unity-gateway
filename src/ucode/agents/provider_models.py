@@ -3,7 +3,8 @@
 OpenCode, Kilo and Pi speak several APIs, so `--provider` can offer them every chat model of a
 service. The gateway passes a provider request through without translating it, so each model must
 go to an API its provider serves: Claude on Anthropic Messages, GPT and o-series on OpenAI
-Responses, and the rest (DeepSeek, Kimi, GLM and other open models) on Chat Completions.
+Responses, the rest (DeepSeek, Kimi, GLM and other open models) on Chat Completions, and a Vertex
+service's Gemini models on Gemini generateContent.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from ucode.agents.copilot import SYSTEM_AI_PREFIX
 from ucode.constants import (
     API_ANTHROPIC_MESSAGES,
     API_CODEX_RESPONSES,
+    API_GEMINI_GENERATE_CONTENT,
     API_MLFLOW_CHAT_COMPLETIONS,
     API_MLFLOW_RESPONSES,
     API_OPENAI_CHAT_COMPLETIONS,
@@ -27,7 +29,9 @@ from ucode.databricks import (
     ANTHROPIC_FAMILIES,
     ANTHROPIC_PROVIDER_TYPE,
     EVERY_API_PROVIDER_LISTING_TOOLS,
+    GEMINI_ENTERPRISE_PROVIDER_TYPE,
     bare_model_name,
+    build_pi_base_urls,
     build_tool_base_url,
     get_databricks_token,
     is_agent_model,
@@ -42,6 +46,7 @@ from ucode.ui import print_warning
 MESSAGES = "messages"
 RESPONSES = "responses"
 CHAT = "chat"
+GEMINI = "gemini"
 
 # Agents that take their provider models from this module.
 PROVIDER_MODELS_TOOLS = ("opencode", "kilo", "pi")
@@ -50,6 +55,14 @@ _API_TYPES = {
     MESSAGES: (API_ANTHROPIC_MESSAGES,),
     RESPONSES: (API_OPENAI_RESPONSES, API_CODEX_RESPONSES, API_MLFLOW_RESPONSES),
     CHAT: (API_OPENAI_CHAT_COMPLETIONS, API_MLFLOW_CHAT_COMPLETIONS),
+    GEMINI: (API_GEMINI_GENERATE_CONTENT,),
+}
+_CHAT_GROUPS = (MESSAGES, RESPONSES, CHAT)
+# The API groups each agent can call. Only Pi calls Gemini generateContent: OpenCode and Kilo keep
+# the groups they always had, so a generateContent model is still skipped for them.
+TOOL_API_GROUPS: dict[str, tuple[str, ...]] = {
+    **dict.fromkeys(("opencode", "kilo"), _CHAT_GROUPS),
+    "pi": (*_CHAT_GROUPS, GEMINI),
 }
 _O_SERIES_PATTERN = re.compile(r"^o\d")
 # The selector prefix of the providers ug writes, as in `databricks-openai/gpt-5.5`.
@@ -70,22 +83,35 @@ class ProviderModels:
     chat: tuple[str, ...]
     # The model to start on; always one of the above.
     start: str
-    # Keyed by `messages`, `responses` and `chat`. `messages` has no `/v1`.
+    # Keyed by `messages`, `responses`, `chat` and `gemini`. `messages` has no `/v1`.
     base_urls: dict[str, str]
     # Every request needs these, or the gateway looks for a Databricks model instead.
     headers: dict[str, str]
+    # Pi's Gemini models on generateContent; empty for every other agent.
+    gemini: tuple[str, ...] = ()
 
 
 def model_api(
-    model: str, declared: Iterable[str] = (), *, provider_type: str = ""
+    model: str,
+    declared: Iterable[str] = (),
+    *,
+    provider_type: str = "",
+    groups: Iterable[str] = _CHAT_GROUPS,
 ) -> tuple[str | None, str | None]:
-    """The API to call ``model`` on, or None and why it can't be used.
+    """The API to call ``model`` on, or None and why it can't be used. ``groups`` are the API
+    groups the agent can call.
 
     ``declared`` is the APIs the service lists for the model. Among those, the name decides, because
     a service can list an API its provider rejects for the model. When the service lists APIs that
     leave out the name's, or the name says nothing, one of the listed APIs is used."""
+    groups = tuple(groups)
+    # Only a Vertex service serves generateContent through the gateway's provider route.
+    if provider_type != GEMINI_ENTERPRISE_PROVIDER_TYPE:
+        groups = tuple(group for group in groups if group != GEMINI)
     declared = tuple(declared)
-    usable = [api for api, types in _API_TYPES.items() if set(types) & set(declared)]
+    usable = [
+        api for api, types in _API_TYPES.items() if api in groups and set(types) & set(declared)
+    ]
     name = bare_model_name(model)
     # A listing declares no APIs, and Bedrock names embedding models `embed`, as in
     # `cohere.embed-english-v3`.
@@ -93,8 +119,15 @@ def model_api(
         return None, "it isn't a chat model"
     if declared and not usable:
         return None, f"it isn't a chat model (it serves {', '.join(declared)})"
+    # A Vertex service serves its models only on generateContent, whatever their names say.
+    if (
+        provider_type == GEMINI_ENTERPRISE_PROVIDER_TYPE
+        and GEMINI in groups
+        and (not usable or GEMINI in usable)
+    ):
+        return GEMINI, None
     by_name = _api_by_name(name, provider_type)
-    if by_name is not None and (not usable or by_name in usable):
+    if by_name is not None and by_name in groups and (not usable or by_name in usable):
         return by_name, None
     for api in (CHAT, RESPONSES, MESSAGES):
         if api in usable:
@@ -234,11 +267,18 @@ def resolve_provider_models_by_api(
         default = None
 
     declared = service.get("target_api_types") or {}
-    by_api: dict[str, list[str]] = {MESSAGES: [], RESPONSES: [], CHAT: []}
+    # GEMINI comes last, so the start fallback below picks the same model it did before this group.
+    by_api: dict[str, list[str]] = {MESSAGES: [], RESPONSES: [], CHAT: [], GEMINI: []}
     skipped: dict[str, str] = {}
+    groups = TOOL_API_GROUPS.get(tool, _CHAT_GROUPS)
     # The listing can leave out models an allow-all service serves, so add the ones named here.
     for model in dict.fromkeys([*offered, *filter(None, (named, default))]):
-        api, reason = model_api(model, declared.get(model) or (), provider_type=provider_type)
+        api, reason = model_api(
+            model,
+            declared.get(model) or (),
+            provider_type=provider_type,
+            groups=groups,
+        )
         if api:
             by_api[api].append(model)
         else:
@@ -284,6 +324,9 @@ def resolve_provider_models_by_api(
             MESSAGES: build_tool_base_url("claude", workspace),
             RESPONSES: openai_url,
             CHAT: openai_url,
+            # Pi's google-generative-ai provider appends the model's path to this.
+            GEMINI: build_pi_base_urls(workspace)["gemini"],
         },
         headers={MODEL_PROVIDER_SERVICE_HEADER: service_name},
+        gemini=tuple(by_api[GEMINI]),
     )

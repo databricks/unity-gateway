@@ -9,9 +9,11 @@ from ucode.agents import model_sources, provider_models
 from ucode.agents.opencode_family import provider_model_selector
 from ucode.agents.provider_models import (
     CHAT,
+    GEMINI,
     MESSAGES,
     PROVIDER_MODELS_TOOLS,
     RESPONSES,
+    TOOL_API_GROUPS,
     model_api,
     resolve_provider_models_by_api,
 )
@@ -26,6 +28,7 @@ SERVICE = "main.default.models"
 CLAUDE = "us.anthropic.claude-sonnet-5-5"
 GPT = "us.openai.gpt-5.6-terra"
 DEEPSEEK = "deepseek.v3.2"
+VERTEX_GEMINI = "gemini-3.8-flash"
 
 
 @pytest.fixture
@@ -138,6 +141,7 @@ def test_groups_models_and_keeps_the_provider_ids(workspace):
         MESSAGES: f"{WS}/ai-gateway/anthropic",
         RESPONSES: f"{WS}/ai-gateway/openai/v1",
         CHAT: f"{WS}/ai-gateway/openai/v1",
+        GEMINI: f"{WS}/ai-gateway/gemini/v1beta",
     }
     assert models.headers == {"Databricks-Model-Provider-Service": SERVICE}
 
@@ -330,14 +334,83 @@ class TestUnusable:
         with pytest.raises(RuntimeError, match="has no models OpenCode can use"):
             resolve()
 
-    @pytest.mark.parametrize("tool", PROVIDER_MODELS_TOOLS)
-    def test_other_provider_types_and_subscriptions_are_refused(self, workspace, tool):
-        workspace(["gemini-3.8-flash"], provider_type="gemini_enterprise")
+    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
+    def test_a_vertex_service_is_refused_except_by_pi(self, workspace, tool):
+        workspace([VERTEX_GEMINI], provider_type="gemini_enterprise")
         with pytest.raises(RuntimeError, match=f"which {tool} can't route to"):
             resolve(tool=tool)
+
+    @pytest.mark.parametrize("tool", PROVIDER_MODELS_TOOLS)
+    def test_subscriptions_are_refused(self, workspace, tool):
         workspace(["claude-sonnet-5-5"], provider_type="anthropic", relayed=True)
         with pytest.raises(RuntimeError, match="relays a Claude subscription"):
             resolve(tool=tool)
+
+
+class TestGeminiGenerateContent:
+    """Gemini models are called on generateContent. Only Pi calls them, and only on a Vertex
+    service or a service that declares that API for the model."""
+
+    def test_pi_starts_on_a_vertex_services_gemini_models(self, workspace):
+        workspace(["gemini-4-neon", VERTEX_GEMINI], provider_type="gemini_enterprise")
+
+        models = resolve(tool="pi")
+
+        assert (models.messages, models.responses, models.chat) == ((), (), ())
+        assert models.gemini == ("gemini-4-neon", VERTEX_GEMINI)
+        assert models.start == "gemini-4-neon"
+        assert models.base_urls[GEMINI] == f"{WS}/ai-gateway/gemini/v1beta"
+        assert models.headers == {"Databricks-Model-Provider-Service": SERVICE}
+
+    def test_a_vertex_model_is_generate_content_whatever_its_name(self):
+        pi = TOOL_API_GROUPS["pi"]
+
+        assert model_api(VERTEX_GEMINI, provider_type="gemini_enterprise", groups=pi) == (
+            GEMINI,
+            None,
+        )
+        assert model_api("gemini-4-embedding", provider_type="gemini_enterprise", groups=pi) == (
+            None,
+            "it isn't a chat model",
+        )
+
+    @pytest.mark.parametrize(
+        ("tool", "provider_type", "api"),
+        [
+            ("pi", "gemini_enterprise", GEMINI),
+            ("pi", "custom", None),
+            ("pi", "amazon_bedrock", None),
+            ("opencode", "gemini_enterprise", None),
+            ("kilo", "gemini_enterprise", None),
+        ],
+    )
+    def test_a_declared_generate_content_api_is_only_for_pi_on_vertex(
+        self, tool, provider_type, api
+    ):
+        declared = ("gemini/v1/generateContent",)
+
+        got, reason = model_api(
+            "my-model", declared, provider_type=provider_type, groups=TOOL_API_GROUPS[tool]
+        )
+
+        assert got == api
+        if api is None:
+            assert reason == "it isn't a chat model (it serves gemini/v1/generateContent)"
+
+    def test_generate_content_on_another_provider_is_skipped(self, workspace):
+        warnings = workspace(
+            [VERTEX_GEMINI, DEEPSEEK],
+            provider_type="amazon_bedrock",
+            api_types={VERTEX_GEMINI: ("gemini/v1/generateContent",)},
+        )
+
+        pi_models = resolve(tool="pi")
+        opencode_models = resolve(tool="opencode")
+
+        # The gateway serves generateContent on its provider route only for a Vertex service.
+        assert pi_models.gemini == opencode_models.gemini == ()
+        assert pi_models.start == DEEPSEEK == opencode_models.start
+        assert any(VERTEX_GEMINI in warning for warning in warnings)
 
 
 def test_managed_list_limits_the_services_models(workspace):
