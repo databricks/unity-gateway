@@ -11,6 +11,7 @@ import pytest
 
 from ucode import databricks
 from ucode.agents import kilo, opencode
+from ucode.agents.provider_models import ProviderModels
 from ucode.workspace import activate
 
 WS = "https://example.databricks.com"
@@ -225,3 +226,121 @@ class TestTokenLimits:
         assert "limit" not in providers["databricks-google"]["models"]["glm-in-gemini"]
         oss = providers["databricks-oss"]["models"]["system.ai.glm-4-6-flash"]
         assert oss["limit"] == databricks.model_token_limits("system.ai.glm-4-6-flash")
+
+
+SERVICE_HEADER = {"Databricks-Model-Provider-Service": "main.default.models"}
+
+
+def _provider_models(**models) -> ProviderModels:
+    return ProviderModels(
+        **{
+            "service": "main.default.models",
+            "messages": ("us.anthropic.claude-sonnet-5-5",),
+            "responses": ("us.openai.gpt-5.6-terra",),
+            "chat": ("deepseek.v3.2",),
+            "start": "deepseek.v3.2",
+            "base_urls": {
+                "messages": f"{WS}/ai-gateway/anthropic",
+                "responses": f"{WS}/ai-gateway/openai/v1",
+                "chat": f"{WS}/ai-gateway/openai/v1",
+                "gemini": f"{WS}/ai-gateway/gemini/v1beta",
+            },
+            "headers": SERVICE_HEADER,
+            **models,
+        }
+    )
+
+
+@pytest.mark.parametrize(("agent", "product"), AGENTS)
+class TestProviderServiceOverlay:
+    def test_each_model_goes_to_the_api_its_provider_serves(self, agent, product, monkeypatch):
+        _pin_versions(monkeypatch, agent)
+
+        overlay, _ = agent.render_overlay(
+            "deepseek.v3.2", "tok", BASE_URLS, ALL_MODELS, provider_models=_provider_models()
+        )
+
+        assert overlay["model"] == "databricks-oss/deepseek.v3.2"
+        # Only the service's models are offered, none of the workspace's own.
+        assert {
+            pid: (entry["npm"], entry["options"]["baseURL"], list(entry["models"]))
+            for pid, entry in overlay["provider"].items()
+        } == {
+            "databricks-anthropic": (
+                "@ai-sdk/anthropic",
+                f"{WS}/ai-gateway/anthropic/v1",
+                ["us.anthropic.claude-sonnet-5-5"],
+            ),
+            "databricks-openai": (
+                "@ai-sdk/openai",
+                f"{WS}/ai-gateway/openai/v1",
+                ["us.openai.gpt-5.6-terra"],
+            ),
+            "databricks-oss": (
+                "@ai-sdk/openai-compatible",
+                f"{WS}/ai-gateway/openai/v1",
+                ["deepseek.v3.2"],
+            ),
+        }
+
+    def test_a_vertex_services_models_use_the_gemini_api(self, agent, product, monkeypatch):
+        _pin_versions(monkeypatch, agent)
+        models = _provider_models(
+            messages=(),
+            responses=(),
+            chat=(),
+            gemini=("gemini-3.8-flash",),
+            start="gemini-3.8-flash",
+        )
+
+        overlay, _ = agent.render_overlay("gemini-3.8-flash", "tok", {}, {}, provider_models=models)
+
+        assert overlay["model"] == "databricks-google/gemini-3.8-flash"
+        assert list(overlay["provider"]) == ["databricks-google"]
+        entry = overlay["provider"]["databricks-google"]
+        assert (entry["npm"], entry["options"]["baseURL"]) == (
+            "@ai-sdk/google",
+            f"{WS}/ai-gateway/gemini/v1beta",
+        )
+        assert SERVICE_HEADER.items() <= entry["options"]["headers"].items()
+        assert SERVICE_HEADER.items() <= entry["models"]["gemini-3.8-flash"]["headers"].items()
+
+    def test_a_services_models_get_no_databricks_token_limits(self, agent, product, monkeypatch):
+        _pin_versions(monkeypatch, agent)
+        # Databricks caps GLM's output on its own route; a provider's GLM isn't served there.
+        assert databricks.model_token_limits("zai.glm-5") is not None
+
+        overlay, _ = agent.render_overlay(
+            "zai.glm-5", "tok", {}, {}, provider_models=_provider_models(chat=("zai.glm-5",))
+        )
+
+        assert "limit" not in overlay["provider"]["databricks-oss"]["models"]["zai.glm-5"]
+
+    def test_every_request_names_the_service(self, agent, product, monkeypatch):
+        _pin_versions(monkeypatch, agent)
+
+        overlay, _ = agent.render_overlay(
+            "deepseek.v3.2", "tok", {}, {}, provider_models=_provider_models()
+        )
+
+        for entry in overlay["provider"].values():
+            assert SERVICE_HEADER.items() <= entry["options"]["headers"].items()
+            for model in entry["models"].values():
+                assert SERVICE_HEADER.items() <= model["headers"].items()
+                assert model["headers"]["User-Agent"] == _ua(product)
+
+    def test_shared_host_requests_carry_the_workspace_and_the_service(
+        self, agent, product, monkeypatch
+    ):
+        _pin_versions(monkeypatch, agent)
+        activate(SHARED, WSID)
+        models = _provider_models(
+            base_urls=dict.fromkeys(
+                ("messages", "responses", "chat", "gemini"), f"{SHARED}/ai-gateway/x"
+            )
+        )
+
+        overlay, _ = agent.render_overlay("deepseek.v3.2", "tok", {}, {}, provider_models=models)
+
+        for entry in overlay["provider"].values():
+            assert {**SELECTOR, **SERVICE_HEADER}.items() <= entry["options"]["headers"].items()

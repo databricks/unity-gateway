@@ -33,6 +33,7 @@ from ucode import custom_oauth, managed_files, metrics, tls
 from ucode.agents import (
     GEMINI_API_TOOLS,
     MODEL_LOCATION_TOOLS,
+    PROVIDER_MODELS_TOOLS,
     TOOL_ALIASES,
     TOOL_SPECS,
     LaunchOptions,
@@ -57,6 +58,7 @@ from ucode.agents import (
     resolve_gemini_provider_model,
     resolve_launch_model,
     resolve_provider_models,
+    resolve_provider_models_by_api,
     skip_agent_installs,
 )
 from ucode.agents import antigravity as antigravity_agent
@@ -69,6 +71,7 @@ from ucode.agents import (
 from ucode.agents.args import has_explicit_model_arg
 from ucode.agents.codex import revert_legacy_shared_config
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
+from ucode.agents.provider_models import provider_model_ids
 from ucode.cloud import app as cloud_app
 from ucode.cloud_probe import probe_json as cloud_probe_json
 from ucode.codex_config import (
@@ -1160,7 +1163,7 @@ def _configure_shared_workspace_states(
     return states
 
 
-_PROVIDER_TOOLS = ("claude", "codex", "gemini", AGENT_COPILOT)
+_PROVIDER_TOOLS = ("claude", "codex", "gemini", AGENT_COPILOT, *PROVIDER_MODELS_TOOLS)
 
 
 def _reject_unsupported_model_source(
@@ -1450,10 +1453,18 @@ def _setup_single_agent(
             state = resolve_state(managed, state, tool)
             if not managed_provider_service(managed, tool):
                 parent_schema = managed_unity_catalog_location(managed, tool)
-    elif apply_managed and tool in PROVIDER_BUCKET_TOOLS and managed is not None:
+    elif (
+        apply_managed
+        and managed is not None
+        and (
+            tool in PROVIDER_BUCKET_TOOLS
+            or (tool in PROVIDER_MODELS_TOOLS and managed_provider_service(managed, tool))
+        )
+    ):
         # Kilo and OpenCode's machine-wide allow-lists and provider buckets come from the resolved
         # managed state. Skipping this would hand the writer no list, and the write would withdraw
-        # the allow-list an earlier bare configure installed.
+        # the allow-list an earlier bare configure installed. Pi takes the admin's provider service
+        # from it.
         managed, live_expansions = _expand_managed_model_sources(managed, state, tool)
         state = resolve_state(managed, state, tool)
     _reject_managed_model_source(managed, model_location=model_location, provider=provider)
@@ -1580,12 +1591,11 @@ def _maybe_select_provider_service(tool: str, state: dict) -> dict:
     (``system.ai``), a Model Provider Service, or a custom Unity Catalog model location — and
     persist (or clear) the choice.
 
-    No-op for tools other than claude/codex/gemini/antigravity/copilot (the Gemini API agents have
-    no custom location). Falls
+    No-op for tools that support neither. Only ``MODEL_LOCATION_TOOLS`` have a custom location. Falls
     back to Databricks when no matching provider services are found or the listing fails and no
     custom location is offered.
     """
-    if tool not in ("claude", "codex", "gemini", "antigravity", "copilot"):
+    if tool not in (*_PROVIDER_TOOLS, "antigravity"):
         return state
     display = TOOL_SPECS[tool]["display"]
 
@@ -2214,8 +2224,14 @@ def _warn_unservable_managed_models(tool: str, unservable: list[str]) -> None:
 def _status_models(tool: str, state: dict) -> list[str]:
     """Return the effective model allow-list for one configured agent."""
     static_models = _model_values(state.get(f"{tool}_static_models"))
+    provider_service = get_provider_service(state, tool)
     if tool == "copilot":
         models = [model.id for model in copilot_agent.copilot_catalog(state)]
+    elif tool in PROVIDER_MODELS_TOOLS and provider_service:
+        # `*` stands for the whole service, whose models are known only at launch, so the status
+        # says the service defines them.
+        ids = provider_model_ids(static_models, provider_service)
+        models = [] if "*" in ids else ids
     elif tool in PROVIDER_BUCKET_TOOLS:
         # OpenCode and Kilo offer the provider buckets, which drop what no provider serves. The raw
         # static list can hold unexpanded wildcards and those models, so it is not what they show.
@@ -4629,22 +4645,33 @@ def _first_run_workspace(
 
 
 def _auto_configure_tool(
-    tool: str, custom_oauth: CustomOAuthConfig | None = None, provider: str | None = None
+    tool: str,
+    custom_oauth: CustomOAuthConfig | None = None,
+    provider: str | None = None,
+    requested_model: str | None = None,
 ) -> None:
     """Configure a tool for launch without sending a separate validation prompt.
 
     The real agent session follows immediately; explicit configure retains the
-    test-prompt validation.
+    test-prompt validation. ``requested_model`` is the launch's ``--model``, which a provider
+    service that can't list its models needs.
     """
     state = _first_run_workspace(tool, custom_oauth)
-    # A managed config rejects --provider later in the launch; resolving it here would replace that
-    # error with a lookup failure.
-    if provider is not None:
+    managed = None
+    if provider is not None or tool in PROVIDER_MODELS_TOOLS:
         managed, _ = _fetch_managed_config(state)
-        if managed is not None:
-            provider = None
+    if managed is not None:
+        # A managed config rejects --provider later in the launch; resolving it here would replace
+        # that error with a lookup failure.
+        provider = None
+        if tool in PROVIDER_MODELS_TOOLS and managed_provider_service(managed, tool):
+            # The launch uses the admin's provider service, which a workspace without Databricks
+            # models for the agent must also be configured with.
+            managed, _ = _expand_managed_model_sources(managed, state, tool)
+            state = resolve_state(managed, state, tool)
 
-    state = configure_single_tool(tool, state, provider=provider)
+    model_kwargs = {"requested_model": requested_model} if requested_model else {}
+    state = configure_single_tool(tool, state, provider=provider, **model_kwargs)
     _print_first_run_summary(tool, state, _provider_summary(tool, state))
 
 
@@ -5461,6 +5488,11 @@ def _launch_tool(
         forwarded_model = (
             explicit_model_arg_value(ctx.args) if tool in {"claude", "codex"} else None
         )
+        # Pi takes `--model` itself, so it is always in ctx.args. A forwarded `--model` wins, as it
+        # does when the agent starts.
+        requested_provider_model = (
+            (explicit_model_arg_value(ctx.args) or model) if tool in PROVIDER_MODELS_TOOLS else None
+        )
         # `--model` is exposed by the claude and gemini launch commands. Under a provider it selects
         # which of the service's targets/tiers to launch on, rather than being rejected — see the
         # provider branch below.
@@ -5536,7 +5568,14 @@ def _launch_tool(
             )
         else:
             if needs_auto_configure:
-                _auto_configure_tool(tool, provider=provider, **configure_kwargs)
+                # Kept out of `configure_kwargs`, which configure_shared_state also takes. A provider
+                # saved by `ug configure` needs the model too, not only one given with --provider.
+                model_kwargs = (
+                    {"requested_model": requested_provider_model}
+                    if requested_provider_model
+                    else {}
+                )
+                _auto_configure_tool(tool, provider=provider, **model_kwargs, **configure_kwargs)
             state = ensure_provider_state(tool)
         # Remembered before the fallback below collapses the two cases: a managed config may not
         # silently override a provider the user typed on the command line (it errors instead).
@@ -5829,6 +5868,7 @@ def _launch_tool(
         # Gemini is exempt: it validates the service and resolves its target in a single
         # lookup via resolve_gemini_provider_model (below), and uses no family model map.
         provider_models = None
+        models_by_api = None
         picker_catalog = None
         catalog_profile = state_cli_profile(state)
         relayed = False
@@ -5838,7 +5878,24 @@ def _launch_tool(
             else {}
         )
         if provider and tool not in GEMINI_API_TOOLS:
-            provider_models, error, relayed = resolve_provider_models(tool, state, provider)
+            if tool in PROVIDER_MODELS_TOOLS:
+                try:
+                    models_by_api = resolve_provider_models_by_api(
+                        tool,
+                        state,
+                        provider,
+                        requested_provider_model,
+                        managed_default=(
+                            managed_launch_model(managed or {}, recommendation, tool)
+                            if managed_provider
+                            else None
+                        ),
+                    )
+                    error = None
+                except RuntimeError as exc:
+                    error = str(exc)
+            else:
+                provider_models, error, relayed = resolve_provider_models(tool, state, provider)
             if error:
                 if managed is not None and provider == managed_provider_service(managed, tool):
                     # Clear error if the admin has Unity Catalog grants the developer doesn't.
@@ -6094,6 +6151,7 @@ def _launch_tool(
                 custom_model=None,
                 coding_agent_config_defaults=coding_agent_config_defaults,
                 parent_schema=parent_schema,
+                models_by_api=models_by_api,
             )
         if first_codex_launch:
             state["available_tools"] = list(set((state.get("available_tools") or []) + [tool]))
@@ -6194,6 +6252,12 @@ def _launch_tool(
                 launch_options,
                 codex_config_catalog=config_catalog,
                 codex_managed_hooks=codex_auth.managed_hooks,
+            )
+        elif models_by_api is not None:
+            launch_options = replace(
+                launch_options,
+                user_pinned_model=requested_provider_model,
+                provider_models=models_by_api,
             )
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
@@ -6682,6 +6746,15 @@ def gemini_cmd(
 )
 def opencode_cmd(
     ctx: typer.Context,
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            "--provider",
+            help="Route through a Unity Catalog Model Provider Service "
+            "(<catalog>.<schema>.<name>), offering only that service's models. "
+            "Pass before any `--` separator.",
+        ),
+    ] = None,
     model: Annotated[
         str | None,
         typer.Option(
@@ -6696,7 +6769,7 @@ def opencode_cmd(
 ) -> None:
     """Launch OpenCode via Databricks."""
     _enable_force_agent_config(ctx, force_agent_config)
-    _launch_tool("opencode", ctx, model=model, skip_preflight=skip_preflight)
+    _launch_tool("opencode", ctx, provider=provider, model=model, skip_preflight=skip_preflight)
 
 
 @app.command(
@@ -6706,6 +6779,15 @@ def opencode_cmd(
 )
 def kilo_cmd(
     ctx: typer.Context,
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            "--provider",
+            help="Route through a Unity Catalog Model Provider Service "
+            "(<catalog>.<schema>.<name>), offering only that service's models. "
+            "Pass before any `--` separator.",
+        ),
+    ] = None,
     model: Annotated[
         str | None,
         typer.Option(
@@ -6720,7 +6802,7 @@ def kilo_cmd(
 ) -> None:
     """Launch Kilo via Databricks."""
     _enable_force_agent_config(ctx, force_agent_config)
-    _launch_tool("kilo", ctx, model=model, skip_preflight=skip_preflight)
+    _launch_tool("kilo", ctx, provider=provider, model=model, skip_preflight=skip_preflight)
 
 
 @app.command(
@@ -6768,12 +6850,26 @@ def copilot_cmd(
 )
 def pi_cmd(
     ctx: typer.Context,
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            "--provider",
+            help="Route through a Unity Catalog Model Provider Service "
+            "(<catalog>.<schema>.<name>), offering only that service's models. Any other "
+            "value, such as databricks-openai, is Pi's own option and goes to Pi. "
+            "Pass before any `--` separator.",
+        ),
+    ] = None,
     skip_preflight: SkipPreflightOption = False,
     force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Launch Pi coding agent via Databricks."""
     _enable_force_agent_config(ctx, force_agent_config)
-    _launch_tool("pi", ctx, skip_preflight=skip_preflight)
+    if provider is not None and not is_valid_catalog_schema_name(provider):
+        # Pi has a `--provider` of its own, as in `databricks-openai`; such values still reach it.
+        ctx.args[:0] = ["--provider", provider]
+        provider = None
+    _launch_tool("pi", ctx, provider=provider, skip_preflight=skip_preflight)
 
 
 @app.command(

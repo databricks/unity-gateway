@@ -1,6 +1,9 @@
 {
+  "provider_api": "listed",
   "command": ["ug", "pi", "--mode", "json", "--print", "--model", "{model}", "{prompt}"],
   "env": {"PI_SKIP_VERSION_CHECK": "1", "PI_OFFLINE": "1"},
+  "forwards_ug_headers": true,
+  "not_offered": "Pi model '{model}' is not configured",
   "answers": [{"where": {"type": "message_end", "message.role": "assistant", "message.stopReason": "stop"}, "text": "message.content"}],
   "errors": [{"where": {"type": "message_end", "message.role": "assistant", "message.stopReason": "error"}, "text": "message.errorMessage"}, {"where": {"type": "message_end", "message.role": "assistant", "message.stopReason": "aborted"}, "text": "message.errorMessage"}],
   "direct_route": "pi",

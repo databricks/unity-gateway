@@ -809,3 +809,26 @@ test('repeated turns restore one entrypoint and preserve launch headers in both 
     }
   }
 });
+
+test('managed Claude restores Isaac launch attribution after a settings reload', async ($, on) => {
+  const header = 'Databricks-Ai-Gateway-Request-Tags: ';
+  const base = header + '{"source":"isaac-cli","org":"eng"}';
+  const extras = { isaac_launch_id: 'launch', source: 'isaac-omni', omnigent_origin: 'automation', omnigent_scheduled_task_id: 'task' };
+  const env = setup(on, {
+    ANTHROPIC_CUSTOM_HEADERS: base,
+    ISAAC_REQUEST_TAG_EXTRAS: JSON.stringify({ ...extras, org: 'other', service_tier: 'flex' }),
+  });
+  const { event, chunk, result } = turn(on);
+  await $.session.start(start);
+  const tags = () => JSON.parse(env.ANTHROPIC_CUSTOM_HEADERS!.slice(header.length));
+  expect(tags()).toEqual({ ...extras, org: 'eng' });
+  env.ANTHROPIC_CUSTOM_HEADERS = header + '{"source":"admin","isaac_launch_id":"existing"}';
+  await stepTurn($.turn.step(event), chunk, result);
+  expect(tags()).toEqual({ ...extras, source: 'admin', isaac_launch_id: 'existing' });
+});
+
+test('invalid launch tags cannot suppress entrypoint attribution or create headers', async ($, on) => {
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: `User-Agent: ${UG_AGENT}`, ISAAC_REQUEST_TAG_EXTRAS: '{' });
+  await $.session.start(start);
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(withEntrypoint(`User-Agent: ${UG_AGENT}`, true));
+});

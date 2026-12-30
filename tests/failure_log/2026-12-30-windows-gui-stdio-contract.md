@@ -44,4 +44,8 @@ counts/hashes/flags. Narrow fstat-boundary cases reproduce missing error propaga
 before the source fix. Existing binary/merged/status/closed assertions stay intact;
 mock call expectations add only explicit stdio. Linux checks do not establish a
 Windows after-pass, Desktop causality or native acceptance; actual Windows remains
-required.
+required. Run 52853083645 at `6f58519f` supplies that independent Windows after-pass:
+all 54 launcher cases passed, including direct controls, eight binary handoffs,
+four all-closed cases, 24 mixed-stream cases and six descriptor-query error cases.
+Desktop's unchanged setup-restart gate also opened. Native routing and saved
+settings assertions still failed, so this does not establish full acceptance.

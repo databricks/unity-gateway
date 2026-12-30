@@ -271,6 +271,56 @@ def matches(row: list[str], role: str, label: str | None) -> bool:
     return row[0] == role and label in (None, *row[1:])
 
 
+def ci_metadata() -> dict:
+    ci = {
+        key: os.environ.get(key, "")[:160] or None
+        for key in (
+            "GITHUB_RUN_ID",
+            "GITHUB_RUN_ATTEMPT",
+            "GITHUB_REPOSITORY",
+            "GITHUB_JOB",
+            "GITHUB_SHA",
+        )
+    }
+    ci["run_url"] = (
+        f"https://github.com/{ci['GITHUB_REPOSITORY']}/actions/runs/"
+        f"{ci['GITHUB_RUN_ID']}/attempts/{ci['GITHUB_RUN_ATTEMPT']}"
+        if all(ci[key] for key in ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+        else None
+    )
+    return ci
+
+
+def ax_diagnostics(result) -> dict:
+    """Only bounded metadata, never labels or arbitrary AX stderr."""
+    metadata = dict.fromkeys(
+        (
+            "ax_trusted",
+            "running_application",
+            "active",
+            "hidden",
+            "finished_launching",
+            "windowserver_windows",
+            "windowserver_onscreen_windows",
+        )
+    )
+    try:
+        if result is not None:
+            stderr = result.stderr or ""
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
+            for line in stderr.splitlines():
+                if line.startswith("AX diagnostics: ") and len(line) < 2048:
+                    raw = json.loads(line.removeprefix("AX diagnostics: "))
+                    for key in metadata:
+                        value = raw.get(key)
+                        if value is None or type(value) in (bool, int):
+                            metadata[key] = value
+    except (ValueError, AttributeError):
+        metadata["metadata_invalid"] = True
+    return metadata
+
+
 class MacApp:
     # The AX calls that failed in the last read_tree traversal, reported by the native client.
     ax_errors: list[str] = []
@@ -347,24 +397,7 @@ class MacApp:
                     **fields,
                 }
             )
-            ci = {
-                key: os.environ.get(key, "")[:160] or None
-                for key in (
-                    "GITHUB_RUN_ID",
-                    "GITHUB_RUN_ATTEMPT",
-                    "GITHUB_REPOSITORY",
-                    "GITHUB_JOB",
-                    "GITHUB_SHA",
-                )
-            }
-            ci["run_url"] = (
-                f"https://github.com/{ci['GITHUB_REPOSITORY']}/actions/runs/"
-                f"{ci['GITHUB_RUN_ID']}/attempts/{ci['GITHUB_RUN_ATTEMPT']}"
-                if all(
-                    ci[key] for key in ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
-                )
-                else None
-            )
+            ci = ci_metadata()
             self.session.record(
                 f"{self.name}-lifecycle.json",
                 {
@@ -382,31 +415,7 @@ class MacApp:
 
     def _observe_tree(self, started, result, tree, error_type) -> None:
         with suppress(Exception):
-            metadata = dict.fromkeys(
-                (
-                    "ax_trusted",
-                    "running_application",
-                    "active",
-                    "hidden",
-                    "finished_launching",
-                    "windowserver_windows",
-                    "windowserver_onscreen_windows",
-                )
-            )
-            try:
-                if result is not None:
-                    stderr = result.stderr or ""
-                    if isinstance(stderr, bytes):
-                        stderr = stderr.decode("utf-8", errors="replace")
-                    for line in stderr.splitlines():
-                        if line.startswith("AX diagnostics: ") and len(line) < 2048:
-                            raw = json.loads(line.removeprefix("AX diagnostics: "))
-                            for key in metadata:
-                                value = raw.get(key)
-                                if value is None or type(value) in (bool, int):
-                                    metadata[key] = value
-            except (ValueError, AttributeError):
-                metadata["metadata_invalid"] = True
+            metadata = ax_diagnostics(result)
             self._observe(
                 "tree",
                 duration_seconds=time.monotonic() - started,

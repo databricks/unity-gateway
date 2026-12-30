@@ -98,6 +98,25 @@ def test_launch_dispatches_invocation_options(monkeypatch):
     assert calls == [({"workspace": "ws"}, ["prompt"], options)]
 
 
+@pytest.mark.parametrize(
+    "tool", ["claude", "codex", "gemini", "opencode", "kilo", "copilot", "pi", "antigravity"]
+)
+def test_agent_dispatch_isolates_injected_summary_setting(monkeypatch, tool):
+    flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+    marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+    monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv(marker, "null")
+    seen = []
+    monkeypatch.setattr(
+        getattr(agents_mod, tool),
+        "launch",
+        lambda *_args, **_kwargs: seen.append((os.environ.get(flag), os.environ.get(marker))),
+    )
+    agents_mod.launch(tool, {}, [], options=LaunchOptions())
+    assert seen == ([("1", "null")] if tool == "claude" else [(None, None)])
+    assert os.environ[flag] == "1" and os.environ[marker] == "null"
+
+
 class TestInstallAiToolsForAgents:
     def _capture(self, monkeypatch, *, managed=None):
         captured = {}
@@ -574,6 +593,113 @@ class TestResolveProviderModels:
         assert models == {"sonnet": "team-claude-sonnet-5-5"}
         assert relayed is False
 
+    @pytest.mark.parametrize("provider_type", ["openai", "azure_openai"])
+    def test_translated_provider_pins_only_what_the_gateway_serves_on_messages(
+        self, monkeypatch, provider_type
+    ):
+        service = {
+            "provider_type": provider_type,
+            "targets": ["gpt-5-nano", "gpt-5.4", "text-embedding-3-small"],
+            "target_api_types": {
+                "gpt-5-nano": ("openai/v1/chat/completions", "openai/v1/responses"),
+                "gpt-5.4": ("openai/v1/responses",),
+                "text-embedding-3-small": ("openai/v1/embeddings",),
+            },
+        }
+        self._patch(monkeypatch, service, None)
+        # Stands in for the gateway's Anthropic listing, which applies its model catalog.
+        listings = []
+        monkeypatch.setattr(
+            db_mod,
+            "messages_translated_served_models",
+            lambda w, tok, name, **kw: listings.append(name) or (["gpt-5.4"], None),
+        )
+
+        models, error, relayed = agents_mod.resolve_provider_models(
+            "claude", self._STATE, "main.a.gpt"
+        )
+
+        assert (models, error, relayed) == ({"default": "gpt-5.4"}, None, False)
+        assert listings == ["main.a.gpt"]
+
+    @pytest.mark.parametrize(
+        ("service", "listing", "message"),
+        [
+            (
+                {
+                    "provider_type": "openai",
+                    "targets": ["gpt-5.4"],
+                    "target_api_types": {"gpt-5.4": ("openai/v1/responses",)},
+                },
+                ([], None),
+                "The gateway doesn't serve Claude Code any model of 'main.a.gpt' yet. Pick another "
+                "provider, or ask an admin to approve one of its models in the gateway's model "
+                "catalog.",
+            ),
+            (
+                {"provider_type": "azure_openai", "targets": [], "allow_all_targets": True},
+                ([], None),
+                "The gateway doesn't serve Claude Code any model of 'main.a.gpt' yet. Pick another "
+                "provider, or ask an admin to approve one of its models in the gateway's model "
+                "catalog.",
+            ),
+        ],
+    )
+    def test_translated_provider_the_gateway_serves_nothing_from_is_refused(
+        self, monkeypatch, service, listing, message
+    ):
+        self._patch(monkeypatch, service, None)
+        # Stands in for the gateway's Anthropic listing, which applies its model catalog.
+        monkeypatch.setattr(db_mod, "messages_translated_served_models", lambda *a, **kw: listing)
+
+        models, error, relayed = agents_mod.resolve_provider_models(
+            "claude", self._STATE, "main.a.gpt"
+        )
+
+        assert (models, error, relayed) == (None, message, False)
+
+    @pytest.mark.parametrize(
+        ("service", "expected"),
+        [
+            (
+                {
+                    "provider_type": "openai",
+                    "targets": ["gpt-5.4"],
+                    "target_api_types": {"gpt-5.4": ("openai/v1/responses",)},
+                },
+                {"default": "gpt-5.4"},
+            ),
+            # Nothing declared to pin, so Claude Code launches unpinned.
+            ({"provider_type": "openai", "targets": [], "allow_all_targets": True}, None),
+        ],
+    )
+    def test_translated_provider_launches_with_a_warning_when_the_listing_fails(
+        self, monkeypatch, capsys, service, expected
+    ):
+        self._patch(monkeypatch, service, None)
+        # Stands in for the gateway's Anthropic listing, which applies its model catalog.
+        monkeypatch.setattr(
+            db_mod, "messages_translated_served_models", lambda *a, **kw: ([], "HTTP 503")
+        )
+
+        models, error, _ = agents_mod.resolve_provider_models("claude", self._STATE, "main.a.gpt")
+
+        assert (models, error) == (expected, None)
+        warning = " ".join(capsys.readouterr().out.split())
+        assert "'main.a.gpt'" in warning and "HTTP 503" in warning
+
+    def test_translated_provider_with_all_targets_pins_a_served_model(self, monkeypatch):
+        service = {"provider_type": "azure_openai", "targets": [], "allow_all_targets": True}
+        self._patch(monkeypatch, service, None)
+        # Stands in for the gateway's Anthropic listing, which applies its model catalog.
+        monkeypatch.setattr(
+            db_mod, "messages_translated_served_models", lambda *a, **kw: (["gpt-5-nano"], None)
+        )
+
+        models, error, _ = agents_mod.resolve_provider_models("claude", self._STATE, "main.a.gpt")
+
+        assert (models, error) == ({"default": "gpt-5-nano"}, None)
+
     def test_invalid_provider_returns_error(self, monkeypatch):
         self._patch(monkeypatch, None, "boom")
         models, error, relayed = agents_mod.resolve_provider_models(
@@ -661,6 +787,84 @@ class TestResolveProviderModels:
             "auth token --host https://ws.example.databricks.com "
             f"--profile {CUSTOM_OAUTH_PROFILE} --output json"
         ]
+
+
+class TestAntigravityProviderModel:
+    _STATE = {"workspace": "https://ws.databricks.com", "profile": None}
+    _SERVICE = {
+        "name": "c.s.bedrock",
+        "provider_type": "amazon_bedrock",
+        "targets": ["us.anthropic.claude-sonnet-4-6", "openai.gpt-oss-120b-1:0"],
+        "target_api_types": {
+            "us.anthropic.claude-sonnet-4-6": ("anthropic/v1/messages",),
+            "openai.gpt-oss-120b-1:0": ("openai/v1/chat/completions",),
+        },
+    }
+
+    def _resolve(self, explicit=None, service=None, state=None):
+        return agents_mod.resolve_gemini_provider_model(
+            state or self._STATE,
+            "c.s.bedrock",
+            explicit,
+            service=service or self._SERVICE,
+            tool="antigravity",
+            pick_newest=True,
+        )
+
+    def test_picks_a_chat_model(self):
+        assert self._resolve() == ("openai.gpt-oss-120b-1:0", None)
+
+    def test_refuses_a_model_served_only_on_another_api(self):
+        model, error = self._resolve("us.anthropic.claude-sonnet-4-6")
+
+        assert model is None
+        assert error.startswith(
+            "Antigravity model 'us.anthropic.claude-sonnet-4-6' is not configured"
+        )
+
+    def test_refuses_a_service_with_no_chat_model(self):
+        service = {**self._SERVICE, "targets": ["us.anthropic.claude-sonnet-4-6"]}
+
+        model, error = self._resolve(service=service)
+
+        assert model is None
+        assert "has no models Antigravity CLI can use" in error
+
+    def test_skips_a_persisted_model_it_cant_use(self):
+        state = {**self._STATE, "antigravity_provider_model": "us.anthropic.claude-sonnet-4-6"}
+
+        assert self._resolve(state=state) == ("openai.gpt-oss-120b-1:0", None)
+
+    def test_allow_all_refuses_an_explicit_model_served_on_another_api(self):
+        service = {**self._SERVICE, "allow_all_targets": True}
+
+        model, error = self._resolve("us.anthropic.claude-sonnet-4-6", service=service)
+
+        assert model is None
+        assert error.startswith(
+            "Antigravity model 'us.anthropic.claude-sonnet-4-6' is not configured"
+        )
+
+    def test_allow_all_with_no_usable_target_still_takes_an_explicit_chat_model(self):
+        service = {
+            **self._SERVICE,
+            "targets": ["us.anthropic.claude-sonnet-4-6"],
+            "allow_all_targets": True,
+        }
+
+        assert self._resolve("openai.gpt-oss-20b-1:0", service=service) == (
+            "openai.gpt-oss-20b-1:0",
+            None,
+        )
+
+    def test_gemini_enterprise_keeps_every_target(self):
+        service = {
+            "name": "c.s.g",
+            "provider_type": "gemini_enterprise",
+            "targets": ["gemini-3.5-flash", "gemini-3.8-flash"],
+        }
+
+        assert self._resolve(service=service) == ("gemini-3.8-flash", None)
 
 
 class TestConfigureOneGeminiProvider:

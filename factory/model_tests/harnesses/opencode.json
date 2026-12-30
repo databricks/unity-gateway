@@ -1,4 +1,6 @@
 {
+  "provider_api": "listed",
+  "forwards_ug_headers": true,
   "command": ["ug", "opencode", "--model", "{model}", "run", "--auto", "--format", "json", "{prompt}"],
   "env": {"OPENCODE_DISABLE_AUTOUPDATE": "1"},
   "home_files": {

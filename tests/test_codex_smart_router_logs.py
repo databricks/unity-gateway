@@ -10,7 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli
-from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode.constants import SMART_ROUTER_USAGE_BASE_URL_ENV_VAR, SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import feedback, routing, session_env, session_log
 from ucode.smart_routing.codex_smart_router import TOOL_SPEC, CodexSmartRouter
 
@@ -20,6 +20,7 @@ OTHER = "00000000-0000-4000-8000-000000000002"
 
 @pytest.fixture
 def router(tmp_path, monkeypatch):
+    monkeypatch.delenv(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR, raising=False)
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
     monkeypatch.setattr(session_log.time, "time", lambda: 1_000_000_000)
     controls = tmp_path / "controls.json"

@@ -32,6 +32,9 @@ independent topmost forms must not compete for the same keyboard during these ch
 Native Windows and PowerShell are unavailable locally. Keep their prerequisite
 failures and existing native-only platform convention honest; source/collection
 and other local checks are not Windows before/after proof. The approved live
-failure and source mismatch justify this repair; native WPF and full second-chat
-after-verification remain required. Cleanup instrumentation and its README
+failure and source mismatch justify this repair. Windows run 52853083645 at
+`6f58519f` passed all five native WPF typing cases and completed second-chat and
+Back/Forward status receipts through the final settings assertion. Both settings
+checks and task-aware routing still failed; this verifies UI recovery only.
+Cleanup instrumentation and its README
 paragraph, product, workflow, readiness and all journey assertions are preserved.

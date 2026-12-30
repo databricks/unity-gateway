@@ -14,8 +14,13 @@ on its Responses route. The chat provider is only for a model named with
 `--model` that has no Responses route.
 
 Pi refuses a plain model name that isn't registered, so a live model named with
-`--model` is added for that launch (`_named_model_provider`). The picker otherwise
-keeps one Claude model per family.
+`--model` is added for that launch (`_named_model_provider`). A `system.ai` model ug
+won't serve is refused before Pi starts. The picker otherwise keeps one Claude model
+per family.
+
+A Model Provider Service launch (`--provider`) registers only that service's models,
+in the same providers but on its own URLs and with its routing header: the gateway
+refuses `/ai-gateway/mlflow/v1` for these services.
 
 Per-provider `compat` flags work around fields the gateway translators reject:
 
@@ -36,16 +41,20 @@ already uses). A token still reaches the process environment: `launch` exports
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
 import shlex
 import signal
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ucode import metrics
 from ucode.config_io import (
     APP_DIR,
     ToolSpec,
+    atomic_write_text,
     backup_existing_file,
     deep_merge_dict,
     prepare_revert,
@@ -72,16 +81,22 @@ from ucode.databricks import (
     is_agent_model,
     list_model_service_entries,
     model_token_limits,
+    older_claude_models,
 )
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ug_headers import ug_headers
 from ucode.ui import print_warning_err, spinner
 from ucode.workspace import workspace_headers
 
-from .args import LaunchOptions, explicit_model_arg_value
+from .args import LaunchOptions, explicit_model_arg_value, with_model_arg
 from .opencode_family import parse_version
+from .provider_models import GEMINI, PI_THINKING_SUFFIX
 from .request_tags import request_tags_header_value
+
+if TYPE_CHECKING:
+    from .provider_models import ProviderModels
 
 PI_UCODE_HOME = APP_DIR / "pi-home"
 PI_CONFIG_DIR = PI_UCODE_HOME / ".pi" / "agent"
@@ -89,6 +104,7 @@ PI_CONFIG_PATH = PI_CONFIG_DIR / "models.json"
 PI_SETTINGS_PATH = PI_CONFIG_DIR / "settings.json"
 PI_BACKUP_PATH = APP_DIR / "pi-models.backup.json"
 PI_SETTINGS_BACKUP_PATH = APP_DIR / "pi-settings.backup.json"
+PI_LAUNCH_HEADERS_EXTENSION_PATH = PI_UCODE_HOME / "ug-launch-headers.js"
 
 # The first release published as SPEC["package"]. Older ones came from LEGACY_PACKAGE, whose `pi`
 # command makes npm refuse to install the new package until it is removed. They still work with ug,
@@ -121,6 +137,39 @@ _CHAT_API_TYPES = _RESPONSES_API_TYPES | {
     API_MLFLOW_CHAT_COMPLETIONS,
 }
 
+# A launch's `ug --header` / UG_HEADERS reach Pi through an extension loaded for that launch only,
+# which reads them from LAUNCH_HEADERS_ENV. Nothing goes in models.json: every launch rewrites it and
+# a running Pi reloads it, so another session would gain or lose them. The extension sets each value
+# as is, which Pi would otherwise read as a shell command after a leading `!` or expand at `$`.
+LAUNCH_HEADERS_ENV = "UG_PI_LAUNCH_HEADERS"
+# Pi's `before_provider_headers` extension event. The model-compat runner reads it too.
+UG_HEADERS_VERSION = (0, 80, 4)
+# The event sees only the headers. Every ug provider sends ug's `ucode/` User-Agent, so a request
+# without it goes to one of your own providers and is left alone.
+_LAUNCH_HEADERS_EXTENSION = """\
+// Written by ug. Adds a ug launch's `ug --header` / UG_HEADERS headers to ug's own model requests.
+const launchHeaders = JSON.parse(process.env.LAUNCH_HEADERS_ENV || "{}");
+
+export default function (pi) {
+  pi.on("before_provider_headers", (event) => {
+    const names = Object.keys(event.headers);
+    const userAgent = names.find((name) => name.toLowerCase() === "user-agent");
+    if (!String(event.headers[userAgent] ?? "").startsWith("ucode/")) return;
+    const present = new Set(names.map((name) => name.toLowerCase()));
+    for (const [name, value] of Object.entries(launchHeaders)) {
+      if (!present.has(name.toLowerCase())) event.headers[name] = value;
+    }
+  });
+}
+""".replace("LAUNCH_HEADERS_ENV", LAUNCH_HEADERS_ENV)
+# Pi takes these as its first argument and sends no model request for them.
+_PI_SUBCOMMANDS = frozenset(
+    {"auth", "config", "install", "list", "mcp", "remove", "uninstall", "update"}
+)
+
+# The oldest Claude version Pi's model picker lists. `--model` accepts older ones by name.
+_OLDEST_LISTED_CLAUDE_VERSION = (4, 5)
+
 # Old provider names earlier ucode versions wrote; cleaned up on each write so
 # users don't end up with stale entries pointing at routes that 400.
 LEGACY_PROVIDER_NAMES = ("databricks-anthropic", "databricks-codex", "databricks-oss")
@@ -143,6 +192,7 @@ def _resolve_model_selector(
     claude_models: dict[str, str],
     codex_models: list[str],
     gemini_models: list[str],
+    chat_models: list[str] | None = None,
 ) -> str:
     """Return a Pi model selector in `<provider>/<model>` form when possible."""
     for name in PROVIDER_NAMES:
@@ -154,6 +204,8 @@ def _resolve_model_selector(
         return f"databricks-openai/{model}"
     if model in gemini_models:
         return f"databricks-gemini/{model}"
+    if model in (chat_models or []):
+        return f"databricks-chat/{model}"
     return model
 
 
@@ -163,12 +215,20 @@ def model_selector(model: str) -> str:
     return _resolve_model_selector(model, *families) if families else model
 
 
-def _model_entry(model: str) -> dict:
-    """A `models.json` entry, with the limits ug knows: Pi asks for 16,384 output tokens otherwise."""
+# Pi asks for 16,384 output tokens when an entry sets no `maxTokens`. The gateway rejects that for
+# the workspace's open chat models (8,192 for Gemma 3 and Llama, 10,000 for Qwen3 Next), and the
+# listing gives no cap, so a chat model ug has no limits for asks for the smallest of them.
+_SYSTEM_AI_CHAT_OUTPUT_TOKENS = 8192
+
+
+def _model_entry(model: str, *, output_fallback: int | None = None) -> dict:
+    """A `models.json` entry with the limits ug knows, else ``output_fallback`` output tokens."""
     limits = model_token_limits(model)
-    if limits is None:
-        return {"id": model}
-    return {"id": model, "contextWindow": limits["context"], "maxTokens": limits["output"]}
+    if limits is not None:
+        return {"id": model, "contextWindow": limits["context"], "maxTokens": limits["output"]}
+    if output_fallback is not None:
+        return {"id": model, "maxTokens": output_fallback}
+    return {"id": model}
 
 
 def render_overlay(
@@ -179,11 +239,15 @@ def render_overlay(
     codex_models: list[str],
     gemini_models: list[str],
     chat_models: list[str] | None = None,
+    extra_headers: dict[str, str] | None = None,
+    chat_output_fallback: int | None = None,
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for Pi's private agent config.
 
     ``api_key`` is a pi config value, not necessarily a literal bearer: see
-    ``build_pi_api_key`` for the `!command` form every provider gets."""
+    ``build_pi_api_key`` for the `!command` form every provider gets.
+    ``extra_headers`` go on every provider. ``chat_output_fallback`` bounds the output of a chat
+    model ug knows no limits for."""
     providers: dict = {}
     keys: list[list[str]] = [["model"]]
     # Pi expands header values that match an env var name. Our UA contains
@@ -197,8 +261,9 @@ def render_overlay(
     gateway_url = next(iter(pi_base_urls.values()), None)
     if gateway_url:
         ua_headers.update(workspace_headers(gateway_url))
+    ua_headers.update(extra_headers or {})
 
-    claude_ids = sorted(set(claude_models.values()))
+    claude_ids = list(dict.fromkeys(claude_models.values()))
     if claude_ids:
         providers["databricks-claude"] = {
             "baseUrl": pi_base_urls["claude"],
@@ -241,7 +306,7 @@ def render_overlay(
             "authHeader": True,
             "compat": {"supportsStore": False},
             "headers": ua_headers,
-            "models": [_model_entry(m) for m in chat_models],
+            "models": [_model_entry(m, output_fallback=chat_output_fallback) for m in chat_models],
         }
         keys.append(["providers", "databricks-chat"])
     overlay: dict = {
@@ -274,23 +339,40 @@ def build_pi_api_key(state: dict) -> str:
     return "!" + shlex.join(argv)
 
 
+def _not_configured(model: str, reason: str) -> RuntimeError:
+    # The model-compat runner matches these first words to report the model as not supported.
+    return RuntimeError(
+        f"Pi model '{model}' is not configured: {reason}. "
+        "Run `ug pi --list-models` to see the models ug configures."
+    )
+
+
 def _named_model_provider(model: str, workspace: str, token: str) -> str | None:
-    """The provider for a live model Pi doesn't list, or None if it isn't live or can't chat."""
-    if not is_agent_model(model):
-        return None
+    """The provider for a live model Pi doesn't list, or None if ug didn't find it.
+
+    Raises when ug knows it doesn't serve the model: Pi would only fail to find it. A model missing
+    from the listing isn't refused, because a listing can end early on a failed page."""
     entries = cached_model_service_entries(workspace, token)
     if entries is None:
+        if not is_agent_model(model):
+            # Refused below anyway, so the listing isn't fetched just for that.
+            raise _not_configured(model, "it isn't a chat model")
         # A launch that skipped discovery, as `--skip-preflight` does, has no listing yet.
         with spinner(f"Looking up {model}..."):
             entries, reason = list_model_service_entries(workspace, token)
         if reason:
             print_warning_err(f"Couldn't check whether {model} is available: {reason}")
     entry = next((entry for entry in entries if entry.id == model), None)
+    # Every Pi request offers tools, so the gateway's own report decides first.
+    if entry is not None and entry.tool_calling is False:
+        raise _not_configured(model, "the gateway says it can't call tools, which Pi needs")
+    if not is_agent_model(model):
+        raise _not_configured(model, "it isn't a chat model")
     if entry is None:
         return None
     # A model that lists only other APIs, such as embeddings, can't chat. One that lists none might.
     if entry.api_types and _CHAT_API_TYPES.isdisjoint(entry.api_types):
-        return None
+        raise _not_configured(model, "it offers no chat API")
     family = classify_model_family(model)
     if family in ANTHROPIC_FAMILIES:
         return "claude"
@@ -343,17 +425,45 @@ def prepare_config_revert() -> None:
         )
 
 
-def write_tool_config(
-    state: dict,
-    model: str,
-    token: str | None = None,
-    *,
-    named_model: str | None = None,
-) -> tuple[dict, str]:
-    """Write Pi's config for a launch on ``model``. ``named_model`` is the user's own ``--model``."""
-    backup_existing_file(PI_CONFIG_PATH, PI_BACKUP_PATH, has_ug_entries=_has_ug_entries)
-    if token is None:
-        token = get_databricks_token(state["workspace"], state_cli_profile(state))
+def _provider_service_selector(provider_models: ProviderModels) -> str:
+    """The ``<provider>/<model>`` name of the service's start model.
+
+    Pi has built-in providers that list some of the same ids, so a plain id could pick theirs."""
+    return _resolve_model_selector(
+        provider_models.start,
+        {model: model for model in provider_models.messages},
+        list(provider_models.responses),
+        list(provider_models.gemini),
+        list(provider_models.chat),
+    )
+
+
+def _provider_service_overlay(
+    state: dict, provider_models: ProviderModels
+) -> tuple[dict, list[list[str]]]:
+    """Pi's config for a Model Provider Service: its models only, none of the workspace's."""
+    urls = provider_models.base_urls
+    return render_overlay(
+        _provider_service_selector(provider_models),
+        build_pi_api_key(state),
+        {
+            "claude": urls["messages"],
+            "openai": urls["responses"],
+            "gemini": urls[GEMINI],
+            "chat": urls["chat"],
+        },
+        {model: model for model in provider_models.messages},
+        list(provider_models.responses),
+        list(provider_models.gemini),
+        list(provider_models.chat),
+        extra_headers=provider_models.headers,
+    )
+
+
+def _workspace_overlay(
+    state: dict, model: str, token: str, named_model: str | None
+) -> tuple[dict, list[list[str]]]:
+    """Pi's config for the workspace's own models, or its admin's list."""
     pi_base_urls = state.get("base_urls", {}).get("pi") or build_pi_base_urls(state["workspace"])
     managed_families = _managed_model_families(state)
     claude_models, codex_models, gemini_models = managed_families or (
@@ -361,13 +471,30 @@ def write_tool_config(
         [*(state.get("codex_models") or []), *(state.get("oss_models") or [])],
         state.get("gemini_models") or [],
     )
+    if claude_models and managed_families is None:
+        # `--skip-preflight` fetches no listing, so it adds none rather than slow the launch down.
+        live = cached_model_service_entries(state["workspace"], token) or []
+        older = older_claude_models(
+            claude_models.values(),
+            [entry.id for entry in live],
+            oldest=_OLDEST_LISTED_CLAUDE_VERSION,
+        )
+        claude_models = {**claude_models, **dict(zip(older, older, strict=True))}
     chat_models: list[str] = []
     # Pi accepts a thinking level after the model, as in `model:high`.
     named = re.sub(r":[a-z]+$", "", named_model or "")
     listed = {*claude_models.values(), *codex_models, *gemini_models}
     # An admin's list is the whole choice, so naming another model doesn't add it. A list Pi can't
     # serve doesn't apply: Pi offers the discovered models, and any other live one by name.
-    if named.startswith("system.ai.") and named not in listed and managed_families is None:
+    if named.startswith("system.ai.") and named not in listed:
+        if managed_families is not None:
+            on_list = named in (state.get("pi_models") or [])
+            raise _not_configured(
+                named,
+                "ug can't give Pi that model from your admin's Pi model list"
+                if on_list
+                else "your admin's Pi model list doesn't include it",
+            )
         provider = _named_model_provider(named, state["workspace"], token)
         if provider == "claude":
             claude_models = {**claude_models, named: named}
@@ -377,7 +504,7 @@ def write_tool_config(
             gemini_models = [*gemini_models, named]
         elif provider == "chat":
             chat_models = [named]
-    overlay, managed_keys = render_overlay(
+    return render_overlay(
         model,
         build_pi_api_key(state),
         pi_base_urls,
@@ -385,7 +512,29 @@ def write_tool_config(
         codex_models,
         gemini_models,
         chat_models,
+        chat_output_fallback=_SYSTEM_AI_CHAT_OUTPUT_TOKENS,
     )
+
+
+def write_tool_config(
+    state: dict,
+    model: str,
+    token: str | None = None,
+    *,
+    named_model: str | None = None,
+    provider_models: ProviderModels | None = None,
+) -> tuple[dict, str]:
+    """Write Pi's config for a launch on ``model``. ``named_model`` is the user's own ``--model``.
+
+    With ``provider_models``, the config holds only that Model Provider Service's models and starts
+    on its ``start`` model instead."""
+    backup_existing_file(PI_CONFIG_PATH, PI_BACKUP_PATH, has_ug_entries=_has_ug_entries)
+    if token is None:
+        token = get_databricks_token(state["workspace"], state_cli_profile(state))
+    if provider_models is not None:
+        overlay, managed_keys = _provider_service_overlay(state, provider_models)
+    else:
+        overlay, managed_keys = _workspace_overlay(state, model, token, named_model)
     existing = read_jsonc_safe(PI_CONFIG_PATH)
     providers = existing.get("providers")
     if isinstance(providers, dict):
@@ -465,12 +614,74 @@ def default_model(state: dict) -> str | None:
     return next(iter([*claude_models.values(), *(state.get("oss_models") or [])]), None)
 
 
-def _configure_launch(state: dict, named_model: str | None = None) -> str:
-    model = default_model(state)
+def _configure_launch(
+    state: dict,
+    named_model: str | None = None,
+    provider_models: ProviderModels | None = None,
+) -> str:
+    model = provider_models.start if provider_models else default_model(state)
     if not model:
         raise RuntimeError("No Pi model is available on this workspace.")
-    _, token = write_tool_config(state, model, named_model=named_model)
+    _, token = write_tool_config(
+        state, model, named_model=named_model, provider_models=provider_models
+    )
     return token
+
+
+def _select_provider_service_model(
+    tool_args: list[str], provider_models: ProviderModels
+) -> list[str]:
+    """``tool_args`` with ``--model`` naming the service's model by its full selector."""
+    selector = _provider_service_selector(provider_models)
+
+    def full_name(value: str) -> str:
+        # Pi takes a thinking level after the model, as in `opus:high`; ids can end in one too.
+        if value.endswith(provider_models.start):
+            return selector
+        level = PI_THINKING_SUFFIX.search(value)
+        return selector + level.group() if level else selector
+
+    model = explicit_model_arg_value(tool_args)
+    return tool_args if model is None else with_model_arg(tool_args, full_name(model))
+
+
+@dataclass(frozen=True)
+class LaunchHeaders:
+    """What loads this launch's headers into Pi: its extension's arguments and their values."""
+
+    args: tuple[str, ...] = ()
+    env: dict[str, str] = field(default_factory=dict)
+
+
+def _launch_headers(tool_args: list[str]) -> LaunchHeaders:
+    headers = ug_headers()
+    if not headers or (tool_args and tool_args[0] in _PI_SUBCOMMANDS):
+        return LaunchHeaders()
+    installed = agent_version(SPEC["binary"])
+    parsed = parse_version(installed)
+    if parsed is None or parsed < UG_HEADERS_VERSION:
+        which = f"Pi {installed}" if parsed else "Pi, whose version ug couldn't read,"
+        print_warning_err(
+            f"{which} won't send your `ug --header` / UG_HEADERS headers: "
+            "that needs Pi 0.80.4 or later."
+        )
+        return LaunchHeaders()
+    write_launch_headers_extension()
+    return LaunchHeaders(
+        args=("--extension", str(PI_LAUNCH_HEADERS_EXTENSION_PATH)),
+        env={LAUNCH_HEADERS_ENV: json.dumps(headers)},
+    )
+
+
+def write_launch_headers_extension() -> None:
+    path = PI_LAUNCH_HEADERS_EXTENSION_PATH
+    try:
+        if path.read_text(encoding="utf-8") == _LAUNCH_HEADERS_EXTENSION:
+            return
+    except OSError:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    # Atomic: a concurrent launch may be loading it.
+    atomic_write_text(path, _LAUNCH_HEADERS_EXTENSION)
 
 
 def build_runtime_env(token: str) -> dict[str, str]:
@@ -484,11 +695,15 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     """Launch Pi; it re-resolves its apiKey command per request, so no refresher."""
     if warning := outdated_version_warning():
         print_warning_err(warning)  # Pi's own output owns stdout in print and JSON modes.
-    token = _configure_launch(state, explicit_model_arg_value(tool_args))
-    env = build_runtime_env(token)
+    provider_models = options.provider_models
+    launch_headers = _launch_headers(tool_args)
+    token = _configure_launch(state, explicit_model_arg_value(tool_args), provider_models)
+    if provider_models:
+        tool_args = _select_provider_service_model(tool_args, provider_models)
+    env = {**build_runtime_env(token), **launch_headers.env}
 
     metrics.agent_handoff()
-    proc = subprocess_cross_os.popen([SPEC["binary"], *tool_args], env=env)
+    proc = subprocess_cross_os.popen([SPEC["binary"], *launch_headers.args, *tool_args], env=env)
     try:
         returncode = proc.wait()
     except KeyboardInterrupt:

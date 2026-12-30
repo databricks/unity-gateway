@@ -16,7 +16,9 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
+from ucode import jsonc
 from ucode.config_io import (
     apply_json_mcp_diff,
     backup_existing_file,
@@ -27,10 +29,19 @@ from ucode.config_io import (
 )
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.custom_oauth import state_cli_profile
-from ucode.databricks import bare_model_name, build_auth_token_argv, is_mcp_proxy_argv
+from ucode.databricks import (
+    bare_model_name,
+    build_auth_token_argv,
+    is_mcp_proxy_argv,
+    older_claude_models,
+)
 from ucode.state import mark_tool_managed
+from ucode.ug_headers import ug_headers
+from ucode.ui import print_warning_err
 from ucode.workspace import workspace_headers
 
+from .args import LaunchOptions, explicit_model_arg_value, with_model_arg
+from .provider_models import CHAT, GEMINI, MESSAGES, RESPONSES, ProviderModels
 from .request_tags import request_tags_header_value
 
 # The providers ug writes into the config, and the ones the auth plugin refreshes tokens for.
@@ -294,15 +305,37 @@ def openai_models(codex_models: list[str]) -> list[str]:
     return [model for model in codex_models if "gpt-oss" not in bare_model_name(model)]
 
 
+_QWEN_35 = "qwen35-122b-"
+
+
 def is_extra_oss_model(model: str) -> bool:
-    """Amazon Ergo: open-weight, but only OpenCode and Kilo offer it. `_OSS_MODEL_FAMILIES` in
-    `databricks.py` also feeds Codex routing and Pi, so it isn't listed there."""
-    return bare_model_name(model).startswith("amazon-ergo-")
+    """Amazon Ergo and Qwen3.5 122B: open-weight, but only OpenCode and Kilo offer them.
+    `_OSS_MODEL_FAMILIES` in `databricks.py` also feeds Codex routing and Pi, so they aren't listed
+    there."""
+    return bare_model_name(model).startswith(("amazon-ergo-", _QWEN_35))
+
+
+def extra_oss_models(models: Sequence[str]) -> list[str]:
+    """The `is_extra_oss_model` models in `models`, with Qwen3.5 122B last so it never comes before
+    another model."""
+    return sorted(
+        filter(is_extra_oss_model, models), key=lambda m: bare_model_name(m).startswith(_QWEN_35)
+    )
+
+
+def oss_goes_last(oss: Sequence[str]) -> bool:
+    """Whether the `oss` bucket follows every other one, because it holds only Qwen3.5 122B. That
+    model sometimes fails coding tasks, so it is the default only when there is nothing else."""
+    return bool(oss) and bare_model_name(oss[0]).startswith(_QWEN_35)
 
 
 def is_grok_model(model: str) -> bool:
     """Grok is xAI's proprietary model, so it has its own provider, on the `databricks-oss` route."""
     return bare_model_name(model).startswith("grok-")
+
+
+# Opus 4.1 is the oldest Claude model known to complete tool calls in these agents.
+_OLDEST_CLAUDE_VERSION = (4, 1)
 
 
 def discovered_models(
@@ -315,15 +348,22 @@ def discovered_models(
     """Return `opencode_models` built from the discovered family lists, without empty buckets.
 
     The buckets follow `default_model`'s order, since `ug status` shows the first model listed
-    as the default. `grok` is last, so offering it never changes a default. `listed` is the whole
-    model listing, which Grok and the extra open-weight models are picked from."""
+    as the default. `grok` is last, so offering it changes a default only from Qwen3.5 122B.
+    `claude` holds one model per family. `listed` is the whole model listing, which the older Claude
+    models, Grok and the extra open-weight models are picked from. The older Claude models follow
+    each family's newest, so they never become the default."""
+    anthropic = list(claude.values())
+    if anthropic:
+        anthropic += older_claude_models(anthropic, listed, oldest=_OLDEST_CLAUDE_VERSION)
     buckets = {
-        "anthropic": list(claude.values()),
+        "anthropic": anthropic,
         "gemini": gemini,
-        "oss": [*oss, *(model for model in listed if is_extra_oss_model(model))],
+        "oss": [*oss, *extra_oss_models(listed)],
         "openai": openai_models(codex),
         "grok": [model for model in listed if is_grok_model(model)],
     }
+    if oss_goes_last(buckets["oss"]):
+        buckets["oss"] = buckets.pop("oss")
     return {bucket: models for bucket, models in buckets.items() if models}
 
 
@@ -339,14 +379,102 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     if gemini:
         return gemini[0]
     oss = opencode_models.get("oss") or []
-    if oss:
+    if oss and not oss_goes_last(oss):
         return oss[0]
     openai = opencode_models.get("openai") or []
     if openai:
         return openai[0]
     grok = opencode_models.get("grok") or []
-    return grok[0] if grok else None
+    return next(iter([*grok, *oss]), None)
 
+
+# The bucket a Model Provider Service's models go under for each API they're called on. Only these
+# buckets' providers serve a provider launch.
+PROVIDER_SERVICE_API_BUCKETS = {
+    MESSAGES: "anthropic",
+    RESPONSES: "openai",
+    CHAT: "oss",
+    GEMINI: "gemini",
+}
+
+
+def provider_service_models(provider_models: ProviderModels) -> dict[str, list[str]]:
+    """A Model Provider Service's models in `opencode_models` form: chat models use `oss`."""
+    by_api = {
+        MESSAGES: provider_models.messages,
+        RESPONSES: provider_models.responses,
+        CHAT: provider_models.chat,
+        GEMINI: provider_models.gemini,
+    }
+    return {
+        bucket: list(by_api[api])
+        for api, bucket in PROVIDER_SERVICE_API_BUCKETS.items()
+        if by_api[api]
+    }
+
+
+def provider_model_selector(provider_models: ProviderModels) -> str:
+    """The `provider/model` selector of the model a provider launch starts on."""
+    return resolve_model_selector(provider_models.start, provider_service_models(provider_models))
+
+
+def launch_model(
+    settings: FamilySettings, state: dict, tool_args: list[str], options: LaunchOptions
+) -> tuple[list[str], str | None]:
+    """The arguments and model a launch starts with: a provider service's model when the launch
+    has one, otherwise the requested model as a Databricks model."""
+    model = explicit_model_arg_value(tool_args) or options.user_pinned_model
+    if options.provider_models is not None:
+        return provider_launch_model(settings, tool_args, model, options.provider_models)
+    if model is not None:
+        model = resolve_explicit_model(settings, model, state)
+    return tool_args, model
+
+
+def provider_launch_model(
+    settings: FamilySettings,
+    tool_args: list[str],
+    model: str | None,
+    provider_models: ProviderModels,
+) -> tuple[list[str], str | None]:
+    """The arguments and model of a provider launch. Stops the launch when the agent's
+    machine-wide allow-list hides the model."""
+    # Local import: published_agent_config imports the agents package while it loads.
+    from ucode.published_agent_config import opencode_family_model_hidden_by
+
+    # `start` is the requested model, already checked against the provider service.
+    selector = provider_model_selector(provider_models)
+    tool = settings.tool
+    path = opencode_family_model_hidden_by(tool, selector)
+    if path is not None:
+        raise RuntimeError(
+            f"{settings.display} can't use '{provider_models.start}' of '{provider_models.service}': it "
+            f"isn't on the list of allowed models in {path}. If that list is from another "
+            f"workspace, run `ug configure --agent {tool}` to update it. Otherwise ask your "
+            "administrator to add the model."
+        )
+    if model is None:
+        return tool_args, None
+    # A forwarded `--model` holds the provider's own id, which the agent would misread.
+    return with_model_arg(tool_args, selector), selector
+
+
+# The AI SDK package for each API a Model Provider Service's models are called on.
+# `@ai-sdk/openai` calls Responses, which providers don't serve open models on.
+_PROVIDER_API_PACKAGES = {
+    MESSAGES: "@ai-sdk/anthropic",
+    RESPONSES: "@ai-sdk/openai",
+    CHAT: "@ai-sdk/openai-compatible",
+    GEMINI: "@ai-sdk/google",
+}
+# The AI SDK package for each bucket of Databricks models.
+_DATABRICKS_BUCKET_PACKAGES = {
+    "anthropic": "@ai-sdk/anthropic",
+    "gemini": "@ai-sdk/google",
+    "oss": "@ai-sdk/openai",
+    "openai": "@ai-sdk/openai",
+    "grok": "@ai-sdk/openai",
+}
 
 # Looks up the `limit` entry (context and output) for a model id, or None when there is none.
 LimitsLookup = Callable[[str], dict[str, int] | None]
@@ -372,12 +500,29 @@ def render_overlay(
     *,
     user_agent: str,
     limits: Mapping[str, LimitsLookup],
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for the agent's config file.
 
     `user_agent` is the full header value. `limits` maps a provider bucket (`anthropic`,
     `gemini`, `oss`, `openai` or `grok`) to the lookup that supplies its models' `limit`; a bucket
-    that is not in the mapping gets none."""
+    that is not in the mapping gets none. `provider_models` replaces the Databricks models and URLs
+    with those of a Model Provider Service."""
+    if provider_models is not None:
+        opencode_models = provider_service_models(provider_models)
+        # `@ai-sdk/anthropic` wants the `/v1` the Messages base URL leaves out.
+        opencode_base_urls = {
+            bucket: provider_models.base_urls[api] + ("/v1" if api == MESSAGES else "")
+            for api, bucket in PROVIDER_SERVICE_API_BUCKETS.items()
+        }
+        npm_packages = {
+            bucket: _PROVIDER_API_PACKAGES[api]
+            for api, bucket in PROVIDER_SERVICE_API_BUCKETS.items()
+        }
+        # The limits are the Databricks route's caps, not a provider's.
+        limits = {}
+    else:
+        npm_packages = _DATABRICKS_BUCKET_PACKAGES
     auth_headers = {"Authorization": f"Bearer {token}"}
     # OpenCode sets its own `User-Agent` for every provider after the AI SDK merges headers,
     # which overrides the provider-level `headers`. Per-model `headers` are merged after that
@@ -390,6 +535,9 @@ def render_overlay(
     selector = workspace_headers(gateway_url) if gateway_url else {}
     auth_headers.update(selector)
     ua_header.update(selector)
+    if provider_models is not None:
+        auth_headers.update(provider_models.headers)
+        ua_header.update(provider_models.headers)
 
     anthropic_models = opencode_models.get("anthropic") or []
     gemini_models = opencode_models.get("gemini") or []
@@ -405,7 +553,7 @@ def render_overlay(
         # contains "claude", so each model opts out here. The setting is read from the per-model
         # `options`, not the provider `options`.
         providers["databricks-anthropic"] = {
-            "npm": "@ai-sdk/anthropic",
+            "npm": npm_packages["anthropic"],
             "options": {
                 "baseURL": opencode_base_urls["anthropic"],
                 "apiKey": token,
@@ -422,7 +570,7 @@ def render_overlay(
         keys.append(["provider", "databricks-anthropic"])
     if gemini_models:
         providers["databricks-google"] = {
-            "npm": "@ai-sdk/google",
+            "npm": npm_packages["gemini"],
             "options": {
                 "baseURL": opencode_base_urls["gemini"],
                 "apiKey": token,
@@ -433,7 +581,7 @@ def render_overlay(
         keys.append(["provider", "databricks-google"])
     if oss_models:
         providers["databricks-oss"] = {
-            "npm": "@ai-sdk/openai",
+            "npm": npm_packages["oss"],
             "options": {
                 "baseURL": opencode_base_urls["oss"],
                 "apiKey": token,
@@ -444,7 +592,7 @@ def render_overlay(
         keys.append(["provider", "databricks-oss"])
     if gpt_models:
         providers["databricks-openai"] = {
-            "npm": "@ai-sdk/openai",
+            "npm": npm_packages["openai"],
             "options": {
                 "baseURL": opencode_base_urls["openai"],
                 "apiKey": token,
@@ -455,7 +603,7 @@ def render_overlay(
         keys.append(["provider", "databricks-openai"])
     if grok_models:
         providers["databricks-grok"] = {
-            "npm": "@ai-sdk/openai",
+            "npm": npm_packages["grok"],
             "options": {
                 "baseURL": opencode_base_urls["oss"],
                 "apiKey": token,
@@ -471,6 +619,129 @@ def render_overlay(
     return overlay, keys
 
 
+def _header_names(block: object) -> set[str]:
+    """The casefolded names of a config block's `headers`."""
+    headers = block.get("headers") if isinstance(block, Mapping) else None
+    return {str(name).casefold() for name in headers} if isinstance(headers, Mapping) else set()
+
+
+def _models(provider: object) -> Mapping:
+    models = provider.get("models") if isinstance(provider, Mapping) else None
+    return models if isinstance(models, Mapping) else {}
+
+
+def _provider_launch_headers(
+    provider: Mapping, own_provider: object, headers: Mapping[str, str]
+) -> dict:
+    """The inline block that adds `headers` to one provider wherever nothing already sends them.
+
+    A header no model sets goes on the provider. One that only some models set goes on each of the
+    others, since names match in any case and the agent would send both spellings."""
+    own_options = own_provider.get("options") if isinstance(own_provider, Mapping) else None
+    on_provider = _header_names(provider.get("options")) | _header_names(own_options)
+    file_models, own_models = _models(provider), _models(own_provider)
+    on_model = {
+        model: _header_names(file_models.get(model)) | _header_names(own_models.get(model))
+        for model in [*file_models, *own_models]
+    }
+    provider_headers: dict[str, str] = {}
+    model_headers: dict[str, dict[str, str]] = {}
+    for name, value in headers.items():
+        key = name.casefold()
+        if key in on_provider:
+            continue
+        if not any(key in names for names in on_model.values()):
+            provider_headers[name] = value
+            continue
+        for model, names in on_model.items():
+            if key not in names:
+                model_headers.setdefault(str(model), {})[name] = value
+    block: dict = {}
+    if provider_headers:
+        block["options"] = {"headers": provider_headers}
+    if model_headers:
+        block["models"] = {model: {"headers": added} for model, added in model_headers.items()}
+    return block
+
+
+def launch_header_config(display: str, config_path: Path, inline: str | None) -> str | None:
+    """The agent's `*_CONFIG_CONTENT` that adds `ug --header` / UG_HEADERS to each ug provider.
+
+    The headers reach only this launch, never a file. A header the config or the user's own
+    `inline` config already sends keeps its value. None when there is nothing to add."""
+    headers = ug_headers()
+    if not headers:
+        return None
+    providers = read_jsonc_safe(config_path).get("provider")
+    if not isinstance(providers, Mapping):
+        return None
+    own: dict = {}
+    if inline and inline.strip():
+        try:
+            parsed = jsonc.loads(inline)
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, dict):
+            print_warning_err(
+                f"{display} won't send your `ug --header` / UG_HEADERS headers: ug can't read the "
+                "inline config already in its environment."
+            )
+            return None
+        own = parsed
+    own_providers = own.get("provider")
+    if not isinstance(own_providers, Mapping):
+        own_providers = {}
+    added: dict = {}
+    for provider_id in PROVIDER_IDS:
+        provider = providers.get(provider_id)
+        if not isinstance(provider, Mapping):
+            continue
+        block = _provider_launch_headers(provider, own_providers.get(provider_id), headers)
+        if block:
+            added[provider_id] = block
+    if not added:
+        return None
+    return json.dumps(deep_merge_dict({"provider": added}, own))
+
+
+def set_launch_header_config(
+    display: str, config_path: Path, env: dict[str, str], inline_env_var: str
+) -> None:
+    """Set `env[inline_env_var]` to this launch's `launch_header_config`, or the user's own.
+
+    `UG_SET_<inline_env_var>` records what ug set and the user's value before it, so a nested
+    launch starts again from the user's value rather than ug's."""
+    record_env_var = f"UG_SET_{inline_env_var}"
+    own: str | None = env.get(inline_env_var)
+    try:
+        record = json.loads(env.pop(record_env_var, ""))
+    except ValueError:
+        record = None
+    if isinstance(record, dict) and record.get("set") == own and own is not None:
+        user = record.get("user")
+        own = user if isinstance(user, str) else None
+    if own is None:
+        env.pop(inline_env_var, None)
+    else:
+        env[inline_env_var] = own
+    inline = launch_header_config(display, config_path, own)
+    if inline:
+        env[inline_env_var] = inline
+        env[record_env_var] = json.dumps({"set": inline, "user": own})
+
+
+class RenderOverlay(Protocol):
+    def __call__(
+        self,
+        model: str,
+        token: str,
+        opencode_base_urls: dict[str, str],
+        opencode_models: dict[str, list[str]],
+        *,
+        provider_models: ProviderModels | None = None,
+    ) -> tuple[dict, list[list[str]]]: ...
+
+
 def write_tool_config(
     settings: FamilySettings,
     state: dict,
@@ -480,10 +751,11 @@ def write_tool_config(
     config_path: Path,
     backup_path: Path,
     get_token: Callable[[str, str | None], str],
-    render_overlay: Callable[[str, str, dict, dict], tuple[dict, list[list[str]]]],
+    render_overlay: RenderOverlay,
     write_auth_plugin: Callable[[dict], None],
     save_state: Callable[[dict], None],
     build_base_urls: Callable[[str], dict],
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, str]:
     """Write the agent's config file and record it as managed. Returns the new state and token.
 
@@ -501,6 +773,7 @@ def write_tool_config(
         token,
         opencode_base_urls,
         state.get("opencode_models") or {},
+        provider_models=provider_models,
     )
     existing = read_jsonc_safe(config_path)
     write_auth_plugin(state)

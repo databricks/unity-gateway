@@ -10,7 +10,7 @@ from anyio import to_thread
 from typer.testing import CliRunner
 
 from ucode.cli import app
-from ucode.ug_headers import scoped_ug_headers, ug_headers
+from ucode.ug_headers import launch_headers_adder, scoped_ug_headers, ug_headers
 
 
 def test_concurrent_sessions_keep_headers_in_their_auth_workers(monkeypatch):
@@ -139,3 +139,22 @@ def test_bad_inherited_line_never_blocks_a_command(monkeypatch):
     result = CliRunner().invoke(app, ["revert", "--help"])
     assert result.exit_code == 0, result.output
     assert "secret-tok" not in result.output
+
+
+def test_launch_headers_adder_is_the_given_hook_without_launch_headers(monkeypatch):
+    monkeypatch.delenv("UG_HEADERS", raising=False)
+
+    def hook(headers, body):
+        return {"thread-id": "t"}
+
+    assert launch_headers_adder({"authorization"}) is None
+    assert launch_headers_adder({"authorization"}, hook) is hook
+
+
+def test_launch_headers_adder_skips_reserved_and_sent_names_in_any_case(monkeypatch):
+    monkeypatch.setenv(
+        "UG_HEADERS", "X-Team: eng\nAUTHORIZATION: Bearer x\ncontent-type: text/plain"
+    )
+    add = launch_headers_adder({"Authorization"})
+
+    assert add({"Content-Type": "application/json"}, None) == {"X-Team": "eng"}

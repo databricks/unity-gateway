@@ -31,6 +31,7 @@ from functools import partial
 from pathlib import Path
 
 from ucode import metrics
+from ucode.launcher import EndingSignal, end_child, hold_ending_signals
 from ucode.smart_routing.claude_hooks import (
     HOLD_FAILED,
     HOLD_PENDING,
@@ -475,6 +476,39 @@ def sync_winsize(master_fd: int, stdin_fd: int = 0) -> None:
         pass
 
 
+# How long ug waits on Claude's shutdown output: a process Claude started can keep the PTY
+# writing after Claude is reaped, and a stalled stdout can block the copy outright.
+RELAY_AFTER_CHILD_ENDED_S = 1.0
+
+
+def _relay_until_closed(relay_fd: int, ended_child: threading.Event) -> None:
+    """Copy Claude's output to ug's stdout until the PTY closes, or it goes quiet once
+    ``ended_child`` is set, then close ``relay_fd``, a descriptor of the PTY only this owns."""
+    try:
+        while True:
+            try:
+                ready_fds, _, _ = select.select([relay_fd], [], [], SELECT_TIMEOUT_S)
+            except InterruptedError:
+                continue
+            except (OSError, ValueError):
+                return
+            if not ready_fds:
+                if ended_child.is_set():
+                    return
+                continue
+            try:
+                chunk = os.read(relay_fd, 8192)
+            except OSError:
+                return
+            if not chunk:
+                return
+            with contextlib.suppress(OSError):
+                os.write(1, chunk)
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(relay_fd)
+
+
 def run_claude_pty(
     argv: list[str],
     *,
@@ -536,18 +570,21 @@ def run_claude_pty(
             "Smart routing could not start its local prompt-routing socket"
         )
 
-    metrics.agent_handoff()
-    pid, master_fd = pty.fork()
-    if pid == 0:
-        os.execvp(argv[0], argv)
-        os._exit(127)
-
     previous_winch = signal.getsignal(signal.SIGWINCH)
+    pid: int | None = None
+    master_fd = -1
 
     def on_winch(_signum: int, _frame: object) -> None:
         sync_winsize(master_fd)
 
+    metrics.agent_handoff()
+    release = hold_ending_signals()
     try:
+        pid, master_fd = pty.fork()
+        if pid == 0:
+            os.execvp(argv[0], argv)
+            os._exit(127)
+        release()
         with TerminalModeGuard(0):
             signal.signal(signal.SIGWINCH, on_winch)
             sync_winsize(master_fd)
@@ -744,12 +781,30 @@ def run_claude_pty(
                             submit_attempts += 1
                             verify_deadline = now + SUBMIT_VERIFY_S
                             log(f"[RETRY] resending Enter (attempt {submit_attempts})")
+    except EndingSignal as ended:
+        if pid is not None:
+            # Claude's shutdown output, such as its terminal restore and resume hint, still
+            # reaches the user while ug waits for it.
+            ended_child = threading.Event()
+            relay = threading.Thread(
+                target=_relay_until_closed, args=(os.dup(master_fd), ended_child), daemon=True
+            )
+            relay.start()
+            try:
+                end_child(pid, ended)
+            finally:
+                ended_child.set()
+                # Bounded, so the private settings are still deleted; a relay still copying
+                # then ends with ug.
+                relay.join(timeout=RELAY_AFTER_CHILD_ENDED_S)
+        raise
     finally:
         signal.signal(signal.SIGWINCH, previous_winch)
         stop.set()
         with contextlib.suppress(OSError):
             os.close(master_fd)
         socket_path.unlink(missing_ok=True)
+        release()
 
     _waited_pid, status = os.waitpid(pid, 0)
     if os.WIFEXITED(status):

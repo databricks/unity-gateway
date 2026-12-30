@@ -1,6 +1,10 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
-import { headerLines, preserveGptCacheBoundary, register } from '../hooks/register.ts';
+import {
+  headerLines,
+  preserveGptCacheBoundary,
+  register,
+} from '../hooks/register.ts';
 
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
@@ -28,6 +32,36 @@ test('session start adds the launch headers after the managed ones', async ($, o
   );
 });
 
+test('session start skips the headers a ug launch reserves', async ($, on) => {
+  const env = setup(on, {
+    ANTHROPIC_CUSTOM_HEADERS: 'X-Team: eng',
+    UG_HEADERS: 'Authorization: Bearer other\nX-Later-Reserved: x\nX-New: 1',
+    // Not built in, as with a name a newer ug reserves, so only the parsed list drops it.
+    UG_CLAUDE_RESERVED_HEADERS: ' X-Later-Reserved ,',
+  });
+
+  await $.session.start(start);
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('X-Team: eng\nX-New: 1');
+});
+
+test('session start skips the headers ug reserves when no reserved list is set', async ($, on) => {
+  const env = setup(on, {
+    ANTHROPIC_CUSTOM_HEADERS: 'X-Team: eng',
+    UG_HEADERS: [
+      'Authorization: Bearer other',
+      'X-API-Key: k',
+      'Content-Type: text/plain',
+      'X-Databricks-Workspace-Id: 1',
+      'X-New: 1',
+    ].join('\n'),
+  });
+
+  await $.session.start(start);
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('X-Team: eng\nX-New: 1');
+});
+
 test('a header already sent keeps its value, and reapplying changes nothing', () => {
   const base = 'X-Team: eng\nUser-Agent: ucode/1';
   const merged = headerLines(base, 'x-team: other\nX-New: 1');
@@ -35,10 +69,10 @@ test('a header already sent keeps its value, and reapplying changes nothing', ()
   expect(headerLines(merged, 'x-team: other\nX-New: 1')).toBeUndefined();
 });
 
-test('malformed and repeated launch lines are skipped, and CRLF bases are read', () => {
-  const extra = 'no colon\nbad name: 1\nX-Empty:  \nX-Ctl: a\u0001b\nX-New: 1\nx-new: 2';
+test('malformed launch lines are skipped, a repeated one keeps its last value, and CRLF bases are read', () => {
+  const extra = 'no colon\nbad name: 1\nX-Empty:  \nX-Ctl: a\u0001b\nX-New: 1\nX-Other: 3\nx-new: 2';
   expect(headerLines('X-Team: eng\r\nUser-Agent: ucode/1', extra)).toBe(
-    'X-Team: eng\nUser-Agent: ucode/1\nX-New: 1',
+    'X-Team: eng\nUser-Agent: ucode/1\nx-new: 2\nX-Other: 3',
   );
   expect(headerLines('X-Team: eng', 'no colon\nbad name: 1')).toBeUndefined();
 });

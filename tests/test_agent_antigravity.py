@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import json
+from email.message import Message
 from unittest.mock import MagicMock
 
 import pytest
 
-from ucode import gateway_proxy
+from ucode import databricks, gateway_proxy
 from ucode.agents import antigravity
 from ucode.agents.args import LaunchOptions
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
-from ucode.databricks import ModelServiceEntry
+from ucode.databricks import ModelServiceEntry, provider_targets_for_tool
 
 WS = "https://example.databricks.com"
 
@@ -242,6 +243,62 @@ class TestProxyHeaders:
         headers = antigravity.proxy_headers("cat.sch.svc")
 
         assert headers[MODEL_PROVIDER_SERVICE_HEADER] == "cat.sch.svc"
+
+    def test_sends_no_ug_headers(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+
+        assert set(antigravity.proxy_headers("cat.sch.svc")) == {
+            "User-Agent",
+            MODEL_PROVIDER_SERVICE_HEADER,
+        }
+
+
+class TestUgHeadersAdder:
+    def test_adds_ug_headers(self, monkeypatch):
+        monkeypatch.setenv(
+            "UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a\nX-Team: eng"
+        )
+
+        add = antigravity.ug_headers_adder(antigravity.proxy_headers(None))
+
+        assert add(Message(), None) == {
+            "x-databricks-traffic-id": "testenv://liteswap/a",
+            "X-Team": "eng",
+        }
+
+    def test_none_without_ug_headers(self, monkeypatch):
+        monkeypatch.delenv("UG_HEADERS", raising=False)
+
+        assert antigravity.ug_headers_adder(antigravity.proxy_headers("cat.sch.svc")) is None
+
+    def test_a_header_the_request_already_sends_keeps_its_value(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "content-type: text/plain\nX-Team: eng")
+        request = Message()
+        request["Content-Type"] = "application/json"
+
+        add = antigravity.ug_headers_adder({})
+
+        assert add(request, b"{}") == {"X-Team": "eng"}
+
+    def test_never_replaces_the_proxys_own_or_the_credential(self, monkeypatch):
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "user-agent: other\n"
+            f"{MODEL_PROVIDER_SERVICE_HEADER.lower()}: other.svc\n"
+            "Authorization: Bearer leaked\n"
+            "X-Api-Key: leaked\n"
+            "Host: example.com\n"
+            "Accept-Encoding: gzip",
+        )
+
+        assert antigravity.ug_headers_adder(antigravity.proxy_headers("cat.sch.svc")) is None
+
+    def test_reads_ug_headers_when_built_not_per_request(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+        add = antigravity.ug_headers_adder({})
+        monkeypatch.setenv("UG_HEADERS", "X-Team: other")
+
+        assert add(Message(), None) == {"X-Team": "eng"}
 
 
 class TestRuntimeEnv:
@@ -479,6 +536,296 @@ class TestMcpConfig:
         assert removed == {"a"}
 
 
+GEMINI_SERVICE = {
+    "name": "cat.sch.svc",
+    "provider_type": "gemini_enterprise",
+    "targets": ["gemini-3.1-pro-preview"],
+}
+BEDROCK_SERVICE = {
+    "name": "cat.sch.bedrock",
+    "provider_type": "amazon_bedrock",
+    "targets": ["openai.gpt-oss-120b-1:0", "us.anthropic.claude-sonnet-4-6", "openai.gpt-5-5"],
+    "target_api_types": {
+        "openai.gpt-oss-120b-1:0": ("openai/v1/chat/completions", "openai/v1/responses"),
+        "us.anthropic.claude-sonnet-4-6": ("anthropic/v1/messages",),
+        "openai.gpt-5-5": ("openai/v1/responses",),
+    },
+}
+
+
+def _provider_service(monkeypatch, service):
+    monkeypatch.setattr(antigravity, "launch_token", lambda state, workspace, **kw: "tok")
+    monkeypatch.setattr(
+        antigravity, "resolve_provider_service", lambda tool, name, ws, token: (service, None)
+    )
+
+
+class TestProviderWire:
+    @pytest.mark.parametrize(
+        ("service", "model", "wire"),
+        [
+            (GEMINI_SERVICE, "gemini-3.1-pro-preview", antigravity.WIRE_GENAI),
+            (BEDROCK_SERVICE, "openai.gpt-oss-120b-1:0", antigravity.WIRE_OPENAI),
+            (BEDROCK_SERVICE, "us.anthropic.claude-sonnet-4-6", None),
+            (BEDROCK_SERVICE, "openai.gpt-5-5", None),
+            (BEDROCK_SERVICE, "cohere.embed-english-v3", None),
+        ],
+    )
+    def test_follows_the_api_the_provider_serves_the_model_on(self, service, model, wire):
+        got, reason = antigravity.provider_wire(service, model)
+
+        assert got == wire
+        assert (reason is None) == (wire is not None)
+
+    def test_a_model_listed_on_chat_completions_is_called_there_whatever_its_name(self):
+        both = ("openai/v1/chat/completions", "openai/v1/responses")
+        service = {**BEDROCK_SERVICE, "target_api_types": {"openai.gpt-5-5": both}}
+
+        assert antigravity.provider_wire(service, "openai.gpt-5-5") == (
+            antigravity.WIRE_OPENAI,
+            None,
+        )
+        # It agrees with the targets the launch offers.
+        assert "openai.gpt-5-5" in provider_targets_for_tool("antigravity", service)
+
+    @pytest.mark.parametrize("model", ["gpt-5.6", "llama-4-maverick", "gemma-3-12b-it"])
+    def test_a_model_whose_tools_fail_on_chat_completions_is_refused_on_any_service(self, model):
+        chat = ("openai/v1/chat/completions", "openai/v1/responses")
+        service = {
+            "name": "cat.sch.openai",
+            "provider_type": "openai",
+            "targets": [model],
+            "target_api_types": {model: chat},
+        }
+
+        wire, reason = antigravity.provider_wire(service, model)
+
+        # The same rule refuses it as a workspace model.
+        assert wire is None
+        assert reason == antigravity.chat_tools_exclusion(model)
+
+    def test_a_gpt_not_listed_on_chat_completions_is_still_refused(self):
+        service = {
+            **BEDROCK_SERVICE,
+            "target_api_types": {"gpt-5.6-luna": ("openai/v1/responses",)},
+        }
+
+        wire, reason = antigravity.provider_wire(service, "gpt-5.6-luna")
+
+        assert wire is None
+        assert "OpenAI Responses" in reason
+        # A workspace model has no such listing, so its version still decides.
+        assert antigravity.chat_tools_exclusion("gpt-5.6-luna") is not None
+
+    def test_a_model_listed_on_no_api_is_left_to_its_name(self):
+        service = {**BEDROCK_SERVICE, "target_api_types": {}}
+
+        assert antigravity.provider_wire(service, "openai.gpt-5-5")[0] is None
+        assert antigravity.provider_wire(service, "openai.gpt-oss-120b-1:0")[0] == (
+            antigravity.WIRE_OPENAI
+        )
+
+    def test_a_launch_without_a_model_takes_the_gemini_route_only_on_gemini_enterprise(
+        self, monkeypatch
+    ):
+        state = _state(provider_services={"antigravity": "cat.sch.gemini"})
+        _provider_service(monkeypatch, GEMINI_SERVICE)
+
+        assert antigravity._provider_launch_wire(state, "cat.sch.gemini", None) == (
+            antigravity.WIRE_GENAI
+        )
+
+        _provider_service(monkeypatch, BEDROCK_SERVICE)
+        with pytest.raises(RuntimeError, match="needs a model for Antigravity CLI"):
+            antigravity._provider_launch_wire(state, "cat.sch.bedrock", None)
+
+    def test_names_the_api_it_cant_speak(self):
+        _, reason = antigravity.provider_wire(BEDROCK_SERVICE, "openai.gpt-5-5")
+
+        assert "OpenAI Responses" in reason
+
+
+GPT_OPENAI_SERVICE = {
+    "name": "cat.sch.openai",
+    "provider_type": "openai",
+    "targets": ["gpt-5.6-luna"],
+    "target_api_types": {"gpt-5.6-luna": ("openai/v1/responses",)},
+}
+BEDROCK_ALL_SERVICE = {
+    "name": "cat.sch.bedrock_all",
+    "provider_type": "amazon_bedrock",
+    "targets": [],
+    "allow_all_targets": True,
+}
+
+
+def _gateway_listing(monkeypatch, models=None, *, reason=None, calls=None):
+    """Answer the gateway's model listing as Unity Gateway does: ``models`` maps each id to the API
+    types it lists, and ``reason`` fails the call. ``calls`` records each request."""
+
+    def fake_get(url, token, **kwargs):
+        assert "/ai-gateway/v1/models" in url, url
+        if calls is not None:
+            calls.append(kwargs.get("headers"))
+        if reason is not None:
+            return None, reason
+        data = [{"query_name": model, "api_types": list(types)} for model, types in models.items()]
+        return {"object": "list", "data": data}, None
+
+    monkeypatch.setattr(databricks, "_http_get_json", fake_get)
+
+
+def _provider_launch_wire(monkeypatch, service, model):
+    """The launch path for ``model`` on ``service``, with only the UC service listing faked."""
+    monkeypatch.setattr(antigravity, "launch_token", lambda state, workspace, **kw: "tok")
+    monkeypatch.setattr(
+        databricks, "list_model_provider_services", lambda workspace, token, **kw: ([service], None)
+    )
+    return antigravity._provider_launch_wire(_state(), service["name"], model)
+
+
+class TestGatewayListedChatCompletions:
+    def test_a_gpt_56_the_gateway_lists_only_on_responses_is_refused_as_without_a_listing(
+        self, monkeypatch
+    ):
+        _gateway_listing(monkeypatch, {"gpt-5.6-luna": ["openai/v1/responses"]})
+        with pytest.raises(RuntimeError) as listed:
+            _provider_launch_wire(monkeypatch, GPT_OPENAI_SERVICE, "gpt-5.6-luna")
+
+        databricks.clear_model_services_cache()
+        _gateway_listing(monkeypatch, reason="HTTP 503 Service Unavailable")
+        with pytest.raises(RuntimeError) as failed:
+            _provider_launch_wire(monkeypatch, GPT_OPENAI_SERVICE, "gpt-5.6-luna")
+
+        assert str(listed.value) == str(failed.value)
+        # The tools rule still applies to a GPT 5.6 model the listing leaves off Chat Completions.
+        assert antigravity.chat_tools_exclusion("gpt-5.6-luna") is not None
+
+    def test_a_gpt_56_declared_on_responses_that_the_gateway_lists_on_chat_is_offered_with_tools(
+        self, monkeypatch
+    ):
+        _gateway_listing(
+            monkeypatch,
+            {"gpt-5.6-luna": ["openai/v1/chat/completions", "openai/v1/responses"]},
+        )
+
+        wire = _provider_launch_wire(monkeypatch, GPT_OPENAI_SERVICE, "gpt-5.6-luna")
+
+        assert wire == antigravity.WIRE_OPENAI
+
+    def test_a_gpt_56_declared_on_chat_is_refused_whatever_the_gateway_lists(self, monkeypatch):
+        # Chat the service declares is the provider's own, where GPT 5.6 tool calls fail.
+        service = {
+            **GPT_OPENAI_SERVICE,
+            "provider_type": "azure_openai",
+            "target_api_types": {
+                "gpt-5.6-luna": ("openai/v1/chat/completions", "openai/v1/responses")
+            },
+        }
+        _gateway_listing(
+            monkeypatch,
+            {"gpt-5.6-luna": ["openai/v1/chat/completions", "openai/v1/responses"]},
+        )
+
+        with pytest.raises(RuntimeError) as exc:
+            _provider_launch_wire(monkeypatch, service, "gpt-5.6-luna")
+
+        assert str(exc.value) == antigravity.provider_refusal(
+            "gpt-5.6-luna", antigravity.chat_tools_exclusion("gpt-5.6-luna")
+        )
+
+    @pytest.mark.parametrize("model", ["us.openai.gpt-5.6-luna", "us.openai.gpt-6-luna"])
+    def test_a_gpt_56_on_an_allow_all_service_is_refused_as_without_a_listing(
+        self, monkeypatch, model
+    ):
+        # The service declares nothing, so Chat in the listing is the provider's own.
+        _, reason = antigravity.provider_wire(BEDROCK_ALL_SERVICE, model)
+        _gateway_listing(
+            monkeypatch, {model: ["openai/v1/chat/completions", "openai/v1/responses"]}
+        )
+
+        with pytest.raises(RuntimeError) as exc:
+            _provider_launch_wire(monkeypatch, BEDROCK_ALL_SERVICE, model)
+
+        assert reason is not None
+        assert str(exc.value) == antigravity.provider_refusal(model, reason)
+
+    def test_a_gpt_56_is_refused_as_without_a_listing_when_the_listing_fails(self, monkeypatch):
+        model = "us.openai.gpt-5.6-luna"
+        _, reason = antigravity.provider_wire(BEDROCK_ALL_SERVICE, model)
+        _gateway_listing(monkeypatch, reason="HTTP 503 Service Unavailable")
+
+        with pytest.raises(RuntimeError) as exc:
+            _provider_launch_wire(monkeypatch, BEDROCK_ALL_SERVICE, model)
+
+        assert str(exc.value) == antigravity.provider_refusal(model, reason)
+
+    @pytest.mark.parametrize(
+        "listed",
+        [
+            {"us.anthropic.claude-sonnet-4-6": ["anthropic/v1/messages"]},
+            {"openai.gpt-5-5": ["openai/v1/chat/completions"]},
+        ],
+    )
+    def test_a_claude_on_an_allow_all_service_is_refused_unless_the_listing_puts_it_on_chat(
+        self, monkeypatch, listed
+    ):
+        _gateway_listing(monkeypatch, listed)
+
+        with pytest.raises(RuntimeError, match="is not configured"):
+            _provider_launch_wire(
+                monkeypatch, BEDROCK_ALL_SERVICE, "us.anthropic.claude-sonnet-4-6"
+            )
+
+    def test_a_claude_the_gateway_lists_on_chat_completions_is_offered_on_chat(self, monkeypatch):
+        _gateway_listing(
+            monkeypatch,
+            {
+                "us.anthropic.claude-sonnet-4-6": [
+                    "anthropic/v1/messages",
+                    "openai/v1/chat/completions",
+                ]
+            },
+        )
+
+        wire = _provider_launch_wire(
+            monkeypatch, BEDROCK_ALL_SERVICE, "us.anthropic.claude-sonnet-4-6"
+        )
+
+        assert wire == antigravity.WIRE_OPENAI
+
+    def test_a_failed_listing_refuses_as_it_did_before_the_listing_existed(self, monkeypatch):
+        model = "us.anthropic.claude-sonnet-4-6"
+        _, reason = antigravity.provider_wire(BEDROCK_ALL_SERVICE, model)
+        _gateway_listing(monkeypatch, reason="HTTP 503 Service Unavailable")
+
+        with pytest.raises(RuntimeError) as exc:
+            _provider_launch_wire(monkeypatch, BEDROCK_ALL_SERVICE, model)
+
+        assert str(exc.value) == antigravity.provider_refusal(model, reason)
+
+    def test_the_launch_asks_the_gateway_once_for_its_provider_service(self, monkeypatch):
+        calls: list = []
+        _gateway_listing(
+            monkeypatch,
+            {"us.anthropic.claude-sonnet-4-6": ["openai/v1/chat/completions"]},
+            calls=calls,
+        )
+
+        _provider_launch_wire(monkeypatch, BEDROCK_ALL_SERVICE, "us.anthropic.claude-sonnet-4-6")
+
+        assert calls == [{MODEL_PROVIDER_SERVICE_HEADER: "cat.sch.bedrock_all"}]
+
+    def test_a_gemini_enterprise_service_does_not_ask_the_gateway(self, monkeypatch):
+        calls: list = []
+        _gateway_listing(monkeypatch, {}, calls=calls)
+
+        wire = _provider_launch_wire(monkeypatch, GEMINI_SERVICE, "gemini-3.1-pro-preview")
+
+        assert wire == antigravity.WIRE_GENAI
+        assert calls == []
+
+
 def _launch(monkeypatch, state, tool_args, options=None):
     captured: dict = {}
     options = options or LaunchOptions()
@@ -580,6 +927,7 @@ class TestLaunch:
         assert captured["argv"] == ["/opt/bin/agy", "mcp", "list"]
 
     def test_provider_launch_routes_to_pinned_target(self, monkeypatch):
+        _provider_service(monkeypatch, GEMINI_SERVICE)
         state = _state(
             provider_services={"antigravity": "cat.sch.svc"},
             **{antigravity.PROVIDER_MODEL_STATE_KEY: "gemini-3.1-pro-preview"},
@@ -589,7 +937,104 @@ class TestLaunch:
 
         assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.1-pro-low-thinking"]
         assert captured["env"]["AGY_LLM_GATEWAY_MODELS"] == "gemini-3.1-pro-preview"
+        assert captured["env"]["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == antigravity.WIRE_GENAI
         assert captured["proxy"]["added_headers"][MODEL_PROVIDER_SERVICE_HEADER] == "cat.sch.svc"
+        assert captured["proxy"]["allowed_path_prefixes"] == (antigravity.GEMINI_GATEWAY_PATH,)
+
+    def test_provider_launch_on_a_chat_model_uses_the_openai_route(self, monkeypatch):
+        _provider_service(monkeypatch, BEDROCK_SERVICE)
+        state = _state(
+            provider_services={"antigravity": "cat.sch.bedrock"},
+            **{antigravity.PROVIDER_MODEL_STATE_KEY: "openai.gpt-oss-120b-1:0"},
+        )
+
+        captured = _launch(monkeypatch, state, [])
+
+        assert captured["env"]["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == antigravity.WIRE_OPENAI
+        assert captured["env"]["AGY_LLM_GATEWAY_URL"].endswith("/ai-gateway/openai/v1")
+        assert captured["proxy"]["allowed_path_prefixes"] == (
+            antigravity.PROVIDER_CHAT_GATEWAY_PATH,
+        )
+        assert captured["proxy"]["added_headers"][MODEL_PROVIDER_SERVICE_HEADER] == (
+            "cat.sch.bedrock"
+        )
+
+    def test_provider_launch_refuses_a_model_served_only_on_messages(self, monkeypatch):
+        _provider_service(monkeypatch, BEDROCK_SERVICE)
+        state = _state(
+            provider_services={"antigravity": "cat.sch.bedrock"},
+            **{antigravity.PROVIDER_MODEL_STATE_KEY: "us.anthropic.claude-sonnet-4-6"},
+        )
+
+        with pytest.raises(RuntimeError, match="is not configured: its provider serves it on"):
+            _launch(monkeypatch, state, [])
+
+    def test_provider_launch_looks_the_service_up_with_the_agent_token(self, monkeypatch):
+        lookups = []
+
+        def lookup(tool, name, workspace, token):
+            lookups.append((tool, name, token))
+            return BEDROCK_SERVICE, None
+
+        monkeypatch.setattr(antigravity, "launch_token", lambda state, workspace, **kw: "tok")
+        monkeypatch.setattr(antigravity, "resolve_provider_service", lookup)
+        state = _state(
+            provider_services={"antigravity": "cat.sch.bedrock"},
+            **{antigravity.PROVIDER_MODEL_STATE_KEY: "openai.gpt-oss-120b-1:0"},
+        )
+
+        captured = _launch(monkeypatch, state, [])
+
+        assert captured["env"]["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == antigravity.WIRE_OPENAI
+        assert lookups == [("antigravity", "cat.sch.bedrock", "tok")]
+
+    def test_provider_launch_stops_when_the_service_is_missing(self, monkeypatch):
+        _provider_service(monkeypatch, None)
+        state = _state(
+            provider_services={"antigravity": "cat.sch.gone"},
+            **{antigravity.PROVIDER_MODEL_STATE_KEY: "openai.gpt-oss-120b-1:0"},
+        )
+
+        with pytest.raises(RuntimeError, match="'cat.sch.gone' was not found"):
+            _launch(monkeypatch, state, [])
+
+    def test_provider_launch_on_a_tier_variant_uses_its_target_api(self, monkeypatch):
+        target = "us.anthropic.claude-x"
+        service = {
+            "name": "cat.sch.bedrock",
+            "provider_type": "amazon_bedrock",
+            "targets": [target],
+            "target_api_types": {target: ("openai/v1/chat/completions",)},
+        }
+        _provider_service(monkeypatch, service)
+        state = _state(
+            provider_services={"antigravity": "cat.sch.bedrock"},
+            **{antigravity.PROVIDER_MODEL_STATE_KEY: target},
+        )
+
+        captured = _launch(monkeypatch, state, ["--model", f"{target}-high"])
+
+        assert captured["env"]["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == antigravity.WIRE_OPENAI
+
+    def test_launch_sends_ug_headers_on_model_requests(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a")
+
+        captured = _launch(monkeypatch, _state(), [])
+
+        proxy = captured["proxy"]
+        assert proxy["request_headers_adder"](Message(), None) == {
+            "x-databricks-traffic-id": "testenv://liteswap/a"
+        }
+        assert "x-databricks-traffic-id" not in proxy["added_headers"]
+        # The headers go to the proxy only; Antigravity's own environment doesn't carry them.
+        assert "AGY_LLM_GATEWAY_HEADERS" not in captured["env"]
+
+    def test_launch_without_ug_headers_adds_no_request_headers(self, monkeypatch):
+        monkeypatch.delenv("UG_HEADERS", raising=False)
+
+        captured = _launch(monkeypatch, _state(), [])
+
+        assert captured["proxy"]["request_headers_adder"] is None
 
     def _failing_launch(self, monkeypatch, wait=None, popen_error=None):
         server, cache, client = MagicMock(), MagicMock(), MagicMock()

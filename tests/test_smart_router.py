@@ -3127,6 +3127,7 @@ def test_failed_new_request_write_never_reuses_old_user_task(
 def test_failed_root_write_returns_nonzero(monkeypatch, tmp_path):
     import io
 
+    monkeypatch.setenv(session_env.CLAUDE_SESSION_ID_ENV_VAR, "")
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(
@@ -3210,7 +3211,6 @@ v2.install_skill = lambda *args, **kwargs: None
 v2.launch_token = lambda *args, **kwargs: 'synthetic-token'
 v2._codex_routing_catalog = lambda *args, **kwargs: str(args[3])
 v2.route_validation.is_route_validation_enabled = lambda *args, **kwargs: False
-v2.savings_enabled = lambda *args, **kwargs: False
 v2.codex_first_prompt_util.write_routing_file = lambda *args, **kwargs: None
 v2.codex_config_args = lambda _overlay: ['-c', sys.argv[1]]
 v2.launch_codex({'workspace': 'https://example.com'}, ['app-server'], binary=sys.executable, start_model='model', render_overlay=lambda *args, **kwargs: {}, available_models=['model'])

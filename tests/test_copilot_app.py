@@ -228,6 +228,16 @@ class TestDesiredProviders:
         assert [m.name for p in desired.plugin for m in p.models] == names
         assert copilot_app.desired_providers(WORKSPACE, CATALOG).headers == {}
 
+    def test_gemini_models_are_left_out_of_the_app_without_a_warning(self, capsys):
+        catalog = [*CATALOG, CopilotModel("system.ai.gemini-4-argon", WIRE_ANTHROPIC)]
+
+        desired = copilot_app.desired_providers(WORKSPACE, catalog)
+
+        assert "system.ai.gemini-4-argon" not in {
+            row["wireModel"] for p in desired.app for row in p.models
+        }
+        assert "gemini" not in capsys.readouterr().out
+
     def test_only_claude_rows_use_copilot_catalog_ids(self):
         catalog = [
             *CATALOG,

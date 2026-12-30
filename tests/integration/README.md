@@ -876,7 +876,10 @@ replacement. An omitted name requires one enabled, on-screen editor within the
 same owned GUI process; explicit names remain exact under the initial click's
 normalization. Multiple or nonmatching candidates refuse typing. Real WPF
 component cases in `../test_windows_uia.py` cover renamed unnamed editors and
-named/ambiguous refusals; native Windows results are still required. The existing
+named/ambiguous refusals. Windows run 52853083645 at `6f58519f` passed all five
+native typing cases and completed the second-chat and Back/Forward status receipts.
+The final settings assertion was reached and failed; routing and the first settings
+check also failed. This is verified UI recovery, not full native acceptance. The existing
 45-second focus deadline, process/focus checks and native completion, control and
 settings assertions are unchanged.
 The Windows inference-only journey explicitly completes sandbox setup and the same
@@ -991,7 +994,9 @@ header and omit the payload field; disabled Codex presets omit routing metadata 
 Agent-specific smart-routing preset component checks cover shared base presets, explicit agent mappings,
 complete per-agent validation, session precedence, and preserving the preset selector
 until managed-default agent selection. They also cover the runtime opt-in's Codex-only value.
-These checks do not establish live agent coverage.
+These checks do not establish live agent coverage. The compact-root revision also has a
+native Claude Messages/real-hook component test with controlled model and router responses;
+it requires a routed child and decision row, not live inference.
 
 The shared request recorder and native compatibility-retry checks live in
 `utils/request_recorder.py`. The CUJ adapter keeps its existing
@@ -1054,7 +1059,7 @@ or construct ug state files. The normal test suite checks these boundaries.
 
 The Claude mod entry point has separate native component checks in
 `../native_claude/test_mod.py`. Claude 2.1.323 validates the module and runs its
-TypeScript event-forwarding and launch-option tests in a dedicated CI job. The
+TypeScript event-forwarding and launch-option tests in a dedicated CI job. Component tests cover unreadable per-session controls and missing-file fallback on both mod paths. The
 existing Claude skill-toggle journeys check the live recipe payload field (launch recipe at launch and after off/on, DISABLED after off).
 See the [routing-off feedback coverage](../README.md#routing-off-feedback-coverage) for native
 component checks, including capture setup diagnostics, rejected control processes and
@@ -1711,6 +1716,7 @@ emits one warning and a failed Desktop summary, and preserves profile and select
 files. Retry restores the previous selection without workspace state and returns 0;
 a repeated revert also returns 0. This does not establish native Desktop coverage.
 
+The component fixture keeps both Desktop profiles and Cowork account discovery in its temporary directory.
 `../test_cowork_plugin.py` covers Cowork-root discovery, generated plugin contents,
 scoped Claude plugin commands, install/update selection, PAT/custom-OAuth behavior, and
 owned-file cleanup. It checks bounded skill descriptions and full connector lists for both
@@ -2043,7 +2049,7 @@ that model at spawn without rewriting the reviewed tool input. Native task-heade
 rendering is outside that CLI-contract check.
 
 The unit/component `../test_smart_routing_config.py` checks unset, disabled, enabled, and
-conflicting routing, orchestration, runtime, display, and savings flags against the supported presets for both agents. It independently
+conflicting routing, orchestration, runtime, and display flags against the supported presets for both agents. It independently
 hardcodes preset values and asserts exact
 `resolve_environment` and `apply_config` settings, true-unset omission, unrelated-key and
 input preservation, valid-selector consumption, and environment restoration.
@@ -3604,16 +3610,17 @@ complete, including off feedback, and checks that the later report preserves the
 updated routing state. Component checks also preserve the footer after a report-only
 failure, recover reporting after a failed save, and restore the footer after the
 usage turn completes. This does not establish live command responsiveness.
-CUJ4 invokes the native Codex skill before and after a live routed task, as described below.
+CUJ4 invokes the native Codex skill before and after a live routed task under the default
+preset, as described below.
 Footer polling tolerates transient Windows read-sharing errors within the existing four-second
 deadline; persistent permissions and invalid JSON remain failures. Thread/value checks share one snapshot.
 The selected-credential catalog component case controls its clock; the separate
 deadline case still verifies lookup suppression after the shared budget expires.
 
-CUJ4 runs the complete correlated parent/child file-task journey with
-`subagent_auto_savings_v0` and `subagent_orch_savings_v0_blind_subagent_model` for Claude
-and Codex, and uses the Auto preset for both Auto picker journeys. Claude first opens
-an empty usage pane and verifies that the command makes no inference request.
+CUJ4 runs the correlated parent/child file-task journey across the named presets and the
+managed default for Claude and Codex, and uses `subagent_auto_v0` for both Auto picker
+journeys. Under the default preset, Claude first opens an empty usage pane and verifies
+that the command makes no inference request.
 After the child and parent complete, the Claude journey opens
 `/smart-router usage` and requires numeric actual/baseline costs, savings, request
 history and the native Usage button, then closes the pane. Request rows must name

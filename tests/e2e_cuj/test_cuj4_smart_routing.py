@@ -20,7 +20,7 @@ from tests.integration.utils.evidence import (
 )
 from tests.integration.utils.terminal import AgentTerminal
 from ucode.constants import ENABLE_SUBAGENT_ROUTING_ENV_VAR
-from ucode.smart_routing import codex_first_prompt_util, orchestrator, routing
+from ucode.smart_routing import codex_first_prompt_util, config, orchestrator, routing
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
     SUBAGENT_AUTO_SAVINGS_V0,
@@ -380,7 +380,11 @@ class PresetFlags:
     subagent_routed: bool
     first_prompt_routed: bool
     orchestrator_enabled: bool
-    savings_enabled: bool
+
+
+def _declined_spawns(decisions):
+    """Decisions the price gate declined because the pick was not cheaper than the session."""
+    return [d for d in decisions if str(d.get("rationale") or "").startswith("(declined)")]
 
 
 def _preset_flags(version, agent):
@@ -393,7 +397,6 @@ def _preset_flags(version, agent):
         subagent_routed=subagent_routed,
         first_prompt_routed=v2_enabled and not subagent_only,
         orchestrator_enabled=env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "1" and subagent_routed,
-        savings_enabled=env["ENABLE_SMART_ROUTING_SAVINGS"] == "1" and subagent_routed,
     )
 
 
@@ -487,16 +490,16 @@ def _assert_published_config_matches_expectations(published):
         CODEX: configs[CodingAgent.CODEX],
     }
 
-    for config in agent_configs.values():
-        assert config["smart_routing"]["enabled"] is True
-        assert config.get("tracing", {}).get("enabled", False) is False
-        assert not config.get("smart_defaults") and not config.get("spend_tiers")
-        assert set(config["models"]) == {"model_services"}, (
+    for agent_config in agent_configs.values():
+        assert agent_config["smart_routing"]["enabled"] is True
+        assert agent_config.get("tracing", {}).get("enabled", False) is False
+        assert not agent_config.get("smart_defaults") and not agent_config.get("spend_tiers")
+        assert set(agent_config["models"]) == {"model_services"}, (
             "No MPS or schema source is allowed in this CUJ"
         )
-        offered = config["models"]["model_services"]
+        offered = agent_config["models"]["model_services"]
         assert len(set(offered)) >= 2
-        assert config["default_models"]["default_model"] in offered
+        assert agent_config["default_models"]["default_model"] in offered
 
     return agent_configs
 
@@ -508,10 +511,10 @@ def run_smart_routing_journeys(cuj) -> SmartRoutingSessionResults:
     agent_configs = _assert_published_config_matches_expectations(published)
 
     supported, defaults, overrides = {}, {}, {}
-    for agent, config in agent_configs.items():
-        offered = config["models"]["model_services"]
+    for agent, agent_config in agent_configs.items():
+        offered = agent_config["models"]["model_services"]
         supported[agent] = workspace.model_ids(agent)
-        defaults[agent] = config["default_models"]["default_model"]
+        defaults[agent] = agent_config["default_models"]["default_model"]
         overrides[agent] = next(model for model in offered if model != defaults[agent])
 
     recorder.configure_session(
@@ -852,9 +855,18 @@ class TestCujSmartRouting(BaseCujTest):
 
     @pytest.mark.parametrize(
         "SMART_ROUTER_CONFIG_VERSION, agent",
-        [(version, agent) for version in SMART_ROUTER_CONFIG_VERSIONS for agent in AGENTS]
-        + [(SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, agent) for agent in AGENTS]
-        + [(SUBAGENT_AUTO_SAVINGS_V0, agent) for agent in AGENTS],
+        [
+            (version, agent)
+            for version in dict.fromkeys(
+                (
+                    *SMART_ROUTER_CONFIG_VERSIONS,
+                    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                    SUBAGENT_AUTO_SAVINGS_V0,
+                    config.DEFAULT_ENABLED_VERSION,
+                )
+            )
+            for agent in AGENTS
+        ],
     )
     def test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent(
         self, cuj, agent, SMART_ROUTER_CONFIG_VERSION
@@ -865,7 +877,9 @@ class TestCujSmartRouting(BaseCujTest):
         (one HTTP 200 decision matching the prompt, and the routed model serves inference),
         whether orchestrator context and smart-router attribution are present,
         and that no child session exists after the first prompt. A second prompt then makes
-        a native child complete the delegated file task even when routing is disabled.
+        a native child complete the delegated file task even when routing is disabled; when
+        the price gate declines the routed pick as not cheaper than the session, the parent
+        completes the task itself instead.
         When subagent routing is on, a decision correlated with the child task is recorded,
         the child's inference uses the selected model, and the recipe correlates with the
         launch turn; when off, no decision, recipe, or orchestrator context appears. Claude
@@ -873,14 +887,13 @@ class TestCujSmartRouting(BaseCujTest):
         notices or cards while the child runs or after it completes. For every Claude preset,
         /smart-router logs shows a nonempty session decision list, including when inline
         model details are hidden.
-        Claude's savings presets open /smart-router usage before the first task with
-        an empty state and no inference. After the completed child and parent turns,
-        the pane shows numeric costs, savings and request history. Codex invokes
-        $smart-router usage through its native skill before and after the tasks, returning
-        the empty state and then a priced report that excludes the requesting turn.
-        Its Auto and blinded savings presets show a footer estimate when routing changed a model
-        and omit it when every routed response used the main model. Savings may be zero
-        or negative. The agent exits cleanly after closing its panes.
+        For the default preset, Claude opens /smart-router usage before the first task
+        with an empty state and no inference. Codex invokes $smart-router usage before
+        the tasks and checks its empty report. After both tasks, each agent shows numeric
+        costs, savings and request history; the Codex report excludes its requesting turn.
+        The Codex footer shows an estimate when routing changed a model and omits it when
+        every routed response used the main model. Savings may be zero or negative.
+        The agent exits cleanly after closing its panes.
         """
         with smart_router_preset(cuj, SMART_ROUTER_CONFIG_VERSION) as (
             session,
@@ -892,6 +905,18 @@ class TestCujSmartRouting(BaseCujTest):
             subagent_routed = flags.subagent_routed
             first_prompt_routed = flags.first_prompt_routed
             orchestrator_enabled = flags.orchestrator_enabled
+            preset_env = resolve_environment(
+                {"SMART_ROUTER_CONFIG_VERSION": SMART_ROUTER_CONFIG_VERSION}, agent=agent
+            )
+            per_prompt_routed = config.prompt_route_selected(
+                agent, SMART_ROUTER_CONFIG_VERSION, preset_env
+            )
+            check_usage = SMART_ROUTER_CONFIG_VERSION == config.DEFAULT_ENABLED_VERSION
+            if check_usage:
+                assert subagent_routed, "The default preset must enable routing for usage checks"
+                assert not (agent == CODEX and first_prompt_routed), (
+                    "The default now routes the first prompt; startup usage would consume it"
+                )
             supported = workspace.model_ids(agent)
             evidence = SessionEvidence(session.home, agent)
             existing_sessions = set(agent_sessions(session, agent))
@@ -909,7 +934,7 @@ class TestCujSmartRouting(BaseCujTest):
             )
             with Terminal(session, f"{SMART_ROUTER_CONFIG_VERSION}-{agent}", launch) as tui:
                 tui.boot(timeout=150)
-                if agent == CLAUDE and flags.savings_enabled:
+                if agent == CLAUDE and check_usage:
                     usage_checkpoint = recorder.checkpoint()
                     tui.submit("/smart-router usage")
                     tui.wait_for(
@@ -941,7 +966,7 @@ class TestCujSmartRouting(BaseCujTest):
                         request.path == INFERENCE_PATHS[CLAUDE]
                         for request in recorder.requests_after(usage_checkpoint)
                     ), "The local usage command must not make a model request"
-                elif agent == CODEX and flags.savings_enabled:
+                elif agent == CODEX and check_usage:
                     usage_records = {
                         path: len(records)
                         for path, records in agent_sessions(session, agent).items()
@@ -975,11 +1000,25 @@ class TestCujSmartRouting(BaseCujTest):
                             "screen": tui.visible,
                         },
                     )
+                    startup_routes = recorded_routes(recorder, recorder.requests_after(checkpoint))
+                    if startup_routes:
+                        assert_prompt_routes(startup_routes, "$smart-router usage")
+                if check_usage:
+                    checkpoint = recorder.checkpoint()
                 tui.submit(task.prompt)
                 tui.task(evidence, task)
                 requests = recorder.requests_after(checkpoint)
                 routes = [request for request in requests if request.path == ROUTING_PATH]
-                assert len(routes) == int(first_prompt_routed), (agent, routes)
+                if per_prompt_routed and not first_prompt_routed:
+                    assert all(
+                        task.prompt in request.payload.get("task", {}).get("prompt", "")
+                        for request in routes
+                    ), (agent, routes)
+                    # Codex can lack a priced root; Claude must route the prompt.
+                    if agent == CLAUDE or routes:
+                        assert_prompt_routes(recorded_routes(recorder, requests), task.prompt)
+                else:
+                    assert len(routes) == int(first_prompt_routed), (agent, routes)
                 expected_model = configs[agent]["default_models"]["default_model"]
                 if first_prompt_routed:
                     assert routes[0].payload["task"]["prompt"] == task.prompt
@@ -1033,9 +1072,19 @@ class TestCujSmartRouting(BaseCujTest):
                         assert routes[0].payload["route_selector"]["router_name"] == launch_recipe
                 else:
                     assert "smart_router_recipe_name" not in launch_metadata
-                assert (ORCHESTRATOR_CONTEXT.encode() in inference.body) == orchestrator_enabled, (
-                    agent
-                )
+                if orchestrator_enabled and per_prompt_routed and not first_prompt_routed:
+                    assert any(
+                        marker.encode() in inference.body
+                        for marker in (
+                            ORCHESTRATOR_CONTEXT,
+                            orchestrator.COMPACT_WORKFLOW.splitlines()[0],
+                            orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE,
+                        )
+                    ), agent
+                else:
+                    assert (ORCHESTRATOR_CONTEXT.encode() in inference.body) == (
+                        orchestrator_enabled
+                    ), agent
                 assert not any(
                     is_child_session(agent, path, records)
                     for path, records in agent_sessions(session, agent).items()
@@ -1067,10 +1116,13 @@ class TestCujSmartRouting(BaseCujTest):
                 # reply so /tasks sees that run.
                 tui.wait_until(
                     lambda: (
-                        child_task.completed(session, agent, child=True)
-                        and child_task.completed(session, agent)
+                        child_task.completed(session, agent)
+                        and (
+                            child_task.completed(session, agent, child=True)
+                            or _declined_spawns(read_jsonl(decisions_path)[decision_count:])
+                        )
                     ),
-                    "completed native subagent file task and parent reply",
+                    "completed native subagent file task (or declined spawn) and parent reply",
                     on_screen=check_subagent_screen,
                 )
                 check_subagent_screen("\n".join(tui.screen.display))
@@ -1086,15 +1138,29 @@ class TestCujSmartRouting(BaseCujTest):
                         child_task.value in answer for answer in assistant_answers(agent, records)
                     )
                 }
-                assert completed_children, (agent, children.keys())
                 decisions = read_jsonl(decisions_path)[decision_count:]
+                declined = _declined_spawns(decisions)
+                if declined:
+                    # The price gate kept the task in the parent because the live router's pick
+                    # was not cheaper than the session model; that is a valid routing outcome.
+                    assert subagent_routed and not completed_children, (agent, declined)
+                    assert all(d["router_name"] == launch_recipe for d in declined), declined
+                else:
+                    assert completed_children, (agent, children.keys())
                 requests = recorder.requests_after(checkpoint)
                 # These launches list Codex's bundled catalog, so a GPT child spawns under its slug.
                 routed_requests = assert_subagent_routing_evidence(
-                    recorder, requests, agent, decisions, bundled_catalog=True
+                    recorder,
+                    requests,
+                    agent,
+                    [d for d in decisions if d not in declined],
+                    bundled_catalog=True,
                 )
-                assert bool(routed_requests) == subagent_routed, (agent, routed_requests)
-                if subagent_routed:
+                assert bool(routed_requests) == (subagent_routed and not declined), (
+                    agent,
+                    routed_requests,
+                )
+                if subagent_routed and not declined:
                     assert_subagent_routed(
                         session,
                         agent,
@@ -1125,7 +1191,7 @@ class TestCujSmartRouting(BaseCujTest):
                         else:
                             raise AssertionError(f"Unsupported agent: {agent}")
                         assert child_metadata.get("smart_router_recipe_name") == launch_recipe
-                else:
+                elif not declined:
                     assert read_jsonl(decisions_path) == original_decisions
                     assert not any(
                         "databricks-smart-router-recipe" in request.headers
@@ -1155,7 +1221,7 @@ class TestCujSmartRouting(BaseCujTest):
                         lambda screen: not re.search(routed_count, screen),
                         "the prompt after closing Smart Router logs",
                     )
-                if flags.savings_enabled:
+                if check_usage:
                     baseline = canonical_model(configs[agent]["default_models"]["default_model"])
                     # Routing can keep the main model. The matched native child turns above
                     # establish what actually ran; the prompt cannot guarantee a saving.

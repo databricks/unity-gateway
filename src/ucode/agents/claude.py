@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import socket
 import stat
 import subprocess
@@ -22,11 +21,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
 from urllib.parse import urlparse
 
 from rich.markup import escape
 
-from ucode import managed_resolve, metrics
+from ucode import managed_resolve
 from ucode.config_io import (
     APP_DIR,
     ToolSpec,
@@ -82,7 +82,13 @@ from ucode.databricks import (
     ug_binary,
 )
 from ucode.env import env_bool
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import (
+    exec_or_spawn,
+    exit_like_child,
+    restore_inherited_summary_setting,
+    spawn_and_wait,
+    unwinds_ending_signals,
+)
 from ucode.managed_config import refresh_managed_config
 from ucode.managed_files import (
     OS,
@@ -160,8 +166,14 @@ from ucode.state import (
 )
 from ucode.string_utils import model_picker_label
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
-from ucode.ug_headers import published_agent_config_headers_warning
-from ucode.ui import is_quiet_startup, print_note, print_success, print_warning
+from ucode.ug_headers import published_agent_config_headers_warning, ug_headers
+from ucode.ui import (
+    QUIET_STARTUP_ENV,
+    is_quiet_startup,
+    print_note,
+    print_success,
+    print_warning,
+)
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
@@ -3491,7 +3503,10 @@ def _merge_claude_settings(base: dict, overlay: dict) -> dict:
 
 
 def _compose_v2_settings(
-    tool_args: list[str], *, server_side_web_search: bool = False
+    tool_args: list[str],
+    *,
+    server_side_web_search: bool = False,
+    launch_headers: dict[str, str] | None = None,
 ) -> tuple[dict, list[str]]:
     """Compose caller settings with ucode's Claude settings for a v2 launch."""
     caller_values, remaining = _extract_caller_settings(tool_args)
@@ -3501,6 +3516,8 @@ def _compose_v2_settings(
     settings = _merge_claude_settings(settings, read_json_safe(CLAUDE_SETTINGS_PATH))
     if server_side_web_search:
         _enable_server_side_web_search(settings)
+    if launch_headers:
+        settings = _with_launch_headers(settings, launch_headers)
     return settings, remaining
 
 
@@ -3695,12 +3712,113 @@ def apply_relayed_overrides(settings: dict) -> None:
     settings.update(_merge_claude_settings(settings, _relayed_credential_override()))
 
 
+def _read_drop_in(path: Path) -> dict:
+    """A managed drop-in's settings; an unreadable one contributes none."""
+    try:
+        return read_native_settings(path)
+    except (OSError, RuntimeError, ValueError):  # ValueError: a file that isn't UTF-8
+        return {}
+
+
+def _managed_env_sets_custom_headers() -> bool:
+    """Whether managed settings set ``ANTHROPIC_CUSTOM_HEADERS``, which outranks ``--settings``."""
+    managed = _managed_settings_path()
+    if managed is None:
+        return False
+    drop_ins = managed.with_name("managed-settings.d")
+    sources = [
+        _managed_settings_doc() or {},
+        *(_read_drop_in(path) for path in native_settings_paths() if path.parent == drop_ins),
+    ]
+    return any(
+        isinstance(source.get("env"), dict) and ANTHROPIC_CUSTOM_HEADERS_ENV_KEY in source["env"]
+        for source in sources
+    )
+
+
+# Headers ug sends itself, or omits on purpose, that a launch header must not set: the
+# credential, the body type, the Model Provider Service or parent schema and the workspace selection.
+_LAUNCH_RESERVED_HEADERS = frozenset(
+    name.casefold()
+    for name in (
+        "Authorization",
+        "x-api-key",
+        "Content-Type",
+        MODEL_PROVIDER_SERVICE_HEADER,
+        MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+        *SELECTOR_HEADER_NAMES,
+    )
+)
+# Lists the reserved names for the header mod, which skips them in ``UG_HEADERS`` too.
+CLAUDE_RESERVED_HEADERS_ENV_VAR = "UG_CLAUDE_RESERVED_HEADERS"
+
+
+def _launch_headers() -> dict[str, str]:
+    """This launch's ``ug --header`` / ``UG_HEADERS`` that its ``--settings`` must deliver.
+
+    Empty in a managed run, which doesn't support per-launch headers, and when managed settings set
+    ``ANTHROPIC_CUSTOM_HEADERS``: only the header mod can add to that. Empty too when ug's current
+    header mod already sends them, so the launch can still exec Claude."""
+    headers = ug_headers()
+    if (
+        not headers
+        or published_agent_config_used()
+        or _managed_env_sets_custom_headers()
+        or header_mod_active(require_current=True)
+    ):
+        return {}
+    return {
+        name: value
+        for name, value in headers.items()
+        if name.casefold() not in _LAUNCH_RESERVED_HEADERS
+    }
+
+
+def _with_launch_headers(settings: dict, headers: dict[str, str]) -> dict:
+    """``settings`` with ``headers`` added to ``ANTHROPIC_CUSTOM_HEADERS``.
+
+    As in the header mod, a header the settings already send keeps its value, so a launch never
+    replaces ug's, the caller's or the user's own headers."""
+    env = settings.get("env")
+    base = env.get(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY) if isinstance(env, dict) else None
+    lines = [line for line in base.splitlines() if line.strip()] if isinstance(base, str) else []
+    present = {line.partition(":")[0].strip().casefold() for line in lines}
+    added = [
+        f"{name}: {value}" for name, value in headers.items() if name.casefold() not in present
+    ]
+    if not added:
+        return settings
+    return _merge_claude_settings(
+        settings, {"env": {ANTHROPIC_CUSTOM_HEADERS_ENV_KEY: "\n".join([*lines, *added])}}
+    )
+
+
+def _without_launch_headers(composed: dict, settings: dict) -> dict:
+    """``settings`` with ``ANTHROPIC_CUSTOM_HEADERS`` back to its value in ``composed``, the
+    launch's settings before its ``--header`` values were added."""
+    composed_env = composed.get("env")
+    base = (
+        composed_env.get(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY)
+        if isinstance(composed_env, dict)
+        else None
+    )
+    scrubbed = copy.deepcopy(settings)
+    env = scrubbed.get("env")
+    if isinstance(env, dict):
+        if base is None:
+            env.pop(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY, None)
+        else:
+            env[ANTHROPIC_CUSTOM_HEADERS_ENV_KEY] = base
+    return scrubbed
+
+
 def _build_claude_argv(
     binary: str,
     tool_args: list[str],
     relayed: bool = False,
     settings_override: dict | None = None,
     server_side_web_search: bool = False,
+    launch_headers: dict[str, str] | None = None,
 ) -> list[str]:
     """Build the ``claude`` argv, composing any caller ``--settings`` with
     ucode's managed settings.
@@ -3723,11 +3841,13 @@ def _build_claude_argv(
     from its default scopes unless the caller chooses other sources.
     """
     caller_values, remaining = _extract_caller_settings(tool_args)
+    launch_headers = launch_headers or {}
     if (
         not caller_values
         and settings_override is None
         and not server_side_web_search
         and not relayed
+        and not launch_headers
     ):
         # No caller --settings: hand Claude ucode's settings file directly (the
         # common path; behavior unchanged).
@@ -3744,6 +3864,7 @@ def _build_claude_argv(
         _enable_server_side_web_search(merged)
     if relayed:
         apply_relayed_overrides(merged)
+    merged = _with_launch_headers(merged, launch_headers)
     merged_env = merged.get("env")
     if isinstance(merged_env, dict):
         merged_env.pop("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", None)
@@ -3755,6 +3876,12 @@ def _build_claude_argv(
     ]
 
 
+class _ClaudeLaunch(NamedTuple):
+    argv: list[str]
+    # ug deletes this launch's settings file when the launch ends, so ug must outlive Claude.
+    private_settings_file: bool
+
+
 @contextmanager
 def _claude_launch_argv(
     binary: str,
@@ -3763,13 +3890,21 @@ def _claude_launch_argv(
     relayed: bool = False,
     settings_override: dict | None = None,
     server_side_web_search: bool = False,
-) -> Iterator[list[str]]:
+) -> Iterator[_ClaudeLaunch]:
     """Keep launch settings containing credentials off the command line."""
-    argv = _build_claude_argv(binary, tool_args, relayed, settings_override, server_side_web_search)
+    launch_headers = _launch_headers()
+    argv = _build_claude_argv(
+        binary,
+        tool_args,
+        relayed,
+        settings_override,
+        server_side_web_search,
+        launch_headers=launch_headers,
+    )
     settings_index = argv.index("--settings") + 1
     inline_settings = argv[settings_index].startswith("{")
     if not inline_settings:
-        yield argv
+        yield _ClaudeLaunch(argv, private_settings_file=False)
         return
     command_line = subprocess.list2cmdline(argv)
     # CreateProcess includes the terminating NUL in its 32,767 UTF-16 code unit limit.
@@ -3777,15 +3912,16 @@ def _claude_launch_argv(
         current_os() == OS.WINDOWS
         and len(command_line.encode("utf-16-le", errors="surrogatepass")) // 2 >= 32_767
     )
-    if not relayed and not oversized_windows_command:
-        yield argv
+    # Launch headers can carry tokens, which the command line would show to other local users.
+    if not relayed and not oversized_windows_command and not launch_headers:
+        yield _ClaudeLaunch(argv, private_settings_file=False)
         return
     with TemporaryDirectory(prefix="ug-claude-") as directory:
         settings_path = Path(directory) / "settings.json"
         settings_path.touch(mode=0o600)
         settings_path.write_text(argv[settings_index], encoding="utf-8")
         argv[settings_index] = str(settings_path)
-        yield argv
+        yield _ClaudeLaunch(argv, private_settings_file=True)
 
 
 def _has_subscription_login() -> bool:
@@ -3964,6 +4100,7 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
         client.close()
 
 
+@unwinds_ending_signals
 def _launch_relayed(
     state: dict,
     binary: str,
@@ -3979,22 +4116,44 @@ def _launch_relayed(
         relayed=True,
         settings_override=settings_override,
         server_side_web_search=server_side_web_search,
-    ) as argv:
-        metrics.agent_handoff()
-        proc = subprocess_cross_os.popen(argv)
-        try:
-            returncode = proc.wait()
-        except KeyboardInterrupt:
-            proc.send_signal(signal.SIGINT)
-            returncode = proc.wait()
-    raise SystemExit(returncode)
+    ) as launch:
+        returncode = spawn_and_wait(launch.argv)
+    exit_like_child(returncode)
+
+
+@unwinds_ending_signals
+def _launch_direct(
+    binary: str,
+    tool_args: list[str],
+    *,
+    settings_override: dict | None,
+    server_side_web_search: bool,
+) -> None:
+    """Hand the terminal to Claude, staying as its parent when ug must delete a settings file."""
+    with _claude_launch_argv(
+        binary,
+        tool_args,
+        settings_override=settings_override,
+        server_side_web_search=server_side_web_search,
+    ) as launch:
+        if not launch.private_settings_file:
+            exec_or_spawn(launch.argv)
+            return
+        # Exec would skip the file's deletion, leaving its header values on disk.
+        os.environ.pop(QUIET_STARTUP_ENV, None)
+        returncode = spawn_and_wait(launch.argv)
+    exit_like_child(returncode)
 
 
 def _warn_if_launch_headers_dropped() -> None:
-    """Say so when this launch's ``UG_HEADERS`` can't reach Claude: no header mod is enabled."""
+    """Say so when this launch's ``UG_HEADERS`` can't reach Claude: a managed run, or managed
+    settings that set ``ANTHROPIC_CUSTOM_HEADERS``, without a header mod to add them."""
     if not os.environ.get(UG_HEADERS_ENV_VAR, "").strip() or header_mod_active():
         return
-    if published_agent_config_used():
+    managed_run = published_agent_config_used()
+    if not (managed_run or _managed_env_sets_custom_headers()):
+        return  # the launch's own settings deliver them
+    if managed_run:
         # A managed run doesn't install the header mod, so `ug configure` can't help here.
         print_warning(published_agent_config_headers_warning("Claude Code"))
         return
@@ -4003,6 +4162,18 @@ def _warn_if_launch_headers_dropped() -> None:
         "enabled or ug's is out of date, and a launch never changes machine-wide files. Run "
         "`ug configure` without UG_SKIP_OS_SETTINGS or `--user`."
     )
+
+
+def _reserve_launch_headers() -> None:
+    """Have the header mod drop the reserved headers ``--settings`` drops, and name any dropped."""
+    os.environ[CLAUDE_RESERVED_HEADERS_ENV_VAR] = ",".join(sorted(_LAUNCH_RESERVED_HEADERS))
+    dropped = sorted(name for name in ug_headers() if name.casefold() in _LAUNCH_RESERVED_HEADERS)
+    if dropped and not published_agent_config_used():
+        print_warning(
+            f"ug won't pass {', '.join(dropped)} from `ug --header` / UG_HEADERS to Claude Code: "
+            "ug sets or leaves out these headers itself. An out-of-date or another tool's header "
+            "mod may still send them; run `ug configure` to update ug's."
+        )
 
 
 def _configure_gpt_cache_boundary(state: dict) -> None:
@@ -4140,6 +4311,7 @@ def launch(
     workspace = state.get("workspace")
     ensure_hooks_modules_gate()
     _warn_if_launch_headers_dropped()
+    _reserve_launch_headers()
     _configure_gpt_cache_boundary(state)
     if workspace and os.environ.get(GATEWAY_MODEL_DISCOVERY_ENV_VAR) == "1":
         # Discovery is launch-scoped. Pass it in the process environment rather
@@ -4175,7 +4347,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         relayed_start_model = options.user_pinned_model or options.launch_model
         if relayed_start_model:
             relayed_start_model = maybe_add_gpt_1m_suffix(relayed_start_model)
-        _launch_relayed(
+        restore_inherited_summary_setting()(_launch_relayed)(
             state, binary, [*_launch_model_args(tool_args, relayed_start_model), *tool_args]
         )
         return
@@ -4242,6 +4414,12 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 f"Cannot verify {' and '.join(unverifiable)}: it requires the current UG "
                 f"managed mods. {remedy} Routing continues."
             )
+        launch_headers = _launch_headers()
+        scrub_settings = None
+        if launch_headers:
+            # The agent view respawns a session from its settings after ug exits.
+            composed, _ = _compose_v2_settings(tool_args, server_side_web_search=server_side_search)
+            scrub_settings = functools.partial(_without_launch_headers, composed)
         try:
             smart_routing_v2.launch_claude(
                 state,
@@ -4252,7 +4430,9 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 default_model=session_model,
                 orchestrator_root_model=managed_model,
                 compose_settings=functools.partial(
-                    _compose_v2_settings, server_side_web_search=server_side_search
+                    _compose_v2_settings,
+                    server_side_web_search=server_side_search,
+                    launch_headers=launch_headers,
                 ),
                 launch_model_args=(
                     _launch_model_args
@@ -4261,6 +4441,8 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 ),
                 model_name=_maybe_add_1m_suffix,
                 relayed=relayed,
+                private_settings=bool(launch_headers),
+                scrub_settings=scrub_settings,
                 discovery_catalog=discovery_catalog,
             )
         except smart_routing_v2.ClaudeRoutingSetupError as exc:
@@ -4309,7 +4491,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         settings_override = _merge_claude_settings(settings_override or {}, {"env": fallback_env})
         os.environ.update(fallback_env)
     if relayed:
-        _launch_relayed(
+        restore_inherited_summary_setting()(_launch_relayed)(
             state,
             binary,
             launch_args,
@@ -4317,13 +4499,12 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             server_side_web_search=server_side_search,
         )
         return
-    with _claude_launch_argv(
+    restore_inherited_summary_setting()(_launch_direct)(
         binary,
         launch_args,
         settings_override=settings_override,
         server_side_web_search=server_side_search,
-    ) as argv:
-        exec_or_spawn(argv)
+    )
 
 
 def validate_cmd(binary: str) -> list[str]:
