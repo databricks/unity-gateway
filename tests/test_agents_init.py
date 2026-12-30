@@ -610,9 +610,9 @@ class TestResolveProviderModels:
         # Stands in for the gateway's Anthropic listing, which applies its model catalog.
         listings = []
         monkeypatch.setattr(
-            agents_mod,
-            "list_anthropic_provider_models",
-            lambda w, tok, name: listings.append(name) or (["gpt-5.4"], None),
+            db_mod,
+            "messages_translated_served_models",
+            lambda w, tok, name, **kw: listings.append(name) or (["gpt-5.4"], None),
         )
 
         models, error, relayed = agents_mod.resolve_provider_models(
@@ -642,7 +642,7 @@ class TestResolveProviderModels:
         }
         self._patch(monkeypatch, service, None)
         # Stands in for the gateway's Anthropic listing, which applies its model catalog.
-        monkeypatch.setattr(agents_mod, "list_anthropic_provider_models", lambda *a: listing)
+        monkeypatch.setattr(db_mod, "messages_translated_served_models", lambda *a, **kw: listing)
 
         models, error, relayed = agents_mod.resolve_provider_models(
             "claude", self._STATE, "main.a.gpt"
@@ -655,7 +655,7 @@ class TestResolveProviderModels:
         self._patch(monkeypatch, service, None)
         # Stands in for the gateway's Anthropic listing, which applies its model catalog.
         monkeypatch.setattr(
-            agents_mod, "list_anthropic_provider_models", lambda *a: (["gpt-5-nano"], None)
+            db_mod, "messages_translated_served_models", lambda *a, **kw: (["gpt-5-nano"], None)
         )
 
         models, error, _ = agents_mod.resolve_provider_models("claude", self._STATE, "main.a.gpt")

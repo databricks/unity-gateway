@@ -24,10 +24,10 @@ from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
     MESSAGES_TRANSLATED_PROVIDER_TYPES,
     AnthropicModelCatalog,
+    claude_translated_targets,
     get_databricks_token,
     install_ai_tools,
     install_databricks_cli,
-    list_anthropic_provider_models,
     map_claude_family_models,
     provider_targets_for_tool,
     resolve_provider_service,
@@ -559,9 +559,7 @@ def resolve_provider_models(
     targets = provider_targets_for_tool(tool, service)
     if service.get("provider_type") in MESSAGES_TRANSLATED_PROVIDER_TYPES:
         # Pin only a model the gateway serves on Messages, so the default isn't one it refuses.
-        served, reason = list_anthropic_provider_models(state["workspace"], token, provider)
-        allowed = [target for target in targets if target in served]
-        targets = allowed or (served if service.get("allow_all_targets") else [])
+        targets, reason = claude_translated_targets(state["workspace"], token, provider, service)
         if not targets:
             return (
                 None,

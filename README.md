@@ -256,8 +256,9 @@ Microsoft Foundry. Claude uses only targets declared with Anthropic Messages
 (`anthropic/v1/messages`), except on OpenAI and Azure OpenAI services: there the gateway translates
 Claude Code's Messages requests to OpenAI Responses or Chat Completions for the models its model
 catalog approves, and Claude uses the targets the gateway lists for the service on its Anthropic
-endpoint. Restricted services with no compatible targets are rejected. Deployment names are passed
-unchanged. When no target identifies a Claude family, the first compatible target becomes the default.
+endpoint. `ug configure` offers such a service to Claude Code only when that listing serves at least
+one of its models. Restricted services with no compatible targets are rejected. Deployment names are
+passed unchanged. When no target identifies a Claude family, the first compatible target becomes the default.
 Use `--model <deployment>` to select another deployment or a model on an allow-all service
 without declared targets.
 Interactive `ug configure` also offers a **Custom Model Location** (`<catalog>.<schema>`) for

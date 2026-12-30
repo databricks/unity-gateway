@@ -1692,9 +1692,13 @@ class TestListModelProviderServices:
         assert reason == "HTTP 500 Server Error"
 
     def test_claude_includes_anthropic_and_usable_bedrock(self, monkeypatch):
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
-        )
+        def get_json(url, token, **kwargs):
+            if db_mod.ANTHROPIC_MODELS_PATH in url:
+                # The gateway's Anthropic listing for the OpenAI service serves one model.
+                return {"data": [{"id": "gpt-5"}]}, None
+            return self._PAYLOAD, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", get_json)
         names, reason = db_mod.list_tool_provider_services("claude", WS, "token")
         assert reason is None
         # Anthropic (stored-key + relayed), the all-targets OpenAI service the gateway translates
@@ -1713,6 +1717,118 @@ class TestListModelProviderServices:
         )
         names, _ = db_mod.list_tool_provider_services("codex", WS, "token")
         assert names == ["main.schema1.openai-svc"]
+
+
+class TestClaudeDiscoveryOfTranslatedServices:
+    """Claude discovery offers an OpenAI or Azure OpenAI service only when the gateway's Anthropic
+    listing serves one of its models, so the picker matches what launch accepts."""
+
+    @staticmethod
+    def _services(provider_type: str) -> dict:
+        return {
+            "model_provider_services": [
+                {
+                    "name": "model-provider-services/main.a.ant",
+                    "config": {"provider_type": "ANTHROPIC", "allow_all_targets": True},
+                },
+                {
+                    "name": "model-provider-services/main.a.gpt",
+                    "config": {
+                        "provider_type": provider_type,
+                        "targets": [
+                            {"model": "gpt-5.4", "native_api_types": ["openai/v1/responses"]},
+                            {
+                                "model": "text-embedding-3-small",
+                                "native_api_types": ["openai/v1/embeddings"],
+                            },
+                        ],
+                    },
+                },
+                {
+                    "name": "model-provider-services/main.a.any",
+                    "config": {"provider_type": provider_type, "allow_all_targets": True},
+                },
+            ]
+        }
+
+    def _patch(self, monkeypatch, provider_type, served_by_service):
+        """Serve ``served_by_service[name]`` (a list of ids, or a failure reason) per service."""
+        listings = []
+
+        def get_json(url, token, **kwargs):
+            if db_mod.ANTHROPIC_MODELS_PATH not in url:
+                return self._services(provider_type), None
+            name = kwargs["headers"][db_mod.MODEL_PROVIDER_SERVICE_HEADER]
+            listings.append((name, kwargs.get("timeout", 10), kwargs.get("max_retries")))
+            served = served_by_service[name]
+            if isinstance(served, str):
+                return None, served
+            return {"data": [{"id": model} for model in served]}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", get_json)
+        return listings
+
+    @pytest.mark.parametrize("provider_type", ["OPENAI", "AZURE_OPENAI"])
+    def test_services_the_gateway_serves_are_listed(self, monkeypatch, provider_type):
+        listings = self._patch(
+            monkeypatch, provider_type, {"main.a.gpt": ["gpt-5.4"], "main.a.any": ["gpt-5-nano"]}
+        )
+
+        names, reason = db_mod.list_tool_provider_services("claude", WS, "token")
+
+        assert (names, reason) == (["main.a.ant", "main.a.any", "main.a.gpt"], None)
+        # One short listing per translated service, and none for the Anthropic one.
+        assert sorted(listings) == [("main.a.any", 5.0, 0), ("main.a.gpt", 5.0, 0)]
+
+    @pytest.mark.parametrize("provider_type", ["OPENAI", "AZURE_OPENAI"])
+    def test_services_the_gateway_serves_nothing_from_are_hidden(self, monkeypatch, provider_type):
+        # An empty listing hides the allow-all service; one serving only an undeclared model hides
+        # the service whose declared targets it doesn't serve.
+        self._patch(monkeypatch, provider_type, {"main.a.gpt": ["gpt-5-nano"], "main.a.any": []})
+
+        names, reason = db_mod.list_tool_provider_services("claude", WS, "token")
+
+        assert (names, reason) == (["main.a.ant"], None)
+
+    def test_a_failed_listing_hides_the_service(self, monkeypatch):
+        self._patch(
+            monkeypatch,
+            "OPENAI",
+            {"main.a.gpt": "HTTP 503 Service Unavailable", "main.a.any": ["gpt-5-nano"]},
+        )
+
+        names, reason = db_mod.list_tool_provider_services("claude", WS, "token")
+
+        assert (names, reason) == (["main.a.ant", "main.a.any"], None)
+
+    def test_launch_reuses_the_listing_discovery_fetched(self, monkeypatch):
+        listings = self._patch(
+            monkeypatch, "OPENAI", {"main.a.gpt": ["gpt-5.4"], "main.a.any": "timed out"}
+        )
+        db_mod.list_tool_provider_services("claude", WS, "token")
+        services, _ = db_mod.list_model_provider_services(WS, "token")
+        by_name = {s["name"]: s for s in services}
+
+        served = db_mod.claude_translated_targets(WS, "token", "main.a.gpt", by_name["main.a.gpt"])
+        # A failed listing isn't kept, so launch asks again, with its usual timeout.
+        retried = db_mod.claude_translated_targets(WS, "token", "main.a.any", by_name["main.a.any"])
+
+        assert served == (["gpt-5.4"], None)
+        assert retried == ([], "timed out")
+        assert [name for name, *_ in listings].count("main.a.gpt") == 1
+        assert listings[-1] == (
+            "main.a.any",
+            10,
+            db_mod._ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
+        )
+
+    def test_other_agents_do_not_ask_the_gateway(self, monkeypatch):
+        listings = self._patch(monkeypatch, "OPENAI", {})
+
+        names, _ = db_mod.list_tool_provider_services("codex", WS, "token")
+
+        assert names == ["main.a.any", "main.a.gpt"]
+        assert listings == []
 
 
 class TestMapClaudeFamilyModels:
@@ -7252,6 +7368,10 @@ class TestModelProviderServicesCache:
     @staticmethod
     def _counting_listing(calls: dict):
         def get_json(url, token, **kwargs):
+            if db_mod.ANTHROPIC_MODELS_PATH in url:
+                # The gateway's Anthropic listing, which Claude discovery asks about main.j.oai.
+                calls["anthropic"] = calls.get("anthropic", 0) + 1
+                return {"data": [{"id": "gpt-5"}]}, None
             calls["n"] = calls.get("n", 0) + 1
             return {
                 "model_provider_services": [
@@ -7292,6 +7412,8 @@ class TestModelProviderServicesCache:
         # translates to it.
         assert claude == ["main.j.ant", "main.j.oai"]
         assert codex == ["main.j.oai"]
+        # Only Claude asks the gateway what it translates, once, for the one translated service.
+        assert calls["anthropic"] == 1
 
     def test_use_cache_false_forces_a_fresh_call(self, monkeypatch):
         calls: dict = {}
