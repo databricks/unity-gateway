@@ -42,6 +42,23 @@ def test_spawn_miss_before_selection_records_one_fallback(monkeypatch, metrics_r
     assert not metric_observations(metrics_recorder, routing.metrics.ROUTING_DECISION_DURATION_MS)
 
 
+def test_spawn_timeout_warning_names_the_timeout(caplog):
+    """A timed-out spawn says so, so CI screens tell a slow router from other failures."""
+    with caplog.at_level("WARNING"):
+        result = routing.resolve_spawn_route(
+            {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
+            is_spawn_agent=lambda name: name == "Agent",
+            decision_fn=lambda _task: routing.BUDGET_SPENT,
+            model_id_mapper=lambda model: model,
+            deadline=time.monotonic() + 5,
+        )
+    assert result is None
+    assert (
+        "Smart Router could not route subagent: router request timed out; using the original model"
+        in caplog.messages
+    )
+
+
 def test_selection_after_a_reported_miss_sends_no_request(monkeypatch, metrics_recorder):
     from ucode.smart_routing import deadline
 
