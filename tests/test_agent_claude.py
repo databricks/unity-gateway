@@ -6681,10 +6681,13 @@ class TestLaunchUgHeaders:
             return settings["env"]["ANTHROPIC_CUSTOM_HEADERS"].splitlines()
         if launch_mode == "relayed":
             return self._headers(claude._build_claude_argv("claude", args, relayed=True))
-        argvs: list[list[str]] = []
-        monkeypatch.setattr(claude, "exec_or_spawn", argvs.append)
+        # A direct launch's settings file lasts only as long as the launch.
+        launched_headers: list[list[str]] = []
+        monkeypatch.setattr(
+            claude, "exec_or_spawn", lambda argv: launched_headers.append(self._headers(argv))
+        )
         claude.launch({}, args, options=LaunchOptions())
-        return self._headers(argvs[0])
+        return launched_headers[0]
 
     @pytest.mark.parametrize("launch_mode", ["direct", "relayed", "routing"])
     @pytest.mark.parametrize("caller", [None, "X-Caller: kept"], ids=["no-caller", "caller"])
@@ -6707,6 +6710,24 @@ class TestLaunchUgHeaders:
         assert headers == [*self.BASE.splitlines(), "X-Trace: two"]
         assert settings_path.read_bytes() == before
         assert not [warning for warning in warnings if "UG_HEADERS" in warning]
+
+    def test_direct_launch_keeps_them_off_the_command_line(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Token: secret-value")
+        launched: list[tuple[list[str], int, str]] = []
+
+        def record(argv: list[str]) -> None:
+            path = Path(argv[argv.index("--settings") + 1])
+            launched.append((argv, path.stat().st_mode & 0o777, path.read_text()))
+
+        monkeypatch.setattr(claude, "exec_or_spawn", record)
+
+        claude.launch({}, ["-p", "hi"], options=LaunchOptions())
+
+        ((argv, mode, settings),) = launched
+        assert not [arg for arg in argv if "secret-value" in arg]
+        assert "X-Token: secret-value" in json.loads(settings)["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        if os.name != "nt":
+            assert mode == 0o600
 
     @pytest.mark.parametrize("launch_mode", ["direct", "relayed", "routing"])
     def test_nested_launch_starts_from_its_own_settings(self, monkeypatch, launch_mode):
@@ -6763,7 +6784,7 @@ class TestLaunchUgHeaders:
         assert len(warnings) == 1
         assert "published agent configuration" in warnings[0]
 
-    @pytest.mark.parametrize("source", ["base", "drop-in"])
+    @pytest.mark.parametrize("source", ["base", "drop-in", "drop-in-with-bom"])
     @pytest.mark.parametrize("mod", [False, True], ids=["no-mod", "mod"])
     def test_managed_headers_leave_them_to_the_header_mod(self, tmp_path, monkeypatch, source, mod):
         managed = {"env": {"ANTHROPIC_CUSTOM_HEADERS": "X-Admin: set"}}
@@ -6771,7 +6792,11 @@ class TestLaunchUgHeaders:
             (tmp_path / "managed.json").write_text(json.dumps(managed))
         else:
             (tmp_path / "managed-settings.d").mkdir()
-            (tmp_path / "managed-settings.d" / "10-admin.json").write_text(json.dumps(managed))
+            # Windows PowerShell 5.1 writes a BOM.
+            encoding = "utf-8-sig" if source == "drop-in-with-bom" else "utf-8"
+            (tmp_path / "managed-settings.d" / "10-admin.json").write_text(
+                json.dumps(managed), encoding=encoding
+            )
         monkeypatch.setattr(claude, "header_mod_active", lambda *, require_current=False: mod)
         warnings: list[str] = []
         argvs: list[list[str]] = []

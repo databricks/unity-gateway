@@ -511,8 +511,6 @@ def test_launch_lists_reserved_headers_for_the_mod_and_names_the_dropped_ones(
     monkeypatch.setenv(
         "UG_HEADERS", "authorization: Bearer secret-value\nX-Team: eng\ncontent-type: text/plain"
     )
-    # Recorded so the variable the launch sets is restored after the test.
-    monkeypatch.setenv(claude.CLAUDE_RESERVED_HEADERS_ENV_VAR, "")
     claude._reserve_launch_headers()
     reserved = claude.os.environ[claude.CLAUDE_RESERVED_HEADERS_ENV_VAR].split(",")
     assert {"authorization", "x-api-key", "content-type"} <= set(reserved)
@@ -531,7 +529,6 @@ def test_launch_without_reserved_headers_drops_nothing_and_says_nothing(monkeypa
     monkeypatch.setattr(claude, "print_warning", warnings.append)
     monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
     monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
-    monkeypatch.setenv(claude.CLAUDE_RESERVED_HEADERS_ENV_VAR, "")
     claude._reserve_launch_headers()
     monkeypatch.delenv("UG_HEADERS")
     claude._reserve_launch_headers()

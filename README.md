@@ -530,17 +530,18 @@ session, so an agent launch drops an inherited `Databricks-Custom-Coding-Agent` 
 attributes the session from ug's `User-Agent`. To name the coding agent yourself, pass
 `--header "Databricks-Custom-Coding-Agent: <name>"` on that launch.
 
-- **Claude Code**: added to `ANTHROPIC_CUSTOM_HEADERS` in the launch's `--settings`. Managed
-  settings that set that variable outrank `--settings`, so there a mod adds them instead. Only
-  `ug configure` installs or upgrades it beside the managed settings (with sudo, or as an
-  administrator on Windows; not under `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes
-  there. Without a terminal, configure needs passwordless sudo and an existing managed file. Another
-  tool's copy of the mod, such as Isaac's, also counts. When managed settings set the variable and
-  no mod is enabled, or ug's is out of date, the launch warns and Claude doesn't send them. A
-  machine whose settings come from your workspace's published agent configuration doesn't take
-  per-launch headers, which `ug configure` can't change; the launch warns. `Authorization`,
-  `x-api-key`, `Content-Type`, and ug's Model Provider Service, parent-schema and
-  workspace-selection headers are never sent from a launch; the launch names any it drops.
+- **Claude Code**: added to `ANTHROPIC_CUSTOM_HEADERS` in the launch's `--settings`, a private file,
+  so header values stay off the command line. Managed settings that set that variable outrank
+  `--settings`, so there a mod adds them instead. Only `ug configure` installs or upgrades it beside
+  the managed settings (with sudo, or as an administrator on Windows; not under `--user` or
+  `UG_SKIP_OS_SETTINGS`); a launch never writes there. Without a terminal, configure needs
+  passwordless sudo and an existing managed file. Another tool's copy of the mod, such as Isaac's,
+  also counts. When managed settings set the variable and no mod is enabled, or ug's is out of date,
+  the launch warns and Claude doesn't send them. A machine whose settings come from your workspace's
+  published agent configuration doesn't take per-launch headers, which `ug configure` can't change;
+  the launch warns. `Authorization`, `x-api-key`, `Content-Type`, and ug's Model Provider Service,
+  parent-schema and workspace-selection headers are never sent from a launch; the launch names any
+  it drops.
 - **Codex**: added to the launch's `-c` provider headers.
 - **OpenCode**: added to each ug provider's headers through the launch's `OPENCODE_CONFIG_CONTENT`,
   merged with any inline config you already set there, whose headers win. When ug can't read that

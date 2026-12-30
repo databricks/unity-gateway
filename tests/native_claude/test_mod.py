@@ -422,6 +422,46 @@ def test_header_mod_with_configure_written_settings(native_binary, tmp_path, mon
         )
 
 
+def test_launch_headers_reach_the_gateway_without_the_header_mod(
+    native_binary, tmp_path, monkeypatch
+):
+    """With no header mod, a direct launch's `ug --header` reaches Claude's requests through
+    the private settings file the launch passes."""
+    _require_managed_mod_http_hooks(requires_http=False)
+    monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
+    monkeypatch.setattr(claude, "_managed_env_sets_custom_headers", lambda: False)
+    monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+    monkeypatch.setenv("UG_HEADERS", "X-Ug-Launch-Marker: native-no-mod")
+    with claude._claude_launch_argv("claude", []) as argv:
+        settings_arg = argv[argv.index("--settings") + 1]
+        assert not settings_arg.startswith("{")
+        launch_env = json.loads(Path(settings_arg).read_text())["env"]
+    launch_env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+    replies = [
+        {
+            "content": [{"type": "text", "text": "ok"}],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+    ]
+    headers: list[dict[str, str]] = []
+    with (
+        messages_api(replies, headers=headers) as (api, requests),
+        Session(
+            native_binary,
+            tmp_path / "session",
+            launch_env,
+            api=api,
+            managed_settings={},
+            tools=(),
+            enable_header_mod_in_launch=False,
+        ) as session,
+    ):
+        assert session.send("Reply with ok.")["result"] == "ok"
+    assert requests and headers
+    for request_headers in headers:
+        assert request_headers["x-ug-launch-marker"] == "native-no-mod"
+
+
 def test_published_config_recipe_mod_tags_print_requests(native_binary, tmp_path, monkeypatch):
     """Published configuration enables the recipe mod without the launch-header mod."""
     _require_managed_mod_http_hooks()

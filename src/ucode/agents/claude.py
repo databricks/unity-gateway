@@ -3697,6 +3697,14 @@ def apply_relayed_overrides(settings: dict) -> None:
     settings.update(_merge_claude_settings(settings, _relayed_credential_override()))
 
 
+def _read_drop_in(path: Path) -> dict:
+    """A managed drop-in's settings; an unreadable one contributes none."""
+    try:
+        return read_native_settings(path)
+    except (OSError, RuntimeError, ValueError):  # ValueError: a file that isn't UTF-8
+        return {}
+
+
 def _managed_env_sets_custom_headers() -> bool:
     """Whether managed settings set ``ANTHROPIC_CUSTOM_HEADERS``, which outranks ``--settings``."""
     managed = _managed_settings_path()
@@ -3705,7 +3713,7 @@ def _managed_env_sets_custom_headers() -> bool:
     drop_ins = managed.with_name("managed-settings.d")
     sources = [
         _managed_settings_doc() or {},
-        *(read_json_safe(path) for path in native_settings_paths() if path.parent == drop_ins),
+        *(_read_drop_in(path) for path in native_settings_paths() if path.parent == drop_ins),
     ]
     return any(
         isinstance(source.get("env"), dict) and ANTHROPIC_CUSTOM_HEADERS_ENV_KEY in source["env"]
@@ -3849,7 +3857,8 @@ def _claude_launch_argv(
         current_os() == OS.WINDOWS
         and len(command_line.encode("utf-16-le", errors="surrogatepass")) // 2 >= 32_767
     )
-    if not relayed and not oversized_windows_command:
+    # Launch headers can carry tokens, which the command line would show to other local users.
+    if not relayed and not oversized_windows_command and not _launch_headers():
         yield argv
         return
     with TemporaryDirectory(prefix="ug-claude-") as directory:
@@ -4088,8 +4097,9 @@ def _reserve_launch_headers() -> None:
     dropped = sorted(name for name in ug_headers() if name.casefold() in _LAUNCH_RESERVED_HEADERS)
     if dropped and not published_agent_config_used():
         print_warning(
-            f"Claude Code won't send {', '.join(dropped)} from `ug --header` / UG_HEADERS: ug "
-            "sets or leaves out these headers itself."
+            f"ug won't pass {', '.join(dropped)} from `ug --header` / UG_HEADERS to Claude Code: "
+            "ug sets or leaves out these headers itself. An out-of-date or another tool's header "
+            "mod may still send them; run `ug configure` to update ug's."
         )
 
 
