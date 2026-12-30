@@ -521,9 +521,9 @@ UG_HEADERS="X-Team: eng" ug codex
 ```
 
 `--header` (repeatable) and `UG_HEADERS` (one `Name: value` per line) add headers to that launch's
-Databricks requests only: Claude Code's, Codex's, OpenCode's and Kilo's gateway requests, and ug's
-own requests (workspace APIs, MCP proxy, web search, smart routing). A header already sent keeps
-its value. Nothing is written to a config file.
+Databricks requests only: Claude Code's, Codex's, OpenCode's, Kilo's and GitHub Copilot CLI's
+gateway requests, and ug's own requests (workspace APIs, MCP proxy, web search, smart routing). A
+header already sent keeps its value. Nothing is written to a config file.
 
 `UG_HEADERS` is inherited by every child process, including an agent started from another agent's
 session, so an agent launch drops an inherited `Databricks-Custom-Coding-Agent` and the gateway
@@ -535,6 +535,9 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
   merged with any inline config you already set there, whose headers win. When ug can't read that
   config, the launch warns and OpenCode doesn't send them.
 - **Kilo**: the same, through the launch's `KILO_CONFIG_CONTENT`.
+- **GitHub Copilot CLI**: added by the session's local proxy to every gateway request. A session
+  signed in to GitHub through ug's seat relay sends the headers `ug configure --agents copilot`
+  last saw instead.
 - **Claude Code**: added by a mod, even when managed settings set `ANTHROPIC_CUSTOM_HEADERS`.
   Only `ug configure` installs or upgrades it beside the managed settings (with sudo, or as an
   administrator on Windows; not under `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes

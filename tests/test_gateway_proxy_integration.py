@@ -518,6 +518,31 @@ class TestGatewayAuthProxyEndToEnd:
         assert req.header("X-Tag") == "t"
         assert req.body == b'{"model":"m"}'
 
+    def test_copilot_launch_headers_never_replace_one_already_sent(self, make_gateway, monkeypatch):
+        from ucode.agents import copilot
+
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "x-databricks-traffic-id: testenv://liteswap/a\nanthropic-beta: launch\nX-Tag: launch",
+        )
+        gw = make_gateway()
+        with _running_gateway_auth_proxy(
+            gw,
+            added_headers={"X-Tag": "t"},
+            request_headers_adder=copilot.with_launch_headers(("X-Tag",), lambda h, b: {}),
+        ) as proxy_url:
+            resp = httpx.post(
+                f"{proxy_url}/ai-gateway/anthropic/v1/messages",
+                headers={"Authorization": f"Bearer {_SESSION_SECRET}", "anthropic-beta": "copilot"},
+                content=b'{"model":"m"}',
+                timeout=10,
+            )
+        assert resp.status_code == 200
+        req = gw.requests[-1]
+        assert req.header("x-databricks-traffic-id") == "testenv://liteswap/a"
+        assert req.header("anthropic-beta") == "copilot"
+        assert req.header("X-Tag") == "t"
+
     def test_adds_per_request_headers_from_the_request_over_the_session_ones(self, make_gateway):
         gw = make_gateway()
 

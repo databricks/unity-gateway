@@ -100,6 +100,7 @@ from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import load_state, mark_tool_managed, save_state
 from ucode.string_utils import model_picker_label
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ug_headers import ug_headers
 from ucode.ui import print_err, print_warning
 from ucode.workspace import SELECTOR_HEADER_NAMES
 
@@ -1512,6 +1513,32 @@ def with_session_id(headers: dict[str, str], session_id: str) -> dict[str, str]:
     return {SESSION_ID_HEADER: session_id, **headers}
 
 
+def with_launch_headers(
+    added: Collection[str],
+    request_headers_adder: Callable[[Any, bytes | None], dict[str, str]],
+) -> Callable[[Any, bytes | None], dict[str, str]]:
+    """``request_headers_adder`` plus this launch's ``ug --header`` / ``UG_HEADERS``, per request.
+
+    The proxy replaces a request's header with an added one of the same name, so a launch header
+    is added only when the request doesn't carry that name, and never over ``added`` (the names of
+    ug's and the admin's headers), ``request_headers_adder``'s headers or a header ug reserves,
+    such as the credential or the Model Provider Service."""
+    taken = _RESERVED_HEADERS | {name.casefold() for name in added}
+    launch = {name: value for name, value in ug_headers().items() if name.casefold() not in taken}
+
+    def headers(request_headers: Any, body: bytes | None) -> dict[str, str]:
+        per_call = request_headers_adder(request_headers, body)
+        if not launch:
+            return per_call
+        present = {name.casefold() for name in (*request_headers.keys(), *per_call)}
+        return {
+            **{name: value for name, value in launch.items() if name.casefold() not in present},
+            **per_call,
+        }
+
+    return headers
+
+
 def _text(content: object) -> str | None:
     if isinstance(content, str):
         return content
@@ -1888,12 +1915,13 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     session_secret = secrets.token_urlsafe(32)
     tracing = bool(state.get("copilot_otel_tracing"))
     otel_paths = (OTEL_TRACES_PATH, OTEL_METRICS_PATH) if tracing else ()
+    added_headers = with_session_id(proxy_headers(state), session_id)
     server, cache, client = gateway_proxy.start_gateway_auth_proxy(
         workspace,
         _token_provider(state),
         session_secret=session_secret,
-        added_headers=with_session_id(proxy_headers(state), session_id),
-        request_headers_adder=subagent_headers(session_id),
+        added_headers=added_headers,
+        request_headers_adder=with_launch_headers(added_headers, subagent_headers(session_id)),
         sign_in_hint=f"Run `databricks auth login --host {workspace}`, then restart `ug copilot`.",
         on_refresh_failure=_log_proxy_failure,
         # Every model on Chat Completions mishandles Copilot's `reasoning_effort`: OpenAI and Azure
