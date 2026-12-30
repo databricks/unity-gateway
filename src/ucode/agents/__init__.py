@@ -609,11 +609,13 @@ def resolve_gemini_provider_model(
     # An allow-all service serves any of its provider's models, beyond those it declares.
     allow_all = bool(service.get("allow_all_targets"))
     if tool == "antigravity":
-        targets, error = antigravity.usable_provider_targets(
-            service, provider, targets, explicit_model
+        targets, persisted, error = antigravity.provider_launch_choices(
+            state, service, provider, targets, explicit_model
         )
         if error:
             return None, error
+    else:
+        persisted = gemini.persisted_provider_model()
     if explicit_model:
         if explicit_model in targets or allow_all:
             return explicit_model, None
@@ -622,17 +624,6 @@ def resolve_gemini_provider_model(
             f"Model '{explicit_model}' is not a target of provider service '{provider}'. "
             f"Available: {available}."
         )
-    persisted = (
-        antigravity.persisted_provider_model(state)
-        if tool == "antigravity"
-        else gemini.persisted_provider_model()
-    )
-    if (
-        persisted
-        and tool == "antigravity"
-        and not antigravity.provider_model_usable(service, persisted)
-    ):
-        persisted = None
     if allow_all and persisted and not targets:
         return persisted, None
     if not targets:

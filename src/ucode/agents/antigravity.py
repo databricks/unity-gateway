@@ -357,19 +357,26 @@ def provider_refusal(model: str, reason: str) -> str:
     return f"Antigravity model '{model}' is not configured: {reason}. Pick another model with `--model`."
 
 
-def provider_model_usable(service: dict, model: str) -> bool:
-    """Whether Antigravity can run ``model`` of provider service ``service``."""
-    return provider_wire(service, model)[0] is not None
+def provider_launch_choices(
+    state: dict, service: dict, provider: str, targets: list[str], explicit_model: str | None
+) -> tuple[list[str], str | None, str | None]:
+    """What a provider-service launch on ``service`` can pick from: the ``targets`` Antigravity
+    can run, the model the last launch pinned if Antigravity can still run it, and the error
+    refusing the launch, if any.
+
+    Outside Gemini Enterprise, Antigravity can use only the models served on Chat Completions."""
+    usable, error = _usable_provider_targets(service, provider, targets, explicit_model)
+    persisted = persisted_provider_model(state)
+    if persisted and provider_wire(service, persisted)[0] is None:
+        persisted = None
+    return usable, persisted, error
 
 
-def usable_provider_targets(
+def _usable_provider_targets(
     service: dict, provider: str, targets: list[str], explicit_model: str | None
 ) -> tuple[list[str], str | None]:
-    """The ``targets`` of ``service`` Antigravity can run, or the error refusing the launch.
-
-    Outside Gemini Enterprise, Antigravity can use only the models served on Chat Completions.
-    An allow-all service serves models beyond its targets, so none of them being usable is no
-    error there."""
+    # An allow-all service serves models beyond its targets, so none of them being usable is no
+    # error there.
     allow_all = bool(service.get("allow_all_targets"))
     refusals = {target: provider_wire(service, target)[1] for target in targets}
     usable = [target for target in targets if refusals[target] is None]
