@@ -31,7 +31,11 @@ bundle contains a compatible runtime or that its UI command journey passes.
 `test_codex_windows_commands.py` covers installed-MSIX runtime discovery, native PE
 validation, missing/ambiguous/link/incomplete/bounded inventories, owned visible GUI
 selection, direct-launch compatibility, launch-failure cleanup and owned adapter
-selection. Filesystem checks use real temporary files; native Windows API boundaries
+selection. Iterative MSIX traversal charges every file and directory to the unchanged
+20,000-entry budget, which also bounds depth without a shallow dependency-tree cutoff
+or recursive walk. Real nested-package cases retain whole-tree ambiguity checks;
+depth/width budget and unreadable-subtree cases still refuse incomplete discovery.
+Filesystem checks use real temporary files; native Windows API boundaries
 use component replacements. The prepared Windows session-command journey reuses the
 same receipt/report/model/settings readers and strict on/off/on and chat-isolation
 checks as macOS. It launches installed `ug chatgpt-desktop --native-cli ... --app ...`

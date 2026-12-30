@@ -24,56 +24,54 @@ from .harness import (
 UIA_CLIENT = Path(__file__).with_name("windows_uia.ps1")
 # How long each screen gets to show the control a step waits for.
 STEP_TIMEOUT = 60
+BUNDLED_CODEX_ENTRY_LIMIT = 20_000
 
 
 def windows_bundled_codex(package_root: Path) -> Path:
     root = package_root.resolve(strict=True)
     assert root.is_dir(), "Installed Desktop package directory is missing"
 
-    def refuse_incomplete_scan(error):
-        raise error
-
     candidates = []
+    pending = [root]
     visited = 0
-    for directory, folders, files in os.walk(
-        root, followlinks=False, onerror=refuse_incomplete_scan
-    ):
-        current = Path(directory)
-        assert len(current.relative_to(root).parts) <= 12, (
-            "Desktop package discovery depth exceeded"
+    while pending:
+        current = pending.pop()
+        assert current.resolve().is_relative_to(root), (
+            "Desktop package directory is outside its root"
         )
-        visited += len(folders) + len(files)
-        assert visited <= 20000, "Desktop package discovery limit exceeded"
-        folders[:] = [
-            name
-            for name in folders
-            if not (current / name).is_symlink() and not (current / name).is_junction()
-        ]
-        for name in files:
-            if name.casefold() != "codex.exe":
-                continue
-            path = current / name
-            if path.is_symlink() or path.is_junction() or not path.resolve().is_relative_to(root):
-                continue
-            with path.open("rb") as stream:
-                header = stream.read(64)
-                if len(header) != 64 or header[:2] != b"MZ":
+        with os.scandir(current) as entries:
+            for entry in entries:
+                visited += 1
+                assert visited <= BUNDLED_CODEX_ENTRY_LIMIT, (
+                    "Desktop package discovery limit exceeded"
+                )
+                path = Path(entry.path)
+                if path.is_symlink() or path.is_junction():
                     continue
-                offset = int.from_bytes(header[60:64], "little")
-                if not 64 <= offset <= 1_048_576:
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(path)
                     continue
-                stream.seek(offset)
-                pe = stream.read(24)
-                if len(pe) != 24 or pe[:4] != b"PE\0\0":
+                if entry.name.casefold() != "codex.exe" or not path.resolve().is_relative_to(root):
                     continue
-                machine = int.from_bytes(pe[4:6], "little")
-                characteristics = int.from_bytes(pe[22:24], "little")
-                if (
-                    machine in {0x14C, 0x8664, 0xAA64}
-                    and characteristics & 2
-                    and not characteristics & 0x2000
-                ):
-                    candidates.append(path)
+                with path.open("rb") as stream:
+                    header = stream.read(64)
+                    if len(header) != 64 or header[:2] != b"MZ":
+                        continue
+                    offset = int.from_bytes(header[60:64], "little")
+                    if not 64 <= offset <= 1_048_576:
+                        continue
+                    stream.seek(offset)
+                    pe = stream.read(24)
+                    if len(pe) != 24 or pe[:4] != b"PE\0\0":
+                        continue
+                    machine = int.from_bytes(pe[4:6], "little")
+                    characteristics = int.from_bytes(pe[22:24], "little")
+                    if (
+                        machine in {0x14C, 0x8664, 0xAA64}
+                        and characteristics & 2
+                        and not characteristics & 0x2000
+                    ):
+                        candidates.append(path)
     assert len(candidates) == 1, (
         "Expected exactly one native codex.exe inside the installed Desktop MSIX package; "
         f"found {len(candidates)}. Verify the installed pinned package/runtime layout."

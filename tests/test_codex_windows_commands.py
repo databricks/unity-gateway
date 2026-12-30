@@ -29,6 +29,24 @@ def test_bundled_cli_requires_one_native_pe_inside_package(tmp_path, machine):
     assert windows_app.windows_bundled_codex(tmp_path / "installed") == expected
 
 
+def test_bundled_cli_scans_nested_dependencies_without_losing_ambiguity_checks(tmp_path):
+    package = tmp_path / "installed"
+    expected = native_pe(package / "runtime/codex.exe")
+    nested = package / "app/resources"
+    for dependency in "abcde":
+        nested = nested / "node_modules" / dependency
+    nested = nested / "lib"
+    nested.mkdir(parents=True)
+    (nested / "package.json").write_text("{}")
+    assert windows_app.windows_bundled_codex(package) == expected
+
+    other = native_pe(nested / "codex.exe")
+    with pytest.raises(AssertionError, match="exactly one native"):
+        windows_app.windows_bundled_codex(package)
+    expected.unlink()
+    assert windows_app.windows_bundled_codex(package) == other
+
+
 @pytest.mark.parametrize("invalid", ["missing", "text", "dll", "machine", "ambiguous", "offset"])
 def test_bundled_cli_refuses_missing_invalid_or_ambiguous_package(tmp_path, invalid):
     package = tmp_path / "installed"
@@ -52,25 +70,33 @@ def test_bundled_cli_refuses_missing_invalid_or_ambiguous_package(tmp_path, inva
         windows_app.windows_bundled_codex(package)
 
 
-def test_bundled_cli_discovery_is_depth_bounded(tmp_path):
+def test_bundled_cli_discovery_is_depth_bounded(tmp_path, monkeypatch):
+    monkeypatch.setattr(windows_app, "BUNDLED_CODEX_ENTRY_LIMIT", 8)
     native_pe(tmp_path.joinpath(*(["nested"] * 13), "codex.exe"))
-    with pytest.raises(AssertionError, match="depth"):
+    with pytest.raises(AssertionError, match="limit"):
         windows_app.windows_bundled_codex(tmp_path)
 
 
 def test_bundled_cli_refuses_incomplete_or_over_budget_scan(tmp_path, monkeypatch):
-    """Replace filesystem enumeration to exercise failure and large inventories without 20k files."""
+    """An unreadable directory needs an OS-boundary replacement; budget checks use real files."""
+    scandir = windows_app.os.scandir
+    native_pe(tmp_path / "runtime/codex.exe")
+    blocked = tmp_path / "unreadable"
+    blocked.mkdir()
 
-    def unreadable(root, *, onerror, **options):
-        onerror(PermissionError("unreadable package directory"))
-        return iter(())
+    def unreadable(path):
+        if path == blocked:
+            raise PermissionError("unreadable package directory")
+        return scandir(path)
 
-    monkeypatch.setattr(windows_app.os, "walk", unreadable)
+    monkeypatch.setattr(windows_app.os, "scandir", unreadable)
     with pytest.raises(PermissionError, match="unreadable package"):
         windows_app.windows_bundled_codex(tmp_path)
-    monkeypatch.setattr(
-        windows_app.os, "walk", lambda root, **options: [(root, [], ["file"] * 20001)]
-    )
+    monkeypatch.setattr(windows_app.os, "scandir", scandir)
+    blocked.rmdir()
+    monkeypatch.setattr(windows_app, "BUNDLED_CODEX_ENTRY_LIMIT", 4)
+    for name in "abc":
+        (tmp_path / name).touch()
     with pytest.raises(AssertionError, match="limit"):
         windows_app.windows_bundled_codex(tmp_path)
 

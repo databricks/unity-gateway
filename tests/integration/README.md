@@ -2460,8 +2460,11 @@ bundle's Resources tree and records the bundle-relative path. Missing or ambiguo
 runtime candidates fail; the installed standalone CLI cannot substitute. Version and
 native capability probes still run before the integrated GUI launch.
 The prepared Windows command journey scans only the actual installed MSIX root,
-bounded by depth and entry count, and requires exactly one native `codex.exe` PE
-executable. Linked candidates, incomplete scans, missing or ambiguous runtimes fail. It records
+and requires exactly one native `codex.exe` PE executable. Traversal is iterative;
+each file and directory consumes the unchanged 20,000-entry budget, so depth is
+bounded by that budget rather than a separate shallow cutoff. No deeper subtree is
+silently skipped. Linked candidates, incomplete or over-budget scans, missing or
+ambiguous runtimes fail. It records
 the package-relative selection and invokes that exact binary for its version probe;
 an installed standalone CLI cannot substitute. Its public launcher receives only
 supported `--native-cli`/`--app` arguments. Unlike direct Windows launches, this path
@@ -2470,6 +2473,11 @@ observe the actual GUI without that extra argument or fail. GUI discovery requir
 one visible process with the exact installed image inside the launcher's Windows
 job, and adapter readiness uses validated session records from that same job.
 These local filesystem/component checks do not establish Windows GUI acceptance.
+Run 52811048883 stopped at the old 12-level discovery assertion before the CLI
+probe. Only that fixed assertion is established; the actual package path/depth was
+not exported. A synthetic nested dependency tree reproduces the same assertion,
+and now passes while deep candidates still participate in ambiguity detection.
+Native runtime compatibility, launcher handoff and UIA remain unverified by this fix.
 Read-only handoff diagnostics retain executable-selection references from the installed
 bundle and descendant process argument shape. They exclude argument values and
 environment, and do not substitute for correlated native command receipts.
