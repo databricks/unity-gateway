@@ -335,11 +335,10 @@ a launch never installs or rewrites machine-wide configuration.
 
 ### Adding a parameter
 
-A change measured to beat the current default on cost, latency, and quality lands in the
-new default revision: add a revision and point `DEFAULT_ENABLED_VERSION` at it in the same
-PR, citing the measurements in the PR. Keep existing pinned revisions behavior-identical.
-A non-default revision is only for a named experiment being measured; its PR must state
-what measurement would promote it to the default or retire it.
+An improvement changes the revision `DEFAULT_ENABLED_VERSION` points at, in the same PR; do
+not add a new revision for it. Delete any opt-in revision the change makes redundant. Other
+revisions keep their behavior. A new non-default revision is only for a named experiment
+being measured; its PR must state what measurement would fold it into the default or retire it.
 
 1. Define its environment-variable constant in `src/ucode/constants.py` and add it to
    `SMART_ROUTING_ENV_KEYS`.
