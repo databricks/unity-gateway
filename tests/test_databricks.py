@@ -2765,6 +2765,58 @@ def test_codex_takes_an_anthropic_services_messages_targets():
     assert db_mod.service_usable_for_tool("codex", service)
 
 
+def test_codex_takes_a_gemini_enterprise_services_generate_content_targets():
+    service = {
+        "provider_type": "gemini_enterprise",
+        "targets": ["gemini-3.5-flash", "claude-sonnet-4-5", "gemini-helium"],
+        "target_api_types": {
+            "gemini-3.5-flash": ("gemini/v1/generateContent",),
+            "claude-sonnet-4-5": ("anthropic/v1/messages",),
+        },
+    }
+
+    assert db_mod.provider_targets_for_tool("codex", service) == ["gemini-3.5-flash"]
+    assert db_mod.service_usable_for_tool("codex", service)
+
+
+@pytest.mark.parametrize(
+    ("served", "expected"),
+    [(["gemini-3.5-flash"], ["main.a.ge"]), ([], [])],
+    ids=["served", "none"],
+)
+def test_codex_offers_a_gemini_enterprise_service_only_when_the_listing_serves_it(
+    monkeypatch, served, expected
+):
+    payload = {
+        "model_provider_services": [
+            {
+                "name": "model-provider-services/main.a.ge",
+                "config": {
+                    "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_GEMINI_ENTERPRISE",
+                    "targets": [
+                        {
+                            "model": "gemini-3.5-flash",
+                            "native_api_types": ["gemini/v1/generateContent"],
+                        }
+                    ],
+                },
+            }
+        ]
+    }
+
+    def get_json(url, token, **kwargs):
+        if "/codex/v1/models" in url:
+            return {"models": [{"slug": model} for model in served]}, None
+        return payload, None
+
+    db_mod.clear_model_services_cache()
+    monkeypatch.setattr(db_mod, "_http_get_json", get_json)
+
+    names, _ = db_mod.list_tool_provider_services("codex", WS, "token")
+
+    assert names == expected
+
+
 class TestServiceUsableForTool:
     @pytest.mark.parametrize(
         ("tool", "provider_type"),
