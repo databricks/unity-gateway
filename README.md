@@ -530,6 +530,9 @@ session, so an agent launch drops an inherited `Databricks-Custom-Coding-Agent` 
 attributes the session from ug's `User-Agent`. To name the coding agent yourself, pass
 `--header "Databricks-Custom-Coding-Agent: <name>"` on that launch.
 
+- **Claude Code**: added to `ANTHROPIC_CUSTOM_HEADERS` in the launch's `--settings`. Managed
+  settings that set that variable outrank `--settings`, so there the header mod that `ug configure`
+  installs adds them instead; without it, the launch warns and Claude Code doesn't send them.
 - **Codex**: added to the launch's `-c` provider headers.
 - **OpenCode**: added to each ug provider's headers through the launch's `OPENCODE_CONFIG_CONTENT`,
   merged with any inline config you already set there, whose headers win. When ug can't read that

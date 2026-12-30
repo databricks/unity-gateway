@@ -6035,7 +6035,7 @@ class TestClaudeLaunch:
         )
         compose = launch_v2.call_args.kwargs["compose_settings"]
         assert compose.func is claude._compose_v2_settings
-        assert compose.keywords == {"server_side_web_search": False}
+        assert compose.keywords == {"server_side_web_search": False, "launch_headers": True}
 
     def test_v2_launch_forwards_managed_env_model_as_orchestrator_root(self, monkeypatch, tmp_path):
         managed_path = tmp_path / "managed-settings.json"
@@ -6641,6 +6641,151 @@ class TestBuildClaudeArgv:
         monkeypatch.setattr(claude, "read_json_safe", lambda p: {"apiKeyHelper": "u"})
         with pytest.raises(RuntimeError, match="not valid JSON"):
             claude._build_claude_argv("claude", ["--settings", str(bad_file)])
+
+
+class TestLaunchUgHeaders:
+    """``ug --header`` / ``UG_HEADERS`` reach Claude through the launch's ``--settings``."""
+
+    BASE = "User-Agent: ug-claude\nX-Team: from-settings"
+
+    @pytest.fixture(autouse=True)
+    def settings_path(self, tmp_path, monkeypatch):
+        path = tmp_path / "ucode-settings.json"
+        path.write_text(
+            json.dumps({"apiKeyHelper": "helper", "env": {"ANTHROPIC_CUSTOM_HEADERS": self.BASE}})
+        )
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", path)
+        monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", tmp_path / "user-settings.json")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: tmp_path / "managed.json")
+        monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+        monkeypatch.setattr(claude, "ensure_hooks_modules_gate", lambda: None)
+        monkeypatch.setattr(claude, "header_mod_active", lambda *, require_current=False: False)
+        monkeypatch.setattr(claude, "recipe_mod_active", lambda: True)
+        project = tmp_path / "project"
+        project.mkdir()
+        monkeypatch.chdir(project)
+        return path
+
+    @staticmethod
+    def _headers(argv: list[str]) -> list[str]:
+        value = argv[argv.index("--settings") + 1]
+        settings = json.loads(value if value.startswith("{") else Path(value).read_text())
+        return settings["env"]["ANTHROPIC_CUSTOM_HEADERS"].splitlines()
+
+    def _launch_headers(self, monkeypatch, launch_mode: str, args: list[str]) -> list[str]:
+        if launch_mode == "routing":
+            launched = Mock()
+            monkeypatch.setattr(v2, "launch_claude", launched)
+            claude.launch({}, args, options=LaunchOptions(launch_smart_routing=True))
+            settings, _ = launched.call_args.kwargs["compose_settings"](args)
+            return settings["env"]["ANTHROPIC_CUSTOM_HEADERS"].splitlines()
+        if launch_mode == "relayed":
+            return self._headers(claude._build_claude_argv("claude", args, relayed=True))
+        argvs: list[list[str]] = []
+        monkeypatch.setattr(claude, "exec_or_spawn", argvs.append)
+        claude.launch({}, args, options=LaunchOptions())
+        return self._headers(argvs[0])
+
+    @pytest.mark.parametrize("launch_mode", ["direct", "relayed", "routing"])
+    @pytest.mark.parametrize("caller", [None, "X-Caller: kept"], ids=["no-caller", "caller"])
+    def test_added_after_settings_headers_without_replacing_them(
+        self, settings_path, monkeypatch, launch_mode, caller
+    ):
+        warnings: list[str] = []
+        monkeypatch.setattr(claude, "print_warning", warnings.append)
+        monkeypatch.setenv(
+            "UG_HEADERS", "x-team: from-launch\nnot a header\nX-Trace: one\nX-Trace: two"
+        )
+        args = ["-p", "hi"]
+        if caller:
+            args = ["--settings", json.dumps({"env": {"ANTHROPIC_CUSTOM_HEADERS": caller}}), *args]
+        before = settings_path.read_bytes()
+
+        headers = self._launch_headers(monkeypatch, launch_mode, args)
+
+        # ug's settings outrank the caller's, as without UG_HEADERS.
+        assert headers == [*self.BASE.splitlines(), "X-Trace: two"]
+        assert settings_path.read_bytes() == before
+        assert not [warning for warning in warnings if "UG_HEADERS" in warning]
+
+    @pytest.mark.parametrize("launch_mode", ["direct", "relayed", "routing"])
+    def test_nested_launch_starts_from_its_own_settings(self, monkeypatch, launch_mode):
+        # Claude exports its settings env to tools, so a nested `ug claude` inherits the
+        # parent's merged value; it must not become the base or repeat the parent's lines.
+        monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", f"{self.BASE}\nX-Parent: stale")
+        monkeypatch.setenv("UG_HEADERS", "X-Trace: nested")
+
+        headers = self._launch_headers(monkeypatch, launch_mode, ["-p", "hi"])
+
+        assert headers == [*self.BASE.splitlines(), "X-Trace: nested"]
+
+    def test_without_ug_headers_the_launch_is_unchanged(self, monkeypatch):
+        argvs: list[list[str]] = []
+        monkeypatch.setattr(claude, "exec_or_spawn", argvs.append)
+        monkeypatch.setattr(claude, "print_warning", Mock())
+
+        claude.launch({}, ["-p", "hi"], options=LaunchOptions())
+
+        assert argvs == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "-p", "hi"]]
+        settings, _ = claude._compose_v2_settings([], launch_headers=True)
+        assert settings["env"]["ANTHROPIC_CUSTOM_HEADERS"] == self.BASE
+
+    def test_only_the_launch_composes_them_into_routed_settings(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Trace: one")
+        settings, _ = claude._compose_v2_settings([])
+        assert settings["env"]["ANTHROPIC_CUSTOM_HEADERS"] == self.BASE
+        assert claude.effective_launch_settings()["env"]["ANTHROPIC_CUSTOM_HEADERS"] == self.BASE
+
+    def test_never_sets_a_header_ug_reserves(self, monkeypatch):
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "authorization: Bearer launch\nX-API-Key: launch\ncontent-type: text/plain\n"
+            f"{claude.MODEL_PROVIDER_SERVICE_HEADER}: launch\n"
+            f"{claude.MODEL_SERVICE_PARENT_SCHEMA_HEADER}: launch\n"
+            f"{claude.SELECTOR_HEADER_NAMES[0]}: launch\nX-Trace: one",
+        )
+
+        headers = self._headers(claude._build_claude_argv("claude", ["-p", "hi"]))
+
+        assert headers == [*self.BASE.splitlines(), "X-Trace: one"]
+
+    def test_a_managed_run_leaves_them_out_and_warns(self, monkeypatch):
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: True)
+        warnings: list[str] = []
+        argvs: list[list[str]] = []
+        monkeypatch.setattr(claude, "print_warning", warnings.append)
+        monkeypatch.setattr(claude, "exec_or_spawn", argvs.append)
+        monkeypatch.setenv("UG_HEADERS", "X-Trace: one")
+
+        claude.launch({}, ["-p", "hi"], options=LaunchOptions())
+
+        assert argvs == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "-p", "hi"]]
+        assert len(warnings) == 1
+        assert "published agent configuration" in warnings[0]
+
+    @pytest.mark.parametrize("source", ["base", "drop-in"])
+    @pytest.mark.parametrize("mod", [False, True], ids=["no-mod", "mod"])
+    def test_managed_headers_leave_them_to_the_header_mod(self, tmp_path, monkeypatch, source, mod):
+        managed = {"env": {"ANTHROPIC_CUSTOM_HEADERS": "X-Admin: set"}}
+        if source == "base":
+            (tmp_path / "managed.json").write_text(json.dumps(managed))
+        else:
+            (tmp_path / "managed-settings.d").mkdir()
+            (tmp_path / "managed-settings.d" / "10-admin.json").write_text(json.dumps(managed))
+        monkeypatch.setattr(claude, "header_mod_active", lambda *, require_current=False: mod)
+        warnings: list[str] = []
+        argvs: list[list[str]] = []
+        monkeypatch.setattr(claude, "print_warning", warnings.append)
+        monkeypatch.setattr(claude, "exec_or_spawn", argvs.append)
+        monkeypatch.setenv("UG_HEADERS", "X-Trace: one")
+
+        claude.launch({}, ["-p", "hi"], options=LaunchOptions())
+
+        # Managed settings outrank --settings, so the header mod adds them instead.
+        assert argvs == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "-p", "hi"]]
+        assert len(warnings) == (0 if mod else 1)
+        if not mod:
+            assert "won't send your `ug --header` / UG_HEADERS headers" in warnings[0]
 
 
 class TestServerSideWebSearchOptIn:

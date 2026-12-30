@@ -470,6 +470,7 @@ def test_launch_warns_when_ug_headers_cannot_reach_claude(monkeypatch, managed_r
     warnings: list[str] = []
     monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
     monkeypatch.setattr(claude, "header_mod_active", lambda: False)
+    monkeypatch.setattr(claude, "_managed_env_sets_custom_headers", lambda: True)
     monkeypatch.setattr(claude, "published_agent_config_used", lambda: managed_run)
     monkeypatch.setattr(claude, "print_warning", warnings.append)
     claude._warn_if_launch_headers_dropped()
@@ -489,7 +490,13 @@ def test_launch_without_ug_headers_or_with_an_active_mod_says_nothing(monkeypatc
     monkeypatch.delenv("UG_HEADERS", raising=False)
     claude._warn_if_launch_headers_dropped()
     monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+    monkeypatch.setattr(claude, "_managed_env_sets_custom_headers", lambda: True)
     monkeypatch.setattr(claude, "header_mod_active", lambda: True)
+    claude._warn_if_launch_headers_dropped()
+    # Without managed headers or a managed run, the launch's --settings delivers them.
+    monkeypatch.setattr(claude, "_managed_env_sets_custom_headers", lambda: False)
+    monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+    monkeypatch.setattr(claude, "header_mod_active", lambda: False)
     claude._warn_if_launch_headers_dropped()
     assert warnings == []
 

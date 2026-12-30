@@ -160,7 +160,7 @@ from ucode.state import (
 )
 from ucode.string_utils import model_picker_label
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
-from ucode.ug_headers import published_agent_config_headers_warning
+from ucode.ug_headers import published_agent_config_headers_warning, ug_headers
 from ucode.ui import is_quiet_startup, print_note, print_success, print_warning
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
@@ -3491,7 +3491,7 @@ def _merge_claude_settings(base: dict, overlay: dict) -> dict:
 
 
 def _compose_v2_settings(
-    tool_args: list[str], *, server_side_web_search: bool = False
+    tool_args: list[str], *, server_side_web_search: bool = False, launch_headers: bool = False
 ) -> tuple[dict, list[str]]:
     """Compose caller settings with ucode's Claude settings for a v2 launch."""
     caller_values, remaining = _extract_caller_settings(tool_args)
@@ -3501,6 +3501,8 @@ def _compose_v2_settings(
     settings = _merge_claude_settings(settings, read_json_safe(CLAUDE_SETTINGS_PATH))
     if server_side_web_search:
         _enable_server_side_web_search(settings)
+    if launch_headers:
+        settings = _with_launch_headers(settings, _launch_headers())
     return settings, remaining
 
 
@@ -3695,6 +3697,71 @@ def apply_relayed_overrides(settings: dict) -> None:
     settings.update(_merge_claude_settings(settings, _relayed_credential_override()))
 
 
+def _managed_env_sets_custom_headers() -> bool:
+    """Whether managed settings set ``ANTHROPIC_CUSTOM_HEADERS``, which outranks ``--settings``."""
+    managed = _managed_settings_path()
+    if managed is None:
+        return False
+    drop_ins = managed.with_name("managed-settings.d")
+    sources = [
+        _managed_settings_doc() or {},
+        *(read_json_safe(path) for path in native_settings_paths() if path.parent == drop_ins),
+    ]
+    return any(
+        isinstance(source.get("env"), dict) and ANTHROPIC_CUSTOM_HEADERS_ENV_KEY in source["env"]
+        for source in sources
+    )
+
+
+# Headers ug sends itself, or omits on purpose, that a launch header must not set: the
+# credential, the body type, the Model Provider Service or parent schema and the workspace selection.
+_LAUNCH_RESERVED_HEADERS = frozenset(
+    name.casefold()
+    for name in (
+        "Authorization",
+        "x-api-key",
+        "Content-Type",
+        MODEL_PROVIDER_SERVICE_HEADER,
+        MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+        *SELECTOR_HEADER_NAMES,
+    )
+)
+
+
+def _launch_headers() -> dict[str, str]:
+    """This launch's ``ug --header`` / ``UG_HEADERS`` that its ``--settings`` can deliver.
+
+    Empty in a managed run, which doesn't support per-launch headers, and when managed settings set
+    ``ANTHROPIC_CUSTOM_HEADERS``: only the header mod can add to that."""
+    headers = ug_headers()
+    if not headers or published_agent_config_used() or _managed_env_sets_custom_headers():
+        return {}
+    return {
+        name: value
+        for name, value in headers.items()
+        if name.casefold() not in _LAUNCH_RESERVED_HEADERS
+    }
+
+
+def _with_launch_headers(settings: dict, headers: dict[str, str]) -> dict:
+    """``settings`` with ``headers`` added to ``ANTHROPIC_CUSTOM_HEADERS``.
+
+    As in the header mod, a header the settings already send keeps its value, so a launch never
+    replaces ug's, the caller's or the user's own headers."""
+    env = settings.get("env")
+    base = env.get(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY) if isinstance(env, dict) else None
+    lines = [line for line in base.splitlines() if line.strip()] if isinstance(base, str) else []
+    present = {line.partition(":")[0].strip().casefold() for line in lines}
+    added = [
+        f"{name}: {value}" for name, value in headers.items() if name.casefold() not in present
+    ]
+    if not added:
+        return settings
+    return _merge_claude_settings(
+        settings, {"env": {ANTHROPIC_CUSTOM_HEADERS_ENV_KEY: "\n".join([*lines, *added])}}
+    )
+
+
 def _build_claude_argv(
     binary: str,
     tool_args: list[str],
@@ -3723,11 +3790,13 @@ def _build_claude_argv(
     from its default scopes unless the caller chooses other sources.
     """
     caller_values, remaining = _extract_caller_settings(tool_args)
+    launch_headers = _launch_headers()
     if (
         not caller_values
         and settings_override is None
         and not server_side_web_search
         and not relayed
+        and not launch_headers
     ):
         # No caller --settings: hand Claude ucode's settings file directly (the
         # common path; behavior unchanged).
@@ -3744,6 +3813,7 @@ def _build_claude_argv(
         _enable_server_side_web_search(merged)
     if relayed:
         apply_relayed_overrides(merged)
+    merged = _with_launch_headers(merged, launch_headers)
     merged_env = merged.get("env")
     if isinstance(merged_env, dict):
         merged_env.pop("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", None)
@@ -3991,8 +4061,13 @@ def _launch_relayed(
 
 
 def _warn_if_launch_headers_dropped() -> None:
-    """Say so when this launch's ``UG_HEADERS`` can't reach Claude: no header mod is enabled."""
-    if not os.environ.get(UG_HEADERS_ENV_VAR, "").strip() or header_mod_active():
+    """Say so when this launch's ``UG_HEADERS`` can't reach Claude: a managed run, or managed
+    settings that set ``ANTHROPIC_CUSTOM_HEADERS``, without a header mod to add them."""
+    if (
+        not os.environ.get(UG_HEADERS_ENV_VAR, "").strip()
+        or not (published_agent_config_used() or _managed_env_sets_custom_headers())
+        or header_mod_active()
+    ):
         return
     if published_agent_config_used():
         # A managed run doesn't install the header mod, so `ug configure` can't help here.
@@ -4252,7 +4327,9 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 default_model=session_model,
                 orchestrator_root_model=managed_model,
                 compose_settings=functools.partial(
-                    _compose_v2_settings, server_side_web_search=server_side_search
+                    _compose_v2_settings,
+                    server_side_web_search=server_side_search,
+                    launch_headers=True,
                 ),
                 launch_model_args=(
                     _launch_model_args
