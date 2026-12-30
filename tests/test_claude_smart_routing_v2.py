@@ -6389,6 +6389,66 @@ def test_inflight_mod_attempt_stops_legacy_reentry_but_not_unseen_spawns(
     assert output["updatedInput"]["subagent_type"].startswith("ug-smart-router:ucode-route-sonnet-")
 
 
+@pytest.mark.parametrize(
+    "tool_input", [{"fork": True}, {"resume": "prior-child"}], ids=["fork", "resume"]
+)
+@pytest.mark.parametrize("orchestrator_on", [True, False], ids=["deny", "pass-through"])
+def test_legacy_hook_enforces_nested_policy_before_claimed_mod_route(
+    monkeypatch, tmp_path, tool_input, orchestrator_on
+):
+    from ucode import cli
+
+    _enable_hook_session(monkeypatch, tmp_path)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1" if orchestrator_on else "0")
+    call = {
+        "session_id": "s1",
+        "agent_id": "child",
+        "tool_use_id": "nested-call",
+        "tool_name": "Agent",
+        "tool_input": tool_input,
+    }
+    hook = ["claude-router-hook", "route-subagent", "--host", "https://routing.invalid"]
+    token_lookup = Mock(side_effect=AssertionError("unexpected token lookup"))
+    monkeypatch.setattr(cli, "_router_hook_token", token_lookup)
+    original_environment = cli.effective_environment
+    legacy_results = []
+    entered = False
+
+    def environment(*args, **kwargs):
+        nonlocal entered
+        if not entered:
+            entered = True
+            legacy_results.append(CliRunner().invoke(cli.app, hook, input=json.dumps(call)))
+        return original_environment(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "effective_environment", environment)
+    mod = CliRunner().invoke(
+        cli.app,
+        ["claude-router-hook", "route-subagent-mod", "--host", "https://routing.invalid"],
+        input=json.dumps({**call, "_legacy_hook_registered": True}),
+    )
+    assert mod.exit_code == 0, mod.output
+    assert len(legacy_results) == 1
+    legacy = legacy_results[0]
+    assert legacy.exit_code == 0, legacy.output
+    if orchestrator_on:
+        assert legacy.stdout, "legacy hook must refuse the nested spawn"
+        assert json.loads(legacy.stdout) == orchestrator.deny_output(
+            orchestrator.NESTED_SPAWN_DENIAL
+        )
+        assert json.loads(mod.stdout) == {"deny": orchestrator.NESTED_SPAWN_DENIAL}
+    else:
+        assert legacy.stdout == ""
+        assert json.loads(mod.stdout) == {}
+        unseen = CliRunner().invoke(
+            cli.app, hook, input=json.dumps({**call, "tool_use_id": "unseen-nested-call"})
+        )
+        assert unseen.exit_code == 0, unseen.output
+        assert json.loads(unseen.stdout) == {}
+    token_lookup.assert_not_called()
+
+
 @pytest.mark.parametrize("legacy_hook_registered", [True, None, False])
 def test_expired_mod_attempt_stops_the_retained_legacy_hook(
     monkeypatch, tmp_path, legacy_hook_registered

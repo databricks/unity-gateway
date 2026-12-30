@@ -4546,16 +4546,16 @@ def claude_router_hook_cmd(
         return
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return
-    if event == "route-subagent":
+    # A refusal needs no router token, so it holds even when the token cannot be fetched.
+    refusal = smart_routing_v2.installed_skill_refusal(
+        payload, hook_output=event == "route-subagent"
+    )
+    if event == "route-subagent" and not refusal:
         from ucode.smart_routing import orchestrator
 
         # A matching native mod attempt already owns this call; skip the token wait too.
         if orchestrator.consume_mod_route(payload):
             return
-    # A refusal needs no router token, so it holds even when the token cannot be fetched.
-    refusal = smart_routing_v2.installed_skill_refusal(
-        payload, hook_output=event == "route-subagent"
-    )
     if refusal is not None:
         sys.stdout.write(json.dumps(refusal))
         return
