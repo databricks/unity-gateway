@@ -2278,10 +2278,11 @@ def launch_claude(
         os.environ.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
         APP_DIR.mkdir(parents=True, exist_ok=True)
         # Any interactive session can be moved into the agent view and respawned from this
-        # launch's files after ug exits. A relayed launch's settings hold OAuth, so they never outlive it.
+        # launch's files after ug exits. A relayed launch's settings hold OAuth, and private ones
+        # other secrets, so they never outlive it.
         launch_directory = (
             TemporaryDirectory(prefix=LAUNCH_DIRECTORY_PREFIX, dir=APP_DIR)
-            if relayed or claude_print_mode(remaining)
+            if relayed or private_settings or claude_print_mode(remaining)
             else persistent_launch_directory(APP_DIR)
         )
         with (

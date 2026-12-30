@@ -6735,10 +6735,15 @@ class TestLaunchUgHeaders:
         monkeypatch.setenv("UG_HEADERS", "X-Token: secret-value")
         launched: list[tuple[list[str], int, str, tuple]] = []
 
-        def record(argv: list[str], *, forwarded_signals=()) -> int:
+        def record(argv: list[str], *, forwarded_signals=(), interrupt_reaches_child=False) -> int:
             path = Path(argv[argv.index("--settings") + 1])
             launched.append(
-                (argv, path.stat().st_mode & 0o777, path.read_text(), forwarded_signals)
+                (
+                    argv,
+                    path.stat().st_mode & 0o777,
+                    path.read_text(),
+                    (forwarded_signals, interrupt_reaches_child),
+                )
             )
             return 3
 
@@ -6754,7 +6759,7 @@ class TestLaunchUgHeaders:
         assert not [arg for arg in argv if "secret-value" in arg]
         assert "X-Token: secret-value" in json.loads(settings)["env"]["ANTHROPIC_CUSTOM_HEADERS"]
         assert not Path(argv[argv.index("--settings") + 1]).parent.exists()
-        assert forwarded == claude._TERMINATION_SIGNALS
+        assert forwarded == (claude._TERMINATION_SIGNALS, claude._INTERRUPT_REACHES_CLAUDE)
         if os.name != "nt":
             assert mode == 0o600
 
@@ -6775,6 +6780,46 @@ class TestLaunchUgHeaders:
 
         assert returncode == 7
         assert signal.getsignal(signal.SIGTERM) is before
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group interrupts")
+    @pytest.mark.parametrize(
+        ("interrupt_reaches_child", "resent"), [(True, 0), (False, 1)], ids=["direct", "relayed"]
+    )
+    def test_ctrl_c_reaches_spawned_claude_once(self, interrupt_reaches_child, resent):
+        # The child stands in for the terminal's Ctrl+C to ug and counts what ug sends on.
+        child = (
+            "import os, signal, sys, time\n"
+            "received = []\n"
+            "signal.signal(signal.SIGINT, lambda *_: received.append(1))\n"
+            "os.kill(os.getppid(), signal.SIGINT)\n"
+            "deadline = time.monotonic() + 2\n"
+            "while time.monotonic() < deadline:\n"
+            "    time.sleep(0.05)\n"
+            "sys.exit(len(received))\n"
+        )
+        before = signal.getsignal(signal.SIGINT)
+
+        returncode = claude._spawn_and_wait(
+            [sys.executable, "-c", child], interrupt_reaches_child=interrupt_reaches_child
+        )
+
+        assert returncode == resent
+        assert signal.getsignal(signal.SIGINT) is before
+
+    def test_a_current_header_mod_sends_them_so_the_launch_still_execs(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Trace: by-mod")
+        monkeypatch.setattr(
+            claude, "header_mod_active", lambda *, require_current=False: require_current
+        )
+        argvs: list[list[str]] = []
+        monkeypatch.setattr(claude, "exec_or_spawn", argvs.append)
+        monkeypatch.setattr(claude, "_spawn_and_wait", Mock(side_effect=AssertionError("spawn")))
+
+        claude.launch({}, ["-p", "hi"], options=LaunchOptions())
+
+        assert len(argvs) == 1
+        assert all("by-mod" not in arg for arg in argvs[0])
+        assert claude._launch_headers() == {}
 
     @pytest.mark.parametrize("launch_mode", ["direct", "relayed", "routing"])
     def test_nested_launch_starts_from_its_own_settings(self, monkeypatch, launch_mode):

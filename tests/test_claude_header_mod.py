@@ -535,9 +535,10 @@ def test_the_mods_built_in_reservations_are_ones_ug_reserves():
     source = (Path(claude.__file__).with_name("claude_header_mod") / "register.ts").read_text(
         encoding="utf-8"
     )
-    block = re.search(r"ALWAYS_RESERVED_HEADERS[^=]*= \[([^\]]*)\]", source)
-    assert block
-    built_in = set(re.findall(r"'([^']+)'", block.group(1)))
+    block = re.search(r"ALWAYS_RESERVED_HEADERS[^=]*=\s*\[([^\]]*)\]", source)
+    assert block, "ALWAYS_RESERVED_HEADERS is no longer a literal list; update this check"
+    built_in = set(re.findall(r"""['"`]([^'"`]+)['"`]""", block.group(1)))
+    # The lower bound fails a reformat this parse misses instead of passing on an empty set.
     assert {"authorization", "x-api-key"} <= built_in <= claude._LAUNCH_RESERVED_HEADERS
 
 

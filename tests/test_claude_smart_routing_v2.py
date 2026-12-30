@@ -1411,10 +1411,15 @@ class TestV2Launch:
         )
         monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")
         monkeypatch.setattr(v2, "_write_routed_claude_plugin", lambda _path: None)
+        # It can outlive ug for a background session, so it must never hold these settings.
+        monkeypatch.setattr(
+            v2, "persistent_launch_directory", Mock(side_effect=AssertionError("persistent"))
+        )
         observed = {}
 
         def popen(argv, **_kwargs):
             settings_path = Path(argv[argv.index("--settings") + 1])
+            observed["path"] = settings_path
             observed["mode"] = settings_path.stat().st_mode & 0o777
             observed["settings"] = json.loads(settings_path.read_text())
             return Mock(wait=lambda: 0)
@@ -1435,6 +1440,7 @@ class TestV2Launch:
             )
         assert exc.value.code == 0
         assert secret in observed["settings"]["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        assert not observed["path"].parent.exists()
         if os.name != "nt":
             assert observed["mode"] == 0o600
         output = capsys.readouterr()

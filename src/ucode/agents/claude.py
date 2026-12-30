@@ -3749,12 +3749,18 @@ CLAUDE_RESERVED_HEADERS_ENV_VAR = "UG_CLAUDE_RESERVED_HEADERS"
 
 
 def _launch_headers() -> dict[str, str]:
-    """This launch's ``ug --header`` / ``UG_HEADERS`` that its ``--settings`` can deliver.
+    """This launch's ``ug --header`` / ``UG_HEADERS`` that its ``--settings`` must deliver.
 
     Empty in a managed run, which doesn't support per-launch headers, and when managed settings set
-    ``ANTHROPIC_CUSTOM_HEADERS``: only the header mod can add to that."""
+    ``ANTHROPIC_CUSTOM_HEADERS``: only the header mod can add to that. Empty too when ug's current
+    header mod already sends them, so the launch can still exec Claude."""
     headers = ug_headers()
-    if not headers or published_agent_config_used() or _managed_env_sets_custom_headers():
+    if (
+        not headers
+        or published_agent_config_used()
+        or _managed_env_sets_custom_headers()
+        or header_mod_active(require_current=True)
+    ):
         return {}
     return {
         name: value
@@ -4093,6 +4099,8 @@ def _launch_relayed(
 
 # Sent to ug when its terminal closes or it's asked to stop; Claude must get them instead.
 _TERMINATION_SIGNALS = () if os.name == "nt" else (signal.SIGTERM, signal.SIGHUP)
+# The terminal sends Ctrl+C to Claude's process group itself, as it did to an exec'd Claude.
+_INTERRUPT_REACHES_CLAUDE = os.name != "nt"
 
 
 def _launch_direct(
@@ -4114,15 +4122,24 @@ def _launch_direct(
             return
         # Exec would skip the file's deletion, leaving its header values on disk.
         os.environ.pop(QUIET_STARTUP_ENV, None)
-        returncode = _spawn_and_wait(launch.argv, forwarded_signals=_TERMINATION_SIGNALS)
+        returncode = _spawn_and_wait(
+            launch.argv,
+            forwarded_signals=_TERMINATION_SIGNALS,
+            interrupt_reaches_child=_INTERRUPT_REACHES_CLAUDE,
+        )
     raise SystemExit(returncode)
 
 
-def _spawn_and_wait(argv: list[str], *, forwarded_signals: Sequence[int] = ()) -> int:
+def _spawn_and_wait(
+    argv: list[str],
+    *,
+    forwarded_signals: Sequence[int] = (),
+    interrupt_reaches_child: bool = False,
+) -> int:
     """Run Claude as ug's child and return its exit status.
 
     ``forwarded_signals`` go to Claude rather than ending ug, so ug outlives Claude and its
-    cleanup runs."""
+    cleanup runs. With ``interrupt_reaches_child``, ug neither resends Ctrl+C nor stops on it."""
     spawned = []
     pending: list[int] = []
 
@@ -4132,7 +4149,11 @@ def _spawn_and_wait(argv: list[str], *, forwarded_signals: Sequence[int] = ()) -
         else:
             pending.append(signum)
 
-    previous = {signum: signal.signal(signum, forward) for signum in forwarded_signals}
+    handlers: dict[int, Callable[[int, object], None]] = dict.fromkeys(forwarded_signals, forward)
+    if interrupt_reaches_child:
+        # A Python handler, unlike SIG_IGN, isn't inherited: Claude still gets the default.
+        handlers[signal.SIGINT] = lambda _signum, _frame: None
+    previous = {signum: signal.signal(signum, handler) for signum, handler in handlers.items()}
     try:
         metrics.agent_handoff()
         proc = subprocess_cross_os.popen(argv)

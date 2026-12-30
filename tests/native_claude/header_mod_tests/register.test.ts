@@ -31,8 +31,9 @@ test('session start adds the launch headers after the managed ones', async ($, o
 test('session start skips the headers a ug launch reserves', async ($, on) => {
   const env = setup(on, {
     ANTHROPIC_CUSTOM_HEADERS: 'X-Team: eng',
-    UG_HEADERS: 'Authorization: Bearer other\nX-API-Key: k\nX-New: 1',
-    UG_CLAUDE_RESERVED_HEADERS: 'authorization, x-api-key,content-type',
+    UG_HEADERS: 'Authorization: Bearer other\nDatabricks-Model-Provider-Service: x\nX-New: 1',
+    // Not built in, so only the parsed list drops it.
+    UG_CLAUDE_RESERVED_HEADERS: ' Databricks-Model-Provider-Service ,',
   });
 
   await $.session.start(start);
