@@ -1221,6 +1221,17 @@ def installed_version(harness: str) -> str:
     return match.group(0)
 
 
+def ug_headers_version_error(harness: str, since: str, version: str) -> str:
+    """Why an agent older than ``since`` can't take ug_headers, or an empty string."""
+    if tuple(map(int, version.split("."))) >= tuple(map(int, since.split("."))):
+        return ""
+    # ug only warns and launches it without them, so its requests would pass for the headers' target.
+    return (
+        f"ug {harness} sends UG_HEADERS only with {harness} {since} or later, and this run "
+        f"installed {version}, so it can't use ug_headers."
+    )
+
+
 def newest_version(url: str) -> str:
     """The newest version in a release manifest, or an empty string if it can't be read."""
     try:
@@ -1346,6 +1357,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"ug {args.harness} doesn't send UG_HEADERS on its model requests, so this run "
                 "can't use ug_headers."
             )
+        if headers and (since := spec.get("ug_headers_since")):
+            if reason := ug_headers_version_error(
+                args.harness, since, installed_version(args.harness)
+            ):
+                raise SetupError(reason)
         gateway = Gateway(dict(os.environ), base / "token", args.target, headers)
         if headers:
             # ug's own requests, such as discovery, read them from here.

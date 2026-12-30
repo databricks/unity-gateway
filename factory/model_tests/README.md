@@ -180,6 +180,8 @@ run the agent and read its output:
 - `forwards_ug_headers` (optional): `true` when ug sends `UG_HEADERS` on the agent's model requests,
   so a run can take the `ug_headers` input. Add that input to the agent's workflow too; copy it from
   `codex-model-compatibility.yml`.
+- `ug_headers_since` (optional): the oldest agent version ug sends `UG_HEADERS` for. A run with
+  `ug_headers` and an older agent stops before it tests anything.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
   launch error is judged as usual.
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex`
