@@ -131,7 +131,11 @@ def failure_detail(exc: subprocess.CalledProcessError) -> str:
     return f"it printed nothing and exited with code {exc.returncode}."
 
 
-def popen(args: list[str] | str, **kwargs: Any) -> subprocess.Popen[Any]:
+# What `popen` returns, for code outside this module to name.
+type Process = subprocess.Popen[Any]
+
+
+def popen(args: list[str] | str, **kwargs: Any) -> Process:
     """Like subprocess.Popen, with Windows command resolution and UTF-8 text defaults."""
     kwargs = _with_text_defaults(kwargs)
     return subprocess.Popen(

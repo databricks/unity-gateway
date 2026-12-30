@@ -277,3 +277,112 @@ class TestUnwindsEndingSignals:
         thread.join()
 
         assert results == [4]
+
+    @pytest.mark.parametrize("swallowed", [False, True], ids=["cleanup-raises", "swallowed"])
+    def test_ug_dies_of_the_signal_whatever_its_cleanup_does(self, monkeypatch, swallowed):
+        monkeypatch.setattr(launcher, "exit_like_child", Mock(side_effect=SystemExit("died")))
+
+        @launcher.unwinds_ending_signals
+        def launch():
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(5)
+            except launcher.EndingSignal:
+                if not swallowed:
+                    raise
+                return "kept running"
+            finally:
+                if not swallowed:
+                    raise RuntimeError("cleanup failed")
+
+        with pytest.raises(SystemExit):
+            launch()
+
+        launcher.exit_like_child.assert_called_once_with(-signal.SIGTERM)
+
+    def test_an_ignored_signal_stays_ignored(self):
+        # Under `nohup`, SIGHUP arrives ignored; a launch mustn't let the terminal's hangup end it.
+        child = (
+            "import os, signal\n"
+            "from ucode import launcher\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+            "@launcher.unwinds_ending_signals\n"
+            "def launch():\n"
+            "    os.kill(os.getpid(), signal.SIGHUP)\n"
+            "    return signal.getsignal(signal.SIGHUP) is signal.SIG_IGN\n"
+            "print(launch())\n"
+        )
+
+        result = subprocess.run(
+            [sys.executable, "-c", child], capture_output=True, text=True, timeout=60, check=False
+        )
+
+        assert (result.returncode, result.stdout.strip()) == (0, "True")
+
+    @pytest.mark.parametrize("from_terminal", [False, True], ids=["sent-to-ug", "terminal"])
+    def test_ctrl_backslash_from_the_terminal_is_not_passed_on_again(
+        self, monkeypatch, from_terminal
+    ):
+        monkeypatch.setattr(launcher, "exit_like_child", Mock(side_effect=SystemExit("died")))
+        monkeypatch.setattr(launcher, "interrupt_from_terminal", lambda: from_terminal)
+        caught = []
+
+        @launcher.unwinds_ending_signals
+        def launch():
+            try:
+                os.kill(os.getpid(), signal.SIGQUIT)
+                time.sleep(5)
+            except launcher.EndingSignal as ended:
+                caught.append(ended.forward)
+                raise
+
+        with pytest.raises(SystemExit):
+            launch()
+
+        assert caught == [not from_terminal]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX ending signals")
+class TestEndChild:
+    @pytest.mark.parametrize("as_pid", [False, True], ids=["process", "pid"])
+    def test_the_child_gets_the_signal_and_is_reaped(self, as_pid):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+
+        launcher.end_child(proc.pid if as_pid else proc, launcher.EndingSignal(signal.SIGTERM))
+
+        if as_pid:
+            with pytest.raises(ChildProcessError):
+                os.waitpid(proc.pid, os.WNOHANG)
+        else:
+            assert proc.returncode == -signal.SIGTERM
+
+    @pytest.mark.parametrize("as_pid", [False, True], ids=["process", "pid"])
+    def test_a_child_that_does_not_stop_is_killed(self, monkeypatch, as_pid):
+        monkeypatch.setattr(launcher, "ENDING_GRACE_SECONDS", 0.5)
+        child = (
+            "import signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "print('ready', flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE)
+        assert proc.stdout is not None
+        proc.stdout.readline()
+        started = time.monotonic()
+
+        launcher.end_child(proc.pid if as_pid else proc, launcher.EndingSignal(signal.SIGTERM))
+
+        assert time.monotonic() - started < 10
+        if as_pid:
+            with pytest.raises(ChildProcessError):
+                os.waitpid(proc.pid, os.WNOHANG)
+        else:
+            assert proc.returncode == -signal.SIGKILL
+        proc.stdout.close()
+
+    def test_a_signal_the_terminal_already_sent_is_not_sent_again(self):
+        proc = Mock(poll=Mock(return_value=0))
+
+        launcher.end_child(proc, launcher.EndingSignal(signal.SIGQUIT, forward=False))
+
+        proc.send_signal.assert_not_called()

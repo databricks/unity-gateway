@@ -77,6 +77,7 @@ from ucode.databricks import (
 )
 from ucode.launcher import (
     EndingSignal,
+    end_child,
     exec_or_spawn,
     restore_inherited_summary_setting,
     unwinds_ending_signals,
@@ -2509,8 +2510,7 @@ def launch_claude(
                     proc.send_signal(signal.SIGINT)
                     returncode = proc.wait()
                 except EndingSignal as ended:
-                    proc.send_signal(ended.signum)
-                    proc.wait()
+                    end_child(proc, ended)
                     raise
     finally:
         try:

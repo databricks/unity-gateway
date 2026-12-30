@@ -11,13 +11,14 @@ import signal
 import subprocess
 import sys
 import threading
+from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import IO, Any
 
 from ucode import metrics
 from ucode.config_io import atomic_write_json
-from ucode.launcher import EndingSignal
+from ucode.launcher import EndingSignal, end_child
 from ucode.os_compatibility import subprocess_cross_os
 
 CAPABILITY_FILE = "claude-answer-delivery"
@@ -806,17 +807,17 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
                     emitted = _relay_live(proc, stdin_prompt, captured)
                 else:
                     proc.communicate(input=stdin_prompt)
-            except (KeyboardInterrupt, EndingSignal) as stopped:
-                ended = isinstance(stopped, EndingSignal)
-                proc.send_signal(stopped.signum if ended else signal.SIGINT)
+            except EndingSignal as ended:
                 if live and proc.stdout is not None and not proc.stdout.closed:
-                    # Discard shutdown output: a child writing during cleanup must not block
-                    # on a full pipe, and closing the pipe would turn its writes into EPIPE.
-                    while proc.stdout.read(65536):
-                        pass
+                    # The child may never close its output, so this drain can't hold ug up.
+                    threading.Thread(target=_discard, args=(proc.stdout,), daemon=True).start()
+                end_child(proc, ended)
+                raise
+            except KeyboardInterrupt:
+                proc.send_signal(signal.SIGINT)
+                if live and proc.stdout is not None and not proc.stdout.closed:
+                    _discard(proc.stdout)
                 proc.wait()
-                if ended:
-                    raise
                 return _exit_status(proc.returncode) or 130
             if not buffered:
                 return _exit_status(proc.returncode)
@@ -893,6 +894,14 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
     finally:
         if buffered:
             marker.unlink(missing_ok=True)
+
+
+def _discard(output: IO[bytes]) -> None:
+    """Read a stopping child's output to its end: a child writing during cleanup mustn't block on
+    a full pipe, and closing the pipe would turn its writes into EPIPE."""
+    with suppress(OSError, ValueError):
+        while output.read(65536):
+            pass
 
 
 def _exit_status(returncode: int) -> int:

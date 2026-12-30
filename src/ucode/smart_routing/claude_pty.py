@@ -31,7 +31,7 @@ from functools import partial
 from pathlib import Path
 
 from ucode import metrics
-from ucode.launcher import EndingSignal
+from ucode.launcher import EndingSignal, end_child
 from ucode.smart_routing.claude_hooks import (
     HOLD_FAILED,
     HOLD_PENDING,
@@ -746,8 +746,7 @@ def run_claude_pty(
                             verify_deadline = now + SUBMIT_VERIFY_S
                             log(f"[RETRY] resending Enter (attempt {submit_attempts})")
     except EndingSignal as ended:
-        with contextlib.suppress(OSError):
-            os.kill(pid, ended.signum)
+        end_child(pid, ended)
         raise
     finally:
         signal.signal(signal.SIGWINCH, previous_winch)

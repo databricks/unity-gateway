@@ -1469,13 +1469,15 @@ class TestV2Launch:
         monkeypatch.setattr(v2, "_write_routed_claude_plugin", lambda _path: None)
         # Dying of the signal would end the test run, so ug's death is recorded instead.
         monkeypatch.setattr(launcher, "exit_like_child", Mock(side_effect=SystemExit("died")))
+        monkeypatch.setattr(launcher, "interrupt_from_terminal", lambda: False)
         observed = {}
 
         def popen(argv, **_kwargs):
             observed["path"] = Path(argv[argv.index("--settings") + 1])
             # The signal arrives while ug waits; Claude then dies of the one ug passes on.
-            waits = iter([lambda: os.kill(os.getpid(), number), lambda: -number])
-            observed["proc"] = Mock(wait=lambda: next(waits)())
+            observed["proc"] = Mock(
+                wait=lambda: os.kill(os.getpid(), number), poll=Mock(return_value=-number)
+            )
             return observed["proc"]
 
         monkeypatch.setattr(v2.subprocess_cross_os, "popen", popen)
@@ -1494,6 +1496,7 @@ class TestV2Launch:
             )
 
         observed["proc"].send_signal.assert_called_once_with(number)
+        observed["proc"].poll.assert_called()  # reaped
         assert not observed["path"].parent.exists()
         launcher.exit_like_child.assert_called_once_with(-number)
 

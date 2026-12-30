@@ -1422,20 +1422,21 @@ capture_path.write_text(json.dumps({{"paste": paste.decode()}}))
 
 
 class TestEndingSignal:
-    def test_an_ending_signal_reaches_claude(self, tmp_path, monkeypatch):
+    def test_an_ending_signal_reaches_claude_before_ug_dies(self, tmp_path, monkeypatch):
         from ucode import launcher
 
         socket_path = tmp_path / "first.sock"
         ended = tmp_path / "ended"
         fake_claude = tmp_path / "fc.py"
-        # Claude asks for the SIGTERM that ug, its parent, then passes back to it. It ignores
-        # the hangup from ug closing the terminal, which would otherwise end it first.
+        # Claude asks for the SIGTERM that ug, its parent, then passes back to it, and takes a
+        # moment to stop. It ignores the hangup from ug closing the terminal, which would
+        # otherwise end it first.
         _write_fake_claude(
             fake_claude,
             """\
 import signal
 signal.signal(signal.SIGHUP, signal.SIG_IGN)
-signal.signal(signal.SIGTERM, lambda *_: (capture_path.touch(), os._exit(0)))
+signal.signal(signal.SIGTERM, lambda *_: (time.sleep(0.5), capture_path.touch(), os._exit(0)))
 os.kill(os.getppid(), signal.SIGTERM)
 time.sleep(20)
 """,
@@ -1451,8 +1452,6 @@ time.sleep(20)
                 socket_path=socket_path,
             )
 
-        deadline = time.monotonic() + 10
-        while not ended.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
+        # ug reaped Claude before dying, so Claude had already handled the signal.
         assert ended.exists()
         assert not socket_path.exists()

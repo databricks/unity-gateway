@@ -6781,6 +6781,21 @@ class TestLaunchUgHeaders:
         assert returncode == 7
         assert signal.getsignal(signal.SIGTERM) is before
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX termination signals")
+    def test_spawned_claude_keeps_an_ignored_hangup_ignored(self):
+        # Under `nohup`, closing the terminal must end neither ug nor Claude.
+        child = "import signal, sys\nsys.exit(signal.getsignal(signal.SIGHUP) is signal.SIG_IGN)\n"
+        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            returncode = claude._spawn_and_wait(
+                [sys.executable, "-c", child], forwarded_signals=claude._TERMINATION_SIGNALS
+            )
+            assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+        finally:
+            signal.signal(signal.SIGHUP, previous)
+
+        assert returncode == 1
+
     @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group interrupts")
     @pytest.mark.parametrize(
         ("signum", "forward_interrupts", "from_terminal", "resent"),
@@ -6804,15 +6819,17 @@ class TestLaunchUgHeaders:
     ):
         # The child stands in for whoever interrupts ug and counts what ug sends on; a
         # terminal's Ctrl+C or Ctrl+\\ would have reached it directly.
-        monkeypatch.setattr(claude, "_interrupt_from_terminal", lambda: from_terminal)
+        monkeypatch.setattr(claude, "interrupt_from_terminal", lambda: from_terminal)
+        # It stops as soon as the expected signal arrives, or waits a while to see none does.
         child = (
             "import os, signal, sys, time\n"
             "received = []\n"
             f"signal.signal(signal.{signum}, lambda *_: received.append(1))\n"
             f"os.kill(os.getppid(), signal.{signum})\n"
-            "deadline = time.monotonic() + 2\n"
-            "while time.monotonic() < deadline:\n"
-            "    time.sleep(0.05)\n"
+            f"deadline = time.monotonic() + {5 if resent else 0.5}\n"
+            f"while time.monotonic() < deadline and len(received) < {resent or 2}:\n"
+            "    time.sleep(0.02)\n"
+            "time.sleep(0.2)  # a second one would arrive by now\n"
             "sys.exit(len(received))\n"
         )
         before = signal.getsignal(getattr(signal, signum))
@@ -6833,7 +6850,7 @@ class TestLaunchUgHeaders:
         # A new session has no controlling terminal until its leader opens one.
         child = (
             "import os, sys\n"
-            "from ucode.agents import claude\n"
+            "from ucode import launcher\n"
             "if sys.argv[1]:\n"
             "    os.close(os.open(sys.argv[1], os.O_RDWR))\n"
             "    try:\n"
@@ -6841,7 +6858,7 @@ class TestLaunchUgHeaders:
             "        fcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
             "    except (AttributeError, OSError):\n"
             "        pass\n"
-            "print(claude._interrupt_from_terminal())\n"
+            "print(launcher.interrupt_from_terminal())\n"
         )
         try:
             result = subprocess.run(

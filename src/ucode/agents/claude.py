@@ -83,7 +83,14 @@ from ucode.databricks import (
     ug_binary,
 )
 from ucode.env import env_bool
-from ucode.launcher import exec_or_spawn, exit_like_child, restore_inherited_summary_setting
+from ucode.launcher import (
+    INTERRUPT_SIGNALS,
+    exec_or_spawn,
+    exit_like_child,
+    ignored,
+    interrupt_from_terminal,
+    restore_inherited_summary_setting,
+)
 from ucode.managed_config import refresh_managed_config
 from ucode.managed_files import (
     OS,
@@ -4105,23 +4112,6 @@ def _launch_relayed(
 _TERMINATION_SIGNALS = () if os.name == "nt" else (signal.SIGTERM, signal.SIGHUP)
 # Windows has no process groups to tell a console's Ctrl+C from one sent to ug alone.
 _FORWARD_INTERRUPTS = os.name != "nt"
-# Ctrl+C and Ctrl+\ reach Claude from the terminal itself; ug passes on only the ones that don't.
-_INTERRUPT_SIGNALS = () if os.name == "nt" else (signal.SIGINT, signal.SIGQUIT)
-
-
-def _interrupt_from_terminal() -> bool:
-    """Whether ug's terminal sent Claude this SIGINT or SIGQUIT too: ug, and so Claude, which
-    shares its process group, is in the terminal's foreground group."""
-    try:
-        terminal = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY)
-    except OSError:  # no controlling terminal
-        return False
-    try:
-        return os.tcgetpgrp(terminal) == os.getpgrp()
-    except OSError:
-        return False
-    finally:
-        os.close(terminal)
 
 
 def _launch_direct(
@@ -4175,11 +4165,16 @@ def _spawn_and_wait(
     if forward_interrupts:
         # A Python handler, unlike SIG_IGN, isn't inherited: Claude still gets the default.
         def interrupt(signum: int, frame: object) -> None:
-            if not _interrupt_from_terminal():
+            if not interrupt_from_terminal():
                 forward(signum, frame)
 
-        handlers.update(dict.fromkeys(_INTERRUPT_SIGNALS, interrupt))
-    previous = {signum: signal.signal(signum, handler) for signum, handler in handlers.items()}
+        handlers.update(dict.fromkeys(INTERRUPT_SIGNALS, interrupt))
+    # An ignored signal, as under `nohup`, stays ignored, and Claude inherits that.
+    previous = {
+        signum: signal.signal(signum, handler)
+        for signum, handler in handlers.items()
+        if not ignored(signum)
+    }
     try:
         metrics.agent_handoff()
         proc = subprocess_cross_os.popen(argv)

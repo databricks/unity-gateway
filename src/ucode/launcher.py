@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from typing import Any, NoReturn
@@ -61,16 +62,78 @@ def restore_inherited_summary_setting(
 
 # Sent to ug when its terminal closes, when it's asked to stop, or on Ctrl+\ (SIGQUIT).
 ENDING_SIGNALS = () if os.name == "nt" else (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+# Ctrl+C and Ctrl+\ reach a launched child from the terminal itself; ug passes on only the
+# ones that don't.
+INTERRUPT_SIGNALS = () if os.name == "nt" else (signal.SIGINT, signal.SIGQUIT)
+# How long a launch waits for its child to stop after an ending signal before killing it.
+ENDING_GRACE_SECONDS = 10.0
+
+
+def interrupt_from_terminal() -> bool:
+    """Whether ug's terminal sent a launched child this SIGINT or SIGQUIT too: ug, and so the
+    child, which shares its process group, is in the terminal's foreground group.
+
+    A signal handler can't see who sent its signal, so a ``kill -INT`` sent to ug alone while
+    it's in the foreground looks the same and isn't passed on. Passing every one on instead
+    would give Claude two of each Ctrl+C, and two end an interactive session."""
+    try:
+        terminal = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY)
+    except OSError:  # no controlling terminal
+        return False
+    try:
+        return os.tcgetpgrp(terminal) == os.getpgrp()
+    except OSError:
+        return False
+    finally:
+        os.close(terminal)
 
 
 class EndingSignal(BaseException):
     """One of ``ENDING_SIGNALS`` reached ug while :func:`unwinds_ending_signals` ran a launch.
 
-    A launch holding Claude's process catches it to pass the signal on, then re-raises it."""
+    A launch holding its child's process catches it, ends the child with :func:`end_child`, and
+    re-raises it. ``forward`` is false when the terminal already sent the child the same
+    Ctrl+\\."""
 
-    def __init__(self, signum: int) -> None:
+    def __init__(self, signum: int, *, forward: bool = True) -> None:
         super().__init__(signum)
         self.signum = signum
+        self.forward = forward
+
+
+def end_child(child: subprocess_cross_os.Process | int, ended: EndingSignal) -> None:
+    """Pass ``ended`` on to a launched child, given as a process or a pid, and reap it, killing
+    it if it hasn't stopped within ``ENDING_GRACE_SECONDS``."""
+
+    def reaped() -> bool:
+        if not isinstance(child, int):
+            return child.poll() is not None
+        try:
+            return os.waitpid(child, os.WNOHANG)[0] != 0
+        except ChildProcessError:
+            return True
+
+    with suppress(OSError):
+        if ended.forward:
+            if isinstance(child, int):
+                os.kill(child, ended.signum)
+            else:
+                child.send_signal(ended.signum)
+    deadline = time.monotonic() + ENDING_GRACE_SECONDS
+    while not reaped():
+        if time.monotonic() >= deadline:
+            with suppress(OSError):
+                if isinstance(child, int):
+                    os.kill(child, signal.SIGKILL)
+                else:
+                    child.kill()
+            if isinstance(child, int):
+                with suppress(ChildProcessError):
+                    os.waitpid(child, 0)
+            else:
+                child.wait()
+            return
+        time.sleep(0.05)
 
 
 def exit_like_child(returncode: int) -> NoReturn:
@@ -99,23 +162,36 @@ def unwinds_ending_signals[**Params, Result](
         ended: list[int] = []
 
         def unwind(signum: int, _frame: object) -> None:
-            # A second signal mustn't cut short the cleanup the first one started.
+            # A second signal mustn't cut short the cleanup the first one started; the child
+            # is killed if it doesn't stop in time.
             if not ended:
                 ended.append(signum)
-                raise EndingSignal(signum)
+                from_terminal = signum in INTERRUPT_SIGNALS and interrupt_from_terminal()
+                raise EndingSignal(signum, forward=not from_terminal)
 
-        previous = {signum: signal.signal(signum, unwind) for signum in ENDING_SIGNALS}
+        # An ignored signal, as under `nohup`, stays ignored, and the child inherits that.
+        watched = [signum for signum in ENDING_SIGNALS if not ignored(signum)]
+        previous = {signum: signal.signal(signum, unwind) for signum in watched}
         try:
-            return function(*args, **kwargs)
-        except EndingSignal:
-            pass
+            result = function(*args, **kwargs)
+        except BaseException:
+            # Once a signal ended the launch, ug dies of it, whatever its cleanup raised.
+            if not ended:
+                raise
         finally:
             for signum, handler in previous.items():
                 # None: a handler set outside Python, which can't be restored from here.
                 signal.signal(signum, signal.SIG_DFL if handler is None else handler)
+        if not ended:
+            return result
         exit_like_child(-ended[0])
 
     return run
+
+
+def ignored(signum: int) -> bool:
+    """Whether ug ignores ``signum``, as it inherits SIGHUP under ``nohup``."""
+    return signal.getsignal(signum) is signal.SIG_IGN
 
 
 def exec_or_spawn(argv: list[str]) -> None:
