@@ -79,6 +79,19 @@ test('a guarded pick shows no model until its brief is read', async () => {
   expect(await description()).toContain('sonnet');
 });
 
+test('an unguarded pick without a tool_use_id is not applied', async () => {
+  const hook = toolHook('');
+  const engine = { ...baseEngine(),
+    process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' }) },
+  };
+  expect(await hook(engine, { tool: 'Agent', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ result: 'launched' });
+  let child: any;
+  await hook.spawn(engine, { parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } },
+    async (input: any) => { child = input; return { agentId: 'child-1' }; });
+  expect(child.model).not.toBe('sonnet');
+});
+
 test('a refusal without a tool_use_id is denied without the fallback log', async () => {
   const logs: string[] = [];
   const engine = { ...baseEngine(),
