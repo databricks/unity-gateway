@@ -255,14 +255,14 @@ to select another model source; managed workspace configs control their own sour
 Microsoft Foundry. Claude uses only targets declared with Anthropic Messages
 (`anthropic/v1/messages`), except on OpenAI and Azure OpenAI services: there the gateway translates
 Claude Code's Messages requests to OpenAI Responses or Chat Completions for the models its model
-catalog approves. On those services Claude uses the targets declared with Messages, Responses or
-Chat Completions that the gateway's Anthropic listing serves for the service; an allow-all service
-with none of those uses every model the listing serves. When the listing serves none of them,
-`ug claude --provider` refuses the service, even with `--model`. When the listing fails, it warns
-and uses the declared targets. `ug configure` offers such a service to Claude Code only when the
-listing serves one of those models, so a listing that fails or takes longer than 5 seconds hides
-the service from that run's picker. Restricted services with no compatible targets are rejected.
-Deployment names are passed unchanged. When no target identifies a Claude family, the first compatible target becomes the default.
+catalog approves, and Claude uses the service's targets that the gateway lists for it. An allow-all
+service uses every listed model when the listing serves none of its targets. `ug claude --provider`
+refuses such a service when the gateway lists none of its models, even with `--model`. If the
+listing fails, it warns and continues with the declared targets, unpinned when there are none.
+`ug configure` offers such a service only when the gateway lists one of its models within
+5 seconds. Restricted services with no compatible targets are rejected. Deployment names are
+passed unchanged. When no target identifies a Claude family, the first compatible target becomes the
+default.
 Use `--model <deployment>` to select another deployment or a model on an allow-all service
 without declared targets.
 Interactive `ug configure` also offers a **Custom Model Location** (`<catalog>.<schema>`) for

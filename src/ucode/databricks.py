@@ -4636,13 +4636,14 @@ def _drop_services_claude_is_not_served_on(
                 token,
                 service["name"],
                 service,
-                timeout=_MESSAGES_TRANSLATED_DISCOVERY_TIMEOUT,
+                timeout=MESSAGES_TRANSLATED_LISTING_TIMEOUT,
                 max_retries=0,
             )
         return bool(targets)
 
-    # Each listing runs in a copy of this context, so request headers carry over.
-    with ThreadPoolExecutor(max_workers=min(len(translated), 8)) as pool:
+    # Each listing runs in a copy of this context, so request headers carry over. They all run at
+    # once, so the picker waits one timeout at most.
+    with ThreadPoolExecutor(max_workers=len(translated)) as pool:
         jobs = [pool.submit(contextvars.copy_context().run, served, s) for s in translated]
         unserved = {s["name"] for s, job in zip(translated, jobs, strict=True) if not job.result()}
     return [s for s in services if s["name"] not in unserved]
@@ -5872,8 +5873,9 @@ def list_anthropic_provider_models(
 # Claude Code, so one listing per service and credential answers both. Only a listing that serves
 # a model is kept: a failed or malformed one may read as empty.
 _MESSAGES_TRANSLATED_MODELS_CACHE: dict[tuple[str, str, str], list[str]] = {}
-# Discovery lists these services before the picker opens, so a slow gateway mustn't hold it.
-_MESSAGES_TRANSLATED_DISCOVERY_TIMEOUT = 5.0
+# Discovery lists these services before the picker opens, and launch before Claude Code starts,
+# so a slow gateway mustn't hold either.
+MESSAGES_TRANSLATED_LISTING_TIMEOUT = 5.0
 
 
 def messages_translated_served_models(
@@ -5894,9 +5896,11 @@ def messages_translated_served_models(
         workspace, token, provider=service_name, timeout=timeout, max_retries=max_retries
     )
     reason = None if listing.error_msg == _NO_ANTHROPIC_MODEL_IDS else listing.error_msg
-    if listing.model_ids:
-        _MESSAGES_TRANSLATED_MODELS_CACHE[key] = list(listing.model_ids)
-    return list(listing.model_ids), reason
+    # The listing may name a model as `<service>.<model>`; targets use the bare id.
+    served = list(dict.fromkeys(m.removeprefix(f"{service_name}.") for m in listing.model_ids))
+    if served:
+        _MESSAGES_TRANSLATED_MODELS_CACHE[key] = served
+    return list(served), reason
 
 
 def claude_translated_targets(

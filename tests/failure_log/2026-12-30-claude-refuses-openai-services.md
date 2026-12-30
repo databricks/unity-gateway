@@ -5,6 +5,6 @@
 
 These tests pinned that Claude Code refuses OpenAI and Azure OpenAI services. Claude now takes
 those provider types, because the gateway translates Messages for their catalog-approved models,
-which is the intended behavior. The listings now include the OpenAI service, the wrong-type and
-refusal cases use a Gemini Enterprise service, which Claude still refuses, and the support check
-asserts both new types.
+which is the intended behavior. The listings now include the OpenAI service, the wrong-type case
+asks Gemini to use the OpenAI service, the refusal case uses a Gemini Enterprise service, which
+Claude still refuses, and the support check asserts both new types.

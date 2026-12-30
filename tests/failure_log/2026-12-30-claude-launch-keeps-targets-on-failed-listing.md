@@ -9,3 +9,8 @@ nothing about the service's declared targets, so launch now warns and keeps them
 intended behavior, and the refusal now tells the user what to do. The failure case now uses an
 allow-all service with no declared targets, which still has nothing to pin and is refused with the
 listing's reason; a new test covers the warning and fallback.
+
+Later in the same PR, a failed listing stopped blocking any launch: with no declared target, launch
+now warns and starts Claude Code unpinned. The failed-listing case moved from the refusal test to
+the warning test, and the refusal test's second case now covers an allow-all service the listing
+serves nothing from.

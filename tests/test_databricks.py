@@ -1831,6 +1831,22 @@ class TestClaudeDiscoveryOfTranslatedServices:
             "main.a.gpt",
         ]
 
+    def test_service_qualified_listing_ids_match_bare_targets(self, monkeypatch):
+        self._patch(
+            monkeypatch,
+            "OPENAI",
+            {"main.a.gpt": ["main.a.gpt.gpt-5.4"], "main.a.any": ["main.a.any.gpt-5-nano"]},
+        )
+        services, _ = db_mod.list_model_provider_services(WS, "token")
+        by_name = {s["name"]: s for s in services}
+
+        assert db_mod.claude_translated_targets(
+            WS, "token", "main.a.gpt", by_name["main.a.gpt"]
+        ) == (["gpt-5.4"], None)
+        assert db_mod.claude_translated_targets(
+            WS, "token", "main.a.any", by_name["main.a.any"]
+        ) == (["gpt-5-nano"], None)
+
     def test_other_agents_do_not_ask_the_gateway(self, monkeypatch):
         listings = self._patch(monkeypatch, "OPENAI", {})
 
