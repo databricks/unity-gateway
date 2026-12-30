@@ -4641,9 +4641,9 @@ def _drop_services_claude_is_not_served_on(
             )
         return bool(targets)
 
-    # Each listing runs in a copy of this context, so request headers carry over. They all run at
-    # once, so the picker waits one timeout at most.
-    with ThreadPoolExecutor(max_workers=len(translated)) as pool:
+    # Each listing runs in a copy of this context, so request headers carry over. Up to 16 run at
+    # once, so a workspace's picker usually waits one timeout at most.
+    with ThreadPoolExecutor(max_workers=min(len(translated), 16)) as pool:
         jobs = [pool.submit(contextvars.copy_context().run, served, s) for s in translated]
         unserved = {s["name"] for s, job in zip(translated, jobs, strict=True) if not job.result()}
     return [s for s in services if s["name"] not in unserved]

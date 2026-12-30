@@ -578,12 +578,9 @@ def resolve_provider_models(
         elif not served:
             return (
                 None,
-                reason
-                or (
-                    f"The gateway doesn't serve Claude Code any model of '{provider}' yet. Pick "
-                    "another provider, or ask an admin to approve one of its models in the "
-                    "gateway's model catalog."
-                ),
+                f"The gateway doesn't serve Claude Code any model of '{provider}' yet. Pick "
+                "another provider, or ask an admin to approve one of its models in the gateway's "
+                "model catalog.",
                 relayed,
             )
         else:
