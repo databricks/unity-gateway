@@ -54,6 +54,7 @@ from ucode.constants import (
 )
 from ucode.custom_oauth import launch_token
 from ucode.databricks import (
+    GEMINI_ENTERPRISE_PROVIDER_TYPE,
     ModelServiceEntry,
     bare_model_name,
     is_agent_model,
@@ -95,8 +96,6 @@ GEMINI_GATEWAY_PATH = "/ai-gateway/gemini/"
 CHAT_GATEWAY_PATH = "/ai-gateway/mlflow/v1/"
 # The gateway serves provider services on its `openai` route; its `mlflow` route refuses them.
 PROVIDER_CHAT_GATEWAY_PATH = "/ai-gateway/openai/v1/"
-# Provider services of this type serve Gemini on the Gemini API, which Antigravity speaks natively.
-GEMINI_ENTERPRISE_PROVIDER_TYPE = "gemini_enterprise"
 WIRE_GENAI = "genai"
 WIRE_OPENAI = "openai"
 # Antigravity abandons and retries a request that gets no response headers within 60 s, and a

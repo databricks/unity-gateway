@@ -4661,7 +4661,7 @@ def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
         api_type = API_ANTHROPIC_MESSAGES if tool == "claude" else API_OPENAI_RESPONSES
         target_api_types = service.get("target_api_types") or {}
         return [target for target in targets if api_type in (target_api_types.get(target) or ())]
-    if tool == "antigravity" and service.get("provider_type") != "gemini_enterprise":
+    if tool == "antigravity" and service.get("provider_type") != GEMINI_ENTERPRISE_PROVIDER_TYPE:
         # Outside Gemini Enterprise, Antigravity CLI speaks only Chat Completions. A target that
         # declares no APIs is kept for the model's own check to decide.
         target_api_types = service.get("target_api_types") or {}
