@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.integration.utils import windows_app
+from tests.integration.utils.codex_handoff import bundled_executable_selection
 
 
 def native_pe(path, *, machine=0x8664, characteristics=2):
@@ -45,6 +46,106 @@ def test_bundled_cli_scans_nested_dependencies_without_losing_ambiguity_checks(t
         windows_app.windows_bundled_codex(package)
     expected.unlink()
     assert windows_app.windows_bundled_codex(package) == other
+
+
+@pytest.mark.parametrize("candidate_count", [0, 1, 2, 17])
+def test_bundled_cli_records_bounded_relative_inventory_before_guard(tmp_path, candidate_count):
+    package = tmp_path / "private-parent/installed"
+    package.mkdir(parents=True)
+    candidates = [
+        native_pe(package / f"runtime-{index}/codex.exe") for index in range(candidate_count)
+    ]
+    reports = []
+    if candidate_count == 1:
+        assert (
+            windows_app.windows_bundled_codex(package, record_inventory=reports.append)
+            == candidates[0]
+        )
+    else:
+        with pytest.raises(AssertionError, match="exactly one native"):
+            windows_app.windows_bundled_codex(package, record_inventory=reports.append)
+    assert len(reports) == 1
+    report = reports[0]
+    assert report["scan_complete"] is True
+    assert report["entry_count"] == candidate_count * 2
+    assert report["entry_limit"] == 20_000
+    assert report["candidate_count"] == candidate_count
+    expected = {candidate.relative_to(package).as_posix() for candidate in candidates}
+    assert len(report["eligible_candidate_paths"]) == min(candidate_count, 16)
+    assert set(report["eligible_candidate_paths"]) <= expected
+    assert report["candidate_paths_truncated"] is (candidate_count > 16)
+    assert "private-parent" not in json.dumps(report)
+    assert str(tmp_path) not in json.dumps(report)
+
+
+def test_inventory_path_omission_keeps_all_candidates_in_ambiguity_guard(tmp_path, monkeypatch):
+    monkeypatch.setattr(windows_app, "BUNDLED_CODEX_CANDIDATE_PATH_LIMIT", 8)
+    native_pe(tmp_path / "runtime-a/codex.exe")
+    native_pe(tmp_path / "runtime-b/codex.exe")
+    reports = []
+    with pytest.raises(AssertionError, match="exactly one native"):
+        windows_app.windows_bundled_codex(tmp_path, record_inventory=reports.append)
+    assert reports[0]["candidate_count"] == 2
+    assert reports[0]["eligible_candidate_paths"] == []
+    assert reports[0]["candidate_paths_truncated"] is True
+
+
+def test_windows_public_resource_capture_preserves_mac_default_and_excludes_other_files(tmp_path):
+    package = tmp_path / "installed"
+    resources = package / "app/resources"
+    resources.mkdir(parents=True)
+    (resources / "app.asar").write_bytes(b"public:process.env.CODEX_CLI_PATH||bundledCli();")
+    (resources / "settings.json").write_text("CODEX_CLI_PATH private-settings")
+    mac_resources = package / "Contents/Resources"
+    mac_resources.mkdir(parents=True)
+    (mac_resources / "app.asar").write_bytes(b"public:process.env.CODEX_APP_SERVER_PATH;")
+    evidence = bundled_executable_selection(package, resources=resources)
+    assert evidence["sources"][0]["path"] == "app.asar"
+    reference = evidence["sources"][0]["references"][0]
+    assert reference["variable"] == "CODEX_CLI_PATH"
+    assert "bundledCli()" in reference["context"]
+    assert "private-settings" not in json.dumps(evidence)
+    assert str(tmp_path) not in json.dumps(evidence)
+    default = bundled_executable_selection(package)
+    assert default["sources"][0]["references"][0]["variable"] == "CODEX_APP_SERVER_PATH"
+
+
+def test_windows_public_resource_capture_refuses_external_directory(tmp_path):
+    package = tmp_path / "installed"
+    package.mkdir()
+    outside = tmp_path / "private-data"
+    outside.mkdir()
+    (outside / "app.asar").write_text("CODEX_CLI_PATH private-outside-value")
+    evidence = bundled_executable_selection(package, resources=outside)
+    assert evidence["resource_outside_bundle"] is True
+    assert evidence["sources"] == []
+    assert "private" not in json.dumps(evidence)
+
+
+def test_windows_public_resource_capture_retains_source_reference_and_context_caps(tmp_path):
+    package = tmp_path / "installed"
+    resources = package / "app/resources"
+    resources.mkdir(parents=True)
+    names = (
+        "CODEX_CLI_PATH",
+        "CODEX_APP_SERVER_PATH",
+        "CODEX_APP_SERVER_EXECUTABLE",
+        "CODEX_APP_RUNTIME_CLI_PATH",
+    )
+    source = " ".join(name for name in names for _ in range(5))
+    (resources / "app.asar").write_text(source + " " * 40000 + "outside-public-context")
+    for index in range(17):
+        (resources / f"source-{index:02}.js").write_text("public:CODEX_CLI_PATH;")
+    evidence = bundled_executable_selection(package, resources=resources)
+    assert len(evidence["sources"]) == 16
+    assert evidence["source_limit_reached"] is True
+    first = evidence["sources"][0]
+    assert first["truncated"] is True
+    assert len(first["references"]) == 16
+    for reference in first["references"]:
+        after = 32768 if reference["variable"] == "CODEX_APP_RUNTIME_CLI_PATH" else 768
+        assert len(reference["context"]) <= 384 + len(reference["variable"]) + after
+    assert "outside-public-context" not in json.dumps(evidence)
 
 
 @pytest.mark.parametrize("invalid", ["missing", "text", "dll", "machine", "ambiguous", "offset"])

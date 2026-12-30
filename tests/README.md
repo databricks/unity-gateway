@@ -35,6 +35,14 @@ selection. Iterative MSIX traversal charges every file and directory to the unch
 20,000-entry budget, which also bounds depth without a shallow dependency-tree cutoff
 or recursive walk. Real nested-package cases retain whole-tree ambiguity checks;
 depth/width budget and unreadable-subtree cases still refuse incomplete discovery.
+Candidate inventory is recorded before the exact-one guard: only eligible package-relative
+paths, counts and completeness/omission flags, capped at 16 complete paths of 4096
+characters each. Diagnostic omissions never remove candidates from that guard.
+Windows public bundle-code capture uses `app/resources`; the shared reader keeps
+macOS's `Contents/Resources` default and existing source/reference/context caps.
+Real-file cases cover inventory before refusal, caps, external resource rejection
+and unchanged macOS default selection. Two eligible candidates still fail; no Windows
+runtime selection rule or native CLI/UI acceptance is established by this observation.
 Filesystem checks use real temporary files; native Windows API boundaries
 use component replacements. The prepared Windows session-command journey reuses the
 same receipt/report/model/settings readers and strict on/off/on and chat-isolation

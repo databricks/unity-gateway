@@ -10,8 +10,8 @@ from pathlib import Path
 _EXECUTABLE_ENV = re.compile(rb"CODEX_[A-Z_]*(?:CLI|APP_SERVER)[A-Z_]*(?:PATH|EXECUTABLE)")
 
 
-def bundled_executable_selection(bundle: Path) -> dict:
-    resources = (bundle / "Contents/Resources").resolve()
+def bundled_executable_selection(bundle: Path, *, resources: Path | None = None) -> dict:
+    resources = (bundle / "Contents/Resources" if resources is None else resources).resolve()
     if not resources.is_relative_to(bundle.resolve()):
         return {"sources": [], "resource_outside_bundle": True, "source_limit_reached": False}
     candidates = sorted(resources.glob("*.asar"))

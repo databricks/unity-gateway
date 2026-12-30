@@ -33,6 +33,7 @@ from utils.codex_desktop import (
     write_search_skill,
     write_trusted_user_hooks,
 )
+from utils.codex_handoff import bundled_executable_selection
 from utils.evidence import (
     SubagentCalculation,
     agent_sessions,
@@ -269,7 +270,18 @@ def test_ug_codex_desktop_windows_session_commands(live_session, workspace, subt
     )
     app = WindowsApp(session, CHATGPT_PACKAGE, CHATGPT_EXECUTABLE, "chatgpt-commands")
     assert not PINNED_APP_VERSION or app.version == PINNED_APP_VERSION, app.version
-    native_cli = windows_bundled_codex(app.package_root)
+    session.record(
+        "bundled-executable-selection.json",
+        bundled_executable_selection(
+            app.package_root, resources=app.package_root / "app/resources"
+        ),
+    )
+    native_cli = windows_bundled_codex(
+        app.package_root,
+        record_inventory=lambda inventory: session.record(
+            "bundled-codex-candidates.json", inventory
+        ),
+    )
     session.record(
         "bundled-codex-runtime.json", {"path": native_cli.relative_to(app.package_root).as_posix()}
     )

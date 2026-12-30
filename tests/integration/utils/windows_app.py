@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import tomllib
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,9 +26,13 @@ UIA_CLIENT = Path(__file__).with_name("windows_uia.ps1")
 # How long each screen gets to show the control a step waits for.
 STEP_TIMEOUT = 60
 BUNDLED_CODEX_ENTRY_LIMIT = 20_000
+BUNDLED_CODEX_CANDIDATE_LIMIT = 16
+BUNDLED_CODEX_CANDIDATE_PATH_LIMIT = 4096
 
 
-def windows_bundled_codex(package_root: Path) -> Path:
+def windows_bundled_codex(
+    package_root: Path, *, record_inventory: Callable[[dict], None] | None = None
+) -> Path:
     root = package_root.resolve(strict=True)
     assert root.is_dir(), "Installed Desktop package directory is missing"
 
@@ -72,6 +77,24 @@ def windows_bundled_codex(package_root: Path) -> Path:
                         and not characteristics & 0x2000
                     ):
                         candidates.append(path)
+    if record_inventory is not None:
+        paths = []
+        for candidate in candidates:
+            relative = candidate.relative_to(root).as_posix()
+            if len(relative) <= BUNDLED_CODEX_CANDIDATE_PATH_LIMIT:
+                paths.append(relative)
+                if len(paths) == BUNDLED_CODEX_CANDIDATE_LIMIT:
+                    break
+        record_inventory(
+            {
+                "scan_complete": True,
+                "entry_count": visited,
+                "entry_limit": BUNDLED_CODEX_ENTRY_LIMIT,
+                "candidate_count": len(candidates),
+                "eligible_candidate_paths": sorted(paths),
+                "candidate_paths_truncated": len(candidates) != len(paths),
+            }
+        )
     assert len(candidates) == 1, (
         "Expected exactly one native codex.exe inside the installed Desktop MSIX package; "
         f"found {len(candidates)}. Verify the installed pinned package/runtime layout."

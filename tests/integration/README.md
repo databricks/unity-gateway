@@ -2478,6 +2478,20 @@ probe. Only that fixed assertion is established; the actual package path/depth w
 not exported. A synthetic nested dependency tree reproduces the same assertion,
 and now passes while deep candidates still participate in ambiguity detection.
 Native runtime compatibility, launcher handoff and UIA remain unverified by this fix.
+Run 52814260584 then reached two eligible native candidates and stopped at the
+unchanged exact-one assertion before the CLI probe. No complete candidate paths
+or pinned Windows selector were established from that run. Before discovery, the
+Windows journey now records `bundled-executable-selection.json` from the installed
+package's `app/resources`: bounded public compiled-code references to CLI/app-server
+override names, without reading runtime environment values or user config.
+The shared reader preserves macOS's `Contents/Resources` default, at most 16 sources
+and 16 references per source, existing context bounds and 256 MiB scan limit per source.
+After a complete scan and before the guard, `bundled-codex-candidates.json` records
+entry/candidate counts plus at most 16 complete eligible package-relative paths of
+4096 characters each. Omitted paths set an explicit truncation flag and still count
+as candidates. No raw machine paths, argv or whole archives are exported. This is
+observation only: it neither picks a candidate nor deduplicates binaries, and two
+eligible candidates still fail until the actual pinned Windows selector is established.
 Read-only handoff diagnostics retain executable-selection references from the installed
 bundle and descendant process argument shape. They exclude argument values and
 environment, and do not substitute for correlated native command receipts.
