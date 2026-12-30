@@ -165,6 +165,7 @@ Authentication and API instrumentation uses these constants (all in `metrics`):
 | `CODING_AGENT_CONFIG_FETCH_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around fetching the workspace's managed coding-agent configuration. |
 | `MODEL_SERVICE_DISCOVERY_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around listing and classifying model services, with `cache_hit` for the in-process catalog cache. |
 | `CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around the best-effort Claude gateway model cache refresh. |
+| `MESSAGES_TRANSLATED_LISTING_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around asking the gateway which models of an OpenAI or Azure OpenAI service it serves Claude Code, at discovery and launch, with `cache_hit` for the in-process listing cache. |
 | `MODEL_SERVICE_ACCESS_CHECK_DURATION_MS` | `timed()` around the model-services access check, including all pages it reads. |
 | `HTTP_REQUEST_DURATION_MS` | `record()` once per HTTP attempt, including failures, with `api_operation`, `http_method`, `attempt`, and `http_status_code` when a response exists; excludes retry backoff. |
 | `HTTP_RETRY_COUNT` | `record(..., 1)` before each retry, with `api_operation` and `http_method`; never count the first attempt or count an outer retry twice. |

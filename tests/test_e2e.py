@@ -34,20 +34,20 @@ from tests.pi_timeout_diagnostics import run_pi_validation
 from ucode.agents.request_tags import request_tags_header_value
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.databricks import (
+    MESSAGES_TRANSLATED_LISTING_TIMEOUT,
     MESSAGES_TRANSLATED_PROVIDER_TYPES,
     build_shared_base_urls,
     build_tool_base_url,
+    claude_translated_targets,
     discover_model_services,
     fetch_codex_models,
     fetch_gemini_models,
     fetch_unity_gateway_claude_models,
     has_valid_databricks_auth,
     is_model_provider_feature_unavailable,
-    list_anthropic_provider_models,
     list_model_provider_services,
     list_tool_provider_services,
     probe_unity_gateway_capabilities,
-    provider_targets_for_tool,
     service_usable_for_tool,
     workspace_hostname,
 )
@@ -279,19 +279,19 @@ class TestModelProviderServicesDiscovery:
         codex_names, _ = list_tool_provider_services("codex", e2e_workspace, e2e_token)
 
         def served_to_claude(service: dict) -> bool:
-            # An OpenAI or Azure OpenAI service counts only when the gateway's Anthropic listing
-            # serves one of its models.
+            # An OpenAI or Azure OpenAI service counts unless the gateway's Anthropic listing
+            # serves none of its models; a failed listing keeps it.
             if service["provider_type"] not in MESSAGES_TRANSLATED_PROVIDER_TYPES:
                 return True
-            listed, reason = list_anthropic_provider_models(
-                e2e_workspace, e2e_token, service["name"]
+            targets, reason = claude_translated_targets(
+                e2e_workspace,
+                e2e_token,
+                service["name"],
+                service,
+                timeout=MESSAGES_TRANSLATED_LISTING_TIMEOUT,
+                max_retries=0,
             )
-            listed = [model.removeprefix(f"{service['name']}.") for model in listed]
-            candidates = provider_targets_for_tool("claude", service)
-            return reason is None and bool(
-                [model for model in candidates if model in listed]
-                or (service["allow_all_targets"] and listed)
-            )
+            return bool(targets) or reason is not None
 
         # claude routes through Anthropic and Bedrock services (Bedrock only when
         # it exposes Claude models), and OpenAI services the gateway translates for it;

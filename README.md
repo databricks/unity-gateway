@@ -259,8 +259,8 @@ catalog approves, and Claude uses the service's targets that the gateway lists f
 service uses every listed model when the listing serves none of its targets. `ug claude --provider`
 refuses such a service when the gateway lists none of its models, even with `--model`. If the
 listing fails, it warns and continues with the declared targets, unpinned when there are none.
-`ug configure` offers such a service only when the gateway lists one of its models within
-5 seconds. Restricted services with no compatible targets are rejected. Deployment names are
+`ug configure` hides such a service when the gateway lists none of its models. If the listing
+fails or takes over 5 seconds, it warns and offers the service anyway. Restricted services with no compatible targets are rejected. Deployment names are
 passed unchanged. When no target identifies a Claude family, the first compatible target becomes the
 default.
 Use `--model <deployment>` to select another deployment or a model on an allow-all service

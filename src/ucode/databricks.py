@@ -4622,16 +4622,16 @@ def _drop_services_claude_is_not_served_on(
 ) -> list[dict]:
     """Keep a Messages-translated service only when the gateway serves Claude Code one of its
     models, so the picker never offers a service that launch would refuse. A listing that fails
-    or times out counts as serving none."""
+    or times out says nothing about the service, so it stays, with a warning, as launch does."""
     translated = [
         s for s in services if s.get("provider_type") in MESSAGES_TRANSLATED_PROVIDER_TYPES
     ]
     if not translated:
         return services
 
-    def served(service: dict) -> bool:
+    def served(service: dict) -> tuple[list[str], str | None]:
         with metrics.without_measurement():
-            targets, _reason = claude_translated_targets(
+            return claude_translated_targets(
                 workspace,
                 token,
                 service["name"],
@@ -4639,13 +4639,23 @@ def _drop_services_claude_is_not_served_on(
                 timeout=MESSAGES_TRANSLATED_LISTING_TIMEOUT,
                 max_retries=0,
             )
-        return bool(targets)
 
     # Each listing runs in a copy of this context, so request headers carry over. Up to 16 run at
     # once, so a workspace's picker usually waits one timeout at most.
     with ThreadPoolExecutor(max_workers=min(len(translated), 16)) as pool:
         jobs = [pool.submit(contextvars.copy_context().run, served, s) for s in translated]
-        unserved = {s["name"] for s, job in zip(translated, jobs, strict=True) if not job.result()}
+        results = {
+            s["name"]: cast("tuple[list[str], str | None]", job.result())
+            for s, job in zip(translated, jobs, strict=True)
+        }
+    unserved = {name for name, (targets, reason) in results.items() if not targets and not reason}
+    unverified = {name: reason for name, (_targets, reason) in results.items() if reason}
+    if unverified:
+        names = ", ".join(f"'{name}'" for name in sorted(unverified))
+        print_warning(
+            f"Couldn't check which models the gateway serves Claude Code on {names} "
+            f"({next(iter(unverified.values()))}); listing them anyway."
+        )
     return [s for s in services if s["name"] not in unserved]
 
 
@@ -5805,11 +5815,26 @@ def _fetch_codex_model_catalog(
     return payload
 
 
-def _anthropic_listing(workspace: str, token: str, **source: str) -> tuple[list[str], str | None]:
-    """The Anthropic-catalog models for ``source`` (``provider=`` or ``parent_schema=``), and why
-    listing failed. An empty listing is not a failure.
+def _anthropic_listing(
+    workspace: str,
+    token: str,
+    *,
+    parent_schema: str | None = None,
+    provider: str | None = None,
+    timeout: float = 10,
+    max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
+) -> tuple[list[str], str | None]:
+    """The Anthropic-catalog models for ``provider`` or ``parent_schema``, and why listing failed.
+    An empty listing is not a failure.
     """
-    listing = list_anthropic_model_catalog(workspace, token, **source)
+    listing = _anthropic_model_catalog(
+        workspace,
+        token,
+        parent_schema=parent_schema,
+        provider=provider,
+        timeout=timeout,
+        max_retries=max_retries,
+    )
     reason = listing.error_msg
     return listing.model_ids, None if reason == _NO_ANTHROPIC_MODEL_IDS else reason
 
@@ -5878,6 +5903,12 @@ _MESSAGES_TRANSLATED_MODELS_CACHE: dict[tuple[str, str, str], list[str]] = {}
 MESSAGES_TRANSLATED_LISTING_TIMEOUT = 5.0
 
 
+@metrics.timed(
+    metrics.MESSAGES_TRANSLATED_LISTING_DURATION_MS,
+    reason_result=True,
+    continued_with_fallback=True,
+    cache_hit=False,
+)
 def messages_translated_served_models(
     workspace: str,
     token: str,
@@ -5891,13 +5922,13 @@ def messages_translated_served_models(
     key = (workspace, token, service_name)
     cached = _MESSAGES_TRANSLATED_MODELS_CACHE.get(key)
     if cached is not None:
+        metrics.annotate(cache_hit=True)
         return list(cached), None
-    listing = _anthropic_model_catalog(
+    listed, reason = _anthropic_listing(
         workspace, token, provider=service_name, timeout=timeout, max_retries=max_retries
     )
-    reason = None if listing.error_msg == _NO_ANTHROPIC_MODEL_IDS else listing.error_msg
     # The listing may name a model as `<service>.<model>`; targets use the bare id.
-    served = list(dict.fromkeys(m.removeprefix(f"{service_name}.") for m in listing.model_ids))
+    served = list(dict.fromkeys(m.removeprefix(f"{service_name}.") for m in listed))
     if served:
         _MESSAGES_TRANSLATED_MODELS_CACHE[key] = served
     return list(served), reason

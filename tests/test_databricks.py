@@ -1790,16 +1790,35 @@ class TestClaudeDiscoveryOfTranslatedServices:
 
         assert (names, reason) == (["main.a.ant"], None)
 
-    def test_a_failed_listing_hides_the_service(self, monkeypatch):
+    def test_a_failed_listing_keeps_the_service_with_a_warning(self, monkeypatch, capsys):
+        # A transient failure says nothing about the service, so it mustn't hide it; launch warns
+        # and continues the same way.
         self._patch(
             monkeypatch,
             "OPENAI",
-            {"main.a.gpt": "HTTP 503 Service Unavailable", "main.a.any": ["gpt-5-nano"]},
+            {"main.a.gpt": "HTTP 503 Service Unavailable", "main.a.any": []},
         )
 
         names, reason = db_mod.list_tool_provider_services("claude", WS, "token")
 
-        assert (names, reason) == (["main.a.ant", "main.a.any"], None)
+        assert (names, reason) == (["main.a.ant", "main.a.gpt"], None)
+        warning = " ".join(capsys.readouterr().out.split())
+        assert "'main.a.gpt'" in warning
+        assert "HTTP 503" in warning
+        assert "main.a.any" not in warning
+
+    def test_listings_are_timed(self, monkeypatch, metrics_recorder):
+        self._patch(monkeypatch, "OPENAI", {"main.a.gpt": ["gpt-5.4"], "main.a.any": "timed out"})
+        db_mod.list_tool_provider_services("claude", WS, "token")
+        services, _ = db_mod.list_model_provider_services(WS, "token")
+        gpt = next(s for s in services if s["name"] == "main.a.gpt")
+
+        db_mod.claude_translated_targets(WS, "token", "main.a.gpt", gpt)
+
+        samples = metric_observations(
+            metrics_recorder, metrics.MESSAGES_TRANSLATED_LISTING_DURATION_MS
+        )
+        assert sorted(labels["cache_hit"] for _value, labels in samples) == [False, False, True]
 
     def test_launch_reuses_the_listing_discovery_fetched(self, monkeypatch):
         listings = self._patch(
