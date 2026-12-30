@@ -98,17 +98,19 @@ class TestExecOrSpawn:
         popen.assert_called_once_with(argv)
         assert exc.value.code == 0
 
-    def test_windows_keyboard_interrupt_forwards_sigint(self):
+    def test_windows_waits_through_ctrl_c_without_resending_it(self):
+        # The console already sent each Ctrl+C to the child, and Windows send_signal has no
+        # SIGINT, so ug waits on until the child exits on its own.
         proc = MagicMock()
-        # First wait() is interrupted; after forwarding SIGINT the child exits 130.
-        proc.wait.side_effect = [KeyboardInterrupt(), 130]
+        proc.wait.side_effect = [KeyboardInterrupt(), KeyboardInterrupt(), 130]
         with (
             patch.object(launcher.os, "name", "nt"),
             patch.object(launcher.subprocess_cross_os, "popen", return_value=proc),
         ):
             with pytest.raises(SystemExit) as exc:
                 launcher.exec_or_spawn(["claude.exe"])
-        proc.send_signal.assert_called_once_with(launcher.signal.SIGINT)
+        proc.send_signal.assert_not_called()
+        assert proc.wait.call_count == 3
         assert exc.value.code == 130
 
     def test_windows_spawns_resolved_npm_shim(self):
@@ -448,6 +450,31 @@ class TestEndChild:
 
         # ug sends nothing to a child in its group, so that one outlasts the grace period.
         assert proc.returncode == (3 if own_session else -signal.SIGKILL)
+        proc.stdout.close()
+
+    def test_a_ctrl_c_in_the_grace_period_goes_on_to_the_child(self, monkeypatch):
+        monkeypatch.setattr(launcher, "ENDING_GRACE_SECONDS", 5)
+        monkeypatch.setattr(launcher, "interrupt_from_terminal", lambda: False)
+        child = (
+            "import signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "signal.signal(signal.SIGINT, lambda *_: sys.exit(4))\n"
+            "print('ready', flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE)
+        assert proc.stdout is not None
+        proc.stdout.readline()
+        interrupt = threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT))
+        interrupt.start()
+
+        try:
+            launcher.end_child(proc, launcher.EndingSignal(signal.SIGTERM))
+        except KeyboardInterrupt:
+            pytest.fail("the Ctrl+C ended ug without reaching the child")
+
+        interrupt.join()
+        assert proc.returncode == 4
         proc.stdout.close()
 
 

@@ -7,7 +7,6 @@ import hashlib
 import html
 import json
 import re
-import signal
 import subprocess
 import sys
 import threading
@@ -18,7 +17,7 @@ from typing import IO, Any
 
 from ucode import metrics
 from ucode.config_io import atomic_write_json
-from ucode.launcher import EndingSignal, end_child
+from ucode.launcher import EndingSignal, end_child, hold_ending_signals, pass_on_interrupt
 from ucode.os_compatibility import subprocess_cross_os
 
 CAPABILITY_FILE = "claude-answer-delivery"
@@ -796,13 +795,19 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
     try:
         with TemporaryFile() as captured:
             metrics.agent_handoff()
-            proc = subprocess_cross_os.popen(
-                argv,
-                stdin=subprocess.PIPE if stdin_prompt is not None else None,
-                stdout=subprocess.PIPE if live else (captured if buffered else None),
-            )
+            release = hold_ending_signals()
+            try:
+                proc = subprocess_cross_os.popen(
+                    argv,
+                    stdin=subprocess.PIPE if stdin_prompt is not None else None,
+                    stdout=subprocess.PIPE if live else (captured if buffered else None),
+                )
+            except BaseException:
+                release()  # Claude didn't start, so a signal held meanwhile ends ug alone.
+                raise
             emitted = 0
             try:
+                release()  # Claude is held now, so a signal held while it started ends it.
                 if live:
                     emitted = _relay_live(proc, stdin_prompt, captured)
                 else:
@@ -814,7 +819,7 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
                 end_child(proc, ended)
                 raise
             except KeyboardInterrupt:
-                proc.send_signal(signal.SIGINT)
+                pass_on_interrupt(proc)
                 if live and proc.stdout is not None and not proc.stdout.closed:
                     _discard(proc.stdout)
                 proc.wait()

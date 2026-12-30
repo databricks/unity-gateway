@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -114,7 +113,8 @@ def test_windows_pinned_model_spills_settings_until_process_exits(
         assert "could not start Claude" in str(exc.value)
     else:
         assert exc.value.code == (7 if outcome == "interrupt" else outcome)
-    assert signals == ([signal.SIGINT] if outcome == "interrupt" else [])
+    # The console already sent Ctrl+C to Claude, and Windows send_signal has no SIGINT.
+    assert signals == []
     assert len(seen) == 1
     assert not seen[0].parent.exists()
     assert saved_path.read_bytes() == saved_bytes

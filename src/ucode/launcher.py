@@ -121,28 +121,25 @@ def end_child(child: subprocess_cross_os.Process | int, ended: EndingSignal) -> 
         except ChildProcessError:
             return True
 
-    pid = child if isinstance(child, int) else child.pid
-    with suppress(OSError):
-        if not (ended.from_terminal and shares_process_group(pid)):
-            if isinstance(child, int):
-                os.kill(child, ended.signum)
-            else:
-                child.send_signal(ended.signum)
-    deadline = time.monotonic() + ENDING_GRACE_SECONDS
-    while not reaped():
-        if time.monotonic() >= deadline:
-            with suppress(OSError):
+    if not (ended.from_terminal and shares_process_group(_child_pid(child))):
+        _send(child, ended.signum)
+    # A Ctrl+C in the grace period goes on to the child rather than ending ug without it.
+    with passing_on_interrupts(child):
+        deadline = time.monotonic() + ENDING_GRACE_SECONDS
+        while not reaped():
+            if time.monotonic() >= deadline:
+                with suppress(OSError):
+                    if isinstance(child, int):
+                        subprocess_cross_os.kill_pid(child)
+                    else:
+                        child.kill()
                 if isinstance(child, int):
-                    subprocess_cross_os.kill_pid(child)
+                    with suppress(ChildProcessError):
+                        os.waitpid(child, 0)
                 else:
-                    child.kill()
-            if isinstance(child, int):
-                with suppress(ChildProcessError):
-                    os.waitpid(child, 0)
-            else:
-                child.wait()
-            return
-        time.sleep(0.05)
+                    child.wait()
+                return
+            time.sleep(0.05)
 
 
 def exit_like_child(returncode: int) -> NoReturn:
@@ -230,10 +227,31 @@ def hold_ending_signals() -> Callable[[], None]:
     return release
 
 
+def _child_pid(child: subprocess_cross_os.Process | int) -> int:
+    return child if isinstance(child, int) else child.pid
+
+
+def _send(child: subprocess_cross_os.Process | int, signum: int) -> None:
+    with suppress(OSError):
+        if isinstance(child, int):
+            os.kill(child, signum)
+        else:
+            child.send_signal(signum)
+
+
+def pass_on_interrupt(child: subprocess_cross_os.Process | int) -> None:
+    """Pass a Ctrl+C that reached ug on to ``child``, unless the child got the same one: a
+    Windows console sends it to every process attached, and a POSIX terminal to its foreground
+    group. Windows ``send_signal`` has no SIGINT to send anyway."""
+    if os.name == "nt" or (interrupt_from_terminal() and shares_process_group(_child_pid(child))):
+        return
+    _send(child, signal.SIGINT)
+
+
 @contextmanager
-def passing_on_interrupts(child: subprocess_cross_os.Process) -> Iterator[None]:
-    """Pass a SIGINT on to ``child`` instead of interrupting ug, unless ug's terminal sent the
-    child the same Ctrl+C. Windows has no process groups to tell the two apart."""
+def passing_on_interrupts(child: subprocess_cross_os.Process | int) -> Iterator[None]:
+    """Pass a SIGINT on to ``child`` as :func:`pass_on_interrupt` says, instead of interrupting
+    ug. On Windows, where only the console sends Ctrl+C, a launch waits through it instead."""
     if (
         os.name == "nt"
         or threading.current_thread() is not threading.main_thread()
@@ -242,17 +260,24 @@ def passing_on_interrupts(child: subprocess_cross_os.Process) -> Iterator[None]:
         yield
         return
 
-    def interrupt(signum: int, _frame: object) -> None:
-        if not (interrupt_from_terminal() and shares_process_group(child.pid)):
-            with suppress(OSError):
-                child.send_signal(signum)
-
     # A Python handler, unlike SIG_IGN, isn't inherited, so the child keeps its own.
-    previous = signal.signal(signal.SIGINT, interrupt)
+    previous = signal.signal(signal.SIGINT, lambda _signum, _frame: pass_on_interrupt(child))
     try:
         yield
     finally:
         signal.signal(signal.SIGINT, signal.SIG_DFL if previous is None else previous)
+
+
+def wait_through_interrupts(proc: subprocess_cross_os.Process) -> int:
+    """Wait for ``proc``, passing on each Ctrl+C that interrupts the wait, and return its status.
+
+    A Ctrl+C interrupts the wait only where :func:`passing_on_interrupts` doesn't run, as on
+    Windows, so the child decides whether it ends, as an exec'd child would."""
+    while True:
+        try:
+            return proc.wait()
+        except KeyboardInterrupt:
+            pass_on_interrupt(proc)
 
 
 def spawn_and_wait(argv: list[str], *, stdin: bytes | None = None) -> int:
@@ -273,12 +298,7 @@ def spawn_and_wait(argv: list[str], *, stdin: bytes | None = None) -> int:
                 with suppress(BrokenPipeError):
                     proc.stdin.write(stdin)
                     proc.stdin.close()
-            try:
-                return proc.wait()
-            except KeyboardInterrupt:
-                # Unhandled, as on Windows: the console sent the child the same Ctrl+C.
-                proc.send_signal(signal.SIGINT)
-                return proc.wait()
+            return wait_through_interrupts(proc)
     except EndingSignal as ended:
         if proc is not None:
             end_child(proc, ended)
@@ -310,15 +330,9 @@ def exec_or_spawn(argv: list[str]) -> None:
         os.execvp(argv[0], argv)
         return  # unreachable on POSIX; keeps type-checkers happy
 
-    proc = subprocess_cross_os.popen(argv)
-    try:
-        returncode = proc.wait()
-    except KeyboardInterrupt:
-        # Ctrl-C is delivered to the whole console group; let the child handle
-        # it and report its own exit code rather than racing it.
-        proc.send_signal(signal.SIGINT)
-        returncode = proc.wait()
-    sys.exit(returncode)
+    # Ctrl-C is delivered to the whole console group; let the child handle
+    # it and report its own exit code rather than racing it.
+    sys.exit(wait_through_interrupts(subprocess_cross_os.popen(argv)))
 
 
 def spawn_detached(argv: list[str], *, env: Mapping[str, str] | None = None) -> None:
