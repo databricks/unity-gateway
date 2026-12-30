@@ -82,7 +82,7 @@ from ucode.databricks import (
     ug_binary,
 )
 from ucode.env import env_bool
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import exec_or_spawn, restore_inherited_summary_setting
 from ucode.managed_config import refresh_managed_config
 from ucode.managed_files import (
     OS,
@@ -4175,7 +4175,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         relayed_start_model = options.user_pinned_model or options.launch_model
         if relayed_start_model:
             relayed_start_model = maybe_add_gpt_1m_suffix(relayed_start_model)
-        _launch_relayed(
+        restore_inherited_summary_setting()(_launch_relayed)(
             state, binary, [*_launch_model_args(tool_args, relayed_start_model), *tool_args]
         )
         return
@@ -4309,7 +4309,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         settings_override = _merge_claude_settings(settings_override or {}, {"env": fallback_env})
         os.environ.update(fallback_env)
     if relayed:
-        _launch_relayed(
+        restore_inherited_summary_setting()(_launch_relayed)(
             state,
             binary,
             launch_args,
@@ -4323,7 +4323,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         settings_override=settings_override,
         server_side_web_search=server_side_search,
     ) as argv:
-        exec_or_spawn(argv)
+        restore_inherited_summary_setting()(exec_or_spawn)(argv)
 
 
 def validate_cmd(binary: str) -> list[str]:

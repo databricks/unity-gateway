@@ -1446,6 +1446,8 @@ def test_native_process_inherits_settings_and_runs_python_cli(native_binary, tmp
         "import os, sys; "
         "assert os.environ['ENABLE_SMART_ROUTING_V2'] == '0'; "
         "assert os.environ['OAUTH_TOKEN'] == 'fixture-dummy-token'; "
+        "assert os.environ['CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES'] == '1'; "
+        "assert os.environ['UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL'] == 'null'; "
         "os.execv(sys.executable, [sys.executable, '-m', 'ucode.cli', "
         "'claude-router-hook', 'route-subagent-mod', '--host', 'https://example.com'])"
     )
@@ -1456,6 +1458,8 @@ def test_native_process_inherits_settings_and_runs_python_cli(native_binary, tmp
             "ENABLE_SMART_ROUTING_V2": "0",
             "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
             "OAUTH_TOKEN": "fixture-dummy-token",
+            "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES": "1",
+            "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL": "null",
         },
         route_command=[sys.executable, "-c", script],
     ) as session:
@@ -2569,11 +2573,64 @@ def test_off_uses_native_session_control_writer(native_binary, tmp_path, mode, s
         shutil.rmtree(controls.parent)
 
 
+def capture_summary_launch_environment(tmp_path, monkeypatch, revision):
+    from tests.test_claude_smart_routing_v2 import TestV2Launch
+    from ucode import workspace
+    from ucode.smart_routing import v2
+
+    launch_dir = tmp_path / "launch-capture"
+    launch_dir.mkdir()
+    with monkeypatch.context() as scoped:
+        for key in (
+            "OAUTH_TOKEN",
+            "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY",
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+            "UCODE_SESSION_ENV_FILE",
+            "UCODE_SMART_ROUTER_PYTHON",
+            "UCODE_CLAUDE_ORCHESTRATOR_EPOCH",
+        ):
+            scoped.setenv(key, os.environ.get(key, ""))
+        for key in (
+            "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES",
+            "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL",
+        ):
+            scoped.delenv(key, raising=False)
+        scoped.setattr(workspace, "activate_state", lambda _state: None)
+        scoped.setattr(v2.route_validation, "is_route_validation_enabled", lambda _env: False)
+        harness = TestV2Launch().v2_launch_harness(launch_dir, scoped, revision=revision)
+        with config.version_scope():
+            previous = config.apply_config(agent="claude")
+            try:
+                with pytest.raises(SystemExit) as exc:
+                    v2.launch_claude(
+                        harness["state"],
+                        [],
+                        binary="claude",
+                        user_settings_path=harness["user_settings"],
+                        launch_model=None,
+                        compose_settings=claude._compose_v2_settings,
+                        launch_model_args=claude._launch_model_args,
+                        model_name=claude._maybe_add_1m_suffix,
+                    )
+                assert exc.value.code == 0
+            finally:
+                v2.restore_smart_routing_env(previous)
+        launch_env = harness["launch_settings"][0]["env"]
+        return {
+            key: launch_env[key]
+            for key in (
+                "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES",
+                "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL",
+            )
+        }
+
+
 @pytest.mark.parametrize(
     "revision",
     [
         config.DEFAULT_ENABLED_VERSION,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
     ],
 )
 def test_root_menu_and_routed_spawn_at_native_messages_boundary(
@@ -2589,6 +2646,10 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost",
     }
+    summaries_off = revision == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1
+    if summaries_off:
+        env.update(capture_summary_launch_environment(tmp_path, monkeypatch, revision))
+    assert config.known_revision(revision)
     controls = tmp_path / "controls"
     controls.mkdir()
     session_env.start_session(env, directory=controls)
@@ -2608,6 +2669,8 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
     route_command.append("route-subagent-mod")
     routes = []
     received = []
+    children = []
+    summary_seen = threading.Event()
 
     def route(request):
         routes.append(request)
@@ -2624,7 +2687,24 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
             for block in message["content"]
             if isinstance(block, dict)
         ]
-        if request["model"] == selected:
+        if "most recent action in 3-5 words" in json.dumps(request["messages"][-1:]):
+            summary_seen.set()
+            content = [{"type": "text", "text": "Working"}]
+        elif request["model"] == selected and revision != config.DEFAULT_ENABLED_VERSION:
+            children.append(request)
+            if len(children) > 1:
+                summary_seen.wait(timeout=40)
+                content = [{"type": "text", "text": "child result"}]
+            else:
+                content = [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_child",
+                        "name": "Bash",
+                        "input": {"command": "printf working"},
+                    }
+                ]
+        elif request["model"] == selected:
             content = [{"type": "text", "text": "child result"}]
         elif any(
             block.get("type") == "tool_use" and block.get("id") == "toolu_root" for block in blocks
@@ -2653,9 +2733,22 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
             api=api,
             plugin_root=plugin,
             hooks=hooks["hooks"],
+            tools=("Agent", "Bash"),
+            extra_process_env={"CLAUDE_CODE_AGENT_PROGRESS_SUMMARIES": "1"},
             route_command=[*route_command, "--host", api, "--model", selected],
         ) as session,
     ):
+        session.proc.stdin.write(
+            json.dumps(
+                {
+                    "type": "control_request",
+                    "request_id": "initialize",
+                    "request": {"subtype": "initialize", "agentProgressSummaries": True},
+                }
+            )
+            + "\n"
+        )
+        session.proc.stdin.flush()
         result = session.send("Delegate this simple task.", timeout=90)
         assert result["result"] == "done"
         assert received
@@ -2708,3 +2801,11 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
     assert decision["kind"] == "subagent" and decision["selected_model"] == selected
     assert any(route["task"]["prompt"] == "Return child result." for route in routes)
     assert any(request["model"] == selected for request in requests[1:])
+    if revision != config.DEFAULT_ENABLED_VERSION:
+        assert (
+            any(
+                "most recent action in 3-5 words" in json.dumps(request["messages"][-1:])
+                for request in requests
+            )
+            != summaries_off
+        )

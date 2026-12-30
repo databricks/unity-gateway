@@ -2,15 +2,59 @@
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
 
 from ucode import metrics
+from ucode.constants import CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL
 from ucode.os_compatibility import subprocess_cross_os
+
+
+@contextmanager
+def restore_inherited_summary_setting(
+    *, retain: bool | Callable[[], bool] = False
+) -> Iterator[None]:
+    target = os.environ
+    marker = target.get(CLAUDE_SUMMARIES_ORIGINAL)
+    if marker is None or (retain() if callable(retain) else retain):
+        yield
+        return
+    try:
+        original = json.loads(marker)
+    except ValueError:
+        yield
+        return
+    if original is not None and not isinstance(original, str):
+        yield
+        return
+    if original is not None:
+        # NUL or unencodable values cannot enter a process environment; unset them.
+        try:
+            if b"\x00" in os.fsencode(original):
+                original = None
+        except UnicodeEncodeError:
+            original = None
+    inherited = target.get(CLAUDE_SUMMARIES_FLAG)
+    try:
+        target.pop(CLAUDE_SUMMARIES_ORIGINAL)
+        if inherited == "1":
+            if original is None:
+                target.pop(CLAUDE_SUMMARIES_FLAG, None)
+            else:
+                target[CLAUDE_SUMMARIES_FLAG] = original
+        yield
+    finally:
+        if inherited is None:
+            target.pop(CLAUDE_SUMMARIES_FLAG, None)
+        else:
+            target[CLAUDE_SUMMARIES_FLAG] = inherited
+        target[CLAUDE_SUMMARIES_ORIGINAL] = marker
 
 
 def exec_or_spawn(argv: list[str]) -> None:

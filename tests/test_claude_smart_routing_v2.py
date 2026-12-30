@@ -38,6 +38,8 @@ from ucode.agents import LaunchOptions, claude
 from ucode.agents.desktop import cowork
 from ucode.constants import (
     AGENT_CLAUDE,
+    CLAUDE_SUMMARIES_FLAG,
+    CLAUDE_SUMMARIES_ORIGINAL,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
     SMART_ROUTING_ENV_KEYS,
@@ -1587,6 +1589,32 @@ class TestV2Launch:
             "Smart routing could not start its socket; starting Claude Code without Smart Routing."
         )
 
+    @pytest.mark.parametrize("fallback", [False, True])
+    @pytest.mark.parametrize("retain", [False, True])
+    def test_nested_plain_claude_drops_parent_summary_flag(self, monkeypatch, fallback, retain):
+        flag, marker = CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL
+        monkeypatch.setenv(flag, "1")
+        monkeypatch.setenv(marker, "null")
+        if retain:
+            version = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1
+            monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
+        else:
+            monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+        monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+        monkeypatch.setattr(
+            v2, "launch_claude", Mock(side_effect=v2.ClaudeRoutingSetupError("fixture"))
+        )
+        seen = []
+
+        def capture(_argv):
+            seen.append((os.getenv(flag), os.getenv(marker)))
+
+        monkeypatch.setattr(claude, "exec_or_spawn", capture)
+        monkeypatch.setattr(os, "environ", os.environ.copy())
+        claude.launch({}, [], options=LaunchOptions(launch_smart_routing=fallback))
+        assert seen == [(None, None)]
+        assert (os.environ[flag], os.environ[marker]) == ("1", "null")
+
     @requires_pty
     def test_prompt_route_launch_waits_for_its_first_turns_prices(self, tmp_path, monkeypatch):
         """A launch whose prompts route waits for its first turn's rates.
@@ -2462,7 +2490,9 @@ class TestV2Launch:
         assert captured["settings"]["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV not in captured["settings"]["env"]
 
-    def _v2_launch_harness(self, tmp_path, monkeypatch, *, revision: str, on_handoff=None) -> dict:
+    def v2_launch_harness(
+        self, tmp_path, monkeypatch, *, revision: str | None, on_handoff=None
+    ) -> dict:
         """The shared stubs of an orchestrated Claude launch, with its hook recorder.
 
         Settings files, workspace state, the token and catalog stubs, and the
@@ -2476,7 +2506,10 @@ class TestV2Launch:
         user_settings.write_text(json.dumps({"model": "opus", "theme": "dark"}))
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
-        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, revision)
+        if revision is None:
+            monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        else:
+            monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, revision)
         refresh_prices = Mock()
         monkeypatch.setattr(v2, "_start_savings_price_refresh", refresh_prices)
         state = {"workspace": "https://example.com", "workspace_id": "111"}
@@ -2498,13 +2531,18 @@ class TestV2Launch:
             ),
         )
         hook_commands = []
+        launch_settings = []
 
         def record_hook(argv):
             if on_handoff is not None:
                 on_handoff()
             generated = Path(argv[argv.index("--settings") + 1])
             settings = json.loads(generated.read_text())
-            hook_commands.append(settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"])
+            launch_settings.append(settings)
+            if "UserPromptSubmit" in settings.get("hooks", {}):
+                hook_commands.append(
+                    settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+                )
 
         def fake_run(argv, **_kwargs):
             record_hook(argv)
@@ -2513,7 +2551,8 @@ class TestV2Launch:
         # A print launch hands Claude to the answer-delivery runner instead of
         # the PTY, and a subagent-routing revision spawns Claude directly: stub
         # all three so no claude binary is needed and the exit code is pinned.
-        monkeypatch.setattr(claude_pty, "run_claude_pty", fake_run)
+        if sys.platform != "win32":
+            monkeypatch.setattr(claude_pty, "run_claude_pty", fake_run)
         monkeypatch.setattr(v2.claude_answer_delivery, "run", fake_run)
 
         def fake_popen(argv, **_kwargs):
@@ -2523,10 +2562,76 @@ class TestV2Launch:
         monkeypatch.setattr(v2.subprocess_cross_os, "popen", fake_popen)
         return {
             "hook_commands": hook_commands,
+            "launch_settings": launch_settings,
             "state": state,
             "user_settings": user_settings,
             "refresh_prices": refresh_prices,
         }
+
+    @requires_pty
+    @pytest.mark.parametrize(
+        ("revision", "inherited", "owner", "expected"),
+        [
+            (None, None, None, None),
+            (config.DEFAULT_ENABLED_VERSION, None, None, None),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, None, None, None),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, None, None, "1"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, "0", None, "1"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, "", None, "1"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, "1", None, "1"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, "1", "null", "1"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED, None, None, None),
+            (None, "1", None, "1"),
+            (None, "0", None, "0"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, "1", "null", None),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, "1", '"0"', "0"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, "1", '""', ""),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, "0", "null", "0"),
+        ],
+    )
+    def test_progress_summary_opt_in_is_launch_scoped(
+        self, tmp_path, monkeypatch, revision, inherited, owner, expected
+    ):
+        flag, marker = CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL
+        for key, value in ((flag, inherited), (marker, owner)):
+            if value is None:
+                monkeypatch.delenv(key, raising=False)
+            else:
+                monkeypatch.setenv(key, value)
+        handoff = []
+        harness = self.v2_launch_harness(
+            tmp_path,
+            monkeypatch,
+            revision=revision,
+            on_handoff=lambda: handoff.append((os.environ.get(flag), os.environ.get(marker))),
+        )
+        with config.version_scope():
+            previous = config.apply_config(agent=AGENT_CLAUDE)
+            try:
+                if revision is None:
+                    assert config.selected_version() == ""
+                with pytest.raises(SystemExit):
+                    v2.launch_claude(
+                        harness["state"],
+                        [],
+                        binary="claude",
+                        user_settings_path=harness["user_settings"],
+                        launch_model=None,
+                        compose_settings=claude._compose_v2_settings,
+                        launch_model_args=claude._launch_model_args,
+                        model_name=claude._maybe_add_1m_suffix,
+                    )
+            finally:
+                v2.restore_smart_routing_env(previous)
+        launch_env = harness["launch_settings"][0]["env"]
+        assert launch_env.get(flag, handoff[0][0]) == expected
+        assert os.environ.get(flag) == inherited and os.environ.get(marker) == owner
+        if revision == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1:
+            assert launch_env[flag] == "1"
+            baseline = json.loads(owner) if owner is not None and inherited == "1" else inherited
+            assert launch_env.get(marker) == (None if baseline == "1" else json.dumps(baseline))
+        else:
+            assert marker not in launch_env and handoff[0][1] is None
 
     @requires_pty
     @pytest.mark.parametrize(
@@ -2548,7 +2653,7 @@ class TestV2Launch:
         # closes the gate (a V2 first-prompt revision keeps the hold's options
         # on pin, which test_pinned_launches_preserve_shipped_revision_behavior
         # covers).
-        harness = self._v2_launch_harness(
+        harness = self.v2_launch_harness(
             tmp_path, monkeypatch, revision=config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL
         )
         hook_commands = harness["hook_commands"]
@@ -2597,7 +2702,7 @@ class TestV2Launch:
         from ucode.smart_routing import attachment_context
 
         handoff_notices = []
-        harness = self._v2_launch_harness(
+        harness = self.v2_launch_harness(
             tmp_path,
             monkeypatch,
             revision=config.SUBAGENT_ORCH_V3,

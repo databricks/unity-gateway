@@ -46,6 +46,8 @@ from ucode.config_io import (
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
+    CLAUDE_SUMMARIES_FLAG,
+    CLAUDE_SUMMARIES_ORIGINAL,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
@@ -73,7 +75,7 @@ from ucode.databricks import (
     list_anthropic_models,
     maybe_add_gpt_1m_suffix,
 )
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import exec_or_spawn, restore_inherited_summary_setting
 from ucode.managed_files import published_agent_config_used
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import (
@@ -123,6 +125,7 @@ from ucode.smart_routing.config import (
     apply_enabled_version,
     auto_mode_enabled,
     first_prompt_routing_enabled,
+    progress_summary_revision_enabled,
     prompt_route_selected,
     resolve_environment,
     routed_effort_accepted,
@@ -1992,6 +1995,9 @@ class _ClaudeModelSettingGuard:
                 self._lock = None
 
 
+@restore_inherited_summary_setting(
+    retain=lambda: progress_summary_revision_enabled(selected_version())
+)
 def launch_claude(
     state: dict,
     tool_args: list[str],
@@ -2181,6 +2187,15 @@ def launch_claude(
     env = settings.setdefault("env", {})
     if not isinstance(env, dict):
         raise RuntimeError("Claude settings 'env' must be an object for smart routing.")
+    if (
+        progress_summary_revision_enabled(selected_version())
+        and CLAUDE_SUMMARIES_FLAG in os.environ
+    ):
+        env[CLAUDE_SUMMARIES_FLAG] = os.environ[CLAUDE_SUMMARIES_FLAG]
+        if CLAUDE_SUMMARIES_ORIGINAL in os.environ:
+            env[CLAUDE_SUMMARIES_ORIGINAL] = os.environ[CLAUDE_SUMMARIES_ORIGINAL]
+        else:
+            env.pop(CLAUDE_SUMMARIES_ORIGINAL, None)
     env.pop("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", None)
     env[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] = "1" if auto_mode_enabled() else "0"
     env[ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR] = (
@@ -2642,6 +2657,7 @@ def _run_codex_tui(argv: list[str], *, env: dict[str, str] | None = None) -> int
         return tui.wait()
 
 
+@restore_inherited_summary_setting()
 def launch_codex(
     state: dict,
     tool_args: list[str],

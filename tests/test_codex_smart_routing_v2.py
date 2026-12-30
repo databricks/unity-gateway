@@ -240,6 +240,64 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
 
 
 class TestLaunchCodex:
+    def test_nested_codex_clears_ug_owned_summary_flag_before_launch(self, monkeypatch, tmp_path):
+        from ucode.smart_routing import config
+
+        flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+        marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+        monkeypatch.setenv(flag, "1")
+        monkeypatch.setenv(marker, "null")
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+        for key in ("OAUTH_TOKEN", session_env.SESSION_ENV_VAR, session_env.SESSION_PYTHON_ENV_VAR):
+            monkeypatch.setenv(key, "")
+        directory = tmp_path / "codex-session"
+        directory.mkdir()
+        monkeypatch.setattr(v2, "launch_token", lambda *_args: "fixture-token")
+        monkeypatch.setattr(v2, "codex_app_server_session_directory", lambda: None)
+        monkeypatch.setattr(
+            v2,
+            "_prepare_smart_router_session",
+            lambda *_args, **_kwargs: session_env.start_session(directory=directory),
+        )
+        monkeypatch.setattr(v2, "custom_catalog_path", lambda: None)
+        monkeypatch.setattr(v2, "skip_codex_catalog_build", lambda *_args: True)
+        monkeypatch.setattr(
+            v2.route_validation, "is_route_validation_enabled", lambda *_args: False
+        )
+        seen = []
+
+        def handoff(argv):
+            assert argv[0] == "codex"
+            script = f"import json,os; print(json.dumps([os.environ.get({flag!r}),os.environ.get({marker!r})]))"
+            child = subprocess.run(
+                [sys.executable, "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            )
+            seen.append(json.loads(child.stdout))
+            raise SystemExit(0)
+
+        monkeypatch.setattr(v2, "exec_or_spawn", handoff)
+        previous = config.apply_config(agent=AGENT_CODEX)
+        try:
+            with pytest.raises(SystemExit) as exc:
+                v2.launch_codex(
+                    {"workspace": "https://example.com"},
+                    ["exec", "task"],
+                    binary="codex",
+                    start_model="model",
+                    render_overlay=lambda *_args: {},
+                    launch_config={},
+                    available_models=["model"],
+                )
+            assert exc.value.code == 0 and seen == [[None, None]]
+        finally:
+            v2.restore_smart_routing_env(previous)
+        assert os.environ[flag] == "1" and os.environ[marker] == "null"
+
     @pytest.mark.parametrize(
         ("installed_version", "accept_upgrade", "upgraded_version", "auto_upgrade"),
         [

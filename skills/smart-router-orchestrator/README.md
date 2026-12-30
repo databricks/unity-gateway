@@ -10,7 +10,9 @@ skills and shortens Claude's root guidance. The opt-in
 `subagent_orch_v0_router_policies_v3_compact_codex_v0` revision instead shortens Codex's
 hook workflow without changing Claude or routing. An explicitly selected
 `subagent_orch_v0_claude_only` keeps Codex unrouted.
-UG expands the selected version into the session's feature flags. The `_v1` revision
+The `subagent_orch_v0_router_policies_v3_compact_root_v1` revision also activates both skills,
+shortens Claude's root guidance, and disables Claude subagent progress summaries.
+UG expands the selected version into the session's feature flags. The `subagent_orch_v1` revision
 enables both V2 and subagent-only routing flags alongside orchestration; subagent-only still
 takes precedence, so the first prompt is not routed. `first_prompt_and_subagent_orch_v0`
 routes the first prompt with orchestration on; for Claude, the workflow reaches the prompt UG

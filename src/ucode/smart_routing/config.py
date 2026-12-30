@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Callable, Iterator, KeysView, Mapping, MutableMapping
@@ -11,6 +12,8 @@ from contextvars import ContextVar
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
+    CLAUDE_SUMMARIES_FLAG,
+    CLAUDE_SUMMARIES_ORIGINAL,
     ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR,
@@ -56,6 +59,9 @@ SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2 = "subagent_orch_v0_router_policies_v2"
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3 = "subagent_orch_v0_router_policies_v3"
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0 = (
     "subagent_orch_v0_router_policies_v3_compact_root_v0"
+)
+SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1 = (
+    "subagent_orch_v0_router_policies_v3_compact_root_v1"
 )
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0 = (
     "subagent_orch_v0_router_policies_v3_compact_codex_v0"
@@ -161,11 +167,19 @@ _ROUTED_EFFORT_REVISIONS = frozenset(
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED,
         FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
     }
 )
+
+
+_PROGRESS_SUMMARY_REVISIONS = frozenset({SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1})
+
+
+def progress_summary_revision_enabled(revision: str) -> bool:
+    return revision in _PROGRESS_SUMMARY_REVISIONS
 
 
 def _revision_feature_enabled(
@@ -214,6 +228,7 @@ _ATTACHMENT_CONTEXT_REVISIONS = frozenset(
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED,
         FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
@@ -419,6 +434,9 @@ _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3] = {
 _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
 }
+_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0],
+}
 _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
 }
@@ -564,6 +582,10 @@ _VERSIONS = {
     },
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+    },
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
     },
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0: {
@@ -783,21 +805,29 @@ def apply_config(
         warn_retired_attachment_flag(target)
     version = target.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
     preset = _VERSIONS.get(version, {}).get(agent)
+    inherited: dict[str, str | None] = {}
     if preset is None:
         # Only a preset may set the policy; drop a shell export unless this
         # launch already consumed one (the wholesale clears' "0" stays).
-        # Unknown selectors stay a no-op per the contract, so a newer client's
-        # preset (or a typo) never mutates the env; only an absent selector
-        # drops. The consumed-version check applies to the launch's own env —
+        # Only an absent selector drops the policy. The consumed-version check applies to
+        # the launch's own env —
         # a caller-owned dict carries no version scope.
         launch_consumed_preset = target is os.environ and version_chosen()
         if not version and not launch_consumed_preset:
             value = target.get(ROUTER_POLICIES_VERSION_ENV_VAR, "")
             if value not in ("", "0"):
                 target.pop(ROUTER_POLICIES_VERSION_ENV_VAR, None)
-                return {ROUTER_POLICIES_VERSION_ENV_VAR: value}
-        return {}
+                inherited[ROUTER_POLICIES_VERSION_ENV_VAR] = value
+        return inherited
     previous = {key: target.get(key) for key in _RESTORE_KEYS}
+    if agent == AGENT_CLAUDE and progress_summary_revision_enabled(version):
+        previous.update(
+            {key: target.get(key) for key in (CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL)}
+        )
+        original = target.get(CLAUDE_SUMMARIES_FLAG)
+        if original != "1":
+            target[CLAUDE_SUMMARIES_ORIGINAL] = json.dumps(original)
+        target[CLAUDE_SUMMARIES_FLAG] = "1"
     target.update(preset)
     if preset[ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR] == "0":
         target.pop(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, None)
@@ -856,7 +886,8 @@ def apply_enabled_version(
     if not known_version(target):
         target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = DEFAULT_ENABLED_VERSION
     version = target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR].strip()
-    apply_config(target, agent=agent)
+    applied_previous = apply_config(target, agent=agent)
+    previous.update({key: value for key, value in applied_previous.items() if key not in previous})
     if target is os.environ:
         # apply_config consumes the selector, so record the applied version for the enclosing
         # version_scope; otherwise a launch that fell back to the default would report none.
