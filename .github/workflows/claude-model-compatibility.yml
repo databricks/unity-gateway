@@ -36,6 +36,10 @@ on:
         options:
           - prod
           - staging
+      deferred_tool:
+        description: "Also check that the agent loads NotebookEdit through tool search and edits a notebook with it"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
