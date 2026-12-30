@@ -157,8 +157,11 @@ _PREVIEW_NAMES = {
 # Every exception to "a model listed on Chat Completions works". The listing has no field that sets
 # these models apart, so versions and names do. Delete a rule once the model's tool calls work.
 # Gateway gap: on Chat Completions, GPT 5.6 and later answer 400 to tools with their default
-# reasoning. A provider service that lists one on Chat Completions is trusted, because the
-# gateway lists it there only when it serves those calls through the Responses API.
+# reasoning. One a provider service declares only on other APIs is trusted where the gateway's
+# listing adds Chat Completions, because the gateway adds that only when it translates the calls to
+# the Responses API. Chat it serves natively is not trusted yet: there GPT 5.6 tools still fail.
+# TODO: trust native Chat too once the gateway sends those tool calls through Responses in
+# production (tests/failure_log/2026-12-30-antigravity-gpt-56-native-chat-tools.md).
 _GPT_VERSION = re.compile(r"^gpt-(\d+)(?:[.-](\d{1,2})(?!\d))?")
 _FIRST_GPT_WITHOUT_CHAT_TOOLS = (5, 6)
 _NO_CHAT_TOOLS = {
@@ -274,23 +277,23 @@ def listed_models_state(entries: Iterable[ModelServiceEntry]) -> dict[str, list[
     }
 
 
-def chat_tools_exclusion(model: str, *, listed_on_chat: bool = False) -> str | None:
-    """Why ``model`` can't use Antigravity's tools over Chat Completions, whoever serves it.
-
-    ``listed_on_chat`` is a provider service listing the model on Chat Completions. Providers serve
-    GPT 5.6 and later only on Responses, so the gateway lists them on Chat only when it serves
-    their tool calls through Responses itself."""
+def _gpt_tools_need_responses(model: str) -> bool:
     name = bare_model_name(model) or model
     gpt = _GPT_VERSION.match(name)
-    if (
-        not listed_on_chat
-        and gpt
-        and (int(gpt[1]), int(gpt[2] or 0)) >= _FIRST_GPT_WITHOUT_CHAT_TOOLS
-    ):
+    return bool(gpt) and (int(gpt[1]), int(gpt[2] or 0)) >= _FIRST_GPT_WITHOUT_CHAT_TOOLS
+
+
+def chat_tools_exclusion(model: str, *, translated_chat: bool = False) -> str | None:
+    """Why ``model`` can't use Antigravity's tools over Chat Completions, whoever serves it.
+
+    ``translated_chat`` is the gateway serving a provider's model on Chat Completions by
+    translating it to another API, which carries GPT 5.6 and later's tool calls on Responses."""
+    if not translated_chat and _gpt_tools_need_responses(model):
         return (
             "GPT 5.6 and later use tools only through the Responses API, "
             "which Antigravity CLI doesn't support"
         )
+    name = bare_model_name(model) or model
     for prefix, reason in _NO_CHAT_TOOLS.items():
         if name.startswith(prefix):
             return reason
@@ -360,14 +363,22 @@ def provider_wire(service: dict, model: str) -> tuple[str | None, str | None]:
         return WIRE_GENAI, None
     declared = (service.get("target_api_types") or {}).get(model) or ()
     gateway = (service.get(GATEWAY_TARGET_API_TYPES) or {}).get(model) or ()
+
+    def on_chat(types) -> bool:
+        return (
+            bool(types) and model_api(model, types, provider_type=provider_type, groups=(CHAT,))[0]
+        )
+
+    # The gateway adds Chat Completions to a model the service declares only on other APIs by
+    # translating to one of them. Chat on a model the service declares nothing for is the
+    # provider's own, as is Chat the service declares.
+    translated_chat = bool(declared) and not on_chat(declared) and on_chat(gateway)
     # A model the service, or the gateway's listing of it, puts on Chat Completions is called there
     # even when its name picks another API, as `provider_targets_for_tool` keeps it. One listed on
-    # no API is left to its name.
-    listed_on_chat = any(
-        model_api(model, types, provider_type=provider_type, groups=(CHAT,))[0]
-        for types in (declared, gateway)
-        if types
-    )
+    # no API is left to its name. A GPT 5.6 or later is taken off the gateway's native Chat, whose
+    # tool calls fail, so it is refused as it was before the listing was read.
+    trust_gateway = translated_chat or not _gpt_tools_need_responses(model)
+    listed_on_chat = on_chat(declared) or (trust_gateway and on_chat(gateway))
     if not listed_on_chat:
         api, reason = model_api(model, declared, provider_type=provider_type)
         if api is None:
@@ -378,7 +389,7 @@ def provider_wire(service: dict, model: str) -> tuple[str | None, str | None]:
                 "speaks only Chat Completions and the Gemini API"
             )
     # The workspace's models follow the same rule: a model's limits with tools hold on any service.
-    if reason := chat_tools_exclusion(model, listed_on_chat=listed_on_chat):
+    if reason := chat_tools_exclusion(model, translated_chat=translated_chat):
         return None, reason
     return WIRE_OPENAI, None
 

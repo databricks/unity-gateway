@@ -588,7 +588,7 @@ class TestProviderWire:
         # It agrees with the targets the launch offers.
         assert "openai.gpt-5-5" in provider_targets_for_tool("antigravity", service)
 
-    @pytest.mark.parametrize("model", ["llama-4-maverick", "gemma-3-12b-it"])
+    @pytest.mark.parametrize("model", ["gpt-5.6", "llama-4-maverick", "gemma-3-12b-it"])
     def test_a_model_whose_tools_fail_on_chat_completions_is_refused_on_any_service(self, model):
         chat = ("openai/v1/chat/completions", "openai/v1/responses")
         service = {
@@ -603,18 +603,6 @@ class TestProviderWire:
         # The same rule refuses it as a workspace model.
         assert wire is None
         assert reason == antigravity.chat_tools_exclusion(model)
-
-    def test_a_gpt_listed_on_chat_completions_is_trusted_with_tools(self):
-        # The gateway lists GPT 5.6 and later on Chat only when it serves their tools on Responses.
-        service = {
-            "name": "cat.sch.openai",
-            "provider_type": "openai",
-            "targets": ["gpt-5.6-luna"],
-            "target_api_types": {"gpt-5.6-luna": ("openai/v1/chat/completions",)},
-        }
-
-        assert antigravity.provider_wire(service, "gpt-5.6-luna") == (antigravity.WIRE_OPENAI, None)
-        assert "gpt-5.6-luna" in provider_targets_for_tool("antigravity", service)
 
     def test_a_gpt_not_listed_on_chat_completions_is_still_refused(self):
         service = {
@@ -712,7 +700,7 @@ class TestGatewayListedChatCompletions:
         # The tools rule still applies to a GPT 5.6 model the listing leaves off Chat Completions.
         assert antigravity.chat_tools_exclusion("gpt-5.6-luna") is not None
 
-    def test_a_gpt_56_the_gateway_lists_on_chat_completions_is_offered_on_chat_with_tools(
+    def test_a_gpt_56_declared_on_responses_that_the_gateway_lists_on_chat_is_offered_with_tools(
         self, monkeypatch
     ):
         _gateway_listing(
@@ -723,6 +711,53 @@ class TestGatewayListedChatCompletions:
         wire = _provider_launch_wire(monkeypatch, GPT_OPENAI_SERVICE, "gpt-5.6-luna")
 
         assert wire == antigravity.WIRE_OPENAI
+
+    def test_a_gpt_56_declared_on_chat_is_refused_whatever_the_gateway_lists(self, monkeypatch):
+        # Chat the service declares is the provider's own, where GPT 5.6 tool calls fail.
+        service = {
+            **GPT_OPENAI_SERVICE,
+            "provider_type": "azure_openai",
+            "target_api_types": {
+                "gpt-5.6-luna": ("openai/v1/chat/completions", "openai/v1/responses")
+            },
+        }
+        _gateway_listing(
+            monkeypatch,
+            {"gpt-5.6-luna": ["openai/v1/chat/completions", "openai/v1/responses"]},
+        )
+
+        with pytest.raises(RuntimeError) as exc:
+            _provider_launch_wire(monkeypatch, service, "gpt-5.6-luna")
+
+        assert str(exc.value) == antigravity.provider_refusal(
+            "gpt-5.6-luna", antigravity.chat_tools_exclusion("gpt-5.6-luna")
+        )
+
+    @pytest.mark.parametrize("model", ["us.openai.gpt-5.6-luna", "us.openai.gpt-6-luna"])
+    def test_a_gpt_56_on_an_allow_all_service_is_refused_as_without_a_listing(
+        self, monkeypatch, model
+    ):
+        # The service declares nothing, so Chat in the listing is the provider's own.
+        _, reason = antigravity.provider_wire(BEDROCK_ALL_SERVICE, model)
+        _gateway_listing(
+            monkeypatch, {model: ["openai/v1/chat/completions", "openai/v1/responses"]}
+        )
+
+        with pytest.raises(RuntimeError) as exc:
+            _provider_launch_wire(monkeypatch, BEDROCK_ALL_SERVICE, model)
+
+        assert reason is not None
+        assert str(exc.value) == antigravity.provider_refusal(model, reason)
+
+    def test_a_gpt_56_is_refused_as_without_a_listing_when_the_listing_fails(self, monkeypatch):
+        model = "us.openai.gpt-5.6-luna"
+        _, reason = antigravity.provider_wire(BEDROCK_ALL_SERVICE, model)
+        _gateway_listing(monkeypatch, reason="HTTP 503 Service Unavailable")
+
+        with pytest.raises(RuntimeError) as exc:
+            _provider_launch_wire(monkeypatch, BEDROCK_ALL_SERVICE, model)
+
+        assert str(exc.value) == antigravity.provider_refusal(model, reason)
 
     @pytest.mark.parametrize(
         "listed",
