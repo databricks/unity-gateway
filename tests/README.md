@@ -28,6 +28,18 @@ return no update. This does not establish task-aware routing for protected messa
 the pinned bundle, selects one executable native Codex file, and refuses missing,
 ambiguous, text or external candidates. These filesystem checks do not prove the
 bundle contains a compatible runtime or that its UI command journey passes.
+`test_codex_windows_commands.py` covers installed-MSIX runtime discovery, native PE
+validation, missing/ambiguous/link/incomplete/bounded inventories, owned visible GUI
+selection, direct-launch compatibility, launch-failure cleanup and owned adapter
+selection. Filesystem checks use real temporary files; native Windows API boundaries
+use component replacements. The prepared Windows session-command journey reuses the
+same receipt/report/model/settings readers and strict on/off/on and chat-isolation
+checks as macOS. It launches installed `ug chatgpt-desktop --native-cli ... --app ...`
+and targets the owned GUI, not the launcher PID. Local collection and components do
+not establish native CLI compatibility, accessibility, navigation or a Windows pass.
+Publication and live Windows diagnosis remain parent-owned after review and retention
+of the current macOS run evidence. Final acceptance requires both platforms to pass;
+no live Windows command run was performed for this preparation.
 Native command failures retain focused turn/UI diagnostics while preserving the
 original receipt assertion. Evidence-reader tests exclude reasoning, developer
 context and uncorrelated tool output from the diagnostic projection.

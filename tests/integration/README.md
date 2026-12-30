@@ -23,7 +23,14 @@ with no new decision while off, unchanged settings and parent model, and isolati
 switching between two chats. Logs must reproduce the native report exactly in a text fence.
 It retains UI trees, native rollouts and UTC/thread/turn phase evidence. Local evidence-parser
 and workflow checks do not establish a native pass or usage-table attribution; those need
-the pinned macOS job and correlated usage rows. The Windows command journey is not yet added.
+the pinned macOS job and correlated usage rows.
+`test_ug_codex_desktop_windows_session_commands` prepares the equivalent Windows journey
+with the same strict assertions and zero functional reruns. This is local preparation:
+publication and live Windows diagnosis remain parent-owned after review and retention
+of the current macOS run evidence. Final acceptance requires both platforms to pass.
+Its installed-MSIX runtime, public launcher handoff, UI Automation accessibility,
+and visible `New chat`/`Back`/`Forward` controls require actual pinned Windows verification;
+missing capabilities fail rather than guessing a shortcut or bypassing native operations.
 After a native task completes, routing, history-ID and settings checks report
 separate pytest subtest failures while later independent controls and chat
 isolation continue. These failures still fail CI. Incomplete tasks or command
@@ -2452,6 +2459,17 @@ The macOS command journey discovers its executable native Codex CLI inside the p
 bundle's Resources tree and records the bundle-relative path. Missing or ambiguous
 runtime candidates fail; the installed standalone CLI cannot substitute. Version and
 native capability probes still run before the integrated GUI launch.
+The prepared Windows command journey scans only the actual installed MSIX root,
+bounded by depth and entry count, and requires exactly one native `codex.exe` PE
+executable. Linked candidates, incomplete scans, missing or ambiguous runtimes fail. It records
+the package-relative selection and invokes that exact binary for its version probe;
+an installed standalone CLI cannot substitute. Its public launcher receives only
+supported `--native-cli`/`--app` arguments. Unlike direct Windows launches, this path
+does not append `--force-renderer-accessibility` through the public CLI. UIA must
+observe the actual GUI without that extra argument or fail. GUI discovery requires
+one visible process with the exact installed image inside the launcher's Windows
+job, and adapter readiness uses validated session records from that same job.
+These local filesystem/component checks do not establish Windows GUI acceptance.
 Read-only handoff diagnostics retain executable-selection references from the installed
 bundle and descendant process argument shape. They exclude argument values and
 environment, and do not substitute for correlated native command receipts.

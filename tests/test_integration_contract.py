@@ -87,8 +87,13 @@ def test_integration_model_ledger_captures_before_session_cleanup():
 
 def test_windows_desktop_experiment_keeps_visible_setup_before_the_restart_gate():
     source = Path(__file__).parent / "integration/test_ug_codex_desktop_windows.py"
-    cases = source.read_text().split("    with WindowsApp(")[1:]
-    assert len(cases) == 4
+    text = source.read_text()
+    cases = [
+        ast.get_source_segment(text, node)
+        for node in ast.parse(text).body
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
+    ]
+    assert len(cases) == 5
     for case in cases:
         setup = case.index("wait_for_windows_setup(app)")
         assert setup < case.index('app.click("ControlType.Button", "Continue")', setup)
@@ -1127,6 +1132,7 @@ def test_codex_desktop_windows_ci_is_blocking_and_installs_a_pinned_app():
     ) == {
         "test_ug_codex_desktop_windows.py::test_ug_codex_desktop_windows_routes_a_completed_subagent",
         "test_ug_codex_desktop_windows.py::test_ug_codex_desktop_windows_personal_opt_in_routes_a_completed_subagent",
+        "test_ug_codex_desktop_windows.py::test_ug_codex_desktop_windows_session_commands",
     }
 
 
