@@ -577,7 +577,7 @@ class Gateway:
             token = reply.get("access_token") if isinstance(reply, dict) else None
         except urllib.error.HTTPError as exc:
             raise SetupError(f"login error: the token request returned HTTP {exc.code}.") from None
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             raise SetupError(
                 f"login error: the token request failed ({type(exc).__name__})."
             ) from None
@@ -1270,9 +1270,6 @@ def requested_headers(value: str) -> dict[str, str]:
 
     if not value.strip():
         return {}
-    for line in value.splitlines():
-        if line.partition(":")[2].strip():
-            print(f"::add-mask::{line.partition(':')[2].strip()}", flush=True)
     # ug skips a bad line, but a run that silently drops a routing header tests the wrong target.
     bad = [line for line in value.splitlines() if line.strip() and not parse_header_line(line)]
     if bad:
@@ -1287,6 +1284,9 @@ def requested_headers(value: str) -> dict[str, str]:
             f"ug_headers values must be at least {MIN_HEADER_VALUE_LENGTH} characters, so hiding "
             "them doesn't hide unrelated text."
         )
+    # Only after the checks: Actions can't unmask, so a refused `1` would hide every 1 in the logs.
+    for header in headers.values():
+        print(f"::add-mask::{header}", flush=True)
     return headers
 
 

@@ -1159,16 +1159,19 @@ def test_ug_headers_input_refuses_any_bad_line(capsys):
     with pytest.raises(run.SetupError, match="1 line\\(s\\)") as error:
         run.requested_headers("x-databricks-traffic-id: my-swap\nx-other my-value")
     assert "my-swap" not in str(error.value) and "my-value" not in str(error.value)
+    assert "::add-mask::" not in capsys.readouterr().out
     assert run.requested_headers("x-a: 12345678\n\nx-b: abcdefgh") == {
         "x-a": "12345678",
         "x-b": "abcdefgh",
     }
 
 
-def test_ug_headers_values_too_short_to_hide_safely_are_refused():
+def test_ug_headers_values_too_short_to_hide_safely_are_refused(capsys):
     # Hiding `1` everywhere would turn every 1 in the results into `<header>`.
     with pytest.raises(run.SetupError, match="at least 8 characters"):
         run.requested_headers("x-debug: 1")
+    # Actions can't take a mask back, so a refused value must never be masked.
+    assert "::add-mask::" not in capsys.readouterr().out
 
 
 def test_gateway_requests_carry_the_headers(monkeypatch, tmp_path):
@@ -1311,6 +1314,18 @@ def test_a_token_reply_that_isnt_an_object_is_a_login_error(monkeypatch, tmp_pat
     monkeypatch.setattr(run.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(b"[]"))
 
     with pytest.raises(run.SetupError, match="no access token"):
+        run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging")
+
+
+@pytest.mark.parametrize("error", [http.client.IncompleteRead(b"{"), http.client.BadStatusLine("")])
+def test_a_broken_token_reply_is_a_login_error(monkeypatch, tmp_path, error):
+    # A refresh keeps the current token only on a login error; anything else would end the run.
+    def urlopen(request, timeout):
+        raise error
+
+    monkeypatch.setattr(run.urllib.request, "urlopen", urlopen)
+
+    with pytest.raises(run.SetupError, match="login error"):
         run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging")
 
 
