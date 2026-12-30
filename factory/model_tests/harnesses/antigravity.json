@@ -1,6 +1,7 @@
 {
   "command": ["ug", "antigravity", "--model", "{model}", "--", "-p", "{prompt}", "--dangerously-skip-permissions", "--output-format", "json"],
   "env": {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"},
+  "forwards_ug_headers": true,
   "release_manifest": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
   "not_offered": "Antigravity model '{model}' is not configured",
   "answers": [{"where": {"status": "SUCCESS"}, "text": "response"}],

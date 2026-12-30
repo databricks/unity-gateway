@@ -26,6 +26,16 @@ on:
           - bedrock_runtime
           - bedrock_mantle
           - gemini_enterprise
+      target:
+        description: Which test workspace to use. `staging` runs in the repo's `staging` environment, so only from a protected branch
+        type: choice
+        default: prod
+        options:
+          - prod
+          - staging
+      ug_headers:
+        description: "Staging only, and public: anyone who can read the repo sees this value in the run's event. Extra `Name: value` request headers for ug's and the agent's requests, one per line. Name only a short-lived test deployment with a neutral id; never a credential"
+        default: ''
 
 permissions:
   contents: read
@@ -39,6 +49,10 @@ jobs:
       # A build with a SHA-512 in scripts/run_integration.py, which also pins it for other tests.
       package: 1.6.4-4620199824064512
       provider: ${{ inputs.provider }}
+      target: ${{ inputs.target }}
     secrets:
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+      STAGING_TEST_WORKSPACE: ${{ secrets.STAGING_TEST_WORKSPACE }}
+      STAGING_CLIENT_ID: ${{ secrets.STAGING_CLIENT_ID }}
+      STAGING_CLIENT_SECRET: ${{ secrets.STAGING_CLIENT_SECRET }}

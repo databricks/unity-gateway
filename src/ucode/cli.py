@@ -45,7 +45,6 @@ from ucode.agents import (
     ensure_bootstrap_dependencies,
     ensure_provider_state,
     explicit_model_arg_value,
-    gemini_provider_service,
     install_databricks_ai_tools_for_agents,
     install_tool_binary,
     normalize_tool,
@@ -5847,7 +5846,6 @@ def _launch_tool(
         # lookup via resolve_gemini_provider_model (below), and uses no family model map.
         provider_models = None
         models_by_api = None
-        provider_service = None
         picker_catalog = None
         catalog_profile = state_cli_profile(state)
         relayed = False
@@ -6039,12 +6037,9 @@ def _launch_tool(
             if provider and tool in GEMINI_API_TOOLS:
                 # Gemini is the exception: the request still names a concrete model
                 # in the URL, so pin one of the service's targets (--model or default).
-                # The service is fetched once: Antigravity's launch also picks its wire from it.
-                provider_service, gemini_error = gemini_provider_service(state, provider, tool=tool)
-                if provider_service is not None:
-                    resolved_model, gemini_error = resolve_gemini_provider_model(
-                        state, provider, model, service=provider_service, tool=tool
-                    )
+                resolved_model, gemini_error = resolve_gemini_provider_model(
+                    state, provider, model, tool=tool
+                )
                 if gemini_error:
                     raise RuntimeError(gemini_error)
         else:
@@ -6241,8 +6236,6 @@ def _launch_tool(
                 user_pinned_model=requested_provider_model,
                 provider_models=models_by_api,
             )
-        if provider_service is not None:
-            launch_options = replace(launch_options, provider_service=provider_service)
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
             launch_agent(tool, state, ctx.args, options=launch_options)

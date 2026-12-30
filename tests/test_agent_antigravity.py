@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from email.message import Message
 from unittest.mock import MagicMock
 
 import pytest
@@ -242,6 +243,62 @@ class TestProxyHeaders:
         headers = antigravity.proxy_headers("cat.sch.svc")
 
         assert headers[MODEL_PROVIDER_SERVICE_HEADER] == "cat.sch.svc"
+
+    def test_sends_no_ug_headers(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+
+        assert set(antigravity.proxy_headers("cat.sch.svc")) == {
+            "User-Agent",
+            MODEL_PROVIDER_SERVICE_HEADER,
+        }
+
+
+class TestUgHeadersAdder:
+    def test_adds_ug_headers(self, monkeypatch):
+        monkeypatch.setenv(
+            "UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a\nX-Team: eng"
+        )
+
+        add = antigravity.ug_headers_adder(antigravity.proxy_headers(None))
+
+        assert add(Message(), None) == {
+            "x-databricks-traffic-id": "testenv://liteswap/a",
+            "X-Team": "eng",
+        }
+
+    def test_none_without_ug_headers(self, monkeypatch):
+        monkeypatch.delenv("UG_HEADERS", raising=False)
+
+        assert antigravity.ug_headers_adder(antigravity.proxy_headers("cat.sch.svc")) is None
+
+    def test_a_header_the_request_already_sends_keeps_its_value(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "content-type: text/plain\nX-Team: eng")
+        request = Message()
+        request["Content-Type"] = "application/json"
+
+        add = antigravity.ug_headers_adder({})
+
+        assert add(request, b"{}") == {"X-Team": "eng"}
+
+    def test_never_replaces_the_proxys_own_or_the_credential(self, monkeypatch):
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "user-agent: other\n"
+            f"{MODEL_PROVIDER_SERVICE_HEADER.lower()}: other.svc\n"
+            "Authorization: Bearer leaked\n"
+            "X-Api-Key: leaked\n"
+            "Host: example.com\n"
+            "Accept-Encoding: gzip",
+        )
+
+        assert antigravity.ug_headers_adder(antigravity.proxy_headers("cat.sch.svc")) is None
+
+    def test_reads_ug_headers_when_built_not_per_request(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+        add = antigravity.ug_headers_adder({})
+        monkeypatch.setenv("UG_HEADERS", "X-Team: other")
+
+        assert add(Message(), None) == {"X-Team": "eng"}
 
 
 class TestRuntimeEnv:
@@ -669,19 +726,34 @@ class TestLaunch:
         with pytest.raises(RuntimeError, match="is not configured: its provider serves it on"):
             _launch(monkeypatch, state, [])
 
-    def test_provider_launch_reuses_the_service_already_fetched(self, monkeypatch):
-        def no_lookup(*args):
-            raise AssertionError("the launch looked the service up again")
+    def test_provider_launch_looks_the_service_up_with_the_agent_token(self, monkeypatch):
+        lookups = []
 
-        monkeypatch.setattr(antigravity, "resolve_provider_service", no_lookup)
+        def lookup(tool, name, workspace, token):
+            lookups.append((tool, name, token))
+            return BEDROCK_SERVICE, None
+
+        _provider_service(monkeypatch, BEDROCK_SERVICE)
+        monkeypatch.setattr(antigravity, "resolve_provider_service", lookup)
         state = _state(
             provider_services={"antigravity": "cat.sch.bedrock"},
             **{antigravity.PROVIDER_MODEL_STATE_KEY: "openai.gpt-oss-120b-1:0"},
         )
 
-        captured = _launch(monkeypatch, state, [], LaunchOptions(provider_service=BEDROCK_SERVICE))
+        captured = _launch(monkeypatch, state, [])
 
         assert captured["env"]["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == antigravity.WIRE_OPENAI
+        assert lookups == [("antigravity", "cat.sch.bedrock", "tok")]
+
+    def test_provider_launch_stops_when_the_service_is_missing(self, monkeypatch):
+        _provider_service(monkeypatch, None)
+        state = _state(
+            provider_services={"antigravity": "cat.sch.gone"},
+            **{antigravity.PROVIDER_MODEL_STATE_KEY: "openai.gpt-oss-120b-1:0"},
+        )
+
+        with pytest.raises(RuntimeError, match="'cat.sch.gone' was not found"):
+            _launch(monkeypatch, state, [])
 
     def test_provider_launch_on_a_tier_variant_uses_its_target_api(self, monkeypatch):
         target = "us.anthropic.claude-x"
@@ -691,19 +763,35 @@ class TestLaunch:
             "targets": [target],
             "target_api_types": {target: ("openai/v1/chat/completions",)},
         }
+        _provider_service(monkeypatch, service)
         state = _state(
             provider_services={"antigravity": "cat.sch.bedrock"},
             **{antigravity.PROVIDER_MODEL_STATE_KEY: target},
         )
 
-        captured = _launch(
-            monkeypatch,
-            state,
-            ["--model", f"{target}-high"],
-            LaunchOptions(provider_service=service),
-        )
+        captured = _launch(monkeypatch, state, ["--model", f"{target}-high"])
 
         assert captured["env"]["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == antigravity.WIRE_OPENAI
+
+    def test_launch_sends_ug_headers_on_model_requests(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a")
+
+        captured = _launch(monkeypatch, _state(), [])
+
+        proxy = captured["proxy"]
+        assert proxy["request_headers_adder"](Message(), None) == {
+            "x-databricks-traffic-id": "testenv://liteswap/a"
+        }
+        assert "x-databricks-traffic-id" not in proxy["added_headers"]
+        # The headers go to the proxy only; Antigravity's own environment doesn't carry them.
+        assert "AGY_LLM_GATEWAY_HEADERS" not in captured["env"]
+
+    def test_launch_without_ug_headers_adds_no_request_headers(self, monkeypatch):
+        monkeypatch.delenv("UG_HEADERS", raising=False)
+
+        captured = _launch(monkeypatch, _state(), [])
+
+        assert captured["proxy"]["request_headers_adder"] is None
 
     def _failing_launch(self, monkeypatch, wait=None, popen_error=None):
         server, cache, client = MagicMock(), MagicMock(), MagicMock()

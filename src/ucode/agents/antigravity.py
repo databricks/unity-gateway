@@ -32,7 +32,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from email.message import Message
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import unquote
@@ -63,6 +64,7 @@ from ucode.databricks import (
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import get_provider_service, mark_tool_managed, save_state, set_provider_service
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ug_headers import launch_headers_adder
 
 from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
 from .provider_models import CHAT, MESSAGES, RESPONSES, model_api
@@ -394,21 +396,18 @@ def _usable_provider_targets(
     return usable, None
 
 
-def _provider_launch_wire(
-    state: dict, provider: str, model: str | None, service: dict | None
-) -> str:
+def _provider_launch_wire(state: dict, provider: str, model: str | None) -> str:
     """The wire protocol for a provider-service launch on ``model``; RuntimeError if unusable.
 
-    ``service`` is the provider service the launch already fetched, if any."""
+    The launch looks the service up itself, with the agent's own token."""
     if not model:
         return WIRE_GENAI
-    if service is None:
-        workspace = state["workspace"]
-        service, error = resolve_provider_service(
-            "antigravity", provider, workspace, launch_token(state, workspace)
-        )
-        if error or service is None:
-            raise RuntimeError(error or f"Model provider service '{provider}' was not found.")
+    workspace = state["workspace"]
+    service, error = resolve_provider_service(
+        "antigravity", provider, workspace, launch_token(state, workspace)
+    )
+    if error or service is None:
+        raise RuntimeError(error or f"Model provider service '{provider}' was not found.")
     wire, reason = provider_wire(service, model)
     if wire is None:
         raise RuntimeError(provider_refusal(model, reason or "it isn't a chat model"))
@@ -584,6 +583,22 @@ def rewrite_request_body(path: str, body: bytes) -> bytes:
     return json.dumps(payload).encode()
 
 
+# `UG_HEADERS` can't set these: they carry the credential or the request's framing, and the proxy
+# relays the response body undecoded.
+_UNSENDABLE_UG_HEADERS = frozenset(
+    {
+        "authorization",
+        "x-api-key",
+        "proxy-authorization",
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "accept-encoding",
+    }
+)
+
+
 def proxy_headers(provider: str | None) -> dict[str, str]:
     """Headers the proxy adds to every gateway request."""
     headers = {"User-Agent": ucode_user_agent(ug_version(), f"antigravity/{_version()}")}
@@ -594,6 +609,14 @@ def proxy_headers(provider: str | None) -> dict[str, str]:
         # A Model Provider Service routes by this header; the URL still names its target model.
         headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
     return headers
+
+
+def ug_headers_adder(
+    added_headers: Mapping[str, str],
+) -> Callable[[Message, bytes | None], Mapping[str, str]] | None:
+    """The proxy's per-request hook for this launch's ``ug --header`` / ``UG_HEADERS``, never over
+    Antigravity's request, ``added_headers`` or the credential; None without them."""
+    return launch_headers_adder(_UNSENDABLE_UG_HEADERS | set(added_headers))
 
 
 def build_runtime_env(
@@ -729,7 +752,7 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     models = list(dict.fromkeys([*([start] if start else []), *catalog]))
     binary = resolve_binary() or SPEC["binary"]
     if provider:
-        wire_protocol = _provider_launch_wire(state, provider, start, options.provider_service)
+        wire_protocol = _provider_launch_wire(state, provider, start)
         gateway_path = (
             GEMINI_GATEWAY_PATH if wire_protocol == WIRE_GENAI else PROVIDER_CHAT_GATEWAY_PATH
         )
@@ -742,11 +765,13 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
 
     workspace = state["workspace"]
     session_secret = secrets.token_urlsafe(32)
+    added_headers = proxy_headers(provider)
     server, cache, client = gateway_proxy.start_gateway_auth_proxy(
         workspace,
         _token_provider(state),
         session_secret=session_secret,
-        added_headers=proxy_headers(provider),
+        added_headers=added_headers,
+        request_headers_adder=ug_headers_adder(added_headers),
         sign_in_hint=f"Run `databricks auth login --host {workspace}`, then restart `ug antigravity`.",
         on_refresh_failure=_log_proxy_failure,
         allowed_path_prefixes=(gateway_path,),

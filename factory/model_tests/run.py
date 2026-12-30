@@ -8,6 +8,7 @@ and a model whose name isn't in Databricks' public docs is never named.
 from __future__ import annotations
 
 import argparse
+import base64
 import concurrent.futures
 import datetime
 import http.client
@@ -20,6 +21,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -34,6 +36,15 @@ HERE = Path(__file__).resolve().parent
 SPECS = HERE / "harnesses"
 HARNESSES = tuple(sorted(path.stem for path in SPECS.glob("*.json")))
 DATABRICKS = "databricks"
+TARGETS = ("prod", "staging")
+# The secrets that hold each target's workspace URL and token.
+# A staging run logs in as a service principal with OAuth client credentials. Its tokens last an
+# hour, so the runner mints a new one well before that.
+STAGING_CREDENTIALS = ("STAGING_TEST_WORKSPACE", "DATABRICKS_CLIENT_ID", "DATABRICKS_CLIENT_SECRET")
+# The `staging` environment's secret behind each of STAGING_CREDENTIALS.
+STAGING_SECRETS = ("STAGING_TEST_WORKSPACE", "STAGING_CLIENT_ID", "STAGING_CLIENT_SECRET")
+TOKEN_REFRESH_SECONDS = 40 * 60
+MIN_HEADER_VALUE_LENGTH = 8
 # The agents whose `ug` command takes `--provider` for a listed provider.
 PROVIDER_HARNESSES = tuple(
     name
@@ -89,9 +100,20 @@ UNTESTED = {
     "login",
     "budget",
     "install",
+    "managed config",
+    "managed listing",
 }
 # ug refused to launch the model, so nothing reached the agent or the gateway.
 NOT_OFFERED = "not offered"
+# The workspace's managed coding-agent config stopped the launch, so its admin's choice was tested,
+# not the model.
+MANAGED = "managed config"
+MANAGED_REFUSAL = re.compile(r"managed config doesn't enable")
+# ug gave up listing the models of the managed config's sources, after a network, server or access
+# error, so the launch stopped before the model was tried. Its warning about one source ("Could not
+# expand managed model source X") isn't this: after it, ug goes on with the last list.
+MANAGED_LISTING = "managed listing"
+MANAGED_LISTING_ERROR = re.compile(r"Could not expand managed model sources\b")
 BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
 # A budget error quotes the budget's name, and an account's budget names are private. Quotes can be
 # escaped several times, when one error is wrapped in another. The first pattern also covers the
@@ -110,6 +132,10 @@ SERVER_ERROR = re.compile(
     r"|service unavailable|bad gateway",
     re.I,
 )
+# An agent's note that it is trying again, which isn't the error it ends on.
+RETRYING = re.compile(r"^\W*(?:reconnecting|retrying)\b", re.I)
+# What each harness says when the model's servers are busy, as the error it finally gives up on.
+OVERLOADED = re.compile(r"overloaded|experiencing high demand|model is at capacity", re.I)
 TIMEOUT = re.compile(r"timed? ?out|DEADLINE_EXCEEDED", re.I)
 NETWORK_ERROR = re.compile(
     r"ECONN\w+|ENOTFOUND|EAI_AGAIN|getaddrinfo|socket hang up|fetch failed|network error"
@@ -419,6 +445,8 @@ def classify(code: int, output: str, rules: list[dict]) -> str:
     errors = BARE_STATUS.sub(r"HTTP \1 ", error_text(output, rules))
     if BUDGET_ERROR.search(errors):
         return "budget"
+    if OVERLOADED.search(final_error(output, rules)):
+        return "server error"
     statuses = HTTP_STATUS.findall(errors)
     status = int(statuses[-1]) if statuses else 0
     if status == 429 or RATE_LIMIT.search(errors):
@@ -480,6 +508,23 @@ def error_text(output: str, rules: list[dict]) -> str:
     return "\n".join(dict.fromkeys(message for message in messages if message))
 
 
+def final_error(output: str, rules: list[dict]) -> str:
+    """The last error in the output by position, an agent's own error event or a plain error line.
+
+    A retry is skipped because the agent went on past it, and so is anything an MCP server said
+    before the agent's own error."""
+    last = ""
+    for line in output.splitlines():
+        if line.lstrip().startswith("{"):
+            texts = [text for text in read_events(line, rules) if text]
+        else:
+            texts = [line.strip()] if ERROR_LINE.search(line) else []
+        texts = [text for text in texts if not RETRYING.search(text)]
+        if texts:
+            last = texts[-1]
+    return last
+
+
 def ended_in_error(output: str, spec: dict) -> bool:
     """Whether the agent's last message is an error, because some exit 0 even then."""
     for line in reversed(output.splitlines()):
@@ -502,16 +547,105 @@ def excerpt(output: str, rules: list[dict]) -> str:
 class Gateway:
     """The CI workspace. Agents read its token from a file, so their environment never holds it."""
 
-    def __init__(self, environ: dict[str, str], token_file: Path) -> None:
-        workspace = environ.get("UCODE_TEST_WORKSPACE", "").strip()
-        self.token = environ.get("DATABRICKS_BEARER", "").strip()
-        if not workspace or not self.token:
-            raise SetupError("Set the UCODE_TEST_WORKSPACE and DATABRICKS_BEARER secrets.")
+    def __init__(
+        self,
+        environ: dict[str, str],
+        token_file: Path,
+        target: str = "prod",
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.client: tuple[str, str] | None = None
+        if target == "staging":
+            workspace, client_id, client_secret = (
+                environ.get(name, "").strip() for name in STAGING_CREDENTIALS
+            )
+            if not (workspace and client_id and client_secret):
+                # Whether each one arrived, never its value, tells a missing secret from one the
+                # workflow didn't pass on.
+                arrived = ", ".join(
+                    f"{secret}={str(bool(value)).lower()}"
+                    for secret, value in zip(
+                        STAGING_SECRETS, (workspace, client_id, client_secret), strict=True
+                    )
+                )
+                raise SetupError(
+                    "Set the `staging` environment's STAGING_TEST_WORKSPACE, STAGING_CLIENT_ID and "
+                    f"STAGING_CLIENT_SECRET secrets, and run from a protected branch. Set: {arrived}."
+                )
+            self.client = (client_id, client_secret)
+        else:
+            workspace = environ.get("UCODE_TEST_WORKSPACE", "").strip()
+            self.token = environ.get("DATABRICKS_BEARER", "").strip()
+            if not workspace or not self.token:
+                raise SetupError("Set the UCODE_TEST_WORKSPACE and DATABRICKS_BEARER secrets.")
+        # Sent on every request, ug's and the agents', as UG_HEADERS; their values are never shown.
+        self.headers = headers or {}
         workspace = workspace if "://" in workspace else f"https://{workspace}"
         self.workspace = workspace.rstrip("/")
+        # Tokens replaced by a newer one, still removed from anything saved.
+        self.retired: list[str] = []
+        self.lock = threading.Lock()
+        if self.client:
+            self.token = self.mint()
+        self.minted = time.monotonic()
         self.token_file = token_file
-        token_file.touch(mode=0o600)
-        token_file.write_text(self.token, encoding="utf-8")
+        self.save_token()
+
+    def save_token(self) -> None:
+        """Replace the token file in one step, so an agent reading it mid-refresh never sees a
+        partly written token."""
+        partial = self.token_file.with_name(self.token_file.name + ".new")
+        descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(self.token)
+        os.replace(partial, self.token_file)
+
+    def mint(self) -> str:
+        """A new token from the service principal's client credentials."""
+        if self.client is None:
+            raise SetupError("This target has no client credentials.")
+        basic = base64.b64encode(":".join(self.client).encode()).decode()
+        request = urllib.request.Request(
+            self.workspace + "/oidc/v1/token",
+            data=urllib.parse.urlencode(
+                {"grant_type": "client_credentials", "scope": "all-apis"}
+            ).encode(),
+            headers={
+                "Authorization": f"Basic {basic}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                reply = json.load(response)
+            token = reply.get("access_token") if isinstance(reply, dict) else None
+        except urllib.error.HTTPError as exc:
+            raise SetupError(f"login error: the token request returned HTTP {exc.code}.") from None
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            raise SetupError(
+                f"login error: the token request failed ({type(exc).__name__})."
+            ) from None
+        if not isinstance(token, str) or not token:
+            raise SetupError("login error: the token response had no access token.")
+        print(f"::add-mask::{token}", flush=True)
+        return token
+
+    def refresh(self) -> None:
+        """Mint a new token before the current one expires. Agents read it from the token file, so
+        each new case starts with a fresh one; a failed refresh keeps the current token."""
+        if self.client is None:
+            return
+        with self.lock:
+            if time.monotonic() - self.minted < TOKEN_REFRESH_SECONDS:
+                return
+            try:
+                token = self.mint()
+            except SetupError as exc:
+                print(f"Kept the current token: {exc}", flush=True)
+                return
+            self.retired.append(self.token)
+            self.token, self.minted = token, time.monotonic()
+            self.save_token()
 
     def request(
         self, path: str, body: dict | None = None, headers: dict[str, str] | None = None
@@ -519,6 +653,7 @@ class Gateway:
         request = urllib.request.Request(
             self.workspace + path,
             headers={
+                **self.headers,
                 "Authorization": f"Bearer {self.token}",
                 "Content-Type": "application/json",
                 "anthropic-version": "2023-06-01",
@@ -599,6 +734,19 @@ def fixed(work: Path) -> bool:
     return result.returncode == 0
 
 
+def managed_models(workspace: str, token: str, harness: str) -> list[str] | None:
+    """The models the workspace's managed config lets this harness use, as ug reads it, or None
+    when it doesn't limit them or the read fails."""
+    from ucode.managed_config import get_managed_config
+    from ucode.managed_resolve import managed_static_models
+
+    try:
+        manifest = get_managed_config(workspace, token).manifest
+    except (RuntimeError, OSError, ValueError):
+        return None
+    return managed_static_models(manifest, harness) if manifest else None
+
+
 class Runner:
     def __init__(
         self,
@@ -627,6 +775,9 @@ class Runner:
 
     def clean(self, text: str) -> str:
         remove = scrub_external if self.external else scrub
+        text = hide_headers(text, self.gateway.headers)
+        for token in self.gateway.retired:
+            text = text.replace(token, "<token>")
         return remove(text, self.gateway.workspace, self.gateway.token, self.public, self.private)
 
     def environment(self, home: Path, case_id: str, check: str) -> dict[str, str]:
@@ -644,6 +795,9 @@ class Runner:
             **({"NPM_CONFIG_REGISTRY": registry} if registry else {}),
             **self.spec.get("env", {}),
             "DATABRICKS_BEARER_COMMAND": f"/bin/cat {self.gateway.token_file}",
+            **(
+                {"UG_HEADERS": format_headers(self.gateway.headers)} if self.gateway.headers else {}
+            ),
             "AI_GATEWAY_REQUEST_TAGS": json.dumps({"ug_factory_case": case_id, "check": check}),
         }
 
@@ -855,6 +1009,18 @@ class Runner:
             return codex_model_id(name)
         return rule.replace("{model}", name)
 
+    def managed_excludes(self, model: str) -> bool:
+        """Whether the workspace's managed config leaves this model out for this harness."""
+        if not hasattr(self, "_managed_models"):
+            self._managed_models = managed_models(
+                self.gateway.workspace, self.gateway.token, self.harness
+            )
+        name = f"system.ai.{model}"
+        return bool(self._managed_models) and not any(
+            name == one or (one.endswith(".*") and name.startswith(one[:-1]))
+            for one in self._managed_models
+        )
+
     def refused_by_ug(self, model: str, stderr: str) -> bool:
         """Whether ug itself said it doesn't offer this model, in its exact words.
 
@@ -882,6 +1048,7 @@ class Runner:
         return found.group(0).split(" Available models:")[0] if found else ""
 
     def case(self, model: str, external: External | None = None) -> dict:
+        self.gateway.refresh()
         case_id = f"{self.harness}-{uuid.uuid4().hex}"
         row: dict = {
             "harness": self.harness,
@@ -1010,6 +1177,8 @@ class Runner:
             kinds.append(attempt["kind"])
             if kinds[-1] == NOT_OFFERED:
                 return f"ug doesn't offer this model for {self.harness}."
+            if kinds[-1] == MANAGED:
+                return f"{check}: not tested, the workspace's managed config doesn't allow it."
             if kinds[-1] == "budget":
                 # A model that just worked means the login's budget ran out.
                 if not self.spent_budget(budget_name(row)) and row["checks"]["prompt"] != "PASS":
@@ -1019,6 +1188,8 @@ class Runner:
             if number < ATTEMPTS - 1:
                 wait = self.waits[number]
                 time.sleep(wait * 2 if kinds[-1] == "rate limit" else wait)
+        if set(kinds) == {MANAGED_LISTING}:
+            return f"{check}: not tested, ug couldn't list the managed config's model sources."
         tried = f"{check}: {len(kinds)} tries, {', '.join(kinds)}."
         # A mix of real failures and outside causes proves nothing either way.
         if UNTESTED.intersection(kinds):
@@ -1028,6 +1199,8 @@ class Runner:
 
     def _attempt(self, check: str, prompt: str, model: str, row: dict) -> dict:
         """One launch in a fresh home and folder."""
+        # A case's retries can outlast the refresh margin, so each launch checks the token.
+        self.gateway.refresh()
         root = Path(tempfile.mkdtemp(prefix="case-", dir=self.base))
         started = time.time()
         try:
@@ -1076,7 +1249,9 @@ class Runner:
         failed = code
         if code:
             kind = classify(code, err + "\n" + out, self.spec["errors"])
-            if kind in ("wrong result", "rejection"):
+            if managed := managed_stop(err + "\n" + out):
+                kind = managed
+            elif kind in ("wrong result", "rejection"):
                 kind = "install"
         else:
             service = row.get("provider_service")
@@ -1092,11 +1267,14 @@ class Runner:
             timeout = self.task_timeout if check == "tool_call" else self.prompt_timeout
             environment = self.environment(home, row["case_id"], check)
             code, out, err = run_command(argv, environment, work, timeout)
+            if code and (managed := managed_stop(err)):
+                return code, err, managed
             if service:
                 if code and (refusal := self.provider_refusal(service, model, err)):
                     return code, refusal, NOT_OFFERED
             elif code and self.refused_by_ug(model, err):
-                return code, err, NOT_OFFERED
+                # A model the admin left out is refused in the same words as one ug can't run.
+                return code, err, MANAGED if self.managed_excludes(model) else NOT_OFFERED
             failed = code or int(ended_in_error(out, self.spec))
             passed = not failed and (
                 fixed(work) if check == "tool_call" else answered(out, self.spec["answers"])
@@ -1128,6 +1306,21 @@ def installed_version(harness: str) -> str:
     return match.group(0)
 
 
+def ug_headers_version_error(harness: str) -> str:
+    """Why the installed agent is too old for ug to send it UG_HEADERS, or an empty string."""
+    since = getattr(importlib.import_module(f"ucode.agents.{harness}"), "UG_HEADERS_VERSION", None)
+    if since is None:
+        return ""
+    version = installed_version(harness)
+    if version_parts(version) >= since:
+        return ""
+    # ug only warns and launches it without them, so its requests would pass for the headers' target.
+    return (
+        f"ug {harness} sends UG_HEADERS only with {harness} {'.'.join(map(str, since))} or later, "
+        f"and this run installed {version}, so it can't use ug_headers."
+    )
+
+
 def newest_version(url: str) -> str:
     """The newest version in a release manifest, or an empty string if it can't be read."""
     try:
@@ -1142,9 +1335,20 @@ def version_parts(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
+def managed_stop(output: str) -> str:
+    """Why the managed config stopped ug before the model was tried, if it did."""
+    # ug wraps its messages, so compare them with the line breaks removed.
+    text = " ".join(output.split())
+    if MANAGED_REFUSAL.search(text):
+        return MANAGED
+    return MANAGED_LISTING if MANAGED_LISTING_ERROR.search(text) else ""
+
+
 def untestable(row: dict) -> bool:
     tries = row["tries"]["prompt"]
-    return row["status"] == "NOT RUN" and all(one.get("kind") == "install" for one in tries)
+    return row["status"] == "NOT RUN" and all(
+        one.get("kind") in ("install", MANAGED, MANAGED_LISTING) for one in tries
+    )
 
 
 def row_name(row: dict) -> str:
@@ -1179,6 +1383,44 @@ def event_input(name: str) -> str:
     return str(inputs.get(name) or "")
 
 
+def requested_headers(value: str) -> dict[str, str]:
+    """The ``ug_headers`` input as ``{name: value}``, one ``Name: value`` per line, values masked.
+
+    Actions hides a masked value in every later log line; the values can name a test deployment."""
+    from ucode.ug_headers import parse_header_line, ug_headers
+
+    if not value.strip():
+        return {}
+    # ug skips a bad line, but a run that silently drops a routing header tests the wrong target.
+    bad = [line for line in value.splitlines() if line.strip() and not parse_header_line(line)]
+    if bad:
+        raise SetupError(
+            f"ug_headers has {len(bad)} line(s) that aren't a valid `Name: value` header."
+        )
+    headers = ug_headers(value)
+    # Each value is hidden wherever it appears in the logs and results, so a short one such as
+    # `1` would hide every match of it in unrelated text.
+    if any(len(header) < MIN_HEADER_VALUE_LENGTH for header in headers.values()):
+        raise SetupError(
+            f"ug_headers values must be at least {MIN_HEADER_VALUE_LENGTH} characters, so hiding "
+            "them doesn't hide unrelated text."
+        )
+    # Only after the checks: Actions can't unmask, so a refused `1` would hide every 1 in the logs.
+    for header in headers.values():
+        print(f"::add-mask::{header}", flush=True)
+    return headers
+
+
+def format_headers(headers: dict[str, str]) -> str:
+    return "\n".join(f"{name}: {value}" for name, value in headers.items())
+
+
+def hide_headers(text: str, headers: dict[str, str]) -> str:
+    for value in sorted(headers.values(), key=len, reverse=True):
+        text = text.replace(value, "<header>")
+    return text
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--harness", required=True, choices=HARNESSES)
@@ -1188,6 +1430,9 @@ def main(argv: list[str] | None = None) -> int:
         default=DATABRICKS,
         choices=(DATABRICKS, "external", *PROVIDERS),
         help="who serves the models; `external` is every provider except Databricks",
+    )
+    parser.add_argument(
+        "--target", default="prod", choices=TARGETS, help="which test workspace to use"
     )
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--minutes", type=float, default=200, help="start nothing after this")
@@ -1199,11 +1444,28 @@ def main(argv: list[str] | None = None) -> int:
     args.output.mkdir(parents=True, exist_ok=True)
     # Codex refuses to create its helpers under /tmp, so stay beside the output.
     base = Path(tempfile.mkdtemp(prefix="model-tests-", dir=args.output.resolve().parent))
+    inherited = os.environ.get("UG_HEADERS")
     try:
-        gateway = Gateway(dict(os.environ), base / "token")
+        headers = requested_headers(event_input("ug_headers"))
+        if headers and args.target != "staging":
+            # They name test deployments, and prod's results would go to the daily report card.
+            raise SetupError("ug_headers is only for staging runs; set target to staging.")
+        spec = json.loads((SPECS / f"{args.harness}.json").read_text(encoding="utf-8"))
+        if headers and not spec.get("forwards_ug_headers"):
+            # Its model requests would go where they always do, and pass for the headers' target.
+            raise SetupError(
+                f"ug {args.harness} doesn't send UG_HEADERS on its model requests, so this run "
+                "can't use ug_headers."
+            )
+        if headers and (reason := ug_headers_version_error(args.harness)):
+            raise SetupError(reason)
+        gateway = Gateway(dict(os.environ), base / "token", args.target, headers)
+        if headers:
+            # ug's own requests, such as discovery, read them from here.
+            os.environ["UG_HEADERS"] = format_headers(headers)
         if error := gateway.login_error():
             # No public names are known yet, so every model-like word is removed.
-            text = scrub(error, gateway.workspace, gateway.token, set())
+            text = scrub(hide_headers(error, headers), gateway.workspace, gateway.token, set())
             raise SetupError(f"login error: {' '.join(text.split())[:300]}")
         found = discover(gateway.workspace, gateway.token)
         discovered = found.chat
@@ -1252,6 +1514,10 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     finally:
         shutil.rmtree(base, ignore_errors=True)
+        if inherited is None:
+            os.environ.pop("UG_HEADERS", None)
+        else:
+            os.environ["UG_HEADERS"] = inherited
 
     newest = ""
     if manifest := runner.spec.get("release_manifest"):
@@ -1263,8 +1529,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"::warning::{note}")
             counts += f" {note}"
 
+    # A prod run's files are unchanged; another target's say which one, and if headers were sent.
+    where = {} if args.target == "prod" else {"target": args.target}
+    if headers:
+        where["ug_headers"] = True
+    rows = [{**row, **where} for row in rows]
     summary_file = {
         **({"provider": args.provider} if external else {}),
+        **where,
         "discovered": discovered,
         "tested": sum(bool(row["tries"]["prompt"]) for row in rows),
         "skipped_not_public": 0 if external else found.not_public,
@@ -1274,6 +1546,8 @@ def main(argv: list[str] | None = None) -> int:
         **({"newest_version": newest} if newest else {}),
     }
     name = f"{args.harness}-external" if external else args.harness
+    if args.target != "prod":
+        name += f"-{args.target}"
     path = args.output / f"{name}-summary.json"
     path.write_text(json.dumps(summary_file, indent=1) + "\n", encoding="utf-8")
     date = datetime.datetime.now(datetime.UTC).date().isoformat()
