@@ -1090,10 +1090,12 @@ def test_a_staging_run_without_its_secrets_stops_instead_of_testing_prod(launch)
 
 @posix_only
 def test_headers_go_only_to_a_harness_that_sends_them_on_model_requests(launch):
-    code, rows, public, binaries = launch("works", target="staging", ug_headers=SWAP_HEADER)
+    code, rows, public, binaries = launch(
+        "works", harness="pi", target="staging", ug_headers=SWAP_HEADER
+    )
 
     assert code == 3 and rows == []
-    assert "ug claude doesn't send UG_HEADERS on its model requests" in public
+    assert "ug pi doesn't send UG_HEADERS on its model requests" in public
     assert not (binaries / "env.json").exists()
 
 
@@ -1134,9 +1136,12 @@ def test_only_harnesses_whose_agent_reads_ug_headers_take_them():
 
 
 @posix_only
-def test_a_harness_that_sends_headers_gets_them_masked(launch, tmp_path):
+@pytest.mark.parametrize(
+    ("harness", "model"), [("claude", "claude-haiku-5-5"), ("codex", "gpt-6-1-sol")]
+)
+def test_a_harness_that_sends_headers_gets_them_masked(launch, tmp_path, harness, model):
     code, [row], public, binaries = launch(
-        "works", "gpt-6-1-sol", harness="codex", target="staging", ug_headers=SWAP_HEADER
+        "works", model, harness=harness, target="staging", ug_headers=SWAP_HEADER
     )
 
     assert code == 0
