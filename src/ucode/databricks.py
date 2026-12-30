@@ -4033,8 +4033,8 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
         "bedrock_mantle",
         "custom",
     ),
-    "gemini": ("gemini_enterprise",),
-    "antigravity": ("gemini_enterprise",),
+    "gemini": (GEMINI_ENTERPRISE_PROVIDER_TYPE,),
+    "antigravity": (GEMINI_ENTERPRISE_PROVIDER_TYPE,),
     "copilot": (*_MULTI_API_PROVIDER_TYPES, "github_copilot"),
     # These agents speak every API their providers serve; see `agents/provider_models.py`.
     **dict.fromkeys(("opencode", "kilo"), _MULTI_API_PROVIDER_TYPES),

@@ -128,7 +128,7 @@ def model_api(
     by_name = _api_by_name(name, provider_type)
     if by_name is not None and by_name in groups and (not usable or by_name in usable):
         return by_name, None
-    for api in (CHAT, RESPONSES, MESSAGES, GEMINI):
+    for api in (CHAT, RESPONSES, MESSAGES):
         if api in usable:
             return api, None
     return CHAT, None
