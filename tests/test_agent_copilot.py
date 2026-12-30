@@ -254,7 +254,11 @@ class TestBuildCopilotCatalog:
         del state[copilot.PROVIDER_TYPES_STATE_KEY]
         assert f"{bedrock}.deepseek.v3.2" not in {m.id for m in copilot.copilot_catalog(state)}
 
-    def test_saved_provider_types_survive_a_failed_fetch_and_follow_the_list(self, monkeypatch):
+    def test_saved_provider_types_survive_a_failed_fetch_and_follow_the_list(
+        self, monkeypatch, tmp_path
+    ):
+        isolate_copilot_config_paths(monkeypatch, tmp_path)
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "unknown")
         bedrock, foundry = "main.default.bedrock", "main.default.foundry"
         monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
         monkeypatch.setattr(
@@ -269,12 +273,37 @@ class TestBuildCopilotCatalog:
             },
         }
 
-        kept = copilot.remember_provider_types(state)
+        kept = copilot.write_tool_config(state, None)
 
         assert copilot.saved_provider_types(kept) == {bedrock: "amazon_bedrock"}
         assert "deepseek" in copilot.launch_model(kept, copilot.copilot_catalog(kept)).id
-        cleared = copilot.remember_provider_types({**kept, "copilot_static_models": []})
+        cleared = copilot.write_tool_config({**kept, "copilot_static_models": []}, None)
         assert copilot.PROVIDER_TYPES_STATE_KEY not in cleared
+
+    def test_configure_replaces_a_stale_type_before_it_picks_the_model(self, monkeypatch, tmp_path):
+        # The model is resolved from the catalog, which classifies provider targets by the saved
+        # types, so on a first configure, or after a service changes type, they must be fresh.
+        env_path = isolate_copilot_config_paths(monkeypatch, tmp_path)
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "unknown")
+        bedrock = "main.default.bedrock"
+        model = f"{bedrock}.deepseek.v3.2"
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(
+            copilot,
+            "get_model_provider_service",
+            lambda *a, **k: ({"provider_type": "amazon_bedrock"}, None),
+        )
+        state = {
+            "workspace": WS,
+            "copilot_static_models": [model],
+            # Saved as Anthropic, under which the catalog drops DeepSeek.
+            copilot.PROVIDER_TYPES_STATE_KEY: {"workspace": WS, "types": {bedrock: "anthropic"}},
+        }
+
+        configured = copilot.write_tool_config(state, model)
+
+        assert copilot.saved_provider_types(configured) == {bedrock: "amazon_bedrock"}
+        assert copilot.parse_dotenv(env_path)["COPILOT_MODEL"] == f"databricks-completions/{model}"
 
     def test_provider_types_saved_for_another_workspace_are_ignored(self, monkeypatch):
         # A workspace switch keeps this state, and the new workspace's same-named service can be
@@ -295,15 +324,30 @@ class TestBuildCopilotCatalog:
 
         assert copilot.saved_provider_types(state) == {}
         assert copilot.PROVIDER_TYPES_STATE_KEY not in copilot.remember_provider_types(state)
+        # Another workspace on the same host has its own services too.
+        same_host = {
+            **state,
+            "workspace": WS,
+            "workspace_id": "111",
+            copilot.PROVIDER_TYPES_STATE_KEY: {
+                "workspace": f"{WS}?w=111",
+                "types": {bedrock: "amazon_bedrock"},
+            },
+        }
+        assert copilot.saved_provider_types(same_host) == {bedrock: "amazon_bedrock"}
+        assert copilot.saved_provider_types({**same_host, "workspace_id": "222"}) == {}
 
-    def test_saving_provider_types_stops_fetching_after_a_failure(self, monkeypatch):
+    @pytest.mark.parametrize("failure", ["raises", "returns"])
+    def test_saving_provider_types_stops_fetching_after_a_failure(self, monkeypatch, failure):
         # Each fetch can wait out a 15s timeout, so one failure mustn't cost one per service.
         services = [f"main.default.bedrock{n}" for n in range(3)]
         calls = []
 
         def unreachable(service, *a, **k):
             calls.append(service)
-            raise OSError("timed out")
+            if failure == "raises":
+                raise OSError("timed out")
+            return None, "network error: timed out"
 
         monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
         monkeypatch.setattr(copilot, "get_model_provider_service", unreachable)

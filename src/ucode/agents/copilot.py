@@ -103,7 +103,7 @@ from ucode.string_utils import model_picker_label
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import launch_headers_adder
 from ucode.ui import print_err, print_warning
-from ucode.workspace import SELECTOR_HEADER_NAMES
+from ucode.workspace import SELECTOR_HEADER_NAMES, state_workspace_key
 
 from .args import LaunchOptions, explicit_model_arg_value
 from .request_tags import request_tags_header_value
@@ -902,10 +902,11 @@ def saved_provider_types(state: dict) -> dict[str, str]:
     """The type of each Model Provider Service the managed list names targets of, as configure
     last fetched it, so every reader of the list classifies them as ``--provider`` does.
 
-    Types saved for another workspace are ignored: a switch keeps this state, and a same-named
-    service there can be of another type."""
+    Types saved for another workspace, or another workspace on the same host, are ignored: a
+    switch keeps this state, and a same-named service there can be of another type."""
     saved = state.get(PROVIDER_TYPES_STATE_KEY)
-    if not isinstance(saved, dict) or saved.get("workspace") != state.get("workspace"):
+    key = state_workspace_key(state)
+    if not isinstance(saved, dict) or key is None or saved.get("workspace") != key:
         return {}
     types = saved.get("types")
     if not isinstance(types, dict):
@@ -927,17 +928,20 @@ def remember_provider_types(state: dict) -> dict:
     saved = saved_provider_types(state)
     types: dict[str, str] = {}
     workspace = state.get("workspace")
+    workspace = workspace if isinstance(workspace, str) else ""
     # After a failed login or request, the rest would likely fail the same way, each waiting out
     # its timeout, so they keep their saved types instead.
-    reachable = isinstance(workspace, str) and bool(workspace)
+    reachable = bool(workspace)
     token: str | None = None
     for service in services:
         if reachable:
             try:
                 token = token or launch_token(state, workspace)
-                entry, _ = get_model_provider_service(service, workspace, token, timeout=15)
+                entry, reason = get_model_provider_service(service, workspace, token, timeout=15)
             except (RuntimeError, OSError):
-                entry, reachable = None, False
+                entry, reason = None, "error"
+            if entry is None and reason:
+                reachable = False
             if entry and entry.get("provider_type"):
                 types[service] = entry["provider_type"]
                 continue
@@ -945,7 +949,7 @@ def remember_provider_types(state: dict) -> dict:
             types[service] = saved[service]
     state = dict(state)
     if types:
-        state[PROVIDER_TYPES_STATE_KEY] = {"workspace": workspace, "types": types}
+        state[PROVIDER_TYPES_STATE_KEY] = {"workspace": state_workspace_key(state), "types": types}
     else:
         state.pop(PROVIDER_TYPES_STATE_KEY, None)
     return state
@@ -1470,6 +1474,8 @@ def write_tool_config(state: dict, model: str | None) -> dict:
     existing = parse_dotenv(COPILOT_ENV_PATH)
     for key in LEGACY_ENV_KEYS:
         existing.pop(key, None)
+    # Before the model is resolved: the catalog classifies provider targets by these types.
+    state = remember_provider_types(state)
     if model is None:
         existing.pop("COPILOT_MODEL", None)
     else:
@@ -1479,7 +1485,6 @@ def write_tool_config(state: dict, model: str | None) -> dict:
             existing["COPILOT_MODEL"] = model
     existing["COPILOT_OFFLINE"] = "true"
     write_dotenv(COPILOT_ENV_PATH, existing)
-    state = remember_provider_types(state)
     state = mark_tool_managed(state, "copilot", MANAGED_KEYS)
     version = agent_version(SPEC["binary"])
     if version != "unknown":
