@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 
-from ucode.agents.copilot import SYSTEM_AI_PREFIX, build_copilot_catalog
+from ucode.agents.copilot import SYSTEM_AI_PREFIX, build_copilot_catalog, is_gemini_model
 from ucode.databricks import (
     EVERY_API_PROVIDER_LISTING_TOOLS,
     get_model_provider_service,
@@ -20,11 +20,12 @@ from ucode.ui import print_note, print_warning
 def _copilot_schema_models(workspace: str, token: str, schema: str) -> tuple[list[str], str | None]:
     entries, reason = list_model_service_entries(workspace, token, parent_schema=schema)
     # Launch sees only ids, and discovery vouches for the `system.ai` ones alone, so it would drop
-    # another schema's model that only this listing shows to be usable.
+    # another schema's model that only this listing shows to be usable, Gemini models included: only
+    # a listing shows they're on the Anthropic route.
     return [
         model.id
         for model in build_copilot_catalog(entries)
-        if f"{schema}." == SYSTEM_AI_PREFIX or not model.from_listing
+        if f"{schema}." == SYSTEM_AI_PREFIX or not (model.from_listing or is_gemini_model(model.id))
     ], reason
 
 

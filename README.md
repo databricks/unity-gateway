@@ -181,8 +181,9 @@ switch between them mid-session. Claude
 models use the Anthropic Messages API, GPT-5 and newer use Responses, and older
 GPT models use Chat Completions. GLM, Kimi and DeepSeek models are listed too, and so is any other
 model the workspace lists with Chat Completions and tool calling, such as Grok, Llama 3.3,
-Qwen and Amazon Ergo. Gemini, `gpt-oss`, Gemma 3 12B and Llama 4 Maverick models aren't offered;
-`--model-location` (below) can reach some of them.
+Qwen and Amazon Ergo. Gemini models come last, on the Anthropic Messages API, when the workspace
+lists them with it; the GitHub Copilot app doesn't get them. Other Gemini models, `gpt-oss`, Gemma 3 12B and Llama 4 Maverick models aren't
+offered; `--model-location` (below) can reach some of them.
 `ug copilot --model claude-opus-5-5` (or `system.ai.claude-opus-5-5`, or Copilot's
 own `databricks/claude-opus-5-5`) picks the model a session starts on;
 an unknown or unsupported model fails before Copilot starts and lists the
@@ -520,9 +521,9 @@ UG_HEADERS="X-Team: eng" ug codex
 ```
 
 `--header` (repeatable) and `UG_HEADERS` (one `Name: value` per line) add headers to that launch's
-Databricks requests only: Claude Code's and Codex's gateway requests, and ug's own requests
-(workspace APIs, MCP proxy, web search, smart routing). A header already sent keeps its value.
-Nothing is written to a config file.
+Databricks requests only: Claude Code's, Codex's and OpenCode's gateway requests, and ug's own
+requests (workspace APIs, MCP proxy, web search, smart routing). A header already sent keeps its
+value. Nothing is written to a config file.
 
 `UG_HEADERS` is inherited by every child process, including an agent started from another agent's
 session, so an agent launch drops an inherited `Databricks-Custom-Coding-Agent` and the gateway
@@ -530,6 +531,9 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
 `--header "Databricks-Custom-Coding-Agent: <name>"` on that launch.
 
 - **Codex**: added to the launch's `-c` provider headers.
+- **OpenCode**: added to each ug provider's headers through the launch's `OPENCODE_CONFIG_CONTENT`,
+  merged with any inline config you already set there, whose headers win. When ug can't read that
+  config, the launch warns and OpenCode doesn't send them.
 - **Claude Code**: added by a mod, even when managed settings set `ANTHROPIC_CUSTOM_HEADERS`.
   Only `ug configure` installs or upgrades it beside the managed settings (with sudo, or as an
   administrator on Windows; not under `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes
@@ -959,11 +963,20 @@ version is still unknown, managed routing warns and launches without routing;
 explicit routing requests stop and ask you to check `codex --version`. Neither case
 offers or runs an update. `--disable-smart-routing` also bypasses this routing version check.
 
-For a routed launch, UG's `-c` overrides take precedence over saved values for
-`features.multi_agent_v2.non_code_mode_only` (set to `false`),
-`features.multi_agent_v2.root_agent_usage_hint_text`, and
-`features.multi_agent_v2.subagent_usage_hint_text` (set to UG's collaboration guidance).
-Custom values for these fields do not apply during that session. The saved config
+For a routed launch, UG applies these overrides.
+
+| Codex field | Routed behavior |
+| --- | --- |
+| Native v2 collaboration | `non_code_mode_only=false` overrides the saved value only when the flag is off. UG always overrides the root and subagent usage hints with its collaboration guidance. |
+| Codex Desktop smart routing | Desktop enables eligible generated v2 catalogs when routing is on. CLI session catalogs are overridden only when the flag is off. |
+
+A managed catalog is used unchanged, and one with an entry set to `false` blocks routing when the flag is off.
+`ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS=1` keeps native code mode for the routed root: the
+saved `non_code_mode_only` applies, UG-generated catalog entries keep their own
+`multi_agent_tools_in_code_mode`, and that managed catalog no longer blocks routing. The hint
+texts stay forced. Presets own the flag and default it to `"0"`; a preset at `"0"` removes
+the key from the launched environment, even if the shell exported `"1"`. Set it to `"1"`
+in a preset to enable it. Without a selector, a shell value retains its legacy behavior. The saved config
 files are unchanged, as are native delegation-mode controls. Requests use the
 configured Databricks provider directly. Routed terminal launches, including fresh positional
 prompts, retain the app-server interposer for native session controls, current user-instruction
@@ -1127,6 +1140,7 @@ versions disable routing for Codex:
 | `subagent_orch_v0_router_policies_v2_fail_closed` |  | Claude, Codex | On | Off | On | Off | Shown | On | On | On |
 | `subagent_orch_v0_router_policies_v3` | `subagent_orch_v0_router_policies_v2` | Claude, Codex | On | Off | On | Off | Shown | On | On | On |
 | `subagent_orch_v0_router_policies_v3_compact_root_v0` | `subagent_orch_v0_router_policies_v3` | Claude, Codex | On | Off | On | Off | Shown | On | On | On |
+| `subagent_orch_v0_router_policies_v3_compact_codex_v0` | `subagent_orch_v0_router_policies_v3` | Claude, Codex | On | Off | On | Off | Shown | On | On | On |
 | `subagent_orch_v0_router_policies_v1_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Shown | On | Off | Off |
 | `subagent_orch_v0_blind_subagent_model_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off |
 | `first_prompt_and_subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | On | On | Off | Shown | Off | Off | Off |
@@ -1152,8 +1166,10 @@ matching non-savings selector. The default `subagent_orch_v0_router_policies_v3`
 same routing settings and revision capabilities as `subagent_orch_v0_router_policies_v2`.
 The opt-in `subagent_orch_v0_router_policies_v3_compact_root_v0` keeps those routing
 settings but shortens Claude's root Agent tool description and standing hook context. Codex
-and the default revision are unchanged. Legacy per-model plugin entries remain available to
-legacy routing hooks.
+and the default revision are unchanged. The opt-in
+`subagent_orch_v0_router_policies_v3_compact_codex_v0` instead keeps Claude and routing
+unchanged and delivers a compact Codex workflow, its owner contract, and a pointer to the full
+workflow. Legacy per-model plugin entries remain available to legacy routing hooks.
 
 <a id="fail-closed"></a>`subagent_orch_v0_router_policies_v2_fail_closed` keeps V2's routing, routed effort, and attachment context. While routing is on, Claude handles spawns as follows:
 
@@ -1383,7 +1399,8 @@ Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_aut
 `subagent_orch_v0_blind_subagent_model_router_policies_v1`,
 `first_prompt_and_subagent_orch_v0_router_policies_v1`, and
 `subagent_orch_v0_router_policies_v2`, `subagent_orch_v0_router_policies_v2_fail_closed`,
-`subagent_orch_v0_router_policies_v3`, its `subagent_orch_v0_router_policies_v3_compact_root_v0` revision,
+`subagent_orch_v0_router_policies_v3`, its `subagent_orch_v0_router_policies_v3_compact_root_v0`
+and `subagent_orch_v0_router_policies_v3_compact_codex_v0` revisions,
 `subagent_orch_savings_v0_blind_subagent_model` and `subagent_orch_savings_v1_blind_subagent_model`
 versions also activate the bundled `smart-router-orchestrator` skill.
 `--enable-smart-routing` and workspace smart routing
@@ -1411,7 +1428,8 @@ server's `router-policies-v1` routing policy layer to `routes:select` requests â
 selects for the first two, and both first-prompt and subagent selects for the third. The
 `subagent_orch_v0_router_policies_v2`, its `subagent_orch_v0_router_policies_v2_fail_closed`
 revision, the default `subagent_orch_v0_router_policies_v3`, and its
-`subagent_orch_v0_router_policies_v3_compact_root_v0` revision attach it to subagent selects as well, so the router can honor per-request model preferences (for example, PR
+`subagent_orch_v0_router_policies_v3_compact_root_v0` and
+`subagent_orch_v0_router_policies_v3_compact_codex_v0` revisions attach it to subagent selects as well, so the router can honor per-request model preferences (for example, PR
 reviews to Opus/Sol or a user's explicit model request):
 
 ```bash

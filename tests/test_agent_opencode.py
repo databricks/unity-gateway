@@ -861,6 +861,186 @@ class TestOpencodeLaunchModel:
         popen.assert_not_called()
 
 
+class TestLaunchHeaders:
+    """`ug --header` / UG_HEADERS reach OpenCode's model requests through its inline config."""
+
+    @staticmethod
+    def _launch(tmp_path, monkeypatch) -> tuple[dict[str, str], str]:
+        config_file = tmp_path / "opencode.json"
+        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", config_file)
+        monkeypatch.setattr(opencode, "OPENCODE_BACKUP_PATH", tmp_path / "opencode-backup.json")
+        state = {
+            "workspace": WS,
+            "base_urls": {"opencode": _base_urls()},
+            "opencode_models": {"anthropic": ["claude-sonnet"], "gemini": ["gemini-2"]},
+            "managed_configs": {},
+        }
+        with (
+            patch("ucode.agents.opencode.get_databricks_token", return_value="tok"),
+            patch("ucode.agents.opencode.agent_version", return_value="1.0.220"),
+            patch("ucode.agents.opencode.save_state"),
+            patch("ucode.agents.opencode.install_plugin_package"),
+            patch("ucode.agents.opencode.subprocess_cross_os.popen") as popen,
+        ):
+            popen.return_value.wait.return_value = 0
+            with pytest.raises(SystemExit):
+                opencode.launch(state, ["run", "prompt"], options=LaunchOptions())
+        return popen.call_args.kwargs["env"], config_file.read_text(encoding="utf-8")
+
+    def test_launch_adds_ug_headers_to_each_provider_without_writing_the_config(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "x-databricks-traffic-id: testenv://liteswap/a\nuser-agent: mine\nauthorization: x",
+        )
+
+        env, written = self._launch(tmp_path, monkeypatch)
+
+        # The headers ug already sends, on a provider or its models, keep their values.
+        added = {"x-databricks-traffic-id": "testenv://liteswap/a"}
+        assert json.loads(env["OPENCODE_CONFIG_CONTENT"]) == {
+            "provider": {
+                "databricks-anthropic": {"options": {"headers": added}},
+                "databricks-google": {"options": {"headers": added}},
+            }
+        }
+        assert "testenv://liteswap/a" not in written
+        assert "mine" not in written
+
+    def test_launch_without_ug_headers_leaves_the_environment_alone(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", '{"theme": "mine"}')
+
+        env, _ = self._launch(tmp_path, monkeypatch)
+
+        assert env["OPENCODE_CONFIG_CONTENT"] == '{"theme": "mine"}'
+
+    def test_launch_leaves_the_inline_config_alone_when_it_sets_every_header(
+        self, tmp_path, monkeypatch
+    ):
+        own = json.dumps(
+            {
+                "provider": {
+                    provider: {"options": {"headers": {"x-team": "own"}}}
+                    for provider in ("databricks-anthropic", "databricks-google")
+                }
+            }
+        )
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+        monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", own)
+
+        env, _ = self._launch(tmp_path, monkeypatch)
+
+        assert env["OPENCODE_CONFIG_CONTENT"] == own
+
+    def test_launch_keeps_the_users_own_inline_config(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng\nX-New: 1")
+        monkeypatch.setenv(
+            "OPENCODE_CONFIG_CONTENT",
+            """{
+              // The user's own inline config, with its own value for one header.
+              "theme": "mine",
+              "provider": {"databricks-google": {"options": {"headers": {"x-team": "own"}}}},
+            }""",
+        )
+
+        env, _ = self._launch(tmp_path, monkeypatch)
+
+        inline = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+        assert inline["theme"] == "mine"
+        assert inline["provider"]["databricks-anthropic"]["options"]["headers"] == {
+            "X-Team": "eng",
+            "X-New": "1",
+        }
+        # The user's `x-team` wins over `X-Team` in any case, so only one of them is sent.
+        assert inline["provider"]["databricks-google"]["options"]["headers"] == {
+            "X-New": "1",
+            "x-team": "own",
+        }
+
+    @pytest.mark.parametrize(
+        ("own", "child_headers", "expected"),
+        [
+            # A nested launch's own `--header` value wins over the one its parent added.
+            (None, "X-Team: child", {"X-Team": "child"}),
+            ('{"theme": "mine"}', "X-Team: child", {"X-Team": "child"}),
+            # Without UG_HEADERS, the parent's headers go and the user's own value is back.
+            (None, None, None),
+            ('{"theme": "mine"}', None, None),
+        ],
+    )
+    def test_a_nested_launch_starts_again_from_the_users_own_inline_config(
+        self, tmp_path, monkeypatch, own, child_headers, expected
+    ):
+        if own is None:
+            monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+        else:
+            monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", own)
+        monkeypatch.setenv("UG_HEADERS", "X-Team: parent\nX-Parent: 1")
+        parent, _ = self._launch(tmp_path, monkeypatch)
+        # The nested launch runs inside the parent's session, so it inherits its environment.
+        for name, value in parent.items():
+            monkeypatch.setenv(name, value)
+        if child_headers is None:
+            monkeypatch.delenv("UG_HEADERS")
+        else:
+            monkeypatch.setenv("UG_HEADERS", child_headers)
+
+        child, _ = self._launch(tmp_path, monkeypatch)
+
+        if expected is None:
+            assert child.get("OPENCODE_CONFIG_CONTENT") == own
+            assert "UG_SET_OPENCODE_CONFIG_CONTENT" not in child
+            return
+        inline = json.loads(child["OPENCODE_CONFIG_CONTENT"])
+        for provider in ("databricks-anthropic", "databricks-google"):
+            assert inline["provider"][provider]["options"]["headers"] == expected
+        assert inline.get("theme") == (None if own is None else "mine")
+
+    def test_an_inline_config_the_user_changed_since_is_their_own(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+        monkeypatch.setenv("UG_HEADERS", "X-Team: parent")
+        parent, _ = self._launch(tmp_path, monkeypatch)
+        monkeypatch.setenv(
+            "UG_SET_OPENCODE_CONFIG_CONTENT", parent["UG_SET_OPENCODE_CONFIG_CONTENT"]
+        )
+        monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", '{"theme": "later"}')
+        monkeypatch.delenv("UG_HEADERS")
+
+        child, _ = self._launch(tmp_path, monkeypatch)
+
+        assert child["OPENCODE_CONFIG_CONTENT"] == '{"theme": "later"}'
+
+    def test_a_launch_leaves_another_agents_inline_config_and_record_alone(
+        self, tmp_path, monkeypatch
+    ):
+        # Kilo nested in OpenCode must leave OpenCode's record for an OpenCode launch inside it.
+        kilo_record = json.dumps({"set": '{"kilo": 1}', "user": None})
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+        monkeypatch.setenv("KILO_CONFIG_CONTENT", '{"kilo": 1}')
+        monkeypatch.setenv("UG_SET_KILO_CONFIG_CONTENT", kilo_record)
+
+        env, _ = self._launch(tmp_path, monkeypatch)
+
+        assert env["KILO_CONFIG_CONTENT"] == '{"kilo": 1}'
+        assert env["UG_SET_KILO_CONFIG_CONTENT"] == kilo_record
+        assert "UG_SET_OPENCODE_CONFIG_CONTENT" in env
+
+    def test_an_unreadable_inline_config_is_left_alone_with_a_warning(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.setenv("UG_HEADERS", "X-Team: secret-value")
+        monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", "{not json")
+
+        env, _ = self._launch(tmp_path, monkeypatch)
+
+        assert env["OPENCODE_CONFIG_CONTENT"] == "{not json"
+        err = capsys.readouterr().err
+        assert "won't send your `ug --header` / UG_HEADERS headers" in err
+        assert "secret-value" not in err
+
+
 class TestWriteToolConfigStaleProviderCleanup:
     def test_stale_providers_removed_before_merge(self, tmp_path, monkeypatch):
         import ucode.agents.opencode as oc_mod

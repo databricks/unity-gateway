@@ -402,6 +402,7 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
     ENABLE_SMART_ROUTER_AUTO_MODE: await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
     ENABLE_SMART_ROUTING_EFFORT: await $.env.get('ENABLE_SMART_ROUTING_EFFORT'),
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS: await $.env.get('ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS'),
     ENABLE_SMART_ROUTER_PROMPT_ROUTE: await $.env.get('ENABLE_SMART_ROUTER_PROMPT_ROUTE'),
     ROUTER_POLICIES_VERSION: await $.env.get('ROUTER_POLICIES_VERSION'),
   };
@@ -410,25 +411,28 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
 export async function readSessionControls($: EngineInterface, strict = false): Promise<Environment> {
   const current: Environment = {};
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
-  if (sessionFile) {
-    try {
-      const overrides = await readControls({
-        launchFile: sessionFile,
-        directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
-        sessionId: () => $.session.id(),
-        read: (path: string) => $.fs.read(path),
-        exists: (path: string) => $.fs.exists(path),
-        strict,
-      });
-      if (strict && (!overrides || typeof overrides !== 'object' || Array.isArray(overrides) || [...ROUTING_CONTROL_KEYS, 'ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT']
-        .some(key => key in overrides && typeof overrides[key] !== 'string'))) throw new Error('invalid session environment');
-      for (const key of ROUTING_CONTROL_KEYS) {
-        if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
-      }
-    } catch (error) {
-      // Match the routing hooks' inherited-environment fallback for unreadable controls.
-      if (strict && (error instanceof SessionControlsReadError || await $.fs.exists(sessionFile).catch(() => true))) throw error;
+  if (!sessionFile) {
+    // A strict read is the routing gate's; without a controls path it cannot tell the gate is off.
+    if (strict) throw new SessionControlsReadError('no session controls path');
+    return current;
+  }
+  try {
+    const overrides = await readControls({
+      launchFile: sessionFile,
+      directory: await $.env.get('UCODE_SESSION_CONTROLS_DIR'),
+      sessionId: () => $.session.id(),
+      read: (path: string) => $.fs.read(path),
+      exists: (path: string) => $.fs.exists(path),
+      strict,
+    });
+    if (strict && (!overrides || typeof overrides !== 'object' || Array.isArray(overrides) || [...ROUTING_CONTROL_KEYS, 'ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT']
+      .some(key => key in overrides && typeof overrides[key] !== 'string'))) throw new SessionControlsReadError('invalid session environment');
+    for (const key of ROUTING_CONTROL_KEYS) {
+      if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
     }
+  } catch (error) {
+    // Non-strict readers keep the inherited environment when the controls are unreadable.
+    if (strict) throw error;
   }
   return current;
 }
@@ -499,6 +503,7 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
   await $.env.set('ENABLE_SMART_ROUTER_AUTO_MODE', env.ENABLE_SMART_ROUTER_AUTO_MODE);
   await $.env.set('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', env.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI);
   await $.env.set('ENABLE_SMART_ROUTING_EFFORT', env.ENABLE_SMART_ROUTING_EFFORT);
+  await $.env.set('ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS', env.ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS === '0' ? undefined : env.ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS);
   await $.env.set('ENABLE_SMART_ROUTER_PROMPT_ROUTE', env.ENABLE_SMART_ROUTER_PROMPT_ROUTE);
   await $.env.set('ROUTER_POLICIES_VERSION', env.ROUTER_POLICIES_VERSION);
   // `CLAUDE_CODE_EXTRA_BODY` is never written here: the guard denies that variable to the user
@@ -621,6 +626,7 @@ async function applyRouting(
     ENABLE_SMART_ROUTER_AUTO_MODE: original('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: enabled ? original('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI') : '0',
     ENABLE_SMART_ROUTING_EFFORT: enabled ? original('ENABLE_SMART_ROUTING_EFFORT') : '0',
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS: enabled ? original('ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS') : '0',
     ENABLE_SMART_ROUTER_PROMPT_ROUTE: enabled ? original('ENABLE_SMART_ROUTER_PROMPT_ROUTE') : '0',
     // The preset-scoped policy version is preserved across toggles, never cleared.
     ROUTER_POLICIES_VERSION: original('ROUTER_POLICIES_VERSION'),
