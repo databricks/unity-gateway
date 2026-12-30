@@ -243,6 +243,7 @@ def _provider_models(**models) -> ProviderModels:
                 "messages": f"{WS}/ai-gateway/anthropic",
                 "responses": f"{WS}/ai-gateway/openai/v1",
                 "chat": f"{WS}/ai-gateway/openai/v1",
+                "gemini": f"{WS}/ai-gateway/gemini/v1beta",
             },
             "headers": SERVICE_HEADER,
             **models,
@@ -282,6 +283,28 @@ class TestProviderServiceOverlay:
             ),
         }
 
+    def test_a_vertex_services_models_use_the_gemini_api(self, agent, product, monkeypatch):
+        _pin_versions(monkeypatch, agent)
+        models = _provider_models(
+            messages=(),
+            responses=(),
+            chat=(),
+            gemini=("gemini-3.8-flash",),
+            start="gemini-3.8-flash",
+        )
+
+        overlay, _ = agent.render_overlay("gemini-3.8-flash", "tok", {}, {}, provider_models=models)
+
+        assert overlay["model"] == "databricks-google/gemini-3.8-flash"
+        assert list(overlay["provider"]) == ["databricks-google"]
+        entry = overlay["provider"]["databricks-google"]
+        assert (entry["npm"], entry["options"]["baseURL"]) == (
+            "@ai-sdk/google",
+            f"{WS}/ai-gateway/gemini/v1beta",
+        )
+        assert SERVICE_HEADER.items() <= entry["options"]["headers"].items()
+        assert SERVICE_HEADER.items() <= entry["models"]["gemini-3.8-flash"]["headers"].items()
+
     def test_a_services_models_get_no_databricks_token_limits(self, agent, product, monkeypatch):
         _pin_versions(monkeypatch, agent)
         # Databricks caps GLM's output on its own route; a provider's GLM isn't served there.
@@ -312,7 +335,9 @@ class TestProviderServiceOverlay:
         _pin_versions(monkeypatch, agent)
         activate(SHARED, WSID)
         models = _provider_models(
-            base_urls=dict.fromkeys(("messages", "responses", "chat"), f"{SHARED}/ai-gateway/x")
+            base_urls=dict.fromkeys(
+                ("messages", "responses", "chat", "gemini"), f"{SHARED}/ai-gateway/x"
+            )
         )
 
         overlay, _ = agent.render_overlay("deepseek.v3.2", "tok", {}, {}, provider_models=models)

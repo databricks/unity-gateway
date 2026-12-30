@@ -223,8 +223,9 @@ the rest go through the gateway's Anthropic endpoint, as for Claude Code.
 
 `ug opencode --provider <catalog>.<schema>.<name>`, `ug kilo --provider ...` and
 `ug pi --provider ...` offer only the chat models of an Anthropic, Amazon Bedrock, Bedrock Mantle,
-OpenAI, Azure OpenAI or Microsoft Foundry service. Claude models use Anthropic Messages, GPT models
-OpenAI Responses, and other models, such as DeepSeek or Kimi, Chat Completions. `--model` takes the
+OpenAI, Azure OpenAI, Microsoft Foundry or Gemini Enterprise service. Claude models use Anthropic
+Messages, GPT models OpenAI Responses, a Gemini Enterprise service's models the Gemini API, and
+other models, such as DeepSeek or Kimi, Chat Completions. `--model` takes the
 service's own model id, such as `deepseek.v3.2`. For an Amazon Bedrock or Bedrock Mantle service
 that allows every model, they list both its Claude models and its other models. A service that allows
 every model may serve one it doesn't list; name it with `--model`. Pi has a `--provider` option of its own: ug takes a value

@@ -57,12 +57,10 @@ _API_TYPES = {
     GEMINI: (API_GEMINI_GENERATE_CONTENT,),
 }
 _CHAT_GROUPS = (MESSAGES, RESPONSES, CHAT)
-# The API groups each agent can call. Only Pi calls Gemini generateContent: OpenCode and Kilo keep
-# the groups they always had, so a generateContent model is still skipped for them.
-TOOL_API_GROUPS: dict[str, tuple[str, ...]] = {
-    **dict.fromkeys(("opencode", "kilo"), _CHAT_GROUPS),
-    "pi": (*_CHAT_GROUPS, GEMINI),
-}
+# The API groups each agent can call.
+TOOL_API_GROUPS: dict[str, tuple[str, ...]] = dict.fromkeys(
+    PROVIDER_MODELS_TOOLS, (*_CHAT_GROUPS, GEMINI)
+)
 _O_SERIES_PATTERN = re.compile(r"^o\d")
 # The selector prefix of the providers ug writes, as in `databricks-openai/gpt-5.5`.
 _UG_PROVIDER_PREFIX = re.compile(r"^databricks-[a-z]+/")
@@ -86,7 +84,7 @@ class ProviderModels:
     base_urls: dict[str, str]
     # Every request needs these, or the gateway looks for a Databricks model instead.
     headers: dict[str, str]
-    # Pi's Gemini models on generateContent; empty for every other agent.
+    # The Gemini models called on generateContent.
     gemini: tuple[str, ...] = ()
 
 
@@ -323,7 +321,7 @@ def resolve_provider_models_by_api(
             MESSAGES: build_tool_base_url("claude", workspace),
             RESPONSES: openai_url,
             CHAT: openai_url,
-            # Pi's google-generative-ai provider appends the model's path to this.
+            # Pi's google-generative-ai provider and `@ai-sdk/google` append the model's path.
             GEMINI: build_pi_base_urls(workspace)["gemini"],
         },
         headers={MODEL_PROVIDER_SERVICE_HEADER: service_name},
