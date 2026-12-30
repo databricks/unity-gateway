@@ -1097,6 +1097,21 @@ def test_headers_go_only_to_a_harness_that_sends_them_on_model_requests(launch):
     assert not (binaries / "env.json").exists()
 
 
+def test_only_harnesses_whose_agent_reads_ug_headers_take_them():
+    # A flagged harness that drops the headers sends a swap run to regular staging, which then
+    # passes as if the swap had been tested.
+    agents = ROOT / "src/ucode/agents"
+    for spec in sorted((run.HERE / "harnesses").glob("*.json")):
+        if not json.loads(spec.read_text(encoding="utf-8")).get("forwards_ug_headers"):
+            continue
+        source = (agents / f"{spec.stem}.py").read_text(encoding="utf-8")
+        siblings = re.findall(r"^from \. import (\w+)", source, re.MULTILINE)
+        sources = [source] + [
+            (agents / f"{name}.py").read_text(encoding="utf-8") for name in siblings
+        ]
+        assert any("ug_headers" in text for text in sources), spec.stem
+
+
 @posix_only
 def test_a_harness_that_sends_headers_gets_them_masked(launch, tmp_path):
     code, [row], public, binaries = launch(

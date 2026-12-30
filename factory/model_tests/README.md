@@ -23,7 +23,8 @@ its own workflow, started by hand:
   `UG_HEADERS`, such as a test deployment's routing header. The runner reads them from the event
   file and masks their values in the logs. Results say `"ug_headers": true`, never the values. Only
   a harness whose file sets `forwards_ug_headers` takes them, because the others' model requests
-  would go elsewhere without them and pass for the headers' target. Today that's Codex.
+  would go elsewhere without them and pass for the headers' target. Today those are Codex, OpenCode,
+  Kilo and Copilot.
 
 Then download the results:
 
