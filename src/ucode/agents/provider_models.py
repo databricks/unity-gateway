@@ -31,6 +31,7 @@ from ucode.databricks import (
     EVERY_API_PROVIDER_LISTING_TOOLS,
     GEMINI_ENTERPRISE_PROVIDER_TYPE,
     bare_model_name,
+    build_pi_base_urls,
     build_tool_base_url,
     get_databricks_token,
     is_agent_model,
@@ -324,7 +325,7 @@ def resolve_provider_models_by_api(
             RESPONSES: openai_url,
             CHAT: openai_url,
             # Pi's google-generative-ai provider appends the model's path to this.
-            GEMINI: build_tool_base_url("gemini", workspace) + "/v1beta",
+            GEMINI: build_pi_base_urls(workspace)["gemini"],
         },
         headers={MODEL_PROVIDER_SERVICE_HEADER: service_name},
         gemini=tuple(by_api[GEMINI]),
