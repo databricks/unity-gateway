@@ -428,6 +428,12 @@ class TestProviderServiceSupport:
         assert supports_provider_service("claude", "openai")
         assert supports_provider_service("claude", "azure_openai")
 
+    def test_codex_supports_anthropic(self):
+        assert supports_provider_service("codex", "anthropic")
+
+    def test_codex_supports_gemini_enterprise(self):
+        assert supports_provider_service("codex", "gemini_enterprise")
+
     def test_claude_does_not_support_gemini_enterprise(self):
         assert not supports_provider_service("claude", "gemini_enterprise")
 

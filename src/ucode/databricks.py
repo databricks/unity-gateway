@@ -4024,7 +4024,8 @@ _MULTI_API_PROVIDER_TYPES = (
     "microsoft_foundry",
 )
 GEMINI_ENTERPRISE_PROVIDER_TYPE = "gemini_enterprise"
-# MPS routes preserve each tool's native API; custom providers must expose that same API.
+# MPS routes preserve each tool's native API, apart from the translations in
+# `CODEX_TRANSLATED_TARGET_API_TYPES`; custom providers must expose that same API.
 _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
     "claude": (
         "anthropic",
@@ -4041,6 +4042,8 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
         "microsoft_foundry",
         "amazon_bedrock",
         "bedrock_mantle",
+        "anthropic",
+        GEMINI_ENTERPRISE_PROVIDER_TYPE,
         "custom",
     ),
     "gemini": (GEMINI_ENTERPRISE_PROVIDER_TYPE,),
@@ -4071,6 +4074,12 @@ OPENAI_PROVIDER_TYPE = "openai"
 GITHUB_COPILOT_PROVIDER_TYPE = "github_copilot"
 # Provider types the gateway serves on its Anthropic Messages route.
 ANTHROPIC_API_PROVIDER_TYPES: tuple[str, ...] = (ANTHROPIC_PROVIDER_TYPE, *BEDROCK_PROVIDER_TYPES)
+# The target APIs, per provider type, whose models the gateway serves to Codex on its Responses
+# route by translating each request to that API.
+CODEX_TRANSLATED_TARGET_API_TYPES: dict[str, tuple[str, ...]] = {
+    ANTHROPIC_PROVIDER_TYPE: (API_ANTHROPIC_MESSAGES,),
+    GEMINI_ENTERPRISE_PROVIDER_TYPE: (API_GEMINI_GENERATE_CONTENT,),
+}
 
 
 def is_copilot_seat_relay(service: dict) -> bool:
@@ -4675,6 +4684,9 @@ def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
         if tool == "claude" and service.get("provider_type") in MESSAGES_TRANSLATED_PROVIDER_TYPES:
             # Candidates only: the gateway's Anthropic listing decides which it translates.
             api_types |= {API_OPENAI_RESPONSES, API_OPENAI_CHAT_COMPLETIONS}
+        if tool == "codex":
+            provider_type = service.get("provider_type", "")
+            api_types |= set(CODEX_TRANSLATED_TARGET_API_TYPES.get(provider_type, ()))
         target_api_types = service.get("target_api_types") or {}
         return [target for target in targets if api_types & set(target_api_types.get(target) or ())]
     if tool == "antigravity" and service.get("provider_type") != GEMINI_ENTERPRISE_PROVIDER_TYPE:

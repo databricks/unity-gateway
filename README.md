@@ -241,8 +241,11 @@ Anthropic Messages for Claude or OpenAI Responses for Codex; MPS calls to a cust
 not translate between APIs. Declare those APIs on the service's targets. Custom deployment names
 are preserved and can be selected with `--model`.
 
-For every supported provider, Codex accepts only targets declared with OpenAI Responses
-(`openai/v1/responses`). Restricted services with no compatible targets are hidden from
+For every supported provider, Codex accepts targets declared with OpenAI Responses
+(`openai/v1/responses`). On an Anthropic service, Codex also accepts targets declared with
+Anthropic Messages (`anthropic/v1/messages`), and on a Gemini Enterprise service targets declared
+with the Gemini API (`gemini/v1/generateContent`), because the gateway translates Codex's Responses
+requests to those APIs. Restricted services with no compatible targets are hidden from
 the provider picker and rejected when selected explicitly.
 
 `ug codex --provider <catalog>.<schema>.<name>` on an Amazon Bedrock (runtime) service turns off Codex's
