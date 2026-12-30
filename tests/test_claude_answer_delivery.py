@@ -1538,6 +1538,51 @@ time.sleep(60)
     assert not (tmp_path / output.CAPABILITY_FILE).exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX signals")
+def test_an_ending_signal_reaches_claude_and_ug_dies_of_it(tmp_path):
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps(_lines([_init(), _root_text("held when ended")])), encoding="utf-8")
+    script = """
+import json, os, signal, sys, time
+from pathlib import Path
+def on_term(signum, frame):
+    Path(sys.argv[2]).with_name("ended").touch()
+    os._exit(0)
+signal.signal(signal.SIGTERM, on_term)
+for line in json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")):
+    print(line, flush=True)
+Path(sys.argv[2]).with_name("paused").touch()
+time.sleep(60)
+"""
+    child = [sys.executable, "-c", script, str(plan), str(tmp_path / "gate")]
+    launch = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from ucode import claude_answer_delivery as output, launcher\n"
+        "run = launcher.unwinds_ending_signals(output.run)\n"
+        "args = json.loads(sys.argv[1])\n"
+        "sys.exit(run(args, session_path=Path(sys.argv[2]), stdin_prompt=None))\n"
+    )
+    argv = json.dumps([*child, "--output-format", "stream-json"])
+    ug = subprocess.Popen(
+        [sys.executable, "-c", launch, argv, str(tmp_path / "env.json")],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        assert _wait_until(lambda: (tmp_path / "paused").exists())
+        ug.send_signal(signal.SIGTERM)
+        ug.communicate(timeout=60)
+    finally:
+        if ug.poll() is None:
+            ug.kill()
+            ug.communicate()
+
+    assert ug.returncode == -signal.SIGTERM
+    assert (tmp_path / "ended").exists()
+    assert not (tmp_path / output.CAPABILITY_FILE).exists()
+
+
 def test_large_prompt_with_chatty_child_does_not_deadlock(tmp_path):
     prompt = b"p" * (4 * 1024 * 1024)
     (tmp_path / "prompt").write_bytes(prompt)

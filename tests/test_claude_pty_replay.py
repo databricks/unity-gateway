@@ -1419,3 +1419,40 @@ capture_path.write_text(json.dumps({{"paste": paste.decode()}}))
         assert result == 0
         paste = json.loads(capture.read_text())["paste"]
         assert paste.endswith(f"\x1b[200~{_PASTE_BODY}\x1b[201~")
+
+
+class TestEndingSignal:
+    def test_an_ending_signal_reaches_claude(self, tmp_path, monkeypatch):
+        from ucode import launcher
+
+        socket_path = tmp_path / "first.sock"
+        ended = tmp_path / "ended"
+        fake_claude = tmp_path / "fc.py"
+        # Claude asks for the SIGTERM that ug, its parent, then passes back to it. It ignores
+        # the hangup from ug closing the terminal, which would otherwise end it first.
+        _write_fake_claude(
+            fake_claude,
+            """\
+import signal
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+signal.signal(signal.SIGTERM, lambda *_: (capture_path.touch(), os._exit(0)))
+os.kill(os.getppid(), signal.SIGTERM)
+time.sleep(20)
+""",
+        )
+        # Dying of the signal would end the test run, so ug's death is recorded instead.
+        monkeypatch.setattr(launcher, "exit_like_child", lambda code: sys.exit(f"died {code}"))
+        run = launcher.unwinds_ending_signals(claude_pty.run_claude_pty)
+
+        with pytest.raises(SystemExit, match="died -15"):
+            run(
+                [sys.executable, str(fake_claude), str(socket_path), str(ended)],
+                route_prompt=_route_sonnet,
+                socket_path=socket_path,
+            )
+
+        deadline = time.monotonic() + 10
+        while not ended.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ended.exists()
+        assert not socket_path.exists()

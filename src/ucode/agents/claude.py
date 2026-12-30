@@ -17,12 +17,12 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import NamedTuple, NoReturn
+from typing import NamedTuple
 from urllib.parse import urlparse
 
 from rich.markup import escape
@@ -83,7 +83,7 @@ from ucode.databricks import (
     ug_binary,
 )
 from ucode.env import env_bool
-from ucode.launcher import exec_or_spawn, restore_inherited_summary_setting
+from ucode.launcher import exec_or_spawn, exit_like_child, restore_inherited_summary_setting
 from ucode.managed_config import refresh_managed_config
 from ucode.managed_files import (
     OS,
@@ -4093,19 +4093,25 @@ def _launch_relayed(
         settings_override=settings_override,
         server_side_web_search=server_side_web_search,
     ) as launch:
-        returncode = _spawn_and_wait(launch.argv)
-    raise SystemExit(returncode)
+        returncode = _spawn_and_wait(
+            launch.argv,
+            forwarded_signals=_TERMINATION_SIGNALS,
+            forward_interrupts=_FORWARD_INTERRUPTS,
+        )
+    exit_like_child(returncode)
 
 
 # Sent to ug when its terminal closes or it's asked to stop; Claude must get them instead.
 _TERMINATION_SIGNALS = () if os.name == "nt" else (signal.SIGTERM, signal.SIGHUP)
 # Windows has no process groups to tell a console's Ctrl+C from one sent to ug alone.
 _FORWARD_INTERRUPTS = os.name != "nt"
+# Ctrl+C and Ctrl+\ reach Claude from the terminal itself; ug passes on only the ones that don't.
+_INTERRUPT_SIGNALS = () if os.name == "nt" else (signal.SIGINT, signal.SIGQUIT)
 
 
 def _interrupt_from_terminal() -> bool:
-    """Whether ug's terminal sent Claude this SIGINT too: ug, and so Claude, which shares its
-    process group, is in the terminal's foreground group."""
+    """Whether ug's terminal sent Claude this SIGINT or SIGQUIT too: ug, and so Claude, which
+    shares its process group, is in the terminal's foreground group."""
     try:
         terminal = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY)
     except OSError:  # no controlling terminal
@@ -4116,19 +4122,6 @@ def _interrupt_from_terminal() -> bool:
         return False
     finally:
         os.close(terminal)
-
-
-def _exit_like_claude(returncode: int) -> NoReturn:
-    """Exit with Claude's status, and die of the signal that ended Claude, as an exec'd Claude
-    would have, so callers see the same status."""
-    if returncode < 0 and os.name != "nt":
-        signum = -returncode
-        # SIGKILL and SIGSTOP can't be reset, and end or stop ug as they did Claude anyway.
-        with suppress(OSError, ValueError):
-            signal.signal(signum, signal.SIG_DFL)
-        os.kill(os.getpid(), signum)
-        returncode = 128 + signum  # a signal that doesn't end a process by default
-    raise SystemExit(returncode)
 
 
 def _launch_direct(
@@ -4155,7 +4148,7 @@ def _launch_direct(
             forwarded_signals=_TERMINATION_SIGNALS,
             forward_interrupts=_FORWARD_INTERRUPTS,
         )
-    _exit_like_claude(returncode)
+    exit_like_child(returncode)
 
 
 def _spawn_and_wait(
@@ -4167,8 +4160,8 @@ def _spawn_and_wait(
     """Run Claude as ug's child and return its exit status.
 
     ``forwarded_signals`` go to Claude rather than ending ug, so ug outlives Claude and its
-    cleanup runs. With ``forward_interrupts``, so does a SIGINT, unless the terminal sent Claude
-    the same Ctrl+C."""
+    cleanup runs. With ``forward_interrupts``, so does a SIGINT or SIGQUIT, unless the terminal
+    sent Claude the same Ctrl+C or Ctrl+\\."""
     spawned = []
     pending: list[int] = []
 
@@ -4185,7 +4178,7 @@ def _spawn_and_wait(
             if not _interrupt_from_terminal():
                 forward(signum, frame)
 
-        handlers[signal.SIGINT] = interrupt
+        handlers.update(dict.fromkeys(_INTERRUPT_SIGNALS, interrupt))
     previous = {signum: signal.signal(signum, handler) for signum, handler in handlers.items()}
     try:
         metrics.agent_handoff()

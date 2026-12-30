@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
-from unittest.mock import MagicMock, patch
+import sys
+import threading
+import time
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -184,3 +188,92 @@ class TestSpawnDetached:
             with pytest.raises(OSError, match="bad binary"):
                 launcher.spawn_detached(["/nonexistent/cursor"])
         handoff.assert_not_called()
+
+
+class TestExitLikeChild:
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX signal deaths")
+    @pytest.mark.parametrize("signum", ["SIGTERM", "SIGKILL"])
+    def test_ug_dies_of_the_signal_that_ended_the_child(self, signum):
+        # SIGKILL, as from the OOM killer, can't have its handler reset.
+        number = int(getattr(signal, signum))
+        child = f"from ucode import launcher\nlauncher.exit_like_child(-{number})\n"
+
+        result = subprocess.run([sys.executable, "-c", child], timeout=60, check=False)
+
+        assert result.returncode == -number
+
+    def test_ug_exits_with_the_childs_status(self):
+        with pytest.raises(SystemExit) as exit_info:
+            launcher.exit_like_child(3)
+
+        assert exit_info.value.code == 3
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX ending signals")
+class TestUnwindsEndingSignals:
+    @pytest.mark.parametrize("signum", ["SIGTERM", "SIGHUP", "SIGQUIT"])
+    def test_cleanup_runs_before_ug_dies_of_the_signal(self, tmp_path, signum):
+        # The directory stands in for a launch's settings, which hold header values.
+        child = (
+            "import os, signal, sys, tempfile, time\n"
+            "from ucode import launcher\n"
+            "@launcher.unwinds_ending_signals\n"
+            "def launch():\n"
+            "    with tempfile.TemporaryDirectory(dir=sys.argv[1]) as directory:\n"
+            "        print(directory, flush=True)\n"
+            f"        os.kill(os.getpid(), signal.{signum})\n"
+            "        time.sleep(20)\n"
+            "launch()\n"
+        )
+
+        parent = tmp_path / "launches"
+        parent.mkdir()
+
+        result = subprocess.run(
+            [sys.executable, "-c", child, str(parent)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
+        assert result.returncode == -int(getattr(signal, signum))
+        assert result.stdout.strip()
+        assert not list(parent.iterdir())
+
+    def test_a_second_signal_does_not_cut_the_cleanup_short(self, monkeypatch):
+        cleaned = []
+        monkeypatch.setattr(launcher, "exit_like_child", Mock(side_effect=SystemExit("died")))
+
+        @launcher.unwinds_ending_signals
+        def launch():
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(5)
+            finally:
+                os.kill(os.getpid(), signal.SIGHUP)
+                cleaned.append(True)
+
+        before = signal.getsignal(signal.SIGTERM)
+        with pytest.raises(SystemExit):
+            launch()
+
+        assert cleaned == [True]
+        launcher.exit_like_child.assert_called_once_with(-signal.SIGTERM)
+        assert signal.getsignal(signal.SIGTERM) is before
+
+    def test_a_launch_that_ends_normally_keeps_its_result(self):
+        before = signal.getsignal(signal.SIGHUP)
+
+        assert launcher.unwinds_ending_signals(lambda: 3)() == 3
+        assert signal.getsignal(signal.SIGHUP) is before
+
+    def test_outside_the_main_thread_it_installs_nothing(self):
+        results = []
+        thread = threading.Thread(
+            target=lambda: results.append(launcher.unwinds_ending_signals(lambda: 4)())
+        )
+        thread.start()
+        thread.join()
+
+        assert results == [4]

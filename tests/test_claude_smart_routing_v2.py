@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import signal
 import socket
 import sys
 import threading
@@ -30,6 +31,7 @@ from ucode import (
     custom_oauth,
     databricks,
     gateway_proxy,
+    launcher,
     metrics,
     workspace,
 )
@@ -1445,6 +1447,55 @@ class TestV2Launch:
             assert observed["mode"] == 0o600
         output = capsys.readouterr()
         assert secret not in output.out and secret not in output.err
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ending signals")
+    @pytest.mark.parametrize("signum", ["SIGTERM", "SIGHUP", "SIGQUIT"])
+    def test_an_ending_signal_reaches_claude_and_deletes_private_settings(
+        self, tmp_path, monkeypatch, signum
+    ):
+        number = int(getattr(signal, signum))
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
+        monkeypatch.setattr(v2.config_io, "_dry_run", True)
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        monkeypatch.setattr(
+            v2,
+            "model_picker_catalog",
+            lambda **_kw: AnthropicModelCatalog(
+                model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
+            ),
+        )
+        monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")
+        monkeypatch.setattr(v2, "_write_routed_claude_plugin", lambda _path: None)
+        # Dying of the signal would end the test run, so ug's death is recorded instead.
+        monkeypatch.setattr(launcher, "exit_like_child", Mock(side_effect=SystemExit("died")))
+        observed = {}
+
+        def popen(argv, **_kwargs):
+            observed["path"] = Path(argv[argv.index("--settings") + 1])
+            # The signal arrives while ug waits; Claude then dies of the one ug passes on.
+            waits = iter([lambda: os.kill(os.getpid(), number), lambda: -number])
+            observed["proc"] = Mock(wait=lambda: next(waits)())
+            return observed["proc"]
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", popen)
+        settings = {"env": {"ANTHROPIC_CUSTOM_HEADERS": "X-Launch: private"}}
+        with pytest.raises(SystemExit):
+            v2.launch_claude(
+                {"workspace": "https://example.com"},
+                [],
+                binary="claude",
+                user_settings_path=tmp_path / "user.json",
+                launch_model=None,
+                compose_settings=lambda args: (settings, list(args)),
+                launch_model_args=claude._launch_model_args,
+                model_name=claude._maybe_add_1m_suffix,
+                private_settings=True,
+            )
+
+        observed["proc"].send_signal.assert_called_once_with(number)
+        assert not observed["path"].parent.exists()
+        launcher.exit_like_child.assert_called_once_with(-number)
 
     @pytest.mark.parametrize("setup_failure", [False, True])
     def test_relayed_routing_failure_cleans_proxy_and_preserves_subscription_fallback(

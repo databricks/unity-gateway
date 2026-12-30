@@ -6783,34 +6783,46 @@ class TestLaunchUgHeaders:
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group interrupts")
     @pytest.mark.parametrize(
-        ("forward_interrupts", "from_terminal", "resent"),
-        [(True, True, 0), (True, False, 1), (False, False, 1)],
-        ids=["terminal-ctrl-c", "sent-to-ug-alone", "relayed"],
+        ("signum", "forward_interrupts", "from_terminal", "resent"),
+        [
+            ("SIGINT", True, True, 0),
+            ("SIGINT", True, False, 1),
+            ("SIGINT", False, False, 1),
+            ("SIGQUIT", True, True, 0),
+            ("SIGQUIT", True, False, 1),
+        ],
+        ids=[
+            "terminal-ctrl-c",
+            "sigint-to-ug-alone",
+            "not-forwarded",
+            "terminal-ctrl-backslash",
+            "sigquit-to-ug-alone",
+        ],
     )
     def test_an_interrupt_reaches_spawned_claude_once(
-        self, monkeypatch, forward_interrupts, from_terminal, resent
+        self, monkeypatch, forward_interrupts, from_terminal, resent, signum
     ):
         # The child stands in for whoever interrupts ug and counts what ug sends on; a
-        # terminal's Ctrl+C would have reached it directly.
+        # terminal's Ctrl+C or Ctrl+\\ would have reached it directly.
         monkeypatch.setattr(claude, "_interrupt_from_terminal", lambda: from_terminal)
         child = (
             "import os, signal, sys, time\n"
             "received = []\n"
-            "signal.signal(signal.SIGINT, lambda *_: received.append(1))\n"
-            "os.kill(os.getppid(), signal.SIGINT)\n"
+            f"signal.signal(signal.{signum}, lambda *_: received.append(1))\n"
+            f"os.kill(os.getppid(), signal.{signum})\n"
             "deadline = time.monotonic() + 2\n"
             "while time.monotonic() < deadline:\n"
             "    time.sleep(0.05)\n"
             "sys.exit(len(received))\n"
         )
-        before = signal.getsignal(signal.SIGINT)
+        before = signal.getsignal(getattr(signal, signum))
 
         returncode = claude._spawn_and_wait(
             [sys.executable, "-c", child], forward_interrupts=forward_interrupts
         )
 
         assert returncode == resent
-        assert signal.getsignal(signal.SIGINT) is before
+        assert signal.getsignal(getattr(signal, signum)) is before
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX controlling terminals")
     @pytest.mark.parametrize("with_terminal", [True, False], ids=["foreground", "no-terminal"])
@@ -6847,22 +6859,23 @@ class TestLaunchUgHeaders:
 
         assert result.stdout.strip() == str(with_terminal)
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX signal deaths")
-    @pytest.mark.parametrize("signum", ["SIGTERM", "SIGKILL"])
-    def test_ug_dies_of_the_signal_that_ended_claude(self, signum):
-        # SIGKILL, as from the OOM killer, can't have its handler reset.
-        number = int(getattr(signal, signum))
-        child = f"from ucode.agents import claude\nclaude._exit_like_claude(-{number})\n"
+    def test_a_relayed_launch_passes_on_the_signals_a_direct_one_does(self, monkeypatch):
+        # Its settings hold OAuth, so ug must outlive Claude to delete them.
+        calls = []
+        monkeypatch.setattr(
+            claude, "_spawn_and_wait", lambda argv, **kwargs: calls.append(kwargs) or 5
+        )
 
-        result = subprocess.run([sys.executable, "-c", child], timeout=60, check=False)
-
-        assert result.returncode == -number
-
-    def test_ug_exits_with_claudes_status(self):
         with pytest.raises(SystemExit) as exit_info:
-            claude._exit_like_claude(3)
+            claude._launch_relayed({}, "claude", ["-p", "hi"])
 
-        assert exit_info.value.code == 3
+        assert exit_info.value.code == 5
+        assert calls == [
+            {
+                "forwarded_signals": claude._TERMINATION_SIGNALS,
+                "forward_interrupts": claude._FORWARD_INTERRUPTS,
+            }
+        ]
 
     def test_a_current_header_mod_sends_them_so_the_launch_still_execs(self, monkeypatch):
         monkeypatch.setenv("UG_HEADERS", "X-Trace: by-mod")

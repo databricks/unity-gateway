@@ -17,6 +17,7 @@ from typing import IO, Any
 
 from ucode import metrics
 from ucode.config_io import atomic_write_json
+from ucode.launcher import EndingSignal
 from ucode.os_compatibility import subprocess_cross_os
 
 CAPABILITY_FILE = "claude-answer-delivery"
@@ -805,14 +806,17 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
                     emitted = _relay_live(proc, stdin_prompt, captured)
                 else:
                     proc.communicate(input=stdin_prompt)
-            except KeyboardInterrupt:
-                proc.send_signal(signal.SIGINT)
+            except (KeyboardInterrupt, EndingSignal) as stopped:
+                ended = isinstance(stopped, EndingSignal)
+                proc.send_signal(stopped.signum if ended else signal.SIGINT)
                 if live and proc.stdout is not None and not proc.stdout.closed:
                     # Discard shutdown output: a child writing during cleanup must not block
                     # on a full pipe, and closing the pipe would turn its writes into EPIPE.
                     while proc.stdout.read(65536):
                         pass
                 proc.wait()
+                if ended:
+                    raise
                 return _exit_status(proc.returncode) or 130
             if not buffered:
                 return _exit_status(proc.returncode)

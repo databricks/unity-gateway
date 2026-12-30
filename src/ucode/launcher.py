@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import signal
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
-from typing import Any
+from contextlib import contextmanager, suppress
+from typing import Any, NoReturn
 
 from ucode import metrics
 from ucode.constants import CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL
@@ -55,6 +57,65 @@ def restore_inherited_summary_setting(
         else:
             target[CLAUDE_SUMMARIES_FLAG] = inherited
         target[CLAUDE_SUMMARIES_ORIGINAL] = marker
+
+
+# Sent to ug when its terminal closes, when it's asked to stop, or on Ctrl+\ (SIGQUIT).
+ENDING_SIGNALS = () if os.name == "nt" else (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+
+
+class EndingSignal(BaseException):
+    """One of ``ENDING_SIGNALS`` reached ug while :func:`unwinds_ending_signals` ran a launch.
+
+    A launch holding Claude's process catches it to pass the signal on, then re-raises it."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(signum)
+        self.signum = signum
+
+
+def exit_like_child(returncode: int) -> NoReturn:
+    """Exit with a child's status, and die of the signal that ended it, as an exec'd child
+    would have, so callers see the same status."""
+    if returncode < 0 and os.name != "nt":
+        signum = -returncode
+        # SIGKILL and SIGSTOP can't be reset, and end or stop ug as they did the child anyway.
+        with suppress(OSError, ValueError):
+            signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+        returncode = 128 + signum  # a signal that doesn't end a process by default
+    raise SystemExit(returncode)
+
+
+def unwinds_ending_signals[**Params, Result](
+    function: Callable[Params, Result],
+) -> Callable[Params, Result]:
+    """Run ``function`` so an ending signal unwinds it, and its cleanup, such as deleting a
+    launch's settings, runs before ug dies of the signal."""
+
+    @functools.wraps(function)
+    def run(*args: Params.args, **kwargs: Params.kwargs) -> Result:
+        if not ENDING_SIGNALS or threading.current_thread() is not threading.main_thread():
+            return function(*args, **kwargs)
+        ended: list[int] = []
+
+        def unwind(signum: int, _frame: object) -> None:
+            # A second signal mustn't cut short the cleanup the first one started.
+            if not ended:
+                ended.append(signum)
+                raise EndingSignal(signum)
+
+        previous = {signum: signal.signal(signum, unwind) for signum in ENDING_SIGNALS}
+        try:
+            return function(*args, **kwargs)
+        except EndingSignal:
+            pass
+        finally:
+            for signum, handler in previous.items():
+                # None: a handler set outside Python, which can't be restored from here.
+                signal.signal(signum, signal.SIG_DFL if handler is None else handler)
+        exit_like_child(-ended[0])
+
+    return run
 
 
 def exec_or_spawn(argv: list[str]) -> None:

@@ -75,7 +75,12 @@ from ucode.databricks import (
     list_anthropic_models,
     maybe_add_gpt_1m_suffix,
 )
-from ucode.launcher import exec_or_spawn, restore_inherited_summary_setting
+from ucode.launcher import (
+    EndingSignal,
+    exec_or_spawn,
+    restore_inherited_summary_setting,
+    unwinds_ending_signals,
+)
 from ucode.managed_files import published_agent_config_used
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import (
@@ -1995,6 +2000,8 @@ class _ClaudeModelSettingGuard:
                 self._lock = None
 
 
+# Outermost, so every other cleanup runs before ug dies of the signal.
+@unwinds_ending_signals
 @restore_inherited_summary_setting(
     retain=lambda: progress_summary_revision_enabled(selected_version())
 )
@@ -2501,6 +2508,10 @@ def launch_claude(
                 except KeyboardInterrupt:
                     proc.send_signal(signal.SIGINT)
                     returncode = proc.wait()
+                except EndingSignal as ended:
+                    proc.send_signal(ended.signum)
+                    proc.wait()
+                    raise
     finally:
         try:
             model_setting.restore()
