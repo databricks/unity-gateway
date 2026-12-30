@@ -650,9 +650,11 @@ export async function sessionRoutingEnabled(io: {
 }): Promise<boolean | undefined> {
   let controls
   try { controls = await io.controls() } catch { return undefined }
+  const environment = { ...await io.environment(), ...controls }
+  // Match session_env.py:464-485: validate the effective environment after controls are applied.
   const recognized = (value: string | undefined) => value === undefined || value === '0' || value === '1'
-  if (!recognized(controls[SMART_ROUTING_KEY]) || !recognized(controls[SUBAGENT_ONLY_KEY])) return undefined
-  return isRoutingEnabled({ ...await io.environment(), ...controls })
+  if (!recognized(environment[SMART_ROUTING_KEY]) || !recognized(environment[SUBAGENT_ONLY_KEY])) return undefined
+  return isRoutingEnabled(environment)
 }
 
 // Refusals are honored as the hook sent them. The hook is the only source of a gated refusal, and
@@ -961,7 +963,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         const holds = await cutoffHolds($, budgetStart)
         if (holds && !(guarded && cutoffPassed)) {
           records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
-        }
+        } else if (guarded) $.ui.log(FALLBACK_LOG)
       }
     }
     try { $.ui.invalidate('ui.render') } catch (error) { if (!guarded) throw error }

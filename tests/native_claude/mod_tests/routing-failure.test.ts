@@ -79,15 +79,6 @@ test('a guarded pick shows no model until its brief is read', async () => {
   expect(await description()).toContain('sonnet');
 });
 
-// A warning alone is the hook's fallback; only the hook's marked gated denial denies a guarded spawn.
-test('the fail-closed revision keeps the fallback and router warning', async () => {
-  const logs: string[] = [], warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
-  const engine = { ...baseEngine(), process: { run: async () => ({ exitCode: 0, stdout: '', stderr: warning }) },
-    ui: { invalidate() {}, log: (text: string) => logs.push(text) } };
-  const result = await toolHook()(engine, { tool: 'Agent', tool_use_id: 'warned', prompt: 'inspect' }, async () => ({ result: 'launched' }));
-  expect(result).toEqual({ result: 'launched' });
-  expect(logs.some(text => text.includes(warning))).toBe(true);
-});
 test('a refusal without a tool_use_id is denied without the fallback log', async () => {
   const logs: string[] = [];
   const engine = { ...baseEngine(),
@@ -188,17 +179,21 @@ for (const path of ['tool', 'stream'] as const) for (const state of ['off', 'on'
     expect(logs.some(text => text.includes(state === 'on' || state === 'missing' ? routingModule.DENIED_LOG : routingModule.FALLBACK_LOG))).toBe(true);
   });
 }
-for (const inherited of ['', 'true']) test(`inherited V2 ${JSON.stringify(inherited)} does not mask a valid session ON`, async () => {
+for (const inherited of ['', 'true']) test(`inherited V2 ${JSON.stringify(inherited)} leaves the gate unknown`, async () => {
+  let guarded: unknown;
   const engine = { ...baseEngine(),
     env: { get: async (name: string) => name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json'
       : name === 'ENABLE_SMART_ROUTING_V2' ? inherited : undefined },
     fs: { read: async () => JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' }), exists: async () => true },
-    process: { run: async (_command: unknown, init: { stdin: string }) => ({ exitCode: 0,
-      stdout: JSON.parse(init.stdin)._guarded ? JSON.stringify({ deny: incident.router_reason, fail_closed: true }) : '', stderr: '' }) },
+    process: { run: async (_command: unknown, init: { stdin: string }) => {
+      guarded = JSON.parse(init.stdin)._guarded;
+      return { exitCode: 0, stdout: '', stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' };
+    } },
   };
-  expect(await routingModule.routeIo(engine, registerModule.readSessionControls).sessionRoutingEnabled()).toBe(true);
+  expect(await routingModule.routeIo(engine, registerModule.readSessionControls).sessionRoutingEnabled()).toBeUndefined();
   expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: `inherited-${inherited}`, prompt: 'inspect' }, async () => ({ result: 'launched' })))
-    .toEqual({ deny: incident.router_reason });
+    .toEqual({ result: 'launched' });
+  expect(guarded).toBe(false);
 });
 
 test('native launch honors session-file OFF while environment stays on', {
@@ -302,17 +297,22 @@ test('an unmarked reviewer refusal is kept when the controls are unreadable', as
     async () => ({ result: 'launched' }))).toEqual({ deny: incident.reviewer_reason });
 });
 
-test('a stripped gated deny takes the fallback main takes', async () => {
-  const run = async (revision: string, stdout: string) => {
-    const logs: string[] = [];
-    const engine = { ...lockedEngine(async () => ({ exitCode: 0, stdout, stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model' })),
+test('an empty reply and a stripped gated deny take main fallback', async () => {
+  const warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
+  const run = async (revision: string, stdout: string, locked = true) => {
+    const logs: string[] = [], reply = async () => ({ exitCode: 0, stdout, stderr: warning });
+    const engine = { ...(locked ? lockedEngine(reply) : { ...baseEngine(), process: { run: reply } }),
       ui: { invalidate() {}, log: (text: string) => logs.push(text) } };
     const result = await toolHook(revision)(engine, { tool: 'Agent', tool_use_id: `strip-${revision}`, prompt: 'inspect' }, async () => ({ result: 'launched' }));
     return { result, logs };
   };
+  const main = await run('', '');
   const gated = await run(routingModule.FAIL_CLOSED_REVISION, JSON.stringify({ deny: incident.router_reason, fail_closed: true }));
-  expect(gated).toEqual(await run('', ''));
-  expect(gated.logs.some(text => text.includes(routingModule.FALLBACK_LOG))).toBe(false);
+  expect(gated).toEqual(main);
+  expect(await run(routingModule.FAIL_CLOSED_REVISION, '', false)).toEqual(main);
+  expect(main.result).toEqual({ result: 'launched' });
+  expect(main.logs.some(text => text.includes(warning))).toBe(true);
+  expect(main.logs.some(text => text.includes(routingModule.FALLBACK_LOG) || text.includes(routingModule.DENIED_LOG))).toBe(false);
 });
 
 for (const path of ['tool', 'stream'] as const) for (const state of ['launch_missing', 'unresolvable', 'invalid_flag', 'stalled'] as const) {
@@ -460,6 +460,21 @@ test('a stalled brief read for an unmarked guarded pick releases the spawn', asy
   expect(logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(false);
 });
 
+test('an unmarked guarded pick logs fallback when the cutoff passes after the brief read', async () => {
+  let fire = () => {}, readTask = false;
+  const logs: string[] = [];
+  const engine = { ...baseEngine(),
+    fs: { read: async (path: string) => { if (path.includes('orchestrator-task-')) { readTask = true; return 'inspect'; } return '{}'; }, exists: async () => true },
+    process: { run: async () => ({ ...PICK, stdout: JSON.stringify({ model: 'sonnet', rationale: '', prompt: 'brief' }) }) },
+    clock: { now: () => { if (readTask) { readTask = false; fire(); } return 0; }, every: () => ({ cancel() {} }), after: (ms: number, tick: () => void) => { if (ms === routingModule.SPAWN_ROUTE_BUDGET_MS) fire = tick; return { cancel() {} }; } },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+  };
+  expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'after-brief-cutoff', prompt: 'inspect' }, async () => ({ result: 'launched' })))
+    .toEqual({ result: 'launched' });
+  expect(logs.some(text => text.includes(routingModule.FALLBACK_LOG))).toBe(true);
+  expect(logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(false);
+});
+
 test('an unmarked late pick falls back when Python could not verify the revision', async () => {
   let now = 0;
   const engine = { ...baseEngine(),
@@ -480,26 +495,6 @@ test('a verified mod whose hook answers empty keeps the spawn: the hook never ro
   expect(await toolHook()(engine, { tool: 'Agent', tool_use_id: 'verified-off', prompt: 'inspect' }, async () => ({ result: 'launched' })))
     .toEqual({ result: 'launched' });
   expect(logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(false);
-});
-
-// Runs one guarded or unguarded tool spawn through the native mod with the same hook output.
-async function spawnOutcome(revision: string, stdout: string, stderr: string, id: string) {
-  const logs: string[] = [];
-  const engine = { ...baseEngine(),
-    process: { run: async () => ({ exitCode: 0, stdout, stderr }) },
-    ui: { invalidate() {}, log: (text: string) => logs.push(text) } };
-  const result = await toolHook(revision)(engine, { tool: 'Agent', tool_use_id: id, prompt: 'inspect' }, async () => ({ result: 'launched' }));
-  return { result, logs };
-}
-
-// The hook's Python output for a verified spawn whose record is missing, empty or unreadable: main's fallback.
-test('a verdict the hook rejected for an unknown revision record takes main fallback natively', async () => {
-  const warning = 'Smart Router could not route subagent: router returned HTTP 503; using the original model';
-  const guarded = await spawnOutcome(routingModule.FAIL_CLOSED_REVISION, '', warning, 'unknown-record');
-  const main = await spawnOutcome('', '', warning, 'unknown-record-main');
-  expect(guarded.result).toEqual(main.result);
-  expect(guarded.logs).toEqual(main.logs);
-  expect(guarded.logs.some(text => text.includes(routingModule.DENIED_LOG))).toBe(false);
 });
 
 test('a stalled guarded hook at the cutoff denies the spawn', async () => {
