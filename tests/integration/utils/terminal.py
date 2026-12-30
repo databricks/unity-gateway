@@ -347,6 +347,9 @@ class TerminalProcess:
             / ("claude-v2-pty.log" if self.agent == "claude" else "codex-v2-interposer.log")
         )
         route_validations = []
+        # A spawn the price gate declined leaves only its "(declined)" pick here; keep the
+        # picked model so a CI failure shows what the gate compared against the session.
+        routing_decisions = []
         validation_dir = self.session.home / ".ucode/smart-router/sessions"
         for path in sorted(validation_dir.glob("*.jsonl")):
             try:
@@ -355,7 +358,27 @@ class TerminalProcess:
                 route_validations.append({"read_error": type(error).__name__})
                 continue
             for record in records:
-                if record.get("type") == "route_validation":
+                if record.get("type") == "decision":
+                    routing_decisions.append(
+                        {
+                            key: record[key]
+                            for key in (
+                                "decision_id",
+                                "at",
+                                "harness",
+                                "kind",
+                                "tool_use_id",
+                                "selected_model",
+                                "requested_model",
+                                "unselected",
+                                "router_name",
+                                "routing_ms",
+                            )
+                            if key in record
+                        }
+                        | {"rationale": str(record.get("rationale") or "")[:200]}
+                    )
+                elif record.get("type") == "route_validation":
                     route_validations.append(
                         {
                             key: record[key]
@@ -433,6 +456,7 @@ class TerminalProcess:
                 "normal_exit_observed": self.ended and self.child.exitstatus == 0,
                 "routing_log": routing_log.read_text() if routing_log.is_file() else None,
                 "route_validations": route_validations,
+                "routing_decisions": routing_decisions,
                 "mcp_transport_diagnostics": mcp_diagnostics,
                 "proxy_diagnostics": self.proxy_diagnostics.read_text(encoding="utf-8")
                 if self.proxy_diagnostics.is_file()
