@@ -34,8 +34,17 @@ runs:
         node-version: ${{ inputs.node-version }}
         cache: ${{ inputs.node-cache }}
         cache-dependency-path: ${{ inputs.node-cache-dependency-path }}
+    - name: Locate the uv transport observer
+      if: ${{ inputs.uv == 'true' }}
+      id: uv-diagnostics
+      shell: bash
+      run: printf 'path=%s/uv-network-diagnostics.cjs\n' "$GITHUB_ACTION_PATH" >> "$GITHUB_OUTPUT"
+    # On upgrades, recheck the manifest path observed by uv-network-diagnostics.cjs.
     - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
       if: ${{ inputs.uv == 'true' }}
+      env:
+        # Post hooks lack composite step outputs and do not fetch the manifest.
+        NODE_OPTIONS: ${{ env.NODE_OPTIONS }} ${{ steps.uv-diagnostics.outputs.path && format('--require={0}', toJSON(steps.uv-diagnostics.outputs.path)) || '' }}
       with:
         version: ${{ inputs.uv-version }}
         enable-cache: ${{ inputs.uv-enable-cache }}
