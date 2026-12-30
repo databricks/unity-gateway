@@ -22,7 +22,9 @@ its own workflow, started by hand:
 - `ug_headers`: extra `Name: value` request headers, one per line, that ug and the agent send as
   `UG_HEADERS`, such as a test deployment's routing header. Staging runs only; a prod run with them
   stops with a setup error. The runner reads them from the event file and masks their values in the
-  logs, but anyone who can read the repo can see dispatch inputs, so never put a credential there. Results say `"ug_headers": true`, never the values. Only
+  logs, but the values are public: anyone who can read the repo can see dispatch inputs. So name only
+  a short-lived test deployment with a neutral id, set up for that run and removed after it, and
+  never a credential. Test anything that must stay private from a local run instead. Results say `"ug_headers": true`, never the values. Only
   a harness whose file sets `forwards_ug_headers` takes them, because the others' model requests
   would go elsewhere without them and pass for the headers' target. Only those harnesses' workflows
   offer the input. Today they are Codex, OpenCode, Kilo and Copilot.

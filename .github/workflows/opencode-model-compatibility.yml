@@ -37,7 +37,7 @@ on:
           - prod
           - staging
       ug_headers:
-        description: "Staging only. Extra `Name: value` request headers for ug's and the agent's requests, one per line. Never a credential: anyone who can read the repo sees dispatch inputs in the run's event"
+        description: "Staging only, and public: anyone who can read the repo sees this value in the run's event. Extra `Name: value` request headers for ug's and the agent's requests, one per line. Name only a short-lived test deployment with a neutral id; never a credential"
         default: ''
 
 permissions:
