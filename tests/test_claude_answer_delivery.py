@@ -152,7 +152,6 @@ def test_rejects_unowned_failed_and_stale_selections(index, field, value):
         '{"answer_parts":',
         '{"use_agent_answer":"a","use_agent_answer":"b"}',
         '{"answer_parts":[{"use_agent_answer":"a","extra":1}]}',
-        '{"answer_parts":["only literal text"]}',
         _SELECTION + "\n" + _SELECTION,
     ],
 )
@@ -955,6 +954,55 @@ def test_rejected_selection_records_ug_cli_error(tmp_path, capfd, metrics_record
     _, labels = errors[0]
     assert labels["operation"] == metrics.CLAUDE_ANSWER_DELIVERY_OPERATION
     assert labels["phase"] == "agent_session" and labels["error_code"] == "operation_failed"
+
+
+@pytest.mark.parametrize(
+    ("parts", "expected"),
+    [
+        (["First line.\n", "Second line."], "First line.\nSecond line."),
+        (["only literal text"], "only literal text"),
+        (["  ", "only literal text", " \n"], "  only literal text \n"),
+    ],
+    ids=["joined", "single-literal", "boundary-whitespace"],
+)
+def test_literal_only_answer_parts_deliver_the_root_answer(tmp_path, capfd, parts, expected):
+    final = json.dumps({"answer_parts": parts})
+    source = tmp_path / "source.jsonl"
+    source.write_text(_stdout(_transcript([], final)), encoding="utf-8")
+    rc = output.run(
+        [
+            sys.executable,
+            "-c",
+            f"import sys; sys.stdout.write(open({str(source)!r}).read())",
+            "--output-format",
+            "json",
+        ],
+        session_path=tmp_path / "env.json",
+        stdin_prompt=None,
+    )
+    result = json.loads(capfd.readouterr().out)
+    assert result["result"] == expected, result.get("errors")
+    assert not result.get("is_error") and rc == 0
+
+
+@pytest.mark.parametrize("parts", [[], ["  ", "\n"]], ids=["empty", "whitespace"])
+def test_answer_parts_without_visible_text_are_rejected(tmp_path, capfd, parts):
+    final = json.dumps({"answer_parts": parts})
+    source = tmp_path / "source.jsonl"
+    source.write_text(_stdout(_transcript([], final)), encoding="utf-8")
+    rc = output.run(
+        [
+            sys.executable,
+            "-c",
+            f"import sys; sys.stdout.write(open({str(source)!r}).read())",
+            "--output-format",
+            "json",
+        ],
+        session_path=tmp_path / "env.json",
+        stdin_prompt=None,
+    )
+    result = json.loads(capfd.readouterr().out)
+    assert result["is_error"] and result["result"] == "" and rc == 1
 
 
 def test_parse_failure_records_ug_cli_error_when_claude_exits_zero(
