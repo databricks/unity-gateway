@@ -1711,9 +1711,13 @@ class TestListModelProviderServices:
             db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
         names, _ = db_mod.list_tool_provider_services("codex", WS, "token")
-        # The gateway translates Codex's Responses for an API-key Anthropic service; a relayed
-        # Claude subscription stays Claude Code's.
-        assert names == ["main.schema1.anthropic-svc", "main.schema1.openai-svc"]
+        # The gateway translates Codex's Responses for an API-key Anthropic service and for
+        # Bedrock's Claude targets; a relayed Claude subscription stays Claude Code's.
+        assert names == [
+            "main.schema1.anthropic-svc",
+            "main.schema1.openai-svc",
+            "main.schema2.bedrock-svc",
+        ]
 
 
 class TestCodexDiscoveryOfTranslatedServices:
@@ -2360,8 +2364,6 @@ class TestResolveProviderService:
             "openai",
             "azure_openai",
             "microsoft_foundry",
-            "amazon_bedrock",
-            "bedrock_mantle",
             "custom",
         ],
     )
@@ -2405,6 +2407,42 @@ class TestResolveProviderService:
                 "Model provider service 'main.test.models' exposes no compatible models for codex — "
                 "add compatible targets, enable allow_all_targets, or pick a different service."
             )
+
+    @pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
+    @pytest.mark.parametrize(
+        ("api_types", "usable"),
+        [
+            (None, False),
+            ([], False),
+            (["anthropic/v1/messages"], True),
+            (["openai/v1/chat/completions"], True),
+            (["openai/v1/embeddings"], False),
+            (["openai/v1/responses"], True),
+        ],
+    )
+    def test_codex_takes_bedrock_targets_the_gateway_translates(
+        self, monkeypatch, provider_type, api_types, usable
+    ):
+        target = {"model": "team-coding"}
+        if api_types is not None:
+            target["native_api_types"] = api_types
+        payload = {
+            "model_provider_services": [
+                {
+                    "name": "model-provider-services/main.test.models",
+                    "config": {"provider_type": provider_type, "targets": [target]},
+                }
+            ]
+        }
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda *a, **kw: (payload, None))
+
+        names, reason = db_mod.list_tool_provider_services("codex", WS, "token")
+        service, error = db_mod.resolve_provider_service("codex", "main.test.models", WS, "token")
+
+        assert reason is None
+        assert names == (["main.test.models"] if usable else [])
+        assert (error is None) == usable
+        assert (service is not None) == usable
 
     def test_not_found_lists_usable(self, monkeypatch):
         self._patch(monkeypatch)
@@ -2733,7 +2771,7 @@ def test_claude_provider_targets_use_messages_metadata_not_names(provider_type):
 
 @pytest.mark.parametrize(
     "provider_type",
-    ["openai", "azure_openai", "microsoft_foundry", "amazon_bedrock", "bedrock_mantle", "custom"],
+    ["openai", "azure_openai", "microsoft_foundry", "custom"],
 )
 def test_codex_provider_targets_use_responses_metadata_not_names(provider_type):
     service = {
@@ -2815,6 +2853,25 @@ def test_codex_offers_a_gemini_enterprise_service_only_when_the_listing_serves_i
     names, _ = db_mod.list_tool_provider_services("codex", WS, "token")
 
     assert names == expected
+
+
+@pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
+def test_codex_takes_a_bedrock_services_messages_and_chat_targets(provider_type):
+    service = {
+        "provider_type": provider_type,
+        "targets": ["us.anthropic.claude-sonnet-4-6", "moonshotai.kimi-k2.5", "amazon.titan-embed"],
+        "target_api_types": {
+            "us.anthropic.claude-sonnet-4-6": ("anthropic/v1/messages",),
+            "moonshotai.kimi-k2.5": ("openai/v1/chat/completions",),
+            "amazon.titan-embed": ("openai/v1/embeddings",),
+        },
+    }
+
+    assert db_mod.provider_targets_for_tool("codex", service) == [
+        "us.anthropic.claude-sonnet-4-6",
+        "moonshotai.kimi-k2.5",
+    ]
+    assert db_mod.service_usable_for_tool("codex", service)
 
 
 class TestServiceUsableForTool:
