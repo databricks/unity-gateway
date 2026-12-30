@@ -295,6 +295,7 @@ function Measure-CoworkPackageQuery {
     try { $result.appxServiceStatus = (Get-Service -Name AppXSvc -ErrorAction Stop).Status.ToString() }
     catch { $result.appxServiceStatus = 'unavailable' }
     $query = @'
+$ErrorActionPreference = 'Stop'
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $count = @(Get-AppxPackage -Name Claude).Count
 "queryMs=$($clock.ElapsedMilliseconds)"
@@ -309,7 +310,9 @@ $count = @(Get-AppxPackage -Name Claude).Count
             -RedirectStandardOutput $output -NoNewWindow -PassThru
         $null = $process.Handle  # cache the handle so ExitCode is readable after WaitForExit
         $result.timedOut = -not $process.WaitForExit($TimeoutSeconds * 1000)
-        if ($result.timedOut) { $process.Kill() } else { $result.exitCode = $process.ExitCode }
+        if ($result.timedOut) {
+            try { $process.Kill(); $null = $process.WaitForExit(5000) } catch [InvalidOperationException] {}
+        } else { $result.exitCode = $process.ExitCode }
         $result.totalMs = $clock.ElapsedMilliseconds
         foreach ($line in @(Get-Content -LiteralPath $output -ErrorAction SilentlyContinue)) {
             if ($line -match '^(queryMs|packageCount)=(\d+)$') { $result[$Matches[1]] = [long]$Matches[2] }

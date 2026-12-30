@@ -618,10 +618,13 @@ try {
 
 if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     $recheck = Measure-CoworkPackageQuery -TimeoutSeconds 120
-    if ($recheck.timedOut -or $recheck.exitCode -ne 0 -or $null -eq $recheck.queryMs -or
-        $null -eq $recheck.packageCount -or $recheck.totalMs -lt $recheck.queryMs -or
-        -not $recheck.appxServiceStatus) {
-        throw "Package query recheck must report its timings: $($recheck | ConvertTo-Json -Compress)"
+    # Assert only the shape: a slow or failing Appx query on the runner is the condition under study.
+    $completed = -not $recheck.timedOut -and $recheck.Contains('exitCode')
+    $timingsRecorded = $recheck.exitCode -ne 0 -or ($null -ne $recheck.queryMs -and
+        $null -ne $recheck.packageCount -and $recheck.totalMs -ge $recheck.queryMs)
+    if ((-not $recheck.timedOut -and -not $completed) -or ($completed -and -not $timingsRecorded) -or
+        $null -eq $recheck.totalMs -or -not $recheck.appxServiceStatus) {
+        throw "Package query recheck must report its timings or a timeout: $($recheck | ConvertTo-Json -Compress)"
     }
     Write-Host "Package query recheck baseline: $($recheck | ConvertTo-Json -Compress)"
     $expired = Measure-CoworkPackageQuery -TimeoutSeconds 0

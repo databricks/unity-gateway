@@ -54,7 +54,8 @@ $patArgs = @(if ($usePat) { '--use-pat' })
         } catch { Write-Warning "Package probe evidence capture failed: $($_.Exception.GetType().Name)" }
     }
 $configureExitCode = $LASTEXITCODE
-if ($report.Contains('desktopPackageProbePhase')) {
+# The recheck times only the package query, so it cannot explain a stall in a later probe phase.
+if ($report.desktopPackageProbePhase -in @('not-observed', 'query-packages')) {
     try {
         $report.packageQueryRecheck = Measure-CoworkPackageQuery
         $report | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/cowork-inference/configuration.json"
