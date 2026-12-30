@@ -869,6 +869,7 @@ def _launch_policy_patches(
         patch(
             "ucode.cli.resolve_provider_models", return_value=(None, None, False)
         ) as resolve_provider,
+        patch("ucode.cli.gemini_provider_service", return_value=({"name": "c.s.g"}, None)),
         patch("ucode.cli.resolve_gemini_provider_model", return_value=("gemini-2.0-flash", None)),
         patch(
             "ucode.cli.resolve_launch_model",
@@ -4200,6 +4201,9 @@ class TestGeminiProviderLaunch:
         monkeypatch.setattr("ucode.cli._fetch_managed_config", lambda s: (None, False))
         monkeypatch.setattr("ucode.cli.resolve_provider_models", resolve_provider_models)
         monkeypatch.setattr("ucode.cli.configure_tool", lambda *a, **k: state)
+        monkeypatch.setattr(
+            "ucode.cli.gemini_provider_service", lambda s, p, **k: ({"name": p}, None)
+        )
         monkeypatch.setattr(
             "ucode.cli.resolve_gemini_provider_model",
             lambda s, p, m, **k: ("gemini-3.5-flash", None),
