@@ -6,18 +6,18 @@ import re
 import urllib.request
 
 import pytest
+from utils.constants import MANAGED_MOD_WARNING_MARKER
 from utils.evidence import FileTask, assert_subagent_routed
 from utils.managed import use_managed_config_fixture
 from utils.model_discovery import claude_model_in_picker
 from utils.request_recorder import record_claude_response_protocol, served_inference_request
-from utils.terminal import AgentTerminal
+from utils.terminal import SELECTED, AgentTerminal
 
 pytestmark = [pytest.mark.live, pytest.mark.claude, pytest.mark.claude_relay]
 
 # Anthropic gateway model catalog; a Databricks-hosted id here is namespace-qualified, which is
 # what the relayed proxy re-routes to gateway auth (bare Anthropic ids stay on the relay path).
 ANTHROPIC_MODELS_PATH = "/ai-gateway/anthropic/v1/models"
-MANAGED_MOD_WARNING_MARKER = "requires the current UG managed mods"
 
 
 def _databricks_hosted_model(workspace: str, token: str) -> str:
@@ -142,13 +142,13 @@ def test_ug_claude_relayed_picker_and_smart_routing(live_session, workspace, cla
             tui.send("/smart-router", "show Smart Router skill")
             tui.wait_for(
                 lambda screen: bool(
-                    re.search(r"(?m)^[ \t]+[❯›>�]\s*/smart-router(?:[ \t]|$)", screen)
+                    re.search(rf"(?m)^[ \t]+{SELECTED}\s*/smart-router(?:[ \t]|$)", screen)
                 ),
                 "the bare /smart-router skill suggestion",
             )
             tui.send("\x15", "clear skill search")
             tui.wait_for(
-                lambda screen: bool(re.search(r"(?m)^[ \t]*[❯›>�][ \t\xa0]*$", screen)),
+                lambda screen: bool(re.search(rf"(?m)^[ \t]*{SELECTED}[ \t\xa0]*$", screen)),
                 "the cleared prompt",
             )
             validation = recorder.expect_request(path="/ai-gateway/routing/v1/routes:validate")
@@ -187,7 +187,7 @@ def test_ug_claude_relayed_picker_and_smart_routing(live_session, workspace, cla
             )
             tui.wait_for_background_tasks()
             tui.exit_normally()
-            transcript = session.redact("".join(tui.output))
+            transcript = session.redact("".join(tui.output), strip_ansi=True)
             assert "".join(MANAGED_MOD_WARNING_MARKER.split()) not in "".join(transcript.split())
 
         task.assert_completed(session, "claude")

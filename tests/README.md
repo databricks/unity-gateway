@@ -370,7 +370,8 @@ responses must be nonempty HTTP 200s, with proxy evidence of subscription-relay 
 The fixture owns the expected relay target. Routing assertions correlate every matching
 request with the task's filename so unrelated native work can proceed independently.
 The `claude_relay` marker keeps this case in the live workspace's required Full journeys
-jobs on Linux and Windows, alongside the existing relay/hybrid headless case.
+jobs on Linux and Windows, alongside the existing relay/hybrid headless case. The terminal
+component test checks that ANSI styling and line wraps cannot hide the managed-mod warning.
 Relay-auth component checks cover provider-qualified targets (including dotted model versions),
 API-key and OpenAI providers retaining their existing auth, failed metadata lookup, and preserved
 OAuth/swap headers. Three-part model services retain their existing primary-destination checks.

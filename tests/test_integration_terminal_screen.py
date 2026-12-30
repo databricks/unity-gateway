@@ -11,8 +11,18 @@ from pathlib import Path
 import pyte
 import pytest
 
+from tests.integration.utils.constants import MANAGED_MOD_WARNING_MARKER
 from tests.integration.utils.harness import UserSession
 from tests.integration.utils.terminal import AgentTerminal, TerminalProcess, TerminalScreen
+
+
+def test_redacted_terminal_transcript_retains_wrapped_managed_mod_warning(tmp_path):
+    session = UserSession(tmp_path, tmp_path, Path(sys.executable), tmp_path / "artifacts")
+    output = "\x1b[33mrequires the current UG\x1b[0m\r\n\x1b[33m managed mods\x1b[0m"
+
+    transcript = session.redact(output, strip_ansi=True)
+
+    assert "".join(MANAGED_MOD_WARNING_MARKER.split()) in "".join(transcript.split())
 
 
 @pytest.mark.parametrize("fail", [False, True])

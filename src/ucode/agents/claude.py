@@ -3182,7 +3182,10 @@ def _reconcile_managed_settings(
         _preserve_permission_denies(
             managed_before, desired_settings, withdrawn=withdrawn_denies or []
         )
-    if _explicit_configure and (not relay_mods_only or desired_settings != managed_before):
+    adds_parent_merge = _explicit_configure and (
+        not relay_mods_only or desired_settings != managed_before
+    )
+    if adds_parent_merge:
         desired_settings.setdefault(
             CLAUDE_PARENT_SETTINGS_BEHAVIOR_PATH[0], CLAUDE_PARENT_SETTINGS_BEHAVIOR
         )

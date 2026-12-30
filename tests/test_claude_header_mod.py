@@ -1,6 +1,5 @@
 """ug's Claude header mod: install beside the managed file, enable it there, and revert it."""
 
-import ast
 import copy
 import json
 import re
@@ -13,6 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from tests.integration.utils.constants import MANAGED_MOD_WARNING_MARKER
 from ucode import managed_files
 from ucode.agents import LaunchOptions, claude
 from ucode.managed_files import CLAUDE_HEADER_MOD_FILES, CLAUDE_HEADER_MOD_ROOTS, OS
@@ -675,18 +675,7 @@ def test_routed_launch_warns_without_current_managed_mods_and_keeps_launching(
             f"Cannot verify {unverifiable}: it requires the current UG managed mods. "
             f"{remedy} Routing continues."
         )
-        source = Path(__file__).parent / "integration/test_ug_claude_relayed.py"
-        assignments = ast.parse(source.read_text(encoding="utf-8")).body
-        marker = next(
-            ast.literal_eval(node.value)
-            for node in assignments
-            if isinstance(node, ast.Assign)
-            and any(
-                isinstance(target, ast.Name) and target.id == "MANAGED_MOD_WARNING_MARKER"
-                for target in node.targets
-            )
-        )
-        assert marker in warning.call_args.args[0]
+        assert MANAGED_MOD_WARNING_MARKER in warning.call_args.args[0]
     else:
         warning.assert_not_called()
     assert writes == []
