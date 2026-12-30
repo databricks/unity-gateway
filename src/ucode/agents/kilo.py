@@ -36,6 +36,8 @@ KILO_CONFIG_DIR = KILO_XDG_CONFIG_HOME / "kilo"
 KILO_CONFIG_PATH = KILO_CONFIG_DIR / "kilo.json"
 KILO_BACKUP_PATH = APP_DIR / "kilo-config.backup.json"
 KILO_AUTH_PLUGIN_PATH = KILO_CONFIG_DIR / "plugin" / "ucode-auth.js"
+# Kilo deep-merges this JSON over its config files; it ignores OpenCode's name for it.
+KILO_CONFIG_CONTENT_ENV_VAR = "KILO_CONFIG_CONTENT"
 KILO_NPM_PACKAGE = "@kilocode/cli"
 # Minimum Kilo version based on tests is 7.3.1
 MINIMUM_KILO_VERSION = (7, 3, 1)
@@ -201,6 +203,9 @@ def build_runtime_env(token: str, state: dict | None = None) -> dict[str, str]:
     # Note: KILO_CONFIG merely MERGES on top of the real config (not exclusive), so
     # it is not used for isolation.
     env["XDG_CONFIG_HOME"] = str(KILO_XDG_CONFIG_HOME)
+    opencode_family.set_launch_header_config(
+        _SETTINGS.display, KILO_CONFIG_PATH, env, KILO_CONFIG_CONTENT_ENV_VAR
+    )
     return env
 
 

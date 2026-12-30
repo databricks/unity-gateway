@@ -742,7 +742,9 @@ class TestProviderService:
 
         monkeypatch.setattr(pi.subprocess_cross_os, "popen", popen)
 
-        def start(*args: str, model: str | None = None, **state) -> tuple[dict, dict, list[str]]:
+        def start(
+            *args: str, model: str | None = None, gemini: tuple[str, ...] = (), **state
+        ) -> tuple[dict, dict, list[str]]:
             provider_models = model and ProviderModels(
                 service="main.ucode.bedrock",
                 messages=(self.CLAUDE,),
@@ -752,9 +754,11 @@ class TestProviderService:
                 base_urls={
                     "messages": f"{WS}/ai-gateway/anthropic",
                     "responses": f"{WS}/ai-gateway/openai/v1",
+                    "gemini": f"{WS}/ai-gateway/gemini/v1beta",
                     "chat": f"{WS}/ai-gateway/openai/v1",
                 },
                 headers={MODEL_PROVIDER_SERVICE_HEADER: "main.ucode.bedrock"},
+                gemini=gemini,
             )
             with pytest.raises(SystemExit):
                 pi.launch(
@@ -798,6 +802,20 @@ class TestProviderService:
 
         assert (settings["defaultProvider"], settings["defaultModel"]) == (provider, model)
         assert args == ["--print", "hi"]
+
+    def test_a_vertex_service_gets_its_gemini_models_on_generate_content(self, start_pi):
+        gemini = ("gemini-3.8-flash", "gemini-4-neon")
+        config, settings, _ = start_pi(model=gemini[1], gemini=gemini)
+
+        provider = config["providers"]["databricks-gemini"]
+        assert provider["api"] == "google-generative-ai"
+        assert provider["baseUrl"] == f"{WS}/ai-gateway/gemini/v1beta"
+        assert [m["id"] for m in provider["models"]] == list(gemini)
+        assert provider["headers"][MODEL_PROVIDER_SERVICE_HEADER] == "main.ucode.bedrock"
+        assert (settings["defaultProvider"], settings["defaultModel"]) == (
+            "databricks-gemini",
+            gemini[1],
+        )
 
     def test_an_admins_model_list_adds_nothing(self, start_pi):
         config, settings, _ = start_pi(

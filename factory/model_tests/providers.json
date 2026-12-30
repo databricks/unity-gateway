@@ -103,7 +103,14 @@
         "us.anthropic.claude-sonnet-5-6",
         "us.anthropic.claude-opus-5-5",
         "us.anthropic.claude-opus-5-6",
-        "us.anthropic.claude-fable-5-2"
+        "us.anthropic.claude-fable-5-2",
+        "us.anthropic.claude-sonnet-4-6",
+        "us.anthropic.claude-opus-4-6-v1",
+        "us.anthropic.claude-opus-4-7",
+        "us.anthropic.claude-opus-4-8",
+        "us.anthropic.claude-opus-5",
+        "us.anthropic.claude-fable-5",
+        "us.anthropic.claude-fable-5-1"
       ],
       "responses": [
         "us.openai.gpt-5.4",
@@ -117,7 +124,8 @@
         "us.openai.gpt-6.1-terra",
         "us.openai.gpt-6.2-sol",
         "us.openai.gpt-6.2-astra",
-        "us.openai.gpt-6.3-astra"
+        "us.openai.gpt-6.3-astra",
+        "us.openai.gpt-5.5"
       ],
       "chat_completions": [
         "deepseek.v3.2",
@@ -137,7 +145,9 @@
         "us.xai.grok-4.6",
         "google.gemma-3-12b-it",
         "qwen.qwen3-next-80b-a3b",
-        "us.amazon.ergo-1.0"
+        "us.amazon.ergo-1.0",
+        "zai.glm-4.7-flash",
+        "writer.palmyra-vision-7b"
       ]
     }
   },
@@ -148,10 +158,23 @@
       "messages": [
         "anthropic.claude-haiku-4-5",
         "anthropic.claude-sonnet-5",
-        "anthropic.claude-opus-5-5"
+        "anthropic.claude-opus-5-5",
+        "anthropic.claude-opus-4-7",
+        "anthropic.claude-opus-4-8",
+        "anthropic.claude-opus-5",
+        "anthropic.claude-fable-5"
       ],
       "responses": [
-        "openai.gpt-5.6-sol"
+        "openai.gpt-5.6-sol",
+        "openai.gpt-5.4",
+        "openai.gpt-6-luna",
+        "openai.gpt-6-sol",
+        "openai.gpt-6-astra",
+        "openai.gpt-6.1-sol",
+        "openai.gpt-6.1-terra",
+        "openai.gpt-6.2-sol",
+        "openai.gpt-6.2-astra",
+        "openai.gpt-6.3-astra"
       ]
     }
   },

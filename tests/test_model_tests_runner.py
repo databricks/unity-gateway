@@ -1600,6 +1600,20 @@ def test_models_on_request_are_models_of_their_service():
                 assert one.on_request == (one.model in on_request)
 
 
+def test_each_listed_model_is_filed_once_under_the_api_its_family_answers():
+    # A Claude model filed under another API, or a model listed twice, gets cases on an API its
+    # provider refuses, and its refusals read as harness gaps.
+    for entry in json.loads((run.HERE / "providers.json").read_text(encoding="utf-8")):
+        names = [model for models in entry["models"].values() for model in models]
+        assert len(names) == len(set(names)), entry["service"]
+        for api, models in entry["models"].items():
+            for model in models:
+                if "claude" in model:
+                    assert api == "messages", model
+                elif re.search(r"(?<!\w)gpt-([5-9]|\d\d)", model):
+                    assert api == "responses", model
+
+
 def daily_round(tmp_path, broken):
     """Run the daily workflow's script with a stub `gh`: (exit code, the runs it asked for)."""
     workflow = (ROOT / ".github/workflows/external-model-compatibility.yml").read_text()
