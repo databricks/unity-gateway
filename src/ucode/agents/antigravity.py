@@ -32,7 +32,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from email.message import Message
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import unquote
@@ -487,8 +488,8 @@ def rewrite_request_body(path: str, body: bytes) -> bytes:
     return json.dumps(payload).encode()
 
 
-# The proxy adds its headers after the Databricks credential, so `UG_HEADERS` can't set these: they
-# would replace the credential or the request's framing.
+# `UG_HEADERS` can't set these: they carry the credential or the request's framing, and the proxy
+# relays the response body undecoded.
 _UNSENDABLE_UG_HEADERS = frozenset(
     {
         "authorization",
@@ -498,13 +499,13 @@ _UNSENDABLE_UG_HEADERS = frozenset(
         "content-length",
         "transfer-encoding",
         "connection",
+        "accept-encoding",
     }
 )
 
 
 def proxy_headers(provider: str | None) -> dict[str, str]:
-    """Headers the proxy adds to every gateway request: ug's own, then this launch's
-    ``ug --header`` / ``UG_HEADERS``, which never replace one of ug's."""
+    """Headers the proxy adds to every gateway request."""
     headers = {"User-Agent": ucode_user_agent(ug_version(), f"antigravity/{_version()}")}
     request_tags = request_tags_header_value()
     if request_tags:
@@ -512,11 +513,25 @@ def proxy_headers(provider: str | None) -> dict[str, str]:
     if provider:
         # A Model Provider Service routes by this header; the URL still names its target model.
         headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
-    taken = {name.casefold() for name in headers} | _UNSENDABLE_UG_HEADERS
-    for name, value in ug_headers().items():
-        if name.casefold() not in taken:
-            headers[name] = value
     return headers
+
+
+def ug_headers_adder(
+    added_headers: Mapping[str, str],
+) -> Callable[[Message, bytes | None], dict[str, str]] | None:
+    """The proxy's per-request hook for this launch's ``ug --header`` / ``UG_HEADERS``: each one
+    is sent only when neither Antigravity's request nor the proxy already sets that header."""
+    # Read now: the proxy's threads don't see this launch's `--header` value.
+    taken = {name.casefold() for name in added_headers} | _UNSENDABLE_UG_HEADERS
+    extra = {name: value for name, value in ug_headers().items() if name.casefold() not in taken}
+    if not extra:
+        return None
+
+    def add(request_headers: Message, _body: bytes | None) -> dict[str, str]:
+        # `in` on a Message ignores case.
+        return {name: value for name, value in extra.items() if name not in request_headers}
+
+    return add
 
 
 def build_runtime_env(
@@ -658,11 +673,13 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     workspace = state["workspace"]
     session_secret = secrets.token_urlsafe(32)
     gateway_path = CHAT_GATEWAY_PATH if chat_model else GEMINI_GATEWAY_PATH
+    added_headers = proxy_headers(provider)
     server, cache, client = gateway_proxy.start_gateway_auth_proxy(
         workspace,
         _token_provider(state),
         session_secret=session_secret,
-        added_headers=proxy_headers(provider),
+        added_headers=added_headers,
+        request_headers_adder=ug_headers_adder(added_headers),
         sign_in_hint=f"Run `databricks auth login --host {workspace}`, then restart `ug antigravity`.",
         on_refresh_failure=_log_proxy_failure,
         allowed_path_prefixes=(gateway_path,),

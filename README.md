@@ -539,7 +539,8 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
   signed in to GitHub through ug's seat relay sends the headers `ug configure --agents copilot`
   last saw instead.
 - **Antigravity CLI**: added by ug's local gateway proxy, so they never reach Antigravity's
-  environment. They never replace a header the proxy already sends, including the credential.
+  environment. A header Antigravity's request or the proxy already sends, including the
+  credential, keeps its value.
 - **Claude Code**: added by a mod, even when managed settings set `ANTHROPIC_CUSTOM_HEADERS`.
   Only `ug configure` installs or upgrades it beside the managed settings (with sudo, or as an
   administrator on Windows; not under `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes
