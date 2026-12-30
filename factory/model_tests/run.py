@@ -41,6 +41,8 @@ TARGETS = ("prod", "staging")
 # A staging run logs in as a service principal with OAuth client credentials. Its tokens last an
 # hour, so the runner mints a new one well before that.
 STAGING_CREDENTIALS = ("STAGING_TEST_WORKSPACE", "DATABRICKS_CLIENT_ID", "DATABRICKS_CLIENT_SECRET")
+# The `staging` environment's secret behind each of STAGING_CREDENTIALS.
+STAGING_SECRETS = ("STAGING_TEST_WORKSPACE", "STAGING_CLIENT_ID", "STAGING_CLIENT_SECRET")
 TOKEN_REFRESH_SECONDS = 40 * 60
 MIN_HEADER_VALUE_LENGTH = 8
 # The agents whose `ug` command takes `--provider` for a listed provider.
@@ -524,9 +526,17 @@ class Gateway:
                 environ.get(name, "").strip() for name in STAGING_CREDENTIALS
             )
             if not (workspace and client_id and client_secret):
+                # Whether each one arrived, never its value, tells a missing secret from one the
+                # workflow didn't pass on.
+                arrived = ", ".join(
+                    f"{secret}={str(bool(value)).lower()}"
+                    for secret, value in zip(
+                        STAGING_SECRETS, (workspace, client_id, client_secret), strict=True
+                    )
+                )
                 raise SetupError(
                     "Set the `staging` environment's STAGING_TEST_WORKSPACE, STAGING_CLIENT_ID and "
-                    "STAGING_CLIENT_SECRET secrets, and run from a protected branch."
+                    f"STAGING_CLIENT_SECRET secrets, and run from a protected branch. Set: {arrived}."
                 )
             self.client = (client_id, client_secret)
         else:

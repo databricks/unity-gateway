@@ -30,6 +30,14 @@ on:
         required: true
       DATABRICKS_BEARER:
         required: true
+      # The `staging` environment's secrets. A called workflow gets an environment secret only when
+      # its caller passes it by name, even though the value comes from the job's environment.
+      STAGING_TEST_WORKSPACE:
+        required: false
+      STAGING_CLIENT_ID:
+        required: false
+      STAGING_CLIENT_SECRET:
+        required: false
 
 permissions:
   contents: read
