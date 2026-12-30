@@ -16,7 +16,7 @@ import time
 import tomllib
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, MutableMapping
-from contextlib import closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
@@ -2019,11 +2019,14 @@ def launch_claude(
     orchestrator_root_model: str | None = None,
     relayed: bool = False,
     private_settings: bool = False,
+    scrub_settings: Callable[[dict], dict] | None = None,
     discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper.
 
-    ``private_settings``: the composed settings hold secrets besides a relayed launch's OAuth."""
+    ``private_settings``: the composed settings hold secrets besides a relayed launch's OAuth.
+    ``scrub_settings`` returns such settings without them; given it, the launch's files stay for
+    the agent view as a non-private launch's do, with the settings scrubbed when ug exits."""
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
     from ucode.agents.claude import (
         GATEWAY_MODEL_DISCOVERY_ENV_VAR,
@@ -2286,15 +2289,19 @@ def launch_claude(
         APP_DIR.mkdir(parents=True, exist_ok=True)
         # Any interactive session can be moved into the agent view and respawned from this
         # launch's files after ug exits. A relayed launch's settings hold OAuth, and private ones
-        # other secrets, so they never outlive it.
+        # other secrets, so they never outlive it unless the secrets can be scrubbed out.
+        scrubbed_on_exit = private_settings and scrub_settings is not None
         launch_directory = (
             TemporaryDirectory(prefix=LAUNCH_DIRECTORY_PREFIX, dir=APP_DIR)
-            if relayed or private_settings or claude_print_mode(remaining)
+            if relayed
+            or (private_settings and not scrubbed_on_exit)
+            or claude_print_mode(remaining)
             else persistent_launch_directory(APP_DIR)
         )
         with (
             launch_directory as directory,
             closing(SessionFileWrites()) as file_writes,
+            ExitStack() as before_directory_exits,
         ):
             launch_dir = Path(directory)
             settings_path = launch_dir / "settings.json"
@@ -2449,6 +2456,10 @@ def launch_claude(
             )
             try:
                 if relayed or private_settings:
+                    if scrubbed_on_exit and scrub_settings is not None:
+                        before_directory_exits.callback(
+                            _scrub_private_settings, settings_path, scrub_settings
+                        )
                     # The normal dry-run writer prints settings, which may contain OAuth.
                     settings_path.touch(mode=0o600)
                     settings_path.write_text(
@@ -2500,6 +2511,21 @@ def launch_claude(
         finally:
             restore_smart_routing_env(launch_env_before)
     sys.exit(returncode)
+
+
+def _scrub_private_settings(path: Path, scrub_settings: Callable[[dict], dict]) -> None:
+    """Rewrite a launch's private settings without their secrets, or delete them when that
+    fails, before the launch directory decides whether to stay."""
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(settings, dict):
+            raise ValueError("settings are not an object")
+        path.write_text(json.dumps(scrub_settings(settings), indent=2) + "\n", encoding="utf-8")
+    except FileNotFoundError:
+        return
+    except Exception:  # noqa: BLE001 - secrets must not outlive ug, whatever went wrong
+        with suppress(OSError):
+            path.unlink()
 
 
 # TODO: Replace with /codex/v1/models once /codex/v1/models can send GPT models as well.

@@ -204,6 +204,16 @@ class TestExitLikeChild:
 
         assert result.returncode == -number
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX signal deaths")
+    @pytest.mark.parametrize("signum", ["SIGQUIT", "SIGSEGV", "SIGABRT"])
+    def test_a_core_dumping_signal_gives_its_shell_status_without_a_core(self, signum):
+        number = int(getattr(signal, signum))
+        child = f"from ucode import launcher\nlauncher.exit_like_child(-{number})\n"
+
+        result = subprocess.run([sys.executable, "-c", child], timeout=60, check=False)
+
+        assert result.returncode == 128 + number
+
     def test_ug_exits_with_the_childs_status(self):
         with pytest.raises(SystemExit) as exit_info:
             launcher.exit_like_child(3)
@@ -223,15 +233,21 @@ class TestUnwindsEndingSignals:
         originals = {signum: signal.getsignal(signum) for signum in watched}
         set_handler = signal.signal
         launched = []
+        restored = set()
         sent = []
 
+        # Whatever order ug sets and restores them in, the signal lands on one still handled.
         def signal_once(signum, handler):
             previous = set_handler(signum, handler)
-            setting = signum == watched[0] and handler is not originals[signum] and not launched
-            restoring = signum == watched[0] and launched
-            if not sent and (setting if lands == "setting" else restoring):
-                sent.append(watched[0] if lands == "setting" else watched[-1])
-                os.kill(os.getpid(), sent[0])
+            if launched:
+                restored.add(signum)
+            if not sent:
+                if lands == "setting" and not launched and handler is not originals[signum]:
+                    sent.append(signum)
+                elif lands == "restoring" and launched:
+                    sent.append(next(other for other in watched if other not in restored))
+                if sent:
+                    os.kill(os.getpid(), sent[0])
             return previous
 
         monkeypatch.setattr(signal, "signal", signal_once)
@@ -272,7 +288,10 @@ class TestUnwindsEndingSignals:
             check=False,
         )
 
-        assert result.returncode == -int(getattr(signal, signum))
+        number = int(getattr(signal, signum))
+        assert result.returncode == (
+            128 + number if number in launcher.CORE_DUMPING_SIGNALS else -number
+        )
         assert result.stdout.strip()
         assert not list(parent.iterdir())
 

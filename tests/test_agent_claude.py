@@ -6033,6 +6033,7 @@ class TestClaudeLaunch:
             model_name=claude._maybe_add_1m_suffix,
             relayed=False,
             private_settings=False,
+            scrub_settings=None,
             discovery_catalog=ANY,
         )
         compose = launch_v2.call_args.kwargs["compose_settings"]
@@ -6733,6 +6734,25 @@ class TestLaunchUgHeaders:
         claude.launch({}, [], options=LaunchOptions(launch_smart_routing=True))
 
         assert launched.call_args.kwargs["private_settings"] is bool(ug_headers)
+        scrub_settings = launched.call_args.kwargs["scrub_settings"]
+        if not ug_headers:
+            assert scrub_settings is None
+            return
+        compose_settings = launched.call_args.kwargs["compose_settings"]
+        settings, _ = compose_settings([])
+        assert "X-Launch: secret" in settings["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        # A session respawned from the agent view after ug exits keeps ug's own headers.
+        scrubbed = scrub_settings(settings)
+        assert scrubbed == {
+            **settings,
+            "env": {
+                **settings["env"],
+                "ANTHROPIC_CUSTOM_HEADERS": claude._compose_v2_settings([])[0]["env"][
+                    "ANTHROPIC_CUSTOM_HEADERS"
+                ],
+            },
+        }
+        assert "secret" not in json.dumps(scrubbed)
 
     def test_direct_launch_keeps_them_off_the_command_line_and_the_disk(self, monkeypatch):
         monkeypatch.setenv("UG_HEADERS", "X-Token: secret-value")

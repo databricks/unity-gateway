@@ -820,9 +820,8 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
                 else:
                     proc.communicate(input=stdin_prompt)
             except EndingSignal as ended:
-                if live and proc.stdout is not None and not proc.stdout.closed:
-                    # The child may never close its output, so this drain can't hold ug up.
-                    threading.Thread(target=_discard, args=(proc.stdout,), daemon=True).start()
+                if live:
+                    _start_discarding(proc.stdout)
                 end_child(proc, ended)
                 raise
             except KeyboardInterrupt:
@@ -831,10 +830,8 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
                 try:
                     pass_on_interrupt(proc)
                     with passing_on_interrupts(proc):
-                        if live and proc.stdout is not None and not proc.stdout.closed:
-                            threading.Thread(
-                                target=_discard, args=(proc.stdout,), daemon=True
-                            ).start()
+                        if live:
+                            _start_discarding(proc.stdout)
                         wait_through_interrupts(proc)
                 except EndingSignal as ended:
                     end_child(proc, ended)
@@ -915,6 +912,13 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
     finally:
         if buffered:
             marker.unlink(missing_ok=True)
+
+
+def _start_discarding(output: IO[bytes] | None) -> None:
+    """Read and drop the rest of Claude's output on a daemon thread, so a Claude that waits on a
+    full pipe can still exit, and one that never closes its output can't hold ug up."""
+    if output is not None and not output.closed:
+        threading.Thread(target=_discard, args=(output,), daemon=True).start()
 
 
 def _discard(output: IO[bytes]) -> None:

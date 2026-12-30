@@ -142,16 +142,38 @@ def end_child(child: subprocess_cross_os.Process | int, ended: EndingSignal) -> 
             time.sleep(0.05)
 
 
+# Their default action dumps core, and a core of ug would hold the workspace token.
+CORE_DUMPING_SIGNALS = frozenset(
+    getattr(signal, name)
+    for name in (
+        "SIGQUIT",
+        "SIGILL",
+        "SIGTRAP",
+        "SIGABRT",
+        "SIGBUS",
+        "SIGFPE",
+        "SIGSEGV",
+        "SIGSYS",
+        "SIGXCPU",
+        "SIGXFSZ",
+    )
+    if hasattr(signal, name)
+)
+
+
 def exit_like_child(returncode: int) -> NoReturn:
     """Exit with a child's status, and die of the signal that ended it, as an exec'd child
-    would have, so callers see the same status."""
+    would have, so callers see the same status. A signal that dumps core gives the status a
+    shell reports for it, ``128 + signum``, instead, so ug never dumps core."""
     if returncode < 0 and os.name != "nt":
         signum = -returncode
-        # SIGKILL and SIGSTOP can't be reset, and end or stop ug as they did the child anyway.
-        with suppress(OSError, ValueError):
-            signal.signal(signum, signal.SIG_DFL)
-        os.kill(os.getpid(), signum)
-        returncode = 128 + signum  # a signal that doesn't end a process by default
+        if signum not in CORE_DUMPING_SIGNALS:
+            # SIGKILL and SIGSTOP can't be reset, and end or stop ug as they did the child.
+            with suppress(OSError, ValueError):
+                signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+        # Also for a signal that doesn't end a process by default.
+        returncode = 128 + signum
     raise SystemExit(returncode)
 
 

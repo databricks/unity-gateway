@@ -542,9 +542,11 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
     `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes there. Without a terminal, configure
     needs passwordless sudo and an existing managed file.
   - Otherwise, ug adds them to `ANTHROPIC_CUSTOM_HEADERS` in the launch's `--settings`, a private
-    file that ug deletes when Claude exits, so header values stay off the command line. A header
-    that variable already sends, from ug, your settings or a caller's `--settings`, keeps its value
-    over a `--header` of the same name.
+    file that ug deletes when Claude exits, or for a session the agent view may respawn, rewrites
+    without them, so header values stay off the command line and the disk. A header
+    already in that variable in the settings ug composes for the launch keeps its value over a
+    `--header` of the same name. A caller's `--settings` can't do that: ug's settings replace its
+    value for that variable.
   - Managed settings that set `ANTHROPIC_CUSTOM_HEADERS` outrank `--settings`, so there only a mod
     adds them. Another tool's copy of the mod, such as Isaac's, also counts. With no mod enabled, or
     an out-of-date one of ug's, the launch warns and Claude doesn't send them.

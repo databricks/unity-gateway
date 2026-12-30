@@ -49,6 +49,7 @@ from ucode.constants import (
 from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import (
     claude_hooks,
+    claude_launch_directory,
     config,
     orchestrator,
     pricing,
@@ -1447,6 +1448,70 @@ class TestV2Launch:
             assert observed["mode"] == 0o600
         output = capsys.readouterr()
         assert secret not in output.out and secret not in output.err
+
+    @pytest.mark.parametrize("scrub", ["scrubs", "fails"])
+    @pytest.mark.parametrize("named", [True, False], ids=["kept-for-a-job", "unnamed"])
+    def test_private_settings_kept_for_the_agent_view_lose_their_secrets(
+        self, tmp_path, monkeypatch, scrub, named
+    ):
+        secret = "private-launch-header"
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        monkeypatch.setattr(
+            v2,
+            "model_picker_catalog",
+            lambda **_kw: AnthropicModelCatalog(
+                model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
+            ),
+        )
+        monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")
+        monkeypatch.setattr(v2, "_write_routed_claude_plugin", lambda _path: None)
+        # Stands in for a session moved into the agent view, which names the launch's files.
+        monkeypatch.setattr(
+            claude_launch_directory, "_possibly_named_by_background_job", lambda _dir: named
+        )
+        observed = {}
+
+        def popen(argv, **_kwargs):
+            settings_path = Path(argv[argv.index("--settings") + 1])
+            observed["path"] = settings_path
+            observed["settings"] = json.loads(settings_path.read_text())
+            return Mock(wait=lambda: 0)
+
+        def scrub_settings(settings):
+            if scrub == "fails":
+                raise RuntimeError("scrub failed")
+            return {**settings, "env": {"ANTHROPIC_CUSTOM_HEADERS": "X-Base: kept"}}
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", popen)
+        settings = {"env": {"ANTHROPIC_CUSTOM_HEADERS": f"X-Base: kept\nX-Launch: {secret}"}}
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_claude(
+                {"workspace": "https://example.com"},
+                [],
+                binary="claude",
+                user_settings_path=tmp_path / "user.json",
+                launch_model=None,
+                compose_settings=lambda args: (settings, list(args)),
+                launch_model_args=claude._launch_model_args,
+                model_name=claude._maybe_add_1m_suffix,
+                private_settings=True,
+                scrub_settings=scrub_settings,
+            )
+
+        assert exc.value.code == 0
+        assert secret in observed["settings"]["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        assert observed["path"].parent.exists() is named
+        if not named:
+            return
+        if scrub == "fails":
+            assert not observed["path"].exists()
+        else:
+            kept = json.loads(observed["path"].read_text())
+            assert kept["env"] == {"ANTHROPIC_CUSTOM_HEADERS": "X-Base: kept"}
+            if os.name != "nt":
+                assert observed["path"].stat().st_mode & 0o777 == 0o600
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX ending signals")
     @pytest.mark.parametrize("signum", ["SIGTERM", "SIGHUP", "SIGQUIT"])

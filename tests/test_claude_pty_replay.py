@@ -15,10 +15,13 @@ These tests cover:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -1421,13 +1424,62 @@ capture_path.write_text(json.dumps({{"paste": paste.decode()}}))
         assert paste.endswith(f"\x1b[200~{_PASTE_BODY}\x1b[201~")
 
 
-class TestEndingSignal:
-    def test_claudes_shutdown_output_reaches_the_user(self, tmp_path, monkeypatch, capfd):
-        from ucode import launcher
+# A ug that runs Claude in a PTY under ``unwinds_ending_signals``; the directory stands in for
+# the launch's private settings.
+_PTY_LAUNCH = """\
+import sys, tempfile
+from pathlib import Path
+from ucode import launcher
+from ucode.smart_routing import claude_pty
+launcher.ENDING_GRACE_SECONDS = 2
+def route(*_args):
+    return claude_pty.FirstPromptRoute(model="sonnet", display_model="sonnet", rationale="")
+@launcher.unwinds_ending_signals
+def launch():
+    with tempfile.TemporaryDirectory(dir=sys.argv[1]) as directory:
+        Path(sys.argv[1], "settings-dir").write_text(directory)
+        socket_path = Path(directory) / "first.sock"
+        claude = [sys.executable, sys.argv[2], str(socket_path), sys.argv[3]]
+        claude_pty.run_claude_pty(claude, route_prompt=route, socket_path=socket_path)
+launch()
+"""
 
-        socket_path = tmp_path / "first.sock"
+
+def _end_pty_launch(tmp_path: Path, fake_claude: Path, *, read_output: bool) -> bytes:
+    """Run ``_PTY_LAUNCH`` with ``fake_claude``, which sends ug a SIGTERM, and check that ug
+    dies of it within the deadline after deleting its settings. Return ug's output."""
+    parent = tmp_path / "launches"
+    parent.mkdir()
+    ug = subprocess.Popen(
+        [sys.executable, "-c", _PTY_LAUNCH, str(parent), str(fake_claude), str(tmp_path / "x")],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    output = b""
+    try:
+        if read_output:
+            output, _ = ug.communicate(timeout=30)
+        else:
+            # Nothing reads ug's output, so its copy of Claude's output stalls.
+            ug.wait(timeout=30)
+    finally:
+        if ug.poll() is None:
+            ug.kill()
+        ug.stdout.close()
+        ug.wait()
+
+    assert ug.returncode == -signal.SIGTERM
+    assert not Path((parent / "settings-dir").read_text()).exists()
+    return output
+
+
+class TestEndingSignal:
+    @pytest.mark.parametrize("stdout", ["read", "stalled"])
+    def test_claudes_shutdown_output_reaches_the_user(self, tmp_path, stdout):
         fake_claude = tmp_path / "fc.py"
-        # Claude restores the terminal and prints its resume hint as it stops.
+        # Claude restores the terminal and prints its resume hint as it stops, here with more
+        # than a stalled pipe holds.
         _write_fake_claude(
             fake_claude,
             """\
@@ -1435,6 +1487,7 @@ import signal
 def stop(*_):
     time.sleep(0.3)
     os.write(1, b"resume-hint-after-signal")
+    os.write(1, b"x" * (1 << 18))
     os._exit(0)
 signal.signal(signal.SIGHUP, signal.SIG_IGN)
 signal.signal(signal.SIGTERM, stop)
@@ -1442,17 +1495,43 @@ os.kill(os.getppid(), signal.SIGTERM)
 time.sleep(20)
 """,
         )
-        monkeypatch.setattr(launcher, "exit_like_child", lambda code: sys.exit(f"died {code}"))
-        run = launcher.unwinds_ending_signals(claude_pty.run_claude_pty)
 
-        with pytest.raises(SystemExit, match="died -15"):
-            run(
-                [sys.executable, str(fake_claude), str(socket_path), str(tmp_path / "x")],
-                route_prompt=_route_sonnet,
-                socket_path=socket_path,
-            )
+        output = _end_pty_launch(tmp_path, fake_claude, read_output=stdout == "read")
 
-        assert "resume-hint-after-signal" in capfd.readouterr().out
+        if stdout == "read":
+            assert b"resume-hint-after-signal" in output
+
+    def test_a_process_that_keeps_writing_after_claude_ends_does_not_hold_ug(self, tmp_path):
+        writer_pid = tmp_path / "writer.pid"
+        fake_claude = tmp_path / "fc.py"
+        # A process Claude started keeps the PTY open and busy after Claude exits.
+        _write_fake_claude(
+            fake_claude,
+            f"""\
+import signal
+if os.fork() == 0:
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    with open({str(writer_pid)!r}, "w") as pid_file:
+        pid_file.write(str(os.getpid()))
+    while True:
+        try:
+            os.write(1, b"x" * 64)
+        except OSError:
+            pass
+        time.sleep(0.01)
+while not os.path.exists({str(writer_pid)!r}):
+    time.sleep(0.01)
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+os.kill(os.getppid(), signal.SIGTERM)
+time.sleep(20)
+""",
+        )
+        try:
+            _end_pty_launch(tmp_path, fake_claude, read_output=True)
+        finally:
+            with contextlib.suppress(OSError, ValueError):
+                os.kill(int(writer_pid.read_text()), signal.SIGKILL)
 
     def test_an_ending_signal_reaches_claude_before_ug_dies(self, tmp_path, monkeypatch):
         from ucode import launcher

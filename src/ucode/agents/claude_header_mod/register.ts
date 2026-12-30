@@ -4,8 +4,8 @@ import { isRoutingEnabled, readControls } from './routing-state.ts';
 // Adds the launch's `UG_HEADERS` lines (`ug --header`) to `ANTHROPIC_CUSTOM_HEADERS` for this
 // process only. ug installs it as the organization's mod, the one tier allowed to change a variable
 // managed settings set. A header whose name is already present is left alone, so neither ug's nor an
-// admin's header can be replaced from a launch, and so are the names a ug launch lists in
-// `UG_CLAUDE_RESERVED_HEADERS`. It also supplies language context for routed sessions.
+// admin's header can be replaced from a launch. Names in `ALWAYS_RESERVED_HEADERS` or a ug launch's
+// `UG_CLAUDE_RESERVED_HEADERS` are skipped too. It also supplies language context for routed sessions.
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 

@@ -3793,6 +3793,25 @@ def _with_launch_headers(settings: dict, headers: dict[str, str]) -> dict:
     )
 
 
+def _without_launch_headers(composed: dict, settings: dict) -> dict:
+    """``settings`` with ``ANTHROPIC_CUSTOM_HEADERS`` back to its value in ``composed``, the
+    launch's settings before its ``--header`` values were added."""
+    composed_env = composed.get("env")
+    base = (
+        composed_env.get(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY)
+        if isinstance(composed_env, dict)
+        else None
+    )
+    scrubbed = copy.deepcopy(settings)
+    env = scrubbed.get("env")
+    if isinstance(env, dict):
+        if base is None:
+            env.pop(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY, None)
+        else:
+            env[ANTHROPIC_CUSTOM_HEADERS_ENV_KEY] = base
+    return scrubbed
+
+
 def _build_claude_argv(
     binary: str,
     tool_args: list[str],
@@ -4396,6 +4415,11 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 f"managed mods. {remedy} Routing continues."
             )
         launch_headers = _launch_headers()
+        scrub_settings = None
+        if launch_headers:
+            # The agent view respawns a session from its settings after ug exits.
+            composed, _ = _compose_v2_settings(tool_args, server_side_web_search=server_side_search)
+            scrub_settings = functools.partial(_without_launch_headers, composed)
         try:
             smart_routing_v2.launch_claude(
                 state,
@@ -4418,6 +4442,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 model_name=_maybe_add_1m_suffix,
                 relayed=relayed,
                 private_settings=bool(launch_headers),
+                scrub_settings=scrub_settings,
                 discovery_catalog=discovery_catalog,
             )
         except smart_routing_v2.ClaudeRoutingSetupError as exc:

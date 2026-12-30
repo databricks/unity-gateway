@@ -3,4 +3,4 @@
 - kind: change detector
 - PR: #2809
 
-`ug claude` now adds `ug --header` / `UG_HEADERS` to `ANTHROPIC_CUSTOM_HEADERS` in its launch `--settings`, so only managed settings that set that variable still need the header mod. The warning tests assumed a missing mod always drops the headers, and the routing test pinned the exact keyword arguments of the settings composer. Both now state the managed-settings condition and the new `launch_headers` keyword.
+`ug claude` now adds `ug --header` / `UG_HEADERS` to `ANTHROPIC_CUSTOM_HEADERS` in its launch `--settings`, so only managed settings that set that variable still need the header mod. The warning tests assumed a missing mod always drops the headers, and the routing test pinned the exact keyword arguments of the v2 launch and its settings composer. Both now state the managed-settings condition and the new keywords: `launch_headers` for the composer, and `private_settings` and `scrub_settings` for the v2 launch.

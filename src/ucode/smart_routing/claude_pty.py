@@ -476,28 +476,37 @@ def sync_winsize(master_fd: int, stdin_fd: int = 0) -> None:
         pass
 
 
-def _relay_until_closed(master_fd: int, ended_child: threading.Event) -> None:
-    """Copy Claude's output to ug's stdout until the PTY closes, or briefly past
-    ``ended_child``. Polling, so the caller can close ``master_fd`` once this returns."""
-    while True:
-        try:
-            ready_fds, _, _ = select.select([master_fd], [], [], SELECT_TIMEOUT_S)
-        except InterruptedError:
-            continue
-        except (OSError, ValueError):
-            return
-        if not ready_fds:
-            if ended_child.is_set():
+# How long ug waits on Claude's shutdown output: a process Claude started can keep the PTY
+# writing after Claude is reaped, and a stalled stdout can block the copy outright.
+RELAY_AFTER_CHILD_ENDED_S = 1.0
+
+
+def _relay_until_closed(relay_fd: int, ended_child: threading.Event) -> None:
+    """Copy Claude's output to ug's stdout until the PTY closes, or it goes quiet once
+    ``ended_child`` is set, then close ``relay_fd``, a descriptor of the PTY only this owns."""
+    try:
+        while True:
+            try:
+                ready_fds, _, _ = select.select([relay_fd], [], [], SELECT_TIMEOUT_S)
+            except InterruptedError:
+                continue
+            except (OSError, ValueError):
                 return
-            continue
-        try:
-            chunk = os.read(master_fd, 8192)
-        except OSError:
-            return
-        if not chunk:
-            return
+            if not ready_fds:
+                if ended_child.is_set():
+                    return
+                continue
+            try:
+                chunk = os.read(relay_fd, 8192)
+            except OSError:
+                return
+            if not chunk:
+                return
+            with contextlib.suppress(OSError):
+                os.write(1, chunk)
+    finally:
         with contextlib.suppress(OSError):
-            os.write(1, chunk)
+            os.close(relay_fd)
 
 
 def run_claude_pty(
@@ -778,14 +787,16 @@ def run_claude_pty(
             # reaches the user while ug waits for it.
             ended_child = threading.Event()
             relay = threading.Thread(
-                target=_relay_until_closed, args=(master_fd, ended_child), daemon=True
+                target=_relay_until_closed, args=(os.dup(master_fd), ended_child), daemon=True
             )
             relay.start()
             try:
                 end_child(pid, ended)
             finally:
                 ended_child.set()
-                relay.join()
+                # Bounded, so the private settings are still deleted; a relay still copying
+                # then ends with ug.
+                relay.join(timeout=RELAY_AFTER_CHILD_ENDED_S)
         raise
     finally:
         signal.signal(signal.SIGWINCH, previous_winch)
