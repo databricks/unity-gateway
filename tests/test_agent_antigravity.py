@@ -588,7 +588,7 @@ class TestProviderWire:
         # It agrees with the targets the launch offers.
         assert "openai.gpt-5-5" in provider_targets_for_tool("antigravity", service)
 
-    @pytest.mark.parametrize("model", ["gpt-5.6", "llama-4-maverick"])
+    @pytest.mark.parametrize("model", ["llama-4-maverick", "gemma-3-12b-it"])
     def test_a_model_whose_tools_fail_on_chat_completions_is_refused_on_any_service(self, model):
         chat = ("openai/v1/chat/completions", "openai/v1/responses")
         service = {
@@ -603,6 +603,31 @@ class TestProviderWire:
         # The same rule refuses it as a workspace model.
         assert wire is None
         assert reason == antigravity.chat_tools_exclusion(model)
+
+    def test_a_gpt_listed_on_chat_completions_is_trusted_with_tools(self):
+        # The gateway lists GPT 5.6 and later on Chat only when it serves their tools on Responses.
+        service = {
+            "name": "cat.sch.openai",
+            "provider_type": "openai",
+            "targets": ["gpt-5.6-luna"],
+            "target_api_types": {"gpt-5.6-luna": ("openai/v1/chat/completions",)},
+        }
+
+        assert antigravity.provider_wire(service, "gpt-5.6-luna") == (antigravity.WIRE_OPENAI, None)
+        assert "gpt-5.6-luna" in provider_targets_for_tool("antigravity", service)
+
+    def test_a_gpt_not_listed_on_chat_completions_is_still_refused(self):
+        service = {
+            **BEDROCK_SERVICE,
+            "target_api_types": {"gpt-5.6-luna": ("openai/v1/responses",)},
+        }
+
+        wire, reason = antigravity.provider_wire(service, "gpt-5.6-luna")
+
+        assert wire is None
+        assert "OpenAI Responses" in reason
+        # A workspace model has no such listing, so its version still decides.
+        assert antigravity.chat_tools_exclusion("gpt-5.6-luna") is not None
 
     def test_a_model_listed_on_no_api_is_left_to_its_name(self):
         service = {**BEDROCK_SERVICE, "target_api_types": {}}

@@ -156,7 +156,8 @@ _PREVIEW_NAMES = {
 # Every exception to "a model listed on Chat Completions works". The listing has no field that sets
 # these models apart, so versions and names do. Delete a rule once the model's tool calls work.
 # Gateway gap: on Chat Completions, GPT 5.6 and later answer 400 to tools with their default
-# reasoning, and the gateway doesn't serve those calls through the Responses API instead.
+# reasoning. A provider service that lists one on Chat Completions is trusted, because the
+# gateway lists it there only when it serves those calls through the Responses API.
 _GPT_VERSION = re.compile(r"^gpt-(\d+)(?:[.-](\d{1,2})(?!\d))?")
 _FIRST_GPT_WITHOUT_CHAT_TOOLS = (5, 6)
 _NO_CHAT_TOOLS = {
@@ -272,11 +273,19 @@ def listed_models_state(entries: Iterable[ModelServiceEntry]) -> dict[str, list[
     }
 
 
-def chat_tools_exclusion(model: str) -> str | None:
-    """Why ``model`` can't use Antigravity's tools over Chat Completions, whoever serves it."""
+def chat_tools_exclusion(model: str, *, listed_on_chat: bool = False) -> str | None:
+    """Why ``model`` can't use Antigravity's tools over Chat Completions, whoever serves it.
+
+    ``listed_on_chat`` is a provider service listing the model on Chat Completions. Providers serve
+    GPT 5.6 and later only on Responses, so the gateway lists them on Chat only when it serves
+    their tool calls through Responses itself."""
     name = bare_model_name(model) or model
     gpt = _GPT_VERSION.match(name)
-    if gpt and (int(gpt[1]), int(gpt[2] or 0)) >= _FIRST_GPT_WITHOUT_CHAT_TOOLS:
+    if (
+        not listed_on_chat
+        and gpt
+        and (int(gpt[1]), int(gpt[2] or 0)) >= _FIRST_GPT_WITHOUT_CHAT_TOOLS
+    ):
         return (
             "GPT 5.6 and later use tools only through the Responses API, "
             "which Antigravity CLI doesn't support"
@@ -351,9 +360,10 @@ def provider_wire(service: dict, model: str) -> tuple[str | None, str | None]:
     declared = (service.get("target_api_types") or {}).get(model) or ()
     # A model the service lists on Chat Completions is called there even when its name picks
     # another API, as `provider_targets_for_tool` keeps it. One listed on no API is left to its name.
-    if not (
+    listed_on_chat = bool(
         declared and model_api(model, declared, provider_type=provider_type, groups=(CHAT,))[0]
-    ):
+    )
+    if not listed_on_chat:
         api, reason = model_api(model, declared, provider_type=provider_type)
         if api is None:
             return None, reason
@@ -363,7 +373,7 @@ def provider_wire(service: dict, model: str) -> tuple[str | None, str | None]:
                 "speaks only Chat Completions and the Gemini API"
             )
     # The workspace's models follow the same rule: a model's limits with tools hold on any service.
-    if reason := chat_tools_exclusion(model):
+    if reason := chat_tools_exclusion(model, listed_on_chat=listed_on_chat):
         return None, reason
     return WIRE_OPENAI, None
 
