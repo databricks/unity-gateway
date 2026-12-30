@@ -1130,9 +1130,17 @@ def test_a_harness_that_sends_headers_gets_them_masked(launch, tmp_path):
 
 
 def test_ug_headers_input_needs_a_valid_header():
-    with pytest.raises(run.SetupError, match="no valid `Name: value` line"):
+    with pytest.raises(run.SetupError, match="1 line\\(s\\) that aren't a valid"):
         run.requested_headers("not a header")
     assert run.requested_headers("") == {}
+
+
+def test_ug_headers_input_refuses_any_bad_line(capsys):
+    # ug would skip the bad line, so the run would go to the wrong target and still pass.
+    with pytest.raises(run.SetupError, match="1 line\\(s\\)") as error:
+        run.requested_headers("x-databricks-traffic-id: my-swap\nx-other my-value")
+    assert "my-swap" not in str(error.value) and "my-value" not in str(error.value)
+    assert run.requested_headers("x-a: 1\n\nx-b: 2") == {"x-a": "1", "x-b": "2"}
 
 
 def test_gateway_requests_carry_the_headers(monkeypatch, tmp_path):
@@ -1161,6 +1169,12 @@ def test_gateway_requests_carry_the_headers(monkeypatch, tmp_path):
 
     assert gateway.request("/x") == (200, "{}")
     assert sent["x-databricks-traffic-id"] == "testenv://liteswap/my-swap"
+
+    # A requested header never replaces the login or the body's content type.
+    gateway.headers = {"Authorization": "Bearer other", "content-type": "text/plain"}
+    gateway.request("/x")
+    assert sent["authorization"] == f"Bearer {TOKEN}"
+    assert sent["content-type"] == "application/json"
     assert gateway.workspace == STAGING_WORKSPACE
     assert run.hide_headers("routed to testenv://liteswap/my-swap", headers) == (
         "routed to <header>"
@@ -1221,9 +1235,16 @@ def test_a_staging_token_is_replaced_before_it_expires(monkeypatch, tmp_path):
     assert gateway.token == "minted-1" and len(endpoint.requests) == 1
 
     now[0] += 1
+    replaced, os_replace = [], os.replace
+    monkeypatch.setattr(
+        run.os, "replace", lambda *paths: replaced.append(paths) or os_replace(*paths)
+    )
     gateway.refresh()
     assert gateway.token == "minted-2"
+    # Agents read the file at any time, so it's swapped in whole rather than rewritten in place.
+    assert replaced == [(tmp_path / "token.new", tmp_path / "token")]
     assert (tmp_path / "token").read_text() == "minted-2"
+    assert (tmp_path / "token").stat().st_mode & 0o777 == 0o600
     runner = run.Runner.__new__(run.Runner)
     runner.gateway, runner.external, runner.public, runner.private = gateway, False, set(), set()
     assert "minted-1" not in runner.clean("old minted-1 new minted-2")
@@ -1281,7 +1302,11 @@ def test_workflows_give_each_target_only_its_own_secrets():
 def test_runs_of_one_harness_queue_without_cancelling_each_other():
     workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
 
-    assert "group: model-compatibility-${{ inputs.harness }}\n      queue: max\n" in workflow
+    # Staging has its own rate limits, so a staging run needn't wait behind the daily prod round.
+    assert (
+        "group: model-compatibility-${{ inputs.harness }}-${{ inputs.target || 'prod' }}\n"
+        "      queue: max\n"
+    ) in workflow
     assert "cancel-in-progress: true" not in workflow
 
 

@@ -44,10 +44,10 @@ jobs:
       labels: linux-ubuntu-latest
     # The runner starts nothing new after 200 minutes, which leaves time to finish and upload.
     timeout-minutes: 240
-    # Runs of one harness share the workspace's rate limits, so they take turns. `queue: max` keeps
-    # every waiting run; by default a newer one would cancel it.
+    # Runs of one harness on one target share that workspace's rate limits, so they take turns.
+    # `queue: max` keeps every waiting run; by default a newer one would cancel it.
     concurrency:
-      group: model-compatibility-${{ inputs.harness }}
+      group: model-compatibility-${{ inputs.harness }}-${{ inputs.target || 'prod' }}
       queue: max
     # A staging run logs in as the `staging` environment's service principal. The environment
     # admits only protected branches, so a pull request's branch can't read its secret.

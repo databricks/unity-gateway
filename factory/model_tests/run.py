@@ -544,8 +544,16 @@ class Gateway:
             self.token = self.mint()
         self.minted = time.monotonic()
         self.token_file = token_file
-        token_file.touch(mode=0o600)
-        token_file.write_text(self.token, encoding="utf-8")
+        self.save_token()
+
+    def save_token(self) -> None:
+        """Replace the token file in one step, so an agent reading it mid-refresh never sees a
+        partly written token."""
+        partial = self.token_file.with_name(self.token_file.name + ".new")
+        descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(self.token)
+        os.replace(partial, self.token_file)
 
     def mint(self) -> str:
         """A new token from the service principal's client credentials."""
@@ -591,7 +599,7 @@ class Gateway:
                 return
             self.retired.append(self.token)
             self.token, self.minted = token, time.monotonic()
-            self.token_file.write_text(token, encoding="utf-8")
+            self.save_token()
 
     def request(
         self, path: str, body: dict | None = None, headers: dict[str, str] | None = None
@@ -599,10 +607,10 @@ class Gateway:
         request = urllib.request.Request(
             self.workspace + path,
             headers={
+                **self.headers,
                 "Authorization": f"Bearer {self.token}",
                 "Content-Type": "application/json",
                 "anthropic-version": "2023-06-01",
-                **self.headers,
                 **(headers or {}),
             },
             data=json.dumps(body).encode() if body else None,
@@ -1254,17 +1262,20 @@ def requested_headers(value: str) -> dict[str, str]:
     """The ``ug_headers`` input as ``{name: value}``, one ``Name: value`` per line, values masked.
 
     Actions hides a masked value in every later log line; the values can name a test deployment."""
-    from ucode.ug_headers import ug_headers
+    from ucode.ug_headers import parse_header_line, ug_headers
 
     if not value.strip():
         return {}
     for line in value.splitlines():
         if line.partition(":")[2].strip():
             print(f"::add-mask::{line.partition(':')[2].strip()}", flush=True)
-    headers = ug_headers(value)
-    if not headers:
-        raise SetupError("ug_headers has no valid `Name: value` line.")
-    return headers
+    # ug skips a bad line, but a run that silently drops a routing header tests the wrong target.
+    bad = [line for line in value.splitlines() if line.strip() and not parse_header_line(line)]
+    if bad:
+        raise SetupError(
+            f"ug_headers has {len(bad)} line(s) that aren't a valid `Name: value` header."
+        )
+    return ug_headers(value)
 
 
 def format_headers(headers: dict[str, str]) -> str:
