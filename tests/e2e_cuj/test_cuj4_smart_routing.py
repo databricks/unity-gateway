@@ -382,6 +382,11 @@ class PresetFlags:
     orchestrator_enabled: bool
 
 
+def _declined_spawns(decisions):
+    """Decisions the price gate declined because the pick was not cheaper than the session."""
+    return [d for d in decisions if str(d.get("rationale") or "").startswith("(declined)")]
+
+
 def _preset_flags(version, agent):
     """Resolve the preset's routing and orchestration expectations for one agent."""
     env = resolve_environment({"SMART_ROUTER_CONFIG_VERSION": version}, agent=agent)
@@ -872,7 +877,9 @@ class TestCujSmartRouting(BaseCujTest):
         (one HTTP 200 decision matching the prompt, and the routed model serves inference),
         whether orchestrator context and smart-router attribution are present,
         and that no child session exists after the first prompt. A second prompt then makes
-        a native child complete the delegated file task even when routing is disabled.
+        a native child complete the delegated file task even when routing is disabled; when
+        the price gate declines the routed pick as not cheaper than the session, the parent
+        completes the task itself instead.
         When subagent routing is on, a decision correlated with the child task is recorded,
         the child's inference uses the selected model, and the recipe correlates with the
         launch turn; when off, no decision, recipe, or orchestrator context appears. Claude
@@ -1109,10 +1116,13 @@ class TestCujSmartRouting(BaseCujTest):
                 # reply so /tasks sees that run.
                 tui.wait_until(
                     lambda: (
-                        child_task.completed(session, agent, child=True)
-                        and child_task.completed(session, agent)
+                        child_task.completed(session, agent)
+                        and (
+                            child_task.completed(session, agent, child=True)
+                            or _declined_spawns(read_jsonl(decisions_path)[decision_count:])
+                        )
                     ),
-                    "completed native subagent file task and parent reply",
+                    "completed native subagent file task (or declined spawn) and parent reply",
                     on_screen=check_subagent_screen,
                 )
                 check_subagent_screen("\n".join(tui.screen.display))
@@ -1128,15 +1138,29 @@ class TestCujSmartRouting(BaseCujTest):
                         child_task.value in answer for answer in assistant_answers(agent, records)
                     )
                 }
-                assert completed_children, (agent, children.keys())
                 decisions = read_jsonl(decisions_path)[decision_count:]
+                declined = _declined_spawns(decisions)
+                if declined:
+                    # The price gate kept the task in the parent because the live router's pick
+                    # was not cheaper than the session model; that is a valid routing outcome.
+                    assert subagent_routed and not completed_children, (agent, declined)
+                    assert all(d["router_name"] == launch_recipe for d in declined), declined
+                else:
+                    assert completed_children, (agent, children.keys())
                 requests = recorder.requests_after(checkpoint)
                 # These launches list Codex's bundled catalog, so a GPT child spawns under its slug.
                 routed_requests = assert_subagent_routing_evidence(
-                    recorder, requests, agent, decisions, bundled_catalog=True
+                    recorder,
+                    requests,
+                    agent,
+                    [d for d in decisions if d not in declined],
+                    bundled_catalog=True,
                 )
-                assert bool(routed_requests) == subagent_routed, (agent, routed_requests)
-                if subagent_routed:
+                assert bool(routed_requests) == (subagent_routed and not declined), (
+                    agent,
+                    routed_requests,
+                )
+                if subagent_routed and not declined:
                     assert_subagent_routed(
                         session,
                         agent,
@@ -1167,7 +1191,7 @@ class TestCujSmartRouting(BaseCujTest):
                         else:
                             raise AssertionError(f"Unsupported agent: {agent}")
                         assert child_metadata.get("smart_router_recipe_name") == launch_recipe
-                else:
+                elif not declined:
                     assert read_jsonl(decisions_path) == original_decisions
                     assert not any(
                         "databricks-smart-router-recipe" in request.headers
