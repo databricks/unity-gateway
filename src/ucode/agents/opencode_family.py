@@ -673,6 +673,33 @@ def launch_header_config(display: str, config_path: Path, inline: str | None) ->
     return json.dumps(deep_merge_dict({"provider": added}, own))
 
 
+# Records the inline config a launch set and the user's own value before it, so a nested launch,
+# which inherits both, starts again from the user's value instead of treating ug's as the user's.
+_LAUNCH_HEADER_CONFIG_ENV_VAR = "UG_LAUNCH_INLINE_CONFIG"
+
+
+def set_launch_header_config(
+    display: str, config_path: Path, env: dict[str, str], inline_env_var: str
+) -> None:
+    """Point `env[inline_env_var]` at this launch's `launch_header_config`, or the user's own."""
+    own: str | None = env.get(inline_env_var)
+    try:
+        record = json.loads(env.pop(_LAUNCH_HEADER_CONFIG_ENV_VAR, ""))
+    except ValueError:
+        record = None
+    if isinstance(record, dict) and record.get("set") == own and own is not None:
+        user = record.get("user")
+        own = user if isinstance(user, str) else None
+    if own is None:
+        env.pop(inline_env_var, None)
+    else:
+        env[inline_env_var] = own
+    inline = launch_header_config(display, config_path, own)
+    if inline:
+        env[inline_env_var] = inline
+        env[_LAUNCH_HEADER_CONFIG_ENV_VAR] = json.dumps({"set": inline, "user": own})
+
+
 class RenderOverlay(Protocol):
     def __call__(
         self,

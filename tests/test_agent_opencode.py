@@ -959,6 +959,57 @@ class TestLaunchHeaders:
             "x-team": "own",
         }
 
+    @pytest.mark.parametrize(
+        ("own", "child_headers", "expected"),
+        [
+            # A nested launch's own `--header` value wins over the one its parent added.
+            (None, "X-Team: child", {"X-Team": "child"}),
+            ('{"theme": "mine"}', "X-Team: child", {"X-Team": "child"}),
+            # Without UG_HEADERS, the parent's headers go and the user's own value is back.
+            (None, None, None),
+            ('{"theme": "mine"}', None, None),
+        ],
+    )
+    def test_a_nested_launch_starts_again_from_the_users_own_inline_config(
+        self, tmp_path, monkeypatch, own, child_headers, expected
+    ):
+        if own is None:
+            monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+        else:
+            monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", own)
+        monkeypatch.setenv("UG_HEADERS", "X-Team: parent\nX-Parent: 1")
+        parent, _ = self._launch(tmp_path, monkeypatch)
+        # The nested launch runs inside the parent's session, so it inherits its environment.
+        for name, value in parent.items():
+            monkeypatch.setenv(name, value)
+        if child_headers is None:
+            monkeypatch.delenv("UG_HEADERS")
+        else:
+            monkeypatch.setenv("UG_HEADERS", child_headers)
+
+        child, _ = self._launch(tmp_path, monkeypatch)
+
+        if expected is None:
+            assert child.get("OPENCODE_CONFIG_CONTENT") == own
+            assert "UG_LAUNCH_INLINE_CONFIG" not in child
+            return
+        inline = json.loads(child["OPENCODE_CONFIG_CONTENT"])
+        for provider in ("databricks-anthropic", "databricks-google"):
+            assert inline["provider"][provider]["options"]["headers"] == expected
+        assert inline.get("theme") == (None if own is None else "mine")
+
+    def test_an_inline_config_the_user_changed_since_is_their_own(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+        monkeypatch.setenv("UG_HEADERS", "X-Team: parent")
+        parent, _ = self._launch(tmp_path, monkeypatch)
+        monkeypatch.setenv("UG_LAUNCH_INLINE_CONFIG", parent["UG_LAUNCH_INLINE_CONFIG"])
+        monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", '{"theme": "later"}')
+        monkeypatch.delenv("UG_HEADERS")
+
+        child, _ = self._launch(tmp_path, monkeypatch)
+
+        assert child["OPENCODE_CONFIG_CONTENT"] == '{"theme": "later"}'
+
     def test_an_unreadable_inline_config_is_left_alone_with_a_warning(
         self, tmp_path, monkeypatch, capsys
     ):

@@ -205,11 +205,9 @@ def build_runtime_env(token: str, state: dict | None = None) -> dict[str, str]:
     env = os.environ.copy()
     env["OAUTH_TOKEN"] = token
     env["XDG_CONFIG_HOME"] = str(OPENCODE_XDG_CONFIG_HOME)
-    inline = opencode_family.launch_header_config(
-        _SETTINGS.display, OPENCODE_CONFIG_PATH, env.get(OPENCODE_CONFIG_CONTENT_ENV_VAR)
+    opencode_family.set_launch_header_config(
+        _SETTINGS.display, OPENCODE_CONFIG_PATH, env, OPENCODE_CONFIG_CONTENT_ENV_VAR
     )
-    if inline:
-        env[OPENCODE_CONFIG_CONTENT_ENV_VAR] = inline
     return env
 
 
