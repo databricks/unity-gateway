@@ -8,7 +8,6 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import textwrap
@@ -1622,13 +1621,16 @@ def daily_round(tmp_path, broken):
     stub = tmp_path / "gh"
     stub.write_text(f'#!/bin/sh\necho "$@" >> {log}\ncase "$3" in {broken}-*) exit 1;; esac\n')
     stub.chmod(0o755)
+    # Not every runner has jq, so the script mustn't need it.
+    no_jq = tmp_path / "jq"
+    no_jq.write_text("#!/bin/sh\nexit 127\n")
+    no_jq.chmod(0o755)
     env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "GITHUB_REF_NAME": "main"}
     done = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, capture_output=True)
     return done.returncode, log.read_text().splitlines()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the job runs on Linux")
-@pytest.mark.skipif(not shutil.which("jq"), reason="the job's runner has jq")
 @pytest.mark.parametrize("broken", ["none", run.PROVIDER_HARNESSES[0]])
 def test_the_daily_external_round_starts_every_harness_that_takes_a_provider(tmp_path, broken):
     code, runs = daily_round(tmp_path, broken)
@@ -1646,6 +1648,14 @@ def test_the_daily_external_round_runs_once_a_day_at_16_utc():
     workflow = (ROOT / ".github/workflows/external-model-compatibility.yml").read_text()
 
     assert re.findall(r"cron: '([^']+)'", workflow) == ["0 16 * * *"]
+
+
+def test_the_daily_external_round_starts_runs_from_an_allowlisted_runner():
+    # A GitHub-hosted runner's address isn't on the org's IP allow list, so every start is refused.
+    workflow = (ROOT / ".github/workflows/external-model-compatibility.yml").read_text()
+
+    assert "ubuntu-22.04" not in workflow
+    assert "group: databricks-protected-runner-group" in workflow
 
 
 def test_an_agent_without_a_provider_option_refuses_one(monkeypatch, tmp_path, capsys):

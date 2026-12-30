@@ -17,7 +17,11 @@ concurrency:
 jobs:
   start:
     name: Start the external runs
-    runs-on: ubuntu-22.04
+    # The org's IP allow list refuses GitHub API calls from GitHub-hosted runners, and this job's
+    # only work is starting the harness runs through that API.
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: write
@@ -36,7 +40,7 @@ jobs:
           failed=0
           # A harness takes providers when its file says which API it uses for them.
           for spec in factory/model_tests/harnesses/*.json; do
-            jq -e 'has("provider_api")' "$spec" > /dev/null || continue
+            grep -q '"provider_api"' "$spec" || continue
             harness=$(basename "$spec" .json)
             # One harness that can't start mustn't cost the others their run.
             if gh workflow run "$harness-model-compatibility.yml" --ref "$GITHUB_REF_NAME" \
