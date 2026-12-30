@@ -688,12 +688,15 @@ class TestNamedModel:
             ),
             ("system.ai.no-tools-1", "the gateway says it can't call tools, which Pi needs"),
             ("system.ai.gemini-embedding-9", "it isn't a chat model"),
-            ("system.ai.not-live", "it isn't live on this workspace"),
             ("system.ai.gte-large-en", "it offers no chat API"),
-            ("system.ai.not-live:high", "it isn't live on this workspace"),
+            ("system.ai.no-tools-1:high", "the gateway says it can't call tools, which Pi needs"),
         ],
     )
-    def test_a_model_ug_does_not_serve_is_refused_before_pi_starts(self, configured, model, reason):
+    def test_a_model_ug_does_not_serve_is_refused_before_pi_starts(
+        self, configured, monkeypatch, model, reason
+    ):
+        # As after a launch's discovery, which reads the gateway's listing.
+        monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: self.LIVE)
         bare = model.removesuffix(":high")
 
         with pytest.raises(RuntimeError) as refused:
@@ -710,12 +713,23 @@ class TestNamedModel:
 
         assert configured("--model", "databricks-openai/system.ai.grok-4-7") == listed
 
-    def test_a_model_ug_could_not_look_up_is_left_to_pi(self, configured, monkeypatch, capfd):
-        # A listing outage mustn't make a live model look unsupported.
-        monkeypatch.setattr(pi, "list_model_service_entries", lambda *_args: ([], "HTTP 403"))
+    @pytest.mark.parametrize("listing", [([], "HTTP 403"), (LIVE[:2], None)])
+    def test_a_model_ug_did_not_find_is_left_to_pi(self, configured, monkeypatch, listing):
+        # A failed listing, or one cut short by a failed later page, mustn't refuse a live model.
+        monkeypatch.setattr(pi, "list_model_service_entries", lambda *_args: listing)
         listed = configured()
 
         assert configured("--model", "system.ai.not-live") == listed
+
+    def test_an_image_or_embedding_name_is_refused_without_fetching_the_list(
+        self, configured, monkeypatch
+    ):
+        monkeypatch.setattr(
+            pi, "list_model_service_entries", lambda *_args: pytest.fail("listing fetched")
+        )
+
+        with pytest.raises(RuntimeError, match="it isn't a chat model"):
+            configured("--model", "system.ai.gemini-embedding-9")
 
     def test_an_admins_list_is_not_extended(self, configured):
         with pytest.raises(RuntimeError) as refused:

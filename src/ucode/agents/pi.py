@@ -338,12 +338,15 @@ def _not_configured(model: str, reason: str) -> RuntimeError:
 
 
 def _named_model_provider(model: str, workspace: str, token: str) -> str | None:
-    """The provider for a live model Pi doesn't list, or None if ug couldn't check.
+    """The provider for a live model Pi doesn't list, or None if ug didn't find it.
 
-    Raises when ug knows it doesn't serve the model: Pi would only fail to find it."""
+    Raises when ug knows it doesn't serve the model: Pi would only fail to find it. A model missing
+    from the listing isn't refused, because a listing can end early on a failed page."""
     entries = cached_model_service_entries(workspace, token)
-    reason = None
     if entries is None:
+        if not is_agent_model(model):
+            # Refused below anyway, so the listing isn't fetched just for that.
+            raise _not_configured(model, "it isn't a chat model")
         # A launch that skipped discovery, as `--skip-preflight` does, has no listing yet.
         with spinner(f"Looking up {model}..."):
             entries, reason = list_model_service_entries(workspace, token)
@@ -356,9 +359,7 @@ def _named_model_provider(model: str, workspace: str, token: str) -> str | None:
     if not is_agent_model(model):
         raise _not_configured(model, "it isn't a chat model")
     if entry is None:
-        if reason:
-            return None
-        raise _not_configured(model, "it isn't live on this workspace")
+        return None
     # A model that lists only other APIs, such as embeddings, can't chat. One that lists none might.
     if entry.api_types and _CHAT_API_TYPES.isdisjoint(entry.api_types):
         raise _not_configured(model, "it offers no chat API")
