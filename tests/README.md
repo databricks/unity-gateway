@@ -68,6 +68,16 @@ invalid, external, linked or case-ambiguous origins fail without falling back to
 native. New real-file cases retain generic ambiguity, full-scan refusal and old guards.
 The native app may copy/relocate that source at runtime. Local selection checks do not
 establish native CLI compatibility, GUI acceptance or the runtime branch taken.
+Public-launch GUI discovery enumerates owned job IDs and visible window owners before
+querying images, and queries only their intersection. A visible owned candidate with
+an indeterminate image still fails; exact installed-image matching and uniqueness
+remain required. OS-boundary regressions exercise the real waiter with a nonvisible
+query-denied child, visible denial, foreign windows, duplicate images and exited processes.
+The bounded GUI-discovery artifact retains fixed counts/booleans/stage/error enums
+and numeric WinError, without IDs, paths, image values or exception text. Failed-image
+ownership/visibility refer to the same observed snapshot. Launch metadata uses booleans
+instead of persisted PIDs. These checks do not establish the live denied process's
+identity/visibility or prove Windows GUI acceptance.
 Filesystem checks use real temporary files; native Windows API boundaries
 use component replacements. The prepared Windows session-command journey reuses the
 same receipt/report/model/settings readers and strict on/off/on and chat-isolation

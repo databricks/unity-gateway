@@ -2535,6 +2535,23 @@ Generic discovery's exact-one default, PE/root/link/error guards and every journ
 assertion remain unchanged. `bundled-codex-runtime.json` labels this choice
 `pinned_resources_origin`. Local fixtures reproduce the original ambiguity and
 verify opt-in selection/refusal; actual native CLI and GUI acceptance remain pending.
+Run 52830571337 progressed to GUI discovery, then failed with WinError 5 during
+an image query. The denied process and its visibility were not captured. Source
+queried every owned job member before window enumeration; a controlled nonvisible
+query-denied child reproduces that separate defect without proving the live node.
+The waiter now enumerates job membership and visible window owners first and queries
+only visible owned candidates. Every such query must succeed or return the existing
+known-exited signal; indeterminate/access-denied images still fail. Exact installed
+image selection, uniqueness, launch/job cleanup and all journey assertions remain intact.
+`chatgpt-commands-gui-discovery.json` records one bounded flat snapshot on return/error:
+attempt/inventory/query counts, snapshot-availability booleans, fixed stage/error labels,
+numeric WinError and failed-query owned/visible booleans. Counts cap at 65535 (owned,
+visible-owned and found-image counts at 256), with an explicit truncation flag; WinError
+is a bounded signed/unsigned 32-bit integer when present. It contains no process IDs,
+paths, image values, argv, environment, payloads or exception text. Each attempt resets
+current inventory availability; stale counts cannot imply a current snapshot. Diagnostic
+storage failure does not replace the original discovery error. Startup GUI metadata
+also uses booleans instead of persisted process IDs. Native verification remains pending.
 Read-only handoff diagnostics retain executable-selection references from the installed
 bundle and descendant process argument shape. They exclude argument values and
 environment, and do not substitute for correlated native command receipts.

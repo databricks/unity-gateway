@@ -834,8 +834,7 @@ class WindowsApp:
             self.session.record(
                 f"{self.name}-gui-process.json",
                 {
-                    "launcher_pid": self.proc.pid,
-                    "gui_pid": self.gui_pid,
+                    "gui_matches_launcher": self.gui_pid == self.proc.pid,
                     "public_launcher": bool(launcher),
                 },
             )
@@ -864,26 +863,106 @@ class WindowsApp:
         return self
 
     def _wait_for_gui(self, timeout: float = STEP_TIMEOUT) -> int:
-        assert self.job is not None, "Public Desktop launcher requires an owned Windows job"
-        expected = Path(self.executable)
-        assert expected.is_file() and expected.resolve().is_relative_to(self.package_root), (
-            "Desktop executable must remain inside its installed MSIX package"
-        )
-        deadline = time.monotonic() + timeout
-        while True:
-            assert self.proc.poll() is None, "Public Desktop launcher exited before GUI discovery"
-            images = {}
-            for pid in _job_process_ids(self.job):
-                image = _process_image(pid)
-                if image is not None:
-                    images[pid] = image
-            selected = _select_gui_pid(images, _visible_window_process_ids(), expected)
-            if selected is not None:
-                return selected
-            assert time.monotonic() < deadline, (
-                "Public launcher never produced one owned Desktop GUI"
+        report = {
+            "success": False,
+            "stage": "entry",
+            "error_kind": "unexpected",
+            "attempt_count": 0,
+            "owned_count": 0,
+            "visible_count": 0,
+            "visible_owned_count": 0,
+            "image_query_count": 0,
+            "image_found_count": 0,
+            "missing_image_count": 0,
+            "owned_observed": False,
+            "visible_observed": False,
+            "counts_truncated": False,
+            "image_query_failed": False,
+            "failed_candidate_owned": False,
+            "failed_candidate_visible": False,
+            "winerror_present": False,
+            "winerror": 0,
+        }
+        owned, visible, candidate = set(), set(), None
+
+        def count(field, value, limit=65535):
+            report[field] = min(value, limit)
+            report["counts_truncated"] |= value > limit
+
+        try:
+            assert self.job is not None, "Public Desktop launcher requires an owned Windows job"
+            expected = Path(self.executable)
+            assert expected.is_file() and expected.resolve().is_relative_to(self.package_root), (
+                "Desktop executable must remain inside its installed MSIX package"
             )
-            time.sleep(0.25)
+            deadline = time.monotonic() + timeout
+            while True:
+                report.update(
+                    stage="launcher",
+                    owned_observed=False,
+                    visible_observed=False,
+                    owned_count=0,
+                    visible_count=0,
+                    visible_owned_count=0,
+                    image_found_count=0,
+                )
+                assert self.proc.poll() is None, (
+                    "Public Desktop launcher exited before GUI discovery"
+                )
+                count("attempt_count", report["attempt_count"] + 1)
+                report["stage"] = "owned"
+                owned = set(_job_process_ids(self.job))
+                report["owned_observed"] = True
+                count("owned_count", len(owned), 256)
+                report["stage"] = "visible"
+                visible = _visible_window_process_ids()
+                report["visible_observed"] = True
+                count("visible_count", len(visible))
+                candidates = owned & visible
+                count("visible_owned_count", len(candidates), 256)
+                images = {}
+                report["image_found_count"] = 0
+                for candidate in sorted(candidates):
+                    report["stage"] = "image"
+                    count("image_query_count", report["image_query_count"] + 1)
+                    image = _process_image(candidate)
+                    if image is None:
+                        count("missing_image_count", report["missing_image_count"] + 1)
+                    else:
+                        images[candidate] = image
+                        count("image_found_count", len(images), 256)
+                report["stage"] = "selection"
+                selected = _select_gui_pid(images, visible, expected)
+                if selected is not None:
+                    report.update(success=True, stage="return", error_kind="none")
+                    return selected
+                report["stage"] = "wait"
+                assert time.monotonic() < deadline, (
+                    "Public launcher never produced one owned Desktop GUI"
+                )
+                time.sleep(0.25)
+        except OSError as error:
+            code = getattr(error, "winerror", None)
+            if type(code) is int and -(2**31) <= code <= 2**32 - 1:
+                report.update(winerror_present=True, winerror=code)
+            report["error_kind"] = (
+                "access_denied" if isinstance(error, PermissionError) or code == 5 else "io_error"
+            )
+            raise
+        except AssertionError:
+            report["error_kind"] = "assertion"
+            raise
+        finally:
+            if report["stage"] == "image" and not report["success"]:
+                report.update(
+                    image_query_failed=True,
+                    failed_candidate_owned=candidate in owned,
+                    failed_candidate_visible=candidate in visible,
+                )
+            self.gui_discovery = dict(report)
+            if session := getattr(self, "session", None):
+                with suppress(OSError):
+                    session.record(f"{getattr(self, 'name', 'desktop')}-gui-discovery.json", report)
 
     def adapter_process_ids(self) -> set[int]:
         from .macos_app import codex_adapter_file_diagnostics

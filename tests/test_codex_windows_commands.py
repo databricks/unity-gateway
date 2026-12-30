@@ -658,6 +658,236 @@ def test_gui_selection_matches_only_owned_visible_exact_image(tmp_path):
         windows_app._select_gui_pid(images, {22, 33}, expected)
 
 
+def gui_discovery_fixture(tmp_path):
+    executable = tmp_path / "private-package/app/ChatGPT.exe"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+
+    def record(name, value):
+        (artifacts / name).write_text(json.dumps(value))
+
+    app = object.__new__(windows_app.WindowsApp)
+    app.package_root = tmp_path / "private-package"
+    app.executable = str(executable)
+    app.proc = SimpleNamespace(poll=lambda: None, pid=11)
+    app.job = object()
+    app.name = "gui"
+    app.session = SimpleNamespace(record=record)
+    return app, executable, artifacts
+
+
+def test_gui_discovery_ignores_nonvisible_owned_query_denial(tmp_path, monkeypatch):
+    """Native inventories/image lookup are OS boundaries; the real waiter and files remain active."""
+    app, expected, artifacts = gui_discovery_fixture(tmp_path)
+    queried = []
+
+    def owned(job):
+        return [11, 22]
+
+    def visible():
+        return {22}
+
+    def image(pid):
+        queried.append(pid)
+        if pid == 11:
+            error = PermissionError("synthetic private image denial")
+            error.winerror = 5
+            raise error
+        return expected
+
+    monkeypatch.setattr(windows_app, "_job_process_ids", owned)
+    monkeypatch.setattr(windows_app, "_visible_window_process_ids", visible)
+    monkeypatch.setattr(windows_app, "_process_image", image)
+    assert app._wait_for_gui(timeout=0) == 22
+    assert queried == [22]
+    report = json.loads((artifacts / "gui-gui-discovery.json").read_text())
+    assert report["success"] is True
+    assert report["owned_count"] == 2
+    assert report["visible_count"] == report["visible_owned_count"] == 1
+    assert report["image_query_count"] == 1
+
+
+@pytest.mark.parametrize("other_gui", [False, True], ids=["only-denied", "alongside-exact-image"])
+def test_gui_discovery_visible_owned_denial_still_fails_without_raw_values(
+    tmp_path, monkeypatch, other_gui
+):
+    app, expected, artifacts = gui_discovery_fixture(tmp_path)
+    denied = PermissionError("private-image-error-message")
+    denied.winerror = 5
+    owned = [22, 33] if other_gui else [33]
+    queried = []
+
+    def image(pid):
+        queried.append(pid)
+        if pid == 33:
+            raise denied
+        return expected
+
+    monkeypatch.setattr(windows_app, "_job_process_ids", lambda job: owned)
+    monkeypatch.setattr(windows_app, "_visible_window_process_ids", lambda: set(owned))
+    monkeypatch.setattr(windows_app, "_process_image", image)
+    with pytest.raises(PermissionError) as caught:
+        app._wait_for_gui(timeout=0)
+    assert caught.value is denied
+    report = json.loads((artifacts / "gui-gui-discovery.json").read_text())
+    assert report["success"] is False
+    assert report["error_kind"] == "access_denied"
+    assert report["stage"] == "image"
+    assert report["winerror_present"] is True and report["winerror"] == 5
+    assert report["image_query_failed"] is True
+    assert report["failed_candidate_owned"] is report["failed_candidate_visible"] is True
+    assert "private" not in json.dumps(report)
+    assert str(expected) not in json.dumps(report)
+    assert not any("pid" in field or "path" in field for field in report)
+
+
+def test_gui_discovery_never_queries_or_selects_visible_out_of_job_process(tmp_path, monkeypatch):
+    app, expected, artifacts = gui_discovery_fixture(tmp_path)
+    queried = []
+    monkeypatch.setattr(windows_app, "_job_process_ids", lambda job: [11])
+    monkeypatch.setattr(windows_app, "_visible_window_process_ids", lambda: {22})
+    monkeypatch.setattr(windows_app, "_process_image", lambda pid: queried.append(pid) or expected)
+    with pytest.raises(AssertionError, match="one owned Desktop GUI"):
+        app._wait_for_gui(timeout=0)
+    assert queried == []
+    report = json.loads((artifacts / "gui-gui-discovery.json").read_text())
+    assert report["visible_owned_count"] == report["image_query_count"] == 0
+    assert report["stage"] == "wait" and report["success"] is False
+
+
+def test_gui_discovery_still_refuses_multiple_visible_owned_exact_images(tmp_path, monkeypatch):
+    app, expected, artifacts = gui_discovery_fixture(tmp_path)
+    monkeypatch.setattr(windows_app, "_job_process_ids", lambda job: [22, 33])
+    monkeypatch.setattr(windows_app, "_visible_window_process_ids", lambda: {22, 33})
+    monkeypatch.setattr(windows_app, "_process_image", lambda pid: expected)
+    with pytest.raises(AssertionError, match="Multiple owned"):
+        app._wait_for_gui(timeout=0)
+    report = json.loads((artifacts / "gui-gui-discovery.json").read_text())
+    assert (
+        report["visible_owned_count"]
+        == report["image_query_count"]
+        == report["image_found_count"]
+        == 2
+    )
+    assert report["stage"] == "selection" and report["error_kind"] == "assertion"
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["wrong-image", "exited-image"])
+def test_gui_discovery_no_matching_image_retains_failure(tmp_path, monkeypatch, missing):
+    app, expected, artifacts = gui_discovery_fixture(tmp_path)
+    monkeypatch.setattr(windows_app, "_job_process_ids", lambda job: [22])
+    monkeypatch.setattr(windows_app, "_visible_window_process_ids", lambda: {22})
+    monkeypatch.setattr(
+        windows_app,
+        "_process_image",
+        lambda pid: None if missing else tmp_path / "other/ChatGPT.exe",
+    )
+    with pytest.raises(AssertionError, match="one owned Desktop GUI"):
+        app._wait_for_gui(timeout=0)
+    report = json.loads((artifacts / "gui-gui-discovery.json").read_text())
+    assert report["missing_image_count"] == int(missing)
+    assert report["image_query_failed"] is False
+    assert report["stage"] == "wait"
+
+
+@pytest.mark.parametrize("stage", ["owned", "visible"])
+def test_gui_discovery_inventory_failure_is_indeterminate_and_never_skipped(
+    tmp_path, monkeypatch, stage
+):
+    app, expected, artifacts = gui_discovery_fixture(tmp_path)
+    denied = OSError("private-inventory-message")
+    denied.winerror = 5
+
+    def fail(*args):
+        raise denied
+
+    monkeypatch.setattr(
+        windows_app, "_job_process_ids", fail if stage == "owned" else lambda job: [22]
+    )
+    monkeypatch.setattr(
+        windows_app, "_visible_window_process_ids", fail if stage == "visible" else lambda: {22}
+    )
+    monkeypatch.setattr(
+        windows_app,
+        "_process_image",
+        lambda pid: pytest.fail("Image queried after failed inventory"),
+    )
+    with pytest.raises(OSError) as caught:
+        app._wait_for_gui(timeout=0)
+    assert caught.value is denied
+    report = json.loads((artifacts / "gui-gui-discovery.json").read_text())
+    assert report["stage"] == stage
+    assert report["image_query_failed"] is False
+    assert report["owned_observed"] is (stage == "visible")
+    assert report["visible_observed"] is False
+    assert "private" not in json.dumps(report)
+
+
+def test_gui_discovery_counts_are_bounded_without_exporting_ids_or_images(tmp_path, monkeypatch):
+    app, expected, artifacts = gui_discovery_fixture(tmp_path)
+    monkeypatch.setattr(windows_app, "_job_process_ids", lambda job: [22])
+    monkeypatch.setattr(windows_app, "_visible_window_process_ids", lambda: set(range(65536)))
+    monkeypatch.setattr(windows_app, "_process_image", lambda pid: expected)
+    assert app._wait_for_gui(timeout=0) == 22
+    text = (artifacts / "gui-gui-discovery.json").read_text()
+    report = json.loads(text)
+    assert report["visible_count"] == 65535
+    assert report["counts_truncated"] is True
+    assert len(text) < 1024
+    assert str(tmp_path) not in text
+    assert not any("pid" in field or "path" in field for field in report)
+    assert all(type(value) in {str, bool, int} for value in report.values())
+
+
+def test_gui_discovery_diagnostic_storage_failure_preserves_original_denial(tmp_path, monkeypatch):
+    app, expected, artifacts = gui_discovery_fixture(tmp_path)
+    denied = PermissionError("private-query-error")
+    denied.winerror = 5
+
+    def image(pid):
+        raise denied
+
+    def no_storage(*args):
+        raise OSError("private-storage-error")
+
+    app.session = SimpleNamespace(record=no_storage)
+    monkeypatch.setattr(windows_app, "_job_process_ids", lambda job: [22])
+    monkeypatch.setattr(windows_app, "_visible_window_process_ids", lambda: {22})
+    monkeypatch.setattr(windows_app, "_process_image", image)
+    with pytest.raises(PermissionError) as caught:
+        app._wait_for_gui(timeout=0)
+    assert caught.value is denied
+    assert app.gui_discovery["image_query_failed"] is True
+
+
+def test_gui_discovery_inventory_failure_does_not_reuse_prior_snapshot_as_current(
+    tmp_path, monkeypatch
+):
+    app, expected, artifacts = gui_discovery_fixture(tmp_path)
+    calls = []
+    denied = OSError("private-later-inventory-error")
+    denied.winerror = 5
+
+    def owned(job):
+        calls.append(True)
+        if len(calls) > 1:
+            raise denied
+        return [22]
+
+    monkeypatch.setattr(windows_app, "_job_process_ids", owned)
+    monkeypatch.setattr(windows_app, "_visible_window_process_ids", lambda: set())
+    with pytest.raises(OSError) as caught:
+        app._wait_for_gui(timeout=1)
+    assert caught.value is denied
+    report = json.loads((artifacts / "gui-gui-discovery.json").read_text())
+    assert report["attempt_count"] == 2
+    assert report["owned_observed"] is report["visible_observed"] is False
+    assert report["owned_count"] == report["visible_count"] == report["visible_owned_count"] == 0
+    assert report["image_query_failed"] is False
+
+
 def test_public_launch_gui_discovery_fails_without_owned_window(tmp_path, monkeypatch):
     """Window/job inventories require Windows APIs; the selection remains real."""
     executable = tmp_path / "app/ChatGPT.exe"
