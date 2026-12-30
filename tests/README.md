@@ -2990,6 +2990,8 @@ editor, explicit-name case-change refusal, unnamed ambiguity and duplicate expli
 names, with disabled/hidden editors excluded. These use the existing Windows-only
 platform convention and require Windows PowerShell; missing native prerequisites
 fail on Windows. Linux collection or nonnative checks do not establish their pass.
+Native WPF typing cases share one bounded pytest-session input lock across workers,
+so separate forms cannot compete for the desktop keyboard and foreground focus.
 Both inference and skill journeys wait for the typed draft, click Send, and require the submitted user prompt
 in the rollout before waiting for an answer. Windows first completes its visible sandbox setup.
 The app's saved elevated sandbox mode proves completion even after its short-lived banner disappears;

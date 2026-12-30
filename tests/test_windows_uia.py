@@ -18,6 +18,24 @@ from tests import windows_uia_diagnostics
 from tests.integration.utils.harness import stop_process
 from tests.integration.utils.windows_app import UIA_CLIENT, WindowsUIAProcess
 from tests.windows_uia_diagnostics import capture_native_environment as _capture_native_environment
+from ucode.os_compatibility.file_lock_cross_os import (
+    acquire_exclusive_file_lock,
+    release_file_lock,
+)
+
+
+@pytest.fixture
+def exclusive_native_uia_input(tmp_path_factory, worker_id):
+    directory = tmp_path_factory.getbasetemp()
+    if worker_id != "master":
+        directory = directory.parent
+    with (directory / "windows-uia-input.lock").open("a+b") as lock:
+        acquire_exclusive_file_lock(lock, timeout=240)
+        try:
+            yield
+        finally:
+            release_file_lock(lock)
+
 
 STUB_TYPES = r"""
 using System;
@@ -523,7 +541,9 @@ def test_native_diagnostics_keep_window_facts_when_uia_inspection_fails(monkeypa
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation requires native Windows")
-def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_property):
+def test_powershell_uia_commands_drive_a_real_windows_form(
+    tmp_path, record_property, exclusive_native_uia_input
+):
     powershell = shutil.which("powershell.exe")
     assert powershell, "Windows PowerShell is required for the UIA helper contract"
     marker = tmp_path / "clicked.txt"
@@ -727,7 +747,13 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
     ids=["unnamed-renamed", "explicit-renamed", "unnamed-ambiguous", "explicit-ambiguous"],
 )
 def test_native_composer_replacement_preserves_caller_name_predicate(
-    tmp_path, record_property, caller_name, replacement_name, extra_name, matching
+    tmp_path,
+    record_property,
+    caller_name,
+    replacement_name,
+    extra_name,
+    matching,
+    exclusive_native_uia_input,
 ):
     assert sys.platform == "win32", "Native Windows is required for the UIA helper contract"
     powershell = shutil.which("powershell.exe")

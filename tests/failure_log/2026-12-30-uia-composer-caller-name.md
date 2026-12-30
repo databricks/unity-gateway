@@ -26,6 +26,8 @@ cases use the actual UIA driver for unnamed/renamed unique recovery, explicit-na
 case-change refusal, unnamed ambiguity and duplicate explicit-name refusal, also
 excluding hidden/disabled editors. No primary mock, coordinates, internal command,
 value fallback, functional retry, timeout increase or live journey change is added.
+The native typing cases acquire one bounded input lock shared across pytest workers;
+independent topmost forms must not compete for the same keyboard during these checks.
 
 Native Windows and PowerShell are unavailable locally. Keep their prerequisite
 failures and existing native-only platform convention honest; source/collection
