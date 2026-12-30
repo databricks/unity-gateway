@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from ucode import managed_config
+from ucode.managed_config import FetchedManagedConfig
 from ucode.telemetry import agent_version
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -773,6 +775,9 @@ def launch_result(
     return stub_runner(tmp_path, harness).case("gpt-6-1-sol"), launches
 
 
+REAL_MANAGED_MODELS = run.managed_models
+
+
 @pytest.fixture(autouse=True)
 def no_managed_config(monkeypatch):
     """Most workspaces here have no managed coding-agent config, and none is read over the network."""
@@ -784,7 +789,9 @@ def no_managed_config(monkeypatch):
     [
         "ERROR Your workspace's managed config doesn't enable OpenCode. Enabled: Claude Code,\n"
         "Codex. Run `ug agents add opencode` to use it self-managed.",
-        "ERROR Could not expand managed model source main.team.service.* (HTTP 403 Forbidden)",
+        "! Could not expand managed model source main.team.service.* (HTTP 403 Forbidden);\n"
+        "check service access and compatible models, then retry.\nERROR Could not expand managed\n"
+        "model sources (main.team.service.*); refusing to fall back to workspace discovery.",
     ],
 )
 def test_a_launch_the_managed_config_stops_is_not_run_and_not_retried(monkeypatch, tmp_path, error):
@@ -807,7 +814,9 @@ def test_a_setup_the_managed_config_stops_is_not_run(monkeypatch, tmp_path):
                 "",
                 (
                     "ERROR None of the coding agents enabled by your workspace configuration are "
-                    "installed or can be configured: Claude Code"
+                    "available on this workspace. Claude Code: Could not expand managed model "
+                    "sources (main.team.service.*: HTTP 403 Forbidden). Check service access and "
+                    "compatible models, then retry."
                 ),
             )
         raise AssertionError("the agent was launched")
@@ -816,6 +825,63 @@ def test_a_setup_the_managed_config_stops_is_not_run(monkeypatch, tmp_path):
     monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: (200, "{}"))
     row = stub_runner(tmp_path, "claude").case("gpt-6-1-sol")
+
+    assert row["status"] == "NOT RUN"
+    assert [t["kind"] for t in row["tries"]["prompt"]] == ["managed config"]
+
+
+def test_a_warning_about_one_managed_source_does_not_hide_a_real_failure(monkeypatch, tmp_path):
+    error = (
+        "! Could not expand managed model source main.team.service.*; using the list from the last "
+        'configure.\nError: 400 {"message": "bad field"}'
+    )
+    row, launches = launch_result(monkeypatch, tmp_path, "opencode", (1, "", error))
+
+    assert row["status"] == "FAIL"
+    assert len(launches) == run.ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(RuntimeError("network error"), id="raises"),
+        pytest.param(FetchedManagedConfig(None, None), id="no config"),
+        pytest.param(FetchedManagedConfig(None, "HTTP 503"), id="failed read"),
+        pytest.param(
+            FetchedManagedConfig({"enabled_agents": {"copilot": {}}}, None), id="no model list"
+        ),
+    ],
+)
+def test_a_refusal_stays_not_supported_unless_the_managed_config_lists_other_models(
+    monkeypatch, tmp_path, read
+):
+    def get_managed_config(workspace, token):
+        if isinstance(read, Exception):
+            raise read
+        return read
+
+    monkeypatch.setattr(run, "managed_models", REAL_MANAGED_MODELS)
+    monkeypatch.setattr(managed_config, "get_managed_config", get_managed_config)
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, "", OFFER_REFUSALS["copilot"]))
+
+    assert row["status"] == "NOT SUPPORTED"
+
+
+def test_a_model_left_out_of_the_managed_list_is_found_as_ug_reads_the_config(
+    monkeypatch, tmp_path
+):
+    manifest = {
+        "enabled_agents": {
+            "copilot": {"model_config": {"sources": ["system.ai.claude-sonnet-5-5"]}}
+        }
+    }
+    monkeypatch.setattr(run, "managed_models", REAL_MANAGED_MODELS)
+    monkeypatch.setattr(
+        managed_config,
+        "get_managed_config",
+        lambda workspace, token: FetchedManagedConfig(manifest, None),
+    )
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, "", OFFER_REFUSALS["copilot"]))
 
     assert row["status"] == "NOT RUN"
     assert [t["kind"] for t in row["tries"]["prompt"]] == ["managed config"]

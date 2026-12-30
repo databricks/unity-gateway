@@ -105,12 +105,11 @@ UNTESTED = {
 # ug refused to launch the model, so nothing reached the agent or the gateway.
 NOT_OFFERED = "not offered"
 # The workspace's managed coding-agent config stopped the launch, so its admin's choice was tested,
-# not the model. These are ug's own words.
+# not the model. These are ug's own words when it gives up, not its warning about one source
+# ("Could not expand managed model source X"), after which it goes on with the last list.
 MANAGED = "managed config"
 MANAGED_REFUSAL = re.compile(
-    r"managed config doesn't enable"
-    r"|None of the coding agents enabled by your workspace configuration"
-    r"|Could not expand managed model sources?\b"
+    r"managed config doesn't enable|Could not expand managed model sources\b"
 )
 BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
 # A budget error quotes the budget's name, and an account's budget names are private. Quotes can be
