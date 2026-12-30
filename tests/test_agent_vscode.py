@@ -264,7 +264,7 @@ class TestConfigure:
     @pytest.mark.parametrize(
         ("service", "error"),
         [
-            ({"provider_type": "gemini_enterprise"}, "which vscode can't route to"),
+            ({"provider_type": "custom"}, "which vscode can't route to"),
             ({"provider_type": "anthropic", "relayed": True}, "only Claude Code can use"),
             (
                 {"provider_type": "openai", "allow_all_targets": True},

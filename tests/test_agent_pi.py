@@ -524,6 +524,7 @@ class TestNamedModel:
         ModelServiceEntry("system.ai.gemini-nano-banana-2-1", (CHAT,), tool_calling=False),
         ModelServiceEntry("system.ai.no-tools-1", (CHAT,), tool_calling=False),
         ModelServiceEntry("system.ai.tools-1", (CHAT,), tool_calling=True),
+        ModelServiceEntry("system.ai.qwen35-122b-a10b", (CHAT,), tool_calling=True),
     ]
 
     @pytest.fixture
@@ -708,6 +709,31 @@ class TestNamedModel:
     def test_a_model_the_gateway_says_calls_tools_is_added(self, configured):
         assert "system.ai.tools-1" in configured("--model", "system.ai.tools-1")["databricks-chat"]
 
+    def test_a_chat_model_asks_for_no_more_output_than_the_gateway_allows(
+        self, configured, tmp_path
+    ):
+        # Pi's own 16,384 is over the 8,192 cap the gateway enforces for Llama 3.3.
+        configured("--model", "system.ai.meta-llama-3-3-70b-instruct")
+
+        models = json.loads((tmp_path / "models.json").read_text())["providers"]["databricks-chat"]
+        assert models["models"] == [
+            {"id": "system.ai.meta-llama-3-3-70b-instruct", "maxTokens": 8192}
+        ]
+
+    def test_a_chat_model_with_known_limits_keeps_them(self, configured, tmp_path):
+        configured("--model", "system.ai.qwen35-122b-a10b")
+
+        models = json.loads((tmp_path / "models.json").read_text())["providers"]["databricks-chat"]
+        limits = model_token_limits("system.ai.qwen35-122b-a10b") or {}
+        assert limits["output"] > 8192
+        assert models["models"] == [
+            {
+                "id": "system.ai.qwen35-122b-a10b",
+                "contextWindow": limits["context"],
+                "maxTokens": limits["output"],
+            }
+        ]
+
     def test_a_model_named_through_a_provider_is_left_to_pi(self, configured):
         listed = configured()
 
@@ -855,6 +881,12 @@ class TestProviderService:
         for provider in config["providers"].values():
             assert provider["headers"][MODEL_PROVIDER_SERVICE_HEADER] == "main.ucode.bedrock"
             assert "User-Agent" in provider["headers"]
+
+    def test_a_services_chat_model_keeps_pis_own_output_limit(self, start_pi):
+        # The workspace's open-model cap is the gateway's, not a provider service's.
+        config, _, _ = start_pi(model=self.CHAT)
+
+        assert config["providers"]["databricks-chat"]["models"] == [{"id": self.CHAT}]
 
     @pytest.mark.parametrize(
         ("model", "provider"),

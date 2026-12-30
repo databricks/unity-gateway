@@ -27,6 +27,7 @@ from urllib import request as urllib_request
 import pytest
 from typer.testing import CliRunner
 
+from tests import home_isolation
 from tests.conftest import e2e_state_for, write_fake_executable
 from tests.e2e_diagnostics import sanitize
 from tests.opencode_diagnostics import opencode_succeeded, run_opencode
@@ -811,6 +812,10 @@ class TestCodexLaunch:
             )
 
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows ProgramData config.toml check")
+    @pytest.mark.skipif(
+        home_isolation.HOME is not None,
+        reason="writes %ProgramData%, which the machine-wide guard blocks without a workspace",
+    )
     def test_windows_programdata_config_toml_loaded_by_codex(self):
         """Verify Windows Codex reads ``%ProgramData%\\OpenAI\\Codex\\config.toml`` with no user config."""
         from ucode.managed_files import windows_codex_system_config_path
