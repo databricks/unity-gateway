@@ -38,6 +38,13 @@ on:
         required: false
       STAGING_CLIENT_SECRET:
         required: false
+      # The Anthropic company-key service's own login, passed to the `anthropic` provider only.
+      UG_ANTHROPIC_MPS_WORKSPACE:
+        required: false
+      UG_ANTHROPIC_MPS_CLIENT_ID:
+        required: false
+      UG_ANTHROPIC_MPS_CLIENT_SECRET:
+        required: false
 
 permissions:
   contents: read
@@ -123,6 +130,10 @@ jobs:
           STAGING_TEST_WORKSPACE: ${{ inputs.target == 'staging' && secrets.STAGING_TEST_WORKSPACE || '' }}
           DATABRICKS_CLIENT_ID: ${{ inputs.target == 'staging' && secrets.STAGING_CLIENT_ID || '' }}
           DATABRICKS_CLIENT_SECRET: ${{ inputs.target == 'staging' && secrets.STAGING_CLIENT_SECRET || '' }}
+          # Only the anthropic provider logs in with these, so no other run holds them.
+          UG_ANTHROPIC_MPS_WORKSPACE: ${{ inputs.provider == 'anthropic' && secrets.UG_ANTHROPIC_MPS_WORKSPACE || '' }}
+          UG_ANTHROPIC_MPS_CLIENT_ID: ${{ inputs.provider == 'anthropic' && secrets.UG_ANTHROPIC_MPS_CLIENT_ID || '' }}
+          UG_ANTHROPIC_MPS_CLIENT_SECRET: ${{ inputs.provider == 'anthropic' && secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET || '' }}
         run: |
           .venv/bin/python factory/model_tests/run.py --harness "$HARNESS" --provider "$PROVIDER" \
             --target "$TARGET" --output "$RUNNER_TEMP/model-compatibility"

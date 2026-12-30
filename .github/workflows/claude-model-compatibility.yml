@@ -22,6 +22,7 @@ on:
         options:
           - databricks
           - external
+          - anthropic
           - openai
           - azure_openai
           - microsoft_foundry
@@ -66,3 +67,6 @@ jobs:
       STAGING_TEST_WORKSPACE: ${{ secrets.STAGING_TEST_WORKSPACE }}
       STAGING_CLIENT_ID: ${{ secrets.STAGING_CLIENT_ID }}
       STAGING_CLIENT_SECRET: ${{ secrets.STAGING_CLIENT_SECRET }}
+      UG_ANTHROPIC_MPS_WORKSPACE: ${{ secrets.UG_ANTHROPIC_MPS_WORKSPACE }}
+      UG_ANTHROPIC_MPS_CLIENT_ID: ${{ secrets.UG_ANTHROPIC_MPS_CLIENT_ID }}
+      UG_ANTHROPIC_MPS_CLIENT_SECRET: ${{ secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET }}

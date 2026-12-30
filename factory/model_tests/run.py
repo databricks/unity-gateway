@@ -43,6 +43,11 @@ TARGETS = ("prod", "staging")
 STAGING_CREDENTIALS = ("STAGING_TEST_WORKSPACE", "DATABRICKS_CLIENT_ID", "DATABRICKS_CLIENT_SECRET")
 # The `staging` environment's secret behind each of STAGING_CREDENTIALS.
 STAGING_SECRETS = ("STAGING_TEST_WORKSPACE", "STAGING_CLIENT_ID", "STAGING_CLIENT_SECRET")
+# Workspace, client id and client secret of a providers.json entry's `login`, which is a service
+# principal in the service's own workspace. Its secrets reach this job under these names.
+LOGIN_SUFFIXES = ("WORKSPACE", "CLIENT_ID", "CLIENT_SECRET")
+# What a row's `workspace` says when a login, not the CI workspace, served it. Only Anthropic has one.
+LOGIN_WORKSPACE = "Anthropic MPS workspace"
 TOKEN_REFRESH_SECONDS = 40 * 60
 MIN_HEADER_VALUE_LENGTH = 8
 # The agents whose `ug` command takes `--provider` for a listed provider.
@@ -238,10 +243,19 @@ class External:
     model: str
     api: str  # The API the provider serves it on; the agent may use another.
     on_request: bool = False  # Costs more, so a run tests it only when it's named.
+    # The prefix of the secrets that log in to the service's own workspace, if it has one.
+    login: str = ""
 
 
 EXTERNAL_MODELS = [
-    External(entry["provider"], entry["service"], model, api, model in entry.get("on_request", ()))
+    External(
+        entry["provider"],
+        entry["service"],
+        model,
+        api,
+        model in entry.get("on_request", ()),
+        entry.get("login", ""),
+    )
     for entry in json.loads((HERE / "providers.json").read_text(encoding="utf-8"))
     for api, models in entry["models"].items()
     for model in models
@@ -329,15 +343,19 @@ def unlisted_provider_names(gateway: Gateway) -> set[str]:
     raise SetupError("Couldn't list all of the workspace's provider services.")
 
 
-def discover(workspace: str, token: str) -> Discovery:
-    """Find the models to test. Only names in the public docs may appear in logs and results."""
+def discover(workspace: str, token: str, need_models: bool = True) -> Discovery:
+    """Find the models to test. Only names in the public docs may appear in logs and results.
+
+    A login's own workspace (``need_models`` false) is read only for the names to hide: its
+    models are the listed ones, not the system.ai ones.
+    """
     public = public_names(fetch_docs())
     if len(public) < MINIMUM_PUBLIC_NAMES:
         raise SetupError("The public model docs changed format: too few model names found.")
     live = list_live_models(workspace, token)
     chat = [name for name, api_types in live if CHAT_API_TYPES.intersection(api_types)]
     models = sorted(name for name in chat if name in public)
-    if not models:
+    if not models and need_models:
         raise SetupError("No live chat model is in the public model docs.")
     return Discovery(
         models=models,
@@ -390,8 +408,16 @@ def select_models(requested: str, models: list[str]) -> list[str]:
 
 
 def select_external(provider: str, requested: str) -> list[External]:
-    """The listed models of one provider, or of all for `external`, narrowed to any named ones."""
-    listed = [one for one in EXTERNAL_MODELS if provider in ("external", one.provider)]
+    """The listed models of one provider, or of all for `external`, narrowed to any named ones.
+
+    `external` leaves out the services with a login of their own: they're in another workspace, so
+    a run never mixes two, and their models run only when their provider is named.
+    """
+    listed = [
+        one
+        for one in EXTERNAL_MODELS
+        if one.provider == provider or (provider == "external" and not one.login)
+    ]
     if requested.strip() == "all":
         return listed
     if requested.strip() in ("", "families"):
@@ -624,8 +650,16 @@ def blocked_kind(code: int, output: str, stderr: str, spec: dict) -> str:
     return NOT_BLOCKED if messages and messages[-1].strip() else "silent stop"
 
 
+def login_secrets(prefix: str) -> tuple[str, ...]:
+    """The secret names of a login: its workspace, client id and client secret."""
+    return tuple(f"{prefix}_{suffix}" for suffix in LOGIN_SUFFIXES)
+
+
 class Gateway:
-    """The CI workspace. Agents read its token from a file, so their environment never holds it."""
+    """A test workspace. Agents read its token from a file, so their environment never holds it.
+
+    It is the CI workspace, the staging one, or the workspace of a login (see ``login_secrets``).
+    """
 
     def __init__(
         self,
@@ -633,25 +667,32 @@ class Gateway:
         token_file: Path,
         target: str = "prod",
         headers: dict[str, str] | None = None,
+        login: str = "",
     ) -> None:
         self.client: tuple[str, str] | None = None
-        if target == "staging":
-            workspace, client_id, client_secret = (
-                environ.get(name, "").strip() for name in STAGING_CREDENTIALS
-            )
+        if login or target == "staging":
+            # A login's secrets are named as the workflow passes them, so they are its env names.
+            names = login_secrets(login) if login else STAGING_CREDENTIALS
+            workspace, client_id, client_secret = (environ.get(name, "").strip() for name in names)
             if not (workspace and client_id and client_secret):
                 # Whether each one arrived, never its value, tells a missing secret from one the
                 # workflow didn't pass on.
                 arrived = ", ".join(
                     f"{secret}={str(bool(value)).lower()}"
                     for secret, value in zip(
-                        STAGING_SECRETS, (workspace, client_id, client_secret), strict=True
+                        names if login else STAGING_SECRETS,
+                        (workspace, client_id, client_secret),
+                        strict=True,
                     )
                 )
-                raise SetupError(
-                    "Set the `staging` environment's STAGING_TEST_WORKSPACE, STAGING_CLIENT_ID and "
-                    f"STAGING_CLIENT_SECRET secrets, and run from a protected branch. Set: {arrived}."
-                )
+                if login:
+                    setup = f"Set the {names[0]}, {names[1]} and {names[2]} secrets."
+                else:
+                    setup = (
+                        "Set the `staging` environment's STAGING_TEST_WORKSPACE, STAGING_CLIENT_ID "
+                        "and STAGING_CLIENT_SECRET secrets, and run from a protected branch."
+                    )
+                raise SetupError(f"{setup} Set: {arrived}.")
             self.client = (client_id, client_secret)
         else:
             workspace = environ.get("UCODE_TEST_WORKSPACE", "").strip()
@@ -1658,7 +1699,12 @@ def main(argv: list[str] | None = None) -> int:
             raise SetupError(
                 "blocked_prompt runs in place of the other checks, so drop deferred_tool."
             )
-        gateway = Gateway(dict(os.environ), base / "token", args.target, headers)
+        # A login's listed models are all one service's, so a run has one workspace and one Gateway.
+        logins = {one.login for one in select_external(args.provider, "all")} if external else {""}
+        if len(logins) > 1:
+            raise SetupError("A provider's listed models must share one login.")
+        login = logins.pop()
+        gateway = Gateway(dict(os.environ), base / "token", args.target, headers, login)
         if headers:
             # ug's own requests, such as discovery, read them from here.
             os.environ["UG_HEADERS"] = format_headers(headers)
@@ -1666,7 +1712,7 @@ def main(argv: list[str] | None = None) -> int:
             # No public names are known yet, so every model-like word is removed.
             text = scrub(hide_headers(error, headers), gateway.workspace, gateway.token, set())
             raise SetupError(f"login error: {' '.join(text.split())[:300]}")
-        found = discover(gateway.workspace, gateway.token)
+        found = discover(gateway.workspace, gateway.token, need_models=not login)
         discovered = found.chat
         if external:
             pairs = select_external(args.provider, event_input("models"))
@@ -1731,7 +1777,10 @@ def main(argv: list[str] | None = None) -> int:
             counts += f" {note}"
 
     # A prod run's files are unchanged; another target's say which one, and if headers were sent.
-    where = {} if args.target == "prod" else {"target": args.target}
+    where: dict[str, object] = {} if args.target == "prod" else {"target": args.target}
+    if login:
+        # A login's workspace is the staging one, whatever the run's target.
+        where = {"workspace": LOGIN_WORKSPACE, "target": "staging"}
     if headers:
         where["ug_headers"] = True
     rows = [{**row, **where} for row in rows]
