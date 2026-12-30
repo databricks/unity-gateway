@@ -1341,6 +1341,7 @@ class TestSubcommandRouting:
             # A provider's pinned model is the start model, not a launch pin, so the first-prompt
             # hold would replace it; it stays off.
             ("claude", [], "fixed", "main.default.svc", False),
+            ("claude", ["--model", "fixed"], None, "main.default.svc", False),
         ],
     )
     def test_pinned_model_routing_switch_keeps_a_pinned_claude_launch_routed(
