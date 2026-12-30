@@ -73,8 +73,8 @@ Add `--ref <branch>` to test a branch before it merges.
   - `writer.palmyra-vision-7b` on Bedrock Runtime: Bedrock serves no tool calls for it, and
     its output is capped at 4096 tokens.
 - `ug claude`, `ug codex`, `ug copilot`, `ug opencode`, `ug kilo`, `ug pi` and `ug antigravity` are
-  tested this way. Antigravity takes only `gemini_enterprise` services, and the others take none of
-  those.
+  tested this way. Codex, OpenCode, Kilo, Pi and Antigravity take `gemini_enterprise` services;
+  Claude and Copilot take none of those.
 - `external-model-compatibility.yml` starts an `external` run of `families` on every harness that
   takes a provider, once a day at 16:00 UTC, clear of the other scheduled rounds. It can also be
   started by hand.

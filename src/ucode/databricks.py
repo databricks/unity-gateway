@@ -4035,6 +4035,7 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
         "amazon_bedrock",
         "bedrock_mantle",
         "anthropic",
+        GEMINI_ENTERPRISE_PROVIDER_TYPE,
         "custom",
     ),
     "gemini": (GEMINI_ENTERPRISE_PROVIDER_TYPE,),
@@ -4065,6 +4066,7 @@ ANTHROPIC_API_PROVIDER_TYPES: tuple[str, ...] = (ANTHROPIC_PROVIDER_TYPE, *BEDRO
 # route by translating each request to that API.
 CODEX_TRANSLATED_TARGET_API_TYPES: dict[str, tuple[str, ...]] = {
     ANTHROPIC_PROVIDER_TYPE: (API_ANTHROPIC_MESSAGES,),
+    GEMINI_ENTERPRISE_PROVIDER_TYPE: (API_GEMINI_GENERATE_CONTENT,),
 }
 
 

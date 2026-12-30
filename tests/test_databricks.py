@@ -2591,6 +2591,20 @@ def test_codex_takes_an_anthropic_services_messages_targets():
     assert db_mod.service_usable_for_tool("codex", service)
 
 
+def test_codex_takes_a_gemini_enterprise_services_generate_content_targets():
+    service = {
+        "provider_type": "gemini_enterprise",
+        "targets": ["gemini-3.5-flash", "claude-sonnet-4-5", "gemini-helium"],
+        "target_api_types": {
+            "gemini-3.5-flash": ("gemini/v1/generateContent",),
+            "claude-sonnet-4-5": ("anthropic/v1/messages",),
+        },
+    }
+
+    assert db_mod.provider_targets_for_tool("codex", service) == ["gemini-3.5-flash"]
+    assert db_mod.service_usable_for_tool("codex", service)
+
+
 class TestServiceUsableForTool:
     @pytest.mark.parametrize(
         ("tool", "provider_type"),
