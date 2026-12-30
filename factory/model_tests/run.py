@@ -763,14 +763,18 @@ def fixed(work: Path) -> bool:
 
 
 def notebook_edited(work: Path) -> bool:
-    """Whether the notebook's first cell now holds the requested source, as NotebookEdit writes it."""
+    """Whether cell c1, still the notebook's only cell, now holds the requested source, as
+    NotebookEdit writes it. A cell inserted beside it isn't the replacement the task asks for."""
     try:
-        cells = json.loads((work / "notebook.ipynb").read_text(encoding="utf-8"))["cells"]
-        source = cells[0]["source"]
-    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        [cell] = json.loads((work / "notebook.ipynb").read_text(encoding="utf-8"))["cells"]
+        if cell["id"] != "c1":
+            return False
+        source = cell["source"]
+    except (OSError, ValueError, KeyError, TypeError):
         return False
-    text = "".join(source) if isinstance(source, list) else source
-    return isinstance(text, str) and text.strip() == NOTEBOOK_EDITED
+    if isinstance(source, list) and all(isinstance(line, str) for line in source):
+        source = "".join(source)
+    return isinstance(source, str) and source.strip() == NOTEBOOK_EDITED
 
 
 def used_tool_search(home: Path) -> bool:
@@ -784,7 +788,11 @@ def used_tool_search(home: Path) -> bool:
             message = event.get("message") if isinstance(event, dict) else None
             content = message.get("content") if isinstance(message, dict) else None
             for block in content if isinstance(content, list) else ():
-                if isinstance(block, dict) and block.get("name") == "ToolSearch":
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == "tool_use"
+                    and block.get("name") == "ToolSearch"
+                ):
                     return True
     return False
 
