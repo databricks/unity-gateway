@@ -1350,6 +1350,28 @@ class TestCodexLaunch:
         assert os.environ["UG_CODEX_SMART_ROUTER_RECIPE"] == "task_v3"
         assert os.environ["UG_CODEX_REQUEST_TAGS"] == tags
 
+    def test_launch_overlay_adds_isaac_launch_tags(self, monkeypatch):
+        # A locked requirements.toml provider sends only UG_CODEX_REQUEST_TAGS, so Isaac's
+        # per-launch attribution must reach that variable.
+        monkeypatch.setenv(
+            "ISAAC_REQUEST_TAG_EXTRAS",
+            json.dumps({"isaac_launch_id": "launch-1", "source": "isaac-omni"}),
+        )
+        headers = {codex.AI_GATEWAY_REQUEST_TAGS_HEADER: '{"source": "isaac-cli"}'}
+        monkeypatch.setattr(
+            codex,
+            "render_overlay",
+            lambda *a, **k: {"model_providers": {"Databricks": {"http_headers": headers}}},
+        )
+
+        overlay = codex._render_launch_overlay(WS)
+
+        expected = {"source": "isaac-omni", "isaac_launch_id": "launch-1"}
+        assert json.loads(os.environ["UG_CODEX_REQUEST_TAGS"]) == expected
+        # An unlocked provider sends the overlay's `-c` header instead of the variable.
+        sent = overlay["model_providers"]["Databricks"]["http_headers"]
+        assert json.loads(sent[codex.AI_GATEWAY_REQUEST_TAGS_HEADER]) == expected
+
     def test_sets_oauth_token(self, tmp_path, monkeypatch):
         monkeypatch.delenv("OAUTH_TOKEN", raising=False)
         launches = self._patch(tmp_path, monkeypatch)
@@ -2566,6 +2588,29 @@ class TestCodexLaunch:
         assert argv[-2:] == ["exec", "hi"]
         cache.stop.assert_called_once_with()
         server.shutdown.assert_called_once_with()
+
+    def test_nested_codex_login_probe_does_not_inherit_ug_summary_flag(self, monkeypatch):
+        import subprocess
+        import sys
+
+        flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+        marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+        monkeypatch.setenv(flag, "1")
+        monkeypatch.setenv(marker, "null")
+        seen = []
+
+        def run(argv, **_kwargs):
+            script = f"import json,os; print(json.dumps([os.environ.get({flag!r}),os.environ.get({marker!r})]))"
+            child = subprocess.run(
+                [sys.executable, "-c", script], capture_output=True, text=True, check=True
+            )
+            seen.append(json.loads(child.stdout))
+            return CompletedProcess(argv, 0, stdout="Logged in using ChatGPT", stderr="")
+
+        monkeypatch.setattr(codex.subprocess_cross_os, "run", run)
+        assert codex._has_chatgpt_login("codex")
+        assert seen == [[None, None]]
+        assert os.environ[flag] == "1" and os.environ[marker] == "null"
 
     def test_relayed_launch_logs_in_when_not_chatgpt(self, tmp_path, monkeypatch):
         self._patch(tmp_path, monkeypatch)

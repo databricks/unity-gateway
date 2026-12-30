@@ -15,6 +15,30 @@ on:
       version:
         description: Exact agent version to test, such as 1.2.3. Empty tests the newest
         default: ''
+      provider:
+        description: Who serves the models. `external` is every provider except Databricks
+        type: choice
+        default: databricks
+        options:
+          - databricks
+          - external
+          - anthropic
+          - openai
+          - azure_openai
+          - microsoft_foundry
+          - bedrock_runtime
+          - bedrock_mantle
+          - gemini_enterprise
+      target:
+        description: Which test workspace to use. `staging` runs in the repo's `staging` environment, so only from a protected branch
+        type: choice
+        default: prod
+        options:
+          - prod
+          - staging
+      ug_headers:
+        description: "Staging only, and public: anyone who can read the repo sees this value in the run's event. Extra `Name: value` request headers for ug's and the agent's requests, one per line. Name only a short-lived test deployment with a neutral id; never a credential"
+        default: ''
 
 permissions:
   contents: read
@@ -27,6 +51,11 @@ jobs:
       harness: codex
       package: '@openai/codex@latest'
       version: ${{ inputs.version }}
+      provider: ${{ inputs.provider }}
+      target: ${{ inputs.target }}
     secrets:
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+      STAGING_TEST_WORKSPACE: ${{ secrets.STAGING_TEST_WORKSPACE }}
+      STAGING_CLIENT_ID: ${{ secrets.STAGING_CLIENT_ID }}
+      STAGING_CLIENT_SECRET: ${{ secrets.STAGING_CLIENT_SECRET }}

@@ -98,6 +98,25 @@ def test_launch_dispatches_invocation_options(monkeypatch):
     assert calls == [({"workspace": "ws"}, ["prompt"], options)]
 
 
+@pytest.mark.parametrize(
+    "tool", ["claude", "codex", "gemini", "opencode", "kilo", "copilot", "pi", "antigravity"]
+)
+def test_agent_dispatch_isolates_injected_summary_setting(monkeypatch, tool):
+    flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+    marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+    monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv(marker, "null")
+    seen = []
+    monkeypatch.setattr(
+        getattr(agents_mod, tool),
+        "launch",
+        lambda *_args, **_kwargs: seen.append((os.environ.get(flag), os.environ.get(marker))),
+    )
+    agents_mod.launch(tool, {}, [], options=LaunchOptions())
+    assert seen == ([("1", "null")] if tool == "claude" else [(None, None)])
+    assert os.environ[flag] == "1" and os.environ[marker] == "null"
+
+
 class TestInstallAiToolsForAgents:
     def _capture(self, monkeypatch, *, managed=None):
         captured = {}

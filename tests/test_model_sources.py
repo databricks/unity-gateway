@@ -140,11 +140,13 @@ def test_copilot_schema_wildcard_keeps_only_models_launch_can_offer(
     monkeypatch, schema, offers_listed_model
 ):
     listed = f"{schema}.grok-4-7"
+    gemini = f"{schema}.gemini-3-5-flash"
     entries = [
         db_mod.ModelServiceEntry(f"{schema}.claude-sonnet-5-5"),
         db_mod.ModelServiceEntry(
             listed, api_types=("mlflow/v1/chat/completions",), tool_calling=True
         ),
+        db_mod.ModelServiceEntry(gemini, api_types=("anthropic/v1/messages",)),
     ]
     monkeypatch.setattr(
         model_sources, "list_model_service_entries", lambda *_a, **_k: (entries, None)
@@ -152,6 +154,8 @@ def test_copilot_schema_wildcard_keeps_only_models_launch_can_offer(
     models, _live = model_sources.resolve_model_sources([f"{schema}.*"], "copilot", WS, "token")
     assert f"{schema}.claude-sonnet-5-5" in models
     assert (listed in models) is offers_listed_model
+    # Launch rebuilds a Gemini model's route only from discovery, which covers `system.ai` alone.
+    assert (gemini in models) is offers_listed_model
 
 
 class TestOpenCodeFamilySchemaWildcards:

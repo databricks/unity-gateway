@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.integration.utils.model_names import PUBLIC_MODEL_FAMILIES
+from tests.validation_trace import ValidationTraceServer
 from ucode import metrics
 from ucode.constants import ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR
 from ucode.databricks import (
@@ -144,15 +145,16 @@ def _isolate_product_selectors(monkeypatch, request):
         "ENABLE_PROMPT_CACHING_1H",
         "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT",
         "ENABLE_SMART_ROUTER_AUTO_MODE",
+        "ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR",
         "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
         "ENABLE_SMART_ROUTING_EFFORT",
-        "ENABLE_SMART_ROUTING_SAVINGS",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY",
         "ENABLE_SMART_ROUTING_V2",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI",
         "ENABLE_TOOL_SEARCH",
         "ISAAC_LAUNCH_MODE",
+        "ISAAC_REQUEST_TAG_EXTRAS",
         ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
         "ISAAC_SMART_ROUTER_FEEDBACK",
         "OAUTH_TOKEN",
@@ -717,8 +719,6 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.delenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", raising=False)
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
-    # Savings stays off unless a test explicitly enables it.
-    monkeypatch.delenv("ENABLE_SMART_ROUTING_SAVINGS", raising=False)
     # On Windows, resolve_command swaps a bare program name for whatever `shutil.which`
     # finds on the developer's PATH (e.g. a real `codex.CMD`). Rebind only the compatibility
     # helper's `shutil` so argv stays host-independent; helper tests patch `which` explicitly.
@@ -1021,8 +1021,9 @@ def stallable_router(metrics_recorder):
     answers at once. A stalled response still completes later, so its attempt and any late
     status annotation are observable. ``stalls["validate_status"]`` lists per-validate-request
     response statuses (200 once the list is exhausted). ``routes:select`` always answers with
-    a selection. Teardown hurries every in-flight response and waits for it, so a stalled
-    probe cannot record into a later test.
+    a selection. ``stalls["diagnostics"]()`` returns bounded server-side milestones.
+    Teardown hurries every in-flight response and waits for it, so a stalled probe cannot
+    record into a later test.
     """
     stalls = {
         "validations": [],
@@ -1039,14 +1040,17 @@ def stallable_router(metrics_recorder):
         protocol_version = "HTTP/1.1"
 
         def do_POST(self):
+            validate = self.path.endswith("routes:validate")
+            if validate:
+                self.server.record("headers_received")
             self.rfile.read(int(self.headers["Content-Length"]))
             requests.append(self.path)
-            validate = self.path.endswith("routes:validate")
             done = Event()
             completions.append(done)
             if validate:
                 validate_completions.append(done)
                 stalls["validation_events"].append(("request_received", time.monotonic()))
+                self.server.record("request_received")
             try:
                 stalled = validate and bool(stalls["validations"])
                 pace = stalls["validations"].pop(0) if stalled else 0
@@ -1083,12 +1087,14 @@ def stallable_router(metrics_recorder):
             finally:
                 if validate:
                     stalls["validation_events"].append(("response_ended", time.monotonic()))
+                    self.server.record("response_ended")
                 done.set()
 
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = ValidationTraceServer(("127.0.0.1", 0), Handler)
+    stalls["diagnostics"] = server.diagnostics
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield requests, f"http://127.0.0.1:{server.server_port}", stalls

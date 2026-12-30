@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -18,12 +19,14 @@ import pytest
 
 from tests import test_e2e
 from ucode import background_service, custom_oauth
+from ucode import databricks as db_mod
 from ucode.agents import copilot, model_sources
 from ucode.databricks import (
     AnthropicModelCatalog,
     ModelServiceEntry,
 )
 from ucode.telemetry import client_platform
+from ucode.workspace_key import workspace_key
 
 WS = "https://example.databricks.com"
 PROXY = "http://127.0.0.1:4321"
@@ -117,6 +120,59 @@ class TestClassifyCopilotModel:
 
 
 class TestBuildCopilotCatalog:
+    def test_a_provider_wildcard_with_a_partial_listing_warns(self, monkeypatch, capsys):
+        bedrock = "main.default.bedrock"
+        monkeypatch.setattr(
+            model_sources,
+            "get_model_provider_service",
+            lambda name, workspace, token: ({"provider_type": "amazon_bedrock"}, None),
+        )
+        seen = {}
+
+        def listing(workspace, token, name, provider, *, every_api=False):
+            seen["every_api"] = every_api
+            return ["deepseek.v3.2"], "Claude listing: HTTP 403 Forbidden"
+
+        monkeypatch.setattr(model_sources, "list_provider_service_models", listing)
+
+        models, _ = model_sources.resolve_model_sources([f"{bedrock}.*"], "copilot", WS, "token")
+
+        assert models == [f"{bedrock}.deepseek.v3.2"]
+        assert seen["every_api"] is True
+        out = " ".join(capsys.readouterr().out.split())
+        assert "may be missing: Claude listing: HTTP 403 Forbidden" in out
+
+    # A service whose name says "claude" must not make all of its models look like Claude ones.
+    @pytest.mark.parametrize("bedrock", ["main.default.bedrock", "main.default.claude-bedrock"])
+    def test_a_partial_provider_listing_keeps_the_last_configures_models(
+        self, monkeypatch, bedrock
+    ):
+        source = f"{bedrock}.*"
+        monkeypatch.setattr(
+            model_sources,
+            "get_model_provider_service",
+            lambda name, workspace, token: ({"provider_type": "amazon_bedrock"}, None),
+        )
+        monkeypatch.setattr(
+            model_sources,
+            "list_provider_service_models",
+            lambda *a, **k: (["deepseek.v3.2"], "Claude listing: HTTP 403 Forbidden"),
+        )
+        # The service has since dropped GLM; only the Claude half, which failed, keeps its models.
+        saved = [
+            f"{bedrock}.anthropic.claude-opus-5-5",
+            f"{bedrock}.deepseek.v3.2",
+            f"{bedrock}.zai.glm-5",
+        ]
+
+        models, live = model_sources.resolve_model_sources(
+            [source], "copilot", WS, "token", fallbacks={source: saved}
+        )
+
+        expected = [f"{bedrock}.deepseek.v3.2", f"{bedrock}.anthropic.claude-opus-5-5"]
+        assert models == expected
+        assert live == {source: expected}
+
     def test_provider_wildcards_reach_the_registry_with_qualified_ids(self, monkeypatch):
         services = {
             "main.default.lilly-personal-anthropic": (
@@ -133,7 +189,7 @@ class TestBuildCopilotCatalog:
         monkeypatch.setattr(
             model_sources,
             "list_provider_service_models",
-            lambda workspace, token, name, provider: (services[name][1], None),
+            lambda workspace, token, name, provider, **_: (services[name][1], None),
         )
         models, _ = model_sources.resolve_model_sources(
             [SONNET, *(f"{service}.*" for service in services)], "copilot", WS, "token"
@@ -155,6 +211,184 @@ class TestBuildCopilotCatalog:
             if expected[entry["wireModel"]] == "anthropic":
                 assert entry["modelId"].startswith("claude-")
                 assert entry["maxPromptTokens"] == 872_000
+
+    def test_a_managed_bedrock_wildcard_keeps_its_open_models(self, monkeypatch):
+        # Expanded ids must take the service's provider type, as `--provider` does, or the generic
+        # rules drop DeepSeek, gpt-oss and Gemma. `ug status`, `ug doctor` and a launch that falls
+        # back to the last expansion read the list in a later process, so configure saves the type.
+        bedrock = "main.default.bedrock"
+        targets = {
+            "anthropic.claude-opus-5-5": "anthropic",
+            "openai.gpt-5.5": "responses",
+            "deepseek.v3.2": "completions",
+            "openai.gpt-oss-120b-1:0": "completions",
+            "google.gemma-3-27b-it": "completions",
+        }
+        service = {
+            "name": f"model-provider-services/{bedrock}",
+            "config": {
+                "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_AMAZON_BEDROCK",
+                "allow_all_targets": True,
+            },
+        }
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kw: (service, None))
+        monkeypatch.setattr(
+            model_sources, "list_provider_service_models", lambda *a, **k: (list(targets), None)
+        )
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        models, _ = model_sources.resolve_model_sources([f"{bedrock}.*"], "copilot", WS, "token")
+
+        configured = copilot.remember_provider_types(
+            {"workspace": WS, "copilot_static_models": models}
+        )
+
+        # A later process: nothing fetched, and no fetch possible.
+        db_mod.clear_model_services_cache()
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, **kw: (None, "no network in this test")
+        )
+        state = json.loads(json.dumps(configured))
+        assert {model.id: model.wire for model in copilot.copilot_catalog(state)} == {
+            f"{bedrock}.{target}": wire for target, wire in targets.items()
+        }
+        assert copilot.unservable_static_models(state) == []
+        # Without the saved type, the generic rules still drop the open models.
+        del state[copilot.PROVIDER_TYPES_STATE_KEY]
+        assert f"{bedrock}.deepseek.v3.2" not in {m.id for m in copilot.copilot_catalog(state)}
+
+    def test_saved_provider_types_survive_a_failed_fetch_and_follow_the_list(
+        self, monkeypatch, tmp_path
+    ):
+        isolate_copilot_config_paths(monkeypatch, tmp_path)
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "unknown")
+        bedrock, foundry = "main.default.bedrock", "main.default.foundry"
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(
+            copilot, "get_model_provider_service", lambda *a, **k: (None, "unreachable")
+        )
+        state = {
+            "workspace": WS,
+            "copilot_static_models": [f"{bedrock}.deepseek.v3.2", "system.ai.gpt-5.5"],
+            copilot.PROVIDER_TYPES_STATE_KEY: {
+                "workspace": WS,
+                "types": {bedrock: "amazon_bedrock", foundry: "foundry"},
+            },
+        }
+
+        kept = copilot.write_tool_config(state, None)
+
+        assert copilot.saved_provider_types(kept) == {bedrock: "amazon_bedrock"}
+        assert "deepseek" in copilot.launch_model(kept, copilot.copilot_catalog(kept)).id
+        cleared = copilot.write_tool_config({**kept, "copilot_static_models": []}, None)
+        assert copilot.PROVIDER_TYPES_STATE_KEY not in cleared
+
+    def test_configure_fetches_a_new_service_type_before_it_picks_the_model(
+        self, monkeypatch, tmp_path
+    ):
+        # The model is resolved from the catalog, which classifies provider targets by the saved
+        # types, so a service the list newly names must be fetched first.
+        env_path = isolate_copilot_config_paths(monkeypatch, tmp_path)
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "unknown")
+        bedrock = "main.default.bedrock"
+        model = f"{bedrock}.deepseek.v3.2"
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(
+            copilot,
+            "get_model_provider_service",
+            lambda *a, **k: ({"provider_type": "amazon_bedrock"}, None),
+        )
+        # Without a type, the catalog drops DeepSeek.
+        state = {"workspace": WS, "copilot_static_models": [model]}
+
+        configured = copilot.write_tool_config(state, model)
+
+        assert copilot.saved_provider_types(configured) == {bedrock: "amazon_bedrock"}
+        assert copilot.parse_dotenv(env_path)["COPILOT_MODEL"] == f"databricks-completions/{model}"
+
+    def test_a_launch_with_every_type_saved_makes_no_request(self, monkeypatch, tmp_path):
+        # Every launch writes the config; it mustn't sign in or wait on the network for types
+        # configure already saved.
+        isolate_copilot_config_paths(monkeypatch, tmp_path)
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "unknown")
+
+        def no_request(*a, **k):
+            raise AssertionError("fetched a saved type")
+
+        monkeypatch.setattr(copilot, "launch_token", no_request)
+        monkeypatch.setattr(copilot, "get_model_provider_service", no_request)
+        bedrock = "main.default.bedrock"
+        state = {
+            "workspace": WS,
+            "copilot_static_models": [f"{bedrock}.deepseek.v3.2"],
+            copilot.PROVIDER_TYPES_STATE_KEY: {"workspace": WS, "types": {bedrock: "anthropic"}},
+        }
+
+        launched = copilot.write_tool_config(state, None)
+
+        assert copilot.saved_provider_types(launched) == {bedrock: "anthropic"}
+
+    def test_provider_types_saved_for_another_workspace_are_ignored(self, monkeypatch):
+        # A workspace switch keeps this state, and the new workspace's same-named service can be
+        # of another type; its fetch failing must not leave the old type in use.
+        bedrock = "main.default.bedrock"
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(
+            copilot, "get_model_provider_service", lambda *a, **k: (None, "unreachable")
+        )
+        state = {
+            "workspace": "https://other.example.com",
+            "copilot_static_models": [f"{bedrock}.deepseek.v3.2"],
+            copilot.PROVIDER_TYPES_STATE_KEY: {
+                "workspace": WS,
+                "types": {bedrock: "amazon_bedrock"},
+            },
+        }
+
+        assert copilot.saved_provider_types(state) == {}
+        assert copilot.PROVIDER_TYPES_STATE_KEY not in copilot.remember_provider_types(state)
+        # Another workspace on the same host has its own services too.
+        same_host = {
+            **state,
+            "workspace": WS,
+            "workspace_id": "111",
+            copilot.PROVIDER_TYPES_STATE_KEY: {
+                "workspace": workspace_key(WS, "111"),
+                "types": {bedrock: "amazon_bedrock"},
+            },
+        }
+        assert copilot.saved_provider_types(same_host) == {bedrock: "amazon_bedrock"}
+        assert copilot.saved_provider_types({**same_host, "workspace_id": "222"}) == {}
+
+    @pytest.mark.parametrize(
+        "failure", ["raises", "network error: timed out", "HTTP 404 Not Found"]
+    )
+    def test_new_services_are_fetched_together_and_one_failure_spares_the_others(
+        self, monkeypatch, failure
+    ):
+        # Each fetch can wait out its timeout, so they run at once rather than one after another.
+        failing, *fetched = [f"main.default.bedrock{n}" for n in range(3)]
+        together = threading.Barrier(3, timeout=5)
+
+        def fetch(service, *a, **k):
+            together.wait()
+            if service != failing:
+                return {"provider_type": "amazon_bedrock"}, None
+            if failure == "raises":
+                raise OSError("timed out")
+            return None, failure
+
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(copilot, "get_model_provider_service", fetch)
+        state = {
+            "workspace": WS,
+            "copilot_static_models": [
+                f"{service}.deepseek.v3.2" for service in [failing, *fetched]
+            ],
+        }
+
+        saved = copilot.saved_provider_types(copilot.remember_provider_types(state))
+
+        assert saved == dict.fromkeys(fetched, "amazon_bedrock")
 
     def test_orders_claude_by_family_newest_first_then_gpt(self):
         models = catalog(
@@ -292,8 +526,8 @@ class TestCatalogFromListings:
                 (SONNET, "anthropic"),
                 ("system.ai.glm-5-2", "completions"),
                 ("system.ai.amazon-ergo-1-0", "completions"),
-                ("system.ai.gemini-3-8-flash", "completions"),
                 ("system.ai.grok-4-7", "completions"),
+                ("system.ai.gemini-3-8-flash", "completions"),
             ]
 
     def test_open_models_come_from_the_model_services_listing(self):
@@ -386,6 +620,138 @@ class TestModelsOfferedByTheirListing:
     @pytest.mark.parametrize("other", [SONNET, GPT, "system.ai.gpt-4-1", "system.ai.glm-5-2"])
     def test_it_is_never_the_default_over_another_model(self, other):
         assert copilot.default_model(self._state(self.GROK, other)) == other
+
+
+class TestGeminiOnTheAnthropicRoute:
+    """The gateway serves some Gemini models on the Anthropic route, which Copilot uses for them
+    when the listings say so; other Gemini models need Chat Completions with tool calling."""
+
+    FLASH = "system.ai.gemini-3-6-flash"
+    ARGON = "system.ai.gemini-4-argon"
+    CHAT_ONLY = "system.ai.gemini-3-flash"
+    MESSAGES = ("mlflow/v1/chat/completions", "anthropic/v1/messages")
+
+    def _entries(self):
+        return [
+            ModelServiceEntry(self.FLASH, self.MESSAGES, True),
+            ModelServiceEntry(SONNET, ("anthropic/v1/messages",), True),
+            ModelServiceEntry(self.CHAT_ONLY, ("mlflow/v1/chat/completions",), True),
+            ModelServiceEntry("system.ai.glm-5-2", ("mlflow/v1/chat/completions",), True),
+            ModelServiceEntry(GPT, ("mlflow/v1/responses",), True),
+        ]
+
+    def test_the_model_services_listing_puts_them_last_on_the_anthropic_route(self):
+        models = copilot.catalog_from_listings(self._entries(), [])
+
+        assert [(m.id, m.wire) for m in models] == [
+            (SONNET, "anthropic"),
+            (GPT, "responses"),
+            ("system.ai.glm-5-2", "completions"),
+            (self.FLASH, "anthropic"),
+            (self.CHAT_ONLY, "completions"),
+        ]
+
+    def test_the_anthropic_route_listing_brings_its_gemini_models(self):
+        gateway = AnthropicModelCatalog(
+            model_ids=[
+                "anthropic-aigw-326c0375-system.ai.gemini-3-6-flash",
+                "system.ai.claude-opus-4-8",
+            ],
+            model_id_to_display_name={},
+        )
+
+        models = copilot.catalog_from_listings(self._entries(), [], gateway)
+
+        assert [(m.id, m.wire) for m in models] == [
+            ("system.ai.claude-opus-4-8", "anthropic"),
+            (GPT, "responses"),
+            ("system.ai.glm-5-2", "completions"),
+            (self.FLASH, "anthropic"),
+            (self.CHAT_ONLY, "completions"),
+        ]
+        assert models[-2].ref == "databricks/gemini-3-6-flash"
+
+        # The gateway lists Claude but not the Gemini model the UC listing puts on the route.
+        claude_only = AnthropicModelCatalog(
+            model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
+        )
+
+        models = copilot.catalog_from_listings(self._entries(), [], claude_only)
+
+        assert [(m.id, m.wire) for m in models][-2:] == [
+            (self.FLASH, "anthropic"),
+            (self.CHAT_ONLY, "completions"),
+        ]
+
+    def test_an_anthropic_route_listing_of_only_gemini_models_falls_back(self):
+        gateway = AnthropicModelCatalog(
+            model_ids=["anthropic-aigw-326c0375-system.ai.gemini-3-6-flash"],
+            model_id_to_display_name={},
+        )
+        entries = [ModelServiceEntry(GPT), ModelServiceEntry(self.FLASH, self.MESSAGES)]
+
+        models = copilot.catalog_from_listings(entries, [SONNET], gateway)
+
+        assert [m.id for m in models] == [SONNET, GPT, self.FLASH]
+
+    def test_a_gemini_model_only_the_gateway_lists_on_the_anthropic_route_is_kept(self):
+        gateway = AnthropicModelCatalog(
+            model_ids=["anthropic-aigw-326c0375-system.ai.gemini-3-6-flash"],
+            model_id_to_display_name={},
+        )
+        # The UC entry doesn't declare the Anthropic route, or UC refused and only ids came back.
+        for flash in (ModelServiceEntry(self.FLASH), self.FLASH):
+            models = copilot.catalog_from_listings(
+                [ModelServiceEntry(GPT), flash], [SONNET], gateway
+            )
+
+            assert [(m.id, m.wire) for m in models][-1] == (self.FLASH, "anthropic")
+
+    def test_a_gemini_model_the_uc_listing_lacks_comes_from_the_gateway(self):
+        gateway = AnthropicModelCatalog(
+            model_ids=["anthropic-aigw-326c0375-system.ai.gemini-3-6-flash"],
+            model_id_to_display_name={},
+            model_id_to_limits={"anthropic-aigw-326c0375-system.ai.gemini-3-6-flash": (1000, 100)},
+        )
+
+        for entries in ([ModelServiceEntry(GPT)], []):
+            models = copilot.catalog_from_listings(entries, [SONNET], gateway)
+
+            assert models is not None
+            flash = [model for model in models if model.id == self.FLASH]
+            assert [(m.wire, m.listed_limits) for m in flash] == [("anthropic", (1000, 100))]
+
+    def test_they_survive_the_saved_catalog_and_a_managed_list(self):
+        saved = copilot.catalog_state(copilot.catalog_from_listings(self._entries(), []))
+        state = {"copilot_catalog": saved}
+
+        assert [(m.id, m.wire) for m in copilot.copilot_catalog(state)][-2:] == [
+            (self.FLASH, "anthropic"),
+            (self.CHAT_ONLY, "completions"),
+        ]
+        managed = {**state, "copilot_static_models": [self.FLASH, self.ARGON]}
+        assert copilot.copilot_catalog(managed) == [copilot.CopilotModel(self.FLASH, "anthropic")]
+        assert copilot.unservable_static_models(managed) == [
+            (self.ARGON, copilot.copilot_exclusion_reason(self.ARGON))
+        ]
+
+    def test_a_catalog_saved_without_routes_keeps_its_gemini_models_on_the_anthropic_route(self):
+        state = {"copilot_catalog": {"models": [SONNET, self.FLASH]}}
+
+        assert [(m.id, m.wire) for m in copilot.copilot_catalog(state)] == [
+            (SONNET, "anthropic"),
+            (self.FLASH, "anthropic"),
+        ]
+
+    def test_one_listed_on_neither_route_says_so(self):
+        assert "tool calling" in copilot.copilot_exclusion_reason(self.CHAT_ONLY)
+        assert copilot.copilot_exclusion_reason(self.FLASH, self.MESSAGES) is None
+
+    @pytest.mark.parametrize("other", [SONNET, GPT, "system.ai.glm-5-2"])
+    def test_it_is_never_the_default_over_another_model(self, other):
+        state = {"copilot_catalog": {"models": [self.FLASH, other]}}
+
+        assert copilot.default_model(state) == other
 
 
 class TestCopilotCatalog:
@@ -664,6 +1030,12 @@ class TestClassifyProviderModel:
             ("claude-sonnet-5", "anthropic", "anthropic"),
             ("us.anthropic.claude-sonnet-4-6", "amazon_bedrock", "anthropic"),
             ("anthropic.claude-opus-4-8", "bedrock_mantle", "anthropic"),
+            ("us.openai.gpt-5.6-sol", "amazon_bedrock", "responses"),
+            ("openai.gpt-5.6-luna", "bedrock_mantle", "responses"),
+            ("deepseek.v3.2", "amazon_bedrock", "completions"),
+            ("us.zai.glm-5.3", "amazon_bedrock", "completions"),
+            ("moonshotai.kimi-k2.5", "bedrock_mantle", "completions"),
+            ("openai.gpt-oss-120b", "bedrock_mantle", "completions"),
             ("gpt-5.5", "openai", "responses"),
             ("gpt-5-nano", "openai", "responses"),
             ("o3-mini", "openai", "responses"),
@@ -692,7 +1064,7 @@ class TestClassifyProviderModel:
         ("model", "provider_type", "reason"),
         [
             ("us.anthropic.claude-sonnet-4-6", "openai", None),
-            ("amazon.titan-text-express-v1", "amazon_bedrock", "Claude models"),
+            ("gpt-5.5", "anthropic", "Claude models"),
         ],
     )
     def test_unusable_models_say_why(self, model, provider_type, reason):
@@ -765,8 +1137,9 @@ def _stub_provider_service(monkeypatch, service, *, listed=(), listing_error=Non
         seen["resolve"] = (tool, name, workspace, token)
         return (dict(service, name=name), None) if service else (None, f"'{name}' was not found.")
 
-    def list_models(workspace, token, service_name, provider_type):
+    def list_models(workspace, token, service_name, provider_type, *, every_api=False):
         seen["listing"] = (service_name, provider_type)
+        seen["every_api"] = every_api
         return list(listed), listing_error
 
     monkeypatch.setattr(copilot, "resolve_provider_service", resolve)
@@ -806,6 +1179,8 @@ class TestProviderCatalog:
             "us.anthropic.claude-sonnet-4-6",
         ]
         assert seen["listing"] == (MPS, "amazon_bedrock")
+        # Copilot speaks Messages and OpenAI APIs, so it takes every catalog's models.
+        assert seen["every_api"] is True
 
     @pytest.mark.parametrize("tool", ["copilot", "vscode"])
     def test_allow_all_adds_the_managed_default_for_the_cli_and_vscode(self, monkeypatch, tool):
@@ -879,6 +1254,65 @@ class TestProviderCatalog:
 
         with pytest.raises(RuntimeError, match=r"text-embedding-3-large \(it isn't a chat model"):
             copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+
+    @pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
+    def test_a_bedrock_service_offers_its_gpt_and_open_models(self, monkeypatch, provider_type):
+        _stub_provider_service(
+            monkeypatch,
+            {
+                "provider_type": provider_type,
+                "targets": ["anthropic.claude-opus-4-8", "openai.gpt-5.6-sol", "deepseek.v3.2"],
+            },
+        )
+
+        models = copilot.provider_service_catalog({"workspace": WS}, MPS, "deepseek.v3.2")
+
+        assert [(m.id, m.wire) for m in models] == [
+            ("anthropic.claude-opus-4-8", "anthropic"),
+            ("openai.gpt-5.6-sol", "responses"),
+            ("deepseek.v3.2", "completions"),
+        ]
+        assert copilot.resolve_copilot_model("deepseek.v3.2", models).wire == "completions"
+
+    def test_a_partly_failed_listing_keeps_its_models_and_warns(self, monkeypatch, capsys):
+        _stub_provider_service(
+            monkeypatch,
+            {"provider_type": "amazon_bedrock", "targets": [], "allow_all_targets": True},
+            listed=["deepseek.v3.2"],
+            listing_error="Claude listing: HTTP 403 Forbidden",
+        )
+
+        models = copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+
+        assert [m.id for m in models] == ["deepseek.v3.2"]
+        out = " ".join(capsys.readouterr().out.split())
+        assert "may be missing: Claude listing: HTTP 403 Forbidden" in out
+
+    def test_a_failed_listing_without_a_model_asks_for_one(self, monkeypatch):
+        _stub_provider_service(
+            monkeypatch,
+            {"provider_type": "amazon_bedrock", "targets": [], "allow_all_targets": True},
+            listing_error="HTTP 503 Service Unavailable",
+        )
+
+        with pytest.raises(RuntimeError, match="Could not list the models.*--model"):
+            copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+
+    def test_a_requested_model_the_service_cant_serve_gives_the_services_reason(self, monkeypatch):
+        _stub_provider_service(
+            monkeypatch,
+            {
+                "provider_type": "openai",
+                "targets": ["gpt-5.5", "text-embedding-3-large"],
+                "target_api_types": {"text-embedding-3-large": ("openai/v1/embeddings",)},
+            },
+        )
+
+        with pytest.raises(RuntimeError) as raised:
+            copilot.provider_service_catalog({"workspace": WS}, MPS, "text-embedding-3-large")
+
+        assert "it isn't a chat model" in str(raised.value)
+        assert "supports Claude, GPT" not in str(raised.value)
 
     def test_warns_about_skipped_models(self, monkeypatch, capsys):
         _stub_provider_service(
@@ -1753,6 +2187,51 @@ class TestProxyHeaders:
         assert copilot.proxy_headers(admin, user_agent=False)["User-Agent"] == "admin-agent"
 
 
+class TestWithLaunchHeaders:
+    @staticmethod
+    def _subagent(request_headers, body):
+        return {"thread-id": "sub"} if request_headers.get("x-kind") == "sub" else {}
+
+    def test_without_ug_headers_only_the_wrapped_headers(self, monkeypatch):
+        monkeypatch.delenv("UG_HEADERS", raising=False)
+
+        headers = copilot.with_launch_headers(("session-id",), self._subagent)
+
+        assert headers({"x-kind": "sub"}, None) == {"thread-id": "sub"}
+        assert headers({}, None) == {}
+
+    def test_adds_ug_headers_to_every_request(self, monkeypatch):
+        monkeypatch.setenv(
+            "UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a\nX-Team: eng"
+        )
+
+        headers = copilot.with_launch_headers(("session-id",), self._subagent)
+
+        launch = {"x-databricks-traffic-id": "testenv://liteswap/a", "X-Team": "eng"}
+        assert headers({}, None) == launch
+        assert headers({"x-kind": "sub"}, None) == {**launch, "thread-id": "sub"}
+
+    def test_a_header_already_sent_or_reserved_keeps_its_value(self, monkeypatch):
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "\n".join(
+                (
+                    "x-team: launch",
+                    "Anthropic-Beta: launch",
+                    "Thread-Id: launch",
+                    "Authorization: Bearer launch",
+                    "Databricks-Model-Provider-Service: main.default.other",
+                    "X-New: 1",
+                )
+            ),
+        )
+
+        headers = copilot.with_launch_headers(("session-id", "X-Team"), self._subagent)
+
+        sent = headers({"x-kind": "sub", "anthropic-beta": "copilot"}, None)
+        assert sent == {"X-New": "1", "thread-id": "sub"}
+
+
 class TestTokenProvider:
     def test_uses_the_cli_profile(self, monkeypatch):
         calls = []
@@ -1956,6 +2435,30 @@ class TestLaunch:
         assert proxy["request_headers_adder"](subagent, body)["thread-id"].startswith(
             f"{session_id}-"
         )
+
+    def test_the_proxy_sends_ug_headers(self, tmp_path, monkeypatch):
+        from ucode import gateway_proxy
+
+        isolate_copilot_config_paths(monkeypatch, tmp_path)
+        seen = _stub_launch(monkeypatch)
+        start = gateway_proxy.start_gateway_auth_proxy
+        proxy = {}
+
+        def start_proxy(*args, **kwargs):
+            proxy.update(kwargs)
+            return start(*args, **kwargs)
+
+        monkeypatch.setattr(gateway_proxy, "start_gateway_auth_proxy", start_proxy)
+        monkeypatch.setenv("UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a")
+
+        with pytest.raises(SystemExit):
+            copilot.launch(dict(STATE), [], options=copilot.LaunchOptions())
+
+        assert "x-databricks-traffic-id" not in proxy["added_headers"]
+        assert proxy["request_headers_adder"]({}, None) == {
+            "x-databricks-traffic-id": "testenv://liteswap/a"
+        }
+        assert "testenv://liteswap/a" not in json.dumps(seen["registry"])
 
     def test_starts_on_the_requested_launch_model(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)

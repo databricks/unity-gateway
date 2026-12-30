@@ -12,6 +12,27 @@ on:
       request_id:
         description: Your own ID for this run, shown in its name (public)
         default: ''
+      provider:
+        description: Who serves the models. `external` is every provider except Databricks
+        type: choice
+        default: databricks
+        options:
+          - databricks
+          - external
+          - anthropic
+          - openai
+          - azure_openai
+          - microsoft_foundry
+          - bedrock_runtime
+          - bedrock_mantle
+          - gemini_enterprise
+      target:
+        description: Which test workspace to use. `staging` runs in the repo's `staging` environment, so only from a protected branch
+        type: choice
+        default: prod
+        options:
+          - prod
+          - staging
 
 permissions:
   contents: read
@@ -24,6 +45,11 @@ jobs:
       harness: antigravity
       # A build with a SHA-512 in scripts/run_integration.py, which also pins it for other tests.
       package: 1.6.4-4620199824064512
+      provider: ${{ inputs.provider }}
+      target: ${{ inputs.target }}
     secrets:
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+      STAGING_TEST_WORKSPACE: ${{ secrets.STAGING_TEST_WORKSPACE }}
+      STAGING_CLIENT_ID: ${{ secrets.STAGING_CLIENT_ID }}
+      STAGING_CLIENT_SECRET: ${{ secrets.STAGING_CLIENT_SECRET }}

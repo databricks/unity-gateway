@@ -360,7 +360,9 @@ def test_retried_check_timeouts_twice_without_a_verdict(stallable_router, monkey
     # verdict exists inside the retry budget and it stays a timeout.
     stalls["validations"] = [0.05, 0.05]
     result = _retried_validate(url, monkeypatch)
-    assert len([path for path in requests if path.endswith("routes:validate")]) == 2
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 2, stalls[
+        "diagnostics"
+    ]()
     assert isinstance(result.pop("validation_ms"), int)
     assert "validation_diagnostics" in result
     result.pop("validation_diagnostics")

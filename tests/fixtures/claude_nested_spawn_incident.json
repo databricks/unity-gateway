@@ -19,5 +19,7 @@
         }
       ]
     }
-  }
+  },
+  "http_503_spawn": {"message":{"content":[{"type":"tool_use","id":"call-example","name":"Agent","input":{"description":"Review the change","subagent_type":"ug-smart-router:reviewer","prompt":"Inspect the candidate change."}}]},"agent_id":"agent-example","session_id":"session-example"},
+  "http_503_route": {"request":{"task":{"prompt":"Inspect the candidate change."}},"status":503,"error":"{\"error_code\":\"TASK_PROFILING_UNAVAILABLE\",\"message\":\"Task profiling unavailable\"}","latency_s":0.6005924839998897,"schema":"agent-router.anthropic-subagent-routing.v1"}
 }

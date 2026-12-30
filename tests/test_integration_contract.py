@@ -1193,10 +1193,12 @@ def test_copilot_app_ci_is_its_own_non_blocking_desktop_lane(monkeypatch):
         assert asset, name
         assert f"          - os: {os_name}\n            app_asset: {asset.group(1)}\n" in app
     # Each run tests the latest release, verified against the digest GitHub publishes for it.
-    assert "gh api repos/github/app/releases/latest" in app
-    assert '"$digest" =~ ^sha256:[0-9a-f]{64}$' in app
-    assert "key: copilot-app-${{ steps.app.outputs.sha256 }}" in app
-    assert "Download the GitHub Copilot app release" in app
+    setup = (root / ".github/actions/setup-copilot-app/action.yml").read_text()
+    assert "uses: ./.ug-ci-trusted/.github/actions/setup-copilot-app" in app
+    assert "gh api repos/github/app/releases/latest" in setup
+    assert '"$digest" =~ ^sha256:[0-9a-f]{64}$' in setup
+    assert "key: copilot-app-${{ steps.app.outputs.sha256 }}" in setup
+    assert "Download the GitHub Copilot app release" in setup
     for line in (
         "UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app",
         "UG_INTEGRATION_COPILOT_APP_VERSION: ${{ steps.app.outputs.version }}",
@@ -4724,10 +4726,17 @@ def test_live_composite_action_is_checked_out_after_budget_clock_starts():
         assert "ref: ${{ inputs.ref || github.sha }}" in job, name
         assert "persist-credentials: false" in job
         assert "fetch-depth: 0" in job
-        # A pinned fork ref must not supply the step definitions: the action is
-        # checked out from the workflow revision right before it runs.
-        before = job[: job.index(LIVE_STEPS_USE)].rstrip().rsplit("\n      - ", 1)[1]
-        assert before.startswith(("&live-steps-checkout", "*live-steps-checkout")), name
+        # A pinned fork ref must not supply either shared action's step definitions.
+        first_shared = (
+            job.index("uses: ./.ug-ci-trusted/.github/actions/setup-copilot-app")
+            if name == "copilot-app"
+            else job.index(LIVE_STEPS_USE)
+        )
+        before = job[:first_shared].rstrip().rsplit("\n      - ", 2)
+        if name == "copilot-app":
+            assert before[-2].startswith(("&live-steps-checkout", "*live-steps-checkout")), name
+        else:
+            assert before[-1].startswith(("&live-steps-checkout", "*live-steps-checkout")), name
     # The scheduled advisory lanes carry no budget clock; they still check the
     # revision out twice before running the shared steps.
     for name, job in _advisory_jobs().items():
@@ -5723,6 +5732,18 @@ def test_flaky_integration_lanes_run_exact_ids_in_their_lanes_environment():
     # leg uses the CI workspace bearer.
     assert "matrix.workspace == 'staging'" in job
     assert "secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET" in job
+    assert (
+        "COPILOT_APP_LOGIN: ${{ matrix.lane == 'copilot-app' && secrets.COPILOT_APP_LOGIN || '' }}"
+        in job
+    )
+    assert "DESKTOP_APP: ${{ matrix.desktop_app && 'true' || '' }}" in job
+    setup = job.split("      - name: Prepare the GitHub Copilot app\n", 1)[1]
+    setup = setup.split("\n      - ", 1)[0]
+    assert "if: ${{ matrix.lane == 'copilot-app' }}" in setup
+    assert "uses: ./.ug-ci-trusted/.github/actions/setup-copilot-app" in setup
+    assert "asset: ${{ matrix.app_asset }}" in setup
+    assert "UG_INTEGRATION_COPILOT_APP_VERSION: ${{ steps.app.outputs.version }}" in job
+    assert "UG_INTEGRATION_COPILOT_APP_SHA256: ${{ steps.app.outputs.sha256 }}" in job
     # JUnit evidence keeps flaky-* names the automation can parse.
     assert re.search(r"ARTIFACT_NAME: \$\{\{ matrix\.artifact \}\}", job)
     managed = _job_of(flaky, "flaky-managed")

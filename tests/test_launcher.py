@@ -9,9 +9,25 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from ucode import launcher
+from ucode.constants import CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL
 
 
 class TestExecOrSpawn:
+    @pytest.mark.parametrize(
+        ("marker", "expected"),
+        [("null", None), (None, "1"), ("{}", "1"), ('"bad\\u0000value"', None)],
+    )
+    def test_summary_cleanup_preserves_user_environment(self, monkeypatch, marker, expected):
+        monkeypatch.setenv(CLAUDE_SUMMARIES_FLAG, "1")
+        if marker is None:
+            monkeypatch.delenv(CLAUDE_SUMMARIES_ORIGINAL, raising=False)
+        else:
+            monkeypatch.setenv(CLAUDE_SUMMARIES_ORIGINAL, marker)
+        with launcher.restore_inherited_summary_setting():
+            assert os.environ.get(CLAUDE_SUMMARIES_FLAG) == expected
+        assert os.environ.get(CLAUDE_SUMMARIES_FLAG) == "1"
+        assert os.environ.get(CLAUDE_SUMMARIES_ORIGINAL) == marker
+
     def test_posix_uses_execvp(self):
         # On POSIX the agent process replaces ucode via execvp — no Popen.
         with (

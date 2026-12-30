@@ -1,12 +1,14 @@
 import gzip
 import hashlib
 import json
+import os
 import socket
+import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -77,6 +79,224 @@ def test_route_diagnostics_include_every_recorded_prompt_without_disclosing_it(r
         assert item["response_request_id"] == "test-request-id"
         assert item["timestamp"]
         assert prompt not in json.dumps(item)
+
+
+def test_chat_tool_diagnostics_follow_forwarded_requests_without_disclosing_content(recorder):
+    path = "/ai-gateway/mlflow/v1/chat/completions"
+    value = "secret-fixture-value"
+    model = "example-model"
+    httpx.post(f"{recorder.url}{path}", json={"model": model, "messages": []})
+    checkpoint = recorder.checkpoint()
+    for messages in (
+        [{"role": "user", "content": value}],
+        [{"role": "tool", "content": value}],
+        [{"role": "tool", "content": "different"}],
+        [{"role": "tool", "content": [{"text": value}]}],
+    ):
+        httpx.post(f"{recorder.url}{path}", json={"model": model, "messages": messages})
+    httpx.post(f"{recorder.url}{path}", json={"model": "another-model", "messages": []})
+    httpx.post(f"{recorder.url}{path}", content=b"not json")
+    httpx.post(f"{recorder.url}/unrelated", json={"model": model})
+
+    evidence = recorder.chat_tool_diagnostics(checkpoint, model, value)
+    assert [item["fixture_in_tool_result"] for item in evidence] == [
+        False,
+        True,
+        False,
+        None,
+        False,
+        None,
+    ]
+    assert [item["tool_messages"] for item in evidence] == [0, 1, 1, 1, 0, None]
+    assert [item["requested_model_matches"] for item in evidence] == [
+        True,
+        True,
+        True,
+        True,
+        False,
+        None,
+    ]
+    assert all(
+        item["status"] == 200 and item["response_request_id"] == "test-request-id"
+        for item in evidence
+    )
+    assert all(item["timestamp"] for item in evidence)
+    assert value not in json.dumps(evidence)
+    assert "different" not in json.dumps(evidence)
+
+
+def test_chat_tool_diagnostics_wait_for_an_inflight_response():
+    release = threading.Event()
+    path = "/ai-gateway/mlflow/v1/chat/completions"
+    response = (200, {"x-request-id": "delayed-response"}, b"")
+    with _protocol_upstream([response], release) as upstream, ThreadPoolExecutor() as executor:
+        with request_recorder.TuiRequestRecorder(upstream) as proxy:
+            sent = executor.submit(
+                httpx.post, proxy.url + path, json={"model": "model", "messages": []}
+            )
+            proxy.expect_request(path=path, timeout=5)
+            timer = threading.Timer(0.2, release.set)
+            timer.start()
+            try:
+                evidence = proxy.chat_tool_diagnostics(0, "model", "value", response_wait=10)
+            finally:
+                release.set()
+                timer.join()
+            assert sent.result(timeout=5).status_code == 200
+            assert evidence[0]["status"] == 200
+            assert evidence[0]["response_request_id"] == "delayed-response"
+            assert evidence[0]["transport_error"] is False
+
+
+@pytest.mark.parametrize("transport_failure", [False, True])
+def test_chat_tool_diagnostics_distinguish_upstream_and_transport_502(transport_failure):
+    path = "/ai-gateway/mlflow/v1/chat/completions"
+    with socket.socket() as unavailable:
+        unavailable.bind(("127.0.0.1", 0))
+        upstream = (
+            nullcontext(f"http://127.0.0.1:{unavailable.getsockname()[1]}")
+            if transport_failure
+            else _protocol_upstream([(502, {}, b"upstream error")])
+        )
+        with upstream as endpoint, request_recorder.TuiRequestRecorder(endpoint) as proxy:
+            response = httpx.post(proxy.url + path, json={"model": "model", "messages": []})
+            evidence = proxy.chat_tool_diagnostics(0, "model", "value")
+
+    assert response.status_code == 502
+    assert evidence[0]["status"] == 502
+    assert evidence[0]["transport_error"] is transport_failure
+
+
+def test_chat_tool_diagnostics_preserve_headers_after_truncated_response():
+    path = "/ai-gateway/mlflow/v1/chat/completions"
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.send_header("Content-Length", "1000000")
+            self.send_header("x-request-id", "upstream-header-id")
+            self.end_headers()
+            self.wfile.write(b"partial")
+            self.close_connection = True
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with request_recorder.TuiRequestRecorder(
+                f"http://127.0.0.1:{server.server_port}"
+            ) as proxy:
+                with httpx.stream(
+                    "POST", proxy.url + path, json={"model": "model", "messages": []}, timeout=10
+                ) as response:
+                    assert response.status_code == 200
+                evidence = proxy.chat_tool_diagnostics(0, "model", "value", response_wait=10)
+        finally:
+            server.shutdown()
+            thread.join()
+
+    assert evidence[0]["transport_error"] is True
+    assert evidence[0]["upstream_status"] == 200
+    assert evidence[0]["response_request_id"] == "upstream-header-id"
+
+
+def test_chat_tool_diagnostics_filter_ci_metadata():
+    valid = {
+        "GITHUB_RUN_ID": "123",
+        "GITHUB_RUN_ATTEMPT": "2",
+        "GITHUB_JOB": "copilot-job",
+        "GITHUB_SHA": "a" * 40,
+        "RUNNER_OS": "Windows",
+    }
+    assert request_recorder._safe_ci_metadata({**valid, "SECRET": "private"}) == valid
+    invalid = dict.fromkeys(valid, "private!")
+    assert request_recorder._safe_ci_metadata(invalid) == dict.fromkeys(valid)
+
+
+def test_chat_tool_diagnostics_artifact_filters_process_environment(tmp_path):
+    env = {
+        name: os.environ[name]
+        for name in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP")
+        if name in os.environ
+    }
+    env.update(
+        GITHUB_RUN_ID="123",
+        GITHUB_RUN_ATTEMPT="2",
+        GITHUB_JOB="private!",
+        GITHUB_SHA="a" * 40,
+        RUNNER_OS="Windows",
+        PRIVATE_TEST_SECRET="not-for-artifact",
+    )
+    script = """
+import sys
+from pathlib import Path
+from tests.integration.utils.harness import UserSession
+from tests.integration.utils.request_recorder import TuiRequestRecorder
+base = Path(sys.argv[1])
+session = UserSession(base / 'session', base, Path(sys.executable), base / 'artifacts')
+recorder = TuiRequestRecorder('http://127.0.0.1:1')
+with recorder.record_chat_tool_diagnostics(session, 'model', 'fixture', 'tool.json'):
+    pass
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        timeout=30,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "artifacts/tool.json").read_text()
+    assert json.loads(text)["ci"] == {
+        "GITHUB_RUN_ID": "123",
+        "GITHUB_RUN_ATTEMPT": "2",
+        "GITHUB_JOB": None,
+        "GITHUB_SHA": "a" * 40,
+        "RUNNER_OS": "Windows",
+    }
+    assert "not-for-artifact" not in text
+    assert "private!" not in text
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_chat_tool_diagnostics_are_saved_after_task(recorder, protocol_session, fail):
+    value = "secret-fixture-value"
+    path = "/ai-gateway/mlflow/v1/chat/completions"
+    with pytest.raises(RuntimeError, match="task failed") if fail else nullcontext():
+        with recorder.record_chat_tool_diagnostics(
+            protocol_session, "example-model", value, "tool.json"
+        ):
+            httpx.post(
+                f"{recorder.url}{path}",
+                json={"model": "example-model", "messages": [{"role": "tool", "content": value}]},
+            )
+            if fail:
+                raise RuntimeError("task failed")
+
+    text = (protocol_session.artifacts / "tool.json").read_text()
+    evidence = json.loads(text)
+    assert evidence["requests"][0]["fixture_in_tool_result"] is True
+    assert evidence["requests"][0]["status"] == 200
+    assert value not in text
+
+
+def test_chat_tool_diagnostics_recording_error_preserves_task_failure(
+    recorder, protocol_session, capsys
+):
+    with pytest.raises(RuntimeError, match="task failed"):
+        with recorder.record_chat_tool_diagnostics(
+            protocol_session, "example-model", "secret-fixture-value", "missing/tool.json"
+        ):
+            raise RuntimeError("task failed")
+
+    output = capsys.readouterr().out
+    assert "FileNotFoundError" in output
+    assert "secret-fixture-value" not in output
 
 
 def test_records_request_and_response(recorder):

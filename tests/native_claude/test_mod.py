@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -181,11 +182,25 @@ def _spawn_incident_fixture(tmp_path, test_path, monkeypatch):
     )
 
 
+def _routing_failure_fixture(_tmp_path, test_path, _monkeypatch):
+    parity = (Path(__file__).parents[1] / "fixtures" / "spawn_routing_parity.json").read_text()
+    fixture = {"parity": json.loads(parity)}
+    fixture["reviewer_reason"] = orchestrator.REVIEW_ROUTER_FAILURE_REASON
+    fixture["router_reason"] = orchestrator.ROUTER_SPAWN_FAILURE_REASON
+    fixture["fail_closed_revisions"] = [
+        revision for revision in config._VERSIONS if config.spawn_failure_denial_enabled(revision)
+    ]
+    (test_path.parent / "routing-failure-fixture.ts").write_text(
+        "export const incident = " + json.dumps(fixture) + ";\n"
+    )
+
+
 # Cross-language fixtures generate real producer output for native tests to replay;
 # the map keeps the shared runner free of per-file branches.
 _NATIVE_TEST_FIXTURES = {
     "explanation-receipt.test.ts": _explanation_receipt_fixture,
     "spawn-incident.test.ts": _spawn_incident_fixture,
+    "routing-failure.test.ts": _routing_failure_fixture,
 }
 
 
@@ -500,6 +515,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
             **_claude_mod_launch_options(env),
             **CLAUDE_SAVINGS_OPTION_DEFAULTS,
             **savings_options,
+            "routingRevision": "",
             "autoPicker": "",
             "validateCommand": [],
             "debugInstructions": debug_instructions,
@@ -510,6 +526,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
         assert b_options == {
             **_claude_mod_launch_options({}),
             **CLAUDE_SAVINGS_OPTION_DEFAULTS,
+            "routingRevision": "",
             "autoPicker": "",
             "validateCommand": [],
             "debugInstructions": debug_instructions,
@@ -532,7 +549,6 @@ def test_savings_mod_resolves_the_starting_alias(native_binary, tmp_path, alias,
         native_binary,
         root,
         {
-            "ENABLE_SMART_ROUTING_SAVINGS": "1",
             "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
             **({f"ANTHROPIC_DEFAULT_{family}_MODEL": model} if family is not None else {}),
         },
@@ -620,7 +636,6 @@ def test_savings_mod_tracks_native_main_and_subagent_usage(native_binary, tmp_pa
             native_binary,
             root,
             {
-                "ENABLE_SMART_ROUTING_SAVINGS": "1",
                 "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL": child,
             },
@@ -679,7 +694,6 @@ def test_savings_baseline_uses_manual_model_before_first_prompt(native_binary, t
             native_binary,
             root,
             {
-                "ENABLE_SMART_ROUTING_SAVINGS": "1",
                 "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL": selected,
             },
@@ -712,7 +726,7 @@ def test_savings_clear_uses_a_new_native_session(native_binary, tmp_path):
         Session(
             native_binary,
             root,
-            {"ENABLE_SMART_ROUTING_SAVINGS": "1", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"},
+            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"},
             api=api,
             options=options,
         ) as session,
@@ -759,7 +773,6 @@ def test_savings_baseline_survives_routed_replay_and_later_model_change(
         "ENABLE_SMART_ROUTING_V2": "1",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0",
-        "ENABLE_SMART_ROUTING_SAVINGS": "1",
         "ANTHROPIC_DEFAULT_OPUS_MODEL": selected,
         "ANTHROPIC_DEFAULT_SONNET_MODEL": routed,
         "ANTHROPIC_DEFAULT_HAIKU_MODEL": later,
@@ -860,7 +873,6 @@ def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
         "ENABLE_SMART_ROUTING_V2": "0",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0",
-        "ENABLE_SMART_ROUTING_SAVINGS": "1",
         "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
     }
     controls = session_env.start_session(env)
@@ -891,7 +903,7 @@ def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
                 assert result.returncode == 0, result.stderr
                 saved_controls = json.loads(controls.read_text())
                 if action == "disable":
-                    assert saved_controls["ENABLE_SMART_ROUTING_SAVINGS"] == "0"
+                    assert saved_controls["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
                 else:
                     assert saved_controls == {}
                 assert session.send("Reply with done again.")["result"] == "done"
@@ -1157,14 +1169,27 @@ def test_default_model_reaches_the_gateway_request_body(
         assert switched_models == {"system.ai.claude-haiku-4-5"}
 
 
-@pytest.mark.parametrize("flag", [None, "", "0"])
-def test_disabled_savings_does_not_create_usage_file(native_binary, tmp_path, flag):
+@pytest.mark.parametrize("value", [None, "", "0"])
+def test_savings_does_not_record_when_routing_is_off(native_binary, tmp_path, value):
     root = tmp_path / "session"
     options = _savings_options(root)
-    env = {} if flag is None else {"ENABLE_SMART_ROUTING_SAVINGS": flag}
-    # Stale savings options must not enable the feature without an explicit flag.
-    with Session(native_binary, root, env, options=options) as session:
-        session.observe()
+    env = (
+        {}
+        if value is None
+        else {"ENABLE_SMART_ROUTING_V2": value, "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": value}
+    )
+    replies = [
+        {
+            "content": [{"type": "text", "text": "done"}],
+            "usage": {"input_tokens": 7, "output_tokens": 5},
+        }
+    ]
+    with (
+        messages_api(replies) as (api, requests),
+        Session(native_binary, root, env, api=api, options=options) as session,
+    ):
+        assert session.send("Reply with done.")["result"] == "done"
+    assert requests
     assert not Path(options["savings_usage_dir"]).exists()
 
 
@@ -1399,7 +1424,6 @@ print(reader.render({'session_id': 'reader-session'}), end='')
         tmp_path / "reader",
         {
             "UCODE_SESSION_ENV_FILE": str(controls),
-            "ENABLE_SMART_ROUTING_SAVINGS": "1",
             "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
         },
         route_command=[sys.executable, "-P", "-c", script],
@@ -1422,6 +1446,8 @@ def test_native_process_inherits_settings_and_runs_python_cli(native_binary, tmp
         "import os, sys; "
         "assert os.environ['ENABLE_SMART_ROUTING_V2'] == '0'; "
         "assert os.environ['OAUTH_TOKEN'] == 'fixture-dummy-token'; "
+        "assert os.environ['CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES'] == '1'; "
+        "assert os.environ['UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL'] == 'null'; "
         "os.execv(sys.executable, [sys.executable, '-m', 'ucode.cli', "
         "'claude-router-hook', 'route-subagent-mod', '--host', 'https://example.com'])"
     )
@@ -1432,6 +1458,8 @@ def test_native_process_inherits_settings_and_runs_python_cli(native_binary, tmp
             "ENABLE_SMART_ROUTING_V2": "0",
             "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
             "OAUTH_TOKEN": "fixture-dummy-token",
+            "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES": "1",
+            "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL": "null",
         },
         route_command=[sys.executable, "-c", script],
     ) as session:
@@ -2543,3 +2571,241 @@ def test_off_uses_native_session_control_writer(native_binary, tmp_path, mode, s
             assert json.loads(observed["route"]["stdout"]) == feedback_settings
     finally:
         shutil.rmtree(controls.parent)
+
+
+def capture_summary_launch_environment(tmp_path, monkeypatch, revision):
+    from tests.test_claude_smart_routing_v2 import TestV2Launch
+    from ucode import workspace
+    from ucode.smart_routing import v2
+
+    launch_dir = tmp_path / "launch-capture"
+    launch_dir.mkdir()
+    with monkeypatch.context() as scoped:
+        for key in (
+            "OAUTH_TOKEN",
+            "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY",
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+            "UCODE_SESSION_ENV_FILE",
+            "UCODE_SMART_ROUTER_PYTHON",
+            "UCODE_CLAUDE_ORCHESTRATOR_EPOCH",
+        ):
+            scoped.setenv(key, os.environ.get(key, ""))
+        for key in (
+            "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES",
+            "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL",
+        ):
+            scoped.delenv(key, raising=False)
+        scoped.setattr(workspace, "activate_state", lambda _state: None)
+        scoped.setattr(v2.route_validation, "is_route_validation_enabled", lambda _env: False)
+        harness = TestV2Launch().v2_launch_harness(launch_dir, scoped, revision=revision)
+        with config.version_scope():
+            previous = config.apply_config(agent="claude")
+            try:
+                with pytest.raises(SystemExit) as exc:
+                    v2.launch_claude(
+                        harness["state"],
+                        [],
+                        binary="claude",
+                        user_settings_path=harness["user_settings"],
+                        launch_model=None,
+                        compose_settings=claude._compose_v2_settings,
+                        launch_model_args=claude._launch_model_args,
+                        model_name=claude._maybe_add_1m_suffix,
+                    )
+                assert exc.value.code == 0
+            finally:
+                v2.restore_smart_routing_env(previous)
+        launch_env = harness["launch_settings"][0]["env"]
+        return {
+            key: launch_env[key]
+            for key in (
+                "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES",
+                "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL",
+            )
+        }
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [
+        config.DEFAULT_ENABLED_VERSION,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
+    ],
+)
+def test_root_menu_and_routed_spawn_at_native_messages_boundary(
+    native_binary, tmp_path, monkeypatch, revision
+):
+    """The selected revision changes root guidance without breaking a routed native child."""
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    env = {
+        "SMART_ROUTER_CONFIG_VERSION": revision,
+        "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+        "DATABRICKS_BEARER": "fixture-dummy-token",
+        "NO_PROXY": "127.0.0.1,localhost",
+        "no_proxy": "127.0.0.1,localhost",
+    }
+    summaries_off = revision == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1
+    if summaries_off:
+        env.update(capture_summary_launch_environment(tmp_path, monkeypatch, revision))
+    assert config.known_revision(revision)
+    controls = tmp_path / "controls"
+    controls.mkdir()
+    session_env.start_session(env, directory=controls)
+    session_env.record_session_revision(revision, env=env)
+    hooks = {}
+    orchestrator.sync_hooks(hooks, agent="claude")
+    plugin = tmp_path / "plugin"
+    _write_routed_claude_plugin(plugin)
+    selected = "claude-opus-4-6"
+    assignment = {
+        "description": "Delegate task",
+        "prompt": "Return child result.",
+        "subagent_type": "general-purpose",
+        "run_in_background": False,
+    }
+    route_command = [sys.executable, "-P", "-m", "ucode.cli", "claude-router-hook"]
+    route_command.append("route-subagent-mod")
+    routes = []
+    received = []
+    children = []
+    summary_seen = threading.Event()
+
+    def route(request):
+        routes.append(request)
+        return {
+            "route_selection": [{"route_option": {"model": selected, "harness": "claude"}}],
+            "rationale": "fixture route",
+        }
+
+    def reply(request):
+        blocks = [
+            block
+            for message in request["messages"]
+            if isinstance(message.get("content"), list)
+            for block in message["content"]
+            if isinstance(block, dict)
+        ]
+        if "most recent action in 3-5 words" in json.dumps(request["messages"][-1:]):
+            summary_seen.set()
+            content = [{"type": "text", "text": "Working"}]
+        elif request["model"] == selected and revision != config.DEFAULT_ENABLED_VERSION:
+            children.append(request)
+            if len(children) > 1:
+                summary_seen.wait(timeout=40)
+                content = [{"type": "text", "text": "child result"}]
+            else:
+                content = [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_child",
+                        "name": "Bash",
+                        "input": {"command": "printf working"},
+                    }
+                ]
+        elif request["model"] == selected:
+            content = [{"type": "text", "text": "child result"}]
+        elif any(
+            block.get("type") == "tool_use" and block.get("id") == "toolu_root" for block in blocks
+        ):
+            received.extend(
+                block
+                for block in blocks
+                if block.get("type") == "tool_result"
+                and block.get("tool_use_id") == "toolu_root"
+                and not block.get("is_error")
+                and "child result" in json.dumps(block.get("content"))
+            )
+            content = [{"type": "text", "text": "done" if received else "missing child result"}]
+        else:
+            content = [
+                {"type": "tool_use", "id": "toolu_root", "name": "Agent", "input": assignment}
+            ]
+        return {"content": content, "usage": {"input_tokens": 7, "output_tokens": 2}}
+
+    with (
+        messages_api(reply, route=route) as (api, requests),
+        Session(
+            native_binary,
+            tmp_path / "run",
+            env,
+            api=api,
+            plugin_root=plugin,
+            hooks=hooks["hooks"],
+            tools=("Agent", "Bash"),
+            extra_process_env={"CLAUDE_CODE_AGENT_PROGRESS_SUMMARIES": "1"},
+            route_command=[*route_command, "--host", api, "--model", selected],
+        ) as session,
+    ):
+        session.proc.stdin.write(
+            json.dumps(
+                {
+                    "type": "control_request",
+                    "request_id": "initialize",
+                    "request": {"subtype": "initialize", "agentProgressSummaries": True},
+                }
+            )
+            + "\n"
+        )
+        session.proc.stdin.flush()
+        result = session.send("Delegate this simple task.", timeout=90)
+        assert result["result"] == "done"
+        assert received
+    description = next(
+        tool["description"] for tool in requests[0]["tools"] if tool["name"] == "Agent"
+    )
+    prefix = description.split("\n\n## Usage notes", 1)[0]
+    if revision == config.DEFAULT_ENABLED_VERSION:
+        assert hashlib.sha256(prefix.encode()).hexdigest() == (
+            "96ef920cd6eadee691cd05003fd1fa01243d6b6b79395786d051f29d56eccb97"
+        )
+    else:
+        assert prefix == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
+    hook_context = next(
+        block["text"]
+        for block in requests[0]["messages"][0]["content"]
+        if "UserPromptSubmit hook additional context:" in block.get("text", "")
+    )
+    assert prefix in hook_context
+    if revision != config.DEFAULT_ENABLED_VERSION:
+        assert orchestrator.CLAUDE_AGENT_DESCRIPTION not in hook_context
+    menu = next(
+        block["text"]
+        for block in requests[0]["messages"][0]["content"]
+        if "Available agent types for the Agent tool:" in block.get("text", "")
+    )
+    assert {
+        line.removeprefix("- ").split(": ", 1)[0]
+        for line in menu.splitlines()
+        if line.startswith("- ug-smart-router:")
+    } == {
+        f"ug-smart-router:{role}"
+        for role in ("explorer", "researcher", "reviewer", "tester", "worker")
+    }
+    legacy_plugin = tmp_path / "legacy-plugin"
+    _write_routed_claude_plugin(legacy_plugin, [selected])
+    legacy_slug = _routed_claude_agent_name(selected).partition(":")[2]
+    assert (legacy_plugin / "agents" / f"{legacy_slug}.md").is_file()
+    receipt = "\n".join(block.get("text", "") for block in received[0]["content"])
+    decision_id = re.search(r'"decision_id"\s*:\s*"([a-f0-9]+)"', receipt)
+    assert decision_id
+    command = [sys.executable, "-P", "-m", "ucode.cli", "smart-router-logs"]
+    command += ["--session", result["session_id"], "--decision", decision_id.group(1)]
+    log_env = {**os.environ, "HOME": str(session.root), "PYTHONPATH": env["PYTHONPATH"]}
+    detail = subprocess.run(
+        command, env=log_env, capture_output=True, text=True, timeout=30, check=True
+    )
+    decision = json.loads(detail.stdout)["decision"]
+    assert decision["tool_use_id"] == "toolu_root"
+    assert decision["kind"] == "subagent" and decision["selected_model"] == selected
+    assert any(route["task"]["prompt"] == "Return child result." for route in routes)
+    assert any(request["model"] == selected for request in requests[1:])
+    if revision != config.DEFAULT_ENABLED_VERSION:
+        assert (
+            any(
+                "most recent action in 3-5 words" in json.dumps(request["messages"][-1:])
+                for request in requests
+            )
+            != summaries_off
+        )

@@ -53,7 +53,15 @@ $patArgs = @(if ($usePat) { '--use-pat' })
                 -OutputPath "$env:RUNNER_TEMP/cowork-inference/configuration.json"
         } catch { Write-Warning "Package probe evidence capture failed: $($_.Exception.GetType().Name)" }
     }
-if ($LASTEXITCODE -ne 0) { throw 'UG configure failed' }
+$configureExitCode = $LASTEXITCODE
+# The recheck times only the package query, so it cannot explain a stall in a later probe phase.
+if ($report.desktopPackageProbePhase -in @('not-observed', 'query-packages')) {
+    try {
+        $report.packageQueryRecheck = Measure-CoworkPackageQuery
+        $report | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/cowork-inference/configuration.json"
+    } catch { Write-Warning "Package query recheck failed: $($_.Exception.GetType().Name)" }
+}
+if ($configureExitCode -ne 0) { throw 'UG configure failed' }
 $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json'
 if (-not (Test-Path $profilePath)) { throw 'UG did not create its Desktop profile' }
 $desktopProfile = Get-Content -Raw $profilePath | ConvertFrom-Json

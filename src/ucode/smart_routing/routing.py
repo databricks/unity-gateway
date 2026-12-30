@@ -60,6 +60,9 @@ REQUEST_TIMEOUT_S = 30.0
 ROUTE_MAX_RETRIES = 2
 ROUTE_RETRYABLE_STATUS_CODES = frozenset({429, 503})
 ROUTE_RETRY_MIN_ATTEMPT_S = 5.0
+# Observed router 429 Retry-After is 60 s. Retry-After is honored up to that ceiling; a wait
+# that would overrun the caller's timeout skips the retry and fails open.
+ROUTE_RETRY_AFTER_MAX_SECONDS = 60.0
 # One spawn's whole routing wait: auth, attachment context and selection share it. A route that
 # misses it falls back as a failed selection does.
 SPAWN_ROUTE_BUDGET_S = 10.0
@@ -326,6 +329,20 @@ class RoutingDecision:
         return format_switch_message(
             model_label or self.model, self.rationale, self.reasoning_effort
         )
+
+
+@dataclass(frozen=True)
+class UnselectedRoutingDecision:
+    """An audit observation where no model was selected."""
+
+    rationale: str
+    model: None = None
+    route_options: tuple[tuple[str, str | None], ...] = ()
+    router_name: str = ""
+    raw_rationale: None = None
+    explanation: None = None
+    reasoning_effort: None = None
+    canonical_model: None = None
 
 
 @dataclass(frozen=True)
@@ -959,7 +976,11 @@ def _select_route(
             break
         from ucode.databricks import http_retry_delay
 
-        delay = http_retry_delay(retry_after or None, attempt - 1)
+        delay = http_retry_delay(
+            retry_after or None,
+            attempt - 1,
+            retry_after_max_seconds=ROUTE_RETRY_AFTER_MAX_SECONDS,
+        )
         # A retry only runs while it still has time for a full answer within the caller's bound.
         if time.perf_counter() + delay + ROUTE_RETRY_MIN_ATTEMPT_S > deadline:
             break
@@ -1101,6 +1122,21 @@ def run_within[T](deadline: float, fn: Callable[[], T]) -> T | None:
     return run_with_deadline(fn, deadline, message=None, clock=time.monotonic)
 
 
+def spawn_skip_reason(payload: dict[str, Any], is_spawn_agent: Callable[[Any], bool]) -> str | None:
+    """Why ``resolve_spawn_route`` leaves this payload unrouted, or None when it routes it."""
+    if not is_spawn_agent(payload.get("tool_name")):
+        return "not_a_spawn"
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return "invalid_input"
+    if explicit_spawn_model(tool_input.get("model")) is not None:
+        return "explicit_model"
+    # Agent names and encrypted messages carry no assignment the router can judge.
+    if spawn_assignment(tool_input) is None:
+        return "no_assignment"
+    return None
+
+
 def resolve_spawn_route(
     payload: dict[str, Any],
     *,
@@ -1117,23 +1153,12 @@ def resolve_spawn_route(
     failed selection. ``settled``, once the boundary has decided, receives the reason the
     spawn settled on: the timeout reason for a miss, otherwise the selection's own reason.
     """
-    if not is_spawn_agent(payload.get("tool_name")):
+    if (skip := spawn_skip_reason(payload, is_spawn_agent)) is not None:
+        logging.getLogger(__name__).debug("Smart Router skipped subagent: %s", skip)
         return None
-    tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        return None
-    # A model the caller named is an explicit choice; keep it instead of routing.
-    if (named_model := explicit_spawn_model(tool_input.get("model"))) is not None:
-        logging.getLogger(__name__).debug(
-            "Smart Router skipped subagent: caller named model %r", named_model
-        )
-        return None
-    # Agent names and encrypted messages carry no assignment the router can judge.
+    tool_input = payload["tool_input"]
     task = spawn_assignment(tool_input)
-    if task is None:
-        logging.getLogger(__name__).debug(
-            "Smart Router skipped subagent: no plaintext assignment text"
-        )
+    if task is None:  # Narrows the type; spawn_skip_reason has already ruled this out.
         return None
     with metrics.subagent_routing():
         if deadline is None:

@@ -11,6 +11,25 @@ its own workflow, started by hand:
 - `request_id`: any ID you choose. It appears in the run's name, so you can find the run again.
 - `version`: an exact agent version, such as `1.2.3`, to test an older release. Empty tests the
   newest. Antigravity doesn't have this input, because each of its builds needs a stored checksum.
+- `provider` (Claude Code, Codex and Copilot): who serves the models. See
+  [External providers](#external-providers).
+- `target`: `prod` (the default) or `staging`. A staging run uses the repo's `staging`
+  environment, which admits only protected branches: it logs in as that environment's service
+  principal (its `STAGING_TEST_WORKSPACE`, `STAGING_CLIENT_ID` and `STAGING_CLIENT_SECRET` secrets,
+  all secrets because Actions prints variables in the logs), minting a new token before each one expires. It gets none of the
+  prod credentials, and stops with a setup error when a staging one isn't set, saying which of the
+  three arrived (never their values). Each harness's workflow passes the three by name, because a
+  called workflow gets an environment secret only when its caller does. Its results go to `<harness>-[external-]staging-model-compatibility`, and each row and the summary
+  say `"target": "staging"`. A prod run's results are unchanged.
+- `ug_headers`: extra `Name: value` request headers, one per line, that ug and the agent send as
+  `UG_HEADERS`, such as a test deployment's routing header. Staging runs only; a prod run with them
+  stops with a setup error. The runner reads them from the event file and masks their values in the
+  logs, but the values are public: anyone who can read the repo can see dispatch inputs. So name only
+  a short-lived test deployment with a neutral id, set up for that run and removed after it, and
+  never a credential. Test anything that must stay private from a local run instead. Results say `"ug_headers": true`, never the values. Only
+  a harness whose file sets `forwards_ug_headers` takes them, because the others' model requests
+  would go elsewhere without them and pass for the headers' target. Only those harnesses' workflows
+  offer the input. Today they are Codex, OpenCode, Kilo and Copilot.
 
 Then download the results:
 
@@ -25,6 +44,52 @@ It then reads the names in Databricks'
 [public model docs](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models)
 and tests only models found there. The others are reported as a count, never by name. If the docs
 can't be read, or name far fewer models than expected, the run stops with a setup error.
+
+## External providers
+
+Unity Gateway can also reach a model through a Model Provider Service, which ug uses with
+`ug <harness> --provider <service>`. To test those models, choose a `provider`:
+
+    gh workflow run codex-model-compatibility.yml -f provider=openai -f models=gpt-6-luna
+
+Add `--ref <branch>` to test a branch before it merges.
+
+- `databricks` is the default and tests `system.ai` models. `external` tests every other provider.
+- `providers.json` lists the services and their models, by the API that serves each one. `all`
+  means every listed model. `families` leaves out a service's `on_request` models, which cost
+  more, and `models` also takes exact listed IDs, those included. The logs and
+  results are public, so list only names that are already public. Every other service and model name
+  that the login can list is removed from errors, and so is any other word shaped like a model name.
+  The run stops if that list is incomplete.
+- Every listed model must take tool calls, because each check has the agent use its tools.
+  Left out on purpose:
+  - `writer.palmyra-vision-7b` on Bedrock Runtime: Bedrock serves no tool calls for it, and
+    its output is capped at 4096 tokens.
+- `ug claude`, `ug codex`, `ug copilot`, `ug opencode`, `ug kilo`, `ug pi` and `ug antigravity` are
+  tested this way. Antigravity takes only `gemini_enterprise` services, and the others take none of
+  those.
+- `external-model-compatibility.yml` starts an `external` run of `families` on every harness that
+  takes a provider, once a day at 16:00 UTC, clear of the other scheduled rounds. It can also be
+  started by hand.
+
+Results go to their own artifact, `<harness>-external-model-compatibility`, with
+`<harness>-external-<date>.json` and `<harness>-external-summary.json`. Each row also has:
+
+- `provider`, `provider_service`, and `command`, which is what a user would type.
+- `api`: the API the agent uses for the model, or null if ug refused to start.
+- `direct_checks`: requests sent straight to the provider before the agent starts, on the agent's API
+  and on the model's own API if that differs. `ok` needs an answer in that API's format, because the
+  gateway can return HTTP 200 in another one.
+
+A row is `NOT SUPPORTED` in two cases:
+
+- ug refuses the provider or the model. The row has ug's own words.
+- `API not served`: the gateway refuses the direct check on the harness's API, and the model has
+  another API of its own. The harness isn't started, because it would send the same kind of request.
+
+If ug starts and the request fails, the row is `FAIL`. If the model's own API answers a direct check
+with HTTP 401, 403 or 404, the test login can't use the service, so the row is `NOT RUN` and the
+harness isn't started.
 
 ## Checks
 
@@ -84,6 +149,7 @@ Anyone signed in to GitHub can read the logs and artifacts.
 ## Files
 
 - `run.py`: the runner. Tests: `tests/test_model_tests_runner.py`.
+- `providers.json`: the external services and models to test.
 - `harnesses/<harness>.json`: how to launch each agent and read its output.
 - `.github/workflows/model-compatibility.yml`: the job every harness shares.
 
@@ -105,6 +171,15 @@ run the agent and read its output:
 - `direct_route` (with several APIs): which of ug's rules picks the request for a model:
   `antigravity`, `copilot`, `opencode` or `pi`. Without it, the provider at the start of the model's
   name does.
+- `provider_api` (optional): turns on [external providers](#external-providers) for an agent whose
+  ug command takes `--provider`. It says which API the agent uses for an external model: `messages`,
+  `responses`, `chat_completions` or `generate_content` if it's always the same one, `listed` for
+  the model's own API in `providers.json`, or `copilot` for ug's Copilot rule. The agent's workflow
+  also needs the `provider` input; copy it from `codex-model-compatibility.yml`, with the
+  `provider:` line under `with:`.
+- `forwards_ug_headers` (optional): `true` when ug sends `UG_HEADERS` on the agent's model requests,
+  so a run can take the `ug_headers` input. Add that input to the agent's workflow too; copy it from
+  `codex-model-compatibility.yml`.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
   launch error is judged as usual.
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex`

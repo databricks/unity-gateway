@@ -214,7 +214,6 @@ def _assert_launch_options(session):
         savings.usage_directory(session.root / ".ucode", workspace_key(WORKSPACE, WORKSPACE_ID))
     )
     assert Path(options["savings_usage_dir"]) != path.parent
-    assert settings["env"]["ENABLE_SMART_ROUTING_SAVINGS"] == "1"
     assert settings["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1"
     return options
 

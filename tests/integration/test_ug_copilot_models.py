@@ -19,6 +19,7 @@ from utils.evidence import (
     copilot_selected_models,
     fresh_id,
 )
+from utils.request_recorder import TuiRequestRecorder
 from utils.terminal import AgentTerminal
 
 pytestmark = [pytest.mark.live, pytest.mark.copilot]
@@ -136,25 +137,28 @@ def test_ug_copilot_one_setup_runs_models_offered_by_their_listing(live_session,
     """
     session = live_session
     tasks = {model: FileTask(session) for model in COPILOT_LISTED_TEST_MODELS}
-    _configure(session, workspace)
     session.record("copilot-models.json", {"models": list(COPILOT_LISTED_TEST_MODELS)})
 
-    results = {
-        model: session.run(
-            "copilot",
-            "--model",
-            model,
-            "-p",
-            # On Windows, Qwen looks for a bare file name in the home folder.
-            task.prompt_with_path,
-            *COPILOT_HEADLESS_FLAGS,
-            timeout=180,
-        )
-        for model, task in tasks.items()
-    }
-    sessions = set(session.home.glob(".copilot/session-state/*"))
-    refused = session.run("copilot", "--model", "system.ai.gpt-oss-120b", ok=False, timeout=120)
-    assert set(session.home.glob(".copilot/session-state/*")) == sessions, "Copilot started"
+    with TuiRequestRecorder(workspace) as recorder:
+        _configure(session, recorder.url)
+        results = {}
+        for index, (model, task) in enumerate(tasks.items()):
+            with recorder.record_chat_tool_diagnostics(
+                session, model, task.value, f"copilot-tool-request-{index}.json"
+            ):
+                results[model] = session.run(
+                    "copilot",
+                    "--model",
+                    model,
+                    "-p",
+                    # On Windows, Qwen looks for a bare file name in the home folder.
+                    task.prompt_with_path,
+                    *COPILOT_HEADLESS_FLAGS,
+                    timeout=180,
+                )
+        sessions = set(session.home.glob(".copilot/session-state/*"))
+        refused = session.run("copilot", "--model", "system.ai.gpt-oss-120b", ok=False, timeout=120)
+        assert set(session.home.glob(".copilot/session-state/*")) == sessions, "Copilot started"
 
     # Compared outside the assertion, which would print every saved model in the public log.
     missing = set(COPILOT_LISTED_TEST_MODELS).difference(

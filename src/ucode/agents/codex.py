@@ -79,7 +79,7 @@ from ucode.databricks import (
     custom_model_services,
     get_model_provider_service,
 )
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import exec_or_spawn, restore_inherited_summary_setting
 from ucode.managed_files import (
     CODEX_MODEL_CATALOG_NAME,
     CODEX_REQUIREMENTS_FILE,
@@ -160,7 +160,11 @@ from .codex_catalog import (
     prepare_codex_catalog,
     validate_codex_catalog,
 )
-from .request_tags import request_tags_header_value
+from .request_tags import (
+    ISAAC_REQUEST_TAG_EXTRAS_ENV_VAR,
+    request_tags_header_value,
+    with_isaac_launch_tags,
+)
 
 CODEX_CONFIG_DIR = Path.home() / ".codex"
 CODEX_PROFILE_NAME = "ucode"
@@ -2317,6 +2321,12 @@ def _export_launch_routing_headers(config: dict) -> None:
     headers = _managed_provider_headers(config) or {}
     for header, name in _LAUNCH_ROUTING_HEADER_ENV_VARS.items():
         value = headers.get(header)
+        if header == AI_GATEWAY_REQUEST_TAGS_HEADER and isinstance(value, str) and value:
+            # A locked provider sends only the variable and an unlocked one only the `-c` header,
+            # so Isaac's launch tags join both.
+            value = headers[header] = with_isaac_launch_tags(
+                value, os.environ.get(ISAAC_REQUEST_TAG_EXTRAS_ENV_VAR)
+            )
         if isinstance(value, str) and value:
             os.environ[name] = value
         else:
@@ -2854,6 +2864,7 @@ def _launch_codex_with_otel_proxy(
     raise SystemExit(returncode)
 
 
+@restore_inherited_summary_setting()
 def _has_chatgpt_login(binary: str) -> bool:
     """True when Codex holds a ChatGPT login or personal access token for the relay."""
     try:

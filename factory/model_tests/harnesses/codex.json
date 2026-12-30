@@ -1,4 +1,6 @@
 {
+  "provider_api": "responses",
+  "forwards_ug_headers": true,
   "command": ["ug", "codex", "--workspace", "{workspace}", "--", "exec", "--json", "--skip-git-repo-check", "-c", "approval_policy=\"never\"", "--sandbox", "workspace-write", "--model", "{model}", "{prompt}"],
   "model_name": "codex",
   "home_files": {".codex/config.toml": "check_for_update_on_startup = false\n"},
