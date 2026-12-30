@@ -521,9 +521,9 @@ UG_HEADERS="X-Team: eng" ug codex
 ```
 
 `--header` (repeatable) and `UG_HEADERS` (one `Name: value` per line) add headers to that launch's
-Databricks requests only: Claude Code's and Codex's gateway requests, and ug's own requests
-(workspace APIs, MCP proxy, web search, smart routing). A header already sent keeps its value.
-Nothing is written to a config file.
+Databricks requests only: Claude Code's, Codex's and OpenCode's gateway requests, and ug's own
+requests (workspace APIs, MCP proxy, web search, smart routing). A header already sent keeps its
+value. Nothing is written to a config file.
 
 `UG_HEADERS` is inherited by every child process, including an agent started from another agent's
 session, so an agent launch drops an inherited `Databricks-Custom-Coding-Agent` and the gateway
@@ -531,6 +531,8 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
 `--header "Databricks-Custom-Coding-Agent: <name>"` on that launch.
 
 - **Codex**: added to the launch's `-c` provider headers.
+- **OpenCode**: added to each ug provider's headers through the launch's `OPENCODE_CONFIG_CONTENT`,
+  merged with any inline config you already set there.
 - **Claude Code**: added by a mod, even when managed settings set `ANTHROPIC_CUSTOM_HEADERS`.
   Only `ug configure` installs or upgrades it beside the managed settings (with sudo, or as an
   administrator on Windows; not under `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes

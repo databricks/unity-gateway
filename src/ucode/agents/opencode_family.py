@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from ucode import jsonc
 from ucode.config_io import (
     apply_json_mcp_diff,
     backup_existing_file,
@@ -35,6 +36,8 @@ from ucode.databricks import (
     older_claude_models,
 )
 from ucode.state import mark_tool_managed
+from ucode.ug_headers import ug_headers
+from ucode.ui import print_warning_err
 from ucode.workspace import workspace_headers
 
 from .args import LaunchOptions, explicit_model_arg_value, with_model_arg
@@ -607,6 +610,60 @@ def render_overlay(
     if providers:
         overlay["provider"] = providers
     return overlay, keys
+
+
+def _sent_header_names(provider: Mapping) -> set[str]:
+    """The casefolded names of the headers ug's config sends for `provider`, on it or any model."""
+    blocks = [provider.get("options")]
+    models = provider.get("models")
+    if isinstance(models, Mapping):
+        blocks += list(models.values())
+    names: set[str] = set()
+    for block in blocks:
+        headers = block.get("headers") if isinstance(block, Mapping) else None
+        if isinstance(headers, Mapping):
+            names.update(str(name).casefold() for name in headers)
+    return names
+
+
+def launch_header_config(display: str, config_path: Path, inline: str | None) -> str | None:
+    """Inline config that adds this launch's `ug --header` / UG_HEADERS to each ug provider.
+
+    The agent deep-merges its `*_CONFIG_CONTENT` over its config files, so the headers reach only
+    this launch and are never written. A header the config already sends keeps its value, and so
+    does one in the user's own `inline` config, which the result keeps. None when there is nothing
+    to add."""
+    headers = ug_headers()
+    if not headers:
+        return None
+    providers = read_jsonc_safe(config_path).get("provider")
+    if not isinstance(providers, Mapping):
+        return None
+    added: dict = {}
+    for provider_id in PROVIDER_IDS:
+        provider = providers.get(provider_id)
+        if not isinstance(provider, Mapping):
+            continue
+        sent = _sent_header_names(provider)
+        missing = {name: value for name, value in headers.items() if name.casefold() not in sent}
+        if missing:
+            added[provider_id] = {"options": {"headers": missing}}
+    if not added:
+        return None
+    config: dict = {"provider": added}
+    if inline and inline.strip():
+        try:
+            own = jsonc.loads(inline)
+        except ValueError:
+            own = None
+        if not isinstance(own, dict):
+            print_warning_err(
+                f"{display} won't send your `ug --header` / UG_HEADERS headers: ug can't read the "
+                "inline config already in its environment."
+            )
+            return None
+        config = deep_merge_dict(config, own)
+    return json.dumps(config)
 
 
 class RenderOverlay(Protocol):
