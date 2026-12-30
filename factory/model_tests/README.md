@@ -116,7 +116,8 @@ agent. That is one try of kind `not offered`, with outcome `untested`, and it is
 `seconds`, `exit_code` and, unless it passed, `kind` and `error`.
 
 - `untested`, because the cause is outside the pair: `rate limit`, `server error`, `timeout`,
-  `network`, `login`, `budget`, `install`.
+  `network`, `login`, `budget`, `install`. An agent that gives up because the model is overloaded
+  is a `server error`, even if an MCP server failed with its own status earlier in the output.
 - `fail`: `rejection` (the gateway refused the request itself) or `wrong result` (a wrong answer, an
   unfixed bug, or an agent that failed without a recognized error).
 

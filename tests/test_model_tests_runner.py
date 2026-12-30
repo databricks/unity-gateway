@@ -335,6 +335,90 @@ def test_the_excerpt_is_the_agents_error_message(event):
     assert run.classify(1, output, ERRORS) == "rejection"
 
 
+@pytest.mark.parametrize(
+    ("harness", "final"),
+    [
+        (
+            "codex",
+            {
+                "type": "turn.failed",
+                "error": {
+                    "message": "We’re currently experiencing high demand, which may cause "
+                    "temporary errors."
+                },
+            },
+        ),
+        (
+            "codex",
+            {
+                "type": "error",
+                "message": "Selected model is at capacity. Please try a different model.",
+            },
+        ),
+        (
+            "claude",
+            {
+                "type": "result",
+                "is_error": True,
+                "result": 'API Error: {"type":"error","error":{"type":"overloaded_error",'
+                '"message":"Overloaded"}}',
+            },
+        ),
+        ("copilot", {"type": "session.error", "data": {"message": "Overloaded"}}),
+        ("opencode", {"type": "error", "error": {"data": {"message": "Overloaded"}}}),
+        ("kilo", {"type": "error", "error": {"data": {"message": "Overloaded"}}}),
+        (
+            "pi",
+            {
+                "type": "message_end",
+                "message": {
+                    "role": "assistant",
+                    "stopReason": "error",
+                    "errorMessage": "The model is overloaded. Please try again later.",
+                },
+            },
+        ),
+        (
+            "antigravity",
+            {"status": "ERROR", "error": "The model is overloaded. Please try again later."},
+        ),
+    ],
+)
+def test_an_overloaded_model_is_a_server_error_whatever_else_failed(harness, final):
+    # An MCP server's sign-in failure earlier in the output carries its own 4xx; the agent's
+    # final error, the one it gave up on, decides.
+    output = "\n".join(
+        [
+            "ERROR rmcp::transport::worker: worker quit with fatal: HTTP 401 Unauthorized",
+            'WARN codex_mcp_startup: MCP server unavailable reason="authentication required"',
+            json.dumps(
+                {
+                    "type": "error",
+                    "message": "Reconnecting... 1/5 (We’re currently experiencing high demand, "
+                    "which may cause temporary errors.)",
+                }
+            ),
+            json.dumps(final),
+        ]
+    )
+
+    assert run.classify(1, output, SPECS[harness]["errors"]) == "server error"
+
+
+def test_an_overloaded_retry_before_a_real_rejection_is_still_a_rejection():
+    retry = {
+        "type": "error",
+        "message": "Reconnecting... 1/5 (We’re currently experiencing high demand)",
+    }
+    final = {
+        "type": "turn.failed",
+        "error": {"message": "BAD_REQUEST: The responses API is not enabled"},
+    }
+    output = f"{json.dumps(retry)}\n{json.dumps(final)}"
+
+    assert run.classify(1, output, SPECS["codex"]["errors"]) == "rejection"
+
+
 def test_a_warning_about_another_budget_does_not_hide_the_real_error():
     warning = {
         "type": "session.warning",

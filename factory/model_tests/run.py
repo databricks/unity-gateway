@@ -121,6 +121,8 @@ SERVER_ERROR = re.compile(
     r"|service unavailable|bad gateway",
     re.I,
 )
+# What each harness says when the model's servers are busy, as the error it finally gives up on.
+OVERLOADED = re.compile(r"overloaded|experiencing high demand|model is at capacity", re.I)
 TIMEOUT = re.compile(r"timed? ?out|DEADLINE_EXCEEDED", re.I)
 NETWORK_ERROR = re.compile(
     r"ECONN\w+|ENOTFOUND|EAI_AGAIN|getaddrinfo|socket hang up|fetch failed|network error"
@@ -430,6 +432,8 @@ def classify(code: int, output: str, rules: list[dict]) -> str:
     errors = BARE_STATUS.sub(r"HTTP \1 ", error_text(output, rules))
     if BUDGET_ERROR.search(errors):
         return "budget"
+    if OVERLOADED.search(final_error(output, rules)):
+        return "server error"
     statuses = HTTP_STATUS.findall(errors)
     status = int(statuses[-1]) if statuses else 0
     if status == 429 or RATE_LIMIT.search(errors):
@@ -489,6 +493,15 @@ def error_text(output: str, rules: list[dict]) -> str:
     ]
     messages = [*plain, *read_events(output, rules)]
     return "\n".join(dict.fromkeys(message for message in messages if message))
+
+
+def final_error(output: str, rules: list[dict]) -> str:
+    """The agent's own last error message, or else its last error line. Earlier ones can be from
+    an MCP server or a retry it got past."""
+    if events := [text for text in read_events(output, rules) if text]:
+        return events[-1]
+    lines = [line for line in output.splitlines() if ERROR_LINE.search(line)]
+    return lines[-1] if lines else ""
 
 
 def ended_in_error(output: str, spec: dict) -> bool:
