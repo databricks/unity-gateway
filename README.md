@@ -526,13 +526,39 @@ UG_HEADERS="X-Team: eng" ug codex
 `--header` (repeatable) and `UG_HEADERS` (one `Name: value` per line) add headers to that launch's
 Databricks requests only: Claude Code's, Codex's, OpenCode's, Kilo's, Pi's, GitHub Copilot CLI's
 and Antigravity CLI's gateway requests, and ug's own requests (workspace APIs, MCP proxy, web
-search, smart routing). A header already sent keeps its value. Nothing is written to a config file.
+search, smart routing). A header already sent keeps its value. No config file changes: at most,
+Claude Code reads them from a launch settings file only you can read. When Claude exits, ug
+deletes it, or rewrites it without them when the launch's directory (`~/.ucode/claude-v2-*`) stays
+for a session the agent view may respawn. A ug that is killed, or whose console is closed on
+Windows, can't do either, and the file keeps them, in a temporary directory or in that launch
+directory, which a later launch removes once no agent-view session names it.
 
 `UG_HEADERS` is inherited by every child process, including an agent started from another agent's
 session, so an agent launch drops an inherited `Databricks-Custom-Coding-Agent` and the gateway
 attributes the session from ug's `User-Agent`. To name the coding agent yourself, pass
 `--header "Databricks-Custom-Coding-Agent: <name>"` on that launch.
 
+- **Claude Code**:
+  - With ug's current header mod enabled, the mod adds them. Only `ug configure` installs or
+    upgrades it beside the managed settings (with sudo, or as an administrator on Windows; not under
+    `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes there. Without a terminal, configure
+    needs passwordless sudo and an existing managed file.
+  - Otherwise, ug adds them to `ANTHROPIC_CUSTOM_HEADERS` in the launch's `--settings`, a private
+    file that ug deletes or rewrites without them when Claude exits, as above, so header values
+    stay off the command line, and off the disk once ug exits. A header
+    already in that variable in the settings ug composes for the launch keeps its value over a
+    `--header` of the same name. A caller's `--settings` can't do that: ug's settings replace its
+    value for that variable.
+  - Managed settings that set `ANTHROPIC_CUSTOM_HEADERS` outrank `--settings`, so there only a mod
+    adds them. Another tool's copy of the mod, such as Isaac's, also adds them, and the launch
+    doesn't warn. With no mod enabled, or an out-of-date one of ug's, the launch warns and Claude
+    doesn't send them.
+  - A machine whose settings come from your workspace's published agent configuration doesn't take
+    per-launch headers, which `ug configure` can't change; the launch warns.
+  - ug doesn't pass `Authorization`, `x-api-key`, `Content-Type`, or ug's Model Provider Service,
+    parent-schema and workspace-selection headers from a launch, and the launch names any it drops.
+    A current mod skips them too, but an out-of-date or another tool's mod may send them;
+    `ug configure` updates ug's.
 - **Codex**: added to the launch's `-c` provider headers.
 - **OpenCode**: added to each ug provider's headers through the launch's `OPENCODE_CONFIG_CONTENT`,
   merged with any inline config you already set there, whose headers win. When ug can't read that
@@ -547,12 +573,6 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
 - **Antigravity CLI**: added by ug's local gateway proxy, so they never reach Antigravity's
   environment. A header Antigravity's request or the proxy already sends, including the
   credential, keeps its value.
-- **Claude Code**: added by a mod, even when managed settings set `ANTHROPIC_CUSTOM_HEADERS`.
-  Only `ug configure` installs or upgrades it beside the managed settings (with sudo, or as an
-  administrator on Windows; not under `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes
-  there. Without a terminal, configure needs passwordless sudo and an existing managed file. Another
-  tool's copy of the mod, such as Isaac's, also counts. When none is enabled, or ug's is out of
-  date, the launch warns and Claude doesn't send them.
 
 Available coding agents are `codex`, `claude`, `gemini`, `opencode`,
 `kilo`, `copilot`, `pi`, and `antigravity`. `cursor` can be included in `--agents` for MCP-only setup;
