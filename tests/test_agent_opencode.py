@@ -766,7 +766,7 @@ class TestOpencodeLaunchModel:
             responses=("gpt-6-luna",),
             chat=("deepseek.v3.2",),
             start="deepseek.v3.2",
-            base_urls={"messages": gateway, "responses": gateway, "chat": gateway},
+            base_urls=dict.fromkeys(("messages", "responses", "chat", "gemini"), gateway),
             headers={"Databricks-Model-Provider-Service": "main.default.models"},
         )
         with (
@@ -813,7 +813,7 @@ class TestOpencodeLaunchModel:
             responses=(),
             chat=("deepseek.v3.2",),
             start="deepseek.v3.2",
-            base_urls={"messages": gateway, "responses": gateway, "chat": gateway},
+            base_urls=dict.fromkeys(("messages", "responses", "chat", "gemini"), gateway),
             headers={"Databricks-Model-Provider-Service": "main.default.models"},
         )
 
