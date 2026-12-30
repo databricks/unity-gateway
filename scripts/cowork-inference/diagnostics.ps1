@@ -290,18 +290,20 @@ function Save-CoworkPackageProbeEvidence {
 # Re-run UG's package query after a probe timeout to separate a slow Windows PowerShell start from
 # a slow Appx query, and a lasting stall from a transient one. Records only timings and counts.
 function Measure-CoworkPackageQuery {
-    param([int]$TimeoutSeconds = 90)
+    param([int]$TimeoutSeconds = 90, [string]$Query)
     $result = [ordered]@{ timeoutSeconds = $TimeoutSeconds; startedAt = [DateTime]::UtcNow.ToString('o') }
     try { $result.appxServiceStatus = (Get-Service -Name AppXSvc -ErrorAction Stop).Status.ToString() }
     catch { $result.appxServiceStatus = 'unavailable' }
-    $query = @'
+    if (-not $Query) {
+        $Query = @'
 $ErrorActionPreference = 'Stop'
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $count = @(Get-AppxPackage -Name Claude).Count
 "queryMs=$($clock.ElapsedMilliseconds)"
 "packageCount=$count"
 '@
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($query))
+    }
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Query))
     $output = [IO.Path]::GetTempFileName()
     try {
         $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -310,10 +312,11 @@ $count = @(Get-AppxPackage -Name Claude).Count
             -RedirectStandardOutput $output -NoNewWindow -PassThru
         $null = $process.Handle  # cache the handle so ExitCode is readable after WaitForExit
         $result.timedOut = -not $process.WaitForExit($TimeoutSeconds * 1000)
+        # Read before the kill wait so a timeout reports the query time, not the cleanup time.
+        $result.totalMs = $clock.ElapsedMilliseconds
         if ($result.timedOut) {
             try { $process.Kill(); $null = $process.WaitForExit(5000) } catch [InvalidOperationException] {}
         } else { $result.exitCode = $process.ExitCode }
-        $result.totalMs = $clock.ElapsedMilliseconds
         foreach ($line in @(Get-Content -LiteralPath $output -ErrorAction SilentlyContinue)) {
             if ($line -match '^(queryMs|packageCount)=(\d+)$') { $result[$Matches[1]] = [long]$Matches[2] }
         }

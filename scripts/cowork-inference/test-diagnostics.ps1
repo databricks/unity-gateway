@@ -617,13 +617,18 @@ try {
 } finally { Remove-Item -LiteralPath $packageProbePath -Force }
 
 if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-    $recheck = Measure-CoworkPackageQuery -TimeoutSeconds 120
-    # Assert only the shape: a slow or failing Appx query on the runner is the condition under study.
-    $completed = -not $recheck.timedOut -and $recheck.Contains('exitCode')
-    $timingsRecorded = $recheck.exitCode -ne 0 -or ($null -ne $recheck.queryMs -and
-        $null -ne $recheck.packageCount -and $recheck.totalMs -ge $recheck.queryMs)
-    if ((-not $recheck.timedOut -and -not $completed) -or ($completed -and -not $timingsRecorded) -or
-        $null -eq $recheck.totalMs -or -not $recheck.appxServiceStatus) {
+    # A stand-in query keeps this check fast; the real Appx query runs only after a probe timeout.
+    $recheck = Measure-CoworkPackageQuery -TimeoutSeconds 60 -Query "'queryMs=7'; 'packageCount=0'"
+    if ($null -eq $recheck.totalMs -or -not $recheck.appxServiceStatus) {
+        $shapeValid = $false
+    } elseif ($recheck.timedOut) {
+        # A slow PowerShell start on the runner is the condition under study, not a test failure.
+        $shapeValid = -not $recheck.Contains('exitCode')
+    } else {
+        $shapeValid = $recheck.exitCode -eq 0 -and $recheck.queryMs -eq 7 -and $recheck.packageCount -eq 0 -and
+            $recheck.totalMs -ge $recheck.queryMs
+    }
+    if (-not $shapeValid) {
         throw "Package query recheck must report its timings or a timeout: $($recheck | ConvertTo-Json -Compress)"
     }
     Write-Host "Package query recheck baseline: $($recheck | ConvertTo-Json -Compress)"
