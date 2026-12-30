@@ -34,6 +34,12 @@ HERE = Path(__file__).resolve().parent
 SPECS = HERE / "harnesses"
 HARNESSES = tuple(sorted(path.stem for path in SPECS.glob("*.json")))
 DATABRICKS = "databricks"
+TARGETS = ("prod", "staging")
+# The secrets that hold each target's workspace URL and token.
+TARGET_SECRETS = {
+    "prod": ("UCODE_TEST_WORKSPACE", "DATABRICKS_BEARER"),
+    "staging": ("STAGING_TEST_WORKSPACE", "STAGING_DATABRICKS_BEARER"),
+}
 # The agents whose `ug` command takes `--provider` for a listed provider.
 PROVIDER_HARNESSES = tuple(
     name
@@ -502,11 +508,20 @@ def excerpt(output: str, rules: list[dict]) -> str:
 class Gateway:
     """The CI workspace. Agents read its token from a file, so their environment never holds it."""
 
-    def __init__(self, environ: dict[str, str], token_file: Path) -> None:
-        workspace = environ.get("UCODE_TEST_WORKSPACE", "").strip()
-        self.token = environ.get("DATABRICKS_BEARER", "").strip()
+    def __init__(
+        self,
+        environ: dict[str, str],
+        token_file: Path,
+        target: str = "prod",
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        workspace_secret, token_secret = TARGET_SECRETS[target]
+        workspace = environ.get(workspace_secret, "").strip()
+        self.token = environ.get(token_secret, "").strip()
         if not workspace or not self.token:
-            raise SetupError("Set the UCODE_TEST_WORKSPACE and DATABRICKS_BEARER secrets.")
+            raise SetupError(f"Set the {workspace_secret} and {token_secret} secrets.")
+        # Sent on every request, ug's and the agents', as UG_HEADERS; their values are never shown.
+        self.headers = headers or {}
         workspace = workspace if "://" in workspace else f"https://{workspace}"
         self.workspace = workspace.rstrip("/")
         self.token_file = token_file
@@ -522,6 +537,7 @@ class Gateway:
                 "Authorization": f"Bearer {self.token}",
                 "Content-Type": "application/json",
                 "anthropic-version": "2023-06-01",
+                **self.headers,
                 **(headers or {}),
             },
             data=json.dumps(body).encode() if body else None,
@@ -627,6 +643,7 @@ class Runner:
 
     def clean(self, text: str) -> str:
         remove = scrub_external if self.external else scrub
+        text = hide_headers(text, self.gateway.headers)
         return remove(text, self.gateway.workspace, self.gateway.token, self.public, self.private)
 
     def environment(self, home: Path, case_id: str, check: str) -> dict[str, str]:
@@ -644,6 +661,9 @@ class Runner:
             **({"NPM_CONFIG_REGISTRY": registry} if registry else {}),
             **self.spec.get("env", {}),
             "DATABRICKS_BEARER_COMMAND": f"/bin/cat {self.gateway.token_file}",
+            **(
+                {"UG_HEADERS": format_headers(self.gateway.headers)} if self.gateway.headers else {}
+            ),
             "AI_GATEWAY_REQUEST_TAGS": json.dumps({"ug_factory_case": case_id, "check": check}),
         }
 
@@ -1162,6 +1182,33 @@ def event_input(name: str) -> str:
     return str(inputs.get(name) or "")
 
 
+def requested_headers(value: str) -> dict[str, str]:
+    """The ``ug_headers`` input as ``{name: value}``, one ``Name: value`` per line, values masked.
+
+    Actions hides a masked value in every later log line; the values can name a test deployment."""
+    from ucode.ug_headers import ug_headers
+
+    if not value.strip():
+        return {}
+    for line in value.splitlines():
+        if line.partition(":")[2].strip():
+            print(f"::add-mask::{line.partition(':')[2].strip()}", flush=True)
+    headers = ug_headers(value)
+    if not headers:
+        raise SetupError("ug_headers has no valid `Name: value` line.")
+    return headers
+
+
+def format_headers(headers: dict[str, str]) -> str:
+    return "\n".join(f"{name}: {value}" for name, value in headers.items())
+
+
+def hide_headers(text: str, headers: dict[str, str]) -> str:
+    for value in sorted(headers.values(), key=len, reverse=True):
+        text = text.replace(value, "<header>")
+    return text
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--harness", required=True, choices=HARNESSES)
@@ -1171,6 +1218,9 @@ def main(argv: list[str] | None = None) -> int:
         default=DATABRICKS,
         choices=(DATABRICKS, "external", *PROVIDERS),
         help="who serves the models; `external` is every provider except Databricks",
+    )
+    parser.add_argument(
+        "--target", default="prod", choices=TARGETS, help="which test workspace to use"
     )
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--minutes", type=float, default=200, help="start nothing after this")
@@ -1182,11 +1232,23 @@ def main(argv: list[str] | None = None) -> int:
     args.output.mkdir(parents=True, exist_ok=True)
     # Codex refuses to create its helpers under /tmp, so stay beside the output.
     base = Path(tempfile.mkdtemp(prefix="model-tests-", dir=args.output.resolve().parent))
+    inherited = os.environ.get("UG_HEADERS")
     try:
-        gateway = Gateway(dict(os.environ), base / "token")
+        headers = requested_headers(event_input("ug_headers"))
+        spec = json.loads((SPECS / f"{args.harness}.json").read_text(encoding="utf-8"))
+        if headers and not spec.get("forwards_ug_headers"):
+            # Its model requests would go where they always do, and pass for the headers' target.
+            raise SetupError(
+                f"ug {args.harness} doesn't send UG_HEADERS on its model requests, so this run "
+                "can't use ug_headers."
+            )
+        gateway = Gateway(dict(os.environ), base / "token", args.target, headers)
+        if headers:
+            # ug's own requests, such as discovery, read them from here.
+            os.environ["UG_HEADERS"] = format_headers(headers)
         if error := gateway.login_error():
             # No public names are known yet, so every model-like word is removed.
-            text = scrub(error, gateway.workspace, gateway.token, set())
+            text = scrub(hide_headers(error, headers), gateway.workspace, gateway.token, set())
             raise SetupError(f"login error: {' '.join(text.split())[:300]}")
         found = discover(gateway.workspace, gateway.token)
         discovered = found.chat
@@ -1235,6 +1297,10 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     finally:
         shutil.rmtree(base, ignore_errors=True)
+        if inherited is None:
+            os.environ.pop("UG_HEADERS", None)
+        else:
+            os.environ["UG_HEADERS"] = inherited
 
     newest = ""
     if manifest := runner.spec.get("release_manifest"):
@@ -1246,8 +1312,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"::warning::{note}")
             counts += f" {note}"
 
+    # A prod run's files are unchanged; another target's say which one, and if headers were sent.
+    where = {} if args.target == "prod" else {"target": args.target}
+    if headers:
+        where["ug_headers"] = True
+    rows = [{**row, **where} for row in rows]
     summary_file = {
         **({"provider": args.provider} if external else {}),
+        **where,
         "discovered": discovered,
         "tested": sum(bool(row["tries"]["prompt"]) for row in rows),
         "skipped_not_public": 0 if external else found.not_public,
@@ -1257,6 +1329,8 @@ def main(argv: list[str] | None = None) -> int:
         **({"newest_version": newest} if newest else {}),
     }
     name = f"{args.harness}-external" if external else args.harness
+    if args.target != "prod":
+        name += f"-{args.target}"
     path = args.output / f"{name}-summary.json"
     path.write_text(json.dumps(summary_file, indent=1) + "\n", encoding="utf-8")
     date = datetime.datetime.now(datetime.UTC).date().isoformat()

@@ -21,11 +21,19 @@ on:
         description: Who serves the models, one of the choices in the calling workflow
         type: string
         default: databricks
+      target:
+        description: Which test workspace to use, `prod` or `staging`
+        type: string
+        default: prod
     secrets:
       UCODE_TEST_WORKSPACE:
         required: true
       DATABRICKS_BEARER:
         required: true
+      STAGING_TEST_WORKSPACE:
+        required: false
+      STAGING_DATABRICKS_BEARER:
+        required: false
 
 permissions:
   contents: read
@@ -50,6 +58,7 @@ jobs:
       NPM_CONFIG_REGISTRY: https://npm-proxy.cloud.databricks.com
       HARNESS: ${{ inputs.harness }}
       PROVIDER: ${{ inputs.provider }}
+      TARGET: ${{ inputs.target || 'prod' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
@@ -95,20 +104,25 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
             unshare --user --map-root-user true
           fi
-      # The runner reads the `models` input from the event file, because Actions prints step
-      # environment variables and reusable-workflow inputs. It refuses other names unprinted.
+      # The runner reads the `models` and `ug_headers` inputs from the event file, because Actions
+      # prints step environment variables and reusable-workflow inputs. It refuses other names
+      # unprinted, and masks the header values.
+      # Each target gets only its own secrets, so a missing staging secret stops the run instead
+      # of testing prod.
       - name: Test the models
         env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          UCODE_TEST_WORKSPACE: ${{ inputs.target != 'staging' && secrets.UCODE_TEST_WORKSPACE || '' }}
+          DATABRICKS_BEARER: ${{ inputs.target != 'staging' && secrets.DATABRICKS_BEARER || '' }}
+          STAGING_TEST_WORKSPACE: ${{ inputs.target == 'staging' && secrets.STAGING_TEST_WORKSPACE || '' }}
+          STAGING_DATABRICKS_BEARER: ${{ inputs.target == 'staging' && secrets.STAGING_DATABRICKS_BEARER || '' }}
         run: |
-          .venv/bin/python factory/model_tests/run.py \
-            --harness "$HARNESS" --provider "$PROVIDER" --output "$RUNNER_TEMP/model-compatibility"
+          .venv/bin/python factory/model_tests/run.py --harness "$HARNESS" --provider "$PROVIDER" \
+            --target "$TARGET" --output "$RUNNER_TEMP/model-compatibility"
       - name: Upload the results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
-          name: ${{ inputs.harness }}-${{ inputs.provider != 'databricks' && 'external-' || '' }}model-compatibility
+          name: ${{ inputs.harness }}-${{ inputs.provider != 'databricks' && 'external-' || '' }}${{ inputs.target == 'staging' && 'staging-' || '' }}model-compatibility
           path: ${{ runner.temp }}/model-compatibility/*.json
           if-no-files-found: warn
       - name: Restore the user namespace limit

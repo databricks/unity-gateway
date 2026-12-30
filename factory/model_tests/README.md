@@ -13,6 +13,15 @@ its own workflow, started by hand:
   newest. Antigravity doesn't have this input, because each of its builds needs a stored checksum.
 - `provider` (Claude Code, Codex and Copilot): who serves the models. See
   [External providers](#external-providers).
+- `target`: `prod` (the default) or `staging`. A staging run gets only the `STAGING_TEST_WORKSPACE`
+  and `STAGING_DATABRICKS_BEARER` secrets, and stops with a setup error when they aren't set. Its
+  results go to `<harness>-[external-]staging-model-compatibility`, and each row and the summary
+  say `"target": "staging"`. A prod run's results are unchanged.
+- `ug_headers`: extra `Name: value` request headers, one per line, that ug and the agent send as
+  `UG_HEADERS`, such as a test deployment's routing header. The runner reads them from the event
+  file and masks their values in the logs. Results say `"ug_headers": true`, never the values. Only
+  a harness whose file sets `forwards_ug_headers` takes them, because the others' model requests
+  would go elsewhere without them and pass for the headers' target. Today that's Codex.
 
 Then download the results:
 
@@ -160,6 +169,8 @@ run the agent and read its output:
   the model's own API in `providers.json`, or `copilot` for ug's Copilot rule. The agent's workflow
   also needs the `provider` input; copy it from `codex-model-compatibility.yml`, with the
   `provider:` line under `with:`.
+- `forwards_ug_headers` (optional): `true` when ug sends `UG_HEADERS` on the agent's model requests,
+  so a run can take the `ug_headers` input.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
   launch error is judged as usual.
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex`

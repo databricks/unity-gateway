@@ -53,7 +53,7 @@ _JS_FILE = re.compile(r"\.(js|mjs|cjs|jsx|ts|tsx)$")
 # credential files. Case-sensitive whole names, so code like `get_databricks_token`
 # or a test's `_SESSION_SECRET` doesn't count.
 _SECRET = re.compile(
-    r"\b(?:CLAUDE_CODE_OAUTH_TOKEN|DATABRICKS_(?:SECOND_)?BEARER|DATABRICKS_TOKEN"
+    r"\b(?:CLAUDE_CODE_OAUTH_TOKEN|(?:STAGING_)?DATABRICKS_(?:SECOND_)?BEARER|DATABRICKS_TOKEN"
     r"|CODEX_(?:ACCESS|OAUTH)_TOKEN|[A-Z][A-Z0-9_]*_CLIENT_SECRET|SLACK_WEBHOOK|GITHUB_TOKEN|GH_TOKEN"
     r"|COPILOT_SEAT_GITHUB_TOKEN|COPILOT_APP_LOGIN"
     r"|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN|PRIVATE_KEY)\b"

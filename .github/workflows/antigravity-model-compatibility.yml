@@ -26,6 +26,16 @@ on:
           - bedrock_runtime
           - bedrock_mantle
           - gemini_enterprise
+      target:
+        description: Which test workspace to use. `staging` uses the STAGING_TEST_WORKSPACE and STAGING_DATABRICKS_BEARER secrets
+        type: choice
+        default: prod
+        options:
+          - prod
+          - staging
+      ug_headers:
+        description: "Extra `Name: value` request headers for ug's and the agent's requests, one per line. Only harnesses that send them on model requests take it. Masked in the logs"
+        default: ''
 
 permissions:
   contents: read
@@ -39,6 +49,9 @@ jobs:
       # A build with a SHA-512 in scripts/run_integration.py, which also pins it for other tests.
       package: 1.6.4-4620199824064512
       provider: ${{ inputs.provider }}
+      target: ${{ inputs.target }}
     secrets:
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+      STAGING_TEST_WORKSPACE: ${{ secrets.STAGING_TEST_WORKSPACE }}
+      STAGING_DATABRICKS_BEARER: ${{ secrets.STAGING_DATABRICKS_BEARER }}
