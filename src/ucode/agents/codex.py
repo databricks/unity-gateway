@@ -76,6 +76,8 @@ from ucode.databricks import (
     build_mcp_proxy_argv,
     build_mcp_service_url,
     build_tool_base_url,
+    codex_served_only_by_translation,
+    codex_translated_catalog,
     custom_model_services,
     get_model_provider_service,
 )
@@ -2250,13 +2252,13 @@ def _web_search_mcp_configured(state: dict, url: str) -> bool:
 
 
 def _bedrock_runtime_web_search_overlay(
-    state: dict, workspace: str, token: str, provider: str
+    state: dict, workspace: str, provider: str, service: dict | None, reason: str | None
 ) -> dict:
     """Launch-scoped config that swaps Codex's built-in web_search for the web_search MCP service
     when ``provider`` is an Amazon Bedrock runtime Model Provider Service; empty otherwise.
 
-    A failed provider lookup leaves the launch unchanged rather than blocking Codex."""
-    service, reason = get_model_provider_service(provider, workspace, token)
+    ``service`` and ``reason`` are the provider's lookup, which the launch makes once. A failed
+    lookup leaves the launch unchanged rather than blocking Codex."""
     if service is None:
         print_warning_err(f"Could not check the provider type of {provider}: {reason}")
         return {}
@@ -3182,6 +3184,19 @@ def exec_smart_routing_unavailable(tool_args: list[str]) -> str | None:
         return str(exc)
 
 
+def _translated_provider_catalog(workspace: str, token: str, provider: str, service: dict) -> dict:
+    """The catalog to launch Codex with on a translated-only ``service``: the declared targets the
+    gateway serves to Codex. Raises when it serves none, saying why when the listing failed."""
+    catalog, reason = codex_translated_catalog(workspace, token, provider, service)
+    if not catalog_slugs(catalog):
+        detail = f" ({reason})" if reason else ""
+        raise RuntimeError(
+            f"Model provider service '{provider}' serves Codex none of the models its targets "
+            f"declare{detail}. Pick a different service or add a model the gateway serves to Codex."
+        )
+    return catalog
+
+
 def launch(
     state: dict,
     tool_args: list[str],
@@ -3281,8 +3296,16 @@ def launch(
     _add_launch_headers(profile_doc)
     updating = tool_args[:1] == ["update"]
     launches_session_on_mps = bool(workspace and token and provider) and not (updating or relayed)
+    provider_service: dict | None = None
     if launches_session_on_mps:
-        profile_doc.update(_bedrock_runtime_web_search_overlay(state, workspace, token, provider))
+        provider_service, provider_service_reason = get_model_provider_service(
+            provider, workspace, token
+        )
+        profile_doc.update(
+            _bedrock_runtime_web_search_overlay(
+                state, workspace, provider, provider_service, provider_service_reason
+            )
+        )
     if _is_ucode_catalog_reference(profile_doc.get("model_catalog_json")) and (
         updating or _catalog_supplied_below_launch(tool_args)
     ):
@@ -3302,12 +3325,21 @@ def launch(
                 catalog_scope = f"parent:{parent_schema}"
             else:
                 raise RuntimeError("Codex model discovery requires a provider or parent schema.")
-            catalog = _fetch_codex_model_catalog(
-                workspace,
-                token,
-                source=catalog_source,
-                identifier=catalog_identifier,
-            )
+            if (
+                provider is not None
+                and provider_service is not None
+                and codex_served_only_by_translation(provider_service)
+            ):
+                # Pin only the declared targets the gateway serves to Codex, and refuse here rather
+                # than launch on a default it would reject.
+                catalog = _translated_provider_catalog(workspace, token, provider, provider_service)
+            else:
+                catalog = _fetch_codex_model_catalog(
+                    workspace,
+                    token,
+                    source=catalog_source,
+                    identifier=catalog_identifier,
+                )
             validate_codex_catalog(binary, catalog)
         except CodexMpsModelCatalogUnavailable:
             detach_app_model_catalog()

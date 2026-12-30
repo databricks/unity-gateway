@@ -1711,7 +1711,183 @@ class TestListModelProviderServices:
             db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
         names, _ = db_mod.list_tool_provider_services("codex", WS, "token")
-        assert names == ["main.schema1.openai-svc"]
+        # The gateway translates Codex's Responses for an API-key Anthropic service; a relayed
+        # Claude subscription stays Claude Code's.
+        assert names == ["main.schema1.anthropic-svc", "main.schema1.openai-svc"]
+
+
+class TestCodexDiscoveryOfTranslatedServices:
+    """Codex discovery offers a service whose only compatible targets are translated Messages
+    targets only when the gateway's Codex listing for it serves one of them, so the picker matches
+    what launch accepts."""
+
+    _MESSAGES = {"anthropic/v1/messages"}
+
+    @staticmethod
+    def _services() -> dict:
+        return {
+            "model_provider_services": [
+                {
+                    "name": "model-provider-services/main.a.msg",
+                    "config": {
+                        "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC",
+                        "targets": [
+                            {
+                                "model": "claude-sonnet-4-5",
+                                "native_api_types": ["anthropic/v1/messages"],
+                            },
+                            {
+                                "model": "claude-haiku-4-5",
+                                "native_api_types": ["anthropic/v1/messages"],
+                            },
+                        ],
+                    },
+                },
+                {
+                    "name": "model-provider-services/main.a.resp",
+                    "config": {
+                        "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI",
+                        "targets": [
+                            {"model": "gpt-5.4", "native_api_types": ["openai/v1/responses"]}
+                        ],
+                    },
+                },
+                {
+                    "name": "model-provider-services/main.a.any",
+                    "config": {
+                        "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC",
+                        "allow_all_targets": True,
+                    },
+                },
+                {
+                    "name": "model-provider-services/main.a.mixed",
+                    "config": {
+                        "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC",
+                        "targets": [
+                            {"model": "gpt-5.4", "native_api_types": ["openai/v1/responses"]},
+                            {
+                                "model": "claude-sonnet-4-5",
+                                "native_api_types": ["anthropic/v1/messages"],
+                            },
+                        ],
+                    },
+                },
+            ]
+        }
+
+    def _patch(self, monkeypatch, served_by_service):
+        """Serve ``served_by_service[name]`` (a list of ids, or a failure reason) from the Codex
+        listing, and return the calls it received as ``(service, timeout, max_retries)``."""
+        db_mod.clear_model_services_cache()
+        listings = []
+
+        def get_json(url, token, **kwargs):
+            if "/codex/v1/models" not in url:
+                return self._services(), None
+            name = kwargs["headers"][db_mod.MODEL_PROVIDER_SERVICE_HEADER]
+            listings.append((name, kwargs.get("timeout", 10), kwargs.get("max_retries")))
+            served = served_by_service[name]
+            if isinstance(served, str):
+                return None, served
+            return {"models": [{"slug": model} for model in served]}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", get_json)
+        return listings
+
+    def test_translated_only_service_is_listed_when_the_gateway_serves_a_target(self, monkeypatch):
+        listings = self._patch(monkeypatch, {"main.a.msg": ["claude-haiku-4-5"]})
+
+        names, reason = db_mod.list_tool_provider_services("codex", WS, "token")
+
+        # The services come back in name order.
+        assert (names, reason) == (
+            ["main.a.any", "main.a.mixed", "main.a.msg", "main.a.resp"],
+            None,
+        )
+        # One short listing, for the one service whose Codex usability needs a translated target.
+        assert listings == [("main.a.msg", 5.0, 0)]
+
+    @pytest.mark.parametrize(
+        "served",
+        [[], "HTTP 503 Service Unavailable", "timed out", ["gpt-5-nano"]],
+        ids=["empty", "fails", "times-out", "serves-none-of-its-targets"],
+    )
+    def test_translated_only_service_the_listing_does_not_serve_is_hidden(
+        self, monkeypatch, served
+    ):
+        listings = self._patch(monkeypatch, {"main.a.msg": served})
+
+        names, reason = db_mod.list_tool_provider_services("codex", WS, "token")
+
+        assert (names, reason) == (["main.a.any", "main.a.mixed", "main.a.resp"], None)
+        assert listings == [("main.a.msg", 5.0, 0)]
+
+    def test_services_with_a_responses_target_or_allow_all_are_not_asked(self, monkeypatch):
+        listings = self._patch(monkeypatch, {"main.a.msg": []})
+
+        db_mod.list_tool_provider_services("codex", WS, "token")
+
+        # Only the translated-only service is asked; the Responses, mixed and allow_all services
+        # keep the same discovery as before, with no extra listing.
+        assert [name for name, *_ in listings] == ["main.a.msg"]
+
+    def test_other_agents_do_not_ask_the_codex_listing(self, monkeypatch):
+        listings = self._patch(monkeypatch, {})
+
+        names, _ = db_mod.list_tool_provider_services("claude", WS, "token")
+
+        assert names == ["main.a.any", "main.a.mixed", "main.a.msg"]
+        assert listings == []
+
+    def test_translated_catalog_keeps_declared_targets_the_gateway_serves_in_declared_order(
+        self, monkeypatch
+    ):
+        self._patch(
+            monkeypatch, {"main.a.msg": ["claude-haiku-4-5", "claude-other", "claude-sonnet-4-5"]}
+        )
+        service = {
+            "name": "main.a.msg",
+            "provider_type": "anthropic",
+            "targets": ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-8"],
+            "target_api_types": {
+                "claude-sonnet-4-5": ("anthropic/v1/messages",),
+                "claude-haiku-4-5": ("anthropic/v1/messages",),
+                "claude-opus-4-8": ("anthropic/v1/messages",),
+            },
+        }
+
+        catalog, reason = db_mod.codex_translated_catalog(WS, "token", "main.a.msg", service)
+
+        assert reason is None
+        assert [row["slug"] for row in catalog["models"]] == [
+            "claude-sonnet-4-5",
+            "claude-haiku-4-5",
+        ]
+
+    def test_launch_reuses_the_listing_discovery_fetched(self, monkeypatch):
+        listings = self._patch(monkeypatch, {"main.a.msg": ["claude-haiku-4-5"]})
+        db_mod.list_tool_provider_services("codex", WS, "token")
+        services, _ = db_mod.list_model_provider_services(WS, "token")
+        service = next(s for s in services if s["name"] == "main.a.msg")
+
+        catalog, reason = db_mod.codex_translated_catalog(WS, "token", "main.a.msg", service)
+
+        assert reason is None
+        assert [row["slug"] for row in catalog["models"]] == ["claude-haiku-4-5"]
+        assert len(listings) == 1
+
+    def test_a_failed_listing_is_not_kept_so_launch_asks_again(self, monkeypatch):
+        listings = self._patch(monkeypatch, {"main.a.msg": "timed out"})
+        db_mod.list_tool_provider_services("codex", WS, "token")
+        services, _ = db_mod.list_model_provider_services(WS, "token")
+        service = next(s for s in services if s["name"] == "main.a.msg")
+
+        catalog, reason = db_mod.codex_translated_catalog(WS, "token", "main.a.msg", service)
+
+        assert catalog == {"models": []}
+        assert reason == "Could not discover Codex models for main.a.msg: timed out"
+        # Discovery asked with its short timeout and no retries; launch asks again with the usual.
+        assert listings == [("main.a.msg", 5.0, 0), ("main.a.msg", 10, 2)]
 
 
 class TestMapClaudeFamilyModels:
@@ -2575,6 +2751,20 @@ def test_codex_provider_targets_use_responses_metadata_not_names(provider_type):
     }
 
     assert db_mod.provider_targets_for_tool("codex", service) == ["team-coding", "backup-coding"]
+    assert db_mod.service_usable_for_tool("codex", service)
+
+
+def test_codex_takes_an_anthropic_services_messages_targets():
+    service = {
+        "provider_type": "anthropic",
+        "targets": ["claude-sonnet-4-6", "claude-haiku-4-5", "claude-opus-4-8"],
+        "target_api_types": {
+            "claude-sonnet-4-6": ("anthropic/v1/messages",),
+            "claude-haiku-4-5": ("openai/v1/chat/completions",),
+        },
+    }
+
+    assert db_mod.provider_targets_for_tool("codex", service) == ["claude-sonnet-4-6"]
     assert db_mod.service_usable_for_tool("codex", service)
 
 
@@ -7236,6 +7426,11 @@ class TestModelProviderServicesCache:
     @staticmethod
     def _counting_listing(calls: dict):
         def get_json(url, token, **kwargs):
+            if "/codex/v1/models" in url:
+                # The gateway's Codex listing for the Anthropic service, which Codex discovery asks
+                # about once; it isn't the workspace-wide listing the count is for.
+                calls["codex"] = calls.get("codex", 0) + 1
+                return {"models": [{"slug": "claude-opus-5"}]}, None
             calls["n"] = calls.get("n", 0) + 1
             return {
                 "model_provider_services": [
@@ -7272,9 +7467,12 @@ class TestModelProviderServicesCache:
         claude, _ = db_mod.list_tool_provider_services("claude", WS, "tok")
         codex, _ = db_mod.list_tool_provider_services("codex", WS, "tok")
         assert calls["n"] == 1
-        # Each agent still gets only the services matching its API dialect.
+        # Each agent still gets only the services matching its API dialect. The gateway translates
+        # Codex's Responses to Messages for an Anthropic service, so Codex takes both, once the
+        # gateway's Codex listing serves that service's model.
         assert claude == ["main.j.ant"]
-        assert codex == ["main.j.oai"]
+        assert codex == ["main.j.ant", "main.j.oai"]
+        assert calls["codex"] == 1
 
     def test_use_cache_false_forces_a_fresh_call(self, monkeypatch):
         calls: dict = {}

@@ -424,6 +424,9 @@ class TestProviderServiceSupport:
         assert supports_provider_service("codex", "amazon_bedrock")
         assert supports_provider_service("codex", "bedrock_mantle")
 
+    def test_codex_supports_anthropic(self):
+        assert supports_provider_service("codex", "anthropic")
+
     def test_claude_does_not_support_openai(self):
         assert not supports_provider_service("claude", "openai")
 

@@ -1794,6 +1794,87 @@ class TestCodexLaunch:
             arg.startswith("responses_api_metadata.default_model=") for arg in launches[0]
         )
 
+    @staticmethod
+    def _translated_service(targets: list[str]) -> dict:
+        return {
+            "name": "main.default.msg",
+            "provider_type": "anthropic",
+            "targets": targets,
+            "target_api_types": dict.fromkeys(targets, ("anthropic/v1/messages",)),
+        }
+
+    def test_translated_provider_pins_only_the_targets_the_gateway_serves(
+        self, tmp_path, monkeypatch
+    ):
+        launches = self._patch(tmp_path, monkeypatch)
+        service = self._translated_service(["claude-sonnet-4-5", "claude-haiku-4-5"])
+        catalog_path = tmp_path / "models.json"
+        monkeypatch.setattr(codex, "get_model_provider_service", lambda *a: (service, None))
+        monkeypatch.setattr(codex, "_model_catalog_path", lambda workspace, scope: catalog_path)
+        monkeypatch.setattr(
+            databricks,
+            "_http_get_json",
+            lambda url, token, **kwargs: (
+                {"models": [{"slug": "claude-haiku-4-5"}, {"slug": "claude-opus-9"}]},
+                None,
+            ),
+        )
+
+        codex.launch(
+            {"workspace": WS, "_codex_launch_provider": "main.default.msg"},
+            [],
+            options=LaunchOptions(),
+        )
+
+        written = json.loads(catalog_path.read_text(encoding="utf-8"))
+        assert [row["slug"] for row in written["models"]] == ["claude-haiku-4-5"]
+        assert 'model="claude-haiku-4-5"' in launches[0]
+
+    def test_translated_provider_the_gateway_serves_nothing_from_is_refused(
+        self, tmp_path, monkeypatch
+    ):
+        launches = self._patch(tmp_path, monkeypatch)
+        service = self._translated_service(["claude-sonnet-4-5"])
+        monkeypatch.setattr(codex, "get_model_provider_service", lambda *a: (service, None))
+        monkeypatch.setattr(
+            databricks, "_http_get_json", lambda url, token, **kwargs: ({"models": []}, None)
+        )
+
+        with pytest.raises(RuntimeError, match="serves Codex none of the models its targets"):
+            codex.launch(
+                {"workspace": WS, "_codex_launch_provider": "main.default.msg"},
+                [],
+                options=LaunchOptions(),
+            )
+        assert launches == []
+
+    def test_responses_provider_does_not_ask_the_translated_listing(self, tmp_path, monkeypatch):
+        launches = self._patch(tmp_path, monkeypatch)
+        service = {
+            "name": "main.default.openai",
+            "provider_type": "openai",
+            "targets": ["gpt-5.4"],
+            "target_api_types": {"gpt-5.4": ("openai/v1/responses",)},
+        }
+        monkeypatch.setattr(codex, "get_model_provider_service", lambda *a: (service, None))
+        monkeypatch.setattr(
+            codex, "_model_catalog_path", lambda workspace, scope: tmp_path / "models.json"
+        )
+        monkeypatch.setattr(
+            codex, "_fetch_codex_model_catalog", lambda *a, **k: {"models": [{"slug": "gpt-mps"}]}
+        )
+        monkeypatch.setattr(
+            codex, "codex_translated_catalog", Mock(side_effect=AssertionError("no listing"))
+        )
+
+        codex.launch(
+            {"workspace": WS, "_codex_launch_provider": "main.default.openai"},
+            [],
+            options=LaunchOptions(),
+        )
+
+        assert 'model="gpt-mps"' in launches[0]
+
     @pytest.mark.parametrize("model_args", [["--model", "gpt-chosen"], ["-m", "gpt-chosen"]])
     def test_provider_does_not_override_user_model(self, tmp_path, monkeypatch, model_args):
         launches = self._patch(tmp_path, monkeypatch)
