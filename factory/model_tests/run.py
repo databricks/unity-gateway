@@ -100,9 +100,18 @@ UNTESTED = {
     "login",
     "budget",
     "install",
+    "managed config",
 }
 # ug refused to launch the model, so nothing reached the agent or the gateway.
 NOT_OFFERED = "not offered"
+# The workspace's managed coding-agent config stopped the launch, so its admin's choice was tested,
+# not the model. These are ug's own words.
+MANAGED = "managed config"
+MANAGED_REFUSAL = re.compile(
+    r"managed config doesn't enable"
+    r"|None of the coding agents enabled by your workspace configuration"
+    r"|Could not expand managed model sources?\b"
+)
 BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
 # A budget error quotes the budget's name, and an account's budget names are private. Quotes can be
 # escaped several times, when one error is wrapped in another. The first pattern also covers the
@@ -121,6 +130,8 @@ SERVER_ERROR = re.compile(
     r"|service unavailable|bad gateway",
     re.I,
 )
+# An agent's note that it is trying again, which isn't the error it ends on.
+RETRYING = re.compile(r"^\W*(?:reconnecting|retrying)\b", re.I)
 # What each harness says when the model's servers are busy, as the error it finally gives up on.
 OVERLOADED = re.compile(r"overloaded|experiencing high demand|model is at capacity", re.I)
 TIMEOUT = re.compile(r"timed? ?out|DEADLINE_EXCEEDED", re.I)
@@ -496,12 +507,20 @@ def error_text(output: str, rules: list[dict]) -> str:
 
 
 def final_error(output: str, rules: list[dict]) -> str:
-    """The agent's own last error message, or else its last error line. Earlier ones can be from
-    an MCP server or a retry it got past."""
-    if events := [text for text in read_events(output, rules) if text]:
-        return events[-1]
-    lines = [line for line in output.splitlines() if ERROR_LINE.search(line)]
-    return lines[-1] if lines else ""
+    """The last error in the output by position, an agent's own error event or a plain error line.
+
+    A retry is skipped because the agent went on past it, and so is anything an MCP server said
+    before the agent's own error."""
+    last = ""
+    for line in output.splitlines():
+        if line.lstrip().startswith("{"):
+            texts = [text for text in read_events(line, rules) if text]
+        else:
+            texts = [line.strip()] if ERROR_LINE.search(line) else []
+        texts = [text for text in texts if not RETRYING.search(text)]
+        if texts:
+            last = texts[-1]
+    return last
 
 
 def ended_in_error(output: str, spec: dict) -> bool:
@@ -711,6 +730,19 @@ def fixed(work: Path) -> bool:
         except subprocess.TimeoutExpired:
             return False
     return result.returncode == 0
+
+
+def managed_models(workspace: str, token: str, harness: str) -> list[str] | None:
+    """The models the workspace's managed config lets this harness use, as ug reads it, or None
+    when it doesn't limit them or the read fails."""
+    from ucode.managed_config import get_managed_config
+    from ucode.managed_resolve import managed_static_models
+
+    try:
+        manifest = get_managed_config(workspace, token).manifest
+    except (RuntimeError, OSError, ValueError):
+        return None
+    return managed_static_models(manifest, harness) if manifest else None
 
 
 class Runner:
@@ -958,6 +990,18 @@ class Runner:
             return codex_model_id(name)
         return rule.replace("{model}", name)
 
+    def managed_excludes(self, model: str) -> bool:
+        """Whether the workspace's managed config leaves this model out for this harness."""
+        if not hasattr(self, "_managed_models"):
+            self._managed_models = managed_models(
+                self.gateway.workspace, self.gateway.token, self.harness
+            )
+        name = f"system.ai.{model}"
+        return bool(self._managed_models) and not any(
+            name == one or (one.endswith(".*") and name.startswith(one[:-1]))
+            for one in self._managed_models
+        )
+
     def refused_by_ug(self, model: str, stderr: str) -> bool:
         """Whether ug itself said it doesn't offer this model, in its exact words.
 
@@ -1114,6 +1158,8 @@ class Runner:
             kinds.append(attempt["kind"])
             if kinds[-1] == NOT_OFFERED:
                 return f"ug doesn't offer this model for {self.harness}."
+            if kinds[-1] == MANAGED:
+                return f"{check}: not tested, the workspace's managed config doesn't allow it."
             if kinds[-1] == "budget":
                 # A model that just worked means the login's budget ran out.
                 if not self.spent_budget(budget_name(row)) and row["checks"]["prompt"] != "PASS":
@@ -1182,7 +1228,9 @@ class Runner:
         failed = code
         if code:
             kind = classify(code, err + "\n" + out, self.spec["errors"])
-            if kind in ("wrong result", "rejection"):
+            if MANAGED_REFUSAL.search(" ".join((err + "\n" + out).split())):
+                kind = MANAGED
+            elif kind in ("wrong result", "rejection"):
                 kind = "install"
         else:
             service = row.get("provider_service")
@@ -1198,11 +1246,15 @@ class Runner:
             timeout = self.task_timeout if check == "tool_call" else self.prompt_timeout
             environment = self.environment(home, row["case_id"], check)
             code, out, err = run_command(argv, environment, work, timeout)
+            # ug wraps its messages, so compare them with the line breaks removed.
+            if code and MANAGED_REFUSAL.search(" ".join(err.split())):
+                return code, err, MANAGED
             if service:
                 if code and (refusal := self.provider_refusal(service, model, err)):
                     return code, refusal, NOT_OFFERED
             elif code and self.refused_by_ug(model, err):
-                return code, err, NOT_OFFERED
+                # A model the admin left out is refused in the same words as one ug can't run.
+                return code, err, MANAGED if self.managed_excludes(model) else NOT_OFFERED
             failed = code or int(ended_in_error(out, self.spec))
             passed = not failed and (
                 fixed(work) if check == "tool_call" else answered(out, self.spec["answers"])
@@ -1265,7 +1317,9 @@ def version_parts(version: str) -> tuple[int, ...]:
 
 def untestable(row: dict) -> bool:
     tries = row["tries"]["prompt"]
-    return row["status"] == "NOT RUN" and all(one.get("kind") == "install" for one in tries)
+    return row["status"] == "NOT RUN" and all(
+        one.get("kind") in ("install", MANAGED) for one in tries
+    )
 
 
 def row_name(row: dict) -> str:

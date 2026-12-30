@@ -419,6 +419,22 @@ def test_an_overloaded_retry_before_a_real_rejection_is_still_a_rejection():
     assert run.classify(1, output, SPECS["codex"]["errors"]) == "rejection"
 
 
+@pytest.mark.parametrize(
+    "output",
+    [
+        # The runner puts stderr first, so a plain error there comes before stdout's events.
+        "ERROR: HTTP 400 BAD_REQUEST: The responses API is not enabled\n"
+        + json.dumps(
+            {"type": "error", "message": "Reconnecting... 1/5 (experiencing high demand)"}
+        ),
+        json.dumps({"type": "error", "message": "Reconnecting... 1/5 (experiencing high demand)"})
+        + "\nERROR: HTTP 400 BAD_REQUEST: The responses API is not enabled",
+    ],
+)
+def test_a_retry_for_high_demand_is_not_the_error_the_agent_ended_on(output):
+    assert run.classify(1, output, SPECS["codex"]["errors"]) == "rejection"
+
+
 def test_a_warning_about_another_budget_does_not_hide_the_real_error():
     warning = {
         "type": "session.warning",
@@ -755,6 +771,81 @@ def launch_result(
         run.Gateway, "request", lambda self, path, body=None: gateway_reply if body else login_reply
     )
     return stub_runner(tmp_path, harness).case("gpt-6-1-sol"), launches
+
+
+@pytest.fixture(autouse=True)
+def no_managed_config(monkeypatch):
+    """Most workspaces here have no managed coding-agent config, and none is read over the network."""
+    monkeypatch.setattr(run, "managed_models", lambda workspace, token, harness: None)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR Your workspace's managed config doesn't enable OpenCode. Enabled: Claude Code,\n"
+        "Codex. Run `ug agents add opencode` to use it self-managed.",
+        "ERROR Could not expand managed model source main.team.service.* (HTTP 403 Forbidden)",
+    ],
+)
+def test_a_launch_the_managed_config_stops_is_not_run_and_not_retried(monkeypatch, tmp_path, error):
+    row, launches = launch_result(monkeypatch, tmp_path, "opencode", (1, "", error))
+
+    assert row["status"] == "NOT RUN"
+    assert row["reason"] == "prompt: not tested, the workspace's managed config doesn't allow it."
+    assert [(t["outcome"], t["kind"]) for t in row["tries"]["prompt"]] == [
+        ("untested", "managed config")
+    ]
+    assert len(launches) == 1
+    assert run.untestable(row)
+
+
+def test_a_setup_the_managed_config_stops_is_not_run(monkeypatch, tmp_path):
+    def command(argv, *_args):
+        if argv[1] == "configure":
+            return (
+                1,
+                "",
+                (
+                    "ERROR None of the coding agents enabled by your workspace configuration are "
+                    "installed or can be configured: Claude Code"
+                ),
+            )
+        raise AssertionError("the agent was launched")
+
+    monkeypatch.setattr(run, "run_command", command)
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: (200, "{}"))
+    row = stub_runner(tmp_path, "claude").case("gpt-6-1-sol")
+
+    assert row["status"] == "NOT RUN"
+    assert [t["kind"] for t in row["tries"]["prompt"]] == ["managed config"]
+
+
+@pytest.mark.parametrize(
+    ("allowed", "status", "kind"),
+    [
+        (["system.ai.claude-sonnet-5-5", "main.team.service.*"], "NOT RUN", "managed config"),
+        (["system.ai.gpt-6-1-sol"], "NOT SUPPORTED", "not offered"),
+        (["system.ai.*"], "NOT SUPPORTED", "not offered"),
+        (None, "NOT SUPPORTED", "not offered"),
+    ],
+)
+def test_a_refusal_is_not_run_only_when_the_managed_config_left_the_model_out(
+    monkeypatch, tmp_path, allowed, status, kind
+):
+    read = []
+
+    def models(workspace, token, harness):
+        read.append(harness)
+        return allowed
+
+    monkeypatch.setattr(run, "managed_models", models)
+    refusal = OFFER_REFUSALS["copilot"]
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, "", refusal))
+
+    assert row["status"] == status
+    assert [t["kind"] for t in row["tries"]["prompt"]] == [kind]
+    assert read == ["copilot"]
 
 
 @pytest.mark.parametrize("harness", OFFER_REFUSALS)

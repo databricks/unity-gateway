@@ -116,8 +116,13 @@ agent. That is one try of kind `not offered`, with outcome `untested`, and it is
 `seconds`, `exit_code` and, unless it passed, `kind` and `error`.
 
 - `untested`, because the cause is outside the pair: `rate limit`, `server error`, `timeout`,
-  `network`, `login`, `budget`, `install`. An agent that gives up because the model is overloaded
-  is a `server error`, even if an MCP server failed with its own status earlier in the output.
+  `network`, `login`, `budget`, `install`, `managed config`. An agent that gives up because the
+  model is overloaded is a `server error`, judged by the last error it printed that isn't a retry,
+  so an MCP server's earlier status doesn't count.
+- `managed config`: the workspace's managed coding-agent config stopped the launch, because it
+  doesn't enable the agent, names a model source the login can't read, or leaves the model out of
+  the agent's list. That tests the admin's choice, not the pair, so it isn't retried. A refusal for
+  a model the config does allow, or in a workspace without one, is still `not offered`.
 - `fail`: `rejection` (the gateway refused the request itself) or `wrong result` (a wrong answer, an
   unfixed bug, or an agent that failed without a recognized error).
 
