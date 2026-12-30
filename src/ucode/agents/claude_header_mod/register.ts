@@ -9,6 +9,13 @@ import { isRoutingEnabled, readControls } from './routing-state.ts';
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
+// Credential and body headers a launch never sets, even when started without a current ug.
+export const ALWAYS_RESERVED_HEADERS: readonly string[] = [
+  'authorization',
+  'x-api-key',
+  'content-type',
+];
+
 // `Name: value` with an HTTP token name, a non-empty value, and no control characters but tab.
 function isHeaderLine(line: string): boolean {
   const colon = line.indexOf(':');
@@ -41,12 +48,13 @@ export function headerLines(
 async function apply($: EngineInterface): Promise<void> {
   // Claude's capability scanner requires literal environment-variable names.
   const base = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
-  const reserved = new Set(
-    ((await $.env.get('UG_CLAUDE_RESERVED_HEADERS')) ?? '')
+  const reserved = new Set([
+    ...ALWAYS_RESERVED_HEADERS,
+    ...((await $.env.get('UG_CLAUDE_RESERVED_HEADERS')) ?? '')
       .split(',')
       .map((header) => header.trim().toLowerCase())
       .filter(Boolean),
-  );
+  ]);
   const merged = headerLines(base, await $.env.get('UG_HEADERS'), reserved);
   if (merged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', merged);
 }

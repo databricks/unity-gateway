@@ -209,7 +209,7 @@ def test_spilled_settings_are_readable_by_a_real_child(large_settings, payload_k
         sys.executable,
         ["--model", PINNED_MODEL, "--print", prompt],
         settings_override={"env": {"ANTHROPIC_MODEL": PINNED_MODEL}},
-    ) as argv:
+    ) as (argv, _):
         settings_path = Path(argv[argv.index("--settings") + 1])
         assert settings_path.is_file() and settings_path != saved_path
         result = subprocess.run(
@@ -229,11 +229,11 @@ def test_simultaneous_launches_keep_separate_settings(large_settings):
     saved_bytes = saved_path.read_bytes()
     with claude._claude_launch_argv(
         "claude", [], settings_override={"env": {"ANTHROPIC_MODEL": "first-model"}}
-    ) as first:
+    ) as (first, _):
         first_path = Path(first[first.index("--settings") + 1])
         with claude._claude_launch_argv(
             "claude", [], settings_override={"env": {"ANTHROPIC_MODEL": "second-model"}}
-        ) as second:
+        ) as (second, _):
             second_path = Path(second[second.index("--settings") + 1])
             assert first_path != second_path
             assert (
@@ -254,7 +254,10 @@ def test_simultaneous_launches_keep_separate_settings(large_settings):
 def test_posix_launch_keeps_inline_settings(large_settings, monkeypatch, platform):
     _, original = large_settings
     monkeypatch.setattr(claude, "current_os", lambda: platform)
-    with claude._claude_launch_argv("claude", ["--settings", "{}", "--print", "hello"]) as argv:
+    with claude._claude_launch_argv("claude", ["--settings", "{}", "--print", "hello"]) as (
+        argv,
+        _,
+    ):
         assert json.loads(argv[argv.index("--settings") + 1]) == original
         assert argv[-2:] == ["--print", "hello"]
 
@@ -267,9 +270,10 @@ def test_relayed_inline_settings_are_private_and_cleaned_up(large_settings, monk
     caller = {"hooks": {"SessionStart": [{"hooks": [{"type": "command"}]}]}}
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "private-oauth-token")
 
-    with claude._claude_launch_argv(
-        "claude", ["--settings", json.dumps(caller)], relayed=True
-    ) as argv:
+    with claude._claude_launch_argv("claude", ["--settings", json.dumps(caller)], relayed=True) as (
+        argv,
+        _,
+    ):
         settings_path = Path(argv[argv.index("--settings") + 1])
         assert all(
             "saved-secret" not in argument and "private-oauth-token" not in argument
@@ -290,7 +294,7 @@ def test_short_windows_launch_keeps_inline_settings(large_settings):
     saved_path.write_text('{"env":{"USER_SETTING":"keep"}}', encoding="utf-8")
     with claude._claude_launch_argv(
         "claude", [], settings_override={"env": {"ANTHROPIC_MODEL": PINNED_MODEL}}
-    ) as argv:
+    ) as (argv, _):
         assert json.loads(argv[argv.index("--settings") + 1]) == {
             "env": {"USER_SETTING": "keep", "ANTHROPIC_MODEL": PINNED_MODEL}
         }

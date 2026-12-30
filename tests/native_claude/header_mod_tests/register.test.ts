@@ -41,6 +41,17 @@ test('session start skips the headers a ug launch reserves', async ($, on) => {
   expect(headerLines('X-Team: eng', 'Authorization: x', new Set(['authorization']))).toBeUndefined();
 });
 
+test('session start skips credential headers when no reserved list is set', async ($, on) => {
+  const env = setup(on, {
+    ANTHROPIC_CUSTOM_HEADERS: 'X-Team: eng',
+    UG_HEADERS: 'Authorization: Bearer other\nX-API-Key: k\nContent-Type: text/plain\nX-New: 1',
+  });
+
+  await $.session.start(start);
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('X-Team: eng\nX-New: 1');
+});
+
 test('a header already sent keeps its value, and reapplying changes nothing', () => {
   const base = 'X-Team: eng\nUser-Agent: ucode/1';
   const merged = headerLines(base, 'x-team: other\nX-New: 1');

@@ -9,6 +9,7 @@ import os
 import re
 import select
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -6683,10 +6684,15 @@ class TestLaunchUgHeaders:
             return self._headers(claude._build_claude_argv("claude", args, relayed=True))
         # A direct launch's settings file lasts only as long as the launch.
         launched_headers: list[list[str]] = []
-        monkeypatch.setattr(
-            claude, "exec_or_spawn", lambda argv: launched_headers.append(self._headers(argv))
-        )
-        claude.launch({}, args, options=LaunchOptions())
+
+        def spawn(argv: list[str], **_kwargs) -> int:
+            launched_headers.append(self._headers(argv))
+            return 0
+
+        monkeypatch.setattr(claude, "_spawn_and_wait", spawn)
+        monkeypatch.setattr(claude, "exec_or_spawn", Mock(side_effect=AssertionError("exec")))
+        with pytest.raises(SystemExit):
+            claude.launch({}, args, options=LaunchOptions())
         return launched_headers[0]
 
     @pytest.mark.parametrize("launch_mode", ["direct", "relayed", "routing"])
@@ -6711,23 +6717,50 @@ class TestLaunchUgHeaders:
         assert settings_path.read_bytes() == before
         assert not [warning for warning in warnings if "UG_HEADERS" in warning]
 
-    def test_direct_launch_keeps_them_off_the_command_line(self, monkeypatch):
+    def test_direct_launch_keeps_them_off_the_command_line_and_the_disk(self, monkeypatch):
         monkeypatch.setenv("UG_HEADERS", "X-Token: secret-value")
-        launched: list[tuple[list[str], int, str]] = []
+        launched: list[tuple[list[str], int, str, tuple]] = []
 
-        def record(argv: list[str]) -> None:
+        def record(argv: list[str], *, forwarded_signals=()) -> int:
             path = Path(argv[argv.index("--settings") + 1])
-            launched.append((argv, path.stat().st_mode & 0o777, path.read_text()))
+            launched.append(
+                (argv, path.stat().st_mode & 0o777, path.read_text(), forwarded_signals)
+            )
+            return 3
 
-        monkeypatch.setattr(claude, "exec_or_spawn", record)
+        monkeypatch.setattr(claude, "_spawn_and_wait", record)
+        # Exec replaces ug, which would then never delete the file.
+        monkeypatch.setattr(claude, "exec_or_spawn", Mock(side_effect=AssertionError("exec")))
 
-        claude.launch({}, ["-p", "hi"], options=LaunchOptions())
+        with pytest.raises(SystemExit) as exit_info:
+            claude.launch({}, ["-p", "hi"], options=LaunchOptions())
 
-        ((argv, mode, settings),) = launched
+        assert exit_info.value.code == 3
+        ((argv, mode, settings, forwarded),) = launched
         assert not [arg for arg in argv if "secret-value" in arg]
         assert "X-Token: secret-value" in json.loads(settings)["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        assert not Path(argv[argv.index("--settings") + 1]).parent.exists()
+        assert forwarded == claude._TERMINATION_SIGNALS
         if os.name != "nt":
             assert mode == 0o600
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX termination signals")
+    def test_spawned_claude_gets_the_signals_that_would_end_ug(self):
+        # The child asks for ug's SIGTERM, which only a forwarding parent hands back to it.
+        child = (
+            "import os, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(7))\n"
+            "os.kill(os.getppid(), signal.SIGTERM)\n"
+            "time.sleep(20)\n"
+        )
+        before = signal.getsignal(signal.SIGTERM)
+
+        returncode = claude._spawn_and_wait(
+            [sys.executable, "-c", child], forwarded_signals=claude._TERMINATION_SIGNALS
+        )
+
+        assert returncode == 7
+        assert signal.getsignal(signal.SIGTERM) is before
 
     @pytest.mark.parametrize("launch_mode", ["direct", "relayed", "routing"])
     def test_nested_launch_starts_from_its_own_settings(self, monkeypatch, launch_mode):

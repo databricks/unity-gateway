@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
 from urllib.parse import urlparse
 
 from rich.markup import escape
@@ -161,7 +162,13 @@ from ucode.state import (
 from ucode.string_utils import model_picker_label
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import published_agent_config_headers_warning, ug_headers
-from ucode.ui import is_quiet_startup, print_note, print_success, print_warning
+from ucode.ui import (
+    QUIET_STARTUP_ENV,
+    is_quiet_startup,
+    print_note,
+    print_success,
+    print_warning,
+)
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
@@ -3778,6 +3785,7 @@ def _build_claude_argv(
     relayed: bool = False,
     settings_override: dict | None = None,
     server_side_web_search: bool = False,
+    launch_headers: dict[str, str] | None = None,
 ) -> list[str]:
     """Build the ``claude`` argv, composing any caller ``--settings`` with
     ucode's managed settings.
@@ -3800,7 +3808,8 @@ def _build_claude_argv(
     from its default scopes unless the caller chooses other sources.
     """
     caller_values, remaining = _extract_caller_settings(tool_args)
-    launch_headers = _launch_headers()
+    if launch_headers is None:
+        launch_headers = _launch_headers()
     if (
         not caller_values
         and settings_override is None
@@ -3835,6 +3844,12 @@ def _build_claude_argv(
     ]
 
 
+class _ClaudeLaunch(NamedTuple):
+    argv: list[str]
+    # ug deletes this launch's settings file when the launch ends, so ug must outlive Claude.
+    private_settings_file: bool
+
+
 @contextmanager
 def _claude_launch_argv(
     binary: str,
@@ -3843,13 +3858,21 @@ def _claude_launch_argv(
     relayed: bool = False,
     settings_override: dict | None = None,
     server_side_web_search: bool = False,
-) -> Iterator[list[str]]:
+) -> Iterator[_ClaudeLaunch]:
     """Keep launch settings containing credentials off the command line."""
-    argv = _build_claude_argv(binary, tool_args, relayed, settings_override, server_side_web_search)
+    launch_headers = _launch_headers()
+    argv = _build_claude_argv(
+        binary,
+        tool_args,
+        relayed,
+        settings_override,
+        server_side_web_search,
+        launch_headers=launch_headers,
+    )
     settings_index = argv.index("--settings") + 1
     inline_settings = argv[settings_index].startswith("{")
     if not inline_settings:
-        yield argv
+        yield _ClaudeLaunch(argv, private_settings_file=False)
         return
     command_line = subprocess.list2cmdline(argv)
     # CreateProcess includes the terminating NUL in its 32,767 UTF-16 code unit limit.
@@ -3858,15 +3881,15 @@ def _claude_launch_argv(
         and len(command_line.encode("utf-16-le", errors="surrogatepass")) // 2 >= 32_767
     )
     # Launch headers can carry tokens, which the command line would show to other local users.
-    if not relayed and not oversized_windows_command and not _launch_headers():
-        yield argv
+    if not relayed and not oversized_windows_command and not launch_headers:
+        yield _ClaudeLaunch(argv, private_settings_file=False)
         return
     with TemporaryDirectory(prefix="ug-claude-") as directory:
         settings_path = Path(directory) / "settings.json"
         settings_path.touch(mode=0o600)
         settings_path.write_text(argv[settings_index], encoding="utf-8")
         argv[settings_index] = str(settings_path)
-        yield argv
+        yield _ClaudeLaunch(argv, private_settings_file=True)
 
 
 def _has_subscription_login() -> bool:
@@ -4060,15 +4083,68 @@ def _launch_relayed(
         relayed=True,
         settings_override=settings_override,
         server_side_web_search=server_side_web_search,
-    ) as argv:
+    ) as launch:
+        returncode = _spawn_and_wait(launch.argv)
+    raise SystemExit(returncode)
+
+
+# Sent to ug when its terminal closes or it's asked to stop; Claude must get them instead.
+_TERMINATION_SIGNALS = () if os.name == "nt" else (signal.SIGTERM, signal.SIGHUP)
+
+
+def _launch_direct(
+    binary: str,
+    tool_args: list[str],
+    *,
+    settings_override: dict | None,
+    server_side_web_search: bool,
+) -> None:
+    """Hand the terminal to Claude, staying as its parent when ug must delete a settings file."""
+    with _claude_launch_argv(
+        binary,
+        tool_args,
+        settings_override=settings_override,
+        server_side_web_search=server_side_web_search,
+    ) as launch:
+        if not launch.private_settings_file:
+            exec_or_spawn(launch.argv)
+            return
+        # Exec would skip the file's deletion, leaving its header values on disk.
+        os.environ.pop(QUIET_STARTUP_ENV, None)
+        returncode = _spawn_and_wait(launch.argv, forwarded_signals=_TERMINATION_SIGNALS)
+    raise SystemExit(returncode)
+
+
+def _spawn_and_wait(argv: list[str], *, forwarded_signals: Sequence[int] = ()) -> int:
+    """Run Claude as ug's child and return its exit status.
+
+    ``forwarded_signals`` go to Claude rather than ending ug, so ug outlives Claude and its
+    cleanup runs."""
+    spawned = []
+    pending: list[int] = []
+
+    def forward(signum: int, _frame: object) -> None:
+        if spawned:
+            spawned[0].send_signal(signum)
+        else:
+            pending.append(signum)
+
+    previous = {signum: signal.signal(signum, forward) for signum in forwarded_signals}
+    try:
         metrics.agent_handoff()
         proc = subprocess_cross_os.popen(argv)
+        spawned.append(proc)
+        for signum in pending:
+            proc.send_signal(signum)
         try:
-            returncode = proc.wait()
+            return proc.wait()
         except KeyboardInterrupt:
             proc.send_signal(signal.SIGINT)
-            returncode = proc.wait()
-    raise SystemExit(returncode)
+            return proc.wait()
+    finally:
+        for signum, handler in previous.items():
+            # None: a handler set outside Python, which can't be restored from here.
+            signal.signal(signum, signal.SIG_DFL if handler is None else handler)
 
 
 def _warn_if_launch_headers_dropped() -> None:
@@ -4418,13 +4494,12 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             server_side_web_search=server_side_search,
         )
         return
-    with _claude_launch_argv(
+    _launch_direct(
         binary,
         launch_args,
         settings_override=settings_override,
         server_side_web_search=server_side_search,
-    ) as argv:
-        exec_or_spawn(argv)
+    )
 
 
 def validate_cmd(binary: str) -> list[str]:

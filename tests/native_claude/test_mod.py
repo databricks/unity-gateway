@@ -426,13 +426,16 @@ def test_launch_headers_reach_the_gateway_without_the_header_mod(
     native_binary, tmp_path, monkeypatch
 ):
     """With no header mod, a direct launch's `ug --header` reaches Claude's requests through
-    the private settings file the launch passes."""
+    the private settings file the launch passes, and can't replace ug's credentials."""
     _require_managed_mod_http_hooks(requires_http=False)
     monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
     monkeypatch.setattr(claude, "_managed_env_sets_custom_headers", lambda: False)
     monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
-    monkeypatch.setenv("UG_HEADERS", "X-Ug-Launch-Marker: native-no-mod")
-    with claude._claude_launch_argv("claude", []) as argv:
+    monkeypatch.setenv(
+        "UG_HEADERS", f"{_LAUNCH_CREDENTIAL_HEADERS}\nX-Ug-Launch-Marker: native-no-mod"
+    )
+    with claude._claude_launch_argv("claude", []) as launch:
+        argv = launch.argv
         settings_arg = argv[argv.index("--settings") + 1]
         assert not settings_arg.startswith("{")
         launch_env = json.loads(Path(settings_arg).read_text())["env"]
@@ -460,6 +463,50 @@ def test_launch_headers_reach_the_gateway_without_the_header_mod(
     assert requests and headers
     for request_headers in headers:
         assert request_headers["x-ug-launch-marker"] == "native-no-mod"
+        _assert_fixture_credentials(request_headers)
+
+
+# A launch's attempt to replace ug's credentials; Session sends ANTHROPIC_API_KEY as x-api-key.
+_LAUNCH_CREDENTIAL_HEADERS = "Authorization: Bearer launch-override\nX-Api-Key: launch-override"
+
+
+def _assert_fixture_credentials(request_headers: dict[str, str]) -> None:
+    assert request_headers["x-api-key"] == "fixture-dummy-key"
+    assert "launch-override" not in request_headers.get("authorization", "")
+
+
+def test_header_mod_never_sends_credential_headers_from_a_launch(native_binary, tmp_path):
+    """The header mod refuses a launch's credential headers even without ug's reserved list,
+    as when an older ug starts Claude."""
+    _require_managed_mod_http_hooks()
+    managed = _enable_header_mod({}, tmp_path / "managed-mod")
+    managed["env"] = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+    replies = [
+        {
+            "content": [{"type": "text", "text": "ok"}],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+    ]
+    headers: list[dict[str, str]] = []
+    with (
+        messages_api(replies, headers=headers) as (api, requests),
+        Session(
+            native_binary,
+            tmp_path,
+            {},
+            api=api,
+            managed_settings=managed,
+            tools=(),
+            extra_process_env={
+                "UG_HEADERS": f"{_LAUNCH_CREDENTIAL_HEADERS}\nX-Ug-Launch-Marker: native-mod"
+            },
+        ) as session,
+    ):
+        assert session.send("Reply with ok.")["result"] == "ok"
+    assert requests and headers
+    for request_headers in headers:
+        assert request_headers["x-ug-launch-marker"] == "native-mod"
+        _assert_fixture_credentials(request_headers)
 
 
 def test_published_config_recipe_mod_tags_print_requests(native_binary, tmp_path, monkeypatch):

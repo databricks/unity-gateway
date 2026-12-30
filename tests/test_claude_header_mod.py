@@ -2,9 +2,11 @@
 
 import copy
 import json
+import re
 import shutil
 import subprocess
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -434,7 +436,11 @@ def test_routed_launch_warns_without_current_managed_mods_and_keeps_launching(
     monkeypatch.setattr(claude.smart_routing_v2, "launch_claude", routed_launch)
     monkeypatch.setattr(claude, "exec_or_spawn", plain_launch)
     monkeypatch.setattr(
-        claude, "_claude_launch_argv", lambda binary, args, **_kwargs: nullcontext([binary, *args])
+        claude,
+        "_claude_launch_argv",
+        lambda binary, args, **_kwargs: nullcontext(
+            claude._ClaudeLaunch([binary, *args], private_settings_file=False)
+        ),
     )
     args = ["-p", "Inspect this task"]
 
@@ -522,6 +528,17 @@ def test_launch_lists_reserved_headers_for_the_mod_and_names_the_dropped_ones(
         assert len(warnings) == 1
         assert "authorization, content-type" in warnings[0]
         assert "X-Team" not in warnings[0] and "secret-value" not in warnings[0]
+
+
+def test_the_mods_built_in_reservations_are_ones_ug_reserves():
+    # The mod refuses these even when an older ug launches it without the reserved list.
+    source = (Path(claude.__file__).with_name("claude_header_mod") / "register.ts").read_text(
+        encoding="utf-8"
+    )
+    block = re.search(r"ALWAYS_RESERVED_HEADERS[^=]*= \[([^\]]*)\]", source)
+    assert block
+    built_in = set(re.findall(r"'([^']+)'", block.group(1)))
+    assert {"authorization", "x-api-key"} <= built_in <= claude._LAUNCH_RESERVED_HEADERS
 
 
 def test_launch_without_reserved_headers_drops_nothing_and_says_nothing(monkeypatch):
@@ -621,7 +638,11 @@ def test_launch_keeps_cache_base_for_plain_launch_and_routing_fallback(
     monkeypatch.setattr(claude.smart_routing_v2, "launch_claude", routed)
     monkeypatch.setattr(claude, "exec_or_spawn", plain)
     monkeypatch.setattr(
-        claude, "_claude_launch_argv", lambda binary, args, **_kwargs: nullcontext([binary, *args])
+        claude,
+        "_claude_launch_argv",
+        lambda binary, args, **_kwargs: nullcontext(
+            claude._ClaudeLaunch([binary, *args], private_settings_file=False)
+        ),
     )
 
     claude.launch(
