@@ -3013,9 +3013,6 @@ _MODEL_SERVICES_CACHE: dict[tuple[str, str], list[ModelServiceEntry]] = {}
 # agent. Keyed by ``(workspace, parent)`` — a schema-scoped listing is a different result set than
 # the metastore-wide one, so they must not share an entry.
 _MODEL_PROVIDER_SERVICES_CACHE: dict[tuple[str, str], list[dict]] = {}
-# The provider type of each Model Provider Service fetched in this process, so the ids a managed
-# `<service>.*` source expands to are classified as that service's targets, as `--provider` does.
-_PROVIDER_SERVICE_TYPES: dict[str, str] = {}
 
 
 @dataclass
@@ -3049,7 +3046,6 @@ def clear_model_services_cache() -> None:
     """Forget cached model-service listings (used by tests, and after a workspace switch)."""
     _MODEL_SERVICES_CACHE.clear()
     _MODEL_PROVIDER_SERVICES_CACHE.clear()
-    _PROVIDER_SERVICE_TYPES.clear()
     with _GATEWAY_MODEL_LISTING_LOCK:
         _GATEWAY_MODEL_LISTING_CACHE.clear()
         _GATEWAY_LISTING_WARNED.clear()
@@ -4244,18 +4240,7 @@ def get_model_provider_service(
     entry = _provider_service_entry(payload)
     if entry is None:
         return None, "model-provider-service response had an unexpected shape"
-    if entry["provider_type"]:
-        _PROVIDER_SERVICE_TYPES[service_name.lower()] = entry["provider_type"]
     return entry, None
-
-
-def fetched_provider_type(model: str) -> str | None:
-    """The provider type of the Model Provider Service whose target ``model`` is, written
-    ``<catalog>.<schema>.<service>.<target>``, when this process has fetched that service."""
-    parts = model.split(".", 3)
-    if len(parts) < 4:
-        return None
-    return _PROVIDER_SERVICE_TYPES.get(".".join(parts[:3]).lower())
 
 
 def get_model_service(

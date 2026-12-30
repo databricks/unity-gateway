@@ -211,8 +211,9 @@ class TestBuildCopilotCatalog:
                 assert entry["maxPromptTokens"] == 872_000
 
     def test_a_managed_bedrock_wildcard_keeps_its_open_models(self, monkeypatch):
-        # Expanded ids are classified after the listing, so they must take the service's provider
-        # type, as `--provider` does, or the generic rules drop DeepSeek, gpt-oss and Gemma.
+        # Expanded ids must take the service's provider type, as `--provider` does, or the generic
+        # rules drop DeepSeek, gpt-oss and Gemma. `ug status`, `ug doctor` and a launch that falls
+        # back to the last expansion read the list in a later process, so configure saves the type.
         bedrock = "main.default.bedrock"
         targets = {
             "anthropic.claude-opus-5-5": "anthropic",
@@ -221,31 +222,56 @@ class TestBuildCopilotCatalog:
             "openai.gpt-oss-120b-1:0": "completions",
             "google.gemma-3-27b-it": "completions",
         }
-        monkeypatch.setattr(
-            db_mod,
-            "_http_get_json",
-            lambda url, token, **kw: (
-                {
-                    "name": f"model-provider-services/{bedrock}",
-                    "config": {
-                        "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_AMAZON_BEDROCK",
-                        "allow_all_targets": True,
-                    },
-                },
-                None,
-            ),
-        )
+        service = {
+            "name": f"model-provider-services/{bedrock}",
+            "config": {
+                "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_AMAZON_BEDROCK",
+                "allow_all_targets": True,
+            },
+        }
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kw: (service, None))
         monkeypatch.setattr(
             model_sources, "list_provider_service_models", lambda *a, **k: (list(targets), None)
         )
-
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
         models, _ = model_sources.resolve_model_sources([f"{bedrock}.*"], "copilot", WS, "token")
-        state = {"copilot_static_models": models}
 
+        configured = copilot.remember_provider_types(
+            {"workspace": WS, "copilot_static_models": models}
+        )
+
+        # A later process: nothing fetched, and no fetch possible.
+        db_mod.clear_model_services_cache()
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, **kw: (None, "no network in this test")
+        )
+        state = json.loads(json.dumps(configured))
         assert {model.id: model.wire for model in copilot.copilot_catalog(state)} == {
             f"{bedrock}.{target}": wire for target, wire in targets.items()
         }
         assert copilot.unservable_static_models(state) == []
+        # Without the saved type, the generic rules still drop the open models.
+        del state[copilot.PROVIDER_TYPES_STATE_KEY]
+        assert f"{bedrock}.deepseek.v3.2" not in {m.id for m in copilot.copilot_catalog(state)}
+
+    def test_saved_provider_types_survive_a_failed_fetch_and_follow_the_list(self, monkeypatch):
+        bedrock, foundry = "main.default.bedrock", "main.default.foundry"
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(
+            copilot, "get_model_provider_service", lambda *a, **k: (None, "unreachable")
+        )
+        state = {
+            "workspace": WS,
+            "copilot_static_models": [f"{bedrock}.deepseek.v3.2", "system.ai.gpt-5.5"],
+            copilot.PROVIDER_TYPES_STATE_KEY: {bedrock: "amazon_bedrock", foundry: "foundry"},
+        }
+
+        kept = copilot.remember_provider_types(state)
+
+        assert kept[copilot.PROVIDER_TYPES_STATE_KEY] == {bedrock: "amazon_bedrock"}
+        assert "deepseek" in copilot.launch_model(kept, copilot.copilot_catalog(kept)).id
+        cleared = copilot.remember_provider_types({**kept, "copilot_static_models": []})
+        assert copilot.PROVIDER_TYPES_STATE_KEY not in cleared
 
     def test_orders_claude_by_family_newest_first_then_gpt(self):
         models = catalog(
