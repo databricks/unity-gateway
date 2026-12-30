@@ -627,3 +627,125 @@ def test_adapter_binding_uses_only_job_members_with_session_dispatch(tmp_path, m
     monkeypatch.setattr(windows_app, "_job_process_ids", lambda job: [22])
     with pytest.raises(AssertionError, match="No owned"):
         app.adapter_process_ids()
+
+
+def public_runtime_module_fixture():
+    return (
+        "{7103(e,t,r){var f=r(29805),P=r(8892);},"
+        '29805(e,t,r){"use strict";r.d(t,{WD:()=>publicSelector,_4:()=>publicCore,l2:()=>publicPrepare});publicSelectorBody();},'
+        '8892(e,t,r){"use strict";r.d(t,{C:()=>publicGetter});publicGetterBody();}}'
+    )
+
+
+def test_pinned_module_capture_matches_factory_layout_with_bounded_forward_context(tmp_path):
+    resources = tmp_path / "app/resources"
+    resources.mkdir(parents=True)
+    code = (
+        "outside-prefix;CODEX_CLI_PATH;CODEX_WINDOWS_REGISTERED_CORE;"
+        "codexWindowsAppContainedCore;"
+        + public_runtime_module_fixture()
+        + " " * 40000
+        + "outside-context-suffix"
+    )
+    (resources / "app.asar").write_text(code)
+    evidence = windows_bundled_executable_selection(tmp_path)
+    references = evidence["sources"][0]["references"]
+    assert references[0]["variable"] == "CODEX_CLI_PATH"
+    modules = [
+        reference
+        for reference in references
+        if reference.get("reference_kind") == "public_module_observation"
+    ]
+    assert {reference["module_id"] for reference in modules} == {29805, 8892}
+    for reference in modules:
+        signature = f"{reference['module_id']}(e,t,r){{"
+        assert reference["definition_signature"] == signature
+        assert reference["offset"] == code.index(signature)
+        assert reference["context"].startswith(signature)
+        assert len(reference["context"]) <= 32768 + len(signature)
+        assert "outside-prefix" not in reference["context"]
+        assert "outside-context-suffix" not in reference["context"]
+        assert reference["context_truncated"] is True
+        assert reference["definitions_resolved"] is False
+    assert "publicSelectorBody()" in modules[0]["context"]
+    assert "publicGetterBody()" in modules[1]["context"]
+    assert evidence["module_capture"]["captured_modules"] == [8892, 29805]
+    assert evidence["module_capture"]["uncaptured_modules"] == []
+    assert evidence["module_capture"]["status"] == "unresolved"
+    assert evidence["public_build_flag"]["status"] == "unresolved"
+    assert str(tmp_path) not in json.dumps(evidence)
+    default = bundled_executable_selection(tmp_path, resources=resources)
+    assert len(default["sources"][0]["references"]) == 1
+    assert "module_capture" not in default
+
+
+@pytest.mark.parametrize("layout", ["calls", "other-modules", "near-ids", "invalid-arguments"])
+def test_pinned_module_capture_does_not_treat_imports_or_other_ids_as_definitions(tmp_path, layout):
+    source = {
+        "calls": "function load(r){return [r(29805),r(8892)]}",
+        "other-modules": "{7103(e,t,r){},9999(e,t,r){}}",
+        "near-ids": "{129805(e,t,r){},88920(e,t,r){}}",
+        "invalid-arguments": "{29805(e,t+r){},8892(...args){}}",
+    }[layout]
+    resources = tmp_path / "app/resources"
+    resources.mkdir(parents=True)
+    (resources / "app.asar").write_text(source)
+    evidence = windows_bundled_executable_selection(tmp_path)
+    assert evidence["module_capture"]["captured_modules"] == []
+    assert evidence["module_capture"]["uncaptured_modules"] == [8892, 29805]
+    assert evidence["module_capture"]["status"] == "unresolved"
+
+
+def test_pinned_modules_never_displace_cli_runtime_references(tmp_path):
+    resources = tmp_path / "app/resources"
+    resources.mkdir(parents=True)
+    names = (
+        "CODEX_CLI_PATH",
+        "CODEX_APP_SERVER_PATH",
+        "CODEX_APP_SERVER_EXECUTABLE",
+        "CODEX_APP_RUNTIME_CLI_PATH",
+    )
+    (resources / "app.asar").write_text(
+        public_runtime_module_fixture() + ";" + ";".join(name for name in names for _ in range(4))
+    )
+    before = bundled_executable_selection(tmp_path, resources=resources)
+    evidence = windows_bundled_executable_selection(tmp_path)
+    assert evidence["sources"][0]["references"] == before["sources"][0]["references"]
+    assert evidence["sources"][0]["module_definitions_omitted"] is True
+    assert evidence["module_capture"]["captured_modules"] == []
+    assert evidence["module_capture"]["uncaptured_modules"] == [8892, 29805]
+    assert evidence["module_capture"]["truncated"] is True
+
+
+def test_pinned_definitions_take_remaining_slots_before_broad_semantic_context(tmp_path):
+    resources = tmp_path / "app/resources"
+    resources.mkdir(parents=True)
+    environment = ";".join(
+        name for name in ("CODEX_CLI_PATH", "CODEX_APP_RUNTIME_CLI_PATH") for _ in range(4)
+    )
+    semantics = "CODEX_WINDOWS_REGISTERED_CORE;codexWindowsAppContainedCore;" * 4
+    (resources / "app.asar").write_text(
+        environment + ";" + semantics + public_runtime_module_fixture()
+    )
+    evidence = windows_bundled_executable_selection(tmp_path)
+    references = evidence["sources"][0]["references"]
+    assert len(references) == 16
+    assert all("reference_kind" not in reference for reference in references[:8])
+    assert {reference["module_id"] for reference in references[8:10]} == {29805, 8892}
+    assert all(reference["reference_kind"] == "semantic" for reference in references[10:])
+    assert evidence["sources"][0]["semantic_references_omitted"] is True
+
+
+def test_pinned_module_observation_keeps_per_definition_and_source_caps(tmp_path):
+    resources = tmp_path / "app/resources"
+    resources.mkdir(parents=True)
+    for index in range(17):
+        (resources / f"source-{index:02}.js").write_text(public_runtime_module_fixture() * 5)
+    evidence = windows_bundled_executable_selection(tmp_path)
+    assert len(evidence["sources"]) == 16
+    assert evidence["source_limit_reached"] is True
+    for source in evidence["sources"]:
+        assert len(source["references"]) == 8
+        assert source["module_definitions_omitted"] is True
+    assert evidence["module_capture"]["status"] == "unresolved"
+    assert evidence["module_capture"]["truncated"] is True

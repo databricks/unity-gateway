@@ -2508,6 +2508,18 @@ That file must be regular and contained, at most 256 KiB, with at most 16 applic
 and 4096 characters per executable. Unsafe paths, XML entities/DTDs, unreadable or
 invalid files produce fixed unresolved reasons without raw XML or exception text.
 Declarations are public metadata and do not select binaries or prove GUI/CLI compatibility.
+Run 52823820345 exposed pinned public import bindings: module 7103 uses `f=r(29805)`,
+and the startup flag getter uses `P=n(8892)`. Their definitions were still outside
+captured context. The Windows observer now targets only the matching numeric factory
+headers for modules 29805 and 8892 in the observed compiled layout. Ordinary imports,
+calls, other IDs and invalid factory argument lists do not qualify. Each observation
+starts at the signature and retains at most 32 KiB after it, without expanding to dump
+an entire module. CLI/runtime references retain first priority; pinned definitions
+precede broader semantic context under the same combined 16-reference/source budget.
+Source/scan caps and existing Mac/semantic windows remain unchanged. `module_capture`
+reports requested/observed/captured/uncaptured IDs, omissions, truncation and unresolved
+status. The public flag literal `"1"` alone does not establish the getter mapping or
+selected branch. No candidate filter, schema-probe tie-breaker or selector is introduced.
 Read-only handoff diagnostics retain executable-selection references from the installed
 bundle and descendant process argument shape. They exclude argument values and
 environment, and do not substitute for correlated native command receipts.

@@ -29,3 +29,19 @@ continued native ambiguity. Existing Mac reader tests remain unchanged. Full
 journey assertions and native discovery/control guards remain unchanged. No
 production, workflow, native probe, live/CI/auth/network or git action was taken.
 Actual pinned helper resolution, native CLI and GUI acceptance remain outstanding.
+
+Follow-up run 52823820345 retained the same pre-probe ambiguity but grounded exact
+public dependencies: module 7103 imports f=r(29805), and startup imports P=n(8892)
+for the flag getter. The bounded contexts still omitted those definitions. The
+observed public flag literal string "1" does not establish getter mapping or branch.
+
+Narrow the next observation to numeric factory definition headers for exactly
+modules 29805 and 8892, matching the pinned compiled layout. Keep existing CLI/runtime
+references first, then pinned definitions before broader semantic context under the
+same combined 16-reference cap. Each definition has zero preceding context and at
+most 32 KiB after its short signature, max four references per module, with explicit
+public-module/unresolved/uncaptured/omitted/truncated metadata. Calls, import IDs and
+other module IDs do not qualify. No whole-module expansion, source/scan-cap increase,
+old context-window change, runtime/private read, compatibility tie-breaker or binary
+selection. Real public-layout fixtures cover these bounds and unchanged default
+reader behavior. This updates the same unresolved failure rather than claiming a fix.

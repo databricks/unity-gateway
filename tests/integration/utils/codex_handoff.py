@@ -11,13 +11,18 @@ from pathlib import Path, PureWindowsPath
 
 _EXECUTABLE_ENV = re.compile(rb"CODEX_[A-Z_]*(?:CLI|APP_SERVER)[A-Z_]*(?:PATH|EXECUTABLE)")
 _WINDOWS_RUNTIME_ANCHORS = ("CODEX_WINDOWS_REGISTERED_CORE", "codexWindowsAppContainedCore")
+_WINDOWS_RUNTIME_MODULES = (29805, 8892)
 _MANIFEST_BYTE_LIMIT = 256 * 1024
 _MANIFEST_APPLICATION_LIMIT = 16
 _MANIFEST_PATH_LIMIT = 4096
 
 
 def bundled_executable_selection(
-    bundle: Path, *, resources: Path | None = None, semantic_anchors: tuple[str, ...] = ()
+    bundle: Path,
+    *,
+    resources: Path | None = None,
+    semantic_anchors: tuple[str, ...] = (),
+    module_definitions: tuple[int, ...] = (),
 ) -> dict:
     resources = (bundle / "Contents/Resources" if resources is None else resources).resolve()
     if not resources.is_relative_to(bundle.resolve()):
@@ -36,6 +41,8 @@ def bundled_executable_selection(
         matches = []
         semantic_seen = set()
         semantic_omitted = False
+        module_seen = set()
+        module_omitted = False
         if size:
             with (
                 path.open("rb") as stream,
@@ -54,6 +61,45 @@ def bundled_executable_selection(
                     matches.append({"variable": name, "offset": match.start(), "context": context})
                     if len(matches) == 16:
                         break
+                if module_definitions:
+                    identifiers = b"|".join(
+                        re.escape(str(module).encode("ascii")) for module in module_definitions
+                    )
+                    argument = rb"[A-Za-z_$][A-Za-z0-9_$]{0,63}"
+                    pattern = re.compile(
+                        rb"(?<=[{},])(?P<module>"
+                        + identifiers
+                        + rb")\((?:"
+                        + argument
+                        + rb"(?:,"
+                        + argument
+                        + rb"){0,2})?\)\{"
+                    )
+                    counts = {}
+                    for match in pattern.finditer(data, 0, limit):
+                        module = int(match.group("module"))
+                        module_seen.add(module)
+                        if len(matches) == 16:
+                            module_omitted = True
+                            break
+                        counts[module] = counts.get(module, 0) + 1
+                        if counts[module] > 4:
+                            module_omitted = True
+                            continue
+                        start = match.start("module")
+                        end = min(limit, match.end() + 32 * 1024)
+                        matches.append(
+                            {
+                                "variable": f"module:{module}",
+                                "module_id": module,
+                                "offset": start,
+                                "definition_signature": data[start : match.end()].decode("ascii"),
+                                "context": data[start:end].decode("utf-8", errors="replace"),
+                                "reference_kind": "public_module_observation",
+                                "context_truncated": end < size,
+                                "definitions_resolved": False,
+                            }
+                        )
                 if semantic_anchors:
                     pattern = re.compile(
                         b"|".join(re.escape(name.encode("ascii")) for name in semantic_anchors)
@@ -89,6 +135,14 @@ def bundled_executable_selection(
                 "references": matches,
                 **(
                     {
+                        "module_definitions_seen": sorted(module_seen),
+                        "module_definitions_omitted": module_omitted,
+                    }
+                    if module_definitions
+                    else {}
+                ),
+                **(
+                    {
                         "semantic_anchors_seen": sorted(semantic_seen),
                         "semantic_references_omitted": semantic_omitted,
                     }
@@ -102,8 +156,44 @@ def bundled_executable_selection(
 
 def windows_bundled_executable_selection(package: Path) -> dict:
     report = bundled_executable_selection(
-        package, resources=package / "app/resources", semantic_anchors=_WINDOWS_RUNTIME_ANCHORS
+        package,
+        resources=package / "app/resources",
+        semantic_anchors=_WINDOWS_RUNTIME_ANCHORS,
+        module_definitions=_WINDOWS_RUNTIME_MODULES,
     )
+    module_observed = {
+        module
+        for source in report["sources"]
+        for module in source.get("module_definitions_seen", [])
+    }
+    module_captured = {
+        reference["module_id"]
+        for source in report["sources"]
+        for reference in source["references"]
+        if reference.get("reference_kind") == "public_module_observation"
+    }
+    report["module_capture"] = {
+        "requested_modules": list(_WINDOWS_RUNTIME_MODULES),
+        "observed_modules": sorted(module_observed),
+        "captured_modules": sorted(module_captured),
+        "uncaptured_modules": sorted(set(_WINDOWS_RUNTIME_MODULES) - module_captured),
+        "definitions_resolved": False,
+        "status": "unresolved",
+        "truncated": bool(
+            report.get("resource_outside_bundle")
+            or report["source_limit_reached"]
+            or any(
+                source["truncated"]
+                or source.get("module_definitions_omitted")
+                or any(
+                    reference.get("context_truncated")
+                    for reference in source["references"]
+                    if reference.get("reference_kind") == "public_module_observation"
+                )
+                for source in report["sources"]
+            )
+        ),
+    }
     observed = {
         name for source in report["sources"] for name in source.get("semantic_anchors_seen", [])
     }

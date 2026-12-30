@@ -45,6 +45,13 @@ Windows-only semantic anchors cover `CODEX_WINDOWS_REGISTERED_CORE` and
 Existing CLI/runtime references keep priority under the combined 16-reference cap;
 omissions, bounded context and unresolved definitions are explicit. The build flag
 remains `getter_mapping_not_established`; no package JSON location/value is guessed.
+Pinned public import bindings now target only numeric factory definitions for modules
+29805 and 8892. Each gets zero preceding context and at most 32 KiB after its short
+signature, explicitly labeled `public_module_observation` and unresolved. CLI/runtime
+references stay first, then these definitions, then broader semantic context under the
+same combined cap; imports, calls and other IDs do not satisfy the definition pattern.
+Absent, omitted and truncated definitions stay explicit. Existing Mac/semantic context
+windows are unchanged, and this capture never selects a native binary.
 Public manifest observation projects at most 16 validated Windows-relative executable
 declarations from a contained regular file of at most 256 KiB. It rejects drive/UNC,
 rooted/parent paths, invalid XML/DTDs and oversized values using fixed error labels.
