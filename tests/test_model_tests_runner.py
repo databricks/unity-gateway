@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -1487,7 +1488,17 @@ def test_tool_search_shows_only_in_a_tool_use_block(tmp_path):
 
 
 @posix_only
-def test_headers_go_only_to_a_harness_that_sends_them_on_model_requests(launch):
+def test_headers_go_only_to_a_harness_that_sends_them_on_model_requests(
+    launch, monkeypatch, tmp_path
+):
+    # Every harness sends them today, so drop the flag from a copy of one harness's spec.
+    specs = tmp_path / "harnesses"
+    shutil.copytree(run.SPECS, specs)
+    spec = json.loads((specs / "claude.json").read_text(encoding="utf-8"))
+    del spec["forwards_ug_headers"]
+    (specs / "claude.json").write_text(json.dumps(spec), encoding="utf-8")
+    monkeypatch.setattr(run, "SPECS", specs)
+
     code, rows, public, binaries = launch("works", target="staging", ug_headers=SWAP_HEADER)
 
     assert code == 3 and rows == []
@@ -1562,9 +1573,12 @@ def test_only_harnesses_whose_agent_reads_ug_headers_take_them():
 
 
 @posix_only
-def test_a_harness_that_sends_headers_gets_them_masked(launch, tmp_path):
+@pytest.mark.parametrize(
+    ("harness", "model"), [("claude", "claude-haiku-5-5"), ("codex", "gpt-6-1-sol")]
+)
+def test_a_harness_that_sends_headers_gets_them_masked(launch, tmp_path, harness, model):
     code, [row], public, binaries = launch(
-        "works", "gpt-6-1-sol", harness="codex", target="staging", ug_headers=SWAP_HEADER
+        "works", model, harness=harness, target="staging", ug_headers=SWAP_HEADER
     )
 
     assert code == 0

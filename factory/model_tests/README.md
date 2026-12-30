@@ -29,7 +29,7 @@ its own workflow, started by hand:
   never a credential. Test anything that must stay private from a local run instead. Results say `"ug_headers": true`, never the values. Only
   a harness whose file sets `forwards_ug_headers` takes them, because the others' model requests
   would go elsewhere without them and pass for the headers' target. Only those harnesses' workflows
-  offer the input. Today they are Codex, OpenCode, Kilo, Copilot, Antigravity and Pi.
+  offer the input. Today they are Claude Code, Codex, OpenCode, Kilo, Copilot, Antigravity and Pi.
 - `blocked_prompt` (off by default): runs the [blocked-prompt check](#blocked-prompt) instead of the
   prompt and tool-call checks. Every harness's workflow offers it. Pick Gemini models: others aren't
   blocked, so they show `NOT BLOCKED`. It can't be combined with `deferred_tool`.
