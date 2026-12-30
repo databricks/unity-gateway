@@ -1197,7 +1197,7 @@ def resolve_spawn_route(
             safe_reason = f"router returned HTTP {http_status[1]}"
         elif reason and reason.startswith("router request failed:"):
             safe_reason = "router request failed"
-        elif reason == "router returned no model selection":
+        elif reason in ("router returned no model selection", SPAWN_ROUTE_TIMED_OUT_REASON):
             safe_reason = reason
         elif reason and reason.startswith("router selected a model it was not offered:"):
             safe_reason = "router selected a model it was not offered"

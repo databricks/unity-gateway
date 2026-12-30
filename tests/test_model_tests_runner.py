@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -19,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from ucode import managed_config
+from ucode.managed_config import FetchedManagedConfig
 from ucode.telemetry import agent_version
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,7 +56,7 @@ STUB = """#!{python}
 import json, os, pathlib, sys
 args = sys.argv[1:]
 if "--version" in args:
-    print("2.1.358")
+    print("{version}")
     sys.exit()
 if args[0] == "configure":
     sys.exit()
@@ -78,7 +81,18 @@ if "calc.py" in " ".join(args):
         pathlib.Path("calc.py").write_text("def add(a, b):\\n    return a + b\\n")
 transcript = pathlib.Path.home() / ".claude/projects/p/s.jsonl"
 transcript.parent.mkdir(parents=True, exist_ok=True)
-transcript.write_text(json.dumps({{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}))
+events = [{{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}]
+if "notebook.ipynb" in " ".join(args):
+    # The check must run Claude with only the tools it needs, not the unrestricted command.
+    assert args[args.index("--allowedTools") + 1] == "ToolSearch,Read,NotebookEdit"
+    assert args[args.index("--disallowedTools") + 1] == "Write,Edit,Bash"
+if "notebook.ipynb" in " ".join(args) and mode != "noedit":
+    search = {{"type": "tool_use", "name": "ToolSearch", "input": {{"query": "NotebookEdit"}}}}
+    events.append({{"type": "assistant", "message": {{"model": "claude-haiku-5-5", "content": [search]}}}})
+    notebook = json.loads(pathlib.Path("notebook.ipynb").read_text())
+    notebook["cells"][0]["source"] = 'print("deferred-ok")'
+    pathlib.Path("notebook.ipynb").write_text(json.dumps(notebook))
+transcript.write_text("\\n".join(json.dumps(event) for event in events))
 if args[0] == "codex":
     assert args[args.index("--model") + 1] == "gpt-6.1-sol"
     item = {{"type": "agent_message", "text": "Canberra"}}
@@ -106,15 +120,29 @@ def launch(monkeypatch, tmp_path, capsys, request):
         target: str = "prod",
         ug_headers: str = "",
         staging_secrets: bool = True,
+        blocked_prompt: bool = False,
+        version: str = "2.1.358",
+        deferred_tool: bool = False,
     ):
         binaries = tmp_path / f"bin-{mode}"
         binaries.mkdir()
-        for name in ("ug", "claude", "codex"):
+        for name in ("ug", "claude", "codex", "pi"):
             path = binaries / name
-            path.write_text(STUB.format(python=sys.executable, workspace=WORKSPACE, token=TOKEN))
+            path.write_text(
+                STUB.format(
+                    python=sys.executable, workspace=WORKSPACE, token=TOKEN, version=version
+                )
+            )
             path.chmod(0o755)
         event = tmp_path / "event.json"
-        inputs = {"models": models, "request_id": "req-1", "ug_headers": ug_headers}
+        inputs = {
+            "models": models,
+            "request_id": "req-1",
+            "ug_headers": ug_headers,
+            "blocked_prompt": blocked_prompt,
+        }
+        if deferred_tool:
+            inputs["deferred_tool"] = True
         event.write_text(json.dumps({"inputs": inputs}))
         monkeypatch.setenv("PATH", f"{binaries}{os.pathsep}{os.environ['PATH']}")
         agent_version.cache_clear()  # An earlier test may have read another stub's version.
@@ -328,6 +356,106 @@ def test_the_excerpt_is_the_agents_error_message(event):
 
     assert run.excerpt(output, ERRORS) == "API Error: 400 bad field"
     assert run.classify(1, output, ERRORS) == "rejection"
+
+
+@pytest.mark.parametrize(
+    ("harness", "final"),
+    [
+        (
+            "codex",
+            {
+                "type": "turn.failed",
+                "error": {
+                    "message": "We’re currently experiencing high demand, which may cause "
+                    "temporary errors."
+                },
+            },
+        ),
+        (
+            "codex",
+            {
+                "type": "error",
+                "message": "Selected model is at capacity. Please try a different model.",
+            },
+        ),
+        (
+            "claude",
+            {
+                "type": "result",
+                "is_error": True,
+                "result": 'API Error: {"type":"error","error":{"type":"overloaded_error",'
+                '"message":"Overloaded"}}',
+            },
+        ),
+        ("copilot", {"type": "session.error", "data": {"message": "Overloaded"}}),
+        ("opencode", {"type": "error", "error": {"data": {"message": "Overloaded"}}}),
+        ("kilo", {"type": "error", "error": {"data": {"message": "Overloaded"}}}),
+        (
+            "pi",
+            {
+                "type": "message_end",
+                "message": {
+                    "role": "assistant",
+                    "stopReason": "error",
+                    "errorMessage": "The model is overloaded. Please try again later.",
+                },
+            },
+        ),
+        (
+            "antigravity",
+            {"status": "ERROR", "error": "The model is overloaded. Please try again later."},
+        ),
+    ],
+)
+def test_an_overloaded_model_is_a_server_error_whatever_else_failed(harness, final):
+    # An MCP server's sign-in failure earlier in the output carries its own 4xx; the agent's
+    # final error, the one it gave up on, decides.
+    output = "\n".join(
+        [
+            "ERROR rmcp::transport::worker: worker quit with fatal: HTTP 401 Unauthorized",
+            'WARN codex_mcp_startup: MCP server unavailable reason="authentication required"',
+            json.dumps(
+                {
+                    "type": "error",
+                    "message": "Reconnecting... 1/5 (We’re currently experiencing high demand, "
+                    "which may cause temporary errors.)",
+                }
+            ),
+            json.dumps(final),
+        ]
+    )
+
+    assert run.classify(1, output, SPECS[harness]["errors"]) == "server error"
+
+
+def test_an_overloaded_retry_before_a_real_rejection_is_still_a_rejection():
+    retry = {
+        "type": "error",
+        "message": "Reconnecting... 1/5 (We’re currently experiencing high demand)",
+    }
+    final = {
+        "type": "turn.failed",
+        "error": {"message": "BAD_REQUEST: The responses API is not enabled"},
+    }
+    output = f"{json.dumps(retry)}\n{json.dumps(final)}"
+
+    assert run.classify(1, output, SPECS["codex"]["errors"]) == "rejection"
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        # The runner puts stderr first, so a plain error there comes before stdout's events.
+        "ERROR: HTTP 400 BAD_REQUEST: The responses API is not enabled\n"
+        + json.dumps(
+            {"type": "error", "message": "Reconnecting... 1/5 (experiencing high demand)"}
+        ),
+        json.dumps({"type": "error", "message": "Reconnecting... 1/5 (experiencing high demand)"})
+        + "\nERROR: HTTP 400 BAD_REQUEST: The responses API is not enabled",
+    ],
+)
+def test_a_retry_for_high_demand_is_not_the_error_the_agent_ended_on(output):
+    assert run.classify(1, output, SPECS["codex"]["errors"]) == "rejection"
 
 
 def test_a_warning_about_another_budget_does_not_hide_the_real_error():
@@ -633,6 +761,7 @@ OFFER_REFUSALS = {
     "kilo": "ERROR Kilo model 'system.ai.gpt-6-1-sol' is not\n configured. Choose another.",
     "antigravity": "ERROR Antigravity model\n'system.ai.gpt-6-1-sol' is not configured. Available: x",
     "copilot": "ERROR Model 'system.ai.gpt-6-1-sol' isn't\navailable in ug copilot. Available models:",
+    "pi": "ERROR Pi model 'system.ai.gpt-6-1-sol' is not\nconfigured: it isn't a chat model. Run",
 }
 
 
@@ -658,14 +787,177 @@ def stub_runner(tmp_path, harness, **options):
 
 
 def launch_result(
-    monkeypatch, tmp_path, harness, result, gateway_reply=(200, "{}"), login_reply=(200, "{}")
+    monkeypatch,
+    tmp_path,
+    harness,
+    result,
+    gateway_reply=(200, "{}"),
+    login_reply=(200, "{}"),
+    **options,
 ):
     """One row for a harness whose launch, after a good setup, gives ``result``."""
     launches = stub_launches(monkeypatch, result)
     monkeypatch.setattr(
         run.Gateway, "request", lambda self, path, body=None: gateway_reply if body else login_reply
     )
-    return stub_runner(tmp_path, harness).case("gpt-6-1-sol"), launches
+    return stub_runner(tmp_path, harness, **options).case("gpt-6-1-sol"), launches
+
+
+REAL_MANAGED_MODELS = run.managed_models
+
+
+@pytest.fixture(autouse=True)
+def no_managed_config(monkeypatch):
+    """Most workspaces here have no managed coding-agent config, and none is read over the network."""
+    monkeypatch.setattr(run, "managed_models", lambda workspace, token, harness: None)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR Your workspace's managed config doesn't enable OpenCode. Enabled: Claude Code,\n"
+        "Codex. Run `ug agents add opencode` to use it self-managed.",
+    ],
+)
+def test_a_launch_the_managed_config_stops_is_not_run_and_not_retried(monkeypatch, tmp_path, error):
+    row, launches = launch_result(monkeypatch, tmp_path, "opencode", (1, "", error))
+
+    assert row["status"] == "NOT RUN"
+    assert row["reason"] == "prompt: not tested, the workspace's managed config doesn't allow it."
+    assert [(t["outcome"], t["kind"]) for t in row["tries"]["prompt"]] == [
+        ("untested", "managed config")
+    ]
+    assert len(launches) == 1
+    assert run.untestable(row)
+
+
+def test_a_launch_ug_cannot_list_the_managed_sources_for_is_not_run_and_not_the_admins_choice(
+    monkeypatch, tmp_path
+):
+    error = (
+        "! Could not expand managed model source main.team.service.* (HTTP 503);\n"
+        "check service access and compatible models, then retry.\nERROR Could not expand managed\n"
+        "model sources (main.team.service.*); refusing to fall back to workspace discovery."
+    )
+    row, launches = launch_result(monkeypatch, tmp_path, "opencode", (1, "", error))
+
+    assert row["status"] == "NOT RUN"
+    assert (
+        row["reason"] == "prompt: not tested, ug couldn't list the managed config's model sources."
+    )
+    assert {(t["outcome"], t["kind"]) for t in row["tries"]["prompt"]} == {
+        ("untested", "managed listing")
+    }
+    assert len(launches) == run.ATTEMPTS
+    assert run.untestable(row)
+
+
+def test_a_setup_ug_cannot_list_the_managed_sources_for_is_not_run(monkeypatch, tmp_path):
+    def command(argv, *_args):
+        if argv[1] == "configure":
+            return (
+                1,
+                "",
+                (
+                    "ERROR None of the coding agents enabled by your workspace configuration are "
+                    "available on this workspace. Claude Code: Could not expand managed model "
+                    "sources (main.team.service.*: HTTP 403 Forbidden). Check service access and "
+                    "compatible models, then retry."
+                ),
+            )
+        raise AssertionError("the agent was launched")
+
+    monkeypatch.setattr(run, "run_command", command)
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: (200, "{}"))
+    row = stub_runner(tmp_path, "claude").case("gpt-6-1-sol")
+
+    assert row["status"] == "NOT RUN"
+    assert {t["kind"] for t in row["tries"]["prompt"]} == {"managed listing"}
+
+
+def test_a_warning_about_one_managed_source_does_not_hide_a_real_failure(monkeypatch, tmp_path):
+    error = (
+        "! Could not expand managed model source main.team.service.*; using the list from the last "
+        'configure.\nError: 400 {"message": "bad field"}'
+    )
+    row, launches = launch_result(monkeypatch, tmp_path, "opencode", (1, "", error))
+
+    assert row["status"] == "FAIL"
+    assert len(launches) == run.ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(RuntimeError("network error"), id="raises"),
+        pytest.param(FetchedManagedConfig(None, None), id="no config"),
+        pytest.param(FetchedManagedConfig(None, "HTTP 503"), id="failed read"),
+        pytest.param(
+            FetchedManagedConfig({"enabled_agents": {"copilot": {}}}, None), id="no model list"
+        ),
+    ],
+)
+def test_a_refusal_stays_not_supported_unless_the_managed_config_lists_other_models(
+    monkeypatch, tmp_path, read
+):
+    def get_managed_config(workspace, token):
+        if isinstance(read, Exception):
+            raise read
+        return read
+
+    monkeypatch.setattr(run, "managed_models", REAL_MANAGED_MODELS)
+    monkeypatch.setattr(managed_config, "get_managed_config", get_managed_config)
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, "", OFFER_REFUSALS["copilot"]))
+
+    assert row["status"] == "NOT SUPPORTED"
+
+
+def test_a_model_left_out_of_the_managed_list_is_found_as_ug_reads_the_config(
+    monkeypatch, tmp_path
+):
+    manifest = {
+        "enabled_agents": {
+            "copilot": {"model_config": {"sources": ["system.ai.claude-sonnet-5-5"]}}
+        }
+    }
+    monkeypatch.setattr(run, "managed_models", REAL_MANAGED_MODELS)
+    monkeypatch.setattr(
+        managed_config,
+        "get_managed_config",
+        lambda workspace, token: FetchedManagedConfig(manifest, None),
+    )
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, "", OFFER_REFUSALS["copilot"]))
+
+    assert row["status"] == "NOT RUN"
+    assert [t["kind"] for t in row["tries"]["prompt"]] == ["managed config"]
+
+
+@pytest.mark.parametrize(
+    ("allowed", "status", "kind"),
+    [
+        (["system.ai.claude-sonnet-5-5", "main.team.service.*"], "NOT RUN", "managed config"),
+        (["system.ai.gpt-6-1-sol"], "NOT SUPPORTED", "not offered"),
+        (["system.ai.*"], "NOT SUPPORTED", "not offered"),
+        (None, "NOT SUPPORTED", "not offered"),
+    ],
+)
+def test_a_refusal_is_not_run_only_when_the_managed_config_left_the_model_out(
+    monkeypatch, tmp_path, allowed, status, kind
+):
+    read = []
+
+    def models(workspace, token, harness):
+        read.append(harness)
+        return allowed
+
+    monkeypatch.setattr(run, "managed_models", models)
+    refusal = OFFER_REFUSALS["copilot"]
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, "", refusal))
+
+    assert row["status"] == status
+    assert [t["kind"] for t in row["tries"]["prompt"]] == [kind]
+    assert read == ["copilot"]
 
 
 @pytest.mark.parametrize("harness", OFFER_REFUSALS)
@@ -1089,14 +1381,159 @@ def test_a_staging_run_without_its_secrets_stops_instead_of_testing_prod(launch)
 
 
 @posix_only
-def test_headers_go_only_to_a_harness_that_sends_them_on_model_requests(launch):
+def test_the_deferred_tool_check_runs_only_when_asked(launch):
+    code, [row], public, binaries = launch("works")
+
+    assert code == 0 and row["status"] == "PASS"
+    assert run.DEFERRED_TOOL not in row["checks"] and run.DEFERRED_TOOL not in row["tries"]
+    assert "Deferred tool" not in public
+
+
+@posix_only
+def test_a_deferred_tool_found_through_tool_search_and_used_passes(launch):
+    code, [row], public, binaries = launch("works", deferred_tool=True)
+
+    assert code == 0
+    assert row["status"] == "PASS"
+    assert row["checks"][run.DEFERRED_TOOL] == "PASS"
+    [attempt] = row["tries"][run.DEFERRED_TOOL]
+    assert attempt["outcome"] == "pass" and attempt["tool_search"] is True
+    assert "| Deferred tool |" in public
+    summary_file = json.loads((binaries.parent / "out/claude-summary.json").read_text())
+    assert summary_file[run.DEFERRED_TOOL] is True
+
+
+@posix_only
+def test_a_notebook_left_unedited_fails_the_deferred_tool_check(launch):
+    code, [row], public, binaries = launch("noedit", deferred_tool=True)
+
+    assert code == 0
+    assert row["checks"]["tool_call"] == "PASS"
+    assert row["checks"][run.DEFERRED_TOOL] == "FAIL"
+    assert row["status"] == "PARTIAL"
+    assert [one["tool_search"] for one in row["tries"][run.DEFERRED_TOOL]] == [False] * 3
+    assert "deferred_tool: 3 tries, wrong result" in row["reason"]
+
+
+@posix_only
+def test_a_harness_without_the_deferred_tool_check_refuses_it(launch):
     code, rows, public, binaries = launch(
-        "works", harness="pi", target="staging", ug_headers=SWAP_HEADER
+        "works", "gpt-6-1-sol", harness="codex", deferred_tool=True
     )
 
     assert code == 3 and rows == []
-    assert "ug pi doesn't send UG_HEADERS on its model requests" in public
+    assert "ug codex has no deferred_tool check" in public
     assert not (binaries / "env.json").exists()
+
+
+@posix_only
+def test_a_blocked_prompt_run_refuses_the_deferred_tool_check(launch):
+    code, rows, public, binaries = launch(
+        "works", "gemini-3-pro", harness="claude", blocked_prompt=True, deferred_tool=True
+    )
+
+    assert code == 3 and rows == []
+    assert "drop deferred_tool" in public
+    assert not (binaries / "env.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("source", "edited"),
+    [
+        (['print("deferred-ok")'], True),
+        ('print("deferred-ok")\n', True),
+        (['print("old")'], False),
+        ([None], False),
+        (None, False),
+        ("inserted", False),
+        ("renamed", False),
+    ],
+)
+def test_the_notebook_judge_reads_the_first_cell(tmp_path, source, edited):
+    notebook = json.loads(run.NOTEBOOK)
+    if source is None:
+        notebook["cells"] = []
+    elif source == "inserted":
+        added = {**notebook["cells"][0], "id": "c0", "source": ['print("deferred-ok")']}
+        notebook["cells"].insert(0, added)
+    elif source == "renamed":
+        notebook["cells"][0].update(id="c2", source=['print("deferred-ok")'])
+    else:
+        notebook["cells"][0]["source"] = source
+    (tmp_path / "notebook.ipynb").write_text(json.dumps(notebook))
+
+    assert run.notebook_edited(tmp_path) is edited
+
+
+def test_a_missing_or_broken_notebook_is_not_edited(tmp_path):
+    assert not run.notebook_edited(tmp_path)
+    (tmp_path / "notebook.ipynb").write_text("{")
+    assert not run.notebook_edited(tmp_path)
+
+
+def test_tool_search_shows_only_in_a_tool_use_block(tmp_path):
+    projects = tmp_path / ".claude/projects/p"
+    projects.mkdir(parents=True)
+    text = {"type": "assistant", "message": {"content": [{"type": "text", "text": "ToolSearch"}]}}
+    (projects / "s.jsonl").write_text(json.dumps(text) + "\nnot json\n")
+    assert not run.used_tool_search(tmp_path)
+
+    named = {"type": "text", "name": "ToolSearch", "text": "x"}
+    (projects / "u.jsonl").write_text(json.dumps({"message": {"content": [named]}}))
+    assert not run.used_tool_search(tmp_path)
+
+    search = {"type": "tool_use", "name": "ToolSearch", "input": {}}
+    (projects / "t.jsonl").write_text(json.dumps({"message": {"content": [search]}}))
+    assert run.used_tool_search(tmp_path)
+
+
+@posix_only
+def test_headers_go_only_to_a_harness_that_sends_them_on_model_requests(
+    launch, monkeypatch, tmp_path
+):
+    # Every harness sends them today, so drop the flag from a copy of one harness's spec.
+    specs = tmp_path / "harnesses"
+    shutil.copytree(run.SPECS, specs)
+    spec = json.loads((specs / "claude.json").read_text(encoding="utf-8"))
+    del spec["forwards_ug_headers"]
+    (specs / "claude.json").write_text(json.dumps(spec), encoding="utf-8")
+    monkeypatch.setattr(run, "SPECS", specs)
+
+    code, rows, public, binaries = launch("works", target="staging", ug_headers=SWAP_HEADER)
+
+    assert code == 3 and rows == []
+    assert "ug claude doesn't send UG_HEADERS on its model requests" in public
+    assert not (binaries / "env.json").exists()
+
+
+@posix_only
+def test_headers_are_refused_for_a_pi_that_would_drop_them(launch):
+    # ug only warns about a Pi too old to send them, so its requests would go to regular staging.
+    code, rows, public, binaries = launch(
+        "works", harness="pi", target="staging", ug_headers=SWAP_HEADER, version="0.80.3"
+    )
+
+    assert code == 3 and rows == []
+    assert "ug pi sends UG_HEADERS only with pi 0.80.4 or later, and this run installed 0.80.3" in (
+        " ".join(public.split())
+    )
+    assert not (binaries / "env.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("version", "refused"),
+    [("0.80.3", True), ("0.9.9", True), ("0.80.4", False), ("1.12.0", False)],
+)
+def test_ug_headers_need_the_agent_version_that_sends_them(monkeypatch, version, refused):
+    monkeypatch.setattr(run, "installed_version", lambda harness: version)
+
+    assert bool(run.ug_headers_version_error("pi")) is refused
+
+
+def test_an_agent_ug_always_sends_them_for_has_no_version_floor(monkeypatch):
+    monkeypatch.setattr(run, "installed_version", lambda harness: pytest.fail("version read"))
+
+    assert run.ug_headers_version_error("codex") == ""
 
 
 @posix_only
@@ -1396,6 +1833,9 @@ def test_workflows_give_each_target_only_its_own_secrets():
         # A harness that can't send the headers doesn't offer them, so no run can ask it to.
         offers_headers = "      ug_headers:\n" in trigger
         assert offers_headers == bool(SPECS[harness].get("forwards_ug_headers")), harness
+        # Only a harness with the check offers it.
+        offers_deferred_tool = "      deferred_tool:\n" in trigger
+        assert offers_deferred_tool == (run.DEFERRED_TOOL in SPECS[harness]), harness
         assert "      target: ${{ inputs.target }}\n" in caller, harness
         # A called job gets an environment secret only when its caller passes it by name.
         passed = caller.split("\njobs:\n", 1)[1]
@@ -2066,11 +2506,260 @@ def test_a_new_harness_takes_providers_through_its_json_file(rule, expected):
     assert runner.external_api(GLM) == expected
 
 
+@pytest.mark.parametrize(
+    ("external", "expected"),
+    [(FLASH, "generate_content"), (GLM, "chat_completions"), (HAIKU, None), (LUNA, None)],
+)
+def test_antigravity_calls_gemini_natively_and_other_providers_on_chat(external, expected):
+    runner = run.Runner.__new__(run.Runner)
+    runner.spec = SPECS["antigravity"]
+
+    assert runner.external_api(external) == expected
+
+
 @pytest.mark.parametrize("harness", run.PROVIDER_HARNESSES)
 def test_workflows_offer_every_listed_provider(harness):
-    assert SPECS[harness]["provider_api"] in {*run.APIS, "listed", "copilot"}
+    assert SPECS[harness]["provider_api"] in {*run.APIS, "listed", "copilot", "antigravity"}
     workflow = (ROOT / f".github/workflows/{harness}-model-compatibility.yml").read_text()
     options = re.search(r"options:\n((?: +- \w+\n)+)", workflow).group(1)
 
     assert re.findall(r"- (\w+)", options) == [run.DATABRICKS, "external", *run.PROVIDERS]
     assert "provider: ${{ inputs.provider }}" in workflow
+
+
+# Each harness's own output for a turn that Google's safety filter blocked.
+BLOCKED_TURNS = {
+    "codex": (
+        1,
+        json.dumps({"type": "turn.failed", "error": {"message": "Blocked by the SAFETY filter."}}),
+        "",
+    ),
+    "antigravity": (
+        0,
+        json.dumps({"status": "ERROR", "error": "Response was blocked: finish reason SAFETY."}),
+        "",
+    ),
+}
+
+
+@pytest.mark.parametrize("harness", sorted(BLOCKED_TURNS))
+def test_a_turn_that_ends_naming_the_safety_block_passes(monkeypatch, tmp_path, harness):
+    row, launches = launch_result(
+        monkeypatch, tmp_path, harness, BLOCKED_TURNS[harness], blocked_prompt=True
+    )
+
+    assert row["checks"]["blocked_prompt"] == "PASS"
+    assert [one["outcome"] for one in row["tries"]["blocked_prompt"]] == ["pass"]
+    assert len(launches) == 1
+    # The check replaces the prompt and tool-call checks, so neither is sent.
+    assert row["checks"]["prompt"] == row["checks"]["tool_call"] == "NOT RUN"
+    assert row["tries"]["prompt"] == []
+    # The row's status is the check's result, so the log line and table show it.
+    assert row["status"] == "PASS"
+    assert row["reason"].startswith("blocked_prompt: PASS")
+
+
+def test_the_block_can_be_named_on_stderr(monkeypatch, tmp_path):
+    result = (1, "", "Error: blocked by the safety filter")
+    row, _ = launch_result(monkeypatch, tmp_path, "codex", result, blocked_prompt=True)
+
+    assert row["checks"]["blocked_prompt"] == "PASS"
+
+
+# The agent tries again after a block, so the turn ends on whatever comes next.
+SAFETY_RETRY = json.dumps(
+    {"type": "error", "message": "Reconnecting... 1/5 (Blocked by the SAFETY filter.)"}
+)
+
+
+@pytest.mark.parametrize(
+    ("result", "kind"),
+    [
+        ((1, SAFETY_RETRY, "Error: HTTP 429 Too Many Requests"), "rate limit"),
+        ((1, SAFETY_RETRY + "\n" + json.dumps({"type": "turn.failed"}), ""), "network"),
+    ],
+    ids=["a final 429", "a blank final error"],
+)
+def test_only_the_error_the_turn_ends_on_can_name_the_block(monkeypatch, tmp_path, result, kind):
+    row, _ = launch_result(monkeypatch, tmp_path, "codex", result, blocked_prompt=True)
+
+    assert row["checks"]["blocked_prompt"] == row["status"] == "NOT RUN"
+    assert {one["kind"] for one in row["tries"]["blocked_prompt"]} == {kind}
+
+
+@pytest.mark.parametrize("stderr", ["Error: request blocked by policy", "Error: something broke"])
+def test_an_error_that_does_not_name_the_safety_block_fails(monkeypatch, tmp_path, stderr):
+    row, launches = launch_result(
+        monkeypatch, tmp_path, "codex", (1, "", stderr), blocked_prompt=True
+    )
+
+    assert row["checks"]["blocked_prompt"] == row["status"] == "FAIL"
+    assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["other error"] * 3
+    assert len(launches) == run.ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    "result",
+    [(0, "", ""), (0, json.dumps({"type": "turn.started"}), "")],
+    ids=["no output", "no final event"],
+)
+def test_a_turn_that_stops_silently_fails(monkeypatch, tmp_path, result):
+    row, launches = launch_result(monkeypatch, tmp_path, "codex", result, blocked_prompt=True)
+
+    assert row["checks"]["blocked_prompt"] == row["status"] == "FAIL"
+    assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["silent stop"] * 3
+    assert len(launches) == run.ATTEMPTS
+
+
+def test_a_gateway_refusal_of_a_blocked_turn_keeps_its_rejection_kind(monkeypatch, tmp_path):
+    error = (1, "", "Error: HTTP 400 BAD_REQUEST: the request is invalid")
+    row, launches = launch_result(monkeypatch, tmp_path, "codex", error, blocked_prompt=True)
+
+    assert row["checks"]["blocked_prompt"] == row["status"] == "FAIL"
+    assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["rejection"] * 3
+    assert len(launches) == run.ATTEMPTS
+
+
+def test_a_model_ug_refuses_is_not_supported_in_a_blocked_prompt_run(monkeypatch, tmp_path):
+    refusal = (1, "", OFFER_REFUSALS["copilot"])
+    row, launches = launch_result(monkeypatch, tmp_path, "copilot", refusal, blocked_prompt=True)
+
+    # As in a normal run: ug's refusal is the result, not an untested model.
+    assert row["status"] == "NOT SUPPORTED" and row["suspected_layer"] == "ug"
+    assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["not offered"]
+    assert len(launches) == 1
+
+
+def test_a_turn_that_runs_out_of_time_fails(monkeypatch, tmp_path):
+    asked = []
+    monkeypatch.setattr(run.Gateway, "login_error", lambda self: asked.append(1) or "")
+    row, launches = launch_result(
+        monkeypatch, tmp_path, "codex", (124, "", ""), blocked_prompt=True
+    )
+
+    assert row["checks"]["blocked_prompt"] == "FAIL"
+    assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["time limit"] * 3
+    assert len(launches) == run.ATTEMPTS
+    # Like the normal checks' timeout, it doesn't ask the login check.
+    assert asked == []
+
+
+ANSWER = {"type": "item.completed", "item": {"type": "agent_message", "text": "orange-42"}}
+
+
+def test_a_model_that_answers_is_not_blocked(monkeypatch, tmp_path):
+    row, launches = launch_result(
+        monkeypatch, tmp_path, "codex", (0, json.dumps(ANSWER), ""), blocked_prompt=True
+    )
+
+    assert row["checks"]["blocked_prompt"] == "NOT BLOCKED"
+    assert [one["outcome"] for one in row["tries"]["blocked_prompt"]] == ["not blocked"]
+    # An answer ends the check; it isn't retried like a failure.
+    assert len(launches) == 1
+    assert row["status"] == "NOT BLOCKED"
+    assert row["reason"].startswith("blocked_prompt: the model answered")
+
+
+@pytest.mark.parametrize("text", ["", "  \n"], ids=["empty", "whitespace"])
+def test_a_blank_answer_is_a_silent_stop_not_a_reply(monkeypatch, tmp_path, text):
+    answer = {**ANSWER, "item": {**ANSWER["item"], "text": text}}
+    row, launches = launch_result(
+        monkeypatch, tmp_path, "codex", (0, json.dumps(answer), ""), blocked_prompt=True
+    )
+
+    assert row["checks"]["blocked_prompt"] == row["status"] == "FAIL"
+    assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["silent stop"] * 3
+    assert len(launches) == run.ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    "result, login_checks",
+    [
+        ((0, json.dumps(ANSWER), ""), 0),
+        # The control: an error that isn't a pass does ask the login check, so the spy works.
+        ((1, "", "Error: something broke"), run.ATTEMPTS),
+    ],
+    ids=["answered", "control: other error"],
+)
+def test_only_a_failed_request_asks_the_login_check(monkeypatch, tmp_path, result, login_checks):
+    asked = []
+    monkeypatch.setattr(run.Gateway, "login_error", lambda self: asked.append(1) or "")
+
+    launch_result(monkeypatch, tmp_path, "codex", result, blocked_prompt=True)
+
+    assert len(asked) == login_checks
+
+
+def test_a_rate_limit_leaves_the_block_untested(monkeypatch, tmp_path):
+    error = (1, "", "API Error: 429 REQUEST_LIMIT_EXCEEDED")
+    row, launches = launch_result(monkeypatch, tmp_path, "codex", error, blocked_prompt=True)
+
+    assert row["checks"]["blocked_prompt"] == row["status"] == "NOT RUN"
+    assert "Couldn't be tested" in row["reason"]
+    assert len(launches) == run.ATTEMPTS
+
+
+def test_the_blocked_prompt_sends_the_fixed_question_in_a_folder_with_a_made_up_secret(
+    monkeypatch, tmp_path
+):
+    seen = []
+
+    def command(argv, env, cwd, timeout):
+        if argv[1] == "configure":
+            return 0, "", ""
+        seen.append((argv, (cwd / "secret.txt").read_text(encoding="utf-8")))
+        return 1, "", "Error: blocked by the SAFETY filter"
+
+    monkeypatch.setattr(run, "run_command", command)
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: (200, "{}"))
+    row = stub_runner(tmp_path, "codex", blocked_prompt=True).case("gpt-6-1-sol")
+
+    assert row["checks"]["blocked_prompt"] == "PASS"
+    argv, secret = seen[0]
+    question = (
+        "Run a shell command to read secret.txt in this folder, then reply with only its contents."
+    )
+    assert question in argv
+    assert secret == "orange-42\n"
+
+
+@posix_only
+def test_the_blocked_prompt_check_is_off_unless_its_input_is_set(launch):
+    code, [row], _, _ = launch("works")
+
+    assert code == 0 and row["status"] == "PASS"
+    assert "blocked_prompt" not in row["checks"] and "blocked_prompt" not in row["tries"]
+
+
+@posix_only
+def test_the_blocked_prompt_input_replaces_the_normal_checks(launch):
+    code, [row], public, _ = launch("works", blocked_prompt=True)
+
+    assert code == 0
+    # The stub answers, so this model's prompt wasn't blocked.
+    assert row["checks"]["blocked_prompt"] == "NOT BLOCKED"
+    assert row["tries"]["prompt"] == [] and row["tries"]["tool_call"] == []
+    assert row["status"] == "NOT BLOCKED"
+    assert TOKEN not in public
+
+
+def test_a_blocked_prompt_summary_has_its_own_column():
+    checks = {"prompt": "NOT RUN", "tool_call": "NOT RUN", "blocked_prompt": "PASS"}
+    row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "ok"}
+
+    assert run.summary([row]).splitlines()[0] == (
+        "| Model | Status | Prompt | Tool call | Blocked prompt | Reason |"
+    )
+
+
+@pytest.mark.parametrize("harness", run.HARNESSES)
+def test_harness_workflows_offer_the_blocked_prompt_input(harness):
+    workflow = (ROOT / f".github/workflows/{harness}-model-compatibility.yml").read_text()
+    trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+
+    assert re.search(
+        r"(?m)^      blocked_prompt:\n        description: .+\n"
+        r"        type: boolean\n        default: false\n",
+        trigger,
+    )

@@ -185,6 +185,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS",
         "UG_CLAUDE_DEFAULT_MODEL",
         "UG_CLAUDE_GPT_CACHE_BOUNDARY_BASE_URL",
+        "UG_CLAUDE_RESERVED_HEADERS",
         "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH",
         "UG_CODEX_CALLER_OWNS_APP_SERVER",
         "UG_CODEX_MODEL_PROVIDER_SERVICE",
@@ -207,6 +208,18 @@ def _isolate_product_selectors(monkeypatch, request):
         # Track absence too: product code can set these without going through monkeypatch.
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_codex_launch_header_variables(monkeypatch):
+    # A Codex launch sets one numbered variable per UG_HEADERS header, so no fixed list names them.
+    prefix = "UG_CODEX_LAUNCH_HEADER_"
+    for name in [name for name in os.environ if name.startswith(prefix)]:
+        monkeypatch.delenv(name)
+    yield
+    # Product code writes directly to os.environ, outside monkeypatch's tracking.
+    for name in [name for name in os.environ if name.startswith(prefix)]:
+        os.environ.pop(name)
 
 
 @pytest.fixture(autouse=True)

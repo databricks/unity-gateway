@@ -73,7 +73,8 @@ one second; unchanged counts do not trigger redraws. Both full and subagent-only
 routing launches use this path. The launch directory (`~/.ucode/claude-v2-*`) remains after ug
 exits while a Claude background job names it or any job state is unreadable; a later launch prunes
 it once no job can name it. Print-mode and relayed launches (whose settings hold OAuth) always use
-a temporary directory.
+a temporary directory. A launch with `ug --header` values keeps its directory the same way, but
+rewrites its settings without those values when ug exits.
 
 `ug claude agents` passes `--settings` and `--plugin-dir` to the agent view and its dispatched
 sessions. It uses subagent-only routing, without first-prompt routing, per-prompt routing or Auto.
