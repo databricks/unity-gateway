@@ -3325,7 +3325,11 @@ def launch(
                 catalog_scope = f"parent:{parent_schema}"
             else:
                 raise RuntimeError("Codex model discovery requires a provider or parent schema.")
-            if provider_service is not None and codex_served_only_by_translation(provider_service):
+            if (
+                provider is not None
+                and provider_service is not None
+                and codex_served_only_by_translation(provider_service)
+            ):
                 # Pin only the declared targets the gateway serves to Codex, and refuse here rather
                 # than launch on a default it would reject.
                 catalog = _translated_provider_catalog(workspace, token, provider, provider_service)
