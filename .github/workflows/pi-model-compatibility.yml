@@ -36,6 +36,10 @@ on:
         options:
           - prod
           - staging
+      blocked_prompt:
+        description: Opt-in check that a prompt Google's safety filter blocks ends the turn with a clear error. Runs in place of the prompt and tool-call checks
+        type: boolean
+        default: false
 
 permissions:
   contents: read

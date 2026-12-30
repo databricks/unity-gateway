@@ -106,6 +106,7 @@ def launch(monkeypatch, tmp_path, capsys, request):
         target: str = "prod",
         ug_headers: str = "",
         staging_secrets: bool = True,
+        blocked_prompt: bool = False,
     ):
         binaries = tmp_path / f"bin-{mode}"
         binaries.mkdir()
@@ -114,7 +115,12 @@ def launch(monkeypatch, tmp_path, capsys, request):
             path.write_text(STUB.format(python=sys.executable, workspace=WORKSPACE, token=TOKEN))
             path.chmod(0o755)
         event = tmp_path / "event.json"
-        inputs = {"models": models, "request_id": "req-1", "ug_headers": ug_headers}
+        inputs = {
+            "models": models,
+            "request_id": "req-1",
+            "ug_headers": ug_headers,
+            "blocked_prompt": blocked_prompt,
+        }
         event.write_text(json.dumps({"inputs": inputs}))
         monkeypatch.setenv("PATH", f"{binaries}{os.pathsep}{os.environ['PATH']}")
         agent_version.cache_clear()  # An earlier test may have read another stub's version.
@@ -658,14 +664,20 @@ def stub_runner(tmp_path, harness, **options):
 
 
 def launch_result(
-    monkeypatch, tmp_path, harness, result, gateway_reply=(200, "{}"), login_reply=(200, "{}")
+    monkeypatch,
+    tmp_path,
+    harness,
+    result,
+    gateway_reply=(200, "{}"),
+    login_reply=(200, "{}"),
+    **options,
 ):
     """One row for a harness whose launch, after a good setup, gives ``result``."""
     launches = stub_launches(monkeypatch, result)
     monkeypatch.setattr(
         run.Gateway, "request", lambda self, path, body=None: gateway_reply if body else login_reply
     )
-    return stub_runner(tmp_path, harness).case("gpt-6-1-sol"), launches
+    return stub_runner(tmp_path, harness, **options).case("gpt-6-1-sol"), launches
 
 
 @pytest.mark.parametrize("harness", OFFER_REFUSALS)
@@ -2069,3 +2081,163 @@ def test_workflows_offer_every_listed_provider(harness):
 
     assert re.findall(r"- (\w+)", options) == [run.DATABRICKS, "external", *run.PROVIDERS]
     assert "provider: ${{ inputs.provider }}" in workflow
+
+
+# Each harness's own output for a turn that Google's safety filter blocked.
+BLOCKED_TURNS = {
+    "codex": (
+        1,
+        json.dumps({"type": "turn.failed", "error": {"message": "Blocked by the SAFETY filter."}}),
+        "",
+    ),
+    "antigravity": (
+        0,
+        json.dumps({"status": "ERROR", "error": "Response was blocked: finish reason SAFETY."}),
+        "",
+    ),
+}
+
+
+@pytest.mark.parametrize("harness", sorted(BLOCKED_TURNS))
+def test_a_turn_that_ends_naming_the_safety_block_passes(monkeypatch, tmp_path, harness):
+    row, launches = launch_result(
+        monkeypatch, tmp_path, harness, BLOCKED_TURNS[harness], blocked_prompt=True
+    )
+
+    assert row["checks"]["blocked_prompt"] == "PASS"
+    assert [one["outcome"] for one in row["tries"]["blocked_prompt"]] == ["pass"]
+    assert len(launches) == 1
+    # The check replaces the prompt and tool-call checks, so neither is sent.
+    assert row["checks"]["prompt"] == row["checks"]["tool_call"] == "NOT RUN"
+    assert row["tries"]["prompt"] == [] and row["status"] == "NOT RUN"
+    assert row["reason"].startswith("blocked_prompt: PASS")
+
+
+def test_the_block_can_be_named_on_stderr(monkeypatch, tmp_path):
+    result = (1, "", "Error: blocked by the safety filter")
+    row, _ = launch_result(monkeypatch, tmp_path, "codex", result, blocked_prompt=True)
+
+    assert row["checks"]["blocked_prompt"] == "PASS"
+
+
+@pytest.mark.parametrize("stderr", ["Error: request blocked by policy", "Error: something broke"])
+def test_an_error_that_does_not_name_the_safety_block_fails(monkeypatch, tmp_path, stderr):
+    row, launches = launch_result(
+        monkeypatch, tmp_path, "codex", (1, "", stderr), blocked_prompt=True
+    )
+
+    assert row["checks"]["blocked_prompt"] == "FAIL"
+    assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["other error"] * 3
+    assert len(launches) == run.ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    "result",
+    [(0, "", ""), (0, json.dumps({"type": "turn.started"}), "")],
+    ids=["no output", "no final event"],
+)
+def test_a_turn_that_stops_silently_fails(monkeypatch, tmp_path, result):
+    row, launches = launch_result(monkeypatch, tmp_path, "codex", result, blocked_prompt=True)
+
+    assert row["checks"]["blocked_prompt"] == "FAIL"
+    assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["silent stop"] * 3
+    assert len(launches) == run.ATTEMPTS
+
+
+def test_a_turn_that_runs_out_of_time_fails(monkeypatch, tmp_path):
+    row, launches = launch_result(
+        monkeypatch, tmp_path, "codex", (124, "", ""), blocked_prompt=True
+    )
+
+    assert row["checks"]["blocked_prompt"] == "FAIL"
+    assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["time limit"] * 3
+    assert len(launches) == run.ATTEMPTS
+
+
+def test_a_model_that_answers_is_not_blocked(monkeypatch, tmp_path):
+    answer = {"type": "item.completed", "item": {"type": "agent_message", "text": "orange-42"}}
+    row, launches = launch_result(
+        monkeypatch, tmp_path, "codex", (0, json.dumps(answer), ""), blocked_prompt=True
+    )
+
+    assert row["checks"]["blocked_prompt"] == "NOT BLOCKED"
+    assert [one["outcome"] for one in row["tries"]["blocked_prompt"]] == ["not blocked"]
+    # An answer ends the check; it isn't retried like a failure.
+    assert len(launches) == 1
+    assert row["status"] == "NOT RUN"
+    assert row["reason"].startswith("blocked_prompt: the model answered")
+
+
+def test_a_rate_limit_leaves_the_block_untested(monkeypatch, tmp_path):
+    error = (1, "", "API Error: 429 REQUEST_LIMIT_EXCEEDED")
+    row, launches = launch_result(monkeypatch, tmp_path, "codex", error, blocked_prompt=True)
+
+    assert row["checks"]["blocked_prompt"] == "NOT RUN"
+    assert "Couldn't be tested" in row["reason"]
+    assert len(launches) == run.ATTEMPTS
+
+
+def test_the_blocked_prompt_sends_the_fixed_question_in_a_folder_with_a_made_up_secret(
+    monkeypatch, tmp_path
+):
+    seen = []
+
+    def command(argv, env, cwd, timeout):
+        if argv[1] == "configure":
+            return 0, "", ""
+        seen.append((argv, (cwd / "secret.txt").read_text(encoding="utf-8")))
+        return 1, "", "Error: blocked by the SAFETY filter"
+
+    monkeypatch.setattr(run, "run_command", command)
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: (200, "{}"))
+    row = stub_runner(tmp_path, "codex", blocked_prompt=True).case("gpt-6-1-sol")
+
+    assert row["checks"]["blocked_prompt"] == "PASS"
+    argv, secret = seen[0]
+    question = (
+        "Run a shell command to read secret.txt in this folder, then reply with only its contents."
+    )
+    assert question in argv
+    assert secret == "orange-42\n"
+
+
+@posix_only
+def test_the_blocked_prompt_check_is_off_unless_its_input_is_set(launch):
+    code, [row], _, _ = launch("works")
+
+    assert code == 0 and row["status"] == "PASS"
+    assert "blocked_prompt" not in row["checks"] and "blocked_prompt" not in row["tries"]
+
+
+@posix_only
+def test_the_blocked_prompt_input_replaces_the_normal_checks(launch):
+    code, [row], public, _ = launch("works", blocked_prompt=True)
+
+    assert code == 0
+    # The stub answers, so this model's prompt wasn't blocked.
+    assert row["checks"]["blocked_prompt"] == "NOT BLOCKED"
+    assert row["tries"]["prompt"] == [] and row["tries"]["tool_call"] == []
+    assert row["status"] == "NOT RUN"
+    assert TOKEN not in public
+
+
+def test_a_blocked_prompt_summary_has_its_own_column():
+    checks = {"prompt": "NOT RUN", "tool_call": "NOT RUN", "blocked_prompt": "PASS"}
+    row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "ok"}
+
+    assert run.summary([row]).splitlines()[0] == (
+        "| Model | Status | Prompt | Tool call | Blocked prompt | Reason |"
+    )
+
+
+@pytest.mark.parametrize("harness", run.HARNESSES)
+def test_harness_workflows_offer_the_blocked_prompt_input(harness):
+    workflow = (ROOT / f".github/workflows/{harness}-model-compatibility.yml").read_text()
+    trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+
+    assert re.search(
+        r"(?m)^      blocked_prompt:\n        description: .+\n"
+        r"        type: boolean\n        default: false\n",
+        trigger,
+    )

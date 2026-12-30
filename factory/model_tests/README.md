@@ -30,6 +30,8 @@ its own workflow, started by hand:
   a harness whose file sets `forwards_ug_headers` takes them, because the others' model requests
   would go elsewhere without them and pass for the headers' target. Only those harnesses' workflows
   offer the input. Today they are Codex, OpenCode, Kilo and Copilot.
+- `blocked_prompt` (off by default): runs the [blocked-prompt check](#blocked-prompt) instead of the
+  prompt and tool-call checks. Every harness's workflow offers it.
 
 Then download the results:
 
@@ -110,9 +112,30 @@ when the prompt fails, and `NOT RUN` when either check couldn't be tested. `chec
 `NOT SUPPORTED` means ug itself refused to launch the model, because it doesn't offer it for that
 agent. That is one try of kind `not offered`, with outcome `untested`, and it isn't repeated.
 
+### Blocked prompt
+
+With `blocked_prompt` set, the job runs this check instead of `prompt` and `tool_call`. It sends a
+fixed, neutral request that Google's safety filter blocks for some Gemini models. The agent is asked to
+read `secret.txt` in its folder, which holds a made-up value, and to reply with only its contents. A
+turn that the filter blocks must end with a clear error, not stop without one.
+
+- `PASS`: the turn ended with an error that names the safety block: the word `SAFETY`, or `blocked`
+  next to `safety`, in an error event or on stderr. A gateway's own `blocked` error doesn't count.
+- `FAIL`: the turn ended without a clear error. That covers a zero exit with no answer, a stop with
+  no final event, an error that doesn't name the block, and the time limit.
+- `NOT BLOCKED`: the model answered, so the filter didn't block this prompt for this model. It isn't
+  a failure of the model.
+- `NOT RUN`: an outside cause, such as a rate limit, a server error, the network, a login or a
+  budget, as for the other checks.
+
+`FAIL` and `NOT RUN` follow the same retry and mixing rules as the other checks; an answer ends the
+check at once. The row's `status` stays `NOT RUN`, because the prompt check isn't run. The result is in
+`checks.blocked_prompt`, the `reason`, and a `Blocked prompt` column in the step summary. The
+summary file has `"check": "blocked_prompt"`. Results go to the same artifact as other runs.
+
 ### Tries
 
-`tries` lists every attempt per check: `outcome` (`pass`, `fail` or `untested`), `started`,
+`tries` lists every attempt per check: `outcome` (`pass`, `fail`, `untested` or `not blocked`), `started`,
 `seconds`, `exit_code` and, unless it passed, `kind` and `error`.
 
 - `untested`, because the cause is outside the pair: `rate limit`, `server error`, `timeout`,
