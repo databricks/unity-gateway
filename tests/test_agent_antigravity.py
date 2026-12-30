@@ -669,6 +669,42 @@ class TestLaunch:
         with pytest.raises(RuntimeError, match="is not configured: its provider serves it on"):
             _launch(monkeypatch, state, [])
 
+    def test_provider_launch_reuses_the_service_already_fetched(self, monkeypatch):
+        def no_lookup(*args):
+            raise AssertionError("the launch looked the service up again")
+
+        monkeypatch.setattr(antigravity, "resolve_provider_service", no_lookup)
+        state = _state(
+            provider_services={"antigravity": "cat.sch.bedrock"},
+            **{antigravity.PROVIDER_MODEL_STATE_KEY: "openai.gpt-oss-120b-1:0"},
+        )
+
+        captured = _launch(monkeypatch, state, [], LaunchOptions(provider_service=BEDROCK_SERVICE))
+
+        assert captured["env"]["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == antigravity.WIRE_OPENAI
+
+    def test_provider_launch_on_a_tier_variant_uses_its_target_api(self, monkeypatch):
+        target = "us.anthropic.claude-x"
+        service = {
+            "name": "cat.sch.bedrock",
+            "provider_type": "amazon_bedrock",
+            "targets": [target],
+            "target_api_types": {target: ("openai/v1/chat/completions",)},
+        }
+        state = _state(
+            provider_services={"antigravity": "cat.sch.bedrock"},
+            **{antigravity.PROVIDER_MODEL_STATE_KEY: target},
+        )
+
+        captured = _launch(
+            monkeypatch,
+            state,
+            ["--model", f"{target}-high"],
+            LaunchOptions(provider_service=service),
+        )
+
+        assert captured["env"]["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == antigravity.WIRE_OPENAI
+
     def _failing_launch(self, monkeypatch, wait=None, popen_error=None):
         server, cache, client = MagicMock(), MagicMock(), MagicMock()
         server.server_address = ("127.0.0.1", 4321)

@@ -567,6 +567,17 @@ def _newest_first(model: str) -> list[int]:
     return [-int(part) for part in re.findall(r"\d+", model)]
 
 
+def gemini_provider_service(
+    state: dict, provider: str, *, tool: str = "gemini"
+) -> tuple[dict | None, str | None]:
+    """Provider service ``provider`` for a launch of ``tool`` (a Gemini API agent), or the error."""
+    token = get_databricks_token(state["workspace"], state_cli_profile(state))
+    service, error = resolve_provider_service(tool, provider, state["workspace"], token)
+    if error or service is None:
+        return None, error or f"Model provider service '{provider}' was not found."
+    return service, None
+
+
 def resolve_gemini_provider_model(
     state: dict,
     provider: str,
@@ -591,31 +602,18 @@ def resolve_gemini_provider_model(
     control-plane lookup (the launch/configure paths hold one).
     """
     if service is None:
-        token = get_databricks_token(state["workspace"], state_cli_profile(state))
-        service, error = resolve_provider_service(tool, provider, state["workspace"], token)
+        service, error = gemini_provider_service(state, provider, tool=tool)
         if error or service is None:
-            return None, error or f"Model provider service '{provider}' was not found."
+            return None, error
     targets = [t for t in (service.get("targets") or []) if isinstance(t, str) and t]
     # An allow-all service serves any of its provider's models, beyond those it declares.
     allow_all = bool(service.get("allow_all_targets"))
     if tool == "antigravity":
-        # Outside Gemini Enterprise, Antigravity can use only the models served on Chat Completions.
-        refusals = {t: antigravity.provider_wire(service, t)[1] for t in targets}
-        usable = [t for t in targets if refusals[t] is None]
-        if explicit_model:
-            wire, reason = antigravity.provider_wire(service, explicit_model)
-            if wire is None and (explicit_model in targets or allow_all):
-                return None, antigravity.provider_refusal(explicit_model, reason or "")
-        if targets and not usable and not allow_all:
-            shown = [f"{t} ({why})" for t, why in list(refusals.items())[:3]]
-            if len(refusals) > len(shown):
-                shown.append(f"{len(refusals) - len(shown)} more")
-            refused = "; ".join(shown)
-            return None, (
-                f"Model provider service '{provider}' has no models Antigravity CLI can use: "
-                f"{refused}."
-            )
-        targets = usable
+        targets, error = antigravity.usable_provider_targets(
+            service, provider, targets, explicit_model
+        )
+        if error:
+            return None, error
     if explicit_model:
         if explicit_model in targets or allow_all:
             return explicit_model, None
@@ -629,11 +627,7 @@ def resolve_gemini_provider_model(
         if tool == "antigravity"
         else gemini.persisted_provider_model()
     )
-    if (
-        persisted
-        and tool == "antigravity"
-        and antigravity.provider_wire(service, persisted)[0] is None
-    ):
+    if persisted and tool == "antigravity" and not antigravity.provider_model_usable(service, persisted):
         persisted = None
     if allow_all and persisted and not targets:
         return persisted, None

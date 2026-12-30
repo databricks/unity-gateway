@@ -30,6 +30,8 @@ class LaunchOptions:
     codex_managed_hooks: bool = False
     # A Model Provider Service's models by API, for agents whose `launch` reads it.
     provider_models: ProviderModels | None = None
+    # The Model Provider Service this launch already fetched, for agents whose `launch` reads it.
+    provider_service: dict | None = field(default=None, repr=False, compare=False)
 
 
 def explicit_model_arg_value(tool_args: list[str]) -> str | None:

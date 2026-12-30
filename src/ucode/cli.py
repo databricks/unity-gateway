@@ -55,6 +55,7 @@ from ucode.agents import (
     request_skip_agent_installs,
     request_vscode_code,
     request_vscode_with_copilot,
+    gemini_provider_service,
     resolve_gemini_provider_model,
     resolve_launch_model,
     resolve_provider_models,
@@ -5846,6 +5847,8 @@ def _launch_tool(
         # lookup via resolve_gemini_provider_model (below), and uses no family model map.
         provider_models = None
         models_by_api = None
+        provider_service = None
+        gemini_error = None
         picker_catalog = None
         catalog_profile = state_cli_profile(state)
         relayed = False
@@ -6037,9 +6040,15 @@ def _launch_tool(
             if provider and tool in GEMINI_API_TOOLS:
                 # Gemini is the exception: the request still names a concrete model
                 # in the URL, so pin one of the service's targets (--model or default).
-                resolved_model, gemini_error = resolve_gemini_provider_model(
-                    state, provider, model, tool=tool
-                )
+                # Antigravity's launch picks its wire protocol from the service, so fetch it once.
+                if tool == "antigravity":
+                    provider_service, gemini_error = gemini_provider_service(
+                        state, provider, tool=tool
+                    )
+                if gemini_error is None:
+                    resolved_model, gemini_error = resolve_gemini_provider_model(
+                        state, provider, model, service=provider_service, tool=tool
+                    )
                 if gemini_error:
                     raise RuntimeError(gemini_error)
         else:
@@ -6236,6 +6245,8 @@ def _launch_tool(
                 user_pinned_model=requested_provider_model,
                 provider_models=models_by_api,
             )
+        if provider_service is not None:
+            launch_options = replace(launch_options, provider_service=provider_service)
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
             launch_agent(tool, state, ctx.args, options=launch_options)

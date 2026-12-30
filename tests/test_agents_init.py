@@ -736,6 +736,28 @@ class TestAntigravityProviderModel:
 
         assert self._resolve() == ("openai.gpt-oss-120b-1:0", None)
 
+    def test_allow_all_refuses_an_explicit_model_served_on_another_api(self):
+        service = {**self._SERVICE, "allow_all_targets": True}
+
+        model, error = self._resolve("us.anthropic.claude-sonnet-4-6", service=service)
+
+        assert model is None
+        assert error.startswith(
+            "Antigravity model 'us.anthropic.claude-sonnet-4-6' is not configured"
+        )
+
+    def test_allow_all_with_no_usable_target_still_takes_an_explicit_chat_model(self):
+        service = {
+            **self._SERVICE,
+            "targets": ["us.anthropic.claude-sonnet-4-6"],
+            "allow_all_targets": True,
+        }
+
+        assert self._resolve("openai.gpt-oss-20b-1:0", service=service) == (
+            "openai.gpt-oss-20b-1:0",
+            None,
+        )
+
     def test_gemini_enterprise_keeps_every_target(self):
         service = {
             "name": "c.s.g",

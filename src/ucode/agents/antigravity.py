@@ -357,16 +357,52 @@ def provider_refusal(model: str, reason: str) -> str:
     return f"Antigravity model '{model}' is not configured: {reason}. Pick another model with `--model`."
 
 
-def _provider_launch_wire(state: dict, provider: str, model: str | None) -> str:
-    """The wire protocol for a provider-service launch on ``model``; RuntimeError if unusable."""
+def provider_model_usable(service: dict, model: str) -> bool:
+    """Whether Antigravity can run ``model`` of provider service ``service``."""
+    return provider_wire(service, model)[0] is not None
+
+
+def usable_provider_targets(
+    service: dict, provider: str, targets: list[str], explicit_model: str | None
+) -> tuple[list[str], str | None]:
+    """The ``targets`` of ``service`` Antigravity can run, or the error refusing the launch.
+
+    Outside Gemini Enterprise, Antigravity can use only the models served on Chat Completions.
+    An allow-all service serves models beyond its targets, so none of them being usable is no
+    error there."""
+    allow_all = bool(service.get("allow_all_targets"))
+    refusals = {target: provider_wire(service, target)[1] for target in targets}
+    usable = [target for target in targets if refusals[target] is None]
+    if explicit_model:
+        wire, reason = provider_wire(service, explicit_model)
+        if wire is None and (explicit_model in targets or allow_all):
+            return [], provider_refusal(explicit_model, reason or "")
+    if targets and not usable and not allow_all:
+        shown = [f"{target} ({why})" for target, why in list(refusals.items())[:3]]
+        if len(refusals) > len(shown):
+            shown.append(f"{len(refusals) - len(shown)} more")
+        return [], (
+            f"Model provider service '{provider}' has no models Antigravity CLI can use: "
+            f"{'; '.join(shown)}."
+        )
+    return usable, None
+
+
+def _provider_launch_wire(
+    state: dict, provider: str, model: str | None, service: dict | None
+) -> str:
+    """The wire protocol for a provider-service launch on ``model``; RuntimeError if unusable.
+
+    ``service`` is the provider service the launch already fetched, if any."""
     if not model:
         return WIRE_GENAI
-    workspace = state["workspace"]
-    service, error = resolve_provider_service(
-        "antigravity", provider, workspace, launch_token(state, workspace)
-    )
-    if error or service is None:
-        raise RuntimeError(error or f"Model provider service '{provider}' was not found.")
+    if service is None:
+        workspace = state["workspace"]
+        service, error = resolve_provider_service(
+            "antigravity", provider, workspace, launch_token(state, workspace)
+        )
+        if error or service is None:
+            raise RuntimeError(error or f"Model provider service '{provider}' was not found.")
     wire, reason = provider_wire(service, model)
     if wire is None:
         raise RuntimeError(provider_refusal(model, reason or "it isn't a chat model"))
@@ -687,7 +723,7 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     models = list(dict.fromkeys([*([start] if start else []), *catalog]))
     binary = resolve_binary() or SPEC["binary"]
     if provider:
-        wire_protocol = _provider_launch_wire(state, provider, selected or start)
+        wire_protocol = _provider_launch_wire(state, provider, start, options.provider_service)
         gateway_path = (
             GEMINI_GATEWAY_PATH if wire_protocol == WIRE_GENAI else PROVIDER_CHAT_GATEWAY_PATH
         )
