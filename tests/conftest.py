@@ -210,6 +210,18 @@ def _isolate_product_selectors(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_codex_launch_header_variables(monkeypatch):
+    # A Codex launch sets one numbered variable per UG_HEADERS header, so no fixed list names them.
+    prefix = "UG_CODEX_LAUNCH_HEADER_"
+    for name in [name for name in os.environ if name.startswith(prefix)]:
+        monkeypatch.delenv(name)
+    yield
+    # Product code writes directly to os.environ, outside monkeypatch's tracking.
+    for name in [name for name in os.environ if name.startswith(prefix)]:
+        os.environ.pop(name)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_route_validation(request, monkeypatch):
     """Stub the validation transport; tests marked real_validation_transport opt out and hit
     their own loopback server with the real transport."""
