@@ -3,6 +3,7 @@
 import io
 import json
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +26,170 @@ def native_pe(path, *, machine=0x8664, characteristics=2):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     return path
+
+
+def test_pinned_resource_origin_selects_native_without_dropping_other_inventory(tmp_path):
+    package = tmp_path / "installed"
+    native_pe(package / "app/Codex.exe")
+    expected = native_pe(package / "app/resources/codex.exe")
+    reports = []
+    with pytest.raises(AssertionError, match="exactly one native"):
+        windows_app.windows_bundled_codex(package)
+    assert (
+        windows_app.windows_bundled_codex(
+            package, resources=package / "app/resources", record_inventory=reports.append
+        )
+        == expected
+    )
+    assert reports[0]["candidate_count"] == 2
+    assert set(reports[0]["eligible_candidate_paths"]) == {
+        "app/Codex.exe",
+        "app/resources/codex.exe",
+    }
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "missing-resources",
+        "missing-file",
+        "text",
+        "dll",
+        "machine",
+        "offset",
+        "directory",
+        "nested-file",
+    ],
+)
+def test_pinned_resource_origin_never_falls_back_to_other_native(tmp_path, invalid):
+    package = tmp_path / "installed"
+    native_pe(package / "app/Codex.exe")
+    resources = package / "app/resources"
+    candidate = resources / "codex.exe"
+    if invalid != "missing-resources":
+        resources.mkdir()
+    if invalid in {"dll", "machine", "offset"}:
+        native_pe(
+            candidate,
+            machine=0 if invalid == "machine" else 0x8664,
+            characteristics=0x2002 if invalid == "dll" else 2,
+        )
+    if invalid == "text":
+        candidate.write_text("not native")
+    elif invalid == "offset":
+        data = bytearray(candidate.read_bytes())
+        data[60:64] = (2**31).to_bytes(4, "little")
+        candidate.write_bytes(data)
+    elif invalid == "directory":
+        candidate.mkdir()
+    elif invalid == "nested-file":
+        native_pe(resources / "nested/codex.exe")
+    with pytest.raises(AssertionError):
+        windows_app.windows_bundled_codex(package, resources=resources)
+
+
+def test_pinned_resources_refuses_external_directory_without_reading_its_native(
+    tmp_path, monkeypatch
+):
+    package = tmp_path / "installed"
+    native_pe(package / "app/Codex.exe")
+    outside = tmp_path / "outside"
+    external = native_pe(outside / "codex.exe")
+    original = Path.open
+
+    def refuse_external(path, *args, **kwargs):
+        assert path != external, "External native was opened"
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", refuse_external)
+    with pytest.raises(AssertionError, match="inside the installed package"):
+        windows_app.windows_bundled_codex(package, resources=outside)
+
+
+def test_pinned_resources_rejects_parent_traversal(tmp_path):
+    native_pe(tmp_path / "app/resources/codex.exe")
+    with pytest.raises(AssertionError, match="parent traversal"):
+        windows_app.windows_bundled_codex(tmp_path, resources=tmp_path / "app/../app/resources")
+
+
+@pytest.mark.parametrize("link_kind", ["symlink", "junction"])
+@pytest.mark.parametrize("boundary", ["ancestor", "resources", "native-file"])
+def test_pinned_resource_origin_refuses_linked_boundaries(
+    tmp_path, monkeypatch, link_kind, boundary
+):
+    """Creating links needs Windows privileges; replace only the filesystem link-status boundary."""
+    native_pe(tmp_path / "app/Codex.exe")
+    expected = native_pe(tmp_path / "app/resources/codex.exe")
+    linked = {"ancestor": tmp_path / "app", "resources": expected.parent, "native-file": expected}[
+        boundary
+    ]
+    method = "is_symlink" if link_kind == "symlink" else "is_junction"
+    original = getattr(Path, method)
+    monkeypatch.setattr(Path, method, lambda path: path == linked or original(path))
+    with pytest.raises(AssertionError):
+        windows_app.windows_bundled_codex(tmp_path, resources=expected.parent)
+
+
+@pytest.mark.parametrize("alias_kind", ["file", "directory"])
+def test_pinned_resource_origin_refuses_case_aliases(tmp_path, monkeypatch, alias_kind):
+    """Use real aliases when supported; default Windows case folding needs an enumeration boundary replacement."""
+    canonical = native_pe(tmp_path / "app/resources/codex.exe")
+    alias = native_pe(
+        tmp_path
+        / ("app/resources/CODEX.EXE" if alias_kind == "file" else "app/Resources/codex.exe")
+    )
+    if canonical.samefile(alias):
+        original = windows_app.os.scandir
+        directory = canonical.parent if alias_kind == "file" else canonical.parent.parent
+        path = alias if alias_kind == "file" else alias.parent
+
+        @contextmanager
+        def with_alias(current):
+            with original(current) as entries:
+                copied = list(entries)
+            if current == directory:
+                copied.append(
+                    SimpleNamespace(
+                        path=str(path),
+                        name=path.name,
+                        is_dir=lambda **kwargs: alias_kind == "directory",
+                    )
+                )
+            yield iter(copied)
+
+        monkeypatch.setattr(windows_app.os, "scandir", with_alias)
+    reports = []
+    with pytest.raises(AssertionError, match="exactly one canonical"):
+        windows_app.windows_bundled_codex(
+            tmp_path, resources=canonical.parent, record_inventory=reports.append
+        )
+    assert reports[0]["candidate_count"] == 2
+
+
+@pytest.mark.parametrize("failure", ["unreadable", "budget"])
+def test_pinned_resource_selector_still_requires_complete_bounded_scan(
+    tmp_path, monkeypatch, failure
+):
+    """Only the unreadable-directory OS boundary is replaced; candidate and budget files are real."""
+    canonical = native_pe(tmp_path / "app/resources/codex.exe")
+    native_pe(tmp_path / "app/Codex.exe")
+    if failure == "budget":
+        monkeypatch.setattr(windows_app, "BUNDLED_CODEX_ENTRY_LIMIT", 3)
+        expected = AssertionError
+    else:
+        blocked = tmp_path / "unrelated"
+        blocked.mkdir()
+        original = windows_app.os.scandir
+
+        def unreadable(path):
+            if path == blocked:
+                raise PermissionError("Unreadable package subtree")
+            return original(path)
+
+        monkeypatch.setattr(windows_app.os, "scandir", unreadable)
+        expected = PermissionError
+    with pytest.raises(expected):
+        windows_app.windows_bundled_codex(tmp_path, resources=canonical.parent)
 
 
 @pytest.mark.parametrize("machine", [0x14C, 0x8664, 0xAA64])

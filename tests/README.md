@@ -58,8 +58,16 @@ rooted/parent paths, invalid XML/DTDs and oversized values using fixed error lab
 Manifest declarations never select a native binary. Real-file cases cover these
 boundaries, preservation of existing runtime context, caps and diagnostic privacy.
 Real-file cases cover inventory before refusal, caps, external resource rejection
-and unchanged macOS default selection. Two eligible candidates still fail; no Windows
-runtime selection rule or native CLI/UI acceptance is established by this observation.
+and unchanged macOS default selection. Generic discovery still requires exactly one
+eligible native file. The Windows command journey explicitly supplies the pinned
+package's `app/resources`, whose `codex.exe` origin is established by public module
+29805's WD/P/v path chain. Complete inventory and the 20,000-entry scan remain intact;
+the unrelated `app/Codex.exe` stays inventoried without a GUI/CLI role claim.
+The resource origin must be one unlinked canonical file and PE-qualified; missing,
+invalid, external, linked or case-ambiguous origins fail without falling back to another
+native. New real-file cases retain generic ambiguity, full-scan refusal and old guards.
+The native app may copy/relocate that source at runtime. Local selection checks do not
+establish native CLI compatibility, GUI acceptance or the runtime branch taken.
 Filesystem checks use real temporary files; native Windows API boundaries
 use component replacements. The prepared Windows session-command journey reuses the
 same receipt/report/model/settings readers and strict on/off/on and chat-isolation

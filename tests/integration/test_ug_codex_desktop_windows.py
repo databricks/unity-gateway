@@ -276,12 +276,17 @@ def test_ug_codex_desktop_windows_session_commands(live_session, workspace, subt
     )
     native_cli = windows_bundled_codex(
         app.package_root,
+        resources=app.package_root / "app/resources",
         record_inventory=lambda inventory: session.record(
             "bundled-codex-candidates.json", inventory
         ),
     )
     session.record(
-        "bundled-codex-runtime.json", {"path": native_cli.relative_to(app.package_root).as_posix()}
+        "bundled-codex-runtime.json",
+        {
+            "path": native_cli.relative_to(app.package_root).as_posix(),
+            "selection": "pinned_resources_origin",
+        },
     )
     session.run("--version", binary=native_cli, timeout=30)
     app.launcher = [

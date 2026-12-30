@@ -31,12 +31,16 @@ BUNDLED_CODEX_CANDIDATE_PATH_LIMIT = 4096
 
 
 def windows_bundled_codex(
-    package_root: Path, *, record_inventory: Callable[[dict], None] | None = None
+    package_root: Path,
+    *,
+    record_inventory: Callable[[dict], None] | None = None,
+    resources: Path | None = None,
 ) -> Path:
     root = package_root.resolve(strict=True)
     assert root.is_dir(), "Installed Desktop package directory is missing"
 
     candidates = []
+    named_candidates = []
     pending = [root]
     visited = 0
     while pending:
@@ -51,6 +55,8 @@ def windows_bundled_codex(
                     "Desktop package discovery limit exceeded"
                 )
                 path = Path(entry.path)
+                if entry.name.casefold() == "codex.exe":
+                    named_candidates.append(path)
                 if path.is_symlink() or path.is_junction():
                     continue
                 if entry.is_dir(follow_symlinks=False):
@@ -95,11 +101,42 @@ def windows_bundled_codex(
                 "candidate_paths_truncated": len(candidates) != len(paths),
             }
         )
-    assert len(candidates) == 1, (
-        "Expected exactly one native codex.exe inside the installed Desktop MSIX package; "
-        f"found {len(candidates)}. Verify the installed pinned package/runtime layout."
+    if resources is None:
+        assert len(candidates) == 1, (
+            "Expected exactly one native codex.exe inside the installed Desktop MSIX package; "
+            f"found {len(candidates)}. Verify the installed pinned package/runtime layout."
+        )
+        return candidates[0]
+
+    assert ".." not in resources.parts, "Pinned resources path contains parent traversal"
+    location = resources.absolute()
+    assert location.is_relative_to(root), "Pinned resources must be inside the installed package"
+    relative = location.relative_to(root)
+    current = root
+    for part in relative.parts:
+        current /= part
+        assert not current.is_symlink() and not current.is_junction(), (
+            "Pinned resources cannot be linked"
+        )
+    assert current.resolve().is_relative_to(root), (
+        "Pinned resources must be inside the installed package"
     )
-    return candidates[0]
+    assert current.is_dir(), "Installed Desktop resources directory is missing"
+    expected = (relative / "codex.exe").as_posix().casefold()
+    origins = [
+        path
+        for path in named_candidates
+        if path.relative_to(root).as_posix().casefold() == expected
+    ]
+    assert len(origins) == 1, (
+        "Expected exactly one canonical codex.exe in the pinned resources directory; "
+        f"found {len(origins)}"
+    )
+    selected = [
+        path for path in candidates if path.relative_to(root).as_posix().casefold() == expected
+    ]
+    assert len(selected) == 1, "Pinned resources codex.exe is not a PE-qualified native executable"
+    return selected[0]
 
 
 def _job_process_ids(job: WindowsJob) -> list[int]:

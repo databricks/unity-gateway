@@ -2491,7 +2491,8 @@ entry/candidate counts plus at most 16 complete eligible package-relative paths 
 4096 characters each. Omitted paths set an explicit truncation flag and still count
 as candidates. No raw machine paths, argv or whole archives are exported. This is
 observation only: it neither picks a candidate nor deduplicates binaries, and two
-eligible candidates still fail until the actual pinned Windows selector is established.
+eligible candidates still fail generic discovery. The later explicit resource-origin
+mode below uses independently verified pinned source without changing that default.
 Run 52817767184 retained two complete candidates (`app/Codex.exe` and
 `app/resources/codex.exe`) but its public contexts omitted the shared helper definitions
 and build flag mapping. The Windows observer now adds semantic anchors
@@ -2501,8 +2502,9 @@ semantic references share the same 16-per-source cap and flag omissions explicit
 Source scan/count limits and the macOS default remain unchanged. Captured contexts
 remain unresolved evidence; the collector does not infer helper bindings or a selector.
 `public_build_flag` stays unresolved with `getter_mapping_not_established`, since the
-public getter's embedded JSON mapping has not been established. No whole JSON is parsed
-or exported for that flag. `application_manifest` optionally projects only declared,
+collector does not parse/project embedded package JSON for that flag. The resource-origin
+choice below does not depend on its value or actual runtime branch. No whole JSON is
+exported for that flag. `application_manifest` optionally projects only declared,
 validated Windows-relative `Application` executable literals from `AppxManifest.xml`.
 That file must be regular and contained, at most 256 KiB, with at most 16 applications
 and 4096 characters per executable. Unsafe paths, XML entities/DTDs, unreadable or
@@ -2519,7 +2521,20 @@ precede broader semantic context under the same combined 16-reference/source bud
 Source/scan caps and existing Mac/semantic windows remain unchanged. `module_capture`
 reports requested/observed/captured/uncaptured IDs, omissions, truncation and unresolved
 status. The public flag literal `"1"` alone does not establish the getter mapping or
-selected branch. No candidate filter, schema-probe tie-breaker or selector is introduced.
+selected branch. These source observations do not themselves select a binary.
+Run 52827073943 captured module 29805 at offset 14217675: `WD` exports `P`, which
+passes the Windows `codex.exe` name and `resourcesPath` to `v`; its bundled source
+is `join(resourcesPath, executableName)`. Runtime may register/copy/relocate that
+source, so a runtime destination is not inferred. The command journey now supplies
+the actual installed package's `app/resources` to `windows_bundled_codex` and requires
+exactly one PE-qualified canonical `codex.exe` there. It still scans the complete
+package under the unchanged 20,000-entry budget and records both native candidates.
+The role of `app/Codex.exe` remains unclassified. Missing/invalid origins, external
+or linked resources/native files, and canonical case aliases fail without fallback.
+Generic discovery's exact-one default, PE/root/link/error guards and every journey
+assertion remain unchanged. `bundled-codex-runtime.json` labels this choice
+`pinned_resources_origin`. Local fixtures reproduce the original ambiguity and
+verify opt-in selection/refusal; actual native CLI and GUI acceptance remain pending.
 Read-only handoff diagnostics retain executable-selection references from the installed
 bundle and descendant process argument shape. They exclude argument values and
 environment, and do not substitute for correlated native command receipts.
