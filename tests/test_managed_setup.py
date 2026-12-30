@@ -424,12 +424,13 @@ class TestProviderServiceSupport:
         assert supports_provider_service("codex", "amazon_bedrock")
         assert supports_provider_service("codex", "bedrock_mantle")
 
-    def test_claude_supports_openai_and_azure_openai(self):
+    def test_claude_supports_openai_azure_openai_and_gemini_enterprise(self):
         assert supports_provider_service("claude", "openai")
         assert supports_provider_service("claude", "azure_openai")
+        assert supports_provider_service("claude", "gemini_enterprise")
 
-    def test_claude_does_not_support_gemini_enterprise(self):
-        assert not supports_provider_service("claude", "gemini_enterprise")
+    def test_claude_does_not_support_github_copilot(self):
+        assert not supports_provider_service("claude", "github_copilot")
 
     def test_copilot_supports_anthropic_openai_bedrock_and_foundry(self):
         for provider_type in (

@@ -4033,6 +4033,7 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
         "openai",
         "azure_openai",
         "microsoft_foundry",
+        GEMINI_ENTERPRISE_PROVIDER_TYPE,
         "custom",
     ),
     "codex": (
@@ -4058,7 +4059,11 @@ _TOOL_PROVIDER_TYPES["vscode"] = _TOOL_PROVIDER_TYPES["copilot"]
 # Provider types whose Responses and Chat Completions models the gateway serves to Claude Code on
 # its Messages route by translating, for the models its model catalog approves. Its Anthropic
 # listing for the service names those models.
-MESSAGES_TRANSLATED_PROVIDER_TYPES: tuple[str, ...] = ("openai", "azure_openai")
+MESSAGES_TRANSLATED_PROVIDER_TYPES: tuple[str, ...] = (
+    "openai",
+    "azure_openai",
+    GEMINI_ENTERPRISE_PROVIDER_TYPE,
+)
 
 # Provider types that expose Bedrock-style model ids (e.g.
 # `us.anthropic.claude-sonnet-4-6`, or region-less `anthropic.claude-*` on
@@ -4674,7 +4679,11 @@ def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
         api_types = {API_ANTHROPIC_MESSAGES} if tool == "claude" else {API_OPENAI_RESPONSES}
         if tool == "claude" and service.get("provider_type") in MESSAGES_TRANSLATED_PROVIDER_TYPES:
             # Candidates only: the gateway's Anthropic listing decides which it translates.
-            api_types |= {API_OPENAI_RESPONSES, API_OPENAI_CHAT_COMPLETIONS}
+            api_types |= {
+                API_OPENAI_RESPONSES,
+                API_OPENAI_CHAT_COMPLETIONS,
+                API_GEMINI_GENERATE_CONTENT,
+            }
         target_api_types = service.get("target_api_types") or {}
         return [target for target in targets if api_types & set(target_api_types.get(target) or ())]
     if tool == "antigravity" and service.get("provider_type") != GEMINI_ENTERPRISE_PROVIDER_TYPE:
