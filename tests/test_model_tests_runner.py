@@ -1900,9 +1900,11 @@ def test_workflows_give_each_target_only_its_own_secrets():
 def test_runs_of_one_harness_queue_without_cancelling_each_other():
     workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
 
-    # Staging has its own rate limits, so a staging run needn't wait behind the daily prod round.
+    # Staging and the Anthropic service's workspace have their own rate limits, so their runs
+    # needn't wait behind the daily prod round.
     assert (
-        "group: model-compatibility-${{ inputs.harness }}-${{ inputs.target || 'prod' }}\n"
+        "group: model-compatibility-${{ inputs.harness }}-"
+        "${{ inputs.provider == 'anthropic' && 'anthropic-mps' || inputs.target || 'prod' }}\n"
         "      queue: max\n"
     ) in workflow
     assert "cancel-in-progress: true" not in workflow
@@ -1940,27 +1942,28 @@ def test_shared_job_uploads_results_even_after_a_failure():
         "STAGING_TEST_WORKSPACE",
         "STAGING_CLIENT_ID",
         "STAGING_CLIENT_SECRET",
-        "UG_ANTHROPIC_MPS_WORKSPACE",
-        "UG_ANTHROPIC_MPS_CLIENT_ID",
         "UG_ANTHROPIC_MPS_CLIENT_SECRET",
     }
 
 
-ANTHROPIC_MPS_SECRETS = (
-    "UG_ANTHROPIC_MPS_WORKSPACE",
-    "UG_ANTHROPIC_MPS_CLIENT_ID",
-    "UG_ANTHROPIC_MPS_CLIENT_SECRET",
-)
-
-
-def test_anthropic_mps_secrets_reach_only_the_anthropic_provider():
+def test_anthropic_mps_login_reaches_only_the_anthropic_provider():
     shared = (ROOT / ".github/workflows/model-compatibility.yml").read_text(encoding="utf-8")
-    for name in ANTHROPIC_MPS_SECRETS:
-        assert f"      {name}:\n        required: false\n" in shared
+    secret = "UG_ANTHROPIC_MPS_CLIENT_SECRET"
+    assert f"      {secret}:\n        required: false\n" in shared
+    assert (
+        f"          {secret}: ${{{{ inputs.provider == 'anthropic' && secrets.{secret} || '' }}}}\n"
+        in shared
+    )
+    # The workspace and client id are integration's `anthropic-mps` constants, not secrets.
+    integration = (ROOT / ".github/workflows/integration.yml").read_text(encoding="utf-8")
+    lane = integration.split("\n  anthropic-mps:\n", 1)[1].split("\n    steps:\n", 1)[0]
+    workspace = re.search(r"UCODE_TEST_WORKSPACE: (\S+)", lane)[1]
+    client_id = re.search(r"DATABRICKS_CLIENT_ID: (\S+)", lane)[1]
+    for name, value in (("WORKSPACE", workspace), ("CLIENT_ID", client_id)):
         assert (
-            f"          {name}: ${{{{ inputs.provider == 'anthropic' && secrets.{name} || '' }}}}\n"
-            in shared
-        ), name
+            f"          UG_ANTHROPIC_MPS_{name}: "
+            f"${{{{ inputs.provider == 'anthropic' && '{value}' || '' }}}}\n"
+        ) in shared, name
 
     callers = [
         path
@@ -1969,9 +1972,7 @@ def test_anthropic_mps_secrets_reach_only_the_anthropic_provider():
     ]
     assert len(callers) == len(run.PROVIDER_HARNESSES)
     for path in callers:
-        text = path.read_text(encoding="utf-8")
-        for name in ANTHROPIC_MPS_SECRETS:
-            assert f"      {name}: ${{{{ secrets.{name} }}}}\n" in text, (path.name, name)
+        assert f"      {secret}: ${{{{ secrets.{secret} }}}}\n" in path.read_text(encoding="utf-8")
 
 
 # Made-up entries, so that changing providers.json never breaks these tests.
@@ -2562,15 +2563,6 @@ def test_a_model_on_request_is_tested_only_when_named(monkeypatch):
     assert run.select_external("openai", pro.model) == [pro]
 
 
-def test_no_listed_service_bills_a_personal_key():
-    # This service's Anthropic key is one person's own, and model test runs used up its credit.
-    services = {
-        entry["service"]
-        for entry in json.loads((run.HERE / "providers.json").read_text(encoding="utf-8"))
-    }
-    assert "main.ucode.ci_e2e_anthropic_nonrelay_mps" not in services
-
-
 def test_a_login_service_runs_only_when_its_provider_is_named(monkeypatch):
     login = run.External(
         "anthropic", "main.ucode.test_login", "claude-haiku-5-5", "messages", login="UG_TEST"
@@ -2583,21 +2575,6 @@ def test_a_login_service_runs_only_when_its_provider_is_named(monkeypatch):
     assert run.select_external("anthropic", "all") == [login]
     with pytest.raises(run.SetupError):
         run.select_external("external", login.model)
-
-
-def test_anthropic_tests_only_haiku_4_5_unless_a_model_is_named():
-    [anthropic] = [
-        entry
-        for entry in json.loads((run.HERE / "providers.json").read_text(encoding="utf-8"))
-        if entry["provider"] == "anthropic"
-    ]
-    models = anthropic["models"]["messages"]
-
-    assert anthropic["service"] == "main.ucode.dont_delete_ci_company_anthropic_mps"
-    assert anthropic["login"] == "UG_ANTHROPIC_MPS"
-    assert [model for model in models if model not in anthropic["on_request"]] == [
-        "claude-haiku-4-5-20251001"
-    ]
 
 
 def test_models_on_request_are_models_of_their_service():

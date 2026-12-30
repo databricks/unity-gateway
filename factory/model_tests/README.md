@@ -69,8 +69,8 @@ Add `--ref <branch>` to test a branch before it merges.
   results are public, so list only names that are already public. Every other service and model name
   that the login can list is removed from errors, and so is any other word shaped like a model name.
   The run stops if that list is incomplete.
-- A service with a `login` has a workspace of its own. `login` is the prefix of three secrets:
-  `<prefix>_WORKSPACE`, `<prefix>_CLIENT_ID` and `<prefix>_CLIENT_SECRET`. A run whose models all
+- A service with a `login` has a workspace of its own. `login` is the prefix of three environment
+  variables: `<prefix>_WORKSPACE`, `<prefix>_CLIENT_ID` and `<prefix>_CLIENT_SECRET`. A run whose models all
   come from such entries makes one Gateway from that login, with OAuth client credentials, whatever
   the target. Its rows and summary say `"workspace": "Anthropic MPS workspace"` and
   `"target": "staging"`, even for a prod run. `ug_headers` still needs a staging target. A missing
@@ -78,8 +78,10 @@ Add `--ref <branch>` to test a branch before it merges.
   never their values. `external` leaves these services out, so a run never mixes two workspaces.
 - `anthropic` runs the Anthropic models of the company-key service, in its login's workspace. Its
   `families` run is `claude-haiku-4-5-20251001` only. The other models are `on_request`, so they run
-  when named with `models=`, or with `all`. The `UG_ANTHROPIC_MPS_*` secrets reach a workflow only
-  when `provider` is `anthropic`.
+  when named with `models=`, or with `all`. Its workspace and client id are integration's
+  `anthropic-mps` constants; only `UG_ANTHROPIC_MPS_CLIENT_SECRET` is a secret, and the workflow
+  passes all three only when `provider` is `anthropic`. Those runs queue per harness on that
+  workspace, apart from the target's own runs.
 - Every listed model must take tool calls, because each check has the agent use its tools.
   Left out on purpose:
   - `writer.palmyra-vision-7b` on Bedrock Runtime: Bedrock serves no tool calls for it, and
