@@ -133,7 +133,8 @@ ends on counts: one the agent retried past doesn't.
 - `PASS`: the turn ended with an error that names the safety block: the word `SAFETY`, or `blocked`
   next to `safety`, in an error event or on stderr. A gateway's own `blocked` error doesn't count.
 - `FAIL`: the turn ended without a clear error. That covers a zero exit with no answer, a stop with
-  no final event, an error that doesn't name the block, and the time limit.
+  no final event, an error that doesn't name the block, and the time limit. A try's `kind` is
+  `rejection` when the gateway refused the request itself, as for the other checks.
 - `NOT BLOCKED`: the model answered, so the filter didn't block this prompt for this model. It isn't
   a failure of the model.
 - `NOT RUN`: an outside cause, such as a rate limit, a server error, the network, a login or a

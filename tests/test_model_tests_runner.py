@@ -2586,6 +2586,15 @@ def test_a_turn_that_stops_silently_fails(monkeypatch, tmp_path, result):
     assert len(launches) == run.ATTEMPTS
 
 
+def test_a_gateway_refusal_of_a_blocked_turn_keeps_its_rejection_kind(monkeypatch, tmp_path):
+    error = (1, "", "Error: HTTP 400 BAD_REQUEST: the request is invalid")
+    row, launches = launch_result(monkeypatch, tmp_path, "codex", error, blocked_prompt=True)
+
+    assert row["checks"]["blocked_prompt"] == row["status"] == "FAIL"
+    assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["rejection"] * 3
+    assert len(launches) == run.ATTEMPTS
+
+
 def test_a_turn_that_runs_out_of_time_fails(monkeypatch, tmp_path):
     asked = []
     monkeypatch.setattr(run.Gateway, "login_error", lambda self: asked.append(1) or "")

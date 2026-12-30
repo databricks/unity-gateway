@@ -617,7 +617,8 @@ def blocked_kind(code: int, output: str, stderr: str, spec: dict) -> str:
         if SAFETY_BLOCK.search(terminal_error(output, stderr, spec)):
             return ""
         kind = classify(code or 1, stderr + "\n" + output, spec["errors"])
-        return kind if kind in UNTESTED else "other error"
+        # The report reads `rejection` from the try, so a gateway's refusal keeps its name.
+        return kind if kind in {*UNTESTED, "rejection"} else "other error"
     # A blank answer is a silent stop, not a reply that shows the prompt wasn't blocked.
     messages = read_events(output, spec["answers"])
     return NOT_BLOCKED if messages and messages[-1].strip() else "silent stop"
