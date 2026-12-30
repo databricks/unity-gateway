@@ -2059,10 +2059,13 @@ class TestResolveProviderService:
 
     def test_copilots_supported_list_leaves_out_github_copilot(self):
         error = db_mod._provider_service_unusable_reason(
-            "copilot", {"provider_type": "gemini_enterprise"}, "main.a.gemini"
+            "copilot", {"provider_type": "custom"}, "main.a.custom"
         )
         assert error is not None and "(supported: anthropic," in error
         assert "github_copilot" not in error
+
+    def test_copilot_accepts_gemini_enterprise(self):
+        assert db_mod.tool_supports_provider_type("copilot", "gemini_enterprise")
 
     def test_copilot_accepts_openai(self, monkeypatch):
         self._patch(monkeypatch)
@@ -2745,6 +2748,14 @@ class TestServiceUsableForTool:
             "allow_all_targets": True,
         }
         assert db_mod.service_usable_for_tool(tool, service)
+
+    def test_copilot_takes_a_vertex_service(self):
+        service = {
+            "provider_type": "gemini_enterprise",
+            "targets": [],
+            "allow_all_targets": True,
+        }
+        assert db_mod.service_usable_for_tool("copilot", service)
 
     def test_openai_relay_is_codex_only(self):
         service = {

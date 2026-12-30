@@ -4046,7 +4046,7 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
     "gemini": (GEMINI_ENTERPRISE_PROVIDER_TYPE,),
     # Antigravity speaks the Gemini API and Chat Completions; see `agents/antigravity.py`.
     "antigravity": (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE, "custom"),
-    "copilot": (*_MULTI_API_PROVIDER_TYPES, "github_copilot"),
+    "copilot": (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE, "github_copilot"),
     # These agents speak every API their providers serve, and call a Vertex service's Gemini models
     # on generateContent; see `agents/provider_models.py`.
     **dict.fromkeys(
