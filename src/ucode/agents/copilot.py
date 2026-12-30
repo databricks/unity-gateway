@@ -100,6 +100,7 @@ from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import load_state, mark_tool_managed, save_state
 from ucode.string_utils import model_picker_label
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ug_headers import ug_headers
 from ucode.ui import print_err, print_warning
 from ucode.workspace import SELECTOR_HEADER_NAMES
 
@@ -1512,6 +1513,18 @@ def with_session_id(headers: dict[str, str], session_id: str) -> dict[str, str]:
     return {SESSION_ID_HEADER: session_id, **headers}
 
 
+def session_proxy_headers(state: dict, session_id: str) -> dict[str, str]:
+    """What the session proxy adds to Copilot's gateway requests: ``proxy_headers``, the session
+    id and this launch's ``ug --header`` / ``UG_HEADERS``.
+
+    A header ug or the admin already sends keeps its value, and ``UG_HEADERS`` never replaces one
+    ug reserves, such as the credential or the Model Provider Service."""
+    headers = with_session_id(proxy_headers(state), session_id)
+    taken = _RESERVED_HEADERS | {name.casefold() for name in headers}
+    launch = {name: value for name, value in ug_headers().items() if name.casefold() not in taken}
+    return {**launch, **headers}
+
+
 def _text(content: object) -> str | None:
     if isinstance(content, str):
         return content
@@ -1892,7 +1905,7 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
         workspace,
         _token_provider(state),
         session_secret=session_secret,
-        added_headers=with_session_id(proxy_headers(state), session_id),
+        added_headers=session_proxy_headers(state, session_id),
         request_headers_adder=subagent_headers(session_id),
         sign_in_hint=f"Run `databricks auth login --host {workspace}`, then restart `ug copilot`.",
         on_refresh_failure=_log_proxy_failure,
