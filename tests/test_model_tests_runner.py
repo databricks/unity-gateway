@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import http.client
 import importlib.util
 import io
@@ -11,10 +12,15 @@ import re
 import subprocess
 import sys
 import textwrap
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import pytest
 
+from ucode import managed_config
+from ucode.managed_config import FetchedManagedConfig
 from ucode.telemetry import agent_version
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +32,10 @@ sys.modules[_spec.name] = run
 _spec.loader.exec_module(run)
 
 WORKSPACE = "https://my-test-workspace.cloud.databricks.com"
+STAGING_WORKSPACE = "https://my-staging-workspace.staging.cloud.databricks.com"
+CLIENT_ID = "my-client-id"
+CLIENT_SECRET = "my-client-secret"
+SWAP_HEADER = "x-databricks-traffic-id: testenv://liteswap/my-swap"
 TOKEN = "secret-token-value"
 PUBLIC = {"claude-haiku-5-5", "gpt-6-1-sol"}
 # Enough made-up names for the docs to look intact.
@@ -45,7 +55,7 @@ STUB = """#!{python}
 import json, os, pathlib, sys
 args = sys.argv[1:]
 if "--version" in args:
-    print("2.1.358")
+    print("{version}")
     sys.exit()
 if args[0] == "configure":
     sys.exit()
@@ -95,21 +105,39 @@ def launch(monkeypatch, tmp_path, capsys, request):
         live=LIVE,
         harness: str = "claude",
         provider: str = run.DATABRICKS,
+        target: str = "prod",
+        ug_headers: str = "",
+        staging_secrets: bool = True,
+        version: str = "2.1.358",
     ):
         binaries = tmp_path / f"bin-{mode}"
         binaries.mkdir()
-        for name in ("ug", "claude", "codex"):
+        for name in ("ug", "claude", "codex", "pi"):
             path = binaries / name
-            path.write_text(STUB.format(python=sys.executable, workspace=WORKSPACE, token=TOKEN))
+            path.write_text(
+                STUB.format(
+                    python=sys.executable, workspace=WORKSPACE, token=TOKEN, version=version
+                )
+            )
             path.chmod(0o755)
         event = tmp_path / "event.json"
-        event.write_text(json.dumps({"inputs": {"models": models, "request_id": "req-1"}}))
+        inputs = {"models": models, "request_id": "req-1", "ug_headers": ug_headers}
+        event.write_text(json.dumps({"inputs": inputs}))
         monkeypatch.setenv("PATH", f"{binaries}{os.pathsep}{os.environ['PATH']}")
         agent_version.cache_clear()  # An earlier test may have read another stub's version.
         monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
         monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
         monkeypatch.setenv("UCODE_TEST_WORKSPACE", WORKSPACE)
         monkeypatch.setenv("DATABRICKS_BEARER", TOKEN)
+        if target == "staging":
+            # The workflow gives a staging run only the staging credentials.
+            monkeypatch.delenv("UCODE_TEST_WORKSPACE")
+            monkeypatch.delenv("DATABRICKS_BEARER")
+            if staging_secrets:
+                monkeypatch.setenv("STAGING_TEST_WORKSPACE", STAGING_WORKSPACE)
+                monkeypatch.setenv("DATABRICKS_CLIENT_ID", CLIENT_ID)
+                monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", CLIENT_SECRET)
+            monkeypatch.setattr(run.Gateway, "mint", lambda self: TOKEN)
         monkeypatch.setattr(run.time, "sleep", waits.append)
         monkeypatch.setattr(
             run.Gateway,
@@ -120,7 +148,7 @@ def launch(monkeypatch, tmp_path, capsys, request):
         monkeypatch.setattr(run, "list_live_models", lambda workspace, token: list(live))
         output = tmp_path / "out"
         argv = ["--harness", harness, "--output", str(output), "--jobs", "1"]
-        code = run.main([*argv, "--provider", provider])
+        code = run.main([*argv, "--provider", provider, "--target", target])
         files = list(output.glob("*.json"))
         results = [path for path in files if not path.name.endswith("-summary.json")]
         rows = json.loads(results[0].read_text()) if results else []
@@ -307,6 +335,106 @@ def test_the_excerpt_is_the_agents_error_message(event):
 
     assert run.excerpt(output, ERRORS) == "API Error: 400 bad field"
     assert run.classify(1, output, ERRORS) == "rejection"
+
+
+@pytest.mark.parametrize(
+    ("harness", "final"),
+    [
+        (
+            "codex",
+            {
+                "type": "turn.failed",
+                "error": {
+                    "message": "We’re currently experiencing high demand, which may cause "
+                    "temporary errors."
+                },
+            },
+        ),
+        (
+            "codex",
+            {
+                "type": "error",
+                "message": "Selected model is at capacity. Please try a different model.",
+            },
+        ),
+        (
+            "claude",
+            {
+                "type": "result",
+                "is_error": True,
+                "result": 'API Error: {"type":"error","error":{"type":"overloaded_error",'
+                '"message":"Overloaded"}}',
+            },
+        ),
+        ("copilot", {"type": "session.error", "data": {"message": "Overloaded"}}),
+        ("opencode", {"type": "error", "error": {"data": {"message": "Overloaded"}}}),
+        ("kilo", {"type": "error", "error": {"data": {"message": "Overloaded"}}}),
+        (
+            "pi",
+            {
+                "type": "message_end",
+                "message": {
+                    "role": "assistant",
+                    "stopReason": "error",
+                    "errorMessage": "The model is overloaded. Please try again later.",
+                },
+            },
+        ),
+        (
+            "antigravity",
+            {"status": "ERROR", "error": "The model is overloaded. Please try again later."},
+        ),
+    ],
+)
+def test_an_overloaded_model_is_a_server_error_whatever_else_failed(harness, final):
+    # An MCP server's sign-in failure earlier in the output carries its own 4xx; the agent's
+    # final error, the one it gave up on, decides.
+    output = "\n".join(
+        [
+            "ERROR rmcp::transport::worker: worker quit with fatal: HTTP 401 Unauthorized",
+            'WARN codex_mcp_startup: MCP server unavailable reason="authentication required"',
+            json.dumps(
+                {
+                    "type": "error",
+                    "message": "Reconnecting... 1/5 (We’re currently experiencing high demand, "
+                    "which may cause temporary errors.)",
+                }
+            ),
+            json.dumps(final),
+        ]
+    )
+
+    assert run.classify(1, output, SPECS[harness]["errors"]) == "server error"
+
+
+def test_an_overloaded_retry_before_a_real_rejection_is_still_a_rejection():
+    retry = {
+        "type": "error",
+        "message": "Reconnecting... 1/5 (We’re currently experiencing high demand)",
+    }
+    final = {
+        "type": "turn.failed",
+        "error": {"message": "BAD_REQUEST: The responses API is not enabled"},
+    }
+    output = f"{json.dumps(retry)}\n{json.dumps(final)}"
+
+    assert run.classify(1, output, SPECS["codex"]["errors"]) == "rejection"
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        # The runner puts stderr first, so a plain error there comes before stdout's events.
+        "ERROR: HTTP 400 BAD_REQUEST: The responses API is not enabled\n"
+        + json.dumps(
+            {"type": "error", "message": "Reconnecting... 1/5 (experiencing high demand)"}
+        ),
+        json.dumps({"type": "error", "message": "Reconnecting... 1/5 (experiencing high demand)"})
+        + "\nERROR: HTTP 400 BAD_REQUEST: The responses API is not enabled",
+    ],
+)
+def test_a_retry_for_high_demand_is_not_the_error_the_agent_ended_on(output):
+    assert run.classify(1, output, SPECS["codex"]["errors"]) == "rejection"
 
 
 def test_a_warning_about_another_budget_does_not_hide_the_real_error():
@@ -612,6 +740,7 @@ OFFER_REFUSALS = {
     "kilo": "ERROR Kilo model 'system.ai.gpt-6-1-sol' is not\n configured. Choose another.",
     "antigravity": "ERROR Antigravity model\n'system.ai.gpt-6-1-sol' is not configured. Available: x",
     "copilot": "ERROR Model 'system.ai.gpt-6-1-sol' isn't\navailable in ug copilot. Available models:",
+    "pi": "ERROR Pi model 'system.ai.gpt-6-1-sol' is not\nconfigured: it isn't a chat model. Run",
 }
 
 
@@ -645,6 +774,163 @@ def launch_result(
         run.Gateway, "request", lambda self, path, body=None: gateway_reply if body else login_reply
     )
     return stub_runner(tmp_path, harness).case("gpt-6-1-sol"), launches
+
+
+REAL_MANAGED_MODELS = run.managed_models
+
+
+@pytest.fixture(autouse=True)
+def no_managed_config(monkeypatch):
+    """Most workspaces here have no managed coding-agent config, and none is read over the network."""
+    monkeypatch.setattr(run, "managed_models", lambda workspace, token, harness: None)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR Your workspace's managed config doesn't enable OpenCode. Enabled: Claude Code,\n"
+        "Codex. Run `ug agents add opencode` to use it self-managed.",
+    ],
+)
+def test_a_launch_the_managed_config_stops_is_not_run_and_not_retried(monkeypatch, tmp_path, error):
+    row, launches = launch_result(monkeypatch, tmp_path, "opencode", (1, "", error))
+
+    assert row["status"] == "NOT RUN"
+    assert row["reason"] == "prompt: not tested, the workspace's managed config doesn't allow it."
+    assert [(t["outcome"], t["kind"]) for t in row["tries"]["prompt"]] == [
+        ("untested", "managed config")
+    ]
+    assert len(launches) == 1
+    assert run.untestable(row)
+
+
+def test_a_launch_ug_cannot_list_the_managed_sources_for_is_not_run_and_not_the_admins_choice(
+    monkeypatch, tmp_path
+):
+    error = (
+        "! Could not expand managed model source main.team.service.* (HTTP 503);\n"
+        "check service access and compatible models, then retry.\nERROR Could not expand managed\n"
+        "model sources (main.team.service.*); refusing to fall back to workspace discovery."
+    )
+    row, launches = launch_result(monkeypatch, tmp_path, "opencode", (1, "", error))
+
+    assert row["status"] == "NOT RUN"
+    assert (
+        row["reason"] == "prompt: not tested, ug couldn't list the managed config's model sources."
+    )
+    assert {(t["outcome"], t["kind"]) for t in row["tries"]["prompt"]} == {
+        ("untested", "managed listing")
+    }
+    assert len(launches) == run.ATTEMPTS
+    assert run.untestable(row)
+
+
+def test_a_setup_ug_cannot_list_the_managed_sources_for_is_not_run(monkeypatch, tmp_path):
+    def command(argv, *_args):
+        if argv[1] == "configure":
+            return (
+                1,
+                "",
+                (
+                    "ERROR None of the coding agents enabled by your workspace configuration are "
+                    "available on this workspace. Claude Code: Could not expand managed model "
+                    "sources (main.team.service.*: HTTP 403 Forbidden). Check service access and "
+                    "compatible models, then retry."
+                ),
+            )
+        raise AssertionError("the agent was launched")
+
+    monkeypatch.setattr(run, "run_command", command)
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: (200, "{}"))
+    row = stub_runner(tmp_path, "claude").case("gpt-6-1-sol")
+
+    assert row["status"] == "NOT RUN"
+    assert {t["kind"] for t in row["tries"]["prompt"]} == {"managed listing"}
+
+
+def test_a_warning_about_one_managed_source_does_not_hide_a_real_failure(monkeypatch, tmp_path):
+    error = (
+        "! Could not expand managed model source main.team.service.*; using the list from the last "
+        'configure.\nError: 400 {"message": "bad field"}'
+    )
+    row, launches = launch_result(monkeypatch, tmp_path, "opencode", (1, "", error))
+
+    assert row["status"] == "FAIL"
+    assert len(launches) == run.ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(RuntimeError("network error"), id="raises"),
+        pytest.param(FetchedManagedConfig(None, None), id="no config"),
+        pytest.param(FetchedManagedConfig(None, "HTTP 503"), id="failed read"),
+        pytest.param(
+            FetchedManagedConfig({"enabled_agents": {"copilot": {}}}, None), id="no model list"
+        ),
+    ],
+)
+def test_a_refusal_stays_not_supported_unless_the_managed_config_lists_other_models(
+    monkeypatch, tmp_path, read
+):
+    def get_managed_config(workspace, token):
+        if isinstance(read, Exception):
+            raise read
+        return read
+
+    monkeypatch.setattr(run, "managed_models", REAL_MANAGED_MODELS)
+    monkeypatch.setattr(managed_config, "get_managed_config", get_managed_config)
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, "", OFFER_REFUSALS["copilot"]))
+
+    assert row["status"] == "NOT SUPPORTED"
+
+
+def test_a_model_left_out_of_the_managed_list_is_found_as_ug_reads_the_config(
+    monkeypatch, tmp_path
+):
+    manifest = {
+        "enabled_agents": {
+            "copilot": {"model_config": {"sources": ["system.ai.claude-sonnet-5-5"]}}
+        }
+    }
+    monkeypatch.setattr(run, "managed_models", REAL_MANAGED_MODELS)
+    monkeypatch.setattr(
+        managed_config,
+        "get_managed_config",
+        lambda workspace, token: FetchedManagedConfig(manifest, None),
+    )
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, "", OFFER_REFUSALS["copilot"]))
+
+    assert row["status"] == "NOT RUN"
+    assert [t["kind"] for t in row["tries"]["prompt"]] == ["managed config"]
+
+
+@pytest.mark.parametrize(
+    ("allowed", "status", "kind"),
+    [
+        (["system.ai.claude-sonnet-5-5", "main.team.service.*"], "NOT RUN", "managed config"),
+        (["system.ai.gpt-6-1-sol"], "NOT SUPPORTED", "not offered"),
+        (["system.ai.*"], "NOT SUPPORTED", "not offered"),
+        (None, "NOT SUPPORTED", "not offered"),
+    ],
+)
+def test_a_refusal_is_not_run_only_when_the_managed_config_left_the_model_out(
+    monkeypatch, tmp_path, allowed, status, kind
+):
+    read = []
+
+    def models(workspace, token, harness):
+        read.append(harness)
+        return allowed
+
+    monkeypatch.setattr(run, "managed_models", models)
+    refusal = OFFER_REFUSALS["copilot"]
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, "", refusal))
+
+    assert row["status"] == status
+    assert [t["kind"] for t in row["tries"]["prompt"]] == [kind]
+    assert read == ["copilot"]
 
 
 @pytest.mark.parametrize("harness", OFFER_REFUSALS)
@@ -1037,10 +1323,385 @@ def test_npm_agents_pass_the_requested_version_on(harness):
     assert "      version: ${{ inputs.version }}\n" in workflow
 
 
+@posix_only
+def test_a_prod_run_is_unchanged(launch, tmp_path):
+    code, [row], _, _ = launch("works")
+
+    assert code == 0
+    assert "target" not in row and "ug_headers" not in row
+    assert "target" not in json.loads((tmp_path / "out/claude-summary.json").read_text())
+
+
+@posix_only
+def test_a_staging_run_says_so(launch, tmp_path):
+    code, [row], public, binaries = launch("works", target="staging")
+
+    assert code == 0
+    assert row["target"] == "staging" and "ug_headers" not in row
+    summary = json.loads((tmp_path / "out/claude-staging-summary.json").read_text())
+    assert summary["target"] == "staging"
+    env = json.loads((binaries / "env.json").read_text())
+    assert "UG_HEADERS" not in env
+    assert "my-staging-workspace" not in public
+
+
+@posix_only
+def test_a_staging_run_without_its_secrets_stops_instead_of_testing_prod(launch):
+    code, rows, public, _ = launch("works", target="staging", staging_secrets=False)
+
+    assert code == 3 and rows == []
+    assert "Set the `staging` environment's STAGING_TEST_WORKSPACE, STAGING_CLIENT_ID" in public
+
+
+@posix_only
+def test_headers_go_only_to_a_harness_that_sends_them_on_model_requests(launch):
+    code, rows, public, binaries = launch("works", target="staging", ug_headers=SWAP_HEADER)
+
+    assert code == 3 and rows == []
+    assert "ug claude doesn't send UG_HEADERS on its model requests" in public
+    assert not (binaries / "env.json").exists()
+
+
+@posix_only
+def test_headers_are_refused_for_a_pi_that_would_drop_them(launch):
+    # ug only warns about a Pi too old to send them, so its requests would go to regular staging.
+    code, rows, public, binaries = launch(
+        "works", harness="pi", target="staging", ug_headers=SWAP_HEADER, version="0.80.3"
+    )
+
+    assert code == 3 and rows == []
+    assert "ug pi sends UG_HEADERS only with pi 0.80.4 or later, and this run installed 0.80.3" in (
+        " ".join(public.split())
+    )
+    assert not (binaries / "env.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("version", "refused"),
+    [("0.80.3", True), ("0.9.9", True), ("0.80.4", False), ("1.12.0", False)],
+)
+def test_ug_headers_need_the_agent_version_that_sends_them(monkeypatch, version, refused):
+    monkeypatch.setattr(run, "installed_version", lambda harness: version)
+
+    assert bool(run.ug_headers_version_error("pi")) is refused
+
+
+def test_an_agent_ug_always_sends_them_for_has_no_version_floor(monkeypatch):
+    monkeypatch.setattr(run, "installed_version", lambda harness: pytest.fail("version read"))
+
+    assert run.ug_headers_version_error("codex") == ""
+
+
+@posix_only
+def test_headers_are_refused_on_a_prod_run(launch):
+    # A routing header meant for a test deployment would otherwise go to prod with prod's login.
+    code, rows, public, binaries = launch(
+        "works", "gpt-6-1-sol", harness="codex", ug_headers=SWAP_HEADER
+    )
+
+    assert code == 3 and rows == []
+    assert "ug_headers is only for staging runs" in public
+    assert not (binaries / "env.json").exists()
+
+
+def test_ug_headers_inputs_warn_against_credentials():
+    for workflow in sorted((ROOT / ".github/workflows").glob("*-model-compatibility.yml")):
+        text = workflow.read_text(encoding="utf-8")
+        if "ug_headers:" in text:
+            assert "Staging only, and public:" in text and "never a credential" in text, (
+                workflow.name
+            )
+
+
+def test_only_harnesses_whose_agent_reads_ug_headers_take_them():
+    # A flagged harness that drops the headers sends a swap run to regular staging, which then
+    # passes as if the swap had been tested.
+    agents = ROOT / "src/ucode/agents"
+    for spec in sorted((run.HERE / "harnesses").glob("*.json")):
+        if not json.loads(spec.read_text(encoding="utf-8")).get("forwards_ug_headers"):
+            continue
+        source = (agents / f"{spec.stem}.py").read_text(encoding="utf-8")
+        siblings = re.findall(r"^from \. import (\w+)", source, re.MULTILINE)
+        sources = [source] + [
+            (agents / f"{name}.py").read_text(encoding="utf-8") for name in siblings
+        ]
+        assert any("ug_headers" in text for text in sources), spec.stem
+
+
+@posix_only
+def test_a_harness_that_sends_headers_gets_them_masked(launch, tmp_path):
+    code, [row], public, binaries = launch(
+        "works", "gpt-6-1-sol", harness="codex", target="staging", ug_headers=SWAP_HEADER
+    )
+
+    assert code == 0
+    assert row["status"] == "PASS"
+    assert row["target"] == "staging" and row["ug_headers"] is True
+    env = json.loads((binaries / "env.json").read_text())
+    assert env["UG_HEADERS"] == SWAP_HEADER
+    # Only the mask command names the value; Actions hides it everywhere after that.
+    value = SWAP_HEADER.partition(": ")[2]
+    assert public.count(value) == 1 and f"::add-mask::{value}\n" in public
+    assert "UG_HEADERS" not in os.environ
+
+
+def test_ug_headers_input_needs_a_valid_header():
+    with pytest.raises(run.SetupError, match="1 line\\(s\\) that aren't a valid"):
+        run.requested_headers("not a header")
+    assert run.requested_headers("") == {}
+
+
+def test_ug_headers_input_refuses_any_bad_line(capsys):
+    # ug would skip the bad line, so the run would go to the wrong target and still pass.
+    with pytest.raises(run.SetupError, match="1 line\\(s\\)") as error:
+        run.requested_headers("x-databricks-traffic-id: my-swap\nx-other my-value")
+    assert "my-swap" not in str(error.value) and "my-value" not in str(error.value)
+    assert "::add-mask::" not in capsys.readouterr().out
+    assert run.requested_headers("x-a: 12345678\n\nx-b: abcdefgh") == {
+        "x-a": "12345678",
+        "x-b": "abcdefgh",
+    }
+
+
+def test_ug_headers_values_too_short_to_hide_safely_are_refused(capsys):
+    # Hiding `1` everywhere would turn every 1 in the results into `<header>`.
+    with pytest.raises(run.SetupError, match="at least 8 characters"):
+        run.requested_headers("x-debug: 1")
+    # Actions can't take a mask back, so a refused value must never be masked.
+    assert "::add-mask::" not in capsys.readouterr().out
+
+
+def test_gateway_requests_carry_the_headers(monkeypatch, tmp_path):
+    sent = {}
+
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def urlopen(request, timeout):
+        sent.update({name.lower(): value for name, value in request.header_items()})
+        return Response()
+
+    monkeypatch.setattr(run.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(run.Gateway, "mint", lambda self: TOKEN)
+    headers = {"x-databricks-traffic-id": "testenv://liteswap/my-swap"}
+    gateway = run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging", headers)
+
+    assert gateway.request("/x") == (200, "{}")
+    assert sent["x-databricks-traffic-id"] == "testenv://liteswap/my-swap"
+
+    # A requested header never replaces the login or the body's content type.
+    gateway.headers = {"Authorization": "Bearer other", "content-type": "text/plain"}
+    gateway.request("/x")
+    assert sent["authorization"] == f"Bearer {TOKEN}"
+    assert sent["content-type"] == "application/json"
+    assert gateway.workspace == STAGING_WORKSPACE
+    assert run.hide_headers("routed to testenv://liteswap/my-swap", headers) == (
+        "routed to <header>"
+    )
+
+
+STAGING_ENVIRON = {
+    "STAGING_TEST_WORKSPACE": STAGING_WORKSPACE,
+    "DATABRICKS_CLIENT_ID": CLIENT_ID,
+    "DATABRICKS_CLIENT_SECRET": CLIENT_SECRET,
+}
+
+
+class TokenEndpoint:
+    """The workspace's OAuth token endpoint: hands out numbered tokens, or fails with ``status``."""
+
+    def __init__(self, monkeypatch, status: int = 200):
+        self.requests: list[urllib.request.Request] = []
+        self.status = status
+        monkeypatch.setattr(run.urllib.request, "urlopen", self.urlopen)
+
+    def urlopen(self, request, timeout):
+        self.requests.append(request)
+        if self.status != 200:
+            raise urllib.error.HTTPError(request.full_url, self.status, "no", {}, io.BytesIO(b""))
+        return io.BytesIO(json.dumps({"access_token": f"minted-{len(self.requests)}"}).encode())
+
+
+def test_a_staging_gateway_logs_in_with_client_credentials(monkeypatch, tmp_path, capsys):
+    endpoint = TokenEndpoint(monkeypatch)
+
+    gateway = run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging")
+
+    [request] = endpoint.requests
+    assert request.full_url == f"{STAGING_WORKSPACE}/oidc/v1/token"
+    assert (
+        request.get_header("Authorization")
+        == "Basic " + base64.b64encode(f"{CLIENT_ID}:{CLIENT_SECRET}".encode()).decode()
+    )
+    assert urllib.parse.parse_qs(request.data.decode()) == {
+        "grant_type": ["client_credentials"],
+        "scope": ["all-apis"],
+    }
+    assert gateway.token == "minted-1"
+    assert (tmp_path / "token").read_text() == "minted-1"
+    # Only the mask command names the token; Actions hides it everywhere after that.
+    assert capsys.readouterr().out == "::add-mask::minted-1\n"
+
+
+def test_a_staging_token_is_replaced_before_it_expires(monkeypatch, tmp_path):
+    endpoint = TokenEndpoint(monkeypatch)
+    now = [1000.0]
+    monkeypatch.setattr(run.time, "monotonic", lambda: now[0])
+    gateway = run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging")
+
+    now[0] += run.TOKEN_REFRESH_SECONDS - 1
+    gateway.refresh()
+    assert gateway.token == "minted-1" and len(endpoint.requests) == 1
+
+    now[0] += 1
+    replaced, os_replace = [], os.replace
+    monkeypatch.setattr(
+        run.os, "replace", lambda *paths: replaced.append(paths) or os_replace(*paths)
+    )
+    gateway.refresh()
+    assert gateway.token == "minted-2"
+    # Agents read the file at any time, so it's swapped in whole rather than rewritten in place.
+    assert replaced == [(tmp_path / "token.new", tmp_path / "token")]
+    assert (tmp_path / "token").read_text() == "minted-2"
+    if os.name != "nt":  # Windows reports 0o666 whatever the mode; the job runs on Linux.
+        assert (tmp_path / "token").stat().st_mode & 0o777 == 0o600
+    runner = run.Runner.__new__(run.Runner)
+    runner.gateway, runner.external, runner.public, runner.private = gateway, False, set(), set()
+    assert "minted-1" not in runner.clean("old minted-1 new minted-2")
+
+    # A failed refresh keeps the token, which is still valid for a while.
+    endpoint.status = 503
+    now[0] += run.TOKEN_REFRESH_SECONDS
+    gateway.refresh()
+    assert gateway.token == "minted-2"
+
+
+def test_every_launch_checks_the_token_first(monkeypatch, tmp_path):
+    # A case's retries can run longer than the refresh margin, so a token checked only when the
+    # case starts can expire before its last try.
+    events = []
+    stub_launches(monkeypatch, (1, "", "boom"))
+    launch = run.run_command
+    monkeypatch.setattr(
+        run, "run_command", lambda argv, *rest: events.append(argv[1]) or launch(argv, *rest)
+    )
+    monkeypatch.setattr(run.Gateway, "refresh", lambda self: events.append("refresh"))
+    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: (200, "{}"))
+
+    stub_runner(tmp_path, "codex").case("gpt-6-1-sol")
+
+    # Each try sets up its own home with `ug <harness> configure` before it launches.
+    events = [event for event in events if event != "configure"]
+    launches = [i for i, event in enumerate(events) if event != "refresh"]
+    assert len(launches) > 1
+    assert all(events[i - 1] == "refresh" for i in launches)
+
+
+def test_a_token_reply_that_isnt_an_object_is_a_login_error(monkeypatch, tmp_path):
+    # A refresh keeps the current token only on a login error; anything else would end the case.
+    monkeypatch.setattr(run.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(b"[]"))
+
+    with pytest.raises(run.SetupError, match="no access token"):
+        run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging")
+
+
+@pytest.mark.parametrize("error", [http.client.IncompleteRead(b"{"), http.client.BadStatusLine("")])
+def test_a_broken_token_reply_is_a_login_error(monkeypatch, tmp_path, error):
+    # A refresh keeps the current token only on a login error; anything else would end the run.
+    def urlopen(request, timeout):
+        raise error
+
+    monkeypatch.setattr(run.urllib.request, "urlopen", urlopen)
+
+    with pytest.raises(run.SetupError, match="login error"):
+        run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging")
+
+
+def test_a_missing_staging_secret_is_named_without_its_value(tmp_path):
+    # Telling which secret didn't arrive separates an unset secret from one the workflow dropped.
+    environ = {**STAGING_ENVIRON, "DATABRICKS_CLIENT_SECRET": ""}
+
+    with pytest.raises(run.SetupError) as error:
+        run.Gateway(environ, tmp_path / "token", "staging")
+
+    message = str(error.value)
+    assert (
+        "Set: STAGING_TEST_WORKSPACE=true, STAGING_CLIENT_ID=true, STAGING_CLIENT_SECRET=false."
+        in message
+    )
+    assert STAGING_WORKSPACE not in message and CLIENT_ID not in message
+
+
+def test_a_refused_staging_login_stops_without_naming_the_credentials(monkeypatch, tmp_path):
+    TokenEndpoint(monkeypatch, status=401)
+
+    with pytest.raises(run.SetupError, match="login error") as error:
+        run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging")
+
+    assert CLIENT_ID not in str(error.value) and CLIENT_SECRET not in str(error.value)
+
+
+def test_a_prod_gateway_ignores_client_credentials(monkeypatch, tmp_path):
+    endpoint = TokenEndpoint(monkeypatch)
+    environ = {**STAGING_ENVIRON, "UCODE_TEST_WORKSPACE": WORKSPACE, "DATABRICKS_BEARER": TOKEN}
+
+    gateway = run.Gateway(environ, tmp_path / "token")
+    gateway.refresh()
+
+    assert endpoint.requests == [] and gateway.token == TOKEN
+
+
+def test_workflows_give_each_target_only_its_own_secrets():
+    workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
+
+    for secret in ("UCODE_TEST_WORKSPACE", "DATABRICKS_BEARER"):
+        assert (
+            f"{secret}: ${{{{ inputs.target != 'staging' && secrets.{secret} || '' }}}}" in workflow
+        )
+    for name, source in (
+        ("STAGING_TEST_WORKSPACE", "secrets.STAGING_TEST_WORKSPACE"),
+        ("DATABRICKS_CLIENT_ID", "secrets.STAGING_CLIENT_ID"),
+        ("DATABRICKS_CLIENT_SECRET", "secrets.STAGING_CLIENT_SECRET"),
+    ):
+        assert f"{name}: ${{{{ inputs.target == 'staging' && {source} || '' }}}}" in workflow
+    # Actions prints variables in the logs, which anyone can read, so the workspace and client id
+    # are secrets too.
+    assert "vars." not in workflow
+    # The environment admits only protected branches, so a pull request can't read its secret.
+    assert "    environment: ${{ inputs.target == 'staging' && 'staging' || '' }}\n" in workflow
+    assert '--target "$TARGET"' in workflow
+    for harness in run.HARNESSES:
+        caller = (ROOT / f".github/workflows/{harness}-model-compatibility.yml").read_text()
+        trigger = caller.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        assert "      target:\n" in trigger, harness
+        # A harness that can't send the headers doesn't offer them, so no run can ask it to.
+        offers_headers = "      ug_headers:\n" in trigger
+        assert offers_headers == bool(SPECS[harness].get("forwards_ug_headers")), harness
+        assert "      target: ${{ inputs.target }}\n" in caller, harness
+        # A called job gets an environment secret only when its caller passes it by name.
+        passed = caller.split("\njobs:\n", 1)[1]
+        for secret in run.STAGING_SECRETS:
+            assert f"      {secret}: ${{{{ secrets.{secret} }}}}\n" in passed, harness
+            assert f"      {secret}:\n        required: false\n" in workflow
+
+
 def test_runs_of_one_harness_queue_without_cancelling_each_other():
     workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
 
-    assert "group: model-compatibility-${{ inputs.harness }}\n      queue: max\n" in workflow
+    # Staging has its own rate limits, so a staging run needn't wait behind the daily prod round.
+    assert (
+        "group: model-compatibility-${{ inputs.harness }}-${{ inputs.target || 'prod' }}\n"
+        "      queue: max\n"
+    ) in workflow
     assert "cancel-in-progress: true" not in workflow
 
 
@@ -1048,6 +1709,7 @@ def test_workflows_never_print_the_requested_models():
     # Actions prints scripts, step environments and reusable-workflow inputs.
     for path in (ROOT / ".github/workflows").glob("*model-compatibility.yml"):
         assert "inputs.models" not in path.read_text(), path.name
+        assert "inputs.ug_headers" not in path.read_text(), path.name
 
 
 def test_shared_job_installs_only_from_the_lockfile_and_internal_proxies():
@@ -1067,11 +1729,14 @@ def test_shared_job_uploads_results_even_after_a_failure():
     assert "if: ${{ !cancelled() }}" in upload
     assert (
         "name: ${{ inputs.harness }}-${{ inputs.provider != 'databricks' && 'external-' || '' }}"
-        "model-compatibility\n"
+        "${{ inputs.target == 'staging' && 'staging-' || '' }}model-compatibility\n"
     ) in upload
     assert set(re.findall(r"secrets\.(\w+)", workflow)) == {
         "UCODE_TEST_WORKSPACE",
         "DATABRICKS_BEARER",
+        "STAGING_TEST_WORKSPACE",
+        "STAGING_CLIENT_ID",
+        "STAGING_CLIENT_SECRET",
     }
 
 

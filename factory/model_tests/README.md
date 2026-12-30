@@ -13,6 +13,23 @@ its own workflow, started by hand:
   newest. Antigravity doesn't have this input, because each of its builds needs a stored checksum.
 - `provider` (Claude Code, Codex and Copilot): who serves the models. See
   [External providers](#external-providers).
+- `target`: `prod` (the default) or `staging`. A staging run uses the repo's `staging`
+  environment, which admits only protected branches: it logs in as that environment's service
+  principal (its `STAGING_TEST_WORKSPACE`, `STAGING_CLIENT_ID` and `STAGING_CLIENT_SECRET` secrets,
+  all secrets because Actions prints variables in the logs), minting a new token before each one expires. It gets none of the
+  prod credentials, and stops with a setup error when a staging one isn't set, saying which of the
+  three arrived (never their values). Each harness's workflow passes the three by name, because a
+  called workflow gets an environment secret only when its caller does. Its results go to `<harness>-[external-]staging-model-compatibility`, and each row and the summary
+  say `"target": "staging"`. A prod run's results are unchanged.
+- `ug_headers`: extra `Name: value` request headers, one per line, that ug and the agent send as
+  `UG_HEADERS`, such as a test deployment's routing header. Staging runs only; a prod run with them
+  stops with a setup error. The runner reads them from the event file and masks their values in the
+  logs, but the values are public: anyone who can read the repo can see dispatch inputs. So name only
+  a short-lived test deployment with a neutral id, set up for that run and removed after it, and
+  never a credential. Test anything that must stay private from a local run instead. Results say `"ug_headers": true`, never the values. Only
+  a harness whose file sets `forwards_ug_headers` takes them, because the others' model requests
+  would go elsewhere without them and pass for the headers' target. Only those harnesses' workflows
+  offer the input. Today they are Codex, OpenCode, Kilo, Copilot, Antigravity and Pi.
 
 Then download the results:
 
@@ -99,7 +116,17 @@ agent. That is one try of kind `not offered`, with outcome `untested`, and it is
 `seconds`, `exit_code` and, unless it passed, `kind` and `error`.
 
 - `untested`, because the cause is outside the pair: `rate limit`, `server error`, `timeout`,
-  `network`, `login`, `budget`, `install`.
+  `network`, `login`, `budget`, `install`, `managed config`, `managed listing`. An agent that gives
+  up because the model is overloaded is a `server error`, judged by the last error it printed that
+  isn't a retry, so an MCP server's earlier status doesn't count.
+- `managed config`: the workspace's managed coding-agent config stopped the launch, because it
+  doesn't enable the agent or leaves the model out of the agent's list. That tests the admin's
+  choice, not the pair, so it isn't retried. A refusal for a model the config does allow, or in a
+  workspace without one, is still `not offered`.
+- `managed listing`: ug gave up listing the models of the managed config's sources, after a
+  network, server or access error, so the launch stopped before the model was tried. It's retried
+  like any outside cause. ug's warning about one source it couldn't list isn't enough, because ug
+  goes on with the last list.
 - `fail`: `rejection` (the gateway refused the request itself) or `wrong result` (a wrong answer, an
   unfixed bug, or an agent that failed without a recognized error).
 
@@ -160,6 +187,11 @@ run the agent and read its output:
   the model's own API in `providers.json`, or `copilot` for ug's Copilot rule. The agent's workflow
   also needs the `provider` input; copy it from `codex-model-compatibility.yml`, with the
   `provider:` line under `with:`.
+- `forwards_ug_headers` (optional): `true` when ug sends `UG_HEADERS` on the agent's model requests,
+  so a run can take the `ug_headers` input. Add that input to the agent's workflow too; copy it from
+  `codex-model-compatibility.yml`. If ug sends them only from some agent version on, its agent
+  module's `UG_HEADERS_VERSION` says which, and a run with `ug_headers` and an older agent stops
+  before it tests anything.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
   launch error is judged as usual.
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex`
