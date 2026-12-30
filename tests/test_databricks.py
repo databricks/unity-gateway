@@ -1707,8 +1707,14 @@ class TestListModelProviderServices:
         ]
 
     def test_codex_excludes_services_without_responses_targets(self, monkeypatch):
+        # Bedrock's Messages target is kept only while its listing serves that model.
+        listing = {"models": [{"slug": "us.anthropic.claude-sonnet-4-6"}]}
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kwargs: (
+                (listing, None) if "/codex/v1/models" in url else (self._PAYLOAD, None)
+            ),
         )
         names, _ = db_mod.list_tool_provider_services("codex", WS, "token")
         # The gateway translates Codex's Responses for an API-key Anthropic service and for
@@ -2434,7 +2440,15 @@ class TestResolveProviderService:
                 }
             ]
         }
-        monkeypatch.setattr(db_mod, "_http_get_json", lambda *a, **kw: (payload, None))
+        # A translated-only service is offered to Codex only while its listing serves its target.
+        listing = {"models": [{"slug": "team-coding"}]}
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kw: (
+                (listing, None) if "/codex/v1/models" in url else (payload, None)
+            ),
+        )
 
         names, reason = db_mod.list_tool_provider_services("codex", WS, "token")
         service, error = db_mod.resolve_provider_service("codex", "main.test.models", WS, "token")
