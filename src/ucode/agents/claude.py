@@ -17,7 +17,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -4123,7 +4123,9 @@ def _exit_like_claude(returncode: int) -> NoReturn:
     would have, so callers see the same status."""
     if returncode < 0 and os.name != "nt":
         signum = -returncode
-        signal.signal(signum, signal.SIG_DFL)
+        # SIGKILL and SIGSTOP can't be reset, and end or stop ug as they did Claude anyway.
+        with suppress(OSError, ValueError):
+            signal.signal(signum, signal.SIG_DFL)
         os.kill(os.getpid(), signum)
         returncode = 128 + signum  # a signal that doesn't end a process by default
     raise SystemExit(returncode)

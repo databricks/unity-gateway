@@ -1,6 +1,13 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
-import { headerLines, preserveGptCacheBoundary, register } from '../hooks/register.ts';
+import {
+  ALWAYS_RESERVED_HEADERS,
+  headerLines,
+  preserveGptCacheBoundary,
+  register,
+} from '../hooks/register.ts';
+// Written by the Python test that runs this file, from the names ug reserves.
+import { ugReservedHeaders } from './ug-reserved-headers.ts';
 
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
@@ -31,9 +38,9 @@ test('session start adds the launch headers after the managed ones', async ($, o
 test('session start skips the headers a ug launch reserves', async ($, on) => {
   const env = setup(on, {
     ANTHROPIC_CUSTOM_HEADERS: 'X-Team: eng',
-    UG_HEADERS: 'Authorization: Bearer other\nDatabricks-Model-Provider-Service: x\nX-New: 1',
-    // Not built in, so only the parsed list drops it.
-    UG_CLAUDE_RESERVED_HEADERS: ' Databricks-Model-Provider-Service ,',
+    UG_HEADERS: 'Authorization: Bearer other\nX-Later-Reserved: x\nX-New: 1',
+    // Not built in, as with a name a newer ug reserves, so only the parsed list drops it.
+    UG_CLAUDE_RESERVED_HEADERS: ' X-Later-Reserved ,',
   });
 
   await $.session.start(start);
@@ -41,15 +48,25 @@ test('session start skips the headers a ug launch reserves', async ($, on) => {
   expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('X-Team: eng\nX-New: 1');
 });
 
-test('session start skips credential headers when no reserved list is set', async ($, on) => {
+test('session start skips the headers ug reserves when no reserved list is set', async ($, on) => {
   const env = setup(on, {
     ANTHROPIC_CUSTOM_HEADERS: 'X-Team: eng',
-    UG_HEADERS: 'Authorization: Bearer other\nX-API-Key: k\nContent-Type: text/plain\nX-New: 1',
+    UG_HEADERS: [
+      'Authorization: Bearer other',
+      'X-API-Key: k',
+      'Content-Type: text/plain',
+      'X-Databricks-Workspace-Id: 1',
+      'X-New: 1',
+    ].join('\n'),
   });
 
   await $.session.start(start);
 
   expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('X-Team: eng\nX-New: 1');
+});
+
+test('the built-in reservations are the headers ug reserves', () => {
+  expect([...ALWAYS_RESERVED_HEADERS].sort()).toEqual(ugReservedHeaders);
 });
 
 test('a header already sent keeps its value, and reapplying changes nothing', () => {

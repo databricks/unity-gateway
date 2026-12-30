@@ -2,11 +2,9 @@
 
 import copy
 import json
-import re
 import shutil
 import subprocess
 from contextlib import nullcontext
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -528,18 +526,6 @@ def test_launch_lists_reserved_headers_for_the_mod_and_names_the_dropped_ones(
         assert len(warnings) == 1
         assert "authorization, content-type" in warnings[0]
         assert "X-Team" not in warnings[0] and "secret-value" not in warnings[0]
-
-
-def test_the_mods_built_in_reservations_are_ones_ug_reserves():
-    # The mod refuses these even when an older ug launches it without the reserved list.
-    source = (Path(claude.__file__).with_name("claude_header_mod") / "register.ts").read_text(
-        encoding="utf-8"
-    )
-    block = re.search(r"ALWAYS_RESERVED_HEADERS[^=]*=\s*\[([^\]]*)\]", source)
-    assert block, "ALWAYS_RESERVED_HEADERS is no longer a literal list; update this check"
-    built_in = set(re.findall(r"""['"`]([^'"`]+)['"`]""", block.group(1)))
-    # The lower bound fails a reformat this parse misses instead of passing on an empty set.
-    assert {"authorization", "x-api-key"} <= built_in <= claude._LAUNCH_RESERVED_HEADERS
 
 
 def test_launch_without_reserved_headers_drops_nothing_and_says_nothing(monkeypatch):

@@ -6848,12 +6848,15 @@ class TestLaunchUgHeaders:
         assert result.stdout.strip() == str(with_terminal)
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX signal deaths")
-    def test_ug_dies_of_the_signal_that_ended_claude(self):
-        child = "from ucode.agents import claude\nclaude._exit_like_claude(-15)\n"
+    @pytest.mark.parametrize("signum", ["SIGTERM", "SIGKILL"])
+    def test_ug_dies_of_the_signal_that_ended_claude(self, signum):
+        # SIGKILL, as from the OOM killer, can't have its handler reset.
+        number = int(getattr(signal, signum))
+        child = f"from ucode.agents import claude\nclaude._exit_like_claude(-{number})\n"
 
         result = subprocess.run([sys.executable, "-c", child], timeout=60, check=False)
 
-        assert result.returncode == -signal.SIGTERM
+        assert result.returncode == -number
 
     def test_ug_exits_with_claudes_status(self):
         with pytest.raises(SystemExit) as exit_info:

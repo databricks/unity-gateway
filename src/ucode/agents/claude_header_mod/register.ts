@@ -9,11 +9,16 @@ import { isRoutingEnabled, readControls } from './routing-state.ts';
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
-// Credential and body headers a launch never sets, even when started without a current ug.
+// Headers a launch never sets, even when started without ug's reserved list: the credential, the
+// body type, the Model Provider Service or parent schema and the workspace selection.
 export const ALWAYS_RESERVED_HEADERS: readonly string[] = [
   'authorization',
   'x-api-key',
   'content-type',
+  'databricks-model-provider-service',
+  'databricks-model-service-parent-schema',
+  'x-databricks-org-id',
+  'x-databricks-workspace-id',
 ];
 
 // `Name: value` with an HTTP token name, a non-empty value, and no control characters but tab.
