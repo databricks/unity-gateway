@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from typing import Any
 
 from ucode.constants import UG_HEADERS_ENV_VAR
 
@@ -80,3 +81,30 @@ def ug_headers(value: str | None = None) -> dict[str, str]:
         if parsed:
             headers[parsed[0].casefold()] = parsed
     return dict(headers.values())
+
+
+def launch_headers_adder(
+    reserved: Collection[str],
+    request_headers_adder: Callable[[Any, bytes | None], Mapping[str, str]] | None = None,
+) -> Callable[[Any, bytes | None], Mapping[str, str]] | None:
+    """A local gateway proxy's per-request header hook: ``request_headers_adder``'s headers plus
+    this launch's ``ug --header`` / ``UG_HEADERS``; None when there are none of either.
+
+    The proxy replaces a request's header with an added one of the same name, so a launch header
+    is added only when the request doesn't carry that name, and never over ``reserved`` (header
+    names ug or an admin sets) or ``request_headers_adder``'s headers. ``UG_HEADERS`` is read now:
+    the proxy's threads don't see this launch's ``--header`` value."""
+    taken = {name.casefold() for name in reserved}
+    launch = {name: value for name, value in ug_headers().items() if name.casefold() not in taken}
+    if not launch:
+        return request_headers_adder
+
+    def headers(request_headers: Any, body: bytes | None) -> Mapping[str, str]:
+        per_call = request_headers_adder(request_headers, body) if request_headers_adder else {}
+        present = {name.casefold() for name in (*request_headers.keys(), *per_call)}
+        return {
+            **{name: value for name, value in launch.items() if name.casefold() not in present},
+            **per_call,
+        }
+
+    return headers

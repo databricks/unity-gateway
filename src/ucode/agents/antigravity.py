@@ -58,7 +58,7 @@ from ucode.databricks import ModelServiceEntry, bare_model_name, is_agent_model
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import get_provider_service, mark_tool_managed, save_state, set_provider_service
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
-from ucode.ug_headers import ug_headers
+from ucode.ug_headers import launch_headers_adder
 
 from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
 from .request_tags import request_tags_header_value
@@ -518,20 +518,10 @@ def proxy_headers(provider: str | None) -> dict[str, str]:
 
 def ug_headers_adder(
     added_headers: Mapping[str, str],
-) -> Callable[[Message, bytes | None], dict[str, str]] | None:
-    """The proxy's per-request hook for this launch's ``ug --header`` / ``UG_HEADERS``: each one
-    is sent only when neither Antigravity's request nor the proxy already sets that header."""
-    # Read now: the proxy's threads don't see this launch's `--header` value.
-    taken = {name.casefold() for name in added_headers} | _UNSENDABLE_UG_HEADERS
-    extra = {name: value for name, value in ug_headers().items() if name.casefold() not in taken}
-    if not extra:
-        return None
-
-    def add(request_headers: Message, _body: bytes | None) -> dict[str, str]:
-        # `in` on a Message ignores case.
-        return {name: value for name, value in extra.items() if name not in request_headers}
-
-    return add
+) -> Callable[[Message, bytes | None], Mapping[str, str]] | None:
+    """The proxy's per-request hook for this launch's ``ug --header`` / ``UG_HEADERS``, never over
+    Antigravity's request, ``added_headers`` or the credential; None without them."""
+    return launch_headers_adder(_UNSENDABLE_UG_HEADERS | set(added_headers))
 
 
 def build_runtime_env(
