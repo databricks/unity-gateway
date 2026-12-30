@@ -2090,6 +2090,49 @@ class TestListGatewayProviderApiTypes:
         assert len(failures) == 1
         assert failures[0]["continued_with_fallback"] is True
 
+    def test_a_slow_gateway_gets_one_short_try_per_service(self, monkeypatch):
+        timeouts: list = []
+
+        def fake_urlopen(request, timeout=None):
+            timeouts.append(timeout)
+            raise TestHttpGetJsonRetries._http_error(503, "Service Unavailable")
+
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
+        monkeypatch.setattr(db_mod.time, "sleep", lambda delay: None)
+
+        first = db_mod.list_gateway_provider_api_types(WS, "tok", "main.s.openai")
+        again = db_mod.list_gateway_provider_api_types(WS, "tok", "main.s.openai")
+
+        assert first == again
+        assert first[1] is not None
+        assert len(timeouts) == 1
+        assert timeouts[0] <= 5
+
+    def test_the_antigravity_picker_stops_asking_once_the_gateway_listing_fails(self, monkeypatch):
+        hidden = [
+            {
+                "name": f"main.s.openai_{i}",
+                "provider_type": "openai",
+                "targets": ["gpt-5.6-luna"],
+                "target_api_types": {"gpt-5.6-luna": ("openai/v1/responses",)},
+            }
+            for i in range(3)
+        ]
+        monkeypatch.setattr(
+            db_mod, "list_model_provider_services", lambda ws, tok, **kw: (hidden, None)
+        )
+        calls: list = []
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kwargs: calls.append(kwargs["headers"]) or (None, "HTTP 503"),
+        )
+
+        choices, reason = db_mod.tool_provider_service_choices("antigravity", WS, "tok")
+
+        assert (choices, reason) == ([], None)
+        assert len(calls) == 1
+
     @pytest.mark.parametrize(
         ("listed", "offered"),
         [

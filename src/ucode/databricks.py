@@ -2818,6 +2818,9 @@ _GATEWAY_MODELS_PATH = "/ai-gateway/v1/models"
 # Match the probe's UC budget because it may wait on discovery's gateway request.
 _GATEWAY_MODELS_TIMEOUT = 10
 _GATEWAY_MODELS_MAX_RETRIES = 2
+# A provider service's listing only refines its declared APIs, so a slow gateway gets one short try
+# rather than holding up the picker or the launch.
+_GATEWAY_PROVIDER_LISTING_TIMEOUT = 5
 # Recorded with `continued_with_fallback` when the gateway listing replaces a refused UC listing.
 # It categorizes as `operation_failed`, not the UC failure's `http_403`, so it isn't de-duplicated
 # into that failure.
@@ -3031,6 +3034,11 @@ _GATEWAY_MODEL_LISTING_IN_FLIGHT: dict[tuple[str, str], _GatewayModelListingFlig
 # Credentials already warned that models came from the gateway listing. Discovery and the
 # configure probe can each take the fallback, in either order, and the user should hear it once.
 _GATEWAY_LISTING_WARNED: set[tuple[str, str]] = set()
+# A launch resolves its provider service more than once; failures are kept too, so a down gateway
+# costs one timeout per service.
+_GATEWAY_PROVIDER_API_TYPES_CACHE: dict[
+    tuple[str, str, str], tuple[dict[str, tuple[str, ...]], str | None]
+] = {}
 
 
 def cached_model_service_entries(workspace: str, token: str) -> list[ModelServiceEntry] | None:
@@ -3051,6 +3059,7 @@ def clear_model_services_cache() -> None:
     with _GATEWAY_MODEL_LISTING_LOCK:
         _GATEWAY_MODEL_LISTING_CACHE.clear()
         _GATEWAY_LISTING_WARNED.clear()
+    _GATEWAY_PROVIDER_API_TYPES_CACHE.clear()
     _RELAY_BACKED_MODEL_SERVICES_CACHE.clear()
     _RELAY_LOOKUP_FAILED_AT.clear()
     _CODEX_RELAY_LOOKUP_CACHE.clear()
@@ -3341,6 +3350,17 @@ def list_gateway_provider_api_types(
     translates a model to, not only the ones the service declares, so a model listed on Chat
     Completions is served there even when the service declares no Chat API for it.
     """
+    key = (workspace, token, service_name)
+    if (cached := _GATEWAY_PROVIDER_API_TYPES_CACHE.get(key)) is not None:
+        return dict(cached[0]), cached[1]
+    types, reason = _fetch_gateway_provider_api_types(workspace, token, service_name)
+    _GATEWAY_PROVIDER_API_TYPES_CACHE[key] = (types, reason)
+    return dict(types), reason
+
+
+def _fetch_gateway_provider_api_types(
+    workspace: str, token: str, service_name: str
+) -> tuple[dict[str, tuple[str, ...]], str | None]:
     url = f"{workspace_origin(workspace)}{_GATEWAY_MODELS_PATH}"
     # Detached so the listing's status doesn't relabel the caller's measurement, which carries on
     # with the declared APIs when it fails.
@@ -3349,8 +3369,8 @@ def list_gateway_provider_api_types(
             payload, reason = _http_get_json(
                 url,
                 token,
-                timeout=_GATEWAY_MODELS_TIMEOUT,
-                max_retries=_GATEWAY_MODELS_MAX_RETRIES,
+                timeout=_GATEWAY_PROVIDER_LISTING_TIMEOUT,
+                max_retries=0,
                 headers={MODEL_PROVIDER_SERVICE_HEADER: service_name},
             )
         if payload is None:
@@ -4636,15 +4656,17 @@ def tool_provider_service_choices(
     services, reason = list_model_provider_services(workspace, token)
     if reason is not None:
         return [], reason
-    choices = [
-        (s["name"], provider_service_label(s))
-        for s in services
-        if service_usable_for_tool(tool, s)
-        or (
-            _reads_gateway_listing(tool, s)
-            and service_usable_for_tool(tool, with_gateway_api_types(s, workspace, token))
-        )
-    ]
+    choices: list[tuple[str, str]] = []
+    gateway_down = False
+    for s in services:
+        usable = service_usable_for_tool(tool, s)
+        # After one failed listing the rest would likely fail too, each costing a timeout.
+        if not usable and not gateway_down and _reads_gateway_listing(tool, s):
+            enriched, listing_reason = with_gateway_api_types(s, workspace, token)
+            gateway_down = listing_reason is not None
+            usable = service_usable_for_tool(tool, enriched)
+        if usable:
+            choices.append((s["name"], provider_service_label(s)))
     return choices, None
 
 
@@ -4737,13 +4759,13 @@ def _reads_gateway_listing(tool: str, service: dict) -> bool:
     )
 
 
-def with_gateway_api_types(service: dict, workspace: str, token: str) -> dict:
-    """``service`` with the gateway listing's API types per target; a failed listing leaves the
-    declared APIs alone."""
+def with_gateway_api_types(service: dict, workspace: str, token: str) -> tuple[dict, str | None]:
+    """``service`` with the gateway listing's API types per target, and why listing failed; a
+    failed listing leaves the declared APIs alone."""
     gateway_types, reason = list_gateway_provider_api_types(workspace, token, service["name"])
     if reason is not None:
         _debug("gateway models", f"provider service listing failed: {reason}")
-    return {**service, GATEWAY_TARGET_API_TYPES: gateway_types}
+    return {**service, GATEWAY_TARGET_API_TYPES: gateway_types}, reason
 
 
 def service_usable_for_tool(tool: str, service: dict) -> bool:
@@ -4782,7 +4804,7 @@ def resolve_provider_service(
             detail = f" ({get_reason})" if get_reason and "404" not in get_reason else ""
             return None, f"Model provider service '{service_name}' was not found.{detail}{suffix}"
     if _reads_gateway_listing(tool, match):
-        match = with_gateway_api_types(match, workspace, token)
+        match, _ = with_gateway_api_types(match, workspace, token)
     unusable = _provider_service_unusable_reason(tool, match, service_name)
     if unusable is not None:
         return None, unusable
