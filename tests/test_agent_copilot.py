@@ -1046,6 +1046,27 @@ class TestClassifyProviderModel:
             "gpt-5.2-chat", ["openai/v1/chat/completions"], provider_type="azure_openai"
         ) == ("responses", None)
 
+    def test_a_gemini_enterprise_target_uses_chat_completions_by_its_declared_api(self):
+        gemini = ["gemini/v1/generateContent", "gemini/v1/streamGenerateContent"]
+
+        for model in ("gemini-2.5-flash", "my-tuned-model"):
+            assert copilot.classify_model(model, gemini, provider_type="gemini_enterprise") == (
+                "completions",
+                None,
+            )
+        assert copilot.classify_model("gemini-2.5-flash", provider_type="gemini_enterprise") == (
+            "completions",
+            None,
+        )
+
+    def test_a_gemini_enterprise_target_without_the_gemini_api_is_excluded(self):
+        wire, why = copilot.classify_model(
+            "claude-sonnet-4-6", ["anthropic/v1/messages"], provider_type="gemini_enterprise"
+        )
+
+        assert wire is None
+        assert "anthropic/v1/messages" in why
+
     @pytest.mark.parametrize(
         ("model", "provider_type", "reason"),
         [
@@ -1240,6 +1261,24 @@ class TestProviderCatalog:
 
         with pytest.raises(RuntimeError, match=r"text-embedding-3-large \(it isn't a chat model"):
             copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+
+    def test_a_gemini_enterprise_service_offers_its_gemini_api_targets(self, monkeypatch):
+        gemini = ("gemini/v1/generateContent",)
+        _stub_provider_service(
+            monkeypatch,
+            {
+                "provider_type": "gemini_enterprise",
+                "targets": ["gemini-2.5-flash", "claude-sonnet-4-6"],
+                "target_api_types": {
+                    "gemini-2.5-flash": gemini,
+                    "claude-sonnet-4-6": ("anthropic/v1/messages",),
+                },
+            },
+        )
+
+        models = copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+
+        assert [(m.id, m.wire) for m in models] == [("gemini-2.5-flash", "completions")]
 
     @pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
     def test_a_bedrock_service_offers_its_gpt_and_open_models(self, monkeypatch, provider_type):
