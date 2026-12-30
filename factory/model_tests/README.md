@@ -139,6 +139,7 @@ ends on counts: one the agent retried past doesn't.
   a failure of the model.
 - `NOT RUN`: an outside cause, such as a rate limit, a server error, the network, a login or a
   budget, as for the other checks.
+- `NOT SUPPORTED`: ug refused to launch the model, as for the prompt check.
 
 `FAIL` and `NOT RUN` follow the same retry and mixing rules as the other checks; an answer ends the
 check at once. The row's `status` is the check's result, because the prompt check isn't run. The

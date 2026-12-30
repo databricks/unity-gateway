@@ -1231,18 +1231,16 @@ class Runner:
             row["reason"] = problem or (
                 "blocked_prompt: PASS. The turn ended with an error naming the safety block."
             )
-            # The row has no prompt check, so its status is this check's result.
-            row["status"] = row["checks"][BLOCKED_CHECK]
+            if not self.refused_by_ug_in(row, BLOCKED_CHECK, external):
+                # The row has no prompt check, so its status is this check's result.
+                row["status"] = row["checks"][BLOCKED_CHECK]
             return
         problem = self._check("prompt", QUESTION, model, row)
         if row["checks"]["prompt"] != "PASS":
             row["reason"] = problem
-            if any(one.get("kind") == NOT_OFFERED for one in row["tries"]["prompt"]):
-                row["status"] = "NOT SUPPORTED"
-                row["suspected_layer"] = "ug"
-                if external:
-                    row["api"] = None
-            elif row["checks"]["prompt"] == "FAIL":
+            if self.refused_by_ug_in(row, "prompt", external):
+                return
+            if row["checks"]["prompt"] == "FAIL":
                 if external:
                     api = row["api"] or external.api
                     first = next(one for one in row["direct_checks"] if one["api"] == api)
@@ -1276,6 +1274,16 @@ class Runner:
             problems.append(self._check(DEFERRED_TOOL, DEFERRED_TASK, model, row))
         unverified = "right_model is unverified: CI has no gateway usage records."
         row["reason"] = " ".join(filter(None, [*problems, unverified]))
+
+    def refused_by_ug_in(self, row: dict, check: str, external: External | None) -> bool:
+        """Whether ug refused to launch the model in ``check``; if so the row is NOT SUPPORTED."""
+        if not any(one.get("kind") == NOT_OFFERED for one in row["tries"][check]):
+            return False
+        row["status"] = "NOT SUPPORTED"
+        row["suspected_layer"] = "ug"
+        if external:
+            row["api"] = None
+        return True
 
     def spent_budget(self, model: str) -> bool:
         """Whether the login's budget ran out: one model can have its own, but not a second."""

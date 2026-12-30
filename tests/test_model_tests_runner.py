@@ -2595,6 +2595,16 @@ def test_a_gateway_refusal_of_a_blocked_turn_keeps_its_rejection_kind(monkeypatc
     assert len(launches) == run.ATTEMPTS
 
 
+def test_a_model_ug_refuses_is_not_supported_in_a_blocked_prompt_run(monkeypatch, tmp_path):
+    refusal = (1, "", OFFER_REFUSALS["copilot"])
+    row, launches = launch_result(monkeypatch, tmp_path, "copilot", refusal, blocked_prompt=True)
+
+    # As in a normal run: ug's refusal is the result, not an untested model.
+    assert row["status"] == "NOT SUPPORTED" and row["suspected_layer"] == "ug"
+    assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["not offered"]
+    assert len(launches) == 1
+
+
 def test_a_turn_that_runs_out_of_time_fails(monkeypatch, tmp_path):
     asked = []
     monkeypatch.setattr(run.Gateway, "login_error", lambda self: asked.append(1) or "")
