@@ -1350,6 +1350,28 @@ class TestCodexLaunch:
         assert os.environ["UG_CODEX_SMART_ROUTER_RECIPE"] == "task_v3"
         assert os.environ["UG_CODEX_REQUEST_TAGS"] == tags
 
+    def test_launch_overlay_adds_isaac_launch_tags(self, monkeypatch):
+        # A locked requirements.toml provider sends only UG_CODEX_REQUEST_TAGS, so Isaac's
+        # per-launch attribution must reach that variable.
+        monkeypatch.setenv(
+            "ISAAC_REQUEST_TAG_EXTRAS",
+            json.dumps({"isaac_launch_id": "launch-1", "source": "isaac-omni"}),
+        )
+        headers = {codex.AI_GATEWAY_REQUEST_TAGS_HEADER: '{"source": "isaac-cli"}'}
+        monkeypatch.setattr(
+            codex,
+            "render_overlay",
+            lambda *a, **k: {"model_providers": {"Databricks": {"http_headers": headers}}},
+        )
+
+        overlay = codex._render_launch_overlay(WS)
+
+        expected = {"source": "isaac-omni", "isaac_launch_id": "launch-1"}
+        assert json.loads(os.environ["UG_CODEX_REQUEST_TAGS"]) == expected
+        # An unlocked provider sends the overlay's `-c` header instead of the variable.
+        sent = overlay["model_providers"]["Databricks"]["http_headers"]
+        assert json.loads(sent[codex.AI_GATEWAY_REQUEST_TAGS_HEADER]) == expected
+
     def test_sets_oauth_token(self, tmp_path, monkeypatch):
         monkeypatch.delenv("OAUTH_TOKEN", raising=False)
         launches = self._patch(tmp_path, monkeypatch)
@@ -2126,7 +2148,9 @@ class TestCodexLaunch:
         )
         assert "Databricks-Model-Provider-Service" not in provider_arg
 
-    def test_launch_adds_ug_headers_without_writing_the_profile(self, tmp_path, monkeypatch):
+    def test_launch_keeps_ug_header_values_off_the_command_line(self, tmp_path, monkeypatch):
+        # Any local user can read a process's command line; Codex reads the value from its
+        # environment instead, which only the user can.
         launches = self._patch(tmp_path, monkeypatch)
         profile_path = tmp_path / "ucode.config.toml"
         before = profile_path.read_text(encoding="utf-8")
@@ -2134,11 +2158,13 @@ class TestCodexLaunch:
 
         codex.launch({"workspace": WS}, [], options=LaunchOptions())
 
+        assert not any("testenv://liteswap/a" in arg for arg in launches[0])
         provider_arg = next(
             arg for arg in launches[0] if arg.startswith("model_providers.Databricks=")
         )
-        assert "x-databricks-traffic-id" in provider_arg
-        assert "testenv://liteswap/a" in provider_arg
+        provider = tomlkit.parse("p = " + provider_arg.partition("=")[2])["p"]
+        variable = provider["env_http_headers"]["x-databricks-traffic-id"]
+        assert os.environ[variable] == "testenv://liteswap/a"
         assert profile_path.read_text(encoding="utf-8") == before
 
     def test_smart_routing_overlay_adds_ug_headers_keeping_existing_ones(self, monkeypatch):
@@ -2153,10 +2179,21 @@ class TestCodexLaunch:
 
         overlay = codex._render_launch_overlay(WS)
 
-        assert overlay["model_providers"]["Databricks"]["http_headers"] == {
-            "X-Team": "eng",
-            "X-New": "1",
-        }
+        provider = overlay["model_providers"]["Databricks"]
+        assert provider["http_headers"] == {"X-Team": "eng"}
+        assert list(provider["env_http_headers"]) == ["X-New"]
+        assert os.environ[provider["env_http_headers"]["X-New"]] == "1"
+
+    def test_launch_header_variables_from_a_parent_launch_are_cleared(self, monkeypatch):
+        # A launch from inside another agent's session inherits the parent's variables.
+        stale = f"{codex._LAUNCH_HEADER_ENV_PREFIX}1"
+        monkeypatch.setenv(stale, "parent")
+
+        overlay = {"model_providers": {"Databricks": {}}}
+        codex._add_launch_headers(overlay)
+
+        assert stale not in os.environ
+        assert "env_http_headers" not in overlay["model_providers"]["Databricks"]
 
     def test_managed_run_drops_ug_headers_once_with_a_warning(self, monkeypatch):
         warnings: list[str] = []
@@ -2453,6 +2490,50 @@ class TestCodexLaunch:
             ).relayed
 
     @pytest.mark.parametrize(
+        ("selected_model", "lookup_result", "expected_lookups", "expect_error"),
+        [
+            (None, databricks.RelayLookup.NOT_RELAYED, [], False),
+            ("cat.s.explicit", databricks.RelayLookup.NOT_RELAYED, ["cat.s.explicit"], False),
+            ("cat.s.explicit", databricks.RelayLookup.RELAYED, ["cat.s.explicit"], True),
+        ],
+        ids=["static-list-skipped", "explicit-not-relayed-checks-one", "explicit-relayed-raises"],
+    )
+    def test_launch_skips_static_list_relay_lookups_when_managed_auth_is_pinned(
+        self, tmp_path, monkeypatch, selected_model, lookup_result, expected_lookups, expect_error
+    ):
+        self._patch(tmp_path, monkeypatch)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+        monkeypatch.setattr(codex, "managed_settings_skipped", lambda: True)
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: tmp_path / "managed_config.toml"
+        )
+        (tmp_path / "requirements.toml").write_text('model_provider = "Databricks"')
+        looked_up: list[str] = []
+
+        def fake_lookup(_ws, _token, model, **_kwargs):
+            looked_up.append(model)
+            return lookup_result
+
+        monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", fake_lookup)
+        state = {
+            "workspace": WS,
+            "codex_default_model": "cat.s.default",
+            "codex_static_models": ["cat.s.default", "cat.s.other", "cat.s.explicit"],
+        }
+        if expect_error:
+            with pytest.raises(
+                RuntimeError, match=r"Model service cat\.s\.explicit.*model_provider"
+            ):
+                codex.use_model_service_relay(
+                    state, selected_model=selected_model, configuring=False, selected_only=False
+                )
+        else:
+            assert not codex.use_model_service_relay(
+                state, selected_model=selected_model, configuring=False, selected_only=False
+            ).relayed
+        assert looked_up == expected_lookups
+
+    @pytest.mark.parametrize(
         ("provider", "checked", "saved"),
         [
             (None, True, False),
@@ -2522,6 +2603,29 @@ class TestCodexLaunch:
         assert argv[-2:] == ["exec", "hi"]
         cache.stop.assert_called_once_with()
         server.shutdown.assert_called_once_with()
+
+    def test_nested_codex_login_probe_does_not_inherit_ug_summary_flag(self, monkeypatch):
+        import subprocess
+        import sys
+
+        flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+        marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+        monkeypatch.setenv(flag, "1")
+        monkeypatch.setenv(marker, "null")
+        seen = []
+
+        def run(argv, **_kwargs):
+            script = f"import json,os; print(json.dumps([os.environ.get({flag!r}),os.environ.get({marker!r})]))"
+            child = subprocess.run(
+                [sys.executable, "-c", script], capture_output=True, text=True, check=True
+            )
+            seen.append(json.loads(child.stdout))
+            return CompletedProcess(argv, 0, stdout="Logged in using ChatGPT", stderr="")
+
+        monkeypatch.setattr(codex.subprocess_cross_os, "run", run)
+        assert codex._has_chatgpt_login("codex")
+        assert seen == [[None, None]]
+        assert os.environ[flag] == "1" and os.environ[marker] == "null"
 
     def test_relayed_launch_logs_in_when_not_chatgpt(self, tmp_path, monkeypatch):
         self._patch(tmp_path, monkeypatch)
@@ -2783,22 +2887,41 @@ class TestCodexManagedConfig:
             codex.CODEX_MODEL_CATALOG_PATH
         )
 
-    def test_skip_env_var_leaves_the_global_build_unchanged(self, tmp_path, monkeypatch):
+    def test_skip_env_var_skips_the_global_build(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
         system_path = self._system_config_path(managed_path)
-        builds = []
+        managed_files.set_machine_wide_only(True)
         monkeypatch.setattr(
-            codex, "prepare_codex_catalog", lambda *a, **k: builds.append(a) or self.CATALOG
+            codex,
+            "prepare_codex_catalog",
+            lambda *a, **k: pytest.fail("the catalog must not be rebuilt"),
         )
         monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
-        managed_files.set_machine_wide_only(True)
 
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
-        assert len(builds) == 1
-        assert read_toml_safe(system_path)["model_catalog_json"] == str(catalog_path)
-        assert json.loads(catalog_path.read_text()) == self.CATALOG
+        # A first run names no catalog, so Codex never reads a reference to a missing file.
+        assert "model_catalog_json" not in read_toml_safe(system_path)
+        assert not catalog_path.exists()
+
+        monkeypatch.delenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR)
+        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **k: self.CATALOG)
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        system_before = system_path.read_bytes()
+        catalog_before = catalog_path.read_bytes()
+        monkeypatch.setattr(
+            codex,
+            "prepare_codex_catalog",
+            lambda *a, **k: pytest.fail("the catalog must not be rebuilt"),
+        )
+        monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        # A later run keeps the catalog an earlier run built and its reference.
+        assert system_path.read_bytes() == system_before
+        assert catalog_path.read_bytes() == catalog_before
         assert not config_path.exists()
 
     def test_skip_env_var_leaves_the_system_catalog_as_is(self, tmp_path, monkeypatch):
@@ -2858,6 +2981,99 @@ class TestCodexManagedConfig:
 
         assert "model_catalog_json" not in read_toml_safe(managed_path)
         assert read_toml_safe(system_path)["model_catalog_json"] == str(catalog_path)
+
+    def test_skip_installs_writes_config_when_the_catalog_cannot_be_built(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """--skip-installs provisions before Codex exists, so a missing binary degrades like the
+        published run: the settings files land without the list, with a warning. Any other
+        catalog failure still blocks even under the flag, so it never silently drops the list."""
+        import ucode.agents as agents_mod
+        from ucode.agents.codex_catalog import CodexNotInstalledError
+
+        config_path, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        catalog_path = self._managed_catalog(managed_path)
+        monkeypatch.setattr(
+            codex,
+            "prepare_codex_catalog",
+            lambda *a, **kw: (_ for _ in ()).throw(
+                CodexNotInstalledError(
+                    "Codex is not installed (`codex` was not found). Install Codex (or put it "
+                    "on PATH) and retry `ug configure`."
+                )
+            ),
+        )
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        # The provider settings land, user-wide and machine-wide; no file names the catalog
+        # that could not be built.
+        assert read_toml_safe(config_path)["model_provider"] == "Databricks"
+        assert read_toml_safe(managed_path)["model_provider"] == "Databricks"
+        assert "model_catalog_json" not in read_toml_safe(config_path)
+        assert not catalog_path.exists()
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Codex's static model list isn't enforced" in out
+        assert "Codex is not installed (`codex` was not found)" in out
+        assert "retry `ug configure`" in out
+
+        # Without the flag the same failure still fails the configure instead of degrading.
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", False)
+        with pytest.raises(RuntimeError, match="Codex is not installed"):
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        # A real catalog failure blocks even under the flag: the admin's list is not dropped.
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+        monkeypatch.setattr(
+            codex,
+            "prepare_codex_catalog",
+            lambda *a, **kw: (_ for _ in ()).throw(
+                RuntimeError("Could not build the Codex model catalog locally.")
+            ),
+        )
+        with pytest.raises(RuntimeError, match="Could not build the Codex model catalog"):
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+    def test_skip_installs_skips_the_relay_sign_in_and_still_writes_settings(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """--skip-installs provisions before Codex exists: the relay's `codex login` is skipped
+        with a warning while the settings files land. Without the flag the login still runs, so
+        the missing CLI fails the configure instead."""
+        import ucode.agents as agents_mod
+
+        config_path, _managed_path = self._patch(tmp_path, monkeypatch)
+        commands: list[list[str]] = []
+
+        def missing_cli(args, **kwargs):
+            commands.append(list(args))
+            raise FileNotFoundError(args[0])
+
+        monkeypatch.setattr(codex.subprocess_cross_os, "run", missing_cli)
+        monkeypatch.setattr(codex.shutil, "which", lambda _binary: None)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **k: None)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **k: None)
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+
+        codex.write_tool_config({"workspace": WS}, relayed=True)
+
+        # No `codex login status` / `codex login` attempt, and the relay settings still land.
+        assert commands == []
+        doc = read_toml_safe(config_path)
+        assert doc["model_provider"] == codex.CODEX_APP_RELAY_PROVIDER_NAME
+        assert doc["model_providers"][codex.CODEX_APP_RELAY_PROVIDER_NAME]["requires_openai_auth"]
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Skipped the ChatGPT relay sign-in: Codex is not installed" in out
+
+        # Without the flag the login runs; the missing CLI fails the configure. The error type
+        # is not the contract — the login attempt and the failure are.
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", False)
+        with pytest.raises((OSError, RuntimeError)):
+            codex.write_tool_config({"workspace": WS}, relayed=True)
+        assert ["codex", "login"] in commands
 
     def _managed_catalog(self, managed_path):
         """ug's machine-wide catalog beside the system config.toml this class reconciles."""
@@ -5066,11 +5282,11 @@ class TestWriteConfigBackup:
         self, tmp_path, monkeypatch
     ):
         self._patch(monkeypatch, tmp_path)
-        (tmp_path / "ucode.config.toml").write_text('model = "system.ai.gpt-5"\n', encoding="utf-8")
-
-        changed = codex.clear_model_preferences(
-            {"workspace": WS, "managed_configs": {"codex": {"keys": []}}}
+        (tmp_path / "ucode.config.toml").write_text(
+            'model_provider = "Databricks"\nmodel = "system.ai.gpt-5"\n', encoding="utf-8"
         )
+
+        changed = codex.clear_model_preferences({"workspace": WS})
 
         assert changed is True
         assert "model" not in read_toml_safe(tmp_path / "ucode.config.toml")

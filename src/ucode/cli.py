@@ -33,6 +33,7 @@ from ucode import custom_oauth, managed_files, metrics, tls
 from ucode.agents import (
     GEMINI_API_TOOLS,
     MODEL_LOCATION_TOOLS,
+    PROVIDER_MODELS_TOOLS,
     TOOL_ALIASES,
     TOOL_SPECS,
     LaunchOptions,
@@ -49,12 +50,16 @@ from ucode.agents import (
     normalize_tool,
     note_user_scope_over_managed_config,
     opencode_family,
+    prepare_config_reverts,
     refuse_user_scope_over_managed_files,
+    request_skip_agent_installs,
     request_vscode_code,
     request_vscode_with_copilot,
     resolve_gemini_provider_model,
     resolve_launch_model,
     resolve_provider_models,
+    resolve_provider_models_by_api,
+    skip_agent_installs,
 )
 from ucode.agents import antigravity as antigravity_agent
 from ucode.agents import claude as claude_agent
@@ -66,9 +71,14 @@ from ucode.agents import (
 from ucode.agents.args import has_explicit_model_arg
 from ucode.agents.codex import revert_legacy_shared_config
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
+from ucode.agents.provider_models import provider_model_ids
 from ucode.cloud import app as cloud_app
 from ucode.cloud_probe import probe_json as cloud_probe_json
-from ucode.codex_config import is_codex_app_server_launch, is_codex_interactive_launch
+from ucode.codex_config import (
+    is_codex_app_server_launch,
+    is_codex_exec_launch,
+    is_codex_interactive_launch,
+)
 from ucode.config_io import is_dry_run, restore_file, set_dry_run
 from ucode.constants import (
     AGENT_CLAUDE,
@@ -109,6 +119,7 @@ from ucode.databricks import (
     find_profile_name_for_workspace,
     get_databricks_token,
     install_databricks_cli,
+    is_agent_model,
     is_model_provider_feature_unavailable,
     list_anthropic_model_catalog,
     list_profile_entries,
@@ -179,6 +190,7 @@ from ucode.managed_files import (
 )
 from ucode.managed_resolve import (
     OTEL_TRACING_TOOLS,
+    PROVIDER_BUCKET_TOOLS,
     expand_managed_model_sources,
     managed_claude_family_models,
     managed_default_model,
@@ -190,6 +202,7 @@ from ucode.managed_resolve import (
     managed_supplies_models,
     managed_unity_catalog_location,
     managed_unservable_models,
+    native_config_section,
     recommended_agent,
     resolve_state,
 )
@@ -245,6 +258,7 @@ from ucode.smart_routing.claude_hooks import (
     ROUTE_VALIDATION_MOD_EVENT,
 )
 from ucode.smart_routing.session_env import (
+    adopt_hook_session,
     effective_environment,
     session_env_path,
     set_session_environment,
@@ -324,7 +338,7 @@ _DISCOVERY_CONSUMERS: dict[str, tuple[str, ...]] = {
     "claude": ("claude", "opencode", "kilo", "copilot", "pi"),
     "codex": ("codex", "opencode", "kilo", "copilot", "pi"),
     "gemini": ("gemini", "opencode", "kilo", "pi", "antigravity"),
-    "oss": ("opencode", "kilo"),
+    "oss": ("opencode", "kilo", "pi"),
 }
 
 
@@ -680,6 +694,12 @@ def _fetch_and_save_web_search_model(state: dict) -> None:
     save_state(state)
 
 
+def _listed_agent_models(workspace: str, token: str) -> list[str]:
+    """The ids from this credential's cached model listing that a coding agent can use."""
+    entries = cached_model_service_entries(workspace, token) or []
+    return [entry.id for entry in entries if is_agent_model(entry.id)]
+
+
 def configure_shared_state(
     workspace: str,
     profile: str | None = None,
@@ -768,11 +788,14 @@ def configure_shared_state(
         # managed_mcp_servers records what the source workspace delivered to user scope.
         # Keep it until reconciliation removes registrations the destination no longer wants.
         # Routing, web search and managed source expansions are likewise per workspace.
+        from ucode.agents.desktop.codex_routing import ENABLED_STATE_KEY
+
         for field in (
             GATEWAY_VERIFICATION_STATE_KEY,
             "mcp_servers",
             "mcp_clients",
             "cowork_smart_routing_enabled",
+            ENABLED_STATE_KEY,
             CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
             MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
         ):
@@ -789,11 +812,14 @@ def configure_shared_state(
         state.pop(SELF_MANAGED_AGENTS_KEY, None)
     if previous_key != key:
         dest_block = load_full_state().get("workspaces", {}).get(key, {})
-        dest_catalog = dest_block.get(copilot_agent.CATALOG_STATE_KEY)
-        if dest_catalog:
-            state[copilot_agent.CATALOG_STATE_KEY] = dest_catalog
-        else:
-            state.pop(copilot_agent.CATALOG_STATE_KEY, None)
+        for catalog_key in (
+            copilot_agent.CATALOG_STATE_KEY,
+            antigravity_agent.LISTED_MODELS_STATE_KEY,
+        ):
+            if dest_catalog := dest_block.get(catalog_key):
+                state[catalog_key] = dest_catalog
+            else:
+                state.pop(catalog_key, None)
     if profile:
         state["profile"] = profile
     else:
@@ -983,8 +1009,11 @@ def configure_shared_state(
     )
     # Codex smart routing can select OSS models such as GLM, so a Codex-only
     # configure must persist that discovered family too.
-    want_oss = fetch_all or "opencode" in tools or "kilo" in tools or "codex" in tools
+    want_oss = (
+        fetch_all or "opencode" in tools or "kilo" in tools or "codex" in tools or "pi" in tools
+    )
     want_copilot = fetch_all or "copilot" in tools
+    want_antigravity = fetch_all or "antigravity" in tools
 
     claude_reason: str | None = None
     gemini_reason: str | None = None
@@ -1036,8 +1065,9 @@ def configure_shared_state(
                     list_anthropic_model_catalog(workspace, token),
                 )
                 copilot_reason = ms_reason or claude_reason or codex_reason
+        listed_models = _listed_agent_models(workspace, token)
         opencode_models = opencode_family.discovered_models(
-            claude_models, codex_models, gemini_models, oss_models
+            claude_models, codex_models, gemini_models, oss_models, listed_models
         )
 
     if skip_model_discovery:
@@ -1059,11 +1089,21 @@ def configure_shared_state(
                 state["web_search_model"] = web_search_model
         if want_oss:
             state["oss_models"] = oss_models
+        listed = cached_model_service_entries(workspace, token) if want_antigravity else None
+        if listed is not None:
+            state[antigravity_agent.LISTED_MODELS_STATE_KEY] = (
+                antigravity_agent.listed_models_state(listed)
+            )
+        elif want_antigravity and state.get(antigravity_agent.LISTED_MODELS_STATE_KEY):
+            print_warning(
+                f"Antigravity model discovery failed ({escape(str(ms_reason))}); "
+                "using the non-Gemini models found last time."
+            )
         if want_copilot and copilot_models is not None:
             state[copilot_agent.CATALOG_STATE_KEY] = copilot_agent.catalog_state(copilot_models)
         elif want_copilot and state.get(copilot_agent.CATALOG_STATE_KEY):
             print_warning(
-                f"Copilot model discovery failed ({copilot_reason}); "
+                f"Copilot model discovery failed ({escape(str(copilot_reason))}); "
                 "using the models found last time."
             )
         if fetch_all or "opencode" in tools or "kilo" in tools:
@@ -1123,7 +1163,7 @@ def _configure_shared_workspace_states(
     return states
 
 
-_PROVIDER_TOOLS = ("claude", "codex", "gemini", AGENT_COPILOT)
+_PROVIDER_TOOLS = ("claude", "codex", "gemini", AGENT_COPILOT, *PROVIDER_MODELS_TOOLS)
 
 
 def _reject_unsupported_model_source(
@@ -1413,10 +1453,18 @@ def _setup_single_agent(
             state = resolve_state(managed, state, tool)
             if not managed_provider_service(managed, tool):
                 parent_schema = managed_unity_catalog_location(managed, tool)
-    elif apply_managed and tool == "kilo" and managed is not None:
-        # Kilo's machine-wide allow-list is written from the resolved managed state. Skipping this
-        # would hand the writer no list, and the write would withdraw the one an earlier bare
-        # configure installed.
+    elif (
+        apply_managed
+        and managed is not None
+        and (
+            tool in PROVIDER_BUCKET_TOOLS
+            or (tool in PROVIDER_MODELS_TOOLS and managed_provider_service(managed, tool))
+        )
+    ):
+        # Kilo and OpenCode's machine-wide allow-lists and provider buckets come from the resolved
+        # managed state. Skipping this would hand the writer no list, and the write would withdraw
+        # the allow-list an earlier bare configure installed. Pi takes the admin's provider service
+        # from it.
         managed, live_expansions = _expand_managed_model_sources(managed, state, tool)
         state = resolve_state(managed, state, tool)
     _reject_managed_model_source(managed, model_location=model_location, provider=provider)
@@ -1543,12 +1591,11 @@ def _maybe_select_provider_service(tool: str, state: dict) -> dict:
     (``system.ai``), a Model Provider Service, or a custom Unity Catalog model location — and
     persist (or clear) the choice.
 
-    No-op for tools other than claude/codex/gemini/antigravity/copilot (the Gemini API agents have
-    no custom location). Falls
+    No-op for tools that support neither. Only ``MODEL_LOCATION_TOOLS`` have a custom location. Falls
     back to Databricks when no matching provider services are found or the listing fails and no
     custom location is offered.
     """
-    if tool not in ("claude", "codex", "gemini", "antigravity", "copilot"):
+    if tool not in (*_PROVIDER_TOOLS, "antigravity"):
         return state
     display = TOOL_SPECS[tool]["display"]
 
@@ -1772,6 +1819,8 @@ def _configure_workspace_command(
         save_state(state)
     if "kilo" not in managed_tools:
         _withdraw_kilo_native_config()
+    if "opencode" not in managed_tools:
+        _withdraw_opencode_native_config()
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
         if selected_tools is not None:
@@ -1799,16 +1848,22 @@ def _configure_workspace_command(
         # After every refusal that can still stop the run: the note says "applying", so it must
         # not print and then fail. `managed_tools` is the partitioned set this run configures.
         note_user_scope_over_managed_config(state.get("workspace"), managed, tools=managed_tools)
-        kilo_failed = False
-        if machine_wide_only() and "kilo" in managed_tools:
-            # Kilo's only machine-wide file is the admin's native config; its per-user config
-            # stays untouched under --global.
-            managed_tools = [tool for tool in managed_tools if tool != "kilo"]
-            kilo_failed = not _apply_kilo_native_config_machine_wide(managed, state)
+        native_failed: list[str] = []
+        if machine_wide_only():
+            # Kilo and OpenCode's only machine-wide files are the admin's native config and model
+            # allow-list; their per-user configs stay untouched under --global.
+            if "kilo" in managed_tools:
+                managed_tools = [tool for tool in managed_tools if tool != "kilo"]
+                if not _apply_kilo_native_config_machine_wide(managed, state):
+                    native_failed.append("kilo")
+            if "opencode" in managed_tools:
+                managed_tools = [tool for tool in managed_tools if tool != "opencode"]
+                if not _apply_opencode_native_config_machine_wide(managed, state):
+                    native_failed.append("opencode")
         managed_tools = _machine_wide_tools(managed_tools)
         if not managed_tools:
             # Only agents with per-user settings remain: nothing more to write.
-            _fail_machine_wide_run(["kilo"] if kilo_failed else [])
+            _fail_machine_wide_run(native_failed)
             return 0
         enabled_agents = managed.get("enabled_agents")
         summary_managed = (
@@ -1848,7 +1903,9 @@ def _configure_workspace_command(
                 or parent_schema
                 or check_gateway_endpoint(resolved, tool_name)
             ):
-                if not install_tool_binary(tool_name, strict=False):
+                if not install_tool_binary(tool_name, strict=False) and not skip_agent_installs():
+                    # Under --skip-installs a missing binary already warned; the settings
+                    # files are still written so they're in place when the agent is installed.
                     failure_reasons[tool_name] = "agent installation failed"
                     continue
                 configured = configure_selected_tools(
@@ -1917,7 +1974,7 @@ def _configure_workspace_command(
                     state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
                 )
         _summarize_managed_config(summary_managed, configured_tools, registered_mcps)
-        _fail_machine_wide_run([*failed_tools, *(["kilo"] if kilo_failed else [])])
+        _fail_machine_wide_run([*failed_tools, *native_failed])
         return 0
 
     available_on_workspace: list[str] = []
@@ -2063,6 +2120,22 @@ def _apply_kilo_native_config_machine_wide(managed: dict, state: dict) -> bool:
     return True
 
 
+def _apply_opencode_native_config_machine_wide(managed: dict, state: dict) -> bool:
+    """Write the admin's OpenCode keys into OpenCode's machine-wide ``opencode.json`` for ``--global``.
+
+    Returns False when the write failed, after warning, so the run can fail once everything ran.
+    """
+    from ucode.published_agent_config import reconcile_opencode_native_config
+
+    try:
+        expanded, _ = _expand_managed_model_sources(managed, state, "opencode")
+        reconcile_opencode_native_config(resolve_state(expanded, state, "opencode"))
+    except RuntimeError as exc:
+        print_warning(f"Could not write managed OpenCode settings: {exc}")
+        return False
+    return True
+
+
 def _fail_machine_wide_run(failed_tools: list[str]) -> None:
     """Fail ``ug configure --global`` once every agent and the MCP/skills setup have run.
 
@@ -2123,25 +2196,60 @@ def _model_values(value: object) -> list[str]:
     return []
 
 
+def _warn_unservable_managed_models(tool: str, unservable: list[str]) -> None:
+    """Say what the admin's list does when none of its models is servable by ``tool``."""
+    listed = ", ".join(unservable)
+    if tool not in PROVIDER_BUCKET_TOOLS:
+        print_warning(
+            f"Your workspace's managed config lists no {TOOL_SPECS[tool]['display']}-servable "
+            f"models ({listed}); using your discovered models instead."
+        )
+        return
+    from ucode.published_agent_config import _AGENT_DISPLAY, opencode_family_allow_list_installed
+
+    display = _AGENT_DISPLAY[tool]
+    if opencode_family_allow_list_installed(tool):
+        print_warning(
+            f"Your workspace's managed config lists no {display}-servable models "
+            f"({listed}); {display} offers no Databricks models until your admin changes the list."
+        )
+    else:
+        print_warning(
+            f"Your workspace's managed config lists no {display}-servable models "
+            f"({listed}); {display}'s machine-wide allow-list isn't installed on this machine, so "
+            "your discovered models stay available, except Grok."
+        )
+
+
 def _status_models(tool: str, state: dict) -> list[str]:
     """Return the effective model allow-list for one configured agent."""
     static_models = _model_values(state.get(f"{tool}_static_models"))
+    provider_service = get_provider_service(state, tool)
     if tool == "copilot":
         models = [model.id for model in copilot_agent.copilot_catalog(state)]
+    elif tool in PROVIDER_MODELS_TOOLS and provider_service:
+        # `*` stands for the whole service, whose models are known only at launch, so the status
+        # says the service defines them.
+        ids = provider_model_ids(static_models, provider_service)
+        models = [] if "*" in ids else ids
+    elif tool in PROVIDER_BUCKET_TOOLS:
+        # OpenCode and Kilo offer the provider buckets, which drop what no provider serves. The raw
+        # static list can hold unexpanded wildcards and those models, so it is not what they show.
+        models = _model_values(state.get("opencode_models"))
     elif static_models:
         models = static_models
-    elif tool in ("claude", "codex", "gemini", "opencode"):
+    elif tool in ("claude", "codex", "gemini"):
         models = _model_values(state.get(f"{tool}_models"))
-    elif tool == "kilo":
-        # Kilo shares OpenCode's discovery; its models live under opencode_models.
-        models = _model_values(state.get("opencode_models"))
     elif tool == "antigravity":
-        models = list(antigravity_agent.model_catalog(state).values())
+        # `--provider` launches offer only the service's Gemini models.
+        chat = [] if get_provider_service(state, tool) else antigravity_agent.chat_models(state)
+        models = [*antigravity_agent.model_catalog(state).values(), *chat]
     elif tool == "pi":
         models = _model_values(state.get("pi_models")) or (
             _model_values(state.get("claude_models"))
             + _model_values(state.get("codex_models"))
             + _model_values(state.get("gemini_models"))
+            + _model_values(state.get("oss_models"))
         )
     else:
         models = []
@@ -2154,13 +2262,14 @@ def _status_default_model(tool: str, state: dict, models: list[str]) -> str | No
     explicit = state.get(f"{tool}_default_model")
     if isinstance(explicit, str) and explicit:
         return explicit
+    if tool == "antigravity":
+        # A launch starts on Gemini; the list also holds the models `--model` can pick.
+        if get_provider_service(state, tool):
+            return antigravity_agent.persisted_provider_model(state)
+        return antigravity_agent.default_model(state)
     # Claude and Codex deliberately leave the starting model to the agent unless a managed
     # config pins one. The other clients write the first resolved model into their ug config.
-    return (
-        models[0]
-        if models and tool in ("gemini", "opencode", "kilo", "pi", "antigravity")
-        else None
-    )
+    return models[0] if models and tool in ("gemini", "opencode", "kilo", "pi") else None
 
 
 def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
@@ -2201,7 +2310,11 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
     live["gemini_models"] = gemini_models
     live["oss_models"] = oss_models
     live["opencode_models"] = opencode_family.discovered_models(
-        claude_models, codex_models, gemini_models, oss_models
+        claude_models,
+        codex_models,
+        gemini_models,
+        oss_models,
+        _listed_agent_models(workspace, token),
     )
     if "copilot" in tools:
         copilot_models = copilot_agent.catalog_from_listings(
@@ -2211,6 +2324,12 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
         )
         if copilot_models is not None:
             live[copilot_agent.CATALOG_STATE_KEY] = copilot_agent.catalog_state(copilot_models)
+    if "antigravity" in tools:
+        listed = cached_model_service_entries(workspace, token)
+        if listed is not None:
+            live[antigravity_agent.LISTED_MODELS_STATE_KEY] = antigravity_agent.listed_models_state(
+                listed
+            )
     live["_status_model_reasons"] = {
         family: reason or shared_reason for family, reason in reasons.items()
     }
@@ -2234,14 +2353,16 @@ def _live_status_managed_state(state: dict, cached: dict | None) -> tuple[dict |
             token = get_databricks_token(workspace, profile)
             raw, reason = get_managed_config(workspace, token)
     except RuntimeError as exc:
-        print_warning(f"Live managed configuration failed ({exc}); showing cached configuration.")
+        print_warning(
+            f"Live managed configuration failed ({escape(str(exc))}); showing cached configuration."
+        )
         return cached, "cached"
 
     if reason is not None:
         if "feature_disabled" in reason.lower():
             return None, "live"
         print_warning(
-            f"Live managed configuration failed ({reason}); showing cached configuration."
+            f"Live managed configuration failed ({escape(reason)}); showing cached configuration."
         )
         return cached, "cached"
     return (normalize_managed_config(raw) if raw is not None else None), "live"
@@ -2313,6 +2434,12 @@ def status() -> int:
             if provider_service and not effective_state.get(f"{tool}_static_models")
             else _status_models(tool, effective_state)
         )
+        if tool in PROVIDER_BUCKET_TOOLS and managed and managed_unservable_models(managed, tool):
+            from ucode.published_agent_config import opencode_family_allow_list_installed
+
+            if opencode_family_allow_list_installed(tool):
+                # The machine-wide allow-list denies every Databricks model, the developer's too.
+                models = []
         model_source = "managed" if agent_managed and models else model_freshness
         if models:
             rows.append((f"Models ({len(models)}, {model_source})", ", ".join(models)))
@@ -2447,6 +2574,7 @@ def revert() -> int:
         genie_revert_failed = True
     # Before restoring backups: one written by an earlier ug may hold a token.
     copilot_agent.scrub_stored_credentials()
+    unprepared = prepare_config_reverts()
     try:
         copilot_agent.sweep_session_registries()
     except OSError as exc:
@@ -2461,8 +2589,8 @@ def revert() -> int:
         # The managed run's files come and go together, so the ordinary restores must not run
         # while they remain.
         claude_managed_result = codex_managed_result = kilo_managed_result = (
-            workspace_policy_result
-        ) = (
+            opencode_managed_result
+        ) = workspace_policy_result = (
             "managed, left as is"
             if published_agent_config_result == "managed, left as is"
             else "see published agent configuration"
@@ -2472,9 +2600,13 @@ def revert() -> int:
         # ordinary `ug configure --global` left, such as the header mod and its backups.
         claude_managed_result = claude_agent.revert_managed_settings()
         codex_managed_result = codex_agent.revert_managed_config()
-        from ucode.published_agent_config import revert_kilo_native_config
+        from ucode.published_agent_config import (
+            revert_kilo_native_config,
+            revert_opencode_native_config,
+        )
 
         kilo_managed_result = revert_kilo_native_config()
+        opencode_managed_result = revert_opencode_native_config()
         workspace_policy_result = revert_machine_policy()
     from ucode.agents import vscode
 
@@ -2497,11 +2629,12 @@ def revert() -> int:
         # removes only ug's entry rather than restoring a snapshot.
         tool: antigravity_agent.revert_skills_config()
         if tool == "antigravity"
-        else restore_file(spec["config_path"], spec["backup_path"], bool(managed_configs.get(tool)))
+        else tool not in unprepared
+        and restore_file(spec["config_path"], spec["backup_path"], bool(managed_configs.get(tool)))
         for tool, spec in TOOL_SPECS.items()
     }
     claude_agent.cleanup_auto_configuration(alias_targets=auto_targets)
-    pi_settings_restored = restore_file(
+    pi_settings_restored = "pi" not in unprepared and restore_file(
         PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH, bool(managed_configs.get("pi"))
     )
     # Older Codex (< 0.134.0) had ucode edit the shared ~/.codex/config.toml in
@@ -2520,8 +2653,9 @@ def revert() -> int:
     _print_managed_revert_result(
         "Codex", codex_managed_result, codex_agent.codex_managed_config_path()
     )
-    # No path: Kilo's managed kilo.json is often the administrator's own file, not ug's.
+    # No path: Kilo and OpenCode's managed files are often the administrator's own files, not ug's.
     _print_managed_revert_result("Kilo Code", kilo_managed_result, None)
+    _print_managed_revert_result("OpenCode", opencode_managed_result, None)
     print_kv("Unity Gateway workspace policy", workspace_policy_result)
     if published_agent_config_result is not None:
         print_kv("Published agent configuration settings", published_agent_config_result)
@@ -2538,6 +2672,9 @@ def revert() -> int:
         return 1
     if genie_revert_failed:
         print_warning("ug state retained. Fix the Genie configuration and run `ug revert` again.")
+        return 1
+    if unprepared:
+        print_warning("ug state retained. Fix the configuration error and run `ug revert` again.")
         return 1
     if mcp_results.cleanup_failed:
         print_warning("ug state retained. Fix the MCP config error and run `ug revert` again.")
@@ -2951,9 +3088,19 @@ def _sync_claude_cowork_plugin(
     if "claude" not in configured_tools | set(current_state.get("mcp_clients") or []):
         return
 
-    user_mcp_servers = list(current_state.get("mcp_servers") or [])
+    user_mcp_servers = [
+        server
+        for server in (current_state.get("mcp_servers") or [])
+        if isinstance(server, dict) and "claude" in (server.get("clients") or [])
+    ]
     if managed_mcp_servers is None:
         managed_mcp_servers = load_managed_mcp_servers(current_state, {"claude"})
+    else:
+        managed_mcp_servers = [
+            server
+            for server in managed_mcp_servers
+            if isinstance(server, dict) and "claude" in (server.get("clients") or [])
+        ]
     from ucode.agents.desktop.setup import configure_claude_code_plugin, configure_claude_cowork
 
     mcp_servers = [*user_mcp_servers, *managed_mcp_servers]
@@ -3096,9 +3243,12 @@ def mcp_add(
             if requested_agents
             else existing_scope
         )
-        add_mcp_command(location=location, services=selected, agents=scope)
+        # Inferred scope (no --agents) still warns about configured-but-missing clients.
+        extra_kwargs = {"warn_missing_clients": True} if existing_scope is not None else {}
+        add_mcp_command(location=location, services=selected, agents=scope, **extra_kwargs)
         added = True
-        _sync_claude_cowork_plugin()
+        if scope is None or "claude" in scope:
+            _sync_claude_cowork_plugin()
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
@@ -3136,7 +3286,8 @@ def mcp_remove(
     )
     try:
         remove_mcp_command(agents=requested_agents)
-        _sync_claude_cowork_plugin()
+        if requested_agents is None or "claude" in requested_agents:
+            _sync_claude_cowork_plugin()
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
@@ -3567,6 +3718,57 @@ def copilot_seat_runtime_cmd(
     raise typer.Exit(returncode)
 
 
+@app.command("chatgpt-desktop-smart-routing")
+def chatgpt_desktop_smart_routing_cmd(
+    ctx: typer.Context,
+    action: Annotated[
+        str | None, typer.Argument(help="on, off, or status for the configured workspace.")
+    ] = None,
+) -> None:
+    """Enable or disable Smart Routing for Codex Desktop in the configured workspace."""
+    from ucode.agents.desktop import codex_routing
+    from ucode.managed_resolve import managed_smart_routing_enabled
+
+    if action is None:
+        typer.echo(ctx.get_help())
+        return
+    if action not in {"on", "off", "status"}:
+        print_err("Use on, off, or status.")
+        raise typer.Exit(2)
+    state = codex_routing._desktop_state()
+    policy = load_managed_state(state_workspace_key(state)) if state.get("workspace") else None
+    policy = policy or {}
+    if action == "status":
+        if managed_smart_routing_enabled(policy, "codex"):
+            status = "on by workspace policy"
+        elif state.get(codex_routing.ENABLED_STATE_KEY) is True:
+            status = "on for this workspace"
+        else:
+            status = "off for this workspace"
+        print_note(f"Codex Desktop Smart Routing is {status}.")
+        return
+    if not state.get("workspace"):
+        print_err("Run ug configure --agents codex first.")
+        raise typer.Exit(1)
+    if action == "off" and managed_smart_routing_enabled(policy, "codex"):
+        print_err("Codex Desktop Smart Routing is enabled by workspace policy.")
+        raise typer.Exit(1)
+    if ctx.find_root().params.get("dry_run") or is_dry_run() or machine_wide_only():
+        print_note("Codex Desktop routing unchanged.")
+        return
+    try:
+        if action == "on":
+            codex_routing.configure(opt_in=True)
+        else:
+            save_state({**state, codex_routing.ENABLED_STATE_KEY: False})
+            codex_routing.configure()
+    except (OSError, RuntimeError, ValueError) as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+    print_success(f"Codex Desktop Smart Routing is {action}. Restart Desktop and start a new chat.")
+
+
 @app.command("cowork-smart-routing")
 def cowork_smart_routing_cmd(
     ctx: typer.Context,
@@ -3800,6 +4002,7 @@ def auth_token_cmd(
         and normalize_workspace_url(saved_workspace) == normalize_workspace_url(workspace)
     )
     saved_oauth = state.get("custom_oauth")
+    saved_cli_profile = None
     if (
         uses_saved_choices
         and explicit_host
@@ -3813,7 +4016,7 @@ def auth_token_cmd(
         client_id = saved_oauth["client_id"]
         redirect_url = saved_oauth.get("redirect_url") or None
         scopes = ",".join(saved_oauth["scopes"])
-        profile = saved_oauth.get("profile") or None
+        profile = saved_cli_profile = saved_oauth.get("profile") or None
     if profile is None and uses_saved_choices:
         profile = state.get("profile")
     if client_id is None and (use_pat or (uses_saved_choices and state.get("use_pat"))):
@@ -3840,6 +4043,9 @@ def auth_token_cmd(
                 ),
                 scopes=scopes.split(","),
                 profile=profile,
+                # A saved custom-OAuth login lives in its CLI profile, as for a launch's token.
+                use_saved_cli_profile=saved_cli_profile is not None,
+                workspace_id=state.get("workspace_id") if uses_saved_choices else None,
                 force_refresh=force_refresh,
             )
         else:
@@ -3847,8 +4053,10 @@ def auth_token_cmd(
                 workspace, profile, force_refresh=force_refresh, browser_login=browser_login
             )
     except RuntimeError as exc:
+        if isinstance(exc, DatabricksLoginRequiredError) and client_id is None:
+            exc = custom_oauth.saved_custom_login_error(exc, workspace, profile, state)
         metrics.failure(metrics.COMMAND_OPERATION, exc)
-        print_err(str(exc))
+        sys.stderr.write(f"ERROR {exc}\n")
         raise typer.Exit(1) from None
     # Write the bare token (with trailing newline) to stdout — nothing else may
     # land on stdout or the consuming agent will treat it as part of the token.
@@ -3974,11 +4182,7 @@ def _router_hook_token(
 ) -> str | None:
     from ucode.smart_routing import prompt_route
 
-    if deadline is None:
-        return prompt_route.router_hook_token(host, profile, use_pat)
-    return prompt_route.router_hook_token(
-        host, profile, use_pat, prompt_route.refresh_deadline(deadline), allow_short_refresh=True
-    )
+    return prompt_route.router_hook_token_with_deadline(host, profile, use_pat, deadline)
 
 
 # The longest delegated wait_agent timeout the wait hook leaves in place. The shipped
@@ -3996,8 +4200,12 @@ def codex_router_hook_cmd(
     provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
     model_location: Annotated[str | None, typer.Option("--model-location", hidden=True)] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+    desktop_routing_v1: Annotated[bool, typer.Option("--desktop-routing-v1", hidden=True)] = False,
+    desktop_binding: Annotated[str | None, typer.Option("--desktop-binding", hidden=True)] = None,
 ) -> None:
     """Run a Codex smart-routing lifecycle hook."""
+    if desktop_routing_v1:
+        return
     if host and workspace_id:
         pin(host, workspace_id)
     import json
@@ -4267,6 +4475,14 @@ def claude_router_hook_cmd(
     import json
     import sys
 
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return
+    if not isinstance(payload, dict):
+        return
+    # The payload names the session whose controls decide whether this hook routes.
+    adopt_hook_session(payload)
     environment = effective_environment(agent=AGENT_CLAUDE)
     # The toggle validates while the session controls still keep routing off.
     if event != ROUTE_VALIDATION_MOD_EVENT and not smart_routing_v2.smart_routing_enabled(
@@ -4279,12 +4495,6 @@ def claude_router_hook_cmd(
         record_subagent_start,
     )
 
-    try:
-        payload = json.loads(sys.stdin.read() or "{}")
-    except ValueError:
-        return
-    if not isinstance(payload, dict):
-        return
     if event == ROUTE_FIRST_PROMPT_EVENT:
         if not socket_path:
             socket_path = os.environ.get(FIRST_PROMPT_SOCKET_ENV)
@@ -4412,22 +4622,33 @@ def _first_run_workspace(
 
 
 def _auto_configure_tool(
-    tool: str, custom_oauth: CustomOAuthConfig | None = None, provider: str | None = None
+    tool: str,
+    custom_oauth: CustomOAuthConfig | None = None,
+    provider: str | None = None,
+    requested_model: str | None = None,
 ) -> None:
     """Configure a tool for launch without sending a separate validation prompt.
 
     The real agent session follows immediately; explicit configure retains the
-    test-prompt validation.
+    test-prompt validation. ``requested_model`` is the launch's ``--model``, which a provider
+    service that can't list its models needs.
     """
     state = _first_run_workspace(tool, custom_oauth)
-    # A managed config rejects --provider later in the launch; resolving it here would replace that
-    # error with a lookup failure.
-    if provider is not None:
+    managed = None
+    if provider is not None or tool in PROVIDER_MODELS_TOOLS:
         managed, _ = _fetch_managed_config(state)
-        if managed is not None:
-            provider = None
+    if managed is not None:
+        # A managed config rejects --provider later in the launch; resolving it here would replace
+        # that error with a lookup failure.
+        provider = None
+        if tool in PROVIDER_MODELS_TOOLS and managed_provider_service(managed, tool):
+            # The launch uses the admin's provider service, which a workspace without Databricks
+            # models for the agent must also be configured with.
+            managed, _ = _expand_managed_model_sources(managed, state, tool)
+            state = resolve_state(managed, state, tool)
 
-    state = configure_single_tool(tool, state, provider=provider)
+    model_kwargs = {"requested_model": requested_model} if requested_model else {}
+    state = configure_single_tool(tool, state, provider=provider, **model_kwargs)
     _print_first_run_summary(tool, state, _provider_summary(tool, state))
 
 
@@ -4676,11 +4897,22 @@ def _toggle_current_smart_routing_session(
     except RuntimeError:
         return False
     from ucode.smart_routing.feedback import smart_router_feedback_required
-    from ucode.smart_routing.session_env import session_routing_enabled
+    from ucode.smart_routing.session_env import (
+        CLAUDE_SESSION_ID_ENV_VAR,
+        readable_controls,
+        session_routing_enabled,
+    )
 
     state = "on" if enabled else "off"
+    # Claude names its session in the environment of everything it runs; an agent-view launch
+    # keeps the on/off switch per session.
     try:
-        unchanged = session_routing_enabled(controls) == enabled
+        unchanged = (
+            session_routing_enabled(
+                readable_controls(controls, os.environ.get(CLAUDE_SESSION_ID_ENV_VAR))
+            )
+            == enabled
+        )
     except (OSError, UnicodeError, ValueError):
         unchanged = False
     if unchanged:
@@ -4719,14 +4951,16 @@ def _toggle_current_smart_routing_session(
 
 @contextmanager
 def _disable_smart_routing_for_subcommand(tool: str, ctx: Any) -> Iterator[None]:
-    """Keep native agent subcommands out of every smart-routing path.
+    """Keep unsupported native agent subcommands out of every smart-routing path.
 
     The environment flag is also consulted during bootstrap/version checks,
-    before the final launch options are built. Native positional subcommands
+    before the final launch options are built. Unsupported positional subcommands
     must therefore suppress the flag for the whole ucode launch flow. An
     explicit prompt after `--` remains eligible for routing.
     """
-    if _smart_routing_launch_shape(tool, ctx.args, _has_explicit_prompt(ctx)):
+    if _smart_routing_launch_shape(
+        tool, ctx.args, _has_explicit_prompt(ctx), before_bootstrap=True
+    ) or (tool == AGENT_CODEX and not smart_routing_v2.can_route_codex_tui(ctx.args)):
         yield
         return
     previous = smart_routing_v2.disable_smart_routing()
@@ -4838,7 +5072,7 @@ def _fetch_budget_recommendation(state: dict, managed: dict | None) -> dict | No
             reason = str(exc)
     if reason is not None and not reason.startswith("HTTP 404"):
         print_warning(
-            f"Could not check your budget ({reason}); "
+            f"Could not check your budget ({escape(reason)}); "
             "using the default model from your workspace's config."
         )
     return recommendation
@@ -4893,7 +5127,11 @@ def _configure_managed_mcp_servers(
         agents = set(only_agents)
     else:
         agents = {tool for tool in managed_enabled_tools(managed) if tool in MCP_CLIENTS}
-        if "cursor" in (load_state().get("mcp_clients") or []):
+        # Cursor has no CodingAgentConfig entry yet, so auto-include an installed Cursor CLI/IDE
+        # for user-scope managed MCP sync without requiring a prior `ug mcp add --agents cursor`.
+        if "cursor" in (load_state().get("mcp_clients") or []) or (
+            not machine_wide_only() and "cursor" in available_mcp_clients()
+        ):
             agents.add("cursor")
         agents.update(extra_agents or ())
     try:
@@ -4971,20 +5209,39 @@ def _should_launch_smart_routing(
     explicit_prompt: bool,
     model: str | None,
 ) -> bool:
-    pinned = model is not None or has_explicit_model_arg(tool_args)
+    if tool == AGENT_CODEX:
+        # Clients choose their own thread models, regardless of app-server defaults.
+        if is_codex_app_server_launch(tool_args):
+            return True
+        pinned = model is not None or smart_routing_v2.codex_model_pinned_by_args(tool_args)
+    else:
+        pinned = model is not None or has_explicit_model_arg(tool_args)
     # Subagent-only routing keeps a pinned root model; first-prompt routing would replace it.
     if pinned and smart_routing_v2.first_prompt_routing_enabled(agent=tool):
         return False
     return _smart_routing_launch_shape(tool, tool_args, explicit_prompt)
 
 
-def _smart_routing_launch_shape(tool: str, tool_args: list[str], explicit_prompt: bool) -> bool:
-    """Whether the forwarded arguments represent an interactive launch or Codex's app-server."""
-    if not tool_args or explicit_prompt:
+def _smart_routing_launch_shape(
+    tool: str, tool_args: list[str], explicit_prompt: bool, *, before_bootstrap: bool = False
+) -> bool:
+    """Whether forwarded arguments represent a supported agent session."""
+    if not tool_args:
         return True
     if tool == AGENT_CODEX:
-        return is_codex_interactive_launch(tool_args) or is_codex_app_server_launch(tool_args)
-    return tool == "claude" and tool_args[0].startswith("-")
+        from ucode.codex_prompt import codex_initial_prompt
+
+        return (
+            is_codex_interactive_launch(tool_args)
+            or is_codex_app_server_launch(tool_args)
+            or is_codex_exec_launch(tool_args)
+            or codex_initial_prompt(tool_args, before_bootstrap=before_bootstrap) is not None
+        )
+    if explicit_prompt:
+        return True
+    return tool == "claude" and (
+        tool_args[0].startswith("-") or smart_routing_v2.claude_agent_view(tool_args)
+    )
 
 
 def _smart_routing_supported(tool: str, provider: str | None) -> bool:
@@ -5042,8 +5299,9 @@ def _launch_options(
 
 def _managed_smart_routing_enabled(managed: dict | None, tool: str) -> bool:
     """Whether the workspace enabled smart routing for this specific agent."""
-    agent_config = ((managed or {}).get("enabled_agents") or {}).get(tool) or {}
-    return agent_config.get("smart_routing_enabled") is True
+    from ucode.managed_resolve import managed_smart_routing_enabled
+
+    return managed_smart_routing_enabled(managed, tool)
 
 
 def _skip_model_discovery(
@@ -5207,6 +5465,11 @@ def _launch_tool(
         forwarded_model = (
             explicit_model_arg_value(ctx.args) if tool in {"claude", "codex"} else None
         )
+        # Pi takes `--model` itself, so it is always in ctx.args. A forwarded `--model` wins, as it
+        # does when the agent starts.
+        requested_provider_model = (
+            (explicit_model_arg_value(ctx.args) or model) if tool in PROVIDER_MODELS_TOOLS else None
+        )
         # `--model` is exposed by the claude and gemini launch commands. Under a provider it selects
         # which of the service's targets/tiers to launch on, rather than being rejected — see the
         # provider branch below.
@@ -5255,6 +5518,13 @@ def _launch_tool(
             tool,
             skip_cli_version_check=skip_preflight,
         )
+        # A single word may name a command introduced by the just-installed Codex.
+        if (
+            tool == AGENT_CODEX
+            and not _smart_routing_launch_shape(tool, ctx.args, explicit_prompt)
+            and smart_routing_v2.can_route_codex_tui(ctx.args)
+        ):
+            previous = {**smart_routing_v2.disable_smart_routing(), **previous}
         first_codex_launch = needs_auto_configure and tool == AGENT_CODEX
         config_catalog = (
             codex_agent.configured_external_catalog(ctx.args)
@@ -5275,7 +5545,14 @@ def _launch_tool(
             )
         else:
             if needs_auto_configure:
-                _auto_configure_tool(tool, provider=provider, **configure_kwargs)
+                # Kept out of `configure_kwargs`, which configure_shared_state also takes. A provider
+                # saved by `ug configure` needs the model too, not only one given with --provider.
+                model_kwargs = (
+                    {"requested_model": requested_provider_model}
+                    if requested_provider_model
+                    else {}
+                )
+                _auto_configure_tool(tool, provider=provider, **model_kwargs, **configure_kwargs)
             state = ensure_provider_state(tool)
         # Remembered before the fallback below collapses the two cases: a managed config may not
         # silently override a provider the user typed on the command line (it errors instead).
@@ -5371,8 +5648,15 @@ def _launch_tool(
             config_catalog = None
         # Managed smart routing overrides individual routing env vars, but not the flag or a known
         # version. Its version is applied right before launch, after the launch options below.
+        workspace_routing_enabled = _managed_smart_routing_enabled(managed, tool)
         managed_smart_routing_applies = (
-            _managed_smart_routing_enabled(managed, tool) and not routing_chosen
+            workspace_routing_enabled
+            and not routing_chosen
+            and (
+                tool != AGENT_CODEX
+                or _smart_routing_launch_shape(tool, ctx.args, explicit_prompt)
+                or not smart_routing_v2.can_route_codex_tui(ctx.args)
+            )
         )
         # Checked before the managed version is applied, which consumes the selector. A version
         # that leaves this agent unrouted makes the launch a plain one: no skills, hooks, or note.
@@ -5386,6 +5670,18 @@ def _launch_tool(
             managed_smart_routing_applies
             or smart_routing_v2.smart_routing_enabled(None, default=False, agent=tool)
         )
+        if (
+            tool == AGENT_CODEX
+            and smart_routing_enabled
+            and not smart_routing_v2.can_route_codex_tui(ctx.args)
+        ):
+            print_warning(
+                "Smart routing cannot preserve native --worktree preparation. "
+                "Running Codex with its original arguments and without smart routing."
+            )
+            smart_routing_enabled = False
+            managed_smart_routing_applies = False
+            previous = {**smart_routing_v2.disable_smart_routing(), **previous}
         if routing_skipped and _smart_routing_launch_shape(tool, ctx.args, explicit_prompt):
             display = TOOL_SPECS[tool]["display"]
             print_warning(
@@ -5429,6 +5725,7 @@ def _launch_tool(
             tool == AGENT_CLAUDE
             and smart_routing_config.auto_mode_enabled()
             and not smart_routing_v2.claude_print_mode(ctx.args)
+            and not smart_routing_v2.claude_agent_view(ctx.args)
             and _routes_launch(
                 tool,
                 ctx.args,
@@ -5504,20 +5801,9 @@ def _launch_tool(
         _note_recommended_agent(recommendation, tool)
         if managed is not None:
             state = resolve_state(managed, state, tool)
-            unservable = managed_unservable_models(managed, tool)
-            if unservable and tool == "kilo":
-                # Kilo's machine-wide allow-list denies every Databricks model here, so nothing
-                # falls back to the developer's own models.
-                print_warning(
-                    "Your workspace's managed config lists no Kilo Code-servable models "
-                    f"({', '.join(unservable)}); Kilo Code offers no Databricks models until your "
-                    "admin changes the list."
-                )
-            elif unservable:
-                print_warning(
-                    f"Your workspace's managed config lists no {TOOL_SPECS[tool]['display']}-servable "
-                    f"models ({', '.join(unservable)}); using your discovered models instead."
-                )
+            unservable = managed_unservable_models(managed, tool, state=state)
+            if unservable:
+                _warn_unservable_managed_models(tool, unservable)
         elif self_managed_launch:
             print_important(
                 f"{TOOL_SPECS[tool]['display']} is self-managed on this machine; "
@@ -5559,6 +5845,7 @@ def _launch_tool(
         # Gemini is exempt: it validates the service and resolves its target in a single
         # lookup via resolve_gemini_provider_model (below), and uses no family model map.
         provider_models = None
+        models_by_api = None
         picker_catalog = None
         catalog_profile = state_cli_profile(state)
         relayed = False
@@ -5568,7 +5855,24 @@ def _launch_tool(
             else {}
         )
         if provider and tool not in GEMINI_API_TOOLS:
-            provider_models, error, relayed = resolve_provider_models(tool, state, provider)
+            if tool in PROVIDER_MODELS_TOOLS:
+                try:
+                    models_by_api = resolve_provider_models_by_api(
+                        tool,
+                        state,
+                        provider,
+                        requested_provider_model,
+                        managed_default=(
+                            managed_launch_model(managed or {}, recommendation, tool)
+                            if managed_provider
+                            else None
+                        ),
+                    )
+                    error = None
+                except RuntimeError as exc:
+                    error = str(exc)
+            else:
+                provider_models, error, relayed = resolve_provider_models(tool, state, provider)
             if error:
                 if managed is not None and provider == managed_provider_service(managed, tool):
                     # Clear error if the admin has Unity Catalog grants the developer doesn't.
@@ -5594,13 +5898,22 @@ def _launch_tool(
         routing_unavailable = None
         codex_auth = None
         if tool == AGENT_CODEX:
+            with _smart_routing_v2_flag(
+                True if managed_smart_routing_applies else None, agent=tool
+            ):
+                exec_routing_unavailable = (
+                    codex_agent.exec_smart_routing_unavailable(ctx.args)
+                    if smart_routing_enabled
+                    else None
+                )
             codex_auth = codex_agent.launch_relay_and_routing(
                 state,
                 selected_service,
                 provider=provider,
                 parent_schema=parent_schema,
                 relayed=relayed,
-                routed=_routes_launch(
+                routed=not exec_routing_unavailable
+                and _routes_launch(
                     tool,
                     ctx.args,
                     smart_routing_enabled=smart_routing_enabled,
@@ -5608,10 +5921,12 @@ def _launch_tool(
                     model=selected_service,
                     provider=provider,
                 ),
-                managed_routing=managed_smart_routing_applies,
+                managed_routing=managed_smart_routing_applies and not exec_routing_unavailable,
+                workspace_routing_enabled=workspace_routing_enabled,
+                allow_upgrade=not is_codex_exec_launch(ctx.args),
             )
             relayed = codex_auth.relayed
-            routing_unavailable = codex_auth.routing_unavailable
+            routing_unavailable = exec_routing_unavailable or codex_auth.routing_unavailable
         if routing_unavailable:
             print_warning(f"{routing_unavailable} Running without smart routing.")
             smart_routing_enabled = False
@@ -5813,6 +6128,7 @@ def _launch_tool(
                 custom_model=None,
                 coding_agent_config_defaults=coding_agent_config_defaults,
                 parent_schema=parent_schema,
+                models_by_api=models_by_api,
             )
         if first_codex_launch:
             state["available_tools"] = list(set((state.get("available_tools") or []) + [tool]))
@@ -5908,8 +6224,18 @@ def _launch_tool(
         )
         if tool == AGENT_CLAUDE:
             launch_options = replace(launch_options, claude_gateway_catalog=launch_catalog)
-        elif config_catalog:
-            launch_options = replace(launch_options, codex_config_catalog=config_catalog)
+        elif codex_auth is not None:
+            launch_options = replace(
+                launch_options,
+                codex_config_catalog=config_catalog,
+                codex_managed_hooks=codex_auth.managed_hooks,
+            )
+        elif models_by_api is not None:
+            launch_options = replace(
+                launch_options,
+                user_pinned_model=requested_provider_model,
+                provider_models=models_by_api,
+            )
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
             launch_agent(tool, state, ctx.args, options=launch_options)
@@ -6395,6 +6721,15 @@ def gemini_cmd(
 )
 def opencode_cmd(
     ctx: typer.Context,
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            "--provider",
+            help="Route through a Unity Catalog Model Provider Service "
+            "(<catalog>.<schema>.<name>), offering only that service's models. "
+            "Pass before any `--` separator.",
+        ),
+    ] = None,
     model: Annotated[
         str | None,
         typer.Option(
@@ -6409,7 +6744,7 @@ def opencode_cmd(
 ) -> None:
     """Launch OpenCode via Databricks."""
     _enable_force_agent_config(ctx, force_agent_config)
-    _launch_tool("opencode", ctx, model=model, skip_preflight=skip_preflight)
+    _launch_tool("opencode", ctx, provider=provider, model=model, skip_preflight=skip_preflight)
 
 
 @app.command(
@@ -6419,6 +6754,15 @@ def opencode_cmd(
 )
 def kilo_cmd(
     ctx: typer.Context,
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            "--provider",
+            help="Route through a Unity Catalog Model Provider Service "
+            "(<catalog>.<schema>.<name>), offering only that service's models. "
+            "Pass before any `--` separator.",
+        ),
+    ] = None,
     model: Annotated[
         str | None,
         typer.Option(
@@ -6433,7 +6777,7 @@ def kilo_cmd(
 ) -> None:
     """Launch Kilo via Databricks."""
     _enable_force_agent_config(ctx, force_agent_config)
-    _launch_tool("kilo", ctx, model=model, skip_preflight=skip_preflight)
+    _launch_tool("kilo", ctx, provider=provider, model=model, skip_preflight=skip_preflight)
 
 
 @app.command(
@@ -6481,12 +6825,26 @@ def copilot_cmd(
 )
 def pi_cmd(
     ctx: typer.Context,
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            "--provider",
+            help="Route through a Unity Catalog Model Provider Service "
+            "(<catalog>.<schema>.<name>), offering only that service's models. Any other "
+            "value, such as databricks-openai, is Pi's own option and goes to Pi. "
+            "Pass before any `--` separator.",
+        ),
+    ] = None,
     skip_preflight: SkipPreflightOption = False,
     force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Launch Pi coding agent via Databricks."""
     _enable_force_agent_config(ctx, force_agent_config)
-    _launch_tool("pi", ctx, skip_preflight=skip_preflight)
+    if provider is not None and not is_valid_catalog_schema_name(provider):
+        # Pi has a `--provider` of its own, as in `databricks-openai`; such values still reach it.
+        ctx.args[:0] = ["--provider", provider]
+        provider = None
+    _launch_tool("pi", ctx, provider=provider, skip_preflight=skip_preflight)
 
 
 @app.command(
@@ -6509,8 +6867,10 @@ def antigravity_cmd(
         str | None,
         typer.Option(
             "--model",
-            help="Gemini model to launch on: a Databricks model ID (system.ai.gemini-3-8-flash) or "
-            "its Antigravity name (gemini-3.8-flash). Under --provider, selects which of the "
+            help="Model to launch on: a Databricks model ID (system.ai.gemini-3-8-flash, "
+            "system.ai.claude-opus-5-5) or a Gemini model's Antigravity name "
+            "(gemini-3.8-flash). Models other than Gemini "
+            "start a session without Gemini models. Under --provider, selects which of the "
             "service's target models to use. Pass before any `--` separator.",
         ),
     ] = None,
@@ -6901,8 +7261,8 @@ def configure(
         bool,
         typer.Option(
             "--global",
-            help="Write only machine-wide Claude Code/Codex settings and Kilo Code admin keys and, on "
-            "macOS, provision Claude "
+            help="Write only machine-wide Claude Code/Codex settings and Kilo Code/OpenCode admin "
+            "keys and, on macOS, provision Claude "
             "Desktop through MDM, requesting sudo when needed. Leave per-user agent settings alone. "
             "When the workspace publishes an agent configuration, rebuild the machine-wide files "
             "from it (see docs/admin-managed-settings-reference.md). "
@@ -6924,6 +7284,16 @@ def configure(
             help="Mark this machine as provisioned through MDM in the machine-wide Unity Gateway "
             "managed settings; `ug` then adds `mdm` to its User-Agent and sets MDM_OS. Configure "
             "without it clears the mark. Ignored with --user.",
+        ),
+    ] = False,
+    skip_installs: Annotated[
+        bool,
+        typer.Option(
+            "--skip-installs",
+            help="Never install, update, or downgrade a coding agent, so a provisioning script "
+            "can write the settings files before the agents are installed. Configure still "
+            "writes every config it can and warns, per agent, about anything it couldn't set up "
+            "because the agent isn't installed.",
         ),
     ] = False,
     verbose: Annotated[
@@ -7000,6 +7370,7 @@ def configure(
         raise typer.Exit(2)
     set_preserve_sessions(preserve_sessions)
     request_managed_config_target(principal, groups)
+    request_skip_agent_installs(skip_installs)
     if global_scope and not user_scope:
         # Raises typer.Exit when the workspace publishes an agent configuration; otherwise the
         # merge below runs as before.
@@ -7025,6 +7396,7 @@ def configure(
         except BaseException:
             set_preserve_sessions(False)
             request_managed_config_target()
+            request_skip_agent_installs(False)
             raise
     try:
         if global_scope and user_scope:
@@ -7315,6 +7687,7 @@ def configure(
         set_machine_wide_only(False)
         request_mdm_os(None)
         request_managed_config_target()
+        request_skip_agent_installs(False)
 
 
 def _validate_override_target(
@@ -7487,6 +7860,23 @@ def _configure_global_from_agent_config(
                 save_requested_mdm_os()
             raise typer.Exit(published_agent_config.EXIT_OK)
         selected = published_agent_config.parse_agents(agents if agents is not None else agent)
+        enabled = normalize_managed_config(raw).get("enabled_agents") or {}
+        native_requirements = (
+            native_config_section(enabled.get("codex") or {}, "codex", "requirements") or {}
+        )
+        if (
+            "codex" in selected
+            and (
+                _managed_smart_routing_enabled({"enabled_agents": enabled}, "codex")
+                or native_requirements.get("hooks")
+            )
+            and not system_cross_os.is_admin()
+            and not dry_run
+        ):
+            raise published_agent_config.ManagedRunError(
+                published_agent_config.EXIT_PRIVILEGES,
+                "Managed Codex hooks require `ug configure --global` to run as administrator.",
+            )
         if not dry_run:
             published_agent_config.check_privileges()
         try:
@@ -7505,7 +7895,6 @@ def _configure_global_from_agent_config(
                 raise published_agent_config.ManagedRunError(
                     published_agent_config.EXIT_WRITE, str(exc)
                 ) from exc
-        enabled = normalize_managed_config(raw).get("enabled_agents") or {}
         if not dry_run and from_file is None:
             # Install missing enabled agents as the merge does, before the build checks versions.
             for tool_name in selected:
@@ -7550,10 +7939,11 @@ def _configure_global_from_agent_config(
 
 # Only these agents have machine-wide settings; every other agent is configured per user.
 MACHINE_WIDE_TOOLS = ("claude", "codex")
-# The agents a `ug configure --global` managed run writes files for: Kilo's only machine-wide file
-# is the admin's native config, so it isn't in MACHINE_WIDE_TOOLS. Matches
-# `published_agent_config.MANAGED_AGENTS`, which can't be imported at module load here.
-GLOBAL_RUN_TOOLS = (*MACHINE_WIDE_TOOLS, "kilo")
+# The agents a `ug configure --global` managed run writes files for: Kilo and OpenCode's only
+# machine-wide files are the admin's native config and model allow-list, so they aren't in
+# MACHINE_WIDE_TOOLS. Matches `published_agent_config.MANAGED_AGENTS`, which can't be imported at
+# module load here.
+GLOBAL_RUN_TOOLS = (*MACHINE_WIDE_TOOLS, "kilo", "opencode")
 
 
 def _check_machine_wide_only_request(
@@ -7643,7 +8033,7 @@ def _drop_per_user_agents(agent: str | None, agents: str | None) -> tuple[str | 
         return agent, agents
     print_note(
         f"Skipped {', '.join(skipped)}: `ug configure --global` writes only machine-wide "
-        "settings, and only Claude Code, Codex and Kilo Code have them."
+        "settings, and only Claude Code, Codex, Kilo Code and OpenCode have them."
     )
     kept = [name for name in names if name not in skipped]
     if agent is not None:
@@ -7665,6 +8055,22 @@ def _withdraw_kilo_native_config() -> None:
         reconcile_kilo_native_config({}, announce=False)
     except RuntimeError as exc:
         print_warning(f"Could not remove managed Kilo Code settings: {exc}")
+
+
+def _withdraw_opencode_native_config() -> None:
+    """Remove the admin keys an earlier configure merged into OpenCode's machine-wide ``opencode.json``.
+
+    OpenCode's writer applies and refreshes them, but it doesn't run once the workspace stops
+    enabling OpenCode, so configure withdraws them itself. A no-op when ug never wrote any.
+    """
+    if is_dry_run() or published_agent_config_used():
+        return
+    from ucode.published_agent_config import reconcile_opencode_native_config
+
+    try:
+        reconcile_opencode_native_config({}, announce=False)
+    except RuntimeError as exc:
+        print_warning(f"Could not remove managed OpenCode settings: {exc}")
 
 
 def _machine_wide_tools(tools: list[str]) -> list[str]:

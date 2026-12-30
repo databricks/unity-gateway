@@ -410,3 +410,16 @@ def test_failure_detail_keeps_the_visible_text_of_terminal_hyperlinks():
     error = subprocess.CalledProcessError(1, ["claude"], stderr=f"\x1b[31mError:\x1b[0m see {link}")
 
     assert subprocess_cross_os.failure_detail(error) == "Error: see the MCP docs."
+
+
+def test_kill_pid_ends_a_process_that_ignores_termination():
+    # SIGTERM is ignored where it is a signal; on Windows it means TerminateProcess anyway.
+    child = "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nprint('ready', flush=True)\ntime.sleep(30)\n"
+    proc = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE)
+    assert proc.stdout is not None
+    proc.stdout.readline()
+
+    subprocess_cross_os.kill_pid(proc.pid)
+
+    assert proc.wait(timeout=10) != 0
+    proc.stdout.close()

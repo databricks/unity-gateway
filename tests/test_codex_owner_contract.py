@@ -196,6 +196,90 @@ def test_claude_context_fits_claude_codes_additional_context_limit(
     assert orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT - len(context) >= 200
 
 
+def test_claude_context_over_the_limit_points_to_the_skill_instead_of_being_cut(
+    monkeypatch, tmp_path, caplog
+):
+    # Claude Code would cut an over-limit context to a 2K preview of the workflow's opening.
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V1)
+    skill = tmp_path / "skills" / "smart-router-orchestrator"
+    skill.mkdir(parents=True)
+    oversized = "# Orchestration\n\n" + "Delegate the complete outcome to one owner.\n" * 300
+    (skill / "SKILL.claude.md").write_text(oversized, encoding="utf-8")
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: skill)
+
+    with caplog.at_level("ERROR", logger=orchestrator.__name__):
+        output = orchestrator.hook_output(_prompt_payload(), agent=AGENT_CLAUDE)
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    assert context.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert str(skill / "SKILL.claude.md") in context
+    assert orchestrator.CLAUDE_AGENT_DESCRIPTION in context
+    assert "Delegate the complete outcome" not in context
+    assert [record.levelname for record in caplog.records] == ["ERROR"]
+
+    # Once the pointer is in the transcript, the next prompt gets a reminder and logs nothing.
+    transcript = tmp_path / "transcript.jsonl"
+    entries = [
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "hook_additional_context",
+                "hookEvent": "UserPromptSubmit",
+                "content": [context],
+            },
+        },
+        {"type": "assistant", "message": {"content": []}},
+    ]
+    parent = None
+    with transcript.open("w", encoding="utf-8") as file:
+        for index, entry in enumerate(entries):
+            file.write(json.dumps({"parentUuid": parent, **entry, "uuid": f"e{index}"}) + "\n")
+            parent = f"e{index}"
+    caplog.clear()
+    with caplog.at_level("ERROR", logger=orchestrator.__name__):
+        reminded = orchestrator.hook_output(
+            {**_prompt_payload(), "transcript_path": str(transcript)}, agent=AGENT_CLAUDE
+        )
+    assert reminded["hookSpecificOutput"]["additionalContext"].startswith(
+        orchestrator.REMINDER_ID_PREFIX
+    )
+    assert not caplog.records
+
+    # An edit that keeps the workflow's length still changes what the root must read.
+    (skill / "SKILL.claude.md").write_text(oversized.replace("Delegate", "Delegatx"), "utf-8")
+    edited = orchestrator.hook_output(_prompt_payload(), agent=AGENT_CLAUDE)
+    assert edited["hookSpecificOutput"]["additionalContext"] != context
+
+
+def test_fit_claude_context_swaps_the_workflow_only_over_the_cap(monkeypatch, tmp_path, caplog):
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    workflow = "Delegate the complete outcome to one owner.\n" * 5
+    (skill / "SKILL.claude.md").write_text(workflow, encoding="utf-8")
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: skill)
+    limit = orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    at_cap = workflow + "x" * (limit - len(workflow))
+
+    assert orchestrator.fit_claude_context(at_cap) == at_cap
+    for over in (
+        orchestrator.fit_claude_context(at_cap + "x"),
+        orchestrator.fit_claude_context(at_cap, reserve=1),
+    ):
+        assert workflow not in over
+        assert str(skill / "SKILL.claude.md") in over
+    with caplog.at_level("ERROR", logger=orchestrator.__name__):
+        orchestrator.log_oversized_context(
+            at_cap + "x", orchestrator.fit_claude_context(at_cap + "x")
+        )
+    assert str(limit + 1) in caplog.text
+    # A workflow edited since the context was built is not in it, so nothing is swapped or logged.
+    stale = "y" * (limit + 1)
+    assert orchestrator.fit_claude_context(stale) == stale
+    (skill / "SKILL.claude.md").write_text("", encoding="utf-8")
+    assert orchestrator.fit_claude_context(stale) == stale
+
+
 def test_claude_context_omits_the_skill_frontmatter(monkeypatch):
     context = _context(monkeypatch, agent=AGENT_CLAUDE, version=config.SUBAGENT_ORCH_V1)
 
@@ -946,6 +1030,50 @@ def test_prompt_route_bounds_the_router_call_for_both_agents(monkeypatch, agent)
     # A router that returns no pick is a failure, not a verdict: the standing
     # context answers the turn.
     _assert_standing(output, payload, agent=agent)
+
+
+def test_managed_codex_prompt_deadline_includes_hook_setup(monkeypatch):
+    from unittest.mock import Mock
+
+    from ucode import databricks, tls
+    from ucode.smart_routing import codex_admin, prompt_route
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CODEX)
+    launch = _routing_launch(AGENT_CODEX)
+    monkeypatch.setenv(
+        codex_admin.LAUNCH_ENV,
+        codex_admin.launch_data(
+            {"workspace": launch["host"]}, launch["models"], prompt_route_launch=True
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["codex_admin", "orchestrate-prompt", "/opt/ug/databricks"])
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO(json.dumps({**_prompt_payload(), "turn_id": "t1"}))
+    )
+    monkeypatch.setattr(codex_admin, "_owns_hook", lambda _pid: True)
+    monkeypatch.setattr(codex_admin, "_protected_cli", lambda _path: None)
+    monkeypatch.setattr(databricks, "_DISCOVERED_DATABRICKS_CLIS_ORDERED", None)
+    monkeypatch.setattr(tls, "apply", lambda: None)
+    hook_start = 100.0
+    now = hook_start
+
+    def slow_cli_probe(_path):
+        nonlocal now
+        now += 10.0
+        return None
+
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(databricks, "_read_databricks_cli_version", slow_cli_probe)
+    token = Mock(return_value=None)
+    monkeypatch.setattr(prompt_route, "router_hook_token", token)
+
+    codex_admin.main()
+
+    token.assert_called_once_with(
+        launch["host"], None, False, prompt_route._routing_deadline(hook_start)
+    )
 
 
 def test_prompt_without_turn_identity_clears_the_last_turn(monkeypatch):
@@ -2075,7 +2203,7 @@ def test_legacy_no_selector_v2_orchestrator_session_routes_prompts(monkeypatch, 
     [
         config.SUBAGENT_ORCH_V0,
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0,
-        config.DEFAULT_ENABLED_VERSION,
+        config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL,
     ],
 )
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])

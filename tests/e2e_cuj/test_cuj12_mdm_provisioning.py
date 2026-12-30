@@ -17,6 +17,7 @@ from tests.integration.utils.evidence import assert_completed_task_model, fresh_
 from .base import BaseCujTest, bearer, make_workspace_client
 from .helpers.constants import CODEX, CodingAgent
 from .helpers.evidence import assert_claude_headless_model
+from .helpers.mdm_diagnostics import run_account_command
 from .helpers.session import UserSession, record_machine_wide_leak
 from .helpers.workspace import Workspace
 
@@ -148,9 +149,12 @@ class TestCujMdmProvisioning(BaseCujTest):
 
         try:
             # Developer accounts exist before MDM runs, as on a real fleet.
-            subprocess.run(
+            run_account_command(
+                session,
+                "useradd",
+                DEV_USER,
+                DEV_HOME,
                 [sudo, "-n", "useradd", "--create-home", "--shell", "/bin/bash", DEV_USER],
-                check=True,
                 timeout=120,
             )
             # The script's interface takes the SP secret as an argument; it is redacted from the record.
@@ -202,15 +206,34 @@ class TestCujMdmProvisioning(BaseCujTest):
             )
             assert provision.returncode == 0, redact(provision.stderr[-4000:])
 
-            subprocess.run(
+            run_account_command(
+                session,
+                "mkdir",
+                DEV_USER,
+                DEV_HOME,
                 [sudo, "-n", "-u", DEV_USER, "mkdir", "-p", str(PROMPT_DIRECTORY)],
-                check=True,
                 timeout=60,
             )
             yield session, _machine_snapshot()
         finally:
-            subprocess.run([sudo, "-n", "pkill", "-KILL", "-u", DEV_USER], check=False, timeout=60)
-            subprocess.run([sudo, "-n", "userdel", "-r", "-f", DEV_USER], check=False, timeout=120)
+            run_account_command(
+                session,
+                "pkill",
+                DEV_USER,
+                DEV_HOME,
+                [sudo, "-n", "pkill", "-KILL", "-u", DEV_USER],
+                check=False,
+                timeout=60,
+            )
+            run_account_command(
+                session,
+                "userdel",
+                DEV_USER,
+                DEV_HOME,
+                [sudo, "-n", "userdel", "-r", "-f", DEV_USER],
+                check=False,
+                timeout=120,
+            )
             record_machine_wide_leak(request)
 
     @pytest.fixture(scope="class")

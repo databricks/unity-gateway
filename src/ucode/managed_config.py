@@ -113,7 +113,7 @@ MAX_SPEC_VERSION = 2
 # holds one variant per agent, by proto field name. The normalized agent entry keeps each variant
 # under its own key.
 AGENT_NATIVE_CONFIG_FIELD = "agent_native_config"
-AGENT_NATIVE_CONFIG_VARIANTS = ("claude_code", "codex", "kilo")
+AGENT_NATIVE_CONFIG_VARIANTS = ("claude_code", "codex", "kilo", "opencode")
 
 # The last authoritative read's outcome, persisted alongside the config so a launch can replay it
 # without a GET. "none" and "feature_disabled" both persist an empty config, so the outcome is what

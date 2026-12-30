@@ -4,7 +4,9 @@
 // mouse click — posted only once the element's frame has stopped moving, because a dialog that
 // is still animating in reports a moving frame and a mid-flight click misses it. The app's web
 // controls accept AXPress without acting on it (run 45506553887: the first onboarding screen
-// stayed up after successful presses), so the mouse click is the click.
+// stayed up after successful presses), so the mouse click is the click. `press PID ROLE LABEL`
+// performs AXPress on the first match instead, for the controls that act on it. `reveal PID
+// BUNDLE` activates the app and has LaunchServices reopen BUNDLE, which must resolve to PID.
 import AppKit
 
 let labels = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]
@@ -74,8 +76,37 @@ func sizeValue(_ element: AXUIElement, _ name: String) -> (size: CGSize, error: 
     return (size, error == .success ? .failure : error)
 }
 
+// The openApplication completion runs on another queue.
+final class OpenResult: @unchecked Sendable {
+    var application: NSRunningApplication?
+    var error: Error?
+    let done = DispatchSemaphore(value: 0)
+}
+
 let arguments = CommandLine.arguments
-guard arguments.count >= 3, let pid = pid_t(arguments[2]) else { fatalError("usage: tree|click PID [ROLE LABEL [WAIT]]") }
+guard arguments.count >= 3, let pid = pid_t(arguments[2]) else { fatalError("usage: tree|click|press|reveal PID [ROLE LABEL [WAIT] | BUNDLE]") }
+if arguments[1] == "tree" {
+    // WindowServer counts distinguish a missing window from an incomplete AX tree, without titles.
+    let running = NSRunningApplication(processIdentifier: pid)
+    let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+    let owned = windows?.filter {
+        ($0[kCGWindowOwnerPID as String] as? Int) == Int(pid)
+            && ($0[kCGWindowLayer as String] as? Int) == 0
+    }
+    let metadata: [String: Any] = [
+        "ax_trusted": AXIsProcessTrusted(),
+        "running_application": running != nil,
+        "active": running?.isActive as Any? ?? NSNull(),
+        "hidden": running?.isHidden as Any? ?? NSNull(),
+        "finished_launching": running?.isFinishedLaunching as Any? ?? NSNull(),
+        "windowserver_windows": owned.map { $0.count } as Any? ?? NSNull(),
+        "windowserver_onscreen_windows": owned.map { $0.filter { ($0[kCGWindowIsOnscreen as String] as? Bool) == true }.count } as Any? ?? NSNull(),
+    ]
+    if let data = try? JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys]),
+        let text = String(data: data, encoding: .utf8) {
+        report("AX diagnostics: " + text)
+    }
+}
 guard AXIsProcessTrusted() else { fatalError("This process is not trusted for Accessibility") }
 let application = AXUIElementCreateApplication(pid)
 switch arguments[1] {
@@ -83,6 +114,17 @@ case "tree":
     let snap = snapshot(application)
     for element in snap.elements { print(row(element)) }
     for error in snap.errors { report("AX error: \(error)") }
+case "press" where arguments.count == 5:
+    // AXPress: a web menu item acts on the click event it dispatches, where a posted mouse click
+    // on a row of a nested menu doesn't select it.
+    let snap = snapshot(application)
+    guard let target = snap.elements.first(where: { element in
+        attribute(element, kAXRoleAttribute) == arguments[3]
+            && labels.contains { attribute(element, $0) == arguments[4] }
+    }) else { fatalError("No \(arguments[3]) labelled \(arguments[4])") }
+    let error = AXUIElementPerformAction(target, kAXPressAction as CFString)
+    guard error == .success else { fatalError("AXPress on \(arguments[3]) failed: \(error.rawValue)") }
+    report("pressed \(arguments[3]) '\(arguments[4])'")
 case "click" where arguments.count == 5 || arguments.count == 6:
     let wait = arguments.count == 6 ? Double(arguments[5]) ?? 60 : 60
     let deadline = Date().addingTimeInterval(wait)
@@ -97,6 +139,8 @@ case "click" where arguments.count == 5 || arguments.count == 6:
             attribute(element, kAXRoleAttribute) == arguments[3]
                 && (arguments[4].isEmpty || labels.contains { attribute(element, $0) == arguments[4] })
         }) {
+            // A row below a scrolled menu's fold has a frame too, but a click there misses it.
+            AXUIElementPerformAction(target, "AXScrollToVisible" as CFString)
             let (position, positionError) = pointValue(target, kAXPositionAttribute)
             let (size, sizeError) = sizeValue(target, kAXSizeAttribute)
             if positionError == .success && sizeError == .success && activated {
@@ -133,6 +177,29 @@ case "click" where arguments.count == 5 || arguments.count == 6:
         }
         usleep(250_000)
     }
+case "reveal" where arguments.count == 4:
+    guard let running = NSRunningApplication(processIdentifier: pid) else { fatalError("PID \(pid) is not a running application") }
+    let activated = running.activate()
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.activates = true
+    let result = OpenResult()
+    NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: arguments[3]), configuration: configuration) { application, error in
+        result.application = application
+        result.error = error
+        result.done.signal()
+    }
+    guard result.done.wait(timeout: .now() + 30) == .success else { fatalError("Reopen of PID \(pid) timed out") }
+    if let other = result.application, other.processIdentifier != pid {
+        // The original process's teardown would leave this one running, so confirm it exits.
+        let other = other.processIdentifier
+        kill(other, SIGKILL)
+        let stop = Date().addingTimeInterval(10)
+        while kill(other, 0) == 0 && Date() < stop { usleep(100_000) }
+        let state = kill(other, 0) == 0 ? "still running" : "killed"
+        fatalError("Reopen started a second instance, PID \(other), \(state)")
+    }
+    if let error = result.error { fatalError("Reopen of PID \(pid) failed: \(error)") }
+    report("revealed PID \(pid), activated \(activated)")
 default:
-    fatalError("usage: tree|click PID [ROLE LABEL [WAIT]]")
+    fatalError("usage: tree|click|press|reveal PID [ROLE LABEL [WAIT] | BUNDLE]")
 }

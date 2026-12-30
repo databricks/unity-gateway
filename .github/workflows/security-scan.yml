@@ -29,8 +29,8 @@ jobs:
     name: Resolve scan request
     if: ${{ github.event.workflow_run.event == 'pull_request' }}
     runs-on:
-      group: databricks-protected-runner-group
-      labels: linux-ubuntu-latest
+      group: databricks-ghec-public-repos-runner-group-small
+      labels: linux-ubuntu-latest-public-2core-8gb
     timeout-minutes: 5
     permissions:
       actions: read

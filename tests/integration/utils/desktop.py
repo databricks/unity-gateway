@@ -37,13 +37,21 @@ def assert_desktop_model_labels(
     profile = json.loads(profile_path.read_text())
     models = profile["inferenceModels"]
     labels = {model["name"]: model["labelOverride"] for model in models}
-    session.record("desktop-model-labels.json", {"models": models, "expected": expected_labels})
     wire_labels = {
         model if provider else claude_desktop_model_id(model): label
         for model, label in expected_labels.items()
     }
-    assert wire_labels.items() <= labels.items(), (labels, wire_labels)
-    assert all(isinstance(label, str) and label.strip() for label in labels.values()), labels
+    # Only the expected models: the full list can name models that aren't announced.
+    found = {name: labels.get(name) for name in wire_labels}
+    session.record(
+        "desktop-model-labels.json",
+        {"count": len(models), "found": found, "expected": expected_labels},
+    )
+    assert wire_labels == found, (found, wire_labels)
+    unlabelled = [
+        label for label in labels.values() if not (isinstance(label, str) and label.strip())
+    ]
+    assert not unlabelled, f"{len(unlabelled)} of {len(labels)} models have no label"
     headers = {key.casefold(): value for key, value in profile["inferenceCustomHeaders"].items()}
     assert headers.get("databricks-model-provider-service") == provider, headers
 

@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from controls import NEW_TASK_PAGE, claude_unavailable_details, matches_labels
-from diagnostics import ProbeStopped
+from diagnostics import ProbeStopped, capture_folder_navigation
 
 from ucode.os_compatibility import subprocess_cross_os as process
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
@@ -157,10 +157,8 @@ def prepare_task(capability, desktop):
         "prompt": f"Task {uuid.uuid4().hex[:8]}. {prompt}",
     }
     if not capability.startswith("routing-"):
-        # Hyphen-separated groups keep the copied token sequence short; one model repeated part of an
-        # unbroken hex run.
-        nonce = uuid.uuid4().hex
-        task["expected"] = f"{capability}-proof-{nonce[:4]}-{nonce[4:8]}-{nonce[8:12]}"
+        # Match CLI file probes: long opaque values test transcription rather than file access.
+        task["expected"] = uuid.uuid4().hex[:6]
     if expected_model := os.environ.get("UG_COWORK_VERIFY_MODEL"):
         task["expectedModel"] = expected_model
     if capability in {"file", "routing-on", "routing-off"}:
@@ -393,8 +391,16 @@ def select_folder(desktop, task):
         desktop.wait_for(("Go to the folder:", "Go to Folder", "Go to folder:"))
         keyboard(desktop, "path", task["folder"])
         desktop.wait_for((task["folder"], "Go to:"), require_all=True)
+        capture_folder_navigation(desktop, task["folder"], "before-confirm")
         keyboard(desktop, "return")
-        click_first(desktop, ("Select Folder", "Choose", "Open"))
+        capture_folder_navigation(desktop, task["folder"], "after-confirm")
+        labels = ("Select Folder", "Choose", "Open")
+        try:
+            picker = desktop.wait_for(labels, enabled=True)
+        finally:
+            capture_folder_navigation(desktop, task["folder"], "picker-wait-finished")
+        label = next(label for label in labels if matches_labels(picker, label, enabled=True))
+        desktop.ui("click", label)
     desktop.save("folder-permission.json", desktop.ui("snapshot"))
     desktop.wait_for(
         (
@@ -632,10 +638,28 @@ def _run_task(desktop, task, report, deadline, record):
     )
 
 
+def priced_usage_report(output):
+    text = html.unescape(output)
+    if re.search(r"not\s+available|no\s+completed\s+requests|may be undercounted", text, re.I):
+        return False
+    money = r"<?\$[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?"
+    required = (
+        r"Smart Routing usage",
+        rf"(?m)^\*\*Est\. (?:saved|extra cost):[ \t]*{money} \([0-9]+(?:\.[0-9]+)?%\)\*\*[ \t]*$",
+        rf"(?m)^Actual estimated cost:[ \t]*{money}[ \t]*$",
+        rf"(?m)^Baseline estimated cost:[ \t]*{money}[ \t]*$",
+    )
+    if not all(re.search(pattern, text) for pattern in required) or "**Requests**" not in text:
+        return False
+    requests, separator, models = text.split("**Requests**", 1)[1].partition("**Usage by model**")
+    row = r"(?m)^\|[^\n]*\$[^\n]*\|[ \t]*$"
+    return bool(separator and re.search(row, requests) and re.search(row, models))
+
+
 def run_session_command(desktop, transcript, action, expected, name="command", *, task_page):
     phase = (
         action
-        if action in {"off", "on", "logs"}
+        if action in {"off", "on", "logs", "usage"}
         else "logs-detail"
         if name == "logs-detail"
         else "other"
@@ -667,9 +691,15 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
             record("observed")
             break
         time.sleep(1)
-    output = session_evidence["command_output"](command, action) if command else ""
-    output = html.unescape(output)
-    if command is None or any(value not in output for value in expected):
+    raw_output = session_evidence["command_output"](command, action) if command else ""
+    output = html.unescape(raw_output)
+    if action == "usage" and command is not None:
+        desktop.save("usage-report.txt", output)
+    if (
+        command is None
+        or any(value not in output for value in expected)
+        or (action == "usage" and not priced_usage_report(raw_output))
+    ):
         raise RuntimeError(f"Native /smart-router {action} did not complete locally")
     if any(row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows):
         raise RuntimeError("Smart Router command unexpectedly invoked inference")
@@ -784,6 +814,18 @@ def run_session_toggles(desktop, task, report):
                 "logs-detail",
                 task_page=task_page,
             )
+            if action == "on":
+                if phase_report.get("passed") is not True:
+                    raise RuntimeError("Routed follow-up did not complete before usage")
+                run_session_command(
+                    desktop,
+                    transcript,
+                    "usage",
+                    [],
+                    "usage",
+                    task_page=task_page,
+                )
+                phase_report["usageVerified"] = True
             phase_report["pendingWork"] = None
             phase_report["passed"] = True
             phase_report["logsDisplayVerified"] = True
@@ -812,12 +854,12 @@ def _capture_sessions(desktop, task):
             continue
         if task["prompt"] in text:
             desktop.save(f"native-session-{index}.jsonl", text)
+            for child in (path.parent / path.stem).glob("subagents/*.jsonl"):
+                desktop.save(
+                    f"{path.stem}-{child.name}",
+                    child.read_text(encoding="utf-8", errors="replace"),
+                )
             if task["capability"] == "routing":
-                for child in (path.parent / path.stem).glob("subagents/*.jsonl"):
-                    desktop.save(
-                        f"{path.stem}-{child.name}",
-                        child.read_text(encoding="utf-8", errors="replace"),
-                    )
                 history = Path(task["routerLogDirectory"]) / f"cowork-{path.stem}.jsonl"
                 if history.exists():
                     desktop.save(history.name, history.read_text(encoding="utf-8"))

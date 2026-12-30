@@ -18,6 +18,11 @@ export const UNSUPPORTED_MODEL_LIST_WARNING = "⚠ smart routing unsupported";
 export const VALIDATION_FAILED_WARNING = "⚠ Smart Router couldn't validate this session's model list";
 // Matches `route_validation.TIMED_OUT_FAILURE_REASON` in Python.
 export const VALIDATION_TIMED_OUT_REASON = "Smart Router didn't respond in time";
+// One small boolean per conversation that turned OFF; the store has no TTL, so entries stay until ON.
+export const SAVED_OFF_KEY_PREFIX = 'smart-router-off:';
+export const SAVED_OFF_READ_WARNING = "Could not read the saved Smart Router choice; keeping this launch's routing setting.";
+export const SAVED_OFF_RESTORE_WARNING = "Could not restore the saved Smart Router OFF choice; keeping this launch's routing setting.";
+export const SAVED_OFF_SAVE_WARNING = 'Smart Router changed for this session, but could not save the choice for resume.';
 export const LOGS_DETAILS_HINT = '(/smart-router logs for details)';
 export const UNSUPPORTED_ROUTER_STATE = `ERROR ${LOGS_DETAILS_HINT}`;
 export const OMNI_LAUNCH_MODE = 'omni';
@@ -28,10 +33,10 @@ export const ROUTING_CONTROL_KEYS: readonly string[] = [
   SMART_ROUTING_KEY,
   SUBAGENT_ONLY_KEY,
   'ENABLE_SMART_ROUTER_ORCHESTRATOR',
-  'ENABLE_SMART_ROUTING_SAVINGS',
   'ENABLE_SMART_ROUTER_AUTO_MODE',
   'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI',
   'ENABLE_SMART_ROUTING_EFFORT',
+  'ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS',
   'ENABLE_SMART_ROUTER_PROMPT_ROUTE',
   ROUTER_POLICIES_VERSION_KEY,
 ];

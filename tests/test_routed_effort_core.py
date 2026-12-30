@@ -42,6 +42,23 @@ def test_spawn_miss_before_selection_records_one_fallback(monkeypatch, metrics_r
     assert not metric_observations(metrics_recorder, routing.metrics.ROUTING_DECISION_DURATION_MS)
 
 
+def test_spawn_timeout_warning_names_the_timeout(caplog):
+    """A timed-out spawn says so, so CI screens tell a slow router from other failures."""
+    with caplog.at_level("WARNING"):
+        result = routing.resolve_spawn_route(
+            {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
+            is_spawn_agent=lambda name: name == "Agent",
+            decision_fn=lambda _task: routing.BUDGET_SPENT,
+            model_id_mapper=lambda model: model,
+            deadline=time.monotonic() + 5,
+        )
+    assert result is None
+    assert (
+        "Smart Router could not route subagent: router request timed out; using the original model"
+        in caplog.messages
+    )
+
+
 def test_selection_after_a_reported_miss_sends_no_request(monkeypatch, metrics_recorder):
     from ucode.smart_routing import deadline
 
@@ -395,13 +412,23 @@ def test_malformed_catalog_entry_falls_through_to_the_next_catalog(tmp_path, mon
     assert routing.codex_catalog_efforts("gpt-6-1-terra") == ("low", "high")
 
 
-@pytest.mark.parametrize("model", ["system.ai.glm-5-2", "system.ai.kimi-k3"])
-def test_claude_route_clamps_hosted_levels_to_proven_spawn_levels(model):
+@pytest.mark.parametrize(
+    ("model", "codex_level"),
+    [
+        ("system.ai.glm-5-2", "max"),
+        ("system.ai.kimi-k3", "max"),
+        ("system.ai.gemini-4-argon", "high"),
+        ("system.ai.gemini-4-neon", "xhigh"),
+        ("system.ai.databricks-gemini-4-neon-fast", "xhigh"),
+        ("system.ai.gemini-3-5-flash", "high"),
+    ],
+)
+def test_claude_route_clamps_hosted_levels_to_proven_spawn_levels(model, codex_level):
     # Claude Code's routed spawns are only proven on low, medium and high.
     assert (
         routing.routed_effort_level("max", model, read_catalog=False, claude_route=True) == "high"
     )
-    assert routing.routed_effort_level("max", model) == "max"
+    assert routing.routed_effort_level("max", model) == codex_level
 
 
 @pytest.mark.parametrize(

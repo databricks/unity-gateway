@@ -121,7 +121,16 @@ def test_terminal_preserves_redacted_router_validation_on_failure(tmp_path):
         "validation_diagnostics": "connect_dns_tcp=1ms, ttfb=4000ms+, request_id=synthetic-secret",
         "validation_ms": 4003,
     }
-    other = {"type": "decision", "prompt": "private-prompt"}
+    other = {
+        "type": "decision",
+        "kind": "subagent",
+        "tool_use_id": "toolu_1",
+        "prompt": {"preview": "private-prompt"},
+        "selected_model": "system.ai.claude-sonnet-5-5",
+        "router_name": "stable",
+        "routing_ms": 812,
+        "rationale": "(declined) " + "x" * 185 + "synthetic-secret" + "y" * 100,
+    }
     (log_dir / "codex-test.jsonl").write_text(json.dumps(record) + "\n" + json.dumps(other) + "\n")
     (log_dir / "broken.jsonl").write_text("{invalid}\n")
     command = [str(session.binary), "-c", "print('ready', flush=True); input()"]
@@ -138,6 +147,16 @@ def test_terminal_preserves_redacted_router_validation_on_failure(tmp_path):
             "validation_diagnostics": "connect_dns_tcp=1ms, ttfb=4000ms+, request_id=<redacted>",
             "validation_ms": 4003,
         },
+    ]
+    assert recorded["routing_decisions"] == [
+        {
+            "kind": "subagent",
+            "tool_use_id": "toolu_1",
+            "selected_model": "system.ai.claude-sonnet-5-5",
+            "router_name": "stable",
+            "routing_ms": 812,
+            "rationale": ("(declined) " + "x" * 185 + "<redacted>" + "y" * 100)[:200],
+        }
     ]
     assert "private-prompt" not in json.dumps(recorded)
     assert "synthetic-secret" not in json.dumps(recorded)

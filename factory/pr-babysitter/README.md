@@ -3,11 +3,15 @@
 An opt-in factory skill that drives PRs to a merge-ready shape on `databricks/unity-gateway`:
 no merge conflicts, `test` and `e2e` green, `/ug-review` run on the current head with
 `ready-to-approve`, zero unresolved review threads, and a green `Fork integration` status from
-`/integration-test` on the head. It then hands off: the existing Approval Factory approves PRs
-that carry `ready-to-approve`. The babysitter does not ping code owners or enqueue merges.
+`/integration-test` on the head. The babysitter then requests squash auto-merge; GitHub may
+merge immediately or enqueue the PR if its requirements already pass. The existing Approval
+Factory approves PRs that carry `ready-to-approve`; the babysitter does not approve or ping code
+owners.
 
-Opt in by adding the `babysit` label to a (non-draft, base `main`) PR; remove it to stop.
-`babysit:needs-human` is added when the babysitter escalates and pauses it on that PR.
+Opt in by adding the `babysit` label to a (non-draft, base `main`) PR; remove it to stop further
+babysitter actions. `babysit:needs-human` is added when the babysitter escalates and pauses it on
+that PR. Neither label cancels an existing auto-merge request or merge-queue entry: disable it or
+remove the PR from the queue in GitHub separately if it must not merge.
 
 This directory is not packaged: the wheel contains only `src/ucode` and `skills/`.
 
@@ -32,7 +36,7 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
 - Counters restart when a human removes `babysit:needs-human`: only events after the latest
   removal count (the one-time `ack` is kept).
 - Gate: only PRs with the `babysit` label are read at all. There is no repo-level kill switch;
-  to stop everything, pause or delete the Omnigent scheduled task. The cycle lock (the git
+  to stop further babysitter actions, pause or delete the Omnigent scheduled task. The cycle lock (the git
   ref `refs/pr-babysitter/lock`, 20 minute TTL renewed by heartbeats) is the only guard against
   overlapping cycles: the Omnigent schedule runs with overlap `allow`, its only supported mode.
 - Caps: 6 review-fix rounds per PR, 2 ci-fix attempts per PR, 2 conflict fixes per PR, 3 fixes
@@ -64,6 +68,10 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
   open, or on a factory-approved PR. `expected_head_sha` makes GitHub refuse it if the author
   pushed. If `main` conflicts with the head, GitHub refuses the update and the
   next cycle's conflict fix takes over. The lag is read from the compare API (`behind_by`); if that call fails, no update is planned.
+- Auto-merge is requested only once the babysitter reports `merge-ready`, because `gh pr merge
+  --auto` can merge immediately. Already-enabled requests are left alone; the head and eligibility
+  are rechecked, and `--match-head-commit` guards against a concurrent push. Failed requests are
+  reported per PR and retried on a later cycle.
 - A decline-only review fix (all threads resolved, nothing pushed) re-posts `/ug-review` once on
   the same head. A same-head re-run re-evaluates the label: `ug-review.yml` adds
   `ready-to-approve` on an approve recommendation and removes it otherwise.
@@ -121,4 +129,5 @@ Point it at `main`, so the skill is only live once this directory is merged.
    exploration and is refused with `--apply`.
 3. Apply: switch the cycle to `scan.py scan --apply --daily-summary` once the plans look right.
 
-To stop everything immediately, pause or delete the Omnigent scheduled task.
+To stop further babysitter actions, pause or delete the Omnigent scheduled task. Cancel any
+existing auto-merge requests or merge-queue entries separately.

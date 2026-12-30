@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from ucode.agents import kilo, opencode, opencode_family
+from ucode.managed_resolve import bucket_by_provider
 
 AGENTS = [pytest.param(opencode, "OpenCode", id="opencode"), pytest.param(kilo, "Kilo", id="kilo")]
 MODELS = {
@@ -12,6 +13,7 @@ MODELS = {
     "gemini": ["gemini-2"],
     "oss": ["kimi-k2"],
     "openai": ["gpt-5-6-sol"],
+    "grok": ["grok-4-7"],
 }
 CHOOSE = "Choose a discovered model id or pass a provider/model selector."
 KILO_HINT = (
@@ -85,6 +87,8 @@ class TestExplicitModel:
             (" gemini-2 ", "databricks-google/gemini-2"),
             ("kimi-k2", "databricks-oss/kimi-k2"),
             ("gpt-5-6-sol", "databricks-openai/gpt-5-6-sol"),
+            ("grok-4-7", "databricks-grok/grok-4-7"),
+            ("databricks-grok/grok-4-7", "databricks-grok/grok-4-7"),
         ],
     )
     def test_bare_id_gets_its_managed_provider(self, module, model, resolved):
@@ -133,6 +137,7 @@ class TestExplicitModel:
         [
             ("databricks-google/claude-sonnet", "databricks-google"),
             ("databricks-openai/gpt-5", "databricks-openai"),
+            ("databricks-oss/grok-4-7", "databricks-oss"),
         ],
     )
     def test_managed_provider_with_a_model_it_does_not_list(
@@ -168,6 +173,9 @@ class TestDefaultModel:
         assert (
             module.default_model({"opencode_models": {"openai": ["gpt-5-6-sol"]}}) == "gpt-5-6-sol"
         )
+        openai_and_grok = {"openai": ["gpt-5-6-sol"], "grok": ["grok-4-7"]}
+        assert module.default_model({"opencode_models": openai_and_grok}) == "gpt-5-6-sol"
+        assert module.default_model({"opencode_models": {"grok": ["grok-4-7"]}}) == "grok-4-7"
         assert module.default_model({}) is None
 
     @pytest.mark.parametrize(
@@ -216,3 +224,66 @@ class TestOpenaiBucket:
         )
 
         assert list(buckets) == ["anthropic", "gemini", "oss"]
+
+
+def test_discovery_adds_amazon_ergo_and_qwen_to_oss_and_lists_grok_last():
+    listed = [
+        "system.ai.amazon-ergo-1-0",
+        "system.ai.claude-opus-5-5",
+        "system.ai.gemma-3-12b",
+        "system.ai.gpt-oss-120b",
+        "system.ai.grok-4-7",
+        "system.ai.kimi-k3",
+        "system.ai.llama-4-maverick",
+        "system.ai.qwen35-122b-a10b",
+    ]
+
+    buckets = opencode_family.discovered_models(
+        {}, ["system.ai.gpt-5-5"], [], ["system.ai.kimi-k3"], listed
+    )
+
+    # `ug status` shows the first model as the default, so the order matters.
+    assert list(buckets.items()) == [
+        (
+            "oss",
+            ["system.ai.kimi-k3", "system.ai.amazon-ergo-1-0", "system.ai.qwen35-122b-a10b"],
+        ),
+        ("openai", ["system.ai.gpt-5-5"]),
+        ("grok", ["system.ai.grok-4-7"]),
+    ]
+
+
+QWEN = "system.ai.qwen35-122b-a10b"
+
+
+@pytest.mark.parametrize("module", [opencode, kilo])
+@pytest.mark.parametrize(
+    ("others", "default"),
+    [
+        (["system.ai.gpt-5-5", "system.ai.grok-4-7"], "system.ai.gpt-5-5"),
+        (["system.ai.grok-4-7"], "system.ai.grok-4-7"),
+        ([], QWEN),
+    ],
+)
+def test_qwen_is_the_default_only_when_nothing_else_is_available(module, others, default):
+    gpt = [model for model in others if "gpt" in model]
+    discovered = opencode_family.discovered_models({}, gpt, [], [], [*others, QWEN])
+    managed = bucket_by_provider([QWEN, *others])
+
+    for buckets in (discovered, managed):
+        assert module.default_model({"opencode_models": buckets}) == default
+        # `ug status` shows the first model as the default.
+        assert next(iter(buckets.values()))[0] == default
+        assert buckets["oss"] == [QWEN]
+
+
+@pytest.mark.parametrize("module", [opencode, kilo])
+@pytest.mark.parametrize("other", ["system.ai.amazon-ergo-1-0", "system.ai.kimi-k3"])
+def test_qwen_follows_the_other_oss_models_even_when_listed_first(module, other):
+    kimi = [other] if "kimi" in other else []
+    discovered = opencode_family.discovered_models({}, [], [], kimi, [QWEN, other])
+    managed = bucket_by_provider([QWEN, other])
+
+    for buckets in (discovered, managed):
+        assert buckets == {"oss": [other, QWEN]}
+        assert module.default_model({"opencode_models": buckets}) == other

@@ -15,7 +15,7 @@ from websockets.exceptions import ConnectionClosed
 
 from ucode.config_io import atomic_write_json
 from ucode.constants import SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing.codex_feedback import (
+from ucode.smart_routing.codex_smart_router import (
     CodexFeedbackInput,
     CodexSmartRouter,
     ThreadOwnership,

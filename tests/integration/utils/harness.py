@@ -16,6 +16,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import constants, model_names
 from .constants import CLAUDE_TEST_MODEL, CODEX_TEST_MODEL
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -42,6 +43,17 @@ def process_group_options() -> dict:
     if os.name == "nt":
         return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
     return {}
+
+
+def codex_desktop_diagnostic_environment(artifacts: Path) -> dict[str, str]:
+    return {
+        **{
+            key: os.environ[key]
+            for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA")
+            if key in os.environ
+        },
+        "UG_CODEX_DESKTOP_DIAGNOSTICS_PATH": str(artifacts / "codex-desktop-routing-handoff.jsonl"),
+    }
 
 
 def clean_environment(home: Path) -> dict[str, str]:
@@ -213,6 +225,17 @@ class WindowsJob:
         self.handle = None
 
 
+def _login_values(raw: str | None) -> list[str]:
+    """The GitHub Copilot app login's token and account names, which evidence must not show."""
+    try:
+        login = json.loads(raw or "")
+    except ValueError:
+        return []
+    if not isinstance(login, dict):
+        return []
+    return [str(login[key]) for key in ("token", "login", "account_id") if login.get(key)]
+
+
 def redact_text(text: str, env: dict[str, str], *, strip_ansi: bool = True) -> str:
     names = (
         "DATABRICKS_BEARER",
@@ -242,11 +265,15 @@ def redact_text(text: str, env: dict[str, str], *, strip_ansi: bool = True) -> s
         "GH_TOKEN",
         "COPILOT_SEAT_GITHUB_TOKEN",
         "UG_INTEGRATION_COPILOT_SEAT_GITHUB_TOKEN",
+        "COPILOT_APP_LOGIN",
+        "UG_INTEGRATION_COPILOT_APP_LOGIN",
     )
+    values = [value for name in names for value in (os.environ.get(name), env.get(name))]
+    for name in ("COPILOT_APP_LOGIN", "UG_INTEGRATION_COPILOT_APP_LOGIN"):
+        values.extend(_login_values(os.environ.get(name)))
     secrets = {
         variant
-        for name in names
-        for value in (os.environ.get(name), env.get(name))
+        for value in values
         if value and value.strip()
         for token in (value, value.strip())
         for variant in (token, json.dumps(token)[1:-1])
@@ -254,6 +281,15 @@ def redact_text(text: str, env: dict[str, str], *, strip_ansi: bool = True) -> s
     for secret in sorted(secrets, key=len, reverse=True):
         text = text.replace(secret, "<redacted>")
     return ANSI.sub("", text) if strip_ansi else text
+
+
+def _without_models(message: object, line: str) -> str:
+    """An app-server ``line`` with a count in place of the models it lists."""
+    result = message.get("result") if isinstance(message, dict) else None
+    data = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(data, list) or not any(isinstance(m, dict) and "model" in m for m in data):
+        return line
+    return json.dumps({**message, "result": {**result, "data": f"{len(data)} models"}}) + "\n"
 
 
 class UserSession:
@@ -271,9 +307,26 @@ class UserSession:
         self.artifacts.mkdir(parents=True, exist_ok=True)
         self.commands = 0
         self._storage_reported = False
+        self._unannounced_models: frozenset[str] = frozenset()
+        self._scanned_state: tuple[int, int] | None = None
+
+    def unannounced_models(self) -> frozenset[str]:
+        """Patterns for the models in ug's state, kept after `ug revert` deletes it."""
+        try:
+            path = self.home / ".ucode/state.json"
+            stat = path.stat()
+            version = (stat.st_mtime_ns, stat.st_size)
+            if version != self._scanned_state:
+                # Rebound, not updated in place: reader threads redact at the same time.
+                self._unannounced_models |= model_names.unannounced_patterns(path.read_text())
+                self._scanned_state = version
+        except (OSError, ValueError):
+            pass
+        return self._unannounced_models
 
     def redact(self, text: str, *, strip_ansi: bool = True) -> str:
-        return redact_text(text, self.env, strip_ansi=strip_ansi)
+        text = redact_text(text, self.env, strip_ansi=strip_ansi)
+        return model_names.mask(text, self.unannounced_models())
 
     def run(
         self,
@@ -348,7 +401,7 @@ class UserSession:
 
     def record(self, name: str, value: object) -> None:
         path = self.artifacts / name
-        text = self.redact(json.dumps(value, indent=2))
+        text = model_names.hide(self.redact(json.dumps(value, indent=2)))
         try:
             path.write_text(text)
         except OSError as error:
@@ -522,20 +575,25 @@ class UserSession:
         assert path.is_file(), f"Claude Code did not create its gateway model cache: {path}"
         payload = json.loads(path.read_text())
         models = payload.get("models") if isinstance(payload, dict) else None
-        assert isinstance(models, list), f"Invalid Claude gateway model cache: {payload!r}"
-        assert all(isinstance(model, dict) for model in models), (
-            f"Invalid Claude gateway model entries: {models!r}"
-        )
-        self.record(f"{name}.json", payload)
+        assert isinstance(models, list), f"Claude's gateway model cache has no list: {type(models)}"
+        invalid = [model for model in models if not isinstance(model, dict)]
+        assert not invalid, f"Invalid Claude gateway model entries: {invalid!r}"
+        self.record_models(name, [model.get("id") for model in models])
         return models
+
+    def record_models(self, name: str, ids: list) -> None:
+        """Save how many models a listing had and which test models were in it, not the listing:
+        it can name models that aren't announced."""
+        used = {value for key, value in vars(constants).items() if key.endswith("_MODEL")}
+        found = sorted(used.intersection(model for model in ids if isinstance(model, str)))
+        self.record(f"{name}.json", {"count": len(ids), "test_models": found})
 
     def claude_gateway_model_ids(self, name: str = "claude-gateway-models") -> list[str]:
         """Read IDs from Claude Code's own post-launch gateway catalog cache."""
         models = self.claude_gateway_models(name)
         ids = [model.get("id") for model in models if isinstance(model, dict)]
-        assert len(ids) == len(models) and all(isinstance(model_id, str) for model_id in ids), (
-            f"Invalid Claude gateway model entries: {models!r}"
-        )
+        invalid = [model for model in models if not isinstance(model.get("id"), str)]
+        assert not invalid, f"Claude gateway model entries without an id: {invalid!r}"
         return ids
 
     def claude_gateway_cache_ready(self, expected_ids: list[str] | None = None) -> bool:
@@ -589,10 +647,12 @@ class UserSession:
 
         def read_output():
             for line in proc.stdout:
-                transcript.append(self.redact(line))
                 try:
-                    messages.put(json.loads(line))
+                    message = json.loads(line)
+                    messages.put(message)
+                    transcript.append(self.redact(_without_models(message, line)))
                 except ValueError:
+                    transcript.append(self.redact(line))
                     if line.strip():
                         messages.put({"protocol_error": self.redact(line)})
             messages.put(None)
@@ -673,11 +733,10 @@ class UserSession:
         )
         result = response["result"]
         models = result.get("data")
-        assert isinstance(models, list), response
+        assert isinstance(models, list), f"Codex returned no model list: {type(models)}"
         assert result.get("nextCursor") is None, "Codex model catalog exceeded the test page size"
         ids = [model.get("model") for model in models if isinstance(model, dict)]
-        assert len(ids) == len(models) and all(isinstance(model_id, str) for model_id in ids), (
-            response
-        )
-        self.record(f"{name}.json", response)
+        invalid = [model for model in ids if not isinstance(model, str)]
+        assert len(ids) == len(models) and not invalid, f"Invalid Codex model entries: {invalid!r}"
+        self.record_models(name, ids)
         return ids

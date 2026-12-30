@@ -135,6 +135,7 @@ def build_gateway_auth_argv(state: dict) -> list[str]:
 
     argv = [
         os.path.abspath(sys.executable),
+        "-P",
         "-m",
         "ucode.cli",
         "auth-token",

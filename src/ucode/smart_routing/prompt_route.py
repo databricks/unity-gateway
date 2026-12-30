@@ -244,6 +244,17 @@ def router_hook_token(
     )
 
 
+def router_hook_token_with_deadline(
+    host: str, profile: str | None, use_pat: bool, deadline: float | None = None
+) -> str | None:
+    """Get a hook token within the route's remaining time budget."""
+    if deadline is None:
+        return router_hook_token(host, profile, use_pat)
+    return router_hook_token(
+        host, profile, use_pat, refresh_deadline(deadline), allow_short_refresh=True
+    )
+
+
 def prompt_route_decision(
     payload, agent, host, profile, use_pat, models, provider, started_at=None
 ):

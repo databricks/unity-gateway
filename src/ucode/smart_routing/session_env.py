@@ -7,6 +7,7 @@ import errno
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import sys
@@ -21,6 +22,7 @@ from typing import Any
 from ucode import metrics
 from ucode.config_io import atomic_write_json, atomic_write_text
 from ucode.constants import (
+    AGENT_CLAUDE,
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
@@ -37,6 +39,13 @@ AUTO_MODEL = "ug-auto-codex"
 SESSION_ENV_VAR = "UCODE_SESSION_ENV_FILE"
 SESSION_DIRECTORY_PREFIX = "ug-session-env-"
 SESSION_PYTHON_ENV_VAR = "UCODE_SMART_ROUTER_PYTHON"
+# A Claude agent-view launch keeps one controls file per session in this directory beside the
+# launch's, so turning routing off in one dispatched session leaves its siblings on. The mods
+# read the directory from the settings env; Python finds it beside the launch controls.
+SESSION_CONTROLS_DIRECTORY = "sessions"
+SESSION_CONTROLS_DIR_ENV_VAR = "UCODE_SESSION_CONTROLS_DIR"
+CLAUDE_SESSION_ID_ENV_VAR = "CLAUDE_CODE_SESSION_ID"
+_SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 CONTROLS_READ_ATTEMPTS = 10
 CONTROLS_READ_RETRY_SECONDS = 0.1
 # The retired attachment flag is read again as a session opt-out, so controls
@@ -221,6 +230,14 @@ def record_session_revision(name: str, *, env: Mapping[str, str] | None = None) 
         pass
 
 
+def recorded_session_revision(env: Mapping[str, str] | None = None) -> str | None:
+    """The launch's recorded revision; None when its record is missing, empty, or unreadable."""
+    try:
+        return _read_record(revision_record_path(session_env_path(env))).strip() or None
+    except (RuntimeError, OSError, UnicodeError):
+        return None
+
+
 def session_revision(env: Mapping[str, str] | None = None) -> str:
     """The revision this session runs.
 
@@ -230,13 +247,9 @@ def session_revision(env: Mapping[str, str] | None = None) -> str:
     record exists. Hook subprocesses see none of those, so the record is theirs.
     """
     source = os.environ if env is None else env
-    try:
-        path = session_env_path(source)
-        recorded = _read_record(revision_record_path(path)).strip()
-        if recorded:
-            return recorded
-    except (RuntimeError, OSError, UnicodeError):
-        pass
+    recorded = recorded_session_revision(env)
+    if recorded:
+        return recorded
     from ucode.smart_routing.config import (
         SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
         scoped_version,
@@ -259,6 +272,42 @@ def session_env_path(env: Mapping[str, str] | None = None) -> Path:
     raise RuntimeError(
         "Smart Router controls are available only inside a smart-routed Claude or Codex session."
     )
+
+
+def per_session_controls(launch_controls: Path, session_id: object) -> Path | None:
+    """One Claude session's controls file; None if the launch shares one file or the id is invalid.
+
+    Only an agent-view launch creates the directory. The id comes from a hook payload or the
+    environment, so it must be a plain token before it names a file.
+    """
+    if (
+        not keeps_controls_per_session(launch_controls)
+        or not isinstance(session_id, str)
+        or _SESSION_ID.fullmatch(session_id) is None
+    ):
+        return None
+    return launch_controls.parent / SESSION_CONTROLS_DIRECTORY / f"{session_id}.json"
+
+
+def keeps_controls_per_session(launch_controls: Path) -> bool:
+    """Whether this launch is an agent-view launch, which keeps a controls file per session."""
+    return (
+        launch_controls.name == "env.json"
+        and (launch_controls.parent / SESSION_CONTROLS_DIRECTORY).is_dir()
+    )
+
+
+def readable_controls(launch_controls: Path, session_id: object) -> Path:
+    """The session's own controls once it has written them, else the launch's defaults."""
+    own = per_session_controls(launch_controls, session_id)
+    return own if own is not None and own.is_file() else launch_controls
+
+
+def adopt_hook_session(payload: object) -> None:
+    """Resolve this Claude hook's controls for the session named in its payload."""
+    session_id = payload.get("session_id") if isinstance(payload, Mapping) else None
+    if isinstance(session_id, str) and _SESSION_ID.fullmatch(session_id) is not None:
+        os.environ[CLAUDE_SESSION_ID_ENV_VAR] = session_id
 
 
 def auto_state_path(controls: Path) -> Path:
@@ -390,12 +439,17 @@ def effective_environment(
     strict: bool = False,
     retry: bool = True,
 ) -> dict[str, str]:
-    """Overlay the latest session controls on the hook process environment."""
+    """Overlay the latest session controls on the hook process environment.
+
+    A Claude session of an agent-view launch reads its own controls; the environment names it.
+    """
     effective = resolve_environment(env, agent=agent)
     try:
         path = session_env_path(effective)
     except RuntimeError:
         return effective
+    if agent == AGENT_CLAUDE:
+        path = readable_controls(path, effective.get(CLAUDE_SESSION_ID_ENV_VAR))
     try:
         effective.update(_read_with_retry(path) if retry else _read(path))
     except (OSError, UnicodeError, ValueError) as exc:
@@ -405,6 +459,31 @@ def effective_environment(
         if strict:
             raise
     return effective
+
+
+def readable_environment(*, agent: str) -> dict[str, str] | None:
+    """One strict read of the session's environment for the failure gate.
+
+    None unless the controls path resolves, the file reads cleanly, and both routing flags hold
+    a recognized value: an inherited ON must not mask a malformed session value.
+    """
+    try:
+        path = session_env_path()
+        # An agent-view session whose id names no controls file is unknown, not the launch's ON.
+        if (
+            agent == AGENT_CLAUDE
+            and keeps_controls_per_session(path)
+            and per_session_controls(path, os.environ.get(CLAUDE_SESSION_ID_ENV_VAR)) is None
+        ):
+            return None
+        environment = effective_environment(agent=agent, strict=True)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return None
+    flags = (
+        environment.get(ENABLE_SMART_ROUTING_ENV_VAR),
+        environment.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR),
+    )
+    return environment if all(flag in (None, "0", "1") for flag in flags) else None
 
 
 def set_session_environment(
@@ -418,7 +497,9 @@ def set_session_environment(
 def disable_session_routing(*, env: Mapping[str, str] | None = None) -> bool:
     """Turn routing off and report whether this write performed the transition."""
     previous = _replace_session_environment(
-        dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env, only_if_routing_enabled=True
+        dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
+        env=env,
+        only_if_routing_enabled=True,
     )
     return routing_enabled_from_overrides(previous)
 
@@ -429,7 +510,18 @@ def _replace_session_environment(
     env: Mapping[str, str] | None,
     only_if_routing_enabled: bool = False,
 ) -> dict[str, str]:
-    path = session_env_path(env)
+    launch = session_env_path(env)
+    # A session of an agent-view launch starts from the launch's controls and writes its own.
+    session_id = (os.environ if env is None else env).get(CLAUDE_SESSION_ID_ENV_VAR)
+    path = per_session_controls(launch, session_id)
+    if path is None:
+        if keeps_controls_per_session(launch):
+            # Writing the launch's file would change the default every sibling session follows.
+            raise RuntimeError(
+                f"This launch keeps Smart Router controls per session, and {CLAUDE_SESSION_ID_ENV_VAR} "
+                "does not name a valid session. Nothing was changed."
+            )
+        path = launch
     permission_help = (
         "Request native command approval to retry this command."
         if env is None
@@ -438,7 +530,7 @@ def _replace_session_environment(
 
     def read_current() -> dict[str, str]:
         try:
-            return _read_with_retry(path)
+            return _read_with_retry(path if path.is_file() else launch)
         except PermissionError as exc:
             raise RuntimeError(
                 f"Permission denied reading Smart Router session controls at {path}. {permission_help}"

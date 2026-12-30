@@ -61,6 +61,8 @@ class TestModelKey:
             ("anthropic.claude-haiku-4-5-20251001-v1:0", "system.ai.claude-haiku-4-5"),
             ("glm-5.3-flash", "system.ai.glm-5-3-flash"),
             ("gpt-5.1.2-codex", "system.ai.gpt-5-1-2-codex"),
+            ("gpt-5.1.2-codex@default", "system.ai.gpt-5-1-2-codex"),
+            ("glm-5.3.1-flash@default", "system.ai.glm-5-3-1-flash"),
             ("claude-sonnet-4.5.3", "system.ai.claude-sonnet-4-5-3"),
             ("databricks-gpt-5.1.2-codex", "system.ai.gpt-5-1-2-codex"),
             ("databricks-claude-sonnet-4.5.3", "system.ai.claude-sonnet-4-5-3"),
@@ -146,21 +148,34 @@ class TestTokenCost:
 
 
 class TestPriceCache:
-    def test_custom_service_names_and_verified_billing_model_survive_the_cache(self, tmp_path):
+    def test_custom_service_names_and_own_prices_survive_the_cache(self, tmp_path):
         path = tmp_path / "model-prices.json"
         prices = {
-            "team.one-two.codegen": ModelPrice(
-                input=Decimal(1), billing_model="system.ai.gpt-6-luna"
-            ),
-            "team-one.two.codegen": ModelPrice(
-                input=Decimal(2), billing_model="system.ai.gpt-6-sol"
-            ),
-            "team.123.codegen": ModelPrice(input=Decimal(3), billing_model="system.ai.gpt-6-sol"),
-            "proj-1.2.3": ModelPrice(input=Decimal(4), billing_model="system.ai.gpt-6-luna"),
-            "ml-2.0.5-coder": ModelPrice(input=Decimal(5), billing_model="system.ai.gpt-6-sol"),
+            "team.one-two.codegen": ModelPrice(input=Decimal(1)),
+            "team-one.two.codegen": ModelPrice(input=Decimal(2)),
+            "team.123.codegen": ModelPrice(input=Decimal(3)),
+            "proj-1.2.3": ModelPrice(input=Decimal(4)),
+            "ml-2.0.5-coder": ModelPrice(input=Decimal(5)),
         }
         pricing.write_price_cache(path, prices)
         assert pricing.read_price_cache(path) == prices
+
+    def test_discards_legacy_alias_price_but_keeps_own_rate(self, tmp_path):
+        path = tmp_path / "model-prices.json"
+        pricing.write_price_cache(
+            path, {"team.models.own": ModelPrice(input=Decimal(2))}, now=100.0
+        )
+        payload = json.loads(path.read_text())
+        payload["models"]["team.models.alias"] = {
+            "input": "1",
+            "billing_model": "system.ai.model",
+            "fetched_at": 100.0,
+        }
+        path.write_text(json.dumps(payload))
+        assert pricing.read_price_cache(path, now=100.0) == {
+            "team.models.own": ModelPrice(input=Decimal(2))
+        }
+        assert pricing.read_price_cache_keys(path, now=100.0) == {"team.models.own"}
 
     def test_round_trips_distinct_model_versions(self, tmp_path):
         path = tmp_path / "model-prices.json"
@@ -182,6 +197,33 @@ class TestPriceCache:
         assert cached is not None
         assert cached == prices
 
+    @pytest.mark.parametrize(
+        ("mps", "hosted"),
+        [
+            ("team.providers.example.model.v1", "system.ai.team-providers-example-model-v1"),
+            (
+                "main.default.my_mps.us.anthropic.claude-opus-5-5",
+                "system.ai.us-anthropic-claude-opus-5-5",
+            ),
+        ],
+    )
+    def test_dotted_mps_and_hosted_lookalike_keep_distinct_prices(self, tmp_path, mps, hosted):
+        path = tmp_path / "model-prices.json"
+        assert pricing.model_key(mps) == mps
+        assert pricing.model_key(mps) != pricing.model_key(hosted)
+        pricing.write_price_cache(
+            path, {mps: ModelPrice(input=Decimal(1)), hosted: ModelPrice(input=Decimal(9))}
+        )
+        cached = pricing.read_price_cache(path)
+        assert cached is not None
+        assert cached[pricing.model_key(mps)] != cached[pricing.model_key(hosted)]
+        assert pricing.token_cost(
+            cached[pricing.model_key(mps)], TokenUsage(input=1_000_000)
+        ) == Decimal(1)
+        assert pricing.token_cost(
+            cached[pricing.model_key(hosted)], TokenUsage(input=1_000_000)
+        ) == Decimal(9)
+
     def test_round_trips_prices_under_model_keys(self, tmp_path):
         path = tmp_path / "cache" / "model-prices.json"
         pricing.write_price_cache(
@@ -202,12 +244,12 @@ class TestPriceCache:
         [
             "not json",
             json.dumps({"version": 999, "models": {"claude-opus-4-8": {"input": "5"}}}),
-            json.dumps({"version": 3, "models": {}}),
-            json.dumps({"version": 3, "models": []}),
-            json.dumps({"version": 3, "models": {"claude-opus-4-8": {"fetched_at": 100.0}}}),
+            json.dumps({"version": 4, "models": {}}),
+            json.dumps({"version": 4, "models": []}),
+            json.dumps({"version": 4, "models": {"claude-opus-4-8": {"fetched_at": 100.0}}}),
             json.dumps(
                 {
-                    "version": 3,
+                    "version": 4,
                     "models": {"claude-opus-4-8": {"input": "invalid", "fetched_at": 100.0}},
                 }
             ),
@@ -515,9 +557,7 @@ def test_copy_lets_a_newer_source_entry_replace_an_older_target(tmp_path):
     assert pricing.read_price_cache(target)["m"].input == Decimal(2)
 
 
-@pytest.mark.parametrize("invalidation_age", [120, 60], ids=["same-time", "later"])
-def test_invalidated_prices_stay_retryable_across_cache_copies(tmp_path, invalidation_age):
-    """A late cache copy cannot resurrect a price invalidated by a newer refresh."""
+def test_unpriced_entries_survive_cache_copies(tmp_path):
     source = tmp_path / "source.json"
     target = tmp_path / "target.json"
     stale = tmp_path / "stale.json"
@@ -527,16 +567,13 @@ def test_invalidated_prices_stay_retryable_across_cache_copies(tmp_path, invalid
     pricing.copy_fresh_price_entries(source, stale)
     pricing.copy_fresh_price_entries(source, target)
 
-    pricing.write_price_cache(source, {}, invalidated_models=[model], now=now - invalidation_age)
+    pricing.write_price_cache(source, {}, refreshed_models=[model], now=now - 60)
     pricing.copy_fresh_price_entries(source, target)
-    assert pricing.read_price_cache_keys(target) == {"other"}
+    assert _unpriced(target, model)
     assert pricing.read_price_cache(target) == {"other": OPUS}
 
     pricing.copy_fresh_price_entries(stale, target)
-    assert pricing.read_price_cache_keys(target) == {"other"}
-
-    # A successful later refresh replaces the invalidation, even if the earlier
-    # invalidated cache is copied again afterwards.
+    assert _unpriced(target, model)
     pricing.write_price_cache(target, {model: SONNET_4}, now=now - 30)
     pricing.copy_fresh_price_entries(source, target)
     assert pricing.read_price_cache(target) == {model: SONNET_4, "other": OPUS}

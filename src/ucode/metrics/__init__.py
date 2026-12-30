@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 UG_STARTUP_DURATION_MS = "ug_startup_duration_ms"
+UG_CONFIGURE_DURATION_MS = "ug_configure_duration_ms"
 CLI_IMPORT_DURATION_MS = "cli_import_duration_ms"
 DEPENDENCY_SETUP_DURATION_MS = "dependency_setup_duration_ms"
 DEPENDENCY_INSTALL_OPERATION = "dependency_install"
@@ -72,6 +73,7 @@ EXPORT_INTERVAL_SECONDS = 60
 DURATION_METRICS = frozenset(
     {
         UG_STARTUP_DURATION_MS,
+        UG_CONFIGURE_DURATION_MS,
         CLI_IMPORT_DURATION_MS,
         DEPENDENCY_SETUP_DURATION_MS,
         DEPENDENCY_INSTALL_DURATION_MS,
@@ -638,7 +640,7 @@ def mark_login() -> None:
 
 @_best_effort
 def mark_interactive_wait() -> None:
-    if _runtime is not None and _runtime.startup:
+    if _runtime is not None:
         _runtime.startup_labels["interactive_wait"] = True
     current = _scope.get()
     while current is not None:
@@ -700,6 +702,16 @@ def finish() -> None:
                 None,
                 runtime.startup_labels,
             )
+        elif runtime.common.get("command") == "configure":
+            runtime.record(
+                UG_CONFIGURE_DURATION_MS,
+                (time.perf_counter() - runtime.started) * 1000,
+                None,
+                {
+                    key: runtime.startup_labels[key]
+                    for key in ("interactive_login", "interactive_wait")
+                },
+            )
     # Closing the nonblocking pipe lets the already-running helper flush after CLI exit.
     with suppress(Exception):
         runtime.flush()
@@ -714,7 +726,6 @@ def api_operation(url: str) -> str:
         ("coding-agent-config", "coding_agent_config_fetch"),
         ("budget", "budget_spend_statuses"),
         ("routes:select", "routes_select"),
-        ("endpoint-rates:batchget", "endpoint_rates_batch_get"),
         ("endpoint-rates:queryendpointrates", "endpoint_rates_query"),
         ("routes:validate", "routes_validate"),
         ("model-provider-services", "model_provider_services_list"),

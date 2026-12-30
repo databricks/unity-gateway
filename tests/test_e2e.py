@@ -27,6 +27,7 @@ from urllib import request as urllib_request
 import pytest
 from typer.testing import CliRunner
 
+from tests import home_isolation
 from tests.conftest import e2e_state_for, write_fake_executable
 from tests.e2e_diagnostics import sanitize
 from tests.opencode_diagnostics import opencode_succeeded, run_opencode
@@ -613,24 +614,14 @@ E2E_MODEL_SKIP_HARNESSES: dict[str, frozenset[str]] = {
     # The CI OpenAI project cannot serve this snapshot in its geography.
     "gpt-5-3-codex": frozenset({"codex", "pi"}),
     # Bedrock Grok rejects request/tool shapes from these harnesses.
-    "grok": frozenset({"codex", "copilot", "pi"}),
+    "grok": frozenset({"codex", "pi"}),
     # gpt-oss rejects Codex's `parallel_tool_calls` on the Responses API.
     "gpt-oss": frozenset({"codex"}),
     # These Gemini endpoints hang OpenCode well past its E2E timeout.
     "gemini-3-1-flash-lite": frozenset({"opencode"}),
     "gemini-3-7-flash": frozenset({"opencode"}),
-    # Image-only Gemini endpoints reject function calling, which Pi's launch smoke requires.
-    "flash-lite-image": frozenset({"pi"}),
-    # These endpoints do not support Copilot's MLflow chat route.
+    # Not yet tried in Copilot on the Responses API.
     "-codex": frozenset({"copilot"}),
-    "gpt-5-5": frozenset({"copilot"}),
-    # Copilot's chat-completions route cannot combine reasoning with function tools for these
-    # models. Pi also fails against the Luna and Sol variants.
-    "gpt-5-6-luna": frozenset({"copilot", "pi"}),
-    "gpt-5-6-sol": frozenset({"copilot", "pi"}),
-    "gpt-5-6-terra": frozenset({"copilot"}),
-    "gpt-6-luna": frozenset({"pi"}),
-    "gpt-6-sol": frozenset({"pi"}),
 }
 
 
@@ -645,6 +636,25 @@ def _model_is_skipped(model: str, harness: str) -> bool:
 def _require_binary(binary: str):
     if not shutil.which(binary):
         pytest.skip(f"`{binary}` is not installed")
+
+
+def _require_supported_copilot(env: dict[str, str]) -> None:
+    """Apply the minimum version `ug copilot` enforces to a test that runs Copilot directly.
+
+    Copilot self-updates into a per-user cache, so its version depends on HOME: ask with the
+    launch environment. Fail rather than skip, which would hide that no model was exercised."""
+    from ucode.agents import copilot
+
+    # ug lets an unreadable version through at launch; a test shouldn't.
+    probe = _run_agent(["copilot", "--version"], env=env, timeout=30)
+    version = copilot._parse_version(probe.stdout)
+    if probe.returncode != 0 or version is None:
+        pytest.fail(
+            f"Could not read the Copilot CLI version: rc={probe.returncode} "
+            f"stdout={probe.stdout[:300]!r} stderr={probe.stderr[:300]!r}"
+        )
+    if version_error := copilot.minimum_version_error(".".join(map(str, version))):
+        pytest.fail(version_error)
 
 
 # ---------------------------------------------------------------------------
@@ -671,11 +681,7 @@ def _claude_launch_models(state: dict) -> list[tuple[str, str]]:
 
 
 def _gemini_launch_models(state: dict) -> list[str]:
-    models: list = state.get("gemini_models") or []
-    # Image-only models can't serve Gemini CLI's tool calls.
-    if os.name == "nt":
-        models = [m for m in models if not m.endswith("-image")]
-    return models
+    return state.get("gemini_models") or []
 
 
 def _opencode_launch_models(state: dict) -> list[tuple[str, str]]:
@@ -689,7 +695,7 @@ def _copilot_launch_models(state: dict) -> list[tuple[str, str]]:
     return [
         (family, model)
         for family, model in TestCopilotLaunch()._all_models(state)
-        if copilot.build_copilot_catalog([model])
+        if copilot.build_copilot_catalog([model], listed=state.get("copilot_listed_models") or [])
     ]
 
 
@@ -806,6 +812,10 @@ class TestCodexLaunch:
             )
 
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows ProgramData config.toml check")
+    @pytest.mark.skipif(
+        home_isolation.HOME is not None,
+        reason="writes %ProgramData%, which the machine-wide guard blocks without a workspace",
+    )
     def test_windows_programdata_config_toml_loaded_by_codex(self):
         """Verify Windows Codex reads ``%ProgramData%\\OpenAI\\Codex\\config.toml`` with no user config."""
         from ucode.managed_files import windows_codex_system_config_path
@@ -1225,30 +1235,34 @@ class TestCopilotLaunch:
             if _model_is_skipped(model, "copilot"):
                 continue
             out.append(("codex", model))
+        listed_models = e2e_state.get("copilot_listed_models", [])
+        if listed_models is None:
+            raise RuntimeError("Couldn't list the workspace's models.")
+        for model in listed_models:
+            if not _model_is_skipped(model, "copilot"):
+                out.append(("listed", model))
         return out
 
     def test_incompatible_models_are_skipped(self):
         state = {
             "codex_models": [
-                "databricks-gpt-5-6-luna",
                 "databricks-gpt-5-6-sol",
-                "databricks-gpt-5-6-terra",
-                "databricks-gpt-6-astra",
-                "databricks-gpt-6-luna",
-                "databricks-gpt-6-sol",
-                "databricks-gpt-6-1-sol",
-                "databricks-gpt-5-4",
-                "databricks-gpt-5-6",
-            ]
+                "databricks-gpt-5-5",
+                "databricks-gpt-5-3-codex",
+            ],
+            "copilot_listed_models": ["system.ai.grok-4-7"],
         }
         assert self._all_models(state) == [
-            ("codex", "databricks-gpt-6-astra"),
-            ("codex", "databricks-gpt-6-luna"),
-            ("codex", "databricks-gpt-6-sol"),
-            ("codex", "databricks-gpt-6-1-sol"),
-            ("codex", "databricks-gpt-5-4"),
-            ("codex", "databricks-gpt-5-6"),
+            ("codex", "databricks-gpt-5-6-sol"),
+            ("codex", "databricks-gpt-5-5"),
+            ("listed", "system.ai.grok-4-7"),
         ]
+
+    def test_an_empty_listing_fails_only_copilot(self):
+        state = {"codex_models": ["system.ai.gpt-5-5"], "copilot_listed_models": None}
+        with pytest.raises(RuntimeError, match="Couldn't list"):
+            _copilot_launch_models(state)
+        assert _codex_launch_models(state)
 
     def test_launch_copilot_per_model(
         self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
@@ -1262,7 +1276,9 @@ class TestCopilotLaunch:
 
         monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
         monkeypatch.setattr(copilot, "COPILOT_CONFIG_DIR", tmp_path / ".copilot")
-        catalog = copilot.build_copilot_catalog([model_id])
+        catalog = copilot.build_copilot_catalog(
+            [model_id], listed=e2e_state.get("copilot_listed_models") or []
+        )
         model = catalog[0]
 
         from ucode import gateway_proxy
@@ -1285,6 +1301,7 @@ class TestCopilotLaunch:
         try:
             with copilot.session_registry(config) as registry_path:
                 env = copilot.build_runtime_env(registry_path, model)
+                _require_supported_copilot(env)
                 cmd = [*copilot.validate_cmd("copilot"), "--model", model.ref]
                 result = _run_agent(cmd, env=env, timeout=120)
                 combined = (result.stdout + result.stderr).strip()
@@ -1318,19 +1335,25 @@ class TestPiLaunch:
         for model in e2e_state.get("gemini_models") or []:
             if not _model_is_skipped(model, "pi"):
                 out.append(("gemini", model))
+        for model in e2e_state.get("oss_models") or []:
+            if not _model_is_skipped(model, "pi"):
+                out.append(("oss", model))
         return out
 
     def test_incompatible_models_are_skipped(self):
         state = {
             "codex_models": [
-                "databricks-gpt-5-6-luna",
-                "databricks-gpt-5-6-sol",
+                "databricks-gpt-5-3-codex",
                 "databricks-gpt-6-luna",
-                "databricks-gpt-6-sol",
                 "databricks-gpt-5-4",
-            ]
+            ],
+            "oss_models": ["system.ai.glm-5-4"],
         }
-        assert self._all_models(state) == [("codex", "databricks-gpt-5-4")]
+        assert self._all_models(state) == [
+            ("codex", "databricks-gpt-6-luna"),
+            ("codex", "databricks-gpt-5-4"),
+            ("oss", "system.ai.glm-5-4"),
+        ]
 
     def test_launch_pi_per_model(
         self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
@@ -1377,6 +1400,78 @@ class TestPiLaunch:
                 f"Pi launch failure: family={family} model={model} rc={result.returncode} "
                 f"stdout={result.stdout[:300]!r} stderr={result.stderr[:300]!r}"
             )
+
+    def test_ug_headers_reach_the_wire_with_their_literal_values(self, tmp_path, monkeypatch):
+        """The installed Pi sends each `UG_HEADERS` header through ug's launch extension.
+
+        Pi runs a header value starting with `!` and expands `$NAME` in one; these must arrive
+        as written. A local capture server stands in for the gateway, so no workspace is needed.
+        """
+        import ucode.config_io as config_io_mod
+        from tests.test_e2e_user_agent import (
+            _CaptureServer,
+            _header,
+            _no_request_msg,
+            _run_until_first_request,
+        )
+        from ucode.agents import pi
+
+        _require_binary("pi")
+        installed = pi.parse_version(pi.agent_version("pi"))
+        if installed is not None and installed < pi.UG_HEADERS_VERSION:
+            pytest.skip("the installed Pi predates launch headers (0.80.4)")
+        pi_dir = tmp_path / "pi-home" / ".pi" / "agent"
+        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
+        monkeypatch.setattr(pi, "PI_CONFIG_DIR", pi_dir)
+        monkeypatch.setattr(pi, "PI_CONFIG_PATH", pi_dir / "models.json")
+        monkeypatch.setattr(pi, "PI_SETTINGS_PATH", pi_dir / "settings.json")
+        monkeypatch.setattr(pi, "PI_SETTINGS_BACKUP_PATH", tmp_path / "pi-settings.backup.json")
+        monkeypatch.setattr(pi, "PI_BACKUP_PATH", tmp_path / "pi-models.backup.json")
+        monkeypatch.setattr(
+            pi, "PI_LAUNCH_HEADERS_EXTENSION_PATH", tmp_path / "pi-home" / "ug-launch-headers.js"
+        )
+        monkeypatch.setattr(pi, "save_state", lambda _state: None)
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "x-databricks-traffic-id: testenv://liteswap/a\nX-Odd: !exit 1 $HOME\n"
+            "user-agent: other",
+        )
+        server = _CaptureServer()
+        server.start()
+        try:
+            url = f"{server.base_url}/ai-gateway/anthropic"
+            state = {
+                "workspace": server.base_url,
+                "claude_models": {"sonnet": "test-claude-model"},
+                "base_urls": {"pi": {"claude": url, "openai": url, "gemini": url}},
+            }
+            _, *prompt = pi.validate_cmd("pi")
+            launch_headers = pi._launch_headers(prompt)
+            assert launch_headers.args, (
+                "ug couldn't read the installed Pi's version, so it sent no headers"
+            )
+            pi.write_tool_config(state, "test-claude-model", token="test-token")
+            # The static bearer gives Pi's `ug auth-token` apiKey command something to print.
+            env = {
+                **pi.build_runtime_env("test-token"),
+                **launch_headers.env,
+                "DATABRICKS_BEARER": "t",
+            }
+            # Windows can't start the npm `pi.cmd` shim by its bare name.
+            result = _run_until_first_request(
+                subprocess_cross_os.resolve_command(["pi", *launch_headers.args, *prompt]),
+                env,
+                server,
+                "/ai-gateway/anthropic",
+            )
+            request = server.first_request_with_path_prefix("/ai-gateway/anthropic")
+        finally:
+            server.stop()
+
+        assert request is not None, _no_request_msg(server, result)
+        assert _header(request, "x-databricks-traffic-id") == "testenv://liteswap/a"
+        assert _header(request, "X-Odd") == "!exit 1 $HOME"
+        assert (_header(request, "User-Agent") or "").startswith("ucode/")
 
 
 # ---------------------------------------------------------------------------

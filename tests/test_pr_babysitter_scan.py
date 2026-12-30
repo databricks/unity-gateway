@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import threading
 from datetime import UTC, datetime, timedelta
@@ -1471,3 +1472,102 @@ class TestRepeatFailure:
         }
         scan.apply_entry("o/r", entry, NOW, {ME})
         assert events[0]["kind"] == "rerun" and events[0]["tests"] == "tests/a.py::test_x"
+
+
+class TestAutoMerge:
+    def info(self, **overrides):
+        return {
+            "autoMergeRequest": None,
+            "state": "OPEN",
+            "isDraft": False,
+            "baseRefName": "main",
+            "isCrossRepository": False,
+            "labels": [{"name": "babysit"}, {"name": "ready-to-approve"}],
+            "headRefOid": HEAD,
+            **overrides,
+        }
+
+    def test_merge_ready_requests_squash_auto_merge_on_the_reviewed_head(self, monkeypatch):
+        calls = []
+
+        def fake_gh(*args, **kwargs):
+            calls.append(args)
+            return json.dumps(self.info()) if args[:2] == ("pr", "view") else ""
+
+        monkeypatch.setattr(scan, "gh", fake_gh)
+        result = scan.apply_entry("o/r", run(make_pr()), NOW, {ME})
+        assert result == ["auto-merge requested"]
+        assert calls[-1] == (
+            "pr", "merge", "7", "--repo", "o/r", "--auto", "--squash",
+            "--match-head-commit", HEAD,
+        )  # fmt: skip
+
+    def test_already_enabled_is_not_requested_again(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            scan,
+            "gh",
+            lambda *args, **kw: (
+                calls.append(args) or json.dumps(self.info(autoMergeRequest={"enabledAt": "now"}))
+            ),
+        )
+        assert scan.apply_entry("o/r", run(make_pr()), NOW, {ME}) == ["auto-merge already enabled"]
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"state": "CLOSED"},
+            {"isDraft": True},
+            {"baseRefName": "release"},
+            {"isCrossRepository": True},
+            {"labels": [{"name": "ready-to-approve"}]},
+            {"labels": [{"name": "babysit"}]},
+            {
+                "labels": [
+                    {"name": "babysit"},
+                    {"name": "ready-to-approve"},
+                    {"name": "babysit:needs-human"},
+                ]
+            },
+            {"headRefOid": OLD_HEAD},
+        ],
+    )
+    def test_changed_pr_is_not_merged(self, monkeypatch, changes):
+        calls = []
+        monkeypatch.setattr(
+            scan, "gh", lambda *args, **kw: calls.append(args) or json.dumps(self.info(**changes))
+        )
+        assert scan.apply_entry("o/r", run(make_pr()), NOW, {ME}) == [
+            "auto-merge skipped: PR changed since scan"
+        ]
+        assert len(calls) == 1
+
+    def test_unready_pr_does_not_request_auto_merge(self, monkeypatch):
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: pytest.fail("unexpected GitHub call"))
+        entry = run(make_pr(checks={"test": "pending", "e2e": "success"}))
+        assert scan.apply_entry("o/r", entry, NOW, {ME}) == []
+
+    def test_failed_request_is_reported_and_next_pr_continues(self, monkeypatch, capsys):
+        prs = [make_pr(number=1), make_pr(number=2)]
+        monkeypatch.setattr(scan, "fetch_candidate_prs", lambda *args: prs)
+        monkeypatch.setattr(scan, "fetch_main_failing_checks", lambda *args: set())
+        monkeypatch.setattr(scan, "attach_state", lambda *args: None)
+        monkeypatch.setattr(scan, "build_failure_info", lambda *args: ({}, {}))
+        monkeypatch.setattr(scan, "behind_by", lambda *args: 0)
+
+        def fake_gh(*args, **kwargs):
+            if args[:2] == ("api", "user"):
+                return ME
+            if args[:2] == ("pr", "view"):
+                return json.dumps(self.info())
+            if args[:3] == ("pr", "merge", "1"):
+                raise RuntimeError("auto-merge not allowed")
+            assert args[:3] == ("pr", "merge", "2")
+            return ""
+
+        monkeypatch.setattr(scan, "gh", fake_gh)
+        assert scan.main(["scan", "--apply"]) == 0
+        applied = json.loads(capsys.readouterr().out)["applied"]
+        assert "auto-merge not allowed" in applied["1"]["error"]
+        assert applied["2"] == ["auto-merge requested"]

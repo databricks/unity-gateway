@@ -1192,6 +1192,70 @@ def test_retry_timeout_excludes_the_first_attempt_and_backoff(monkeypatch):
     assert calls == [10.0, 5.0]
 
 
+def _clocked_router(monkeypatch, answers):
+    """``_router`` on a fake clock: each sleep advances it, and jitter is zero."""
+    calls, sleeps = _router(monkeypatch, answers)
+    now = [100.0]
+
+    def sleep(delay):
+        sleeps.append(delay)
+        now[0] += delay
+
+    monkeypatch.setattr(codex_routing.routing.time, "perf_counter", lambda: now[0])
+    monkeypatch.setattr(codex_routing.routing.time, "sleep", sleep)
+    monkeypatch.setattr("ucode.databricks.random.uniform", lambda lower, upper: 0.0)
+    return calls, sleeps
+
+
+def _rate_limited(retry_after):
+    error = _throttled(429)
+    error.headers["Retry-After"] = retry_after
+    return error
+
+
+def _select(timeout):
+    return codex_routing.routing.select_route(
+        WS, "token", "task", [("system.ai.gpt-5-6-sol", "codex")], router_name="r", timeout=timeout
+    )
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "slept"),
+    [
+        ("30", 30.0),
+        ("2", 2.0),
+        # Clamped to the router cooldown ceiling.
+        ("600", 60.0),
+    ],
+)
+def test_route_retry_honors_retry_after_up_to_the_ceiling(monkeypatch, retry_after, slept):
+    calls, sleeps = _clocked_router(monkeypatch, [_rate_limited(retry_after), _PICK])
+
+    decision, error = _select(timeout=120.0)
+
+    assert error is None and decision.model == "system.ai.gpt-5-6-sol"
+    assert sleeps == [slept] and len(calls) == 2
+
+
+def test_route_retry_after_past_the_budget_fails_open_without_retrying(monkeypatch):
+    calls, sleeps = _clocked_router(monkeypatch, [_rate_limited("30"), _PICK])
+
+    decision, error = _select(timeout=10.0)
+
+    # A retry inside the router's cooldown would only spend the hook's budget on another 429.
+    assert decision is None and error.startswith("router returned HTTP 429")
+    assert len(calls) == 1 and sleeps == []
+
+
+def test_route_retry_without_retry_after_keeps_the_backoff(monkeypatch):
+    calls, sleeps = _clocked_router(monkeypatch, [_throttled(503), _PICK])
+
+    decision, error = _select(timeout=120.0)
+
+    assert error is None and decision.model == "system.ai.gpt-5-6-sol"
+    assert sleeps == [1.0] and len(calls) == 2
+
+
 @pytest.mark.parametrize("write_fails", [False, True])
 def test_spawn_receipt_includes_explanation_and_decision_id(tmp_path, monkeypatch, write_fails):
     decisions = tmp_path / "decisions.jsonl"

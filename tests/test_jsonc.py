@@ -1,4 +1,4 @@
-"""Editing one member of a JSON-with-comments object in place."""
+"""Reading JSON with comments, and editing one member of such an object in place."""
 
 from __future__ import annotations
 
@@ -84,3 +84,42 @@ def test_get_member_of_an_absent_key_is_none():
 def test_refuses_what_isnt_a_json_object(text):
     with pytest.raises(ValueError):
         jsonc.set_member(text, "k", "v")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param('{"a": 1}', {"a": 1}, id="plain"),
+        pytest.param('// top\n{/* a */ "a": /* b */ 1 // c\n}\n// end', {"a": 1}, id="comments"),
+        pytest.param(
+            '{"a": [1, 2,], "b": {"c": 3 , // d\n},\n}', {"a": [1, 2], "b": {"c": 3}}, id="commas"
+        ),
+        pytest.param(
+            '{"url": "https://x/*y*/", "b": ",}", "c": "\\"//"}',
+            {"url": "https://x/*y*/", "b": ",}", "c": '"//'},
+            id="comment-like-strings",
+        ),
+    ],
+)
+def test_loads(text, expected):
+    assert jsonc.loads(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "// only a comment",
+        "[1 2]",
+        "[1/**/2]",
+        "[,]",
+        "{ /* a */ , }",
+        '{"a": 1,, }',
+        '{"a": 1',
+        '{"a": "1}',
+        "{} /* open",
+    ],
+)
+def test_loads_rejects_what_is_not_json_with_comments(text):
+    with pytest.raises(ValueError):
+        jsonc.loads(text)

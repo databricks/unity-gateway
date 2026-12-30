@@ -90,6 +90,39 @@ Each field is a JSON object. Codex fields have the same structure as the TOML fi
 written as given, including `null` for Claude Code. Codex drops `null` values, because TOML has no
 `null`, and the run report lists each dropped key.
 
+## Model provider services
+
+An agent entry can route through a model provider service instead of a model list. Set
+`config.models.model_provider_service` to the provider's three-part Unity Catalog name,
+`<catalog>.<schema>.<name>`.
+
+- The field is one of the entry's model sources. An entry sets exactly one of `sources`,
+  `model_services`, `unity_catalog_location`, or `model_provider_service`, so a provider entry has no
+  fallback source.
+- Each request carries the name in the `Databricks-Model-Provider-Service` header. Claude Code and Codex
+  both send it.
+- A managed run looks up the provider in the managing workspace with that workspace's sign-in. A provider
+  created in another workspace works only if the managing workspace can resolve it. For Claude Code, a
+  run that can't verify the provider fails with exit code 4 and changes no files.
+- Relayed Anthropic subscription providers: each developer signs in to Claude Code with their own
+  subscription and to Databricks for the managing workspace. The subscription login stays in
+  `Authorization`, and the relay adds the Databricks credential as `X-Databricks-AI-Gateway-Token`.
+- After a managed run, Claude Code sends requests to the fixed relay endpoint
+  `http://127.0.0.1:24863/claude-subscription-relay`. `ug claude` starts that relay on demand and stops
+  it when its last session exits. It refuses requests from another OS user with 403. Only one OS user
+  per machine can hold port 24863, so a second user's launch fails with "Managed Claude relay port
+  24863 is already in use; no agent was launched." The
+  [OS-managed settings design](os-managed-settings-design.md#claude-subscription-relay) describes the
+  relay modes.
+- A plain `ug configure` on a machine whose managed file does not already name the fixed endpoint uses
+  a per-user loopback port instead.
+- `ug claude --provider` and `--model-location` are refused while a managed config governs Claude Code.
+  The managed relay is the supported route.
+- A plain `ug configure` leaves machine-wide files alone once a `--global` run has installed them. To change
+  the provider, run `ug configure --global` again or rerun the MDM policy.
+- The managed relay needs `ug` 0.2.6 or later. Relayed launches keep the developer's Claude user settings
+  from `ug` 0.2.10 on.
+
 ## Command
 
 ```bash
@@ -177,6 +210,31 @@ still drops from your settings, so that a value set per launch or per developer 
 A value that replaces a whole object counts as a value for every listed key inside it. For example,
 `"env": null` is dropped, because it would remove the gateway keys.
 
+For a published global Codex configuration, `allow_managed_hooks_only` and
+`features.hooks` are retained as published. When the workspace enables smart routing for Codex,
+UG adds its fixed routing hooks to the published
+`hooks` entries; a disabled hooks policy remains authoritative. Other configure modes follow the
+table below.
+
+When the workspace enables Codex smart routing, a routed session can select its own preset or
+pass `--enable-smart-routing` and use the published hooks. For example, Isaac's
+`SMART_ROUTER_CONFIG_VERSION` still determines which prompts get routed. If the hooks are
+missing, UG uses launch-time hooks. If an installed hook fails validation, UG warns and starts
+Codex with routing off.
+
+When `DATABRICKS_BEARER_COMMAND` supplies the session token, `ug codex` uses launch-time
+routing hooks so the command can refresh the token. These require policy to allow launch-time
+hooks, and Codex may prompt for approval.
+
+Bare `ug configure` can also register these hooks when run as administrator with a protected shared
+UG runtime. For Desktop, when no managed hook is available and policy allows user hooks,
+UG registers its own spawn command in `hooks.json` and asks Codex to trust that exact handler.
+An unprivileged CLI launch still uses Codex's normal hook approval flow.
+An unprivileged configure also skips workspace-supplied native hook commands; an administrator
+must run configure to install those as machine policy.
+For a published global configuration containing Codex routing or native hooks, run
+`ug configure --global` as administrator, even when passwordless sudo is available.
+
 Keys that the tables don't list are written as given. Later `ug` releases can reserve more keys.
 Check the tables for the `ug` version that your fleet runs.
 
@@ -243,8 +301,8 @@ Check the tables for the `ug` version that your fleet runs.
 | `models.new_thread` | Reserved |  | No |  | The default model comes from `default_models.default_model`. |
 | `config_server` | Reserved |  | No |  | It would let another server outrank Unity Gateway's requirements. |
 | `otel.trace_exporter` | Reserved while a feature is on | `tracing` | No |  | It would replace the exporter `ug codex` points at its tracing proxy. |
-| `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |
-| `features.hooks` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |
+| `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | Published global policy retains this value; elevated ordinary configure retains it when managed routing is enabled. |
+| `features.hooks` | Reserved while a feature is on | `smart_routing` | No |  | Published global policy retains this value; elevated ordinary configure retains it when managed routing is enabled. |
 | `mcp_servers` | Shared table |  | Yes |  | When you set an allowlist, Unity Gateway adds its MCP servers to it. |
 
 ### Codex: `codex.config`
@@ -256,6 +314,7 @@ Check the tables for the `ug` version that your fleet runs.
 | `model` | Reserved |  | Yes |  | The default model comes from `default_models.default_model`. |
 | `model_catalog_json` | Reserved |  | Yes |  | Use `models.sources`. Unity Gateway names its model catalog here when the workspace curates models; a developer's own `model_catalog_json` overrides it. |
 | `mcp_servers` | Shared table |  | Yes |  | Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. Your entries with the same names are dropped. |
+| `hooks.state` | Reserved while a feature is on | `smart_routing` | No |  | Native hook trust is scoped to a handler hash; UG removes only its own Desktop handler record and re-keys later PreToolUse handler records whose position shifts. |
 
 ### Kilo Code: `kilo.managed_config`
 
@@ -266,5 +325,22 @@ Check the tables for the `ug` version that your fleet runs.
 | `provider.databricks-google` | Reserved |  | Yes |  | The AI Gateway provider for Gemini models. Unity Gateway writes only its `whitelist`, from the managed model list. |
 | `provider.databricks-oss` | Reserved |  | Yes |  | The AI Gateway provider for open-weight models. Unity Gateway writes only its `whitelist`, from the managed model list. |
 | `provider.databricks-openai` | Reserved |  | Yes |  | The AI Gateway provider for GPT models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-grok` | Reserved |  | Yes |  | The AI Gateway provider for Grok models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+
+### OpenCode: `opencode.managed_config`
+
+| Key | Class | Feature | Written by Unity Gateway | Value | Note |
+| --- | --- | --- | --- | --- | --- |
+| `model` | Reserved |  | Yes |  | Use `default_models` in the agent configuration. |
+| `provider.databricks-anthropic` | Reserved |  | Yes |  | The AI Gateway provider for Claude models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-google` | Reserved |  | Yes |  | The AI Gateway provider for Gemini models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-oss` | Reserved |  | Yes |  | The AI Gateway provider for open-weight models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-openai` | Reserved |  | Yes |  | The AI Gateway provider for GPT models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-grok` | Reserved |  | Yes |  | The AI Gateway provider for Grok models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `providers.databricks-anthropic` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for Claude models. |
+| `providers.databricks-google` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for Gemini models. |
+| `providers.databricks-oss` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for open-weight models. |
+| `providers.databricks-openai` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for GPT models. |
+| `providers.databricks-grok` | Reserved |  | No |  | OpenCode v2 plural key for the AI Gateway provider for Grok models. |
 
 <!-- END GENERATED OWNERSHIP TABLES -->

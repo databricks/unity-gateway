@@ -81,6 +81,7 @@ def launch_setup(monkeypatch, tmp_path):
     monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
     monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
     monkeypatch.setattr(claude, "exec_or_spawn", lambda _argv: None)
+    monkeypatch.setattr(claude, "spawn_and_wait", lambda *_a, **_k: 0)
     monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_k: "token")
     monkeypatch.setattr(cli, "get_databricks_token", lambda *_a, **_k: "token")
     monkeypatch.setattr(cli, "fetch_databricks_token_untimed", lambda *_a, **_k: "token")
@@ -100,12 +101,19 @@ def _write_headers(*headers):
     )
 
 
+def _launch_claude(state, catalog=None):
+    try:
+        claude._launch_configured_claude(
+            state, [], options=LaunchOptions(claude_gateway_catalog=catalog)
+        )
+    except SystemExit as exc:
+        # With UG_HEADERS set, ug stays Claude's parent and exits with Claude's status.
+        assert exc.code == 0
+
+
 def _launch_with_catalog(state, scope):
     speculation = cli._SpeculativePickerCatalog.start(state, state.get("profile"), **scope)
-    catalog = cli._picker_catalog(speculation, state, state.get("profile"), scope)
-    claude._launch_configured_claude(
-        state, [], options=LaunchOptions(claude_gateway_catalog=catalog)
-    )
+    _launch_claude(state, cli._picker_catalog(speculation, state, state.get("profile"), scope))
 
 
 def _cached_models(path):
@@ -157,9 +165,7 @@ def test_mismatched_request_fetches_live(
     elif mismatch == "workspace":
         workspace.activate(url, "222")
     pages["first"]["data"][0]["extra"] = {"updated": True}
-    claude._launch_configured_claude(
-        state, [], options=LaunchOptions(claude_gateway_catalog=catalog)
-    )
+    _launch_claude(state, catalog)
     assert len(requests) == 2
     for request, expected in zip(requests, (before, after), strict=True):
         assert request[0] == "/ai-gateway/anthropic/v1/models"
@@ -188,9 +194,7 @@ def test_truncated_catalog_fetches_all_pages(gateway, launch_setup):
 
 def test_absent_capture_fetches_live(gateway, launch_setup):
     url, requests, pages = gateway
-    claude._launch_configured_claude(
-        {"workspace": url, "profile": "test"}, [], options=LaunchOptions()
-    )
+    _launch_claude({"workspace": url, "profile": "test"})
     assert len(requests) == 1
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
 
@@ -337,11 +341,7 @@ def test_catalog_survives_unrelated_http_request(gateway, launch_setup):
     )
     payload, reason = databricks._http_get_json(f"{url}/unrelated", "other-token")
     assert reason is None and payload is not None
-    claude._launch_configured_claude(
-        {"workspace": url, "profile": "test"},
-        [],
-        options=LaunchOptions(claude_gateway_catalog=catalog),
-    )
+    _launch_claude({"workspace": url, "profile": "test"}, catalog)
     assert [request[0] for request in requests] == ["/ai-gateway/anthropic/v1/models", "/unrelated"]
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
 
@@ -352,11 +352,7 @@ def test_catalog_identity_uses_headers_sent_before_response(gateway, launch_setu
     pages["on_request"] = lambda: monkeypatch.setenv("UG_HEADERS", "X-Custom: after\nX-New: added")
     catalog = databricks.list_anthropic_model_catalog(url, "token")
     pages["first"]["data"][0]["extra"] = {"updated": True}
-    claude._launch_configured_claude(
-        {"workspace": url, "profile": "test"},
-        [],
-        options=LaunchOptions(claude_gateway_catalog=catalog),
-    )
+    _launch_claude({"workspace": url, "profile": "test"}, catalog)
     assert len(requests) == 2
     before, after = ({name.lower(): value for name, value in req[2].items()} for req in requests)
     assert before["x-custom"] == "before"
@@ -405,8 +401,6 @@ def test_changed_launch_identity_refetches_picker(gateway, launch_setup, changed
         state["workspace_id"] = "222"
         workspace.activate(url, "222")
     catalog = cli._picker_catalog(spec, state, state["profile"], {})
-    claude._launch_configured_claude(
-        state, [], options=LaunchOptions(claude_gateway_catalog=catalog)
-    )
+    _launch_claude(state, catalog)
     assert len(requests) == 2
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]

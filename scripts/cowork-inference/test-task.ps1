@@ -422,7 +422,7 @@ try {
             Protect-DiagnosticText $text | Set-Content (Join-Path $evidence 'session.jsonl')
         } catch { $report.captureError = $_.Exception.Message }
     }
-    if ($Capability -eq 'routing') {
+    if ($report.session.childTranscripts) {
         $index = 0
         foreach ($transcript in $report.session.childTranscripts) {
             try {

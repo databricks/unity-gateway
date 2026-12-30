@@ -78,9 +78,13 @@ def _pre_tool_use_hook_group(state: dict, *, available_models: list[str] | None 
         "route-subagent",
         available_models=available_models,
     )
+    return spawn_hook_group(route_argv)
+
+
+def spawn_hook_group(argv: list[str]) -> dict:
     return {
         "matcher": "Agent|.*spawn_agent$",
-        "hooks": [_routing_command_hook(route_argv, status="Routing subagent model")],
+        "hooks": [_routing_command_hook(argv, status="Routing subagent model")],
     }
 
 
