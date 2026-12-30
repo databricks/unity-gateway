@@ -1413,7 +1413,7 @@ class TestPiLaunch:
 
         _require_binary("pi")
         installed = pi.parse_version(pi.agent_version("pi"))
-        if installed is not None and installed < pi._LAUNCH_HEADERS_VERSION:
+        if installed is not None and installed < pi.UG_HEADERS_VERSION:
             pytest.skip("the installed Pi predates launch headers (0.80.4)")
         pi_dir = tmp_path / "pi-home" / ".pi" / "agent"
         monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)

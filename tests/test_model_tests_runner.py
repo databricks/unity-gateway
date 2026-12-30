@@ -19,7 +19,6 @@ from pathlib import Path
 
 import pytest
 
-from ucode.agents import pi
 from ucode.telemetry import agent_version
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1121,14 +1120,16 @@ def test_headers_are_refused_for_a_pi_that_would_drop_them(launch):
     ("version", "refused"),
     [("0.80.3", True), ("0.9.9", True), ("0.80.4", False), ("1.12.0", False)],
 )
-def test_ug_headers_need_the_agent_version_that_sends_them(version, refused):
-    assert bool(run.ug_headers_version_error("pi", "0.80.4", version)) is refused
+def test_ug_headers_need_the_agent_version_that_sends_them(monkeypatch, version, refused):
+    monkeypatch.setattr(run, "installed_version", lambda harness: version)
+
+    assert bool(run.ug_headers_version_error("pi")) is refused
 
 
-def test_pi_takes_ug_headers_from_the_version_ug_sends_them_for():
-    spec = json.loads((run.HERE / "harnesses/pi.json").read_text(encoding="utf-8"))
+def test_an_agent_ug_always_sends_them_for_has_no_version_floor(monkeypatch):
+    monkeypatch.setattr(run, "installed_version", lambda harness: pytest.fail("version read"))
 
-    assert spec["ug_headers_since"] == ".".join(map(str, pi._LAUNCH_HEADERS_VERSION))
+    assert run.ug_headers_version_error("codex") == ""
 
 
 @posix_only

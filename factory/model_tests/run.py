@@ -1221,14 +1221,18 @@ def installed_version(harness: str) -> str:
     return match.group(0)
 
 
-def ug_headers_version_error(harness: str, since: str, version: str) -> str:
-    """Why an agent older than ``since`` can't take ug_headers, or an empty string."""
-    if tuple(map(int, version.split("."))) >= tuple(map(int, since.split("."))):
+def ug_headers_version_error(harness: str) -> str:
+    """Why the installed agent is too old for ug to send it UG_HEADERS, or an empty string."""
+    since = getattr(importlib.import_module(f"ucode.agents.{harness}"), "UG_HEADERS_VERSION", None)
+    if since is None:
+        return ""
+    version = installed_version(harness)
+    if version_parts(version) >= since:
         return ""
     # ug only warns and launches it without them, so its requests would pass for the headers' target.
     return (
-        f"ug {harness} sends UG_HEADERS only with {harness} {since} or later, and this run "
-        f"installed {version}, so it can't use ug_headers."
+        f"ug {harness} sends UG_HEADERS only with {harness} {'.'.join(map(str, since))} or later, "
+        f"and this run installed {version}, so it can't use ug_headers."
     )
 
 
@@ -1357,11 +1361,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"ug {args.harness} doesn't send UG_HEADERS on its model requests, so this run "
                 "can't use ug_headers."
             )
-        if headers and (since := spec.get("ug_headers_since")):
-            if reason := ug_headers_version_error(
-                args.harness, since, installed_version(args.harness)
-            ):
-                raise SetupError(reason)
+        if headers and (reason := ug_headers_version_error(args.harness)):
+            raise SetupError(reason)
         gateway = Gateway(dict(os.environ), base / "token", args.target, headers)
         if headers:
             # ug's own requests, such as discovery, read them from here.
