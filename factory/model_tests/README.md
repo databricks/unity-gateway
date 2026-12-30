@@ -129,8 +129,9 @@ turn that the filter blocks must end with a clear error, not stop without one.
   budget, as for the other checks.
 
 `FAIL` and `NOT RUN` follow the same retry and mixing rules as the other checks; an answer ends the
-check at once. The row's `status` stays `NOT RUN`, because the prompt check isn't run. The result is in
-`checks.blocked_prompt`, the `reason`, and a `Blocked prompt` column in the step summary. The
+check at once. The row's `status` is the check's result, because the prompt check isn't run. The
+result is also in `checks.blocked_prompt`, the `reason`, and a `Blocked prompt` column in the step
+summary. The
 summary file has `"check": "blocked_prompt"`. Results go to the same artifact as other runs.
 
 ### Tries

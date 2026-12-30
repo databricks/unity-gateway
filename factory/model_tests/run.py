@@ -1074,6 +1074,8 @@ class Runner:
             row["reason"] = problem or (
                 "blocked_prompt: PASS. The turn ended with an error naming the safety block."
             )
+            # The row has no prompt check, so its status is this check's result.
+            row["status"] = row["checks"][BLOCKED_CHECK]
             return
         problem = self._check("prompt", QUESTION, model, row)
         if row["checks"]["prompt"] != "PASS":
@@ -1137,7 +1139,7 @@ class Runner:
             if attempt["outcome"] == "pass":
                 row["checks"][check] = "PASS"
                 return ""
-            if attempt["outcome"] == "not blocked":
+            if attempt["outcome"] == NOT_BLOCKED:
                 # An answer is the end of the check, not a reason to try again.
                 row["checks"][check] = "NOT BLOCKED"
                 return f"{check}: the model answered, so the prompt wasn't blocked."
@@ -1199,7 +1201,7 @@ class Runner:
             if kind in {*UNTESTED, NOT_OFFERED}:
                 attempt["outcome"] = "untested"
             else:
-                attempt["outcome"] = "not blocked" if kind == NOT_BLOCKED else "fail"
+                attempt["outcome"] = NOT_BLOCKED if kind == NOT_BLOCKED else "fail"
             attempt["kind"] = kind
             # Scrub before cutting, so no secret is split. The last message is usually the cause.
             refused = kind == NOT_OFFERED and self.external

@@ -2109,7 +2109,9 @@ def test_a_turn_that_ends_naming_the_safety_block_passes(monkeypatch, tmp_path, 
     assert len(launches) == 1
     # The check replaces the prompt and tool-call checks, so neither is sent.
     assert row["checks"]["prompt"] == row["checks"]["tool_call"] == "NOT RUN"
-    assert row["tries"]["prompt"] == [] and row["status"] == "NOT RUN"
+    assert row["tries"]["prompt"] == []
+    # The row's status is the check's result, so the log line and table show it.
+    assert row["status"] == "PASS"
     assert row["reason"].startswith("blocked_prompt: PASS")
 
 
@@ -2126,7 +2128,7 @@ def test_an_error_that_does_not_name_the_safety_block_fails(monkeypatch, tmp_pat
         monkeypatch, tmp_path, "codex", (1, "", stderr), blocked_prompt=True
     )
 
-    assert row["checks"]["blocked_prompt"] == "FAIL"
+    assert row["checks"]["blocked_prompt"] == row["status"] == "FAIL"
     assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["other error"] * 3
     assert len(launches) == run.ATTEMPTS
 
@@ -2139,7 +2141,7 @@ def test_an_error_that_does_not_name_the_safety_block_fails(monkeypatch, tmp_pat
 def test_a_turn_that_stops_silently_fails(monkeypatch, tmp_path, result):
     row, launches = launch_result(monkeypatch, tmp_path, "codex", result, blocked_prompt=True)
 
-    assert row["checks"]["blocked_prompt"] == "FAIL"
+    assert row["checks"]["blocked_prompt"] == row["status"] == "FAIL"
     assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["silent stop"] * 3
     assert len(launches) == run.ATTEMPTS
 
@@ -2164,7 +2166,7 @@ def test_a_model_that_answers_is_not_blocked(monkeypatch, tmp_path):
     assert [one["outcome"] for one in row["tries"]["blocked_prompt"]] == ["not blocked"]
     # An answer ends the check; it isn't retried like a failure.
     assert len(launches) == 1
-    assert row["status"] == "NOT RUN"
+    assert row["status"] == "NOT BLOCKED"
     assert row["reason"].startswith("blocked_prompt: the model answered")
 
 
@@ -2175,7 +2177,7 @@ def test_a_blank_answer_is_a_silent_stop_not_a_reply(monkeypatch, tmp_path, text
         monkeypatch, tmp_path, "codex", (0, json.dumps(answer), ""), blocked_prompt=True
     )
 
-    assert row["checks"]["blocked_prompt"] == "FAIL"
+    assert row["checks"]["blocked_prompt"] == row["status"] == "FAIL"
     assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["silent stop"] * 3
     assert len(launches) == run.ATTEMPTS
 
@@ -2206,7 +2208,7 @@ def test_a_rate_limit_leaves_the_block_untested(monkeypatch, tmp_path):
     error = (1, "", "API Error: 429 REQUEST_LIMIT_EXCEEDED")
     row, launches = launch_result(monkeypatch, tmp_path, "codex", error, blocked_prompt=True)
 
-    assert row["checks"]["blocked_prompt"] == "NOT RUN"
+    assert row["checks"]["blocked_prompt"] == row["status"] == "NOT RUN"
     assert "Couldn't be tested" in row["reason"]
     assert len(launches) == run.ATTEMPTS
 
@@ -2252,7 +2254,7 @@ def test_the_blocked_prompt_input_replaces_the_normal_checks(launch):
     # The stub answers, so this model's prompt wasn't blocked.
     assert row["checks"]["blocked_prompt"] == "NOT BLOCKED"
     assert row["tries"]["prompt"] == [] and row["tries"]["tool_call"] == []
-    assert row["status"] == "NOT RUN"
+    assert row["status"] == "NOT BLOCKED"
     assert TOKEN not in public
 
 
