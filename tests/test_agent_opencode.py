@@ -991,7 +991,7 @@ class TestLaunchHeaders:
 
         if expected is None:
             assert child.get("OPENCODE_CONFIG_CONTENT") == own
-            assert "UG_LAUNCH_INLINE_CONFIG" not in child
+            assert "UG_SET_OPENCODE_CONFIG_CONTENT" not in child
             return
         inline = json.loads(child["OPENCODE_CONFIG_CONTENT"])
         for provider in ("databricks-anthropic", "databricks-google"):
@@ -1002,13 +1002,30 @@ class TestLaunchHeaders:
         monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
         monkeypatch.setenv("UG_HEADERS", "X-Team: parent")
         parent, _ = self._launch(tmp_path, monkeypatch)
-        monkeypatch.setenv("UG_LAUNCH_INLINE_CONFIG", parent["UG_LAUNCH_INLINE_CONFIG"])
+        monkeypatch.setenv(
+            "UG_SET_OPENCODE_CONFIG_CONTENT", parent["UG_SET_OPENCODE_CONFIG_CONTENT"]
+        )
         monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", '{"theme": "later"}')
         monkeypatch.delenv("UG_HEADERS")
 
         child, _ = self._launch(tmp_path, monkeypatch)
 
         assert child["OPENCODE_CONFIG_CONTENT"] == '{"theme": "later"}'
+
+    def test_a_launch_leaves_another_agents_inline_config_and_record_alone(
+        self, tmp_path, monkeypatch
+    ):
+        # Kilo nested in OpenCode must leave OpenCode's record for an OpenCode launch inside it.
+        kilo_record = json.dumps({"set": '{"kilo": 1}', "user": None})
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+        monkeypatch.setenv("KILO_CONFIG_CONTENT", '{"kilo": 1}')
+        monkeypatch.setenv("UG_SET_KILO_CONFIG_CONTENT", kilo_record)
+
+        env, _ = self._launch(tmp_path, monkeypatch)
+
+        assert env["KILO_CONFIG_CONTENT"] == '{"kilo": 1}'
+        assert env["UG_SET_KILO_CONFIG_CONTENT"] == kilo_record
+        assert "UG_SET_OPENCODE_CONFIG_CONTENT" in env
 
     def test_an_unreadable_inline_config_is_left_alone_with_a_warning(
         self, tmp_path, monkeypatch, capsys

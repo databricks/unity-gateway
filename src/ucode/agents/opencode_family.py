@@ -673,18 +673,19 @@ def launch_header_config(display: str, config_path: Path, inline: str | None) ->
     return json.dumps(deep_merge_dict({"provider": added}, own))
 
 
-# Records the inline config a launch set and the user's own value before it, so a nested launch,
-# which inherits both, starts again from the user's value instead of treating ug's as the user's.
-_LAUNCH_HEADER_CONFIG_ENV_VAR = "UG_LAUNCH_INLINE_CONFIG"
-
-
 def set_launch_header_config(
     display: str, config_path: Path, env: dict[str, str], inline_env_var: str
 ) -> None:
-    """Point `env[inline_env_var]` at this launch's `launch_header_config`, or the user's own."""
+    """Point `env[inline_env_var]` at this launch's `launch_header_config`, or the user's own.
+
+    `UG_SET_<inline_env_var>` records the value a launch set and the user's own before it, so a
+    nested launch, which inherits both, starts again from the user's value instead of treating
+    ug's as the user's. Each agent's variable has its own record, so one agent nested in another
+    leaves the outer agent's record for a launch further down."""
+    record_env_var = f"UG_SET_{inline_env_var}"
     own: str | None = env.get(inline_env_var)
     try:
-        record = json.loads(env.pop(_LAUNCH_HEADER_CONFIG_ENV_VAR, ""))
+        record = json.loads(env.pop(record_env_var, ""))
     except ValueError:
         record = None
     if isinstance(record, dict) and record.get("set") == own and own is not None:
@@ -697,7 +698,7 @@ def set_launch_header_config(
     inline = launch_header_config(display, config_path, own)
     if inline:
         env[inline_env_var] = inline
-        env[_LAUNCH_HEADER_CONFIG_ENV_VAR] = json.dumps({"set": inline, "user": own})
+        env[record_env_var] = json.dumps({"set": inline, "user": own})
 
 
 class RenderOverlay(Protocol):
