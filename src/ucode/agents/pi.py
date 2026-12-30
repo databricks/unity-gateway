@@ -40,10 +40,12 @@ already uses). A token still reaches the process environment: `launch` exports
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
 import shlex
 import signal
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -51,6 +53,7 @@ from ucode import metrics
 from ucode.config_io import (
     APP_DIR,
     ToolSpec,
+    atomic_write_text,
     backup_existing_file,
     deep_merge_dict,
     prepare_revert,
@@ -82,6 +85,7 @@ from ucode.databricks import (
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ug_headers import ug_headers
 from ucode.ui import print_warning_err, spinner
 from ucode.workspace import workspace_headers
 
@@ -99,6 +103,7 @@ PI_CONFIG_PATH = PI_CONFIG_DIR / "models.json"
 PI_SETTINGS_PATH = PI_CONFIG_DIR / "settings.json"
 PI_BACKUP_PATH = APP_DIR / "pi-models.backup.json"
 PI_SETTINGS_BACKUP_PATH = APP_DIR / "pi-settings.backup.json"
+PI_LAUNCH_HEADERS_EXTENSION_PATH = PI_UCODE_HOME / "ug-launch-headers.js"
 
 # The first release published as SPEC["package"]. Older ones came from LEGACY_PACKAGE, whose `pi`
 # command makes npm refuse to install the new package until it is removed. They still work with ug,
@@ -130,6 +135,36 @@ _CHAT_API_TYPES = _RESPONSES_API_TYPES | {
     API_GEMINI_GENERATE_CONTENT,
     API_MLFLOW_CHAT_COMPLETIONS,
 }
+
+# A launch's `ug --header` / UG_HEADERS reach Pi through an extension loaded for that launch only,
+# which reads them from LAUNCH_HEADERS_ENV. Nothing goes in models.json: every launch rewrites it and
+# a running Pi reloads it, so another session would gain or lose them. The extension sets each value
+# as is, which Pi would otherwise read as a shell command after a leading `!` or expand at `$`.
+LAUNCH_HEADERS_ENV = "UG_PI_LAUNCH_HEADERS"
+# Pi's `before_provider_headers` extension event.
+_LAUNCH_HEADERS_VERSION = (0, 80, 4)
+# The event sees only the headers. Every ug provider sends ug's `ucode/` User-Agent, so a request
+# without it goes to one of your own providers and is left alone.
+_LAUNCH_HEADERS_EXTENSION = """\
+// Written by ug. Adds a ug launch's `ug --header` / UG_HEADERS headers to ug's own model requests.
+const launchHeaders = JSON.parse(process.env.LAUNCH_HEADERS_ENV || "{}");
+
+export default function (pi) {
+  pi.on("before_provider_headers", (event) => {
+    const names = Object.keys(event.headers);
+    const userAgent = names.find((name) => name.toLowerCase() === "user-agent");
+    if (!String(event.headers[userAgent] ?? "").startsWith("ucode/")) return;
+    const present = new Set(names.map((name) => name.toLowerCase()));
+    for (const [name, value] of Object.entries(launchHeaders)) {
+      if (!present.has(name.toLowerCase())) event.headers[name] = value;
+    }
+  });
+}
+""".replace("LAUNCH_HEADERS_ENV", LAUNCH_HEADERS_ENV)
+# Pi takes these as its first argument and sends no model request for them.
+_PI_SUBCOMMANDS = frozenset(
+    {"auth", "config", "install", "list", "mcp", "remove", "uninstall", "update"}
+)
 
 # The oldest Claude version Pi's model picker lists. `--model` accepts older ones by name.
 _OLDEST_LISTED_CLAUDE_VERSION = (4, 5)
@@ -573,6 +608,45 @@ def _select_provider_service_model(
     return tool_args if model is None else with_model_arg(tool_args, full_name(model))
 
 
+@dataclass(frozen=True)
+class LaunchHeaders:
+    """What loads this launch's headers into Pi: its extension's arguments and their values."""
+
+    args: tuple[str, ...] = ()
+    env: dict[str, str] = field(default_factory=dict)
+
+
+def _launch_headers(tool_args: list[str]) -> LaunchHeaders:
+    headers = ug_headers()
+    if not headers or (tool_args and tool_args[0] in _PI_SUBCOMMANDS):
+        return LaunchHeaders()
+    installed = agent_version(SPEC["binary"])
+    parsed = parse_version(installed)
+    if parsed is None or parsed < _LAUNCH_HEADERS_VERSION:
+        which = f"Pi {installed}" if parsed else "Pi, whose version ug couldn't read,"
+        print_warning_err(
+            f"{which} won't send your `ug --header` / UG_HEADERS headers: "
+            "that needs Pi 0.80.4 or later."
+        )
+        return LaunchHeaders()
+    write_launch_headers_extension()
+    return LaunchHeaders(
+        args=("--extension", str(PI_LAUNCH_HEADERS_EXTENSION_PATH)),
+        env={LAUNCH_HEADERS_ENV: json.dumps(headers)},
+    )
+
+
+def write_launch_headers_extension() -> None:
+    path = PI_LAUNCH_HEADERS_EXTENSION_PATH
+    try:
+        if path.read_text(encoding="utf-8") == _LAUNCH_HEADERS_EXTENSION:
+            return
+    except OSError:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    # Atomic: a concurrent launch may be loading it.
+    atomic_write_text(path, _LAUNCH_HEADERS_EXTENSION)
+
+
 def build_runtime_env(token: str) -> dict[str, str]:
     env = os.environ.copy()
     env["OAUTH_TOKEN"] = token
@@ -585,13 +659,14 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     if warning := outdated_version_warning():
         print_warning_err(warning)  # Pi's own output owns stdout in print and JSON modes.
     provider_models = options.provider_models
+    launch_headers = _launch_headers(tool_args)
     token = _configure_launch(state, explicit_model_arg_value(tool_args), provider_models)
     if provider_models:
         tool_args = _select_provider_service_model(tool_args, provider_models)
-    env = build_runtime_env(token)
+    env = {**build_runtime_env(token), **launch_headers.env}
 
     metrics.agent_handoff()
-    proc = subprocess_cross_os.popen([SPEC["binary"], *tool_args], env=env)
+    proc = subprocess_cross_os.popen([SPEC["binary"], *launch_headers.args, *tool_args], env=env)
     try:
         returncode = proc.wait()
     except KeyboardInterrupt:
