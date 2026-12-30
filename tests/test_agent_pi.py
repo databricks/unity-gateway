@@ -740,6 +740,14 @@ class TestNamedModel:
             "your admin's Pi model list doesn't include it."
         )
 
+    def test_an_admins_listed_model_pi_cannot_serve_is_refused_as_such(self, configured):
+        admins = ["system.ai.gpt-6-luna", "system.ai.meta-llama-3-3-70b-instruct"]
+
+        with pytest.raises(RuntimeError) as refused:
+            configured("--model", admins[1], pi_models=admins)
+
+        assert "ug can't give Pi that model from your admin's Pi model list" in str(refused.value)
+
     def test_a_model_on_an_admins_list_is_offered(self, configured):
         models = configured("--model", "system.ai.gpt-6-luna", pi_models=["system.ai.gpt-6-luna"])
 

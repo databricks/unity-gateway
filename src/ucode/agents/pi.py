@@ -477,7 +477,13 @@ def _workspace_overlay(
     # An admin's list is the whole choice, so naming another model doesn't add it. A list Pi can't
     # serve doesn't apply: Pi offers the discovered models, and any other live one by name.
     if named.startswith("system.ai.") and named not in listed and managed_families is not None:
-        raise _not_configured(named, "your admin's Pi model list doesn't include it")
+        on_list = named in (state.get("pi_models") or [])
+        raise _not_configured(
+            named,
+            "ug can't give Pi that model from your admin's Pi model list"
+            if on_list
+            else "your admin's Pi model list doesn't include it",
+        )
     if named.startswith("system.ai.") and named not in listed:
         provider = _named_model_provider(named, state["workspace"], token)
         if provider == "claude":
