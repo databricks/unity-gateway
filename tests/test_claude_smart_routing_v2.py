@@ -2592,8 +2592,7 @@ class TestV2Launch:
     def test_progress_summary_opt_in_is_launch_scoped(
         self, tmp_path, monkeypatch, revision, inherited, owner, expected
     ):
-        flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
-        marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+        flag, marker = CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL
         for key, value in ((flag, inherited), (marker, owner)):
             if value is None:
                 monkeypatch.delenv(key, raising=False)

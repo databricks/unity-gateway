@@ -2669,6 +2669,8 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
     route_command.append("route-subagent-mod")
     routes = []
     received = []
+    children = []
+    summary_seen = threading.Event()
 
     def route(request):
         routes.append(request)
@@ -2685,7 +2687,24 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
             for block in message["content"]
             if isinstance(block, dict)
         ]
-        if request["model"] == selected:
+        if "most recent action in 3-5 words" in json.dumps(request["messages"][-1:]):
+            summary_seen.set()
+            content = [{"type": "text", "text": "Working"}]
+        elif request["model"] == selected and revision != config.DEFAULT_ENABLED_VERSION:
+            children.append(request)
+            if len(children) > 1:
+                summary_seen.wait(timeout=40)
+                content = [{"type": "text", "text": "child result"}]
+            else:
+                content = [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_child",
+                        "name": "Bash",
+                        "input": {"command": "printf working"},
+                    }
+                ]
+        elif request["model"] == selected:
             content = [{"type": "text", "text": "child result"}]
         elif any(
             block.get("type") == "tool_use" and block.get("id") == "toolu_root" for block in blocks
@@ -2714,12 +2733,22 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
             api=api,
             plugin_root=plugin,
             hooks=hooks["hooks"],
-            extra_process_env={"CLAUDE_CODE_AGENT_PROGRESS_SUMMARIES": "1"}
-            if summaries_off
-            else None,
+            tools=("Agent", "Bash"),
+            extra_process_env={"CLAUDE_CODE_AGENT_PROGRESS_SUMMARIES": "1"},
             route_command=[*route_command, "--host", api, "--model", selected],
         ) as session,
     ):
+        session.proc.stdin.write(
+            json.dumps(
+                {
+                    "type": "control_request",
+                    "request_id": "initialize",
+                    "request": {"subtype": "initialize", "agentProgressSummaries": True},
+                }
+            )
+            + "\n"
+        )
+        session.proc.stdin.flush()
         result = session.send("Delegate this simple task.", timeout=90)
         assert result["result"] == "done"
         assert received
@@ -2772,8 +2801,11 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
     assert decision["kind"] == "subagent" and decision["selected_model"] == selected
     assert any(route["task"]["prompt"] == "Return child result." for route in routes)
     assert any(request["model"] == selected for request in requests[1:])
-    if summaries_off:
-        assert not any(
-            "most recent action in 3-5 words" in json.dumps(request["messages"][-1:])
-            for request in requests
+    if revision != config.DEFAULT_ENABLED_VERSION:
+        assert (
+            any(
+                "most recent action in 3-5 words" in json.dumps(request["messages"][-1:])
+                for request in requests
+            )
+            != summaries_off
         )

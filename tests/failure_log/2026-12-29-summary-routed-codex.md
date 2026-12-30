@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2784
 
-A routed Codex launch inherited its parent Claude session's UG-owned flag. The preset boundary now restores the user's prior setting before its launch.
+A routed Codex launch inherited its parent Claude session's UG-owned flag. Its launch boundary now restores the user's prior setting before handoff.

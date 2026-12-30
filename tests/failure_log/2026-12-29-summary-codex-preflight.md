@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2784
 
-A nested Codex login preflight inherited UG's Claude-only summary flag and marker. Preset application now clears marked values before the probe runs.
+A nested Codex login preflight inherited UG's Claude-only summary flag and marker. The login probe now restores the user's setting around its subprocess.

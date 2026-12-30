@@ -79,7 +79,7 @@ from ucode.databricks import (
     custom_model_services,
     get_model_provider_service,
 )
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import exec_or_spawn, restore_inherited_summary_setting
 from ucode.managed_files import (
     CODEX_MODEL_CATALOG_NAME,
     CODEX_REQUIREMENTS_FILE,
@@ -2854,6 +2854,7 @@ def _launch_codex_with_otel_proxy(
     raise SystemExit(returncode)
 
 
+@restore_inherited_summary_setting()
 def _has_chatgpt_login(binary: str) -> bool:
     """True when Codex holds a ChatGPT login or personal access token for the relay."""
     try:

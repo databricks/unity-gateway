@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2784
 
-Non-Claude preset application inherited UG's Claude-only summary flag and marker. It now clears marked values and returns a restoration snapshot.
+Non-Claude launches inherited UG's Claude-only summary flag and marker. The original preset test was retired; agent dispatch now tests restoration, while preset application leaves summary settings unchanged.

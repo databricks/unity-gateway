@@ -2571,8 +2571,6 @@ class TestCodexLaunch:
         import subprocess
         import sys
 
-        from ucode.smart_routing import config, v2
-
         flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
         marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
         monkeypatch.setenv(flag, "1")
@@ -2588,12 +2586,8 @@ class TestCodexLaunch:
             return CompletedProcess(argv, 0, stdout="Logged in using ChatGPT", stderr="")
 
         monkeypatch.setattr(codex.subprocess_cross_os, "run", run)
-        previous = config.apply_config(agent="codex")
-        try:
-            assert codex._has_chatgpt_login("codex")
-            assert seen == [[None, None]]
-        finally:
-            v2.restore_smart_routing_env(previous)
+        assert codex._has_chatgpt_login("codex")
+        assert seen == [[None, None]]
         assert os.environ[flag] == "1" and os.environ[marker] == "null"
 
     def test_relayed_launch_logs_in_when_not_chatgpt(self, tmp_path, monkeypatch):
