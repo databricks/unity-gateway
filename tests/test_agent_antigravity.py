@@ -766,7 +766,7 @@ class TestLaunch:
             lookups.append((tool, name, token))
             return BEDROCK_SERVICE, None
 
-        _provider_service(monkeypatch, BEDROCK_SERVICE)
+        monkeypatch.setattr(antigravity, "launch_token", lambda state, workspace, **kw: "tok")
         monkeypatch.setattr(antigravity, "resolve_provider_service", lookup)
         state = _state(
             provider_services={"antigravity": "cat.sch.bedrock"},
