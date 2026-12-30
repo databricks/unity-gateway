@@ -155,8 +155,9 @@ _PREVIEW_NAMES = {
 }
 # Every exception to "a model listed on Chat Completions works". The listing has no field that sets
 # these models apart, so versions and names do. Delete a rule once the model's tool calls work.
-# Gateway gap: on Chat Completions, GPT 5.6 and later answer 400 to tools with their default
-# reasoning, and the gateway doesn't serve those calls through the Responses API instead.
+# Provider gap: on Chat Completions, OpenAI answers 400 to tools with GPT 5.6 and later's default
+# reasoning. The gateway serves the workspace's GPT models through the Responses API, so only a
+# provider service's are refused.
 _GPT_VERSION = re.compile(r"^gpt-(\d+)(?:[.-](\d{1,2})(?!\d))?")
 _FIRST_GPT_WITHOUT_CHAT_TOOLS = (5, 6)
 _NO_CHAT_TOOLS = {
@@ -275,12 +276,6 @@ def listed_models_state(entries: Iterable[ModelServiceEntry]) -> dict[str, list[
 def chat_tools_exclusion(model: str) -> str | None:
     """Why ``model`` can't use Antigravity's tools over Chat Completions, whoever serves it."""
     name = bare_model_name(model) or model
-    gpt = _GPT_VERSION.match(name)
-    if gpt and (int(gpt[1]), int(gpt[2] or 0)) >= _FIRST_GPT_WITHOUT_CHAT_TOOLS:
-        return (
-            "GPT 5.6 and later use tools only through the Responses API, "
-            "which Antigravity CLI doesn't support"
-        )
     for prefix, reason in _NO_CHAT_TOOLS.items():
         if name.startswith(prefix):
             return reason
@@ -362,10 +357,21 @@ def provider_wire(service: dict, model: str) -> tuple[str | None, str | None]:
                 f"its provider serves it on {_PROVIDER_API_NAMES[api]}, and Antigravity CLI "
                 "speaks only Chat Completions and the Gemini API"
             )
-    # The workspace's models follow the same rule: a model's limits with tools hold on any service.
-    if reason := chat_tools_exclusion(model):
+    if reason := _provider_chat_tools_exclusion(model):
         return None, reason
     return WIRE_OPENAI, None
+
+
+def _provider_chat_tools_exclusion(model: str) -> str | None:
+    """Why a provider service's ``model`` can't use Antigravity's tools over Chat Completions."""
+    gpt = _GPT_VERSION.match(bare_model_name(model) or model)
+    if gpt and (int(gpt[1]), int(gpt[2] or 0)) >= _FIRST_GPT_WITHOUT_CHAT_TOOLS:
+        return (
+            "GPT 5.6 and later use tools only through the Responses API, "
+            "which Antigravity CLI doesn't support"
+        )
+    # The workspace's rules hold on any service: they come from the model, not who serves it.
+    return chat_tools_exclusion(model)
 
 
 def provider_refusal(model: str, reason: str | None) -> str:
