@@ -1244,7 +1244,8 @@ def test_a_staging_token_is_replaced_before_it_expires(monkeypatch, tmp_path):
     # Agents read the file at any time, so it's swapped in whole rather than rewritten in place.
     assert replaced == [(tmp_path / "token.new", tmp_path / "token")]
     assert (tmp_path / "token").read_text() == "minted-2"
-    assert (tmp_path / "token").stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":  # Windows reports 0o666 whatever the mode; the job runs on Linux.
+        assert (tmp_path / "token").stat().st_mode & 0o777 == 0o600
     runner = run.Runner.__new__(run.Runner)
     runner.gateway, runner.external, runner.public, runner.private = gateway, False, set(), set()
     assert "minted-1" not in runner.clean("old minted-1 new minted-2")
