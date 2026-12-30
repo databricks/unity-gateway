@@ -1388,11 +1388,15 @@ ug smart-router status --global
 ug smart-router disable --global --agents claude
 ```
 
-Enable adds a hook in `managed-settings.d/ug-native-smart-router.json`, exact
-model definitions in `.claude/agents/`, the `.claude/skills/smart-router/SKILL.md`
-skill and an ownership record named `ug-native-smart-router-files.json` beside
-the managed settings. To deploy via MDM, install UG at the same shared location
-and distribute the base settings plus these assets at the same relative paths.
+Enable adds these files under the managed settings directory (`/etc/claude-code` on Linux,
+`/Library/Application Support/ClaudeCode` on macOS), not under `~/.claude`: a hook in
+`managed-settings.d/ug-native-smart-router.json`, exact model definitions in
+`.claude/agents/`, the `.claude/skills/smart-router/SKILL.md` skill and an ownership
+record named `ug-native-smart-router-files.json`. To deploy via MDM, install UG at the
+same shared location and distribute the base settings plus all of these files, the
+ownership record included, at the same relative paths. Without the record,
+`disable --global` and `ug revert` on the target remove nothing and a later enable
+refuses to replace the existing files.
 Keep them root-owned and readable by developers. The provisioning account's
 credentials and profile stay off the target machines. Each developer needs
 their own gateway sign-in. Restart Claude after applying the change.
