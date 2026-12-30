@@ -146,8 +146,7 @@
         "google.gemma-3-12b-it",
         "qwen.qwen3-next-80b-a3b",
         "us.amazon.ergo-1.0",
-        "zai.glm-4.7-flash",
-        "writer.palmyra-vision-7b"
+        "zai.glm-4.7-flash"
       ]
     }
   },
