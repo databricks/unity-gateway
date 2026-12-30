@@ -1394,6 +1394,52 @@ class TestV2Launch:
         output = capsys.readouterr()
         assert token not in output.out and token not in output.err
 
+    def test_routing_dry_run_keeps_private_settings_off_the_terminal(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        secret = "private-dry-run-header"
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
+        monkeypatch.setattr(v2.config_io, "_dry_run", True)
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        monkeypatch.setattr(
+            v2,
+            "model_picker_catalog",
+            lambda **_kw: AnthropicModelCatalog(
+                model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
+            ),
+        )
+        monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")
+        monkeypatch.setattr(v2, "_write_routed_claude_plugin", lambda _path: None)
+        observed = {}
+
+        def popen(argv, **_kwargs):
+            settings_path = Path(argv[argv.index("--settings") + 1])
+            observed["mode"] = settings_path.stat().st_mode & 0o777
+            observed["settings"] = json.loads(settings_path.read_text())
+            return Mock(wait=lambda: 0)
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", popen)
+        settings = {"env": {"ANTHROPIC_CUSTOM_HEADERS": f"X-Launch: {secret}"}}
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_claude(
+                {"workspace": "https://example.com"},
+                [],
+                binary="claude",
+                user_settings_path=tmp_path / "user.json",
+                launch_model=None,
+                compose_settings=lambda args: (settings, list(args)),
+                launch_model_args=claude._launch_model_args,
+                model_name=claude._maybe_add_1m_suffix,
+                private_settings=True,
+            )
+        assert exc.value.code == 0
+        assert secret in observed["settings"]["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        if os.name != "nt":
+            assert observed["mode"] == 0o600
+        output = capsys.readouterr()
+        assert secret not in output.out and secret not in output.err
+
     @pytest.mark.parametrize("setup_failure", [False, True])
     def test_relayed_routing_failure_cleans_proxy_and_preserves_subscription_fallback(
         self, tmp_path, monkeypatch, setup_failure

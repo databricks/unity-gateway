@@ -3498,7 +3498,10 @@ def _merge_claude_settings(base: dict, overlay: dict) -> dict:
 
 
 def _compose_v2_settings(
-    tool_args: list[str], *, server_side_web_search: bool = False, launch_headers: bool = False
+    tool_args: list[str],
+    *,
+    server_side_web_search: bool = False,
+    launch_headers: dict[str, str] | None = None,
 ) -> tuple[dict, list[str]]:
     """Compose caller settings with ucode's Claude settings for a v2 launch."""
     caller_values, remaining = _extract_caller_settings(tool_args)
@@ -3509,7 +3512,7 @@ def _compose_v2_settings(
     if server_side_web_search:
         _enable_server_side_web_search(settings)
     if launch_headers:
-        settings = _with_launch_headers(settings, _launch_headers())
+        settings = _with_launch_headers(settings, launch_headers)
     return settings, remaining
 
 
@@ -4417,6 +4420,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 f"Cannot verify {' and '.join(unverifiable)}: it requires the current UG "
                 f"managed mods. {remedy} Routing continues."
             )
+        launch_headers = _launch_headers()
         try:
             smart_routing_v2.launch_claude(
                 state,
@@ -4429,7 +4433,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 compose_settings=functools.partial(
                     _compose_v2_settings,
                     server_side_web_search=server_side_search,
-                    launch_headers=True,
+                    launch_headers=launch_headers,
                 ),
                 launch_model_args=(
                     _launch_model_args
@@ -4438,6 +4442,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 ),
                 model_name=_maybe_add_1m_suffix,
                 relayed=relayed,
+                private_settings=bool(launch_headers),
                 discovery_catalog=discovery_catalog,
             )
         except smart_routing_v2.ClaudeRoutingSetupError as exc:

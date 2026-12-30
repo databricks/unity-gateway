@@ -2011,9 +2011,12 @@ def launch_claude(
     default_model: str | None = None,
     orchestrator_root_model: str | None = None,
     relayed: bool = False,
+    private_settings: bool = False,
     discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
-    """Launch Claude in the first-prompt routing PTY wrapper."""
+    """Launch Claude in the first-prompt routing PTY wrapper.
+
+    ``private_settings``: the composed settings hold secrets besides a relayed launch's OAuth."""
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
     from ucode.agents.claude import (
         GATEWAY_MODEL_DISCOVERY_ENV_VAR,
@@ -2437,7 +2440,7 @@ def launch_claude(
                 persistent_cache=claude_plan.persistent_cache,
             )
             try:
-                if relayed:
+                if relayed or private_settings:
                     # The normal dry-run writer prints settings, which may contain OAuth.
                     settings_path.touch(mode=0o600)
                     settings_path.write_text(

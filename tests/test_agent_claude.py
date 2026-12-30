@@ -6032,11 +6032,12 @@ class TestClaudeLaunch:
             launch_model_args=claude._launch_model_args,
             model_name=claude._maybe_add_1m_suffix,
             relayed=False,
+            private_settings=False,
             discovery_catalog=ANY,
         )
         compose = launch_v2.call_args.kwargs["compose_settings"]
         assert compose.func is claude._compose_v2_settings
-        assert compose.keywords == {"server_side_web_search": False, "launch_headers": True}
+        assert compose.keywords == {"server_side_web_search": False, "launch_headers": {}}
 
     def test_v2_launch_forwards_managed_env_model_as_orchestrator_root(self, monkeypatch, tmp_path):
         managed_path = tmp_path / "managed-settings.json"
@@ -6717,6 +6718,19 @@ class TestLaunchUgHeaders:
         assert settings_path.read_bytes() == before
         assert not [warning for warning in warnings if "UG_HEADERS" in warning]
 
+    @pytest.mark.parametrize("ug_headers", [None, "X-Launch: secret"], ids=["unset", "set"])
+    def test_routed_launch_keeps_settings_private_only_with_them(self, monkeypatch, ug_headers):
+        if ug_headers:
+            monkeypatch.setenv("UG_HEADERS", ug_headers)
+        else:
+            monkeypatch.delenv("UG_HEADERS", raising=False)
+        launched = Mock()
+        monkeypatch.setattr(v2, "launch_claude", launched)
+
+        claude.launch({}, [], options=LaunchOptions(launch_smart_routing=True))
+
+        assert launched.call_args.kwargs["private_settings"] is bool(ug_headers)
+
     def test_direct_launch_keeps_them_off_the_command_line_and_the_disk(self, monkeypatch):
         monkeypatch.setenv("UG_HEADERS", "X-Token: secret-value")
         launched: list[tuple[list[str], int, str, tuple]] = []
@@ -6781,7 +6795,7 @@ class TestLaunchUgHeaders:
         claude.launch({}, ["-p", "hi"], options=LaunchOptions())
 
         assert argvs == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "-p", "hi"]]
-        settings, _ = claude._compose_v2_settings([], launch_headers=True)
+        settings, _ = claude._compose_v2_settings([], launch_headers=claude._launch_headers())
         assert settings["env"]["ANTHROPIC_CUSTOM_HEADERS"] == self.BASE
 
     def test_only_the_launch_composes_them_into_routed_settings(self, monkeypatch):
