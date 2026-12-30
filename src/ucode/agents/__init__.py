@@ -627,7 +627,11 @@ def resolve_gemini_provider_model(
         if tool == "antigravity"
         else gemini.persisted_provider_model()
     )
-    if persisted and tool == "antigravity" and not antigravity.provider_model_usable(service, persisted):
+    if (
+        persisted
+        and tool == "antigravity"
+        and not antigravity.provider_model_usable(service, persisted)
+    ):
         persisted = None
     if allow_all and persisted and not targets:
         return persisted, None
