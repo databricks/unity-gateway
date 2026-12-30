@@ -253,9 +253,9 @@ no provider or model location is selected. Use `--provider` or `--model-location
 to select another model source; managed workspace configs control their own sources.
 `ug claude --provider <catalog>.<schema>.<name>` also supports Claude deployments on
 Microsoft Foundry. Claude uses only targets declared with Anthropic Messages
-(`anthropic/v1/messages`), except on OpenAI and Azure OpenAI services: there the gateway translates
-Claude Code's Messages requests to OpenAI Responses or Chat Completions for the models its model
-catalog approves, and Claude uses the targets the gateway lists for the service on its Anthropic
+(`anthropic/v1/messages`), except on OpenAI, Azure OpenAI and Gemini Enterprise services: there the
+gateway translates Claude Code's Messages requests to OpenAI Responses, Chat Completions or Gemini
+generateContent for the models its model catalog approves, and Claude uses the targets the gateway lists for the service on its Anthropic
 endpoint. Restricted services with no compatible targets are rejected. Deployment names are passed
 unchanged. When no target identifies a Claude family, the first compatible target becomes the default.
 Use `--model <deployment>` to select another deployment or a model on an allow-all service

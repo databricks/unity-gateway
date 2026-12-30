@@ -2688,8 +2688,21 @@ class TestServiceUsableForTool:
         assert not db_mod.service_usable_for_tool("claude", service)
         assert not db_mod.service_usable_for_tool("copilot", service)
 
-    def test_claude_still_rejects_gemini_enterprise(self):
+    def test_claude_takes_a_gemini_enterprise_service(self):
         service = {"provider_type": "gemini_enterprise", "allow_all_targets": True}
+        assert db_mod.service_usable_for_tool("claude", service)
+
+    def test_claude_keeps_generate_content_targets_of_a_vertex_service(self):
+        service = {
+            "provider_type": "gemini_enterprise",
+            "targets": ["gemini-3.5-flash"],
+            "target_api_types": {"gemini-3.5-flash": ("gemini/v1/generateContent",)},
+        }
+        assert db_mod.provider_targets_for_tool("claude", service) == ["gemini-3.5-flash"]
+        assert db_mod.service_usable_for_tool("claude", service)
+
+    def test_claude_still_rejects_github_copilot(self):
+        service = {"provider_type": "github_copilot", "allow_all_targets": True}
         assert not db_mod.service_usable_for_tool("claude", service)
 
     def test_bedrock_allow_all_targets_usable_without_targets(self):

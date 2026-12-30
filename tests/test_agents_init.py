@@ -622,6 +622,29 @@ class TestResolveProviderModels:
         assert (models, error, relayed) == ({"default": "gpt-5.4"}, None, False)
         assert listings == ["main.a.gpt"]
 
+    def test_vertex_provider_pins_only_what_the_gateway_serves_on_messages(self, monkeypatch):
+        service = {
+            "provider_type": "gemini_enterprise",
+            "targets": ["gemini-3.5-flash", "gemini-embedding-001"],
+            "target_api_types": {
+                "gemini-3.5-flash": ("gemini/v1/generateContent",),
+                "gemini-embedding-001": ("gemini/v1/embedContent",),
+            },
+        }
+        self._patch(monkeypatch, service, None)
+        # Stands in for the gateway's Anthropic listing, which applies its model catalog.
+        monkeypatch.setattr(
+            agents_mod,
+            "list_anthropic_provider_models",
+            lambda w, tok, name: (["gemini-3.5-flash"], None),
+        )
+
+        models, error, relayed = agents_mod.resolve_provider_models(
+            "claude", self._STATE, "main.a.gemini"
+        )
+
+        assert (models, error, relayed) == ({"default": "gemini-3.5-flash"}, None, False)
+
     @pytest.mark.parametrize(
         ("listing", "message"),
         [

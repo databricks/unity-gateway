@@ -1899,12 +1899,15 @@ FLASH = run.External(
 )
 HAIKU = run.External("anthropic", "main.ucode.test_anthropic", "claude-haiku-5-5", "messages")
 OTHER = run.External("azure_openai", "main.ucode.test_azure", "gpt-4.1", "chat_completions")
+COPILOT_GPT = run.External(
+    "github_copilot", "main.ucode.test_copilot", "gpt-4.1", "chat_completions"
+)
 SERVICE = f"Model provider service '{LUNA.service}'"
 
 
 @pytest.fixture
 def listed(monkeypatch):
-    monkeypatch.setattr(run, "EXTERNAL_MODELS", [LUNA, GLM, GLM_MANTLE, FLASH, HAIKU])
+    monkeypatch.setattr(run, "EXTERNAL_MODELS", [LUNA, GLM, GLM_MANTLE, FLASH, HAIKU, COPILOT_GPT])
 
 
 ANSWERED = {
@@ -1974,9 +1977,9 @@ def test_a_listed_harness_calls_each_model_on_its_listed_api(
     assert headers["Databricks-Model-Provider-Service"] == external.service
 
 
-# Claude Code can't route to a Gemini Enterprise service, so the gateway's refusal of Messages
+# Claude Code can't route to a GitHub Copilot service, so the gateway's refusal of Messages
 # doesn't skip the launch, and ug's own refusal is the one shown.
-FLASH_SERVICE = f"Model provider service '{FLASH.service}'"
+COPILOT_SERVICE = f"Model provider service '{COPILOT_GPT.service}'"
 
 
 @pytest.mark.parametrize(
@@ -1984,12 +1987,12 @@ FLASH_SERVICE = f"Model provider service '{FLASH.service}'"
     [
         (
             "claude",
-            FLASH,
-            f"{FLASH_SERVICE} is a 'gemini_enterprise' provider,\nwhich claude can't route to"
+            COPILOT_GPT,
+            f"{COPILOT_SERVICE} is a 'github_copilot' provider,\nwhich claude can't route to"
             " (supported: x).",
         ),
-        ("claude", FLASH, f"{FLASH_SERVICE} exposes no compatible\nmodels for claude."),
-        ("claude", FLASH, f"{FLASH_SERVICE} has no models Claude Code\ncan use."),
+        ("claude", COPILOT_GPT, f"{COPILOT_SERVICE} exposes no compatible\nmodels for claude."),
+        ("claude", COPILOT_GPT, f"{COPILOT_SERVICE} has no models Claude Code\ncan use."),
         ("copilot", LUNA, SPECS["copilot"]["not_offered"].replace("{model}", LUNA.model)),
     ],
 )
