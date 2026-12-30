@@ -93,8 +93,9 @@ accepted child answer verbatim. The parent ends with a selection or a compositio
 {"answer_parts":["Introduction\n\n",{"use_agent_answer":"<agentId>"},"\n\nAdditional findings"]}
 ```
 
-Parts are joined unchanged; the parent remains responsible for acceptance. Each child
-must belong directly to this session and have completed its latest revision successfully.
+Parts are joined unchanged; a composition without a child must contain non-whitespace text.
+The parent remains responsible for acceptance. Each child must belong directly to this session
+and have completed its latest revision successfully.
 A `SendMessage` resume invalidates its previous answer. Background answers must match
 their completion notification. A child that reports through `SubagentHandback` instead
 delivers its latest hand-back message when its background notification or foreground

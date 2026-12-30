@@ -152,7 +152,6 @@ def test_rejects_unowned_failed_and_stale_selections(index, field, value):
         '{"answer_parts":',
         '{"use_agent_answer":"a","use_agent_answer":"b"}',
         '{"answer_parts":[{"use_agent_answer":"a","extra":1}]}',
-        '{"answer_parts":["only literal text"]}',
         _SELECTION + "\n" + _SELECTION,
     ],
 )
@@ -957,8 +956,17 @@ def test_rejected_selection_records_ug_cli_error(tmp_path, capfd, metrics_record
     assert labels["phase"] == "agent_session" and labels["error_code"] == "operation_failed"
 
 
-def test_literal_only_answer_parts_deliver_the_root_answer(tmp_path, capfd):
-    final = json.dumps({"answer_parts": ["First line.\n", "Second line."]})
+@pytest.mark.parametrize(
+    ("parts", "expected"),
+    [
+        (["First line.\n", "Second line."], "First line.\nSecond line."),
+        (["only literal text"], "only literal text"),
+        (["  ", "only literal text", " \n"], "  only literal text \n"),
+    ],
+    ids=["joined", "single-literal", "boundary-whitespace"],
+)
+def test_literal_only_answer_parts_deliver_the_root_answer(tmp_path, capfd, parts, expected):
+    final = json.dumps({"answer_parts": parts})
     source = tmp_path / "source.jsonl"
     source.write_text(_stdout(_transcript([], final)), encoding="utf-8")
     rc = output.run(
@@ -973,7 +981,7 @@ def test_literal_only_answer_parts_deliver_the_root_answer(tmp_path, capfd):
         stdin_prompt=None,
     )
     result = json.loads(capfd.readouterr().out)
-    assert result["result"] == "First line.\nSecond line.", result.get("errors")
+    assert result["result"] == expected, result.get("errors")
     assert not result.get("is_error") and rc == 0
 
 
