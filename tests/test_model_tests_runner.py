@@ -1904,7 +1904,10 @@ SERVICE = f"Model provider service '{LUNA.service}'"
 
 @pytest.fixture
 def listed(monkeypatch):
-    monkeypatch.setattr(run, "EXTERNAL_MODELS", [LUNA, GLM, GLM_MANTLE, FLASH, HAIKU])
+    models = [LUNA, GLM, GLM_MANTLE, FLASH, HAIKU]
+    monkeypatch.setattr(run, "EXTERNAL_MODELS", models)
+    # `--provider` offers only providers.json's providers, which these made-up ones needn't match.
+    monkeypatch.setattr(run, "PROVIDERS", tuple(dict.fromkeys(one.provider for one in models)))
 
 
 ANSWERED = {
@@ -2403,6 +2406,12 @@ def test_a_model_on_request_is_tested_only_when_named(monkeypatch):
     assert run.select_external("openai", "") == [LUNA]
     assert run.select_external("external", "all") == [LUNA, pro]
     assert run.select_external("openai", pro.model) == [pro]
+
+
+def test_no_listed_service_bills_a_personal_key():
+    # This service's Anthropic key is one person's own, and model test runs used up its credit.
+    services = {entry["service"] for entry in json.loads((run.HERE / "providers.json").read_text())}
+    assert "main.ucode.ci_e2e_anthropic_nonrelay_mps" not in services
 
 
 def test_models_on_request_are_models_of_their_service():
