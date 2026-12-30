@@ -87,6 +87,7 @@ from ucode.databricks import (
     build_tool_base_url,
     get_model_provider_service,
     get_model_service,
+    is_agent_model,
     is_copilot_seat_relay,
     list_anthropic_model_catalog,
     list_provider_service_models,
@@ -257,10 +258,11 @@ def classify_model(
     ``api_types`` its declared APIs: the Anthropic provider type serves only Claude, and other types
     put every model that isn't GPT 5+ or o-series on Chat Completions, except Foundry's and
     Bedrock's Claude models, which use Anthropic. A Gemini Enterprise target uses Chat Completions,
-    which the gateway translates to the Gemini API it declares. ``listed`` is whether a listing shows Copilot can use ``model`` on
-    Chat Completions; it decides only for a model whose name doesn't. ``anthropic_route`` is whether
-    a listing shows the gateway serves ``model`` on the Anthropic route, the only one on which
-    Copilot can use Gemini models."""
+    which the gateway translates to the Gemini API the target declares. ``listed`` is whether a
+    listing shows Copilot can use ``model`` on Chat Completions; it decides only for a model whose
+    name doesn't. ``anthropic_route`` is whether a listing shows the gateway serves ``model`` on the
+    Anthropic route, the only one on which Copilot can use a Databricks model service's Gemini
+    models."""
     declared = tuple(api_types)
     tail = bare_model_name(model)
     if provider_type is None:
@@ -271,6 +273,9 @@ def classify_model(
     elif (translated := _CHAT_TRANSLATED_API_TYPES.get(provider_type or "")) is not None:
         if declared and translated.isdisjoint(declared):
             return None, f"Copilot can't use it on this service (it serves {', '.join(declared)})"
+        # A listing declares no APIs, so only the name rules out image and embedding models.
+        if not is_agent_model(model):
+            return None, "it isn't a chat model"
         return WIRE_COMPLETIONS, None
     elif declared and _CHAT_API_TYPES.isdisjoint(declared):
         return None, f"it isn't a chat model (it serves {', '.join(declared)})"

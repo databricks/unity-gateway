@@ -1059,6 +1059,13 @@ class TestClassifyProviderModel:
             None,
         )
 
+    @pytest.mark.parametrize("model", ["gemini-3-pro-image", "gemini-embedding-001"])
+    def test_a_gemini_enterprise_target_that_isnt_a_chat_model_is_excluded(self, model):
+        wire, why = copilot.classify_model(model, provider_type="gemini_enterprise")
+
+        assert wire is None
+        assert "isn't a chat model" in why
+
     def test_a_gemini_enterprise_target_without_the_gemini_api_is_excluded(self):
         wire, why = copilot.classify_model(
             "claude-sonnet-4-6", ["anthropic/v1/messages"], provider_type="gemini_enterprise"
