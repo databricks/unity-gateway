@@ -4,7 +4,7 @@ its registration.
 For `tool_call`, its tools have schema shapes that gateways have refused when translating a
 request: a tool with no arguments, and an optional argument written as ``anyOf`` string or null.
 For `multi_turn`, `next_clue` hands out a chain of clues one call at a time, so the agent has to
-send request after request with the earlier tool calls and results in its history. The server logs
+make a request per clue, each after the last call's result. The server logs
 each call, with whether it fits the schema, so the runner judges the calls themselves and not the
 agent's final text.
 
@@ -96,7 +96,8 @@ def call(params: dict, word: str, log: Path, clues: tuple[str, ...] = ()) -> dic
         problem = arguments_problem(tool, arguments)
     hop = None
     if tool == CLUE_TOOL and not problem:
-        # Only the clue handed out last leads on, so the chain can't be walked out of order.
+        # Any clue in the chain leads on. The order holds because each clue is random, so the agent
+        # learns the next one only from the call before.
         clue = cast("dict", arguments)["clue"].strip()
         hop = clues.index(clue) if clue in clues[:-1] else None
         problem = "" if hop is not None else "That isn't a clue this tool handed out."

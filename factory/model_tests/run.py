@@ -92,8 +92,8 @@ TOOL_TASK = (
 )
 TOOLS_UNUSED = "The agent fixed calc.py but made no valid get_word and record_result calls."
 # `multi_turn` walks a chain of clues the test server hands out one call at a time. Each clue is
-# known only from the last call's result, so the agent sends a request per hop, each with the
-# earlier tool calls and results in its history, and one more for the answer.
+# known only from the last call's result, so the agent sends a request per hop and one more for
+# the answer. The judge sees the server's log and the final text, not each request's history.
 MULTI_TURN = "multi_turn"
 CLUE_HOPS = 3
 MULTI_TURN_TASK = (

@@ -134,11 +134,11 @@ Every attempt starts from a fresh home and folder.
   `reported_models` as a hint.
 - `multi_turn`, for an agent whose harness file sets `tool_server`: the agent gets a clue and calls
   the test server's `next_clue` tool with it, then again with each clue it returns, until the third
-  call returns a token. The agent then replies with only the token. Every call after the first
-  replays the earlier calls, their results and any reasoning, so the gateway must accept that
-  history each time. The clues and token are new for each try, so the agent can't guess them. The
-  check passes when the log shows a valid call for each of the three clues and the final text holds
-  the token. Each try records `clue_hops`, how many clues the agent passed on. Pi has no MCP server,
+  call returns a token. The agent then replies with only the token. This exercises a growing
+  conversation on harnesses that replay full history; the check verifies the tool chain and final
+  answer, not the contents of each wire request. The clues and token are new for each try, so the
+  agent can't guess them. The check passes when the log shows a valid call for each of the three
+  clues and the final text holds the token. Each try records `clue_hops`, how many clues the agent passed on. Pi has no MCP server,
   so its `multi_turn` stays `NOT RUN` and its reason says so.
 - `streaming` isn't covered yet.
 - `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
