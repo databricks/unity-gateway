@@ -588,7 +588,7 @@ class TestProviderWire:
         # It agrees with the targets the launch offers.
         assert "openai.gpt-5-5" in provider_targets_for_tool("antigravity", service)
 
-    @pytest.mark.parametrize("model", ["gpt-5.6", "llama-4-maverick"])
+    @pytest.mark.parametrize("model", ["us.openai.gpt-5.6-terra", "llama-4-maverick"])
     def test_a_model_whose_tools_fail_on_chat_completions_is_refused_on_any_service(self, model):
         chat = ("openai/v1/chat/completions", "openai/v1/responses")
         service = {
@@ -600,9 +600,24 @@ class TestProviderWire:
 
         wire, reason = antigravity.provider_wire(service, model)
 
-        # The same rule refuses it as a workspace model.
         assert wire is None
-        assert reason == antigravity.chat_tools_exclusion(model)
+        assert reason
+
+    def test_gpt_5_6_is_refused_on_a_provider_service_though_the_workspace_serves_it(self):
+        model = "gpt-5.6"
+        service = {
+            "name": "cat.sch.openai",
+            "provider_type": "openai",
+            "targets": [model],
+            "target_api_types": {model: ("openai/v1/chat/completions", "openai/v1/responses")},
+        }
+
+        wire, reason = antigravity.provider_wire(service, model)
+
+        # The gateway serves only the workspace's GPT tool calls through Responses.
+        assert wire is None
+        assert "Responses API" in reason
+        assert antigravity.chat_exclusion_reason(model, ("mlflow/v1/chat/completions",)) is None
 
     def test_a_model_listed_on_no_api_is_left_to_its_name(self):
         service = {**BEDROCK_SERVICE, "target_api_types": {}}
