@@ -29,7 +29,7 @@ its own workflow, started by hand:
   never a credential. Test anything that must stay private from a local run instead. Results say `"ug_headers": true`, never the values. Only
   a harness whose file sets `forwards_ug_headers` takes them, because the others' model requests
   would go elsewhere without them and pass for the headers' target. Only those harnesses' workflows
-  offer the input. Today they are Codex, OpenCode, Kilo, Copilot and Antigravity.
+  offer the input. Today they are Codex, OpenCode, Kilo, Copilot, Antigravity and Pi.
 
 Then download the results:
 
