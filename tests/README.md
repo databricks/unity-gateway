@@ -1173,7 +1173,10 @@ the managed integration journeys exercise real configure and override rejection.
 
 `test_ug_headers.py` covers the `UG_HEADERS` parser and the `--header` flag, `test_databricks.py`
 ug's own requests carrying them, and `test_agent_codex.py` `UG_HEADERS` reaching a Codex launch's
-`-c` headers (plain and smart-routed) without writing its profile. No automated test checks the
+`-c` headers (plain and smart-routed) without writing its profile. `test_request_tags.py` and
+`test_agent_codex.py` cover Isaac launch tags reaching both `UG_CODEX_REQUEST_TAGS` (which a locked
+provider sends) and the launch overlay's `-c` header, managed tag precedence, ASCII-only output, and
+unchanged tags on invalid input. No automated test checks the
 header at the gateway.
 
 `test_claude_routing.py` and `test_claude_smart_routing_v2.py` cover recording the
