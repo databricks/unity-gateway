@@ -4024,7 +4024,8 @@ _MULTI_API_PROVIDER_TYPES = (
     "microsoft_foundry",
 )
 GEMINI_ENTERPRISE_PROVIDER_TYPE = "gemini_enterprise"
-# MPS routes preserve each tool's native API; custom providers must expose that same API.
+# MPS routes preserve each tool's native API, apart from the translations in
+# `CODEX_TRANSLATED_TARGET_API_TYPES`; custom providers must expose that same API.
 _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
     "claude": ("anthropic", "amazon_bedrock", "bedrock_mantle", "microsoft_foundry", "custom"),
     "codex": (
