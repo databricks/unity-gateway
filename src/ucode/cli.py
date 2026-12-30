@@ -1327,7 +1327,7 @@ def _read_policy_for_other_agent(
         raise
 
 
-def _launch_workspace_state(workspace: str | None) -> dict:
+def _launch_workspace_state(workspace: str | None, *, persist: bool = True) -> dict:
     """Load launch state on the machine's installed workspace, refusing another `--workspace`.
 
     Adopts the installed workspace when none is saved, so a fresh user launches it directly. A
@@ -1349,14 +1349,18 @@ def _launch_workspace_state(workspace: str | None) -> dict:
         saved = None
     # The flag wins over the saved selection; it is refused if it isn't the installed one.
     target = managed_launch_workspace(requested or saved)
-    # An explicit --workspace always saves the selection, as on main.
+    # An explicit --workspace saves the selection unless --no-save keeps it launch-only.
     if target and (requested or not saved or normalize_workspace_url(saved) != target):
-        if prior_key and normalize_workspace_url(prior_key) != target:
-            seed_user_mcp_delivery(prior_key, state.get("managed_mcp_servers") or [])
-        set_current_workspace(target)
-        state = load_state()
+        if persist:
+            if prior_key and normalize_workspace_url(prior_key) != target:
+                seed_user_mcp_delivery(prior_key, state.get("managed_mcp_servers") or [])
+            set_current_workspace(target)
+            state = load_state()
+        else:
+            saved_block = (load_full_state().get("workspaces") or {}).get(target)
+            state = dict(saved_block) if isinstance(saved_block, dict) else {}
         if state_workspace_key(state) != target:
-            # A dry run saves nothing, so carry the workspace for this run.
+            # A dry run or --no-save writes no current_workspace pointer, so carry it for this run.
             host, workspace_id = split_workspace_key(target)
             state = {**state, "workspace": host}
             state.pop(MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY, None)
@@ -5437,6 +5441,7 @@ def _launch_tool(
     refresh: bool = False,
     skip_preflight: bool = False,
     workspace_url: str | None = None,
+    no_save: bool = False,
     managed: dict | None = None,
     recommendation: dict | None = None,
     model: str | None = None,
@@ -5447,6 +5452,7 @@ def _launch_tool(
     recommendation_fetched: bool = False,
 ) -> None:
     previous = {}
+    prior_workspace = state_workspace_key(load_state()) if no_save and workspace_url else None
     try:
         tool = normalize_tool(tool_name)
         metrics.start_agent(tool, preflight_skipped=skip_preflight)
@@ -5476,7 +5482,7 @@ def _launch_tool(
         # An explicit --workspace targets that workspace for this launch (and
         # auto-configures it if unseen), so `ug claude --provider ... --workspace ...`
         # works without a prior `ug configure`.
-        existing = _launch_workspace_state(workspace_url)
+        existing = _launch_workspace_state(workspace_url, persist=not no_save)
         # Remove the previous workspace's user tools before configuration can restore a
         # same-named server owned by this workspace. Also runs when preflight is skipped.
         if tool in MCP_CLIENTS:
@@ -6247,6 +6253,13 @@ def _launch_tool(
         print_err("Interrupted.")
         raise typer.Exit(130) from None
     finally:
+        if (
+            no_save
+            and workspace_url
+            and prior_workspace
+            and state_workspace_key(load_state()) != prior_workspace
+        ):
+            set_current_workspace(prior_workspace)
         smart_routing_v2.restore_smart_routing_env(previous)
 
 
@@ -6278,6 +6291,14 @@ WorkspaceOption = Annotated[
         "--workspace",
         help="Databricks workspace URL to launch against; sets up and authenticates it "
         "if not already configured.",
+    ),
+]
+
+NoSaveWorkspaceOption = Annotated[
+    bool,
+    typer.Option(
+        "--no-save",
+        help="Use `--workspace` for this launch only without changing the saved active workspace.",
     ),
 ]
 
@@ -6350,6 +6371,7 @@ def default(
     ] = False,
     skip_preflight: SkipPreflightOption = False,
     workspace: WorkspaceOption = None,
+    no_save: NoSaveWorkspaceOption = False,
     force_agent_config: ForceAgentConfigOption = False,
     header: Annotated[
         list[str] | None,
@@ -6397,7 +6419,11 @@ def default(
     set_dry_run(dry_run)
     try:
         _launch_managed_default(
-            ctx, dry_run=dry_run, skip_preflight=skip_preflight, workspace=workspace
+            ctx,
+            dry_run=dry_run,
+            skip_preflight=skip_preflight,
+            workspace=workspace,
+            no_save=no_save,
         )
     except typer.Exit:
         # `typer.Exit` subclasses RuntimeError, so it has to be re-raised ahead of the handler
@@ -6416,9 +6442,10 @@ def _launch_managed_default(
     dry_run: bool,
     skip_preflight: bool,
     workspace: str | None,
+    no_save: bool = False,
 ) -> None:
     """Route bare ``ucode`` by whether the workspace publishes a managed config."""
-    state = _launch_workspace_state(workspace)
+    state = _launch_workspace_state(workspace, persist=not no_save)
     current = state.get("workspace")
     if not current:
         console.print(ctx.get_help())
@@ -6459,6 +6486,7 @@ def _launch_managed_default(
         ctx,
         skip_preflight=skip_preflight,
         workspace_url=workspace,
+                no_save=no_save,
         managed=managed,
         recommendation=recommendation,
         recommendation_fetched=True,
@@ -6506,6 +6534,7 @@ def codex_cmd(
     ] = False,
     skip_preflight: SkipPreflightOption = False,
     workspace: WorkspaceOption = None,
+    no_save: NoSaveWorkspaceOption = False,
     force_agent_config: ForceAgentConfigOption = False,
     client_id: Annotated[
         str | None,
@@ -6575,6 +6604,7 @@ def codex_cmd(
                 refresh=refresh,
                 skip_preflight=skip_preflight,
                 workspace_url=workspace,
+                no_save=no_save,
                 parent_schema=model_location,
                 custom_oauth=custom_oauth,
             )
@@ -6624,6 +6654,7 @@ def claude_cmd(
     ] = False,
     skip_preflight: SkipPreflightOption = False,
     workspace: WorkspaceOption = None,
+    no_save: NoSaveWorkspaceOption = False,
     force_agent_config: ForceAgentConfigOption = False,
     client_id: Annotated[
         str | None,
@@ -6677,6 +6708,7 @@ def claude_cmd(
                 refresh=refresh,
                 skip_preflight=skip_preflight,
                 workspace_url=workspace,
+                no_save=no_save,
                 parent_schema=model_location,
                 custom_oauth=custom_oauth,
             )
@@ -6804,6 +6836,7 @@ def copilot_cmd(
     ] = None,
     skip_preflight: SkipPreflightOption = False,
     workspace: WorkspaceOption = None,
+    no_save: NoSaveWorkspaceOption = False,
     force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Launch GitHub Copilot CLI via Databricks."""
@@ -6814,6 +6847,7 @@ def copilot_cmd(
         provider=provider,
         skip_preflight=skip_preflight,
         workspace_url=workspace,
+                no_save=no_save,
         parent_schema=model_location,
     )
 
