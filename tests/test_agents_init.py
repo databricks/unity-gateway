@@ -623,23 +623,30 @@ class TestResolveProviderModels:
         assert listings == ["main.a.gpt"]
 
     @pytest.mark.parametrize(
-        ("listing", "message"),
+        ("service", "listing", "message"),
         [
             (
+                {
+                    "provider_type": "openai",
+                    "targets": ["gpt-5.4"],
+                    "target_api_types": {"gpt-5.4": ("openai/v1/responses",)},
+                },
                 ([], None),
-                "The gateway doesn't serve any of 'main.a.gpt's models to Claude Code yet.",
+                "The gateway doesn't serve Claude Code any model of 'main.a.gpt' yet. Pick another "
+                "provider, or ask an admin to approve one of its models in the gateway's model "
+                "catalog.",
             ),
-            (([], "listing failed"), "listing failed"),
+            (
+                # With no declared target to fall back on, a failed listing leaves nothing to pin.
+                {"provider_type": "openai", "targets": [], "allow_all_targets": True},
+                ([], "listing failed"),
+                "listing failed",
+            ),
         ],
     )
     def test_translated_provider_the_gateway_serves_nothing_from_is_refused(
-        self, monkeypatch, listing, message
+        self, monkeypatch, service, listing, message
     ):
-        service = {
-            "provider_type": "openai",
-            "targets": ["gpt-5.4"],
-            "target_api_types": {"gpt-5.4": ("openai/v1/responses",)},
-        }
         self._patch(monkeypatch, service, None)
         # Stands in for the gateway's Anthropic listing, which applies its model catalog.
         monkeypatch.setattr(db_mod, "messages_translated_served_models", lambda *a, **kw: listing)
@@ -649,6 +656,25 @@ class TestResolveProviderModels:
         )
 
         assert (models, error, relayed) == (None, message, False)
+
+    def test_translated_provider_keeps_declared_targets_when_the_listing_fails(
+        self, monkeypatch, capsys
+    ):
+        service = {
+            "provider_type": "openai",
+            "targets": ["gpt-5.4"],
+            "target_api_types": {"gpt-5.4": ("openai/v1/responses",)},
+        }
+        self._patch(monkeypatch, service, None)
+        # Stands in for the gateway's Anthropic listing, which applies its model catalog.
+        monkeypatch.setattr(
+            db_mod, "messages_translated_served_models", lambda *a, **kw: ([], "HTTP 503")
+        )
+
+        models, error, _ = agents_mod.resolve_provider_models("claude", self._STATE, "main.a.gpt")
+
+        assert (models, error) == ({"default": "gpt-5.4"}, None)
+        assert "HTTP 503" in capsys.readouterr().out
 
     def test_translated_provider_with_all_targets_pins_a_served_model(self, monkeypatch):
         service = {"provider_type": "azure_openai", "targets": [], "allow_all_targets": True}

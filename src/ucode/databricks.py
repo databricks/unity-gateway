@@ -5869,7 +5869,8 @@ def list_anthropic_provider_models(
 
 
 # Discovery and launch both ask which of a Messages-translated service's models the gateway serves
-# Claude Code, so one listing per service and credential answers both. Failures aren't kept.
+# Claude Code, so one listing per service and credential answers both. Only a listing that serves
+# a model is kept: a failed or malformed one may read as empty.
 _MESSAGES_TRANSLATED_MODELS_CACHE: dict[tuple[str, str, str], list[str]] = {}
 # Discovery lists these services before the picker opens, so a slow gateway mustn't hold it.
 _MESSAGES_TRANSLATED_DISCOVERY_TIMEOUT = 5.0
@@ -5893,7 +5894,7 @@ def messages_translated_served_models(
         workspace, token, provider=service_name, timeout=timeout, max_retries=max_retries
     )
     reason = None if listing.error_msg == _NO_ANTHROPIC_MODEL_IDS else listing.error_msg
-    if reason is None:
+    if listing.model_ids:
         _MESSAGES_TRANSLATED_MODELS_CACHE[key] = list(listing.model_ids)
     return list(listing.model_ids), reason
 

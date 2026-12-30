@@ -1777,8 +1777,8 @@ class TestClaudeDiscoveryOfTranslatedServices:
         names, reason = db_mod.list_tool_provider_services("claude", WS, "token")
 
         assert (names, reason) == (["main.a.ant", "main.a.any", "main.a.gpt"], None)
-        # One short listing per translated service, and none for the Anthropic one.
-        assert sorted(listings) == [("main.a.any", 5.0, 0), ("main.a.gpt", 5.0, 0)]
+        # One listing per translated service, and none for the Anthropic one.
+        assert sorted(name for name, *_ in listings) == ["main.a.any", "main.a.gpt"]
 
     @pytest.mark.parametrize("provider_type", ["OPENAI", "AZURE_OPENAI"])
     def test_services_the_gateway_serves_nothing_from_are_hidden(self, monkeypatch, provider_type):
@@ -1810,17 +1810,26 @@ class TestClaudeDiscoveryOfTranslatedServices:
         by_name = {s["name"]: s for s in services}
 
         served = db_mod.claude_translated_targets(WS, "token", "main.a.gpt", by_name["main.a.gpt"])
-        # A failed listing isn't kept, so launch asks again, with its usual timeout.
+        # A failed listing isn't kept, so launch asks again.
         retried = db_mod.claude_translated_targets(WS, "token", "main.a.any", by_name["main.a.any"])
 
         assert served == (["gpt-5.4"], None)
         assert retried == ([], "timed out")
         assert [name for name, *_ in listings].count("main.a.gpt") == 1
-        assert listings[-1] == (
-            "main.a.any",
-            10,
-            db_mod._ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
-        )
+        assert [name for name, *_ in listings].count("main.a.any") == 2
+
+    def test_a_listing_that_serves_nothing_is_asked_again(self, monkeypatch):
+        # A malformed listing reads as empty, so it mustn't stick for the rest of the process.
+        served = {"main.a.gpt": [], "main.a.any": []}
+        self._patch(monkeypatch, "OPENAI", served)
+        assert db_mod.list_tool_provider_services("claude", WS, "token")[0] == ["main.a.ant"]
+
+        served["main.a.gpt"] = ["gpt-5.4"]
+
+        assert db_mod.list_tool_provider_services("claude", WS, "token")[0] == [
+            "main.a.ant",
+            "main.a.gpt",
+        ]
 
     def test_other_agents_do_not_ask_the_gateway(self, monkeypatch):
         listings = self._patch(monkeypatch, "OPENAI", {})

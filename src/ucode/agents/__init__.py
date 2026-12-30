@@ -559,14 +559,26 @@ def resolve_provider_models(
     targets = provider_targets_for_tool(tool, service)
     if service.get("provider_type") in MESSAGES_TRANSLATED_PROVIDER_TYPES:
         # Pin only a model the gateway serves on Messages, so the default isn't one it refuses.
-        targets, reason = claude_translated_targets(state["workspace"], token, provider, service)
-        if not targets:
+        served, reason = claude_translated_targets(state["workspace"], token, provider, service)
+        if reason and targets:
+            # A failed listing says nothing about the declared targets, so keep them.
+            print_warning(
+                f"Couldn't check which models of '{provider}' the gateway serves Claude Code: "
+                f"{reason}"
+            )
+        elif not served:
             return (
                 None,
                 reason
-                or f"The gateway doesn't serve any of '{provider}'s models to Claude Code yet.",
+                or (
+                    f"The gateway doesn't serve Claude Code any model of '{provider}' yet. Pick "
+                    "another provider, or ask an admin to approve one of its models in the "
+                    "gateway's model catalog."
+                ),
                 relayed,
             )
+        else:
+            targets = served
     models = map_claude_family_models(targets)
     if not models and targets:
         models = {"default": targets[0]}
