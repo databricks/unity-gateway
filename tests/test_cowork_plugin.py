@@ -16,6 +16,7 @@ def desktop_profile(tmp_path, monkeypatch):
     directory = tmp_path / "desktop" / "configLibrary"
     directory.mkdir(parents=True)
     monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
+    monkeypatch.setattr(cowork, "claude_desktop_root_directory", lambda: directory.parent)
     result = desktop.configure_claude_desktop(
         model_ids=["system.ai.claude-sonnet-5"],
         base_url="https://workspace.example/ai-gateway/anthropic",
