@@ -1,7 +1,7 @@
 - date: 2026-12-30
 - test: `tests/test_databricks.py::TestServiceUsableForTool::test_only_pi_takes_a_vertex_service[copilot]`
 - kind: change detector
-- PR: #TBD
+- PR: #2815
 
 The test listed `ug copilot` among the agents that can't use a Gemini Enterprise service. Copilot
 now uses that service's Gemini API models on Chat Completions, so the test, renamed
