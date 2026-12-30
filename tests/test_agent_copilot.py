@@ -87,7 +87,7 @@ class TestClassifyCopilotModel:
     @pytest.mark.parametrize(
         ("model", "reason"),
         [
-            ("system.ai.gemini-3-flash", "Gemini"),
+            ("system.ai.gemini-3-flash", "tool calling"),
             ("system.ai.gpt-oss-120b", "tool calls get lost"),
             ("system.ai.gpt-oss-20b", "tool calls get lost"),
             ("system.ai.gemma-3-12b", "fails coding tasks"),
@@ -514,7 +514,8 @@ class TestCatalogFromListings:
             ModelServiceEntry("system.ai.unknown-tools-1", chat),
             ModelServiceEntry("system.ai.other-route-1", ("openai/v1/responses",), True),
             ModelServiceEntry("system.ai.gpt-oss-120b", chat, True),
-            ModelServiceEntry("system.ai.gemini-3-flash", chat, True),
+            ModelServiceEntry("system.ai.gemini-3-8-flash", chat, True),
+            ModelServiceEntry("system.ai.gemini-3-pro-image", chat, True),
         ]
 
         for models in (
@@ -526,6 +527,7 @@ class TestCatalogFromListings:
                 ("system.ai.glm-5-2", "completions"),
                 ("system.ai.amazon-ergo-1-0", "completions"),
                 ("system.ai.grok-4-7", "completions"),
+                ("system.ai.gemini-3-8-flash", "completions"),
             ]
 
     def test_open_models_come_from_the_model_services_listing(self):
@@ -621,8 +623,8 @@ class TestModelsOfferedByTheirListing:
 
 
 class TestGeminiOnTheAnthropicRoute:
-    """The gateway serves some Gemini models on the Anthropic route, the only one Copilot can use
-    for Gemini; the listings say which."""
+    """The gateway serves some Gemini models on the Anthropic route, which Copilot uses for them
+    when the listings say so; other Gemini models need Chat Completions with tool calling."""
 
     FLASH = "system.ai.gemini-3-6-flash"
     ARGON = "system.ai.gemini-4-argon"
@@ -646,6 +648,7 @@ class TestGeminiOnTheAnthropicRoute:
             (GPT, "responses"),
             ("system.ai.glm-5-2", "completions"),
             (self.FLASH, "anthropic"),
+            (self.CHAT_ONLY, "completions"),
         ]
 
     def test_the_anthropic_route_listing_brings_its_gemini_models(self):
@@ -664,8 +667,9 @@ class TestGeminiOnTheAnthropicRoute:
             (GPT, "responses"),
             ("system.ai.glm-5-2", "completions"),
             (self.FLASH, "anthropic"),
+            (self.CHAT_ONLY, "completions"),
         ]
-        assert models[-1].ref == "databricks/gemini-3-6-flash"
+        assert models[-2].ref == "databricks/gemini-3-6-flash"
 
         # The gateway lists Claude but not the Gemini model the UC listing puts on the route.
         claude_only = AnthropicModelCatalog(
@@ -674,8 +678,10 @@ class TestGeminiOnTheAnthropicRoute:
 
         models = copilot.catalog_from_listings(self._entries(), [], claude_only)
 
-        assert [(m.id, m.wire) for m in models][-1] == (self.FLASH, "anthropic")
-        assert self.CHAT_ONLY not in [m.id for m in models]
+        assert [(m.id, m.wire) for m in models][-2:] == [
+            (self.FLASH, "anthropic"),
+            (self.CHAT_ONLY, "completions"),
+        ]
 
     def test_an_anthropic_route_listing_of_only_gemini_models_falls_back(self):
         gateway = AnthropicModelCatalog(
@@ -719,18 +725,26 @@ class TestGeminiOnTheAnthropicRoute:
         saved = copilot.catalog_state(copilot.catalog_from_listings(self._entries(), []))
         state = {"copilot_catalog": saved}
 
-        assert [(m.id, m.wire) for m in copilot.copilot_catalog(state)][-1] == (
-            self.FLASH,
-            "anthropic",
-        )
+        assert [(m.id, m.wire) for m in copilot.copilot_catalog(state)][-2:] == [
+            (self.FLASH, "anthropic"),
+            (self.CHAT_ONLY, "completions"),
+        ]
         managed = {**state, "copilot_static_models": [self.FLASH, self.ARGON]}
         assert copilot.copilot_catalog(managed) == [copilot.CopilotModel(self.FLASH, "anthropic")]
         assert copilot.unservable_static_models(managed) == [
             (self.ARGON, copilot.copilot_exclusion_reason(self.ARGON))
         ]
 
-    def test_one_the_anthropic_route_doesnt_list_says_so(self):
-        assert "Anthropic route" in copilot.copilot_exclusion_reason(self.CHAT_ONLY)
+    def test_a_catalog_saved_without_routes_keeps_its_gemini_models_on_the_anthropic_route(self):
+        state = {"copilot_catalog": {"models": [SONNET, self.FLASH]}}
+
+        assert [(m.id, m.wire) for m in copilot.copilot_catalog(state)] == [
+            (SONNET, "anthropic"),
+            (self.FLASH, "anthropic"),
+        ]
+
+    def test_one_listed_on_neither_route_says_so(self):
+        assert "tool calling" in copilot.copilot_exclusion_reason(self.CHAT_ONLY)
         assert copilot.copilot_exclusion_reason(self.FLASH, self.MESSAGES) is None
 
     @pytest.mark.parametrize("other", [SONNET, GPT, "system.ai.glm-5-2"])
@@ -858,7 +872,7 @@ class TestResolveCopilotModel:
             copilot.resolve_copilot_model("system.ai.gemini-3-flash", self.MODELS)
 
         message = str(error.value)
-        assert "Gemini" in message
+        assert "tool calling" in message
         assert f"databricks: databricks-claude-opus-4-7, {SONNET}" in message
         assert f"databricks-responses: {GPT}" in message
 

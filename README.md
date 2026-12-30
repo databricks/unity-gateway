@@ -183,10 +183,10 @@ Copilot's `/model` picker, by readable names such as "Claude Opus 5.5", and you 
 switch between them mid-session. Claude
 models use the Anthropic Messages API, GPT-5 and newer use Responses, and older
 GPT models use Chat Completions. GLM, Kimi and DeepSeek models are listed too, and so is any other
-model the workspace lists with Chat Completions and tool calling, such as Grok, Llama 3.3,
-Qwen and Amazon Ergo. Gemini models come last, on the Anthropic Messages API, when the workspace
-lists them with it; the GitHub Copilot app doesn't get them. Other Gemini models, `gpt-oss`, Gemma 3 12B and Llama 4 Maverick models aren't
-offered; `--model-location` (below) can reach some of them.
+model the workspace lists with Chat Completions and tool calling, such as Gemini, Grok, Llama 3.3,
+Qwen and Amazon Ergo. Gemini models the workspace lists with the Anthropic Messages API use it
+instead; the GitHub Copilot app doesn't get them. `gpt-oss`, Gemma 3 12B and Llama 4 Maverick
+models aren't offered; `--model-location` (below) can reach some of them.
 `ug copilot --model claude-opus-5-5` (or `system.ai.claude-opus-5-5`, or Copilot's
 own `databricks/claude-opus-5-5`) picks the model a session starts on;
 an unknown or unsupported model fails before Copilot starts and lists the

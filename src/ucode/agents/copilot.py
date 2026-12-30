@@ -8,8 +8,7 @@ wire: Claude on the gateway's Anthropic endpoint (with Copilot's catalog id as `
 Copilot sends Claude request settings), GPT 5+ on Responses (Copilot sends `temperature: 0` on Chat
 Completions, which those models reject), older GPT on Chat Completions. GLM, Kimi and DeepSeek
 models use Chat Completions, the one chat API all of them serve, and so does any other model whose
-listing shows Chat Completions and tool calling. Gemini models are excluded: Databricks' Gemini
-translation of Chat Completions rejects the `tool_choice` Copilot sends for them.
+listing shows Chat Completions and tool calling, Gemini included.
 
 `ug copilot --provider` registers a Model Provider Service's models instead: its Claude models on
 the Anthropic endpoint, its other chat models on the gateway's native OpenAI route, with every
@@ -85,6 +84,7 @@ from ucode.databricks import (
     build_tool_base_url,
     get_model_provider_service,
     get_model_service,
+    is_agent_model,
     is_copilot_seat_relay,
     list_anthropic_model_catalog,
     list_provider_service_models,
@@ -250,8 +250,8 @@ def classify_model(
     put every model that isn't GPT 5+ or o-series on Chat Completions, except Foundry's and
     Bedrock's Claude models, which use Anthropic. ``listed`` is whether a listing shows Copilot can use ``model`` on
     Chat Completions; it decides only for a model whose name doesn't. ``anthropic_route`` is whether
-    a listing shows the gateway serves ``model`` on the Anthropic route, the only one on which
-    Copilot can use Gemini models."""
+    a listing shows the gateway serves ``model`` on the Anthropic route, which Gemini models use
+    when they have it."""
     declared = tuple(api_types)
     tail = bare_model_name(model)
     if provider_type is None:
@@ -273,12 +273,9 @@ def classify_model(
             return wire, None
         return (WIRE_RESPONSES if wire == WIRE_RESPONSES else WIRE_COMPLETIONS), None
     if wire is None:
-        if "gemini-" in tail:
-            if not (anthropic_route or set(declared) & set(_WIRE_ROUTES[WIRE_ANTHROPIC])):
-                return None, (
-                    "Copilot can use Gemini models only on the gateway's Anthropic route, "
-                    "and the gateway doesn't list this one there"
-                )
+        if "gemini-" in tail and (
+            anthropic_route or set(declared) & set(_WIRE_ROUTES[WIRE_ANTHROPIC])
+        ):
             return WIRE_ANTHROPIC, None
         if tail in _FAILING_MODELS:
             return None, _FAILING_MODELS[tail]
@@ -304,12 +301,14 @@ def _wire_from_name(name: str) -> str | None:
 
 
 def _tool_calling_chat_models(entries: Iterable[ModelServiceEntry | str]) -> set[str]:
-    """The ids whose listing shows Chat Completions and tool calling, which Copilot needs."""
+    """The ids whose listing shows Chat Completions and tool calling, which Copilot needs. Image and
+    embedding models are left out, whatever their listing shows."""
     return {
         entry.id
         for entry in entries
         if not isinstance(entry, str)
         and entry.tool_calling
+        and is_agent_model(entry.id)
         and set(entry.api_types) & set(_WIRE_ROUTES[WIRE_COMPLETIONS])
     }
 
@@ -860,6 +859,7 @@ def catalog_state(models: list[CopilotModel]) -> dict:
     return {
         "models": [model.id for model in models],
         "limits": {model.id: list(model.listed_limits) for model in models if model.listed_limits},
+        "anthropic_route": [model.id for model in models if model.wire == WIRE_ANTHROPIC],
         "discovered_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
 
@@ -973,13 +973,15 @@ def catalog_from_discovery(
 ) -> list[CopilotModel]:
     """``models`` as Copilot can use them, given what discovery saved in ``state``.
 
-    Discovery saved only models it found usable, so its Gemini models were on the Anthropic
-    route."""
+    Discovery saved only models it found usable, and which were on the Anthropic route; state
+    saved before it did had Gemini models only there."""
     discovered = discovered_models(state)
+    saved = state.get(CATALOG_STATE_KEY)
+    anthropic_route = saved.get("anthropic_route") if isinstance(saved, dict) else None
     return build_copilot_catalog(
         models,
         listed=discovered,
-        anthropic_route=discovered,
+        anthropic_route=discovered if anthropic_route is None else _string_list(anthropic_route),
         provider_types=saved_provider_types(state),
     )
 

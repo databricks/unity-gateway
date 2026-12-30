@@ -14,6 +14,7 @@ COPILOT_DEEPSEEK_TEST_MODEL = "system.ai.deepseek-v4-1-flash-1017"
 # Models Copilot is offered because of what the listing says, not their names.
 # Amazon Ergo rejects the `temperature: 0` that Copilot sent before 1.0.106, ug's minimum version.
 COPILOT_LISTED_TEST_MODELS = (
+    "system.ai.gemini-3-8-flash",
     "system.ai.grok-4-7",
     "system.ai.qwen35-122b-a10b",
     "system.ai.amazon-ergo-1-0",

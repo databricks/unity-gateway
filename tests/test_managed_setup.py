@@ -368,7 +368,10 @@ class TestModelOptions:
             assert "system.ai.gemini-3-flash" in options, tool
             assert "system.ai.kimi-k2-6" in options, tool
 
-    def test_copilot_sees_claude_gpt_and_open_models_but_not_gemini(self):
+    def test_copilot_sees_gemini_only_when_its_listing_showed_it_works(self):
+        listed = {**STATE, "copilot_catalog": {"models": ["system.ai.gemini-3-flash"]}}
+        assert "system.ai.gemini-3-flash" in model_options_for_agent("copilot", listed)
+
         options = model_options_for_agent("copilot", STATE)
         assert "system.ai.claude-opus-4-8" in options
         assert "system.ai.gpt-5-6" in options

@@ -1215,9 +1215,7 @@ class TestOpencodeLaunch:
 class TestCopilotLaunch:
     """Run Copilot on every catalog model through one session registry.
 
-    Gemini is excluded by design — Databricks' Gemini translator rejects the
-    `stream_options` field Copilot CLI sends. Other incompatible models are
-    scoped to Copilot in E2E_MODEL_SKIP_HARNESSES.
+    Incompatible models are scoped to Copilot in E2E_MODEL_SKIP_HARNESSES.
     """
 
     def _all_models(self, e2e_state: dict) -> list[tuple[str, str]]:
