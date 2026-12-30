@@ -914,18 +914,35 @@ def saved_provider_types(state: dict) -> dict[str, str]:
     return {k: v for k, v in types.items() if isinstance(k, str) and isinstance(v, str) and v}
 
 
-def _fails_every_fetch(reason: str) -> bool:
-    """True when a fetch failed for a reason the next ones would share: the network, the token or
-    the server. A 403 or 404 is about one service, so the others are still worth fetching."""
-    return bool(re.match(r"(?:network error:|HTTP (?:401|429|5\d\d)\b)", reason)) or (
-        "unauthenticated" in reason.lower()
-    )
+def _fetch_provider_types(state: dict, services: list[str]) -> dict[str, str]:
+    """The provider type of each of ``services`` that can be fetched now. The fetches run
+    together, so an unreachable workspace costs one timeout rather than one per service."""
+    workspace = state.get("workspace")
+    if not services or not isinstance(workspace, str) or not workspace:
+        return {}
+    try:
+        token = launch_token(state, workspace)
+    except (RuntimeError, OSError):
+        return {}
+
+    def fetch(service: str) -> str | None:
+        try:
+            entry, _ = get_model_provider_service(service, workspace, token, timeout=10)
+        except (RuntimeError, OSError):
+            return None
+        provider_type = (entry or {}).get("provider_type")
+        return provider_type if isinstance(provider_type, str) and provider_type else None
+
+    with ThreadPoolExecutor(max_workers=min(len(services), 8)) as pool:
+        fetched = dict(zip(services, pool.map(fetch, services), strict=True))
+    return {service: kind for service, kind in fetched.items() if kind}
 
 
 def remember_provider_types(state: dict) -> dict:
     """``state`` with :func:`saved_provider_types` set for the services the managed list names
-    targets of, such as the ids a ``<service>.*`` source expands to. A service that can't be
-    fetched now keeps the type saved before; services the list no longer names are dropped."""
+    targets of, such as the ids a ``<service>.*`` source expands to. Every launch writes the
+    config, so only services without a saved type are fetched; services the list no longer names
+    are dropped."""
     services = list(
         dict.fromkeys(
             service
@@ -934,27 +951,8 @@ def remember_provider_types(state: dict) -> dict:
         )
     )
     saved = saved_provider_types(state)
-    types: dict[str, str] = {}
-    workspace = state.get("workspace")
-    workspace = workspace if isinstance(workspace, str) else ""
-    # After a failed login or request, the rest would likely fail the same way, each waiting out
-    # its timeout, so they keep their saved types instead.
-    reachable = bool(workspace)
-    token: str | None = None
-    for service in services:
-        if reachable:
-            try:
-                token = token or launch_token(state, workspace)
-                entry, reason = get_model_provider_service(service, workspace, token, timeout=15)
-            except (RuntimeError, OSError):
-                entry, reachable = None, False
-            else:
-                reachable = not (entry is None and reason and _fails_every_fetch(reason))
-            if entry and entry.get("provider_type"):
-                types[service] = entry["provider_type"]
-                continue
-        if service in saved:
-            types[service] = saved[service]
+    types = {service: saved[service] for service in services if service in saved}
+    types |= _fetch_provider_types(state, [s for s in services if s not in saved])
     state = dict(state)
     if types:
         state[PROVIDER_TYPES_STATE_KEY] = {"workspace": state_workspace_key(state), "types": types}
