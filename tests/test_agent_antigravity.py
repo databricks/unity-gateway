@@ -743,6 +743,9 @@ class TestChatCompletionsModels:
             "gpt-5-1",
             "gpt-5-5",
             "gpt-5-4-mini",
+            "gpt-5-6-luna",
+            "gpt-6-1-sol",
+            "gpt-6-luna",
             "gpt-5-20250807",
             "gpt-oss-120b",
             "glm-5-4",
@@ -756,10 +759,7 @@ class TestChatCompletionsModels:
     @pytest.mark.parametrize(
         ("name", "api_types", "reason"),
         [
-            ("gpt-5-6-sol", [CHAT], "Responses API"),
-            ("gpt-6-luna", [CHAT], "Responses API"),
-            ("gpt-6-1-sol", [CHAT], "Responses API"),
-            ("gpt-10", [CHAT], "Responses API"),
+            ("gpt-6-1-sol", ["openai/v1/responses"], "it isn't served through Chat Completions"),
             ("gpt-5-5-pro", ["openai/v1/responses"], "Chat Completions"),
             ("claude-opus-5-5", [], "Chat Completions"),
             ("gemma-3-12b", [CHAT], "tools"),
@@ -813,7 +813,12 @@ class TestLaunchOnChatCompletions:
         env = captured["env"]
         assert env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == "openai"
         assert env["AGY_LLM_GATEWAY_URL"] == "http://127.0.0.1:4321/ai-gateway/mlflow/v1"
-        assert env["AGY_LLM_GATEWAY_MODELS"].split(",") == [GPT, CLAUDE, GPT_MINI]
+        assert env["AGY_LLM_GATEWAY_MODELS"].split(",") == [
+            GPT,
+            CLAUDE,
+            GPT_MINI,
+            "system.ai.gpt-6-luna",
+        ]
         assert captured["proxy"]["allowed_path_prefixes"] == ("/ai-gateway/mlflow/v1/",)
 
     def test_request_reaches_the_gateway_unchanged(self, monkeypatch):
@@ -838,12 +843,12 @@ class TestLaunchOnChatCompletions:
         assert with_chat["env"]["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == "genai"
 
     def test_unsupported_model_is_refused_with_the_reason(self):
-        with pytest.raises(RuntimeError, match="gpt-6-luna' is not configured: .*Responses API"):
-            antigravity.launch(
-                self._state_with_chat(),
-                ["--model", "system.ai.gpt-6-luna"],
-                options=LaunchOptions(),
-            )
+        state = _state(antigravity_listed_models=_listed(gpt_6_1_sol=["openai/v1/responses"]))
+
+        with pytest.raises(
+            RuntimeError, match="gpt-6-1-sol' is not configured: .*Chat Completions"
+        ):
+            antigravity.launch(state, ["--model", "system.ai.gpt-6-1-sol"], options=LaunchOptions())
 
     @pytest.mark.parametrize("args", [[], ["--model", "system.ai.nope"]])
     def test_without_gemini_the_error_names_the_other_models(self, args):
@@ -853,7 +858,7 @@ class TestLaunchOnChatCompletions:
             )
 
         assert CLAUDE in str(exc.value)
-        assert "gpt-6-luna" not in str(exc.value)
+        assert "gpt-6-luna" in str(exc.value)
 
     def test_unknown_model_lists_both_kinds(self):
         with pytest.raises(RuntimeError, match="is not configured. Available: ") as exc:

@@ -164,12 +164,12 @@ several models, configure starts on the newest; when it serves any model without
 one, configure asks which to start on. `--model` picks another at launch.
 
 `ug antigravity --model system.ai.claude-opus-5-5` starts a session on a model that isn't Gemini.
-It works for the workspace's Claude, GPT (up to 5.5), and other models served through Chat
+It works for the workspace's Claude, GPT, and other models served through Chat
 Completions. These models aren't available with `--provider`, which offers only the service's Gemini
 models. A session uses one protocol, so `/model` switches between these models or between Gemini
 models, not from one group to the other, and `agy acp` (JetBrains and Zed) works with Gemini models
-only. GPT 5.6 and later, Gemma 3, Llama 4, and Llama 3.1 are refused with the reason, because their
-tool calls fail there.
+only. Gemma 3, Llama 4, and Llama 3.1 are refused with the reason, because their tool calls fail
+there. A model that the workspace doesn't serve through Chat Completions is refused too.
 
 `ug` installs the CLI with Google's installer when it
 is missing (macOS and Linux). On a workspace with a managed config, which can't enable

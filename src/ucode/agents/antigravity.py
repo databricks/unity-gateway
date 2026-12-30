@@ -146,10 +146,6 @@ _PREVIEW_NAMES = {
 }
 # Every exception to "a model listed on Chat Completions works". The listing has no field that sets
 # these models apart, so versions and names do. Delete a rule once the model's tool calls work.
-# Gateway gap: on Chat Completions, GPT 5.6 and later answer 400 to tools with their default
-# reasoning, and the gateway doesn't serve those calls through the Responses API instead.
-_GPT_VERSION = re.compile(r"^gpt-(\d+)(?:[.-](\d{1,2})(?!\d))?")
-_FIRST_GPT_WITHOUT_CHAT_TOOLS = (5, 6)
 _NO_CHAT_TOOLS = {
     # Gateway gap, 400: "array types do not support maxItems", which Antigravity's tool schemas use.
     "gemma-3-": "it rejects the format of Antigravity's tools",
@@ -266,12 +262,6 @@ def listed_models_state(entries: Iterable[ModelServiceEntry]) -> dict[str, list[
 def chat_exclusion_reason(model: str, api_types: Iterable[str]) -> str | None:
     """Why Antigravity can't use a non-Gemini ``model``, or None when it can."""
     name = bare_model_name(model) or model
-    gpt = _GPT_VERSION.match(name)
-    if gpt and (int(gpt[1]), int(gpt[2] or 0)) >= _FIRST_GPT_WITHOUT_CHAT_TOOLS:
-        return (
-            "GPT 5.6 and later use tools only through the Responses API, "
-            "which Antigravity CLI doesn't support"
-        )
     for prefix, reason in _NO_CHAT_TOOLS.items():
         if name.startswith(prefix):
             return reason
