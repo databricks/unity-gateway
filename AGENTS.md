@@ -369,7 +369,9 @@ If a new parameter needs nonbinary values, add parameter-specific validation and
 
 1. Add a complete mapping to `_VERSIONS` with an explicit suffix, such as `new_mode_v0`.
    For a changed existing mode, add `existing_mode_v1` rather than changing its `_v0` behavior.
-   Do not add unsuffixed names or version aliases.
+   Do not add unsuffixed names or version aliases, except that a revision folded into
+   the default keeps its retired name as an alias of the default in `_REVISION_ALIASES`,
+   so pinned launches get the default instead of an unknown-selector no-op.
 2. Define every key in `SMART_ROUTING_ENV_KEYS`; never rely on the caller's
    inherited environment to fill missing values.
 3. Update the version table and examples in `README.md` and any affected bundled-skill docs.

@@ -246,6 +246,18 @@ def test_compact_hook_supersedes_stale_context_when_unavailable(monkeypatch, tmp
     assert "directly" in context
 
 
+def test_unpinned_codex_session_keeps_full_context():
+    context = orchestrator.active_context(AGENT_CODEX, revision="")
+    assert context is not None
+    assert context != orchestrator.active_context(AGENT_CODEX, revision=REVISION)
+    for text in (
+        orchestrator.THIN_ROOT_GUIDANCE,
+        orchestrator.FAST_DISPATCH_GUIDANCE,
+        orchestrator.REVIEW_ROLE_GUIDANCE,
+    ):
+        assert text in context
+
+
 def test_other_codex_revisions_keep_full_context():
     expected = orchestrator.active_context(AGENT_CODEX)
     for revision in config.known_revisions():
