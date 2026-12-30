@@ -2818,6 +2818,9 @@ _GATEWAY_MODELS_PATH = "/ai-gateway/v1/models"
 # Match the probe's UC budget because it may wait on discovery's gateway request.
 _GATEWAY_MODELS_TIMEOUT = 10
 _GATEWAY_MODELS_MAX_RETRIES = 2
+# A provider service's listing only refines its declared APIs, so a slow gateway gets one short try
+# rather than holding up the picker or the launch.
+_GATEWAY_PROVIDER_LISTING_TIMEOUT = 5
 # Recorded with `continued_with_fallback` when the gateway listing replaces a refused UC listing.
 # It categorizes as `operation_failed`, not the UC failure's `http_403`, so it isn't de-duplicated
 # into that failure.
@@ -3031,6 +3034,11 @@ _GATEWAY_MODEL_LISTING_IN_FLIGHT: dict[tuple[str, str], _GatewayModelListingFlig
 # Credentials already warned that models came from the gateway listing. Discovery and the
 # configure probe can each take the fallback, in either order, and the user should hear it once.
 _GATEWAY_LISTING_WARNED: set[tuple[str, str]] = set()
+# A launch resolves its provider service more than once; failures are kept too, so a down gateway
+# costs one timeout per service.
+_GATEWAY_PROVIDER_API_TYPES_CACHE: dict[
+    tuple[str, str, str], tuple[dict[str, tuple[str, ...]], str | None]
+] = {}
 
 
 def cached_model_service_entries(workspace: str, token: str) -> list[ModelServiceEntry] | None:
@@ -3052,6 +3060,7 @@ def clear_model_services_cache() -> None:
     with _GATEWAY_MODEL_LISTING_LOCK:
         _GATEWAY_MODEL_LISTING_CACHE.clear()
         _GATEWAY_LISTING_WARNED.clear()
+    _GATEWAY_PROVIDER_API_TYPES_CACHE.clear()
     _RELAY_BACKED_MODEL_SERVICES_CACHE.clear()
     _RELAY_LOOKUP_FAILED_AT.clear()
     _CODEX_RELAY_LOOKUP_CACHE.clear()
@@ -3330,6 +3339,55 @@ def _fetch_gateway_model_entries(
     if not entries:
         return [], "Unity Gateway model listing returned no models"
     return [entries[model_id] for model_id in sorted(entries)], None
+
+
+def list_gateway_provider_api_types(
+    workspace: str, token: str, service_name: str
+) -> tuple[dict[str, tuple[str, ...]], str | None]:
+    """The API types Unity Gateway serves each model of Model Provider Service ``service_name`` on,
+    keyed by the provider's own model id, and why listing failed.
+
+    The listing is scoped by the provider-service header. Its types include the APIs the gateway
+    translates a model to, not only the ones the service declares, so a model listed on Chat
+    Completions is served there even when the service declares no Chat API for it.
+    """
+    key = (workspace, token, service_name)
+    if (cached := _GATEWAY_PROVIDER_API_TYPES_CACHE.get(key)) is not None:
+        return dict(cached[0]), cached[1]
+    types, reason = _fetch_gateway_provider_api_types(workspace, token, service_name)
+    _GATEWAY_PROVIDER_API_TYPES_CACHE[key] = (types, reason)
+    return dict(types), reason
+
+
+def _fetch_gateway_provider_api_types(
+    workspace: str, token: str, service_name: str
+) -> tuple[dict[str, tuple[str, ...]], str | None]:
+    url = f"{workspace_origin(workspace)}{_GATEWAY_MODELS_PATH}"
+    # Detached so the listing's status doesn't relabel the caller's measurement, which carries on
+    # with the declared APIs when it fails.
+    with metrics.without_measurement():
+        with metrics.http_failure_reported_by_caller():
+            payload, reason = _http_get_json(
+                url,
+                token,
+                timeout=_GATEWAY_PROVIDER_LISTING_TIMEOUT,
+                max_retries=0,
+                headers={MODEL_PROVIDER_SERVICE_HEADER: service_name},
+            )
+        if payload is None:
+            reason = reason or "unknown error"
+            metrics.failure(metrics.api_operation(url), reason, continued_with_fallback=True)
+            return {}, reason
+    data = payload.get("data") if isinstance(payload, dict) else None
+    types: dict[str, tuple[str, ...]] = {}
+    for model in data if isinstance(data, list) else []:
+        if not isinstance(model, dict) or not isinstance(model.get("query_name"), str):
+            continue
+        # Ids can name the model as `<service>.<model>`, as `provider_model_ids` reads them.
+        model_id = model["query_name"].strip().removeprefix(f"{service_name}.")
+        if model_id:
+            types.setdefault(model_id, _model_service_api_types(model, "api_types"))
+    return types, None
 
 
 def _is_not_found_reason(reason: str | None) -> bool:
@@ -4047,7 +4105,7 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
     "gemini": (GEMINI_ENTERPRISE_PROVIDER_TYPE,),
     # Antigravity speaks the Gemini API and Chat Completions; see `agents/antigravity.py`.
     "antigravity": (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE, "custom"),
-    "copilot": (*_MULTI_API_PROVIDER_TYPES, "github_copilot"),
+    "copilot": (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE, "github_copilot"),
     # These agents speak every API their providers serve, and call a Vertex service's Gemini models
     # on generateContent; see `agents/provider_models.py`.
     **dict.fromkeys(
@@ -4611,10 +4669,30 @@ def tool_provider_service_choices(
     services, reason = list_model_provider_services(workspace, token)
     if reason is not None:
         return [], reason
-    usable = [s for s in services if service_usable_for_tool(tool, s)]
+    usable_services: list[dict] = []
+    gateway_down = False
+    unchecked = 0
+    for s in services:
+        usable = service_usable_for_tool(tool, s)
+        if not usable and _reads_gateway_listing(tool, s):
+            # After one failed listing the rest would likely fail too, each costing a timeout.
+            if gateway_down:
+                unchecked += 1
+                continue
+            enriched, listing_reason = with_gateway_api_types(s, workspace, token)
+            gateway_down = listing_reason is not None
+            usable = service_usable_for_tool(tool, enriched)
+        if usable:
+            usable_services.append(s)
+    if gateway_down:
+        print_warning(
+            "Unity Gateway's model listing failed, so provider services whose models only the "
+            "gateway translates aren't listed. Name one with --provider to check it directly."
+            + (f" ({unchecked} more not checked.)" if unchecked else "")
+        )
     if tool == "claude":
-        usable = _drop_services_claude_is_not_served_on(usable, workspace, token)
-    return [(s["name"], provider_service_label(s)) for s in usable], None
+        usable_services = _drop_services_claude_is_not_served_on(usable_services, workspace, token)
+    return [(s["name"], provider_service_label(s)) for s in usable_services], None
 
 
 def _drop_services_claude_is_not_served_on(
@@ -4709,6 +4787,9 @@ def _provider_service_unusable_reason(tool: str, service: dict, service_name: st
 
 # The API types that serve Chat Completions; `agents/provider_models.py` reads them too.
 CHAT_COMPLETIONS_API_TYPES = (API_OPENAI_CHAT_COMPLETIONS, API_MLFLOW_CHAT_COMPLETIONS)
+# Key under which a provider service carries the gateway listing's API types per target, from
+# `list_gateway_provider_api_types`. It widens what the service declares, never narrows it.
+GATEWAY_TARGET_API_TYPES = "gateway_target_api_types"
 
 
 def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
@@ -4725,13 +4806,36 @@ def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
         # Outside Gemini Enterprise, Antigravity CLI speaks only Chat Completions. A target that
         # declares no APIs is kept for the model's own check to decide.
         target_api_types = service.get("target_api_types") or {}
+        gateway_api_types = service.get(GATEWAY_TARGET_API_TYPES) or {}
         return [
             target
             for target in targets
             if not target_api_types.get(target)
-            or set(target_api_types[target]) & set(CHAT_COMPLETIONS_API_TYPES)
+            or {*target_api_types[target], *gateway_api_types.get(target, ())}
+            & set(CHAT_COMPLETIONS_API_TYPES)
         ]
     return targets
+
+
+def _reads_gateway_listing(tool: str, service: dict) -> bool:
+    # Antigravity's Chat Completions also covers models the gateway translates, which the service
+    # doesn't declare, so the gateway's listing decides them.
+    provider_type = service.get("provider_type", "")
+    return (
+        tool == "antigravity"
+        and provider_type != GEMINI_ENTERPRISE_PROVIDER_TYPE
+        and tool_supports_provider_type(tool, provider_type)
+        and not service.get("relayed")
+    )
+
+
+def with_gateway_api_types(service: dict, workspace: str, token: str) -> tuple[dict, str | None]:
+    """``service`` with the gateway listing's API types per target, and why listing failed; a
+    failed listing leaves the declared APIs alone."""
+    gateway_types, reason = list_gateway_provider_api_types(workspace, token, service["name"])
+    if reason is not None:
+        _debug("gateway models", f"provider service listing failed: {reason}")
+    return {**service, GATEWAY_TARGET_API_TYPES: gateway_types}, reason
 
 
 def service_usable_for_tool(tool: str, service: dict) -> bool:
@@ -4769,6 +4873,8 @@ def resolve_provider_service(
             suffix = f" Available for {tool}: {', '.join(usable)}." if usable else ""
             detail = f" ({get_reason})" if get_reason and "404" not in get_reason else ""
             return None, f"Model provider service '{service_name}' was not found.{detail}{suffix}"
+    if _reads_gateway_listing(tool, match):
+        match, _ = with_gateway_api_types(match, workspace, token)
     unusable = _provider_service_unusable_reason(tool, match, service_name)
     if unusable is not None:
         return None, unusable

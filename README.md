@@ -135,9 +135,9 @@ aren't listed. `ug pi --model system.ai.<name>` also accepts any other live chat
 launch only. ug refuses one it won't serve before Pi starts: a model the gateway says can't call
 tools or that offers no chat API, and any image-generation or embedding model by its name. A name
 ug doesn't find in the workspace's model list goes to Pi, which reports it as not found if it isn't
-there. An accepted model can still refuse Pi's requests,
-for example if it allows fewer output tokens than Pi asks for. `ug pi` stops if the workspace has no Claude, GPT, Gemini, Kimi, GLM or
-DeepSeek model, even when you name another live model.
+there. Those other models ask for at most 8,192 output tokens, the gateway's cap for its open
+models, unless ug knows a model's own limit. `ug pi` stops if the workspace has no Claude, GPT,
+Gemini, Kimi, GLM or DeepSeek model, even when you name another live model.
 
 When the managed config sets Pi's legacy `models` key, Pi offers every model in that list that it can
 use, including several Claude models of one family, and no others. `--model` can't add another:
@@ -213,7 +213,9 @@ a new session a new one that ug passes to Copilot as `--session-id`. A session p
 
 `ug copilot --provider <catalog>.<schema>.<name>` routes the session through a Model Provider
 Service instead, and `/model` lists that service's models: Claude models of an Anthropic service,
-and the chat models of an OpenAI, Azure OpenAI, Microsoft Foundry or Bedrock service. For a service that
+and the chat models of an OpenAI, Azure OpenAI, Microsoft Foundry or Bedrock service. Copilot reaches
+a Gemini Enterprise service's Gemini API models on Chat Completions, which the gateway translates
+to the Gemini API. For a service that
 allows every model, `/model` lists the models the gateway reports for it, which the provider
 account may not serve; name the one to start on with `--model`. Services that relay a Claude subscription work only with Claude Code. Interactive
 `ug configure` offers the matching services under **External Models**, and a managed workspace
