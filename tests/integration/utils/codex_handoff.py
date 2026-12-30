@@ -3,14 +3,22 @@
 import mmap
 import re
 import shlex
+import stat
 import subprocess
 import time
-from pathlib import Path
+import xml.etree.ElementTree as ET
+from pathlib import Path, PureWindowsPath
 
 _EXECUTABLE_ENV = re.compile(rb"CODEX_[A-Z_]*(?:CLI|APP_SERVER)[A-Z_]*(?:PATH|EXECUTABLE)")
+_WINDOWS_RUNTIME_ANCHORS = ("CODEX_WINDOWS_REGISTERED_CORE", "codexWindowsAppContainedCore")
+_MANIFEST_BYTE_LIMIT = 256 * 1024
+_MANIFEST_APPLICATION_LIMIT = 16
+_MANIFEST_PATH_LIMIT = 4096
 
 
-def bundled_executable_selection(bundle: Path, *, resources: Path | None = None) -> dict:
+def bundled_executable_selection(
+    bundle: Path, *, resources: Path | None = None, semantic_anchors: tuple[str, ...] = ()
+) -> dict:
     resources = (bundle / "Contents/Resources" if resources is None else resources).resolve()
     if not resources.is_relative_to(bundle.resolve()):
         return {"sources": [], "resource_outside_bundle": True, "source_limit_reached": False}
@@ -26,6 +34,8 @@ def bundled_executable_selection(bundle: Path, *, resources: Path | None = None)
         size = path.stat().st_size
         limit = min(size, 256 * 1024 * 1024)
         matches = []
+        semantic_seen = set()
+        semantic_omitted = False
         if size:
             with (
                 path.open("rb") as stream,
@@ -44,15 +54,156 @@ def bundled_executable_selection(bundle: Path, *, resources: Path | None = None)
                     matches.append({"variable": name, "offset": match.start(), "context": context})
                     if len(matches) == 16:
                         break
+                if semantic_anchors:
+                    pattern = re.compile(
+                        b"|".join(re.escape(name.encode("ascii")) for name in semantic_anchors)
+                    )
+                    counts = {}
+                    for match in pattern.finditer(data, 0, limit):
+                        name = match.group().decode("ascii")
+                        semantic_seen.add(name)
+                        if len(matches) == 16:
+                            semantic_omitted = True
+                            break
+                        counts[name] = counts.get(name, 0) + 1
+                        if counts[name] > 4:
+                            semantic_omitted = True
+                            continue
+                        start = max(0, match.start() - 16 * 1024)
+                        end = min(limit, match.end() + 16 * 1024)
+                        matches.append(
+                            {
+                                "variable": name,
+                                "offset": match.start(),
+                                "context": data[start:end].decode("utf-8", errors="replace"),
+                                "reference_kind": "semantic",
+                                "context_truncated": start > 0 or end < size,
+                                "definitions_resolved": False,
+                            }
+                        )
         sources.append(
             {
                 "path": path.relative_to(resources).as_posix(),
                 "bytes_scanned": limit,
                 "truncated": size > limit or len(matches) == 16,
                 "references": matches,
+                **(
+                    {
+                        "semantic_anchors_seen": sorted(semantic_seen),
+                        "semantic_references_omitted": semantic_omitted,
+                    }
+                    if semantic_anchors
+                    else {}
+                ),
             }
         )
     return {"sources": sources, "source_limit_reached": len(candidates) > 16}
+
+
+def windows_bundled_executable_selection(package: Path) -> dict:
+    report = bundled_executable_selection(
+        package, resources=package / "app/resources", semantic_anchors=_WINDOWS_RUNTIME_ANCHORS
+    )
+    observed = {
+        name for source in report["sources"] for name in source.get("semantic_anchors_seen", [])
+    }
+    captured = {
+        reference["variable"]
+        for source in report["sources"]
+        for reference in source["references"]
+        if reference.get("reference_kind") == "semantic"
+    }
+    report["semantic_capture"] = {
+        "requested_anchors": list(_WINDOWS_RUNTIME_ANCHORS),
+        "observed_anchors": sorted(observed),
+        "captured_anchors": sorted(captured),
+        "uncaptured_anchors": sorted(set(_WINDOWS_RUNTIME_ANCHORS) - captured),
+        "unresolved_anchors": list(_WINDOWS_RUNTIME_ANCHORS),
+        "definitions_resolved": False,
+        "truncated": bool(
+            report.get("resource_outside_bundle")
+            or report["source_limit_reached"]
+            or any(
+                source["truncated"]
+                or source.get("semantic_references_omitted")
+                or any(reference.get("context_truncated") for reference in source["references"])
+                for source in report["sources"]
+            )
+        ),
+    }
+    report["public_build_flag"] = {
+        "flag": "codexWindowsAppContainedCore",
+        "source_member": "app.asar/package.json",
+        "status": "unresolved",
+        "reason": "getter_mapping_not_established",
+    }
+    report["application_manifest"] = _windows_application_manifest(package)
+    return report
+
+
+def _windows_application_manifest(package: Path) -> dict:
+    def unresolved(reason):
+        return {"status": "unresolved", "reason": reason}
+
+    try:
+        root = package.resolve()
+        path = root / "AppxManifest.xml"
+        if path.is_symlink() or path.is_junction() or not path.resolve().is_relative_to(root):
+            return unresolved("outside_package")
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            return unresolved("not_regular")
+        if info.st_size > _MANIFEST_BYTE_LIMIT:
+            return unresolved("size_limit")
+        with path.open("rb") as stream:
+            data = stream.read(_MANIFEST_BYTE_LIMIT + 1)
+        if len(data) > _MANIFEST_BYTE_LIMIT:
+            return unresolved("size_limit")
+        text = data.decode("utf-8-sig")
+        if "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper():
+            return unresolved("unsupported_xml")
+        if "\x00" in text:
+            return unresolved("invalid_xml")
+        manifest = ET.fromstring(text)
+        if manifest.tag.rsplit("}", 1)[-1] != "Package":
+            return unresolved("invalid_xml")
+        applications = manifest.findall("./{*}Applications/{*}Application")
+        if not applications:
+            return unresolved("no_applications")
+        if len(applications) > _MANIFEST_APPLICATION_LIMIT:
+            return unresolved("entry_limit")
+        executables = []
+        for application in applications:
+            value = application.get("Executable", "")
+            relative = PureWindowsPath(value)
+            if (
+                not value
+                or len(value) > _MANIFEST_PATH_LIMIT
+                or relative.drive
+                or relative.root
+                or not relative.parts
+                or any(
+                    part == ".."
+                    or part.endswith((" ", "."))
+                    or any(character in '<>:"|?*' or ord(character) < 32 for character in part)
+                    for part in relative.parts
+                )
+            ):
+                return unresolved("invalid_executable")
+            if not root.joinpath(*relative.parts).resolve().is_relative_to(root):
+                return unresolved("outside_package")
+            executables.append(relative.as_posix())
+        return {
+            "status": "captured",
+            "declared_application_executables": executables,
+            "application_count": len(applications),
+        }
+    except FileNotFoundError:
+        return unresolved("missing")
+    except (UnicodeDecodeError, ET.ParseError):
+        return unresolved("invalid_xml")
+    except (OSError, RuntimeError):
+        return unresolved("io_error")
 
 
 def process_handoff_metadata(

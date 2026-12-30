@@ -40,6 +40,16 @@ paths, counts and completeness/omission flags, capped at 16 complete paths of 40
 characters each. Diagnostic omissions never remove candidates from that guard.
 Windows public bundle-code capture uses `app/resources`; the shared reader keeps
 macOS's `Contents/Resources` default and existing source/reference/context caps.
+Windows-only semantic anchors cover `CODEX_WINDOWS_REGISTERED_CORE` and
+`codexWindowsAppContainedCore`, with at most 16 KiB before and after each anchor.
+Existing CLI/runtime references keep priority under the combined 16-reference cap;
+omissions, bounded context and unresolved definitions are explicit. The build flag
+remains `getter_mapping_not_established`; no package JSON location/value is guessed.
+Public manifest observation projects at most 16 validated Windows-relative executable
+declarations from a contained regular file of at most 256 KiB. It rejects drive/UNC,
+rooted/parent paths, invalid XML/DTDs and oversized values using fixed error labels.
+Manifest declarations never select a native binary. Real-file cases cover these
+boundaries, preservation of existing runtime context, caps and diagnostic privacy.
 Real-file cases cover inventory before refusal, caps, external resource rejection
 and unchanged macOS default selection. Two eligible candidates still fail; no Windows
 runtime selection rule or native CLI/UI acceptance is established by this observation.

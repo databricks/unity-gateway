@@ -2492,6 +2492,22 @@ entry/candidate counts plus at most 16 complete eligible package-relative paths 
 as candidates. No raw machine paths, argv or whole archives are exported. This is
 observation only: it neither picks a candidate nor deduplicates binaries, and two
 eligible candidates still fail until the actual pinned Windows selector is established.
+Run 52817767184 retained two complete candidates (`app/Codex.exe` and
+`app/resources/codex.exe`) but its public contexts omitted the shared helper definitions
+and build flag mapping. The Windows observer now adds semantic anchors
+`CODEX_WINDOWS_REGISTERED_CORE` and `codexWindowsAppContainedCore`, with up to 16 KiB
+before and after each match. Existing CLI/runtime references are collected first;
+semantic references share the same 16-per-source cap and flag omissions explicitly.
+Source scan/count limits and the macOS default remain unchanged. Captured contexts
+remain unresolved evidence; the collector does not infer helper bindings or a selector.
+`public_build_flag` stays unresolved with `getter_mapping_not_established`, since the
+public getter's embedded JSON mapping has not been established. No whole JSON is parsed
+or exported for that flag. `application_manifest` optionally projects only declared,
+validated Windows-relative `Application` executable literals from `AppxManifest.xml`.
+That file must be regular and contained, at most 256 KiB, with at most 16 applications
+and 4096 characters per executable. Unsafe paths, XML entities/DTDs, unreadable or
+invalid files produce fixed unresolved reasons without raw XML or exception text.
+Declarations are public metadata and do not select binaries or prove GUI/CLI compatibility.
 Read-only handoff diagnostics retain executable-selection references from the installed
 bundle and descendant process argument shape. They exclude argument values and
 environment, and do not substitute for correlated native command receipts.

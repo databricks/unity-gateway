@@ -2,13 +2,17 @@
 
 import io
 import json
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from tests.integration.utils import windows_app
-from tests.integration.utils.codex_handoff import bundled_executable_selection
+from tests.integration.utils.codex_handoff import (
+    bundled_executable_selection,
+    windows_bundled_executable_selection,
+)
 
 
 def native_pe(path, *, machine=0x8664, characteristics=2):
@@ -146,6 +150,267 @@ def test_windows_public_resource_capture_retains_source_reference_and_context_ca
         after = 32768 if reference["variable"] == "CODEX_APP_RUNTIME_CLI_PATH" else 768
         assert len(reference["context"]) <= 384 + len(reference["variable"]) + after
     assert "outside-public-context" not in json.dumps(evidence)
+
+
+def write_application_manifest(package, executables):
+    package.mkdir(parents=True, exist_ok=True)
+    root = ET.Element(
+        "Package", xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+    )
+    applications = ET.SubElement(root, "Applications")
+    for executable in executables:
+        ET.SubElement(applications, "Application", Executable=executable)
+    path = package / "AppxManifest.xml"
+    ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+    return path
+
+
+def test_windows_semantics_capture_nearby_public_definitions_without_claiming_resolution(tmp_path):
+    resources = tmp_path / "app/resources"
+    resources.mkdir(parents=True)
+    code = (
+        "outside-before" + " " * 20000 + "publicImport(); CODEX_CLI_PATH; "
+        "CODEX_WINDOWS_REGISTERED_CORE; publicDefinition(); codexWindowsAppContainedCore; "
+        + " " * 20000
+        + "outside-after"
+    )
+    (resources / "app.asar").write_text(code)
+    (resources / "app").mkdir()
+    (resources / "app/package.json").write_text(
+        '{"codexWindowsAppContainedCore":true,"private-getter-data":1}'
+    )
+    evidence = windows_bundled_executable_selection(tmp_path)
+    references = evidence["sources"][0]["references"]
+    assert references[0]["variable"] == "CODEX_CLI_PATH"
+    semantic = [
+        reference for reference in references if reference.get("reference_kind") == "semantic"
+    ]
+    assert len(semantic) == 2
+    for reference in semantic:
+        assert "publicImport()" in reference["context"]
+        assert "publicDefinition()" in reference["context"]
+        assert "outside-before" not in reference["context"]
+        assert "outside-after" not in reference["context"]
+        assert len(reference["context"]) <= 32768 + len(reference["variable"])
+        assert reference["context_truncated"] is True
+        assert reference["definitions_resolved"] is False
+    assert evidence["semantic_capture"]["uncaptured_anchors"] == []
+    assert evidence["semantic_capture"]["definitions_resolved"] is False
+    assert len(evidence["semantic_capture"]["unresolved_anchors"]) == 2
+    assert evidence["public_build_flag"] == {
+        "flag": "codexWindowsAppContainedCore",
+        "source_member": "app.asar/package.json",
+        "status": "unresolved",
+        "reason": "getter_mapping_not_established",
+    }
+    assert "private-getter-data" not in json.dumps(evidence)
+    assert str(tmp_path) not in json.dumps(evidence)
+    default = bundled_executable_selection(tmp_path, resources=resources)
+    assert set(default) == {"sources", "source_limit_reached"}
+    assert [reference["variable"] for reference in default["sources"][0]["references"]] == [
+        "CODEX_CLI_PATH"
+    ]
+
+
+def test_windows_semantics_never_crowd_out_existing_runtime_references(tmp_path):
+    resources = tmp_path / "app/resources"
+    resources.mkdir(parents=True)
+    names = (
+        "CODEX_CLI_PATH",
+        "CODEX_APP_SERVER_PATH",
+        "CODEX_APP_SERVER_EXECUTABLE",
+        "CODEX_APP_RUNTIME_CLI_PATH",
+    )
+    (resources / "app.asar").write_text(
+        " ".join(name for name in names for _ in range(4))
+        + ";CODEX_WINDOWS_REGISTERED_CORE;codexWindowsAppContainedCore;"
+    )
+    before = bundled_executable_selection(tmp_path, resources=resources)
+    after = windows_bundled_executable_selection(tmp_path)
+    references = after["sources"][0]["references"]
+    assert references == before["sources"][0]["references"]
+    assert len(references) == 16
+    assert (
+        sum(reference["variable"] == "CODEX_APP_RUNTIME_CLI_PATH" for reference in references) == 4
+    )
+    assert after["sources"][0]["semantic_references_omitted"] is True
+    assert after["semantic_capture"]["captured_anchors"] == []
+    assert len(after["semantic_capture"]["uncaptured_anchors"]) == 2
+    assert after["semantic_capture"]["truncated"] is True
+    assert after["semantic_capture"]["definitions_resolved"] is False
+
+
+def test_windows_semantics_keep_per_anchor_and_source_caps(tmp_path):
+    resources = tmp_path / "app/resources"
+    resources.mkdir(parents=True)
+    code = "CODEX_WINDOWS_REGISTERED_CORE;codexWindowsAppContainedCore;" * 5
+    (resources / "app.asar").write_text(code)
+    for index in range(17):
+        (resources / f"source-{index:02}.js").write_text(code)
+    evidence = windows_bundled_executable_selection(tmp_path)
+    assert len(evidence["sources"]) == 16
+    assert evidence["source_limit_reached"] is True
+    for source in evidence["sources"]:
+        assert len(source["references"]) == 8
+        assert source["semantic_references_omitted"] is True
+        assert all(reference["definitions_resolved"] is False for reference in source["references"])
+    assert evidence["semantic_capture"]["truncated"] is True
+
+
+def test_windows_semantics_missing_anchors_remain_unresolved(tmp_path):
+    (tmp_path / "app/resources").mkdir(parents=True)
+    (tmp_path / "app/resources/app.asar").write_text("public-code-without-runtime-anchors")
+    evidence = windows_bundled_executable_selection(tmp_path)
+    assert len(evidence["semantic_capture"]["uncaptured_anchors"]) == 2
+    assert evidence["semantic_capture"]["definitions_resolved"] is False
+    assert (
+        evidence["semantic_capture"]["unresolved_anchors"]
+        == evidence["semantic_capture"]["requested_anchors"]
+    )
+
+
+@pytest.mark.parametrize(
+    "declared,expected",
+    [
+        ([r"app\Codex.exe"], ["app/Codex.exe"]),
+        (
+            ["app/Codex.exe", "app/resources/codex.exe"],
+            ["app/Codex.exe", "app/resources/codex.exe"],
+        ),
+    ],
+    ids=["backslash", "multiple"],
+)
+def test_public_manifest_projects_declared_relative_executables_only(tmp_path, declared, expected):
+    write_application_manifest(tmp_path, declared)
+    evidence = windows_bundled_executable_selection(tmp_path)
+    assert evidence["application_manifest"] == {
+        "status": "captured",
+        "declared_application_executables": expected,
+        "application_count": len(declared),
+    }
+    assert str(tmp_path) not in json.dumps(evidence)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "drive",
+        "drive-relative",
+        "unc",
+        "rooted",
+        "parent",
+        "nested-parent",
+        "backslash-parent",
+        "ads",
+        "empty",
+        "long",
+        "trailing-space",
+        "wildcard",
+    ],
+)
+def test_public_manifest_refuses_unsafe_windows_paths_without_exporting_them(tmp_path, invalid):
+    values = {
+        "drive": r"C:\private\secret.exe",
+        "drive-relative": "C:secret.exe",
+        "unc": r"\\private-server\share\secret.exe",
+        "rooted": r"\private\secret.exe",
+        "parent": "../private-secret.exe",
+        "nested-parent": "app/../private-secret.exe",
+        "backslash-parent": r"app\..\private-secret.exe",
+        "ads": "app/private.exe:secret",
+        "empty": "",
+        "long": "x" * 4097,
+        "trailing-space": "app/private.exe ",
+        "wildcard": "app/private*.exe",
+    }
+    write_application_manifest(tmp_path, [values[invalid]])
+    evidence = windows_bundled_executable_selection(tmp_path)
+    assert evidence["application_manifest"] == {
+        "status": "unresolved",
+        "reason": "invalid_executable",
+    }
+    assert "private" not in json.dumps(evidence)
+
+
+@pytest.mark.parametrize(
+    "problem,reason",
+    [
+        ("missing", "missing"),
+        ("directory", "not_regular"),
+        ("oversized", "size_limit"),
+        ("xml", "invalid_xml"),
+        ("entities", "unsupported_xml"),
+        ("utf16", "invalid_xml"),
+        ("many", "entry_limit"),
+        ("empty", "no_applications"),
+    ],
+)
+def test_public_manifest_reports_bounded_fixed_failures(tmp_path, problem, reason):
+    path = tmp_path / "AppxManifest.xml"
+    if problem == "directory":
+        path.mkdir()
+    elif problem == "oversized":
+        path.write_bytes(b"x" * (256 * 1024 + 1))
+    elif problem == "xml":
+        path.write_text("<Package>private-xml")
+    elif problem == "entities":
+        path.write_text('<!DOCTYPE Package [<!ENTITY p "private-entity">]><Package>&p;</Package>')
+    elif problem == "utf16":
+        path.write_bytes("<Package>private-xml</Package>".encode("utf-16"))
+    elif problem == "many":
+        write_application_manifest(tmp_path, [f"app/client-{index}.exe" for index in range(17)])
+    elif problem == "empty":
+        write_application_manifest(tmp_path, [])
+    evidence = windows_bundled_executable_selection(tmp_path)
+    assert evidence["application_manifest"] == {"status": "unresolved", "reason": reason}
+    assert "private" not in json.dumps(evidence)
+
+
+def test_public_manifest_io_failure_never_exports_exception_text(tmp_path, monkeypatch):
+    """Permission behavior differs across OSes; replace only the manifest open boundary."""
+    path = write_application_manifest(tmp_path, ["app/client.exe"])
+    original = Path.open
+
+    def denied(candidate, *args, **kwargs):
+        if candidate == path:
+            raise PermissionError("private-error-value")
+        return original(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", denied)
+    evidence = windows_bundled_executable_selection(tmp_path)
+    assert evidence["application_manifest"] == {"status": "unresolved", "reason": "io_error"}
+    assert "private" not in json.dumps(evidence)
+
+
+@pytest.mark.parametrize("boundary", ["manifest", "executable"])
+def test_public_manifest_rejects_resolved_paths_outside_package(tmp_path, monkeypatch, boundary):
+    """Replace link resolution, which otherwise needs Windows symlink privileges."""
+    package = tmp_path / "installed"
+    manifest = write_application_manifest(package, ["app/client.exe"])
+    outside = tmp_path / "private-data"
+    outside.mkdir()
+    target = manifest if boundary == "manifest" else package / "app/client.exe"
+    original = Path.resolve
+    monkeypatch.setattr(
+        Path,
+        "resolve",
+        lambda candidate, *args, **kwargs: (
+            outside if candidate == target else original(candidate, *args, **kwargs)
+        ),
+    )
+    evidence = windows_bundled_executable_selection(package)
+    assert evidence["application_manifest"] == {"status": "unresolved", "reason": "outside_package"}
+    assert "private" not in json.dumps(evidence)
+
+
+def test_manifest_observation_never_selects_between_native_candidates(tmp_path):
+    native_pe(tmp_path / "app/Codex.exe")
+    native_pe(tmp_path / "app/resources/codex.exe")
+    write_application_manifest(tmp_path, ["app/Codex.exe"])
+    evidence = windows_bundled_executable_selection(tmp_path)
+    assert evidence["application_manifest"]["declared_application_executables"] == ["app/Codex.exe"]
+    with pytest.raises(AssertionError, match="exactly one native"):
+        windows_app.windows_bundled_codex(tmp_path)
 
 
 @pytest.mark.parametrize("invalid", ["missing", "text", "dll", "machine", "ambiguous", "offset"])
