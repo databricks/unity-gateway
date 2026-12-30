@@ -1113,7 +1113,9 @@ def test_ug_headers_inputs_warn_against_credentials():
     for workflow in sorted((ROOT / ".github/workflows").glob("*-model-compatibility.yml")):
         text = workflow.read_text(encoding="utf-8")
         if "ug_headers:" in text:
-            assert "Staging only." in text and "Never a credential" in text, workflow.name
+            assert "Staging only, and public:" in text and "never a credential" in text, (
+                workflow.name
+            )
 
 
 def test_only_harnesses_whose_agent_reads_ug_headers_take_them():
