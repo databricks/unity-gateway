@@ -183,10 +183,10 @@ def test_wait_gone_fails_with_the_ax_tree_when_the_dialog_stays(tmp_path, monkey
     }
 
 
-def test_app_environment_turns_off_the_app_sparkle_updater():
+def test_app_environment_turns_off_the_app_sparkle_updater(tmp_path):
     session_env = {"HOME": "/session/home", "CODEX_HOME": "/session/home/.codex"}
 
-    env = macos_app.app_environment(session_env)
+    env = macos_app.app_environment(session_env, tmp_path)
 
     assert env["CODEX_SPARKLE_ENABLED"] == "false"
     assert env["HOME"] == "/session/home"

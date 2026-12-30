@@ -43,6 +43,7 @@ from ucode.config_io import (
     backup_existing_file,
     deep_merge_dict,
     is_dry_run,
+    prepare_own_file_revert,
     prune_key_paths,
     read_json_safe,
     read_toml_safe,
@@ -78,7 +79,7 @@ from ucode.databricks import (
     custom_model_services,
     get_model_provider_service,
 )
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import exec_or_spawn, restore_inherited_summary_setting
 from ucode.managed_files import (
     CODEX_MODEL_CATALOG_NAME,
     CODEX_REQUIREMENTS_FILE,
@@ -137,7 +138,6 @@ from ucode.smart_routing.session_env import SESSION_DIRECTORY_PREFIX
 from ucode.state import (
     get_model_location,
     get_provider_service,
-    is_tool_managed,
     load_full_state,
     mark_tool_managed,
     save_state,
@@ -160,7 +160,11 @@ from .codex_catalog import (
     prepare_codex_catalog,
     validate_codex_catalog,
 )
-from .request_tags import request_tags_header_value
+from .request_tags import (
+    ISAAC_REQUEST_TAG_EXTRAS_ENV_VAR,
+    request_tags_header_value,
+    with_isaac_launch_tags,
+)
 
 CODEX_CONFIG_DIR = Path.home() / ".codex"
 CODEX_PROFILE_NAME = "ucode"
@@ -190,6 +194,9 @@ _LAUNCH_ROUTING_HEADER_ENV_VARS = {
     SMART_ROUTER_RECIPE_HEADER: "UG_CODEX_SMART_ROUTER_RECIPE",
     AI_GATEWAY_REQUEST_TAGS_HEADER: "UG_CODEX_REQUEST_TAGS",
 }
+# `ug --header` / UG_HEADERS values reach Codex through numbered variables its provider's
+# env_http_headers names, never `-c`: Codex's command line is readable by every local user.
+_LAUNCH_HEADER_ENV_PREFIX = "UG_CODEX_LAUNCH_HEADER_"
 # Codex 0.156.0 first enforces requirements.toml's provider lock, which a managed run writes;
 # older releases ignore it and would leave developers free to bypass the gateway.
 MINIMUM_CODEX_VERSION = (0, 156, 0)
@@ -577,6 +584,15 @@ def configured_paths(state: dict) -> list[str]:
     return paths
 
 
+def _is_ugs_file(path: Path) -> bool:
+    ours = (CODEX_MODEL_PROVIDER_NAME, CODEX_APP_RELAY_PROVIDER_NAME)
+    return read_toml_safe(path).get("model_provider") in ours
+
+
+def prepare_config_revert() -> None:
+    prepare_own_file_revert(CODEX_CONFIG_PATH, CODEX_BACKUP_PATH, _is_ugs_file)
+
+
 def write_tool_config(
     state: dict,
     model: str | None = None,
@@ -767,12 +783,10 @@ def write_tool_config(
 
     if not machine_wide_only():
         _remove_legacy_ucode_profile()
-    # Back up only a file that predates ucode's management of the tool. A
-    # re-configure would otherwise snapshot ucode's own generated file, and
-    # revert would restore that snapshot instead of deleting the file.
+    # Back up only the user's own file. Judge by its content: the file is shared by every workspace,
+    # and a saved record for one of them can be older than the last revert.
     # The backup goes under ~/.ucode, so `--global` keeps it: revert deletes an unbacked file.
-    if not is_tool_managed(state, "codex"):
-        backup_existing_file(CODEX_CONFIG_PATH, CODEX_BACKUP_PATH)
+    backup_existing_file(CODEX_CONFIG_PATH, CODEX_BACKUP_PATH, has_ug_entries=_is_ugs_file)
     overlay = render_overlay(
         workspace,
         chosen_model,
@@ -2291,8 +2305,7 @@ def clear_model_preferences(state: dict) -> bool:
     if changed:
         # Never snapshot ucode's own generated file here; revert would restore
         # the snapshot instead of deleting the file.
-        if not is_tool_managed(state, "codex"):
-            backup_existing_file(CODEX_CONFIG_PATH, CODEX_BACKUP_PATH)
+        backup_existing_file(CODEX_CONFIG_PATH, CODEX_BACKUP_PATH, has_ug_entries=_is_ugs_file)
         write_toml_file(CODEX_CONFIG_PATH, doc)
     return changed
 
@@ -2311,6 +2324,12 @@ def _export_launch_routing_headers(config: dict) -> None:
     headers = _managed_provider_headers(config) or {}
     for header, name in _LAUNCH_ROUTING_HEADER_ENV_VARS.items():
         value = headers.get(header)
+        if header == AI_GATEWAY_REQUEST_TAGS_HEADER and isinstance(value, str) and value:
+            # A locked provider sends only the variable and an unlocked one only the `-c` header,
+            # so Isaac's launch tags join both.
+            value = headers[header] = with_isaac_launch_tags(
+                value, os.environ.get(ISAAC_REQUEST_TAG_EXTRAS_ENV_VAR)
+            )
         if isinstance(value, str) and value:
             os.environ[name] = value
         else:
@@ -2398,31 +2417,56 @@ def _warn_stale_requirements_provider(overlay: dict) -> None:
 
 
 def _add_launch_headers(config: dict) -> None:
-    """Add this launch's ``ug --header`` / ``UG_HEADERS`` to the provider's ``-c`` headers.
+    """Send this launch's ``ug --header`` / ``UG_HEADERS`` with the provider's requests.
 
-    A header ug or the admin already sends keeps its value. The headers reach only this launch's
-    ``-c`` flags, never a config file. When ``requirements.toml`` locks the provider (from a
-    managed run or ordinary configure with native Codex settings), Codex ignores ``-c`` headers;
-    the launch says so instead."""
+    A header ug or the admin already sends keeps its value. Each value goes in a variable of this
+    process's environment, which Codex inherits and reads through ``env_http_headers``; only the
+    variable's name reaches the ``-c`` flags, and no value reaches a config file. When
+    ``requirements.toml`` locks the provider (from a managed run or ordinary configure with native
+    Codex settings), Codex ignores ``-c`` headers; the launch says so instead."""
     global _warned_published_agent_config_headers
+    for name in [name for name in os.environ if name.startswith(_LAUNCH_HEADER_ENV_PREFIX)]:
+        os.environ.pop(name)
     headers = ug_headers()
     if headers and (published_agent_config_used() or _requirements_locks_provider()):
         if not _warned_published_agent_config_headers:
             _warned_published_agent_config_headers = True
             print_warning_err(published_agent_config_headers_warning("Codex"))
         return
-    present = {name.casefold() for name in _managed_provider_headers(config) or {}}
-    for name, value in headers.items():
-        if name.casefold() not in present:
-            _set_routing_header(config, name, value)
+    provider_block = _launch_provider_block(config)
+    if provider_block is None:
+        return
+    env_headers = provider_block.get("env_http_headers")
+    present = {
+        str(name).casefold()
+        for table in (_managed_provider_headers(config), env_headers)
+        if isinstance(table, dict)
+        for name in table
+    }
+    for index, (name, value) in enumerate(headers.items(), start=1):
+        # Numbered by position, so a second call for this launch keeps the first's names valid.
+        variable = f"{_LAUNCH_HEADER_ENV_PREFIX}{index}"
+        os.environ[variable] = value
+        if name.casefold() in present:
+            continue
+        if not isinstance(env_headers, dict):
+            # A tomlkit document stores a copy of the assigned table, so edit the stored one.
+            provider_block["env_http_headers"] = {}
+            env_headers = provider_block["env_http_headers"]
+        env_headers[name] = variable
+
+
+def _launch_provider_block(config: dict) -> dict | None:
+    model_providers = config.get("model_providers")
+    if not isinstance(model_providers, dict):
+        return None
+    provider_block = model_providers.get(config.get("model_provider", CODEX_MODEL_PROVIDER_NAME))
+    return provider_block if isinstance(provider_block, dict) else None
 
 
 def _set_routing_header(config: dict, header: str, value: str | None) -> None:
-    model_providers = config.get("model_providers")
-    if not isinstance(model_providers, dict):
-        return
-    provider_block = model_providers.get(config.get("model_provider", CODEX_MODEL_PROVIDER_NAME))
-    if not isinstance(provider_block, dict):
+    provider_block = _launch_provider_block(config)
+    if provider_block is None:
         return
     headers = provider_block.get("http_headers")
     if not isinstance(headers, dict):
@@ -2848,6 +2892,7 @@ def _launch_codex_with_otel_proxy(
     raise SystemExit(returncode)
 
 
+@restore_inherited_summary_setting()
 def _has_chatgpt_login(binary: str) -> bool:
     """True when Codex holds a ChatGPT login or personal access token for the relay."""
     try:

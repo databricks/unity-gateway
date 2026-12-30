@@ -51,7 +51,7 @@ E2E_CLASSES: dict[str, tuple[str, str]] = {
     "TestGeminiFreshInstall": ("gemini", "@google/gemini-cli"),
     "TestGeminiAuthRecovery": ("gemini", "@google/gemini-cli"),
     "TestOpencodeLaunch": ("opencode", "opencode-ai@1"),
-    "TestCopilotLaunch": ("copilot", "@github/copilot@1.0.91"),
+    "TestCopilotLaunch": ("copilot", "@github/copilot@1.0.106"),
     "TestPiLaunch": ("pi", "@earendil-works/pi-coding-agent"),
 }
 E2E_OS = ["ubuntu-latest", "windows-latest"]
@@ -85,7 +85,7 @@ COWORK_MACOS_SOURCES = [
         "model": "system.ai.claude-haiku-4-5",
         "relay": False,
         "checks": ["file", "skill", "mcp", "routing-on", "routing-off"],
-        "timeout": 352,
+        "timeout": 353,
     },
     {
         "id": "anthropic-relay",
@@ -94,7 +94,7 @@ COWORK_MACOS_SOURCES = [
         "model": "claude-haiku-4-5-20251001",
         "relay": True,
         "checks": ["file", "skill", "mcp"],
-        "timeout": 242,
+        "timeout": 243,
     },
     {
         "id": "databricks-gpt",
@@ -103,7 +103,7 @@ COWORK_MACOS_SOURCES = [
         "model": "system.ai.gpt-6-luna",
         "relay": False,
         "checks": ["file"],
-        "timeout": 142,
+        "timeout": 143,
     },
     {
         "id": "databricks-oss",
@@ -112,7 +112,7 @@ COWORK_MACOS_SOURCES = [
         "model": "system.ai.glm-5-3-flash",
         "relay": False,
         "checks": ["file"],
-        "timeout": 142,
+        "timeout": 143,
     },
 ]
 COWORK_STAGING_CHECKS = [
@@ -210,6 +210,18 @@ LIVE_LANES = [
         "marker": "live and copilot and not anthropic_mps",
     },
     {"id": "vscode", "agent": "vscode", "os": [UBUNTU], "marker": "live and vscode"},
+    {
+        "id": "copilot-app",
+        "agent": "copilot",
+        "os": ["macos-latest", WINDOWS],
+        "marker": "live and copilot_app",
+        "module": "test_ug_copilot_app.py",
+        "desktop_app": True,
+        "app_asset": {
+            "macos-latest": "GitHub-Copilot-darwin-arm64.zip",
+            WINDOWS: "GitHub-Copilot-windows-x64-setup.exe",
+        },
+    },
 ]
 # The managed lanes install both agent CLIs against the managed e2e workspace, so they
 # share their own step list instead of the live-steps action.
@@ -438,7 +450,11 @@ def route_integration(
                 )
                 if deselected:
                     continue  # the Windows lanes deselect these modules and nodes
-            if lane["id"] not in desktop_ids and module in DESKTOP_APP_MODULES:
+            if (
+                module in DESKTOP_APP_MODULES
+                and lane["id"] not in desktop_ids
+                and not lane.get("desktop_app")
+            ):
                 continue  # desktop-app journeys run only in the desktop lanes
             legs.setdefault(str(lane["id"]), []).append(os_name)
     return legs
@@ -699,6 +715,8 @@ def main(argv: list[str] | None = None) -> int:
                         "model_ledger": lane.get("model_ledger", ""),
                         "codex_version": lane.get("codex_version", ""),
                         "proxy": bool(lane.get("proxy")),
+                        "desktop_app": bool(lane.get("desktop_app")),
+                        "app_asset": lane.get("app_asset", {}).get(os_name, ""),
                     }
                 )
         elif lane_id in managed_ids:

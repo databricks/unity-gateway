@@ -2,9 +2,11 @@
 
 import copy
 import json
+import re
 import shutil
 import subprocess
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -434,7 +436,11 @@ def test_routed_launch_warns_without_current_managed_mods_and_keeps_launching(
     monkeypatch.setattr(claude.smart_routing_v2, "launch_claude", routed_launch)
     monkeypatch.setattr(claude, "exec_or_spawn", plain_launch)
     monkeypatch.setattr(
-        claude, "_claude_launch_argv", lambda binary, args, **_kwargs: nullcontext([binary, *args])
+        claude,
+        "_claude_launch_argv",
+        lambda binary, args, **_kwargs: nullcontext(
+            claude._ClaudeLaunch([binary, *args], private_settings_file=False)
+        ),
     )
     args = ["-p", "Inspect this task"]
 
@@ -470,6 +476,7 @@ def test_launch_warns_when_ug_headers_cannot_reach_claude(monkeypatch, managed_r
     warnings: list[str] = []
     monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
     monkeypatch.setattr(claude, "header_mod_active", lambda: False)
+    monkeypatch.setattr(claude, "_managed_env_sets_custom_headers", lambda: True)
     monkeypatch.setattr(claude, "published_agent_config_used", lambda: managed_run)
     monkeypatch.setattr(claude, "print_warning", warnings.append)
     claude._warn_if_launch_headers_dropped()
@@ -489,9 +496,50 @@ def test_launch_without_ug_headers_or_with_an_active_mod_says_nothing(monkeypatc
     monkeypatch.delenv("UG_HEADERS", raising=False)
     claude._warn_if_launch_headers_dropped()
     monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+    monkeypatch.setattr(claude, "_managed_env_sets_custom_headers", lambda: True)
     monkeypatch.setattr(claude, "header_mod_active", lambda: True)
     claude._warn_if_launch_headers_dropped()
+    # Without managed headers or a managed run, the launch's --settings delivers them.
+    monkeypatch.setattr(claude, "_managed_env_sets_custom_headers", lambda: False)
+    monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+    monkeypatch.setattr(claude, "header_mod_active", lambda: False)
+    claude._warn_if_launch_headers_dropped()
     assert warnings == []
+
+
+@pytest.mark.parametrize("managed_run", [False, True])
+def test_launch_lists_reserved_headers_for_the_mod_and_names_the_dropped_ones(
+    monkeypatch, managed_run
+):
+    warnings: list[str] = []
+    monkeypatch.setattr(claude, "print_warning", warnings.append)
+    monkeypatch.setattr(claude, "published_agent_config_used", lambda: managed_run)
+    monkeypatch.setenv(
+        "UG_HEADERS", "authorization: Bearer secret-value\nX-Team: eng\ncontent-type: text/plain"
+    )
+    claude._reserve_launch_headers()
+    reserved = claude.os.environ[claude.CLAUDE_RESERVED_HEADERS_ENV_VAR].split(",")
+    assert {"authorization", "x-api-key", "content-type"} <= set(reserved)
+    assert "x-team" not in reserved
+    if managed_run:
+        # The managed run's own warning already says no launch header is sent.
+        assert warnings == []
+    else:
+        assert len(warnings) == 1
+        assert "authorization, content-type" in warnings[0]
+        assert "X-Team" not in warnings[0] and "secret-value" not in warnings[0]
+
+
+def test_launch_without_reserved_headers_drops_nothing_and_says_nothing(monkeypatch):
+    warnings: list[str] = []
+    monkeypatch.setattr(claude, "print_warning", warnings.append)
+    monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+    monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+    claude._reserve_launch_headers()
+    monkeypatch.delenv("UG_HEADERS")
+    claude._reserve_launch_headers()
+    assert warnings == []
+    assert claude.os.environ[claude.CLAUDE_RESERVED_HEADERS_ENV_VAR]
 
 
 @pytest.mark.parametrize(
@@ -579,7 +627,11 @@ def test_launch_keeps_cache_base_for_plain_launch_and_routing_fallback(
     monkeypatch.setattr(claude.smart_routing_v2, "launch_claude", routed)
     monkeypatch.setattr(claude, "exec_or_spawn", plain)
     monkeypatch.setattr(
-        claude, "_claude_launch_argv", lambda binary, args, **_kwargs: nullcontext([binary, *args])
+        claude,
+        "_claude_launch_argv",
+        lambda binary, args, **_kwargs: nullcontext(
+            claude._ClaudeLaunch([binary, *args], private_settings_file=False)
+        ),
     )
 
     claude.launch(
@@ -691,3 +743,15 @@ def test_cache_boundary_preserves_nonessential_traffic_policy(monkeypatch, polic
     assert warnings == []
     assert len(diagnostics) == 1 and "nonessential-traffic policy" in diagnostics[0]
     version.assert_not_called()
+
+
+def test_the_mods_built_in_reservations_are_the_headers_ug_reserves():
+    # A claude started without ug gets no reserved list, so the mod's own must match ug's.
+    source = (Path(claude.__file__).with_name("claude_header_mod") / "register.ts").read_text(
+        encoding="utf-8"
+    )
+    built_in = re.search(r"ALWAYS_RESERVED_HEADERS[^=]*=\s*\[(.*?)\];", source, re.DOTALL)
+    assert built_in is not None
+    assert sorted(re.findall(r"'([^']+)'", built_in.group(1))) == sorted(
+        claude._LAUNCH_RESERVED_HEADERS
+    )

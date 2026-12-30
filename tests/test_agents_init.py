@@ -98,6 +98,25 @@ def test_launch_dispatches_invocation_options(monkeypatch):
     assert calls == [({"workspace": "ws"}, ["prompt"], options)]
 
 
+@pytest.mark.parametrize(
+    "tool", ["claude", "codex", "gemini", "opencode", "kilo", "copilot", "pi", "antigravity"]
+)
+def test_agent_dispatch_isolates_injected_summary_setting(monkeypatch, tool):
+    flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+    marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+    monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv(marker, "null")
+    seen = []
+    monkeypatch.setattr(
+        getattr(agents_mod, tool),
+        "launch",
+        lambda *_args, **_kwargs: seen.append((os.environ.get(flag), os.environ.get(marker))),
+    )
+    agents_mod.launch(tool, {}, [], options=LaunchOptions())
+    assert seen == ([("1", "null")] if tool == "claude" else [(None, None)])
+    assert os.environ[flag] == "1" and os.environ[marker] == "null"
+
+
 class TestInstallAiToolsForAgents:
     def _capture(self, monkeypatch, *, managed=None):
         captured = {}
@@ -661,6 +680,84 @@ class TestResolveProviderModels:
             "auth token --host https://ws.example.databricks.com "
             f"--profile {CUSTOM_OAUTH_PROFILE} --output json"
         ]
+
+
+class TestAntigravityProviderModel:
+    _STATE = {"workspace": "https://ws.databricks.com", "profile": None}
+    _SERVICE = {
+        "name": "c.s.bedrock",
+        "provider_type": "amazon_bedrock",
+        "targets": ["us.anthropic.claude-sonnet-4-6", "openai.gpt-oss-120b-1:0"],
+        "target_api_types": {
+            "us.anthropic.claude-sonnet-4-6": ("anthropic/v1/messages",),
+            "openai.gpt-oss-120b-1:0": ("openai/v1/chat/completions",),
+        },
+    }
+
+    def _resolve(self, explicit=None, service=None, state=None):
+        return agents_mod.resolve_gemini_provider_model(
+            state or self._STATE,
+            "c.s.bedrock",
+            explicit,
+            service=service or self._SERVICE,
+            tool="antigravity",
+            pick_newest=True,
+        )
+
+    def test_picks_a_chat_model(self):
+        assert self._resolve() == ("openai.gpt-oss-120b-1:0", None)
+
+    def test_refuses_a_model_served_only_on_another_api(self):
+        model, error = self._resolve("us.anthropic.claude-sonnet-4-6")
+
+        assert model is None
+        assert error.startswith(
+            "Antigravity model 'us.anthropic.claude-sonnet-4-6' is not configured"
+        )
+
+    def test_refuses_a_service_with_no_chat_model(self):
+        service = {**self._SERVICE, "targets": ["us.anthropic.claude-sonnet-4-6"]}
+
+        model, error = self._resolve(service=service)
+
+        assert model is None
+        assert "has no models Antigravity CLI can use" in error
+
+    def test_skips_a_persisted_model_it_cant_use(self):
+        state = {**self._STATE, "antigravity_provider_model": "us.anthropic.claude-sonnet-4-6"}
+
+        assert self._resolve(state=state) == ("openai.gpt-oss-120b-1:0", None)
+
+    def test_allow_all_refuses_an_explicit_model_served_on_another_api(self):
+        service = {**self._SERVICE, "allow_all_targets": True}
+
+        model, error = self._resolve("us.anthropic.claude-sonnet-4-6", service=service)
+
+        assert model is None
+        assert error.startswith(
+            "Antigravity model 'us.anthropic.claude-sonnet-4-6' is not configured"
+        )
+
+    def test_allow_all_with_no_usable_target_still_takes_an_explicit_chat_model(self):
+        service = {
+            **self._SERVICE,
+            "targets": ["us.anthropic.claude-sonnet-4-6"],
+            "allow_all_targets": True,
+        }
+
+        assert self._resolve("openai.gpt-oss-20b-1:0", service=service) == (
+            "openai.gpt-oss-20b-1:0",
+            None,
+        )
+
+    def test_gemini_enterprise_keeps_every_target(self):
+        service = {
+            "name": "c.s.g",
+            "provider_type": "gemini_enterprise",
+            "targets": ["gemini-3.5-flash", "gemini-3.8-flash"],
+        }
+
+        assert self._resolve(service=service) == ("gemini-3.8-flash", None)
 
 
 class TestConfigureOneGeminiProvider:
@@ -1673,8 +1770,11 @@ class TestConfigureToolUserScope:
         ],
     )
     def test_kilo_machine_config_blocks_user_scope_only_over_gateway_keys(
-        self, machine_config, blocks
+        self, machine_config, blocks, tmp_path, monkeypatch
     ):
+        monkeypatch.setattr(
+            managed_files.system_cross_os, "windows_program_data_dir", lambda: tmp_path
+        )
         path = managed_files.kilo_system_config_path()
         assert path is not None
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1699,8 +1799,11 @@ class TestConfigureToolUserScope:
         ],
     )
     def test_opencode_machine_config_blocks_user_scope_only_over_gateway_keys(
-        self, machine_config, blocks
+        self, machine_config, blocks, tmp_path, monkeypatch
     ):
+        monkeypatch.setattr(
+            managed_files.system_cross_os, "windows_program_data_dir", lambda: tmp_path
+        )
         path = managed_files.opencode_system_config_path()
         assert path is not None
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1917,7 +2020,7 @@ class TestAntigravityDispatch:
     def test_old_off_path_install_is_caught_and_upgraded_in_place(self, monkeypatch):
         # `~/.local/bin` is not on PATH: probing bare `agy` would read "unknown" and pass.
         installed = "/home/u/.local/bin/agy"
-        versions = iter(["1.2.14", "1.4.9"])
+        versions = iter(["1.6.1", "1.6.4"])
         probed = []
         monkeypatch.setattr(agents_mod.shutil, "which", lambda b: None)
         monkeypatch.setattr(agents_mod.antigravity, "resolve_binary", lambda: installed)
@@ -1960,3 +2063,20 @@ class TestAntigravityDispatch:
 
         with pytest.raises(RuntimeError, match="antigravity.google/cli/install.sh"):
             agents_mod.ensure_tool_binary_available("antigravity")
+
+
+class TestCopilotSeatRelayWarning:
+    def test_failed_provider_lookup_with_stray_closing_tag_is_skipped_with_its_text(
+        self, monkeypatch, capsys
+    ):
+        # Brackets in the lookup error must not turn a skipped relay into a failed launch.
+        def lookup_fails(state, provider_service, **kwargs):
+            raise RuntimeError("HTTP 500 [/x]")
+
+        monkeypatch.setattr(agents_mod.copilot, "uses_seat_relay", lookup_fails)
+
+        agents_mod.configure_copilot_seat_relay({}, provider="main.default.copilot")
+
+        out = capsys.readouterr().out
+        assert "Skipped ug's GitHub Copilot seat relay" in out
+        assert "HTTP 500 [/x]" in out

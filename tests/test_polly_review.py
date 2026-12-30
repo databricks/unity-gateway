@@ -60,12 +60,12 @@ def test_workflow_uses_protected_runner_trusted_checkout_and_gateway_token():
     assert "timeout-minutes: 45" in workflow
     for permission in (
         "contents: read",
-        "id-token: write",
         "issues: read",
         "pull-requests: write",
     ):
         assert f"      {permission}\n" in workflow
     assert "contents: write" not in workflow
+    assert "id-token: write" not in workflow
 
 
 def test_workflow_pins_actions_omnigent_and_models():
@@ -92,27 +92,22 @@ def test_workflow_pins_actions_omnigent_and_models():
     assert "REVIEW_ALLOWLIST" not in workflow
 
 
-def test_workflow_installs_packages_only_through_jfrog_proxies():
+def test_workflow_installs_packages_only_through_the_proxies_that_need_no_sign_in():
     workflow = _workflow()
-    assert "jfrog/setup-jfrog-cli@279b1f629f43dd5bc658d8361ac4802a7ef8d2d5" in workflow
-    assert "oidc-provider-name: github-actions" in workflow
-    assert (
-        "NPM_CONFIG_REGISTRY: https://databricks.jfrog.io/artifactory/api/npm/db-npm/" in workflow
-    )
-    assert "https://databricks.jfrog.io/artifactory/api/pypi/db-pypi/simple" in workflow
-    assert "UV_DEFAULT_INDEX: databricks-pypi=${{ env.PYPI_INDEX }}" in workflow
-    assert "UV_INDEX_DATABRICKS_PYPI_USERNAME: ${{ steps.jfrog.outputs.oidc-user }}" in workflow
-    assert "UV_INDEX_DATABRICKS_PYPI_PASSWORD: ${{ steps.jfrog.outputs.oidc-token }}" in workflow
-    assert "umask 077" in workflow
+    assert "      NPM_CONFIG_REGISTRY: https://npm-proxy.cloud.databricks.com\n" in workflow
+    # The review policy names these two variables as the record of the approved sources.
+    assert "      PYPI_INDEX: https://pypi-proxy.cloud.databricks.com/simple\n" in workflow
+    assert "UV_DEFAULT_INDEX: ${{ env.PYPI_INDEX }}" in _step("Install Omnigent")
+    # No package sign-in, so nothing to download for it, store or leak.
+    assert "NPM_TOKEN" not in workflow
+    assert "NPM_CONFIG_USERCONFIG" not in workflow
+    assert "UV_INDEX_" not in workflow
     assert "pypi.org" not in workflow
-    assert "UV_INDEX_URL" not in workflow
+    assert "registry.npmjs.org" not in workflow
     assert "PIP_INDEX_URL" not in workflow
     assert "@anthropic-ai/claude-code@$CLAUDE_VERSION" in workflow
     assert "@openai/codex@$CODEX_VERSION" in workflow
-    assert (
-        'if: always()\n        run: rm -rf "$RUNNER_TEMP/ug-review-package-config" ~/.jfrog'
-        " ~/.databrickscfg ~/.omnigent/config.yaml" in workflow
-    )
+    assert "if: always()\n        run: rm -rf ~/.databrickscfg ~/.omnigent/config.yaml" in workflow
     job_environment = workflow.split("    env:\n", 1)[1].split("    steps:\n", 1)[0]
     assert "${{ runner." not in job_environment
 
@@ -153,10 +148,9 @@ def test_workflow_skips_reviewed_heads_and_posts_with_markers_and_token_scan():
     scan = workflow.index("Scan review output for secrets")
     post = workflow.index("name: Post review comment")
     assert workflow.index("compose /tmp/pr_diff_summary.json") < scan < post
-    assert "for name in GATEWAY_TOKEN JFROG_TOKEN; do" in workflow
-    assert 'grep -qF "${!name}" /tmp/polly_review.txt' in workflow
-    assert "JFROG_TOKEN: ${{ steps.jfrog.outputs.oidc-token }}" in workflow
-    assert 'for key in ("GATEWAY_TOKEN", "JFROG_TOKEN")' in workflow
+    for name in ("Scan review output for secrets", "Prepare Polly diagnostics"):
+        assert "GATEWAY_TOKEN: ${{ steps.gateway-auth.outputs.token }}" in _step(name)
+    assert 'grep -qF "$GATEWAY_TOKEN" /tmp/polly_review.txt' in workflow
     assert 'text.replace(token, "[REDACTED]")' in workflow
     assert "model_at_capacity=true" in workflow
 
@@ -203,7 +197,7 @@ def test_polly_resolves_only_open_in_repo_heads(state, repo, expected):
 def test_polly_requires_a_resolved_head_before_authentication_and_review():
     assert "if: steps.pr.outputs.head != ''" in _step("Skip if this commit")
     for name in (
-        "Authenticate to the Databricks package",
+        "Install Omnigent",
         "Authenticate to the existing Databricks",
         "Collect PR context",
         "Run Polly review",
@@ -224,17 +218,7 @@ def test_polly_scopes_gateway_profile_and_agent_environment_to_review():
     assert "cat /tmp/polly-stderr.log" not in review
 
 
-def test_package_credentials_are_gone_before_agents_run_and_never_exported():
-    workflow = _workflow()
-    assert "NPM_CONFIG_USERCONFIG=" not in workflow.replace("NPM_CONFIG_USERCONFIG: ", "")
-    assert "GITHUB_ENV" not in _step("Configure npm")
-    remove = workflow.index("name: Remove package credentials before any agent runs")
-    assert workflow.index("name: Install Omnigent") < remove < workflow.index("name: Run Polly")
-    assert 'rm -rf "$RUNNER_TEMP/ug-review-package-config" ~/.jfrog' in _step("Remove package")
-    # Package-index credentials exist only in the install step.
-    assert workflow.count("UV_INDEX_DATABRICKS_PYPI_PASSWORD") == 1
-    assert "UV_INDEX_DATABRICKS_PYPI_PASSWORD" in _step("Install Omnigent")
-    assert workflow.count("NPM_CONFIG_USERCONFIG: ") == 2
+def test_steps_that_read_pr_content_get_no_identity_token():
     for step in ("Run Polly review", "Collect PR context"):
         assert 'ACTIONS_ID_TOKEN_REQUEST_URL: ""' in _step(step)
         assert 'ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""' in _step(step)

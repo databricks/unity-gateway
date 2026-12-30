@@ -375,6 +375,14 @@ class TestModelOptions:
         assert "system.ai.kimi-k2-6" in options
         assert "system.ai.gemini-3-flash" not in options
 
+    def test_copilot_sees_the_gemini_models_its_discovery_found(self):
+        state = {
+            "gemini_models": ["system.ai.gemini-4-argon", "system.ai.gemini-3-flash"],
+            "copilot_catalog": {"models": ["system.ai.gemini-4-argon"]},
+        }
+
+        assert model_options_for_agent("copilot", state) == ["system.ai.gemini-4-argon"]
+
     def test_copilot_sees_glm_kimi_and_deepseek(self):
         state = {
             "oss_models": ["system.ai.kimi-k3", "system.ai.qwen3-next-80b", "system.ai.glm-5-3"]
@@ -419,20 +427,29 @@ class TestProviderServiceSupport:
     def test_claude_does_not_support_openai(self):
         assert not supports_provider_service("claude", "openai")
 
-    def test_copilot_supports_anthropic_openai_bedrock_and_foundry(self):
+    def test_copilot_supports_anthropic_openai_bedrock_foundry_and_gemini_enterprise(self):
         for provider_type in (
             "anthropic",
             "amazon_bedrock",
             "openai",
             "azure_openai",
             "microsoft_foundry",
+            "gemini_enterprise",
         ):
             assert supports_provider_service("copilot", provider_type), provider_type
-        assert not supports_provider_service("copilot", "gemini_enterprise")
+        assert not supports_provider_service("copilot", "custom")
 
-    def test_other_agents_have_no_provider_support(self):
-        for tool in ("gemini", "opencode", "pi"):
-            assert not supports_provider_service(tool, "anthropic"), tool
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_multi_api_agents_support_claude_and_gpt_providers(self, tool):
+        assert supports_provider_service(tool, "anthropic")
+        assert supports_provider_service(tool, "openai")
+
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_generate_content_agents_support_a_vertex_service(self, tool):
+        assert supports_provider_service(tool, "gemini_enterprise")
+
+    def test_gemini_has_no_anthropic_provider_support(self):
+        assert not supports_provider_service("gemini", "anthropic")
 
 
 class TestClaudeSlots:

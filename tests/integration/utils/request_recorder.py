@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -88,6 +89,19 @@ def safe_request_id(headers: list[tuple[bytes, bytes]]) -> str | None:
     )
 
 
+def _safe_ci_metadata(environ: Mapping[str, str]) -> dict[str, str | None]:
+    return {
+        name: value if re.fullmatch(pattern, value := environ.get(name, "")) else None
+        for name, pattern in (
+            ("GITHUB_RUN_ID", r"[0-9]{1,32}"),
+            ("GITHUB_RUN_ATTEMPT", r"[0-9]{1,8}"),
+            ("GITHUB_JOB", r"[A-Za-z0-9_-]{1,100}"),
+            ("GITHUB_SHA", r"[0-9a-f]{40}"),
+            ("RUNNER_OS", r"[A-Za-z]{1,16}"),
+        )
+    }
+
+
 @dataclass(frozen=True)
 class RecordedRequest:
     sequence: int
@@ -108,6 +122,9 @@ class RecordedResponse:
     status_code: int
     headers: dict[str, str]
     body: bytes
+    transport_error: bool = False
+    upstream_status: int | None = None
+    upstream_request_id: str | None = None
 
     @property
     def payload(self) -> Any:
@@ -216,6 +233,86 @@ class TuiRequestRecorder:
         """Snapshot body-chunk timing without recording request or response content."""
         with self._condition:
             return [row.copy() for row in self._stream_timings.values()]
+
+    def chat_tool_diagnostics(
+        self, after: int, model: str, value: str, *, response_wait: float = 1
+    ) -> list[dict]:
+        """Report whether a tool message reached this recorder, without recording content."""
+        requests = [
+            request
+            for request in self.requests_after(after)
+            if request.method == "POST" and request.path == "/ai-gateway/mlflow/v1/chat/completions"
+        ]
+        result = []
+        deadline = time.monotonic() + response_wait
+        for request in requests:
+            response = self.recorded_response(request, timeout=max(0, deadline - time.monotonic()))
+            try:
+                payload = request.payload
+            except (ValueError, UnicodeDecodeError):
+                payload = None
+            messages = payload.get("messages") if isinstance(payload, dict) else None
+            # Malformed messages are unknown; a valid list with no tool messages is negative.
+            tools = (
+                [
+                    message
+                    for message in messages
+                    if isinstance(message, dict) and message.get("role") == "tool"
+                ]
+                if isinstance(messages, list)
+                and all(isinstance(message, dict) for message in messages)
+                else None
+            )
+            contents = [message.get("content") for message in tools] if tools is not None else None
+            matching = (
+                any(value in content for content in contents)
+                if contents is not None and all(isinstance(content, str) for content in contents)
+                else None
+            )
+            headers = (
+                [(key.encode(), item.encode()) for key, item in response.headers.items()]
+                if response
+                else []
+            )
+            result.append(
+                {
+                    "sequence": request.sequence,
+                    "timestamp": request.timestamp,
+                    "requested_model_matches": payload.get("model") == model
+                    if isinstance(payload, dict)
+                    else None,
+                    "tool_messages": len(tools) if tools is not None else None,
+                    "fixture_in_tool_result": matching,
+                    "status": response.status_code if response else None,
+                    "transport_error": response.transport_error if response else None,
+                    "upstream_status": response.upstream_status
+                    if response and response.transport_error
+                    else None,
+                    "response_request_id": response.upstream_request_id
+                    if response and response.transport_error
+                    else safe_request_id(headers),
+                }
+            )
+        return result
+
+    @contextmanager
+    def record_chat_tool_diagnostics(self, session, model: str, value: str, filename: str):
+        """Keep a redacted snapshot even if the launched task fails."""
+        checkpoint = self.checkpoint()
+        try:
+            yield
+        finally:
+            try:
+                session.record(
+                    filename,
+                    {
+                        "model": model,
+                        "ci": _safe_ci_metadata(os.environ),
+                        "requests": self.chat_tool_diagnostics(checkpoint, model, value),
+                    },
+                )
+            except Exception as error:
+                print(f"Could not record Copilot tool diagnostics: {type(error).__name__}")
 
     def record_evidence(self, session, failure: BaseException | None) -> None:
         """Write stream timing and protocol evidence without masking `failure`."""
@@ -381,6 +478,8 @@ class TuiRequestRecorder:
         }
         stream_started = time.monotonic()
         last_chunk = None
+        upstream_status = None
+        upstream_request_id = None
         try:
             with self._client.stream(
                 handler.command,
@@ -389,6 +488,8 @@ class TuiRequestRecorder:
                 content=body,
                 extensions={"trace": trace} if request.path == ROUTE_VALIDATION_PATH else None,
             ) as response:
+                upstream_status = response.status_code
+                upstream_request_id = safe_request_id(response.headers.raw)
                 with self._condition:
                     timing = self._stream_timings[request.sequence]
                     timing["status_code"] = response.status_code
@@ -397,10 +498,9 @@ class TuiRequestRecorder:
                         == "text/event-stream"
                     )
                 if request.path == ROUTE_VALIDATION_PATH:
-                    request_id = safe_request_id(response.headers.raw)
                     with self._condition:
                         self._validation_timings[request.sequence].update(
-                            status_code=response.status_code, request_id=request_id
+                            status_code=response.status_code, request_id=upstream_request_id
                         )
                 rewrite = (
                     self.response_rewrites.get(request.path) if request.method == "GET" else None
@@ -463,6 +563,9 @@ class TuiRequestRecorder:
                         status_code=502,
                         headers={},
                         body=f"upstream request failed: {type(error).__name__}: {error}".encode(),
+                        transport_error=True,
+                        upstream_status=upstream_status,
+                        upstream_request_id=upstream_request_id,
                     ),
                 )
                 self._condition.notify_all()
@@ -681,9 +784,17 @@ def record_claude_response_protocol(session, workspace: str) -> Iterator[TuiRequ
 
 
 def assert_served(recorder, request, model):
-    """The request asked for `model` and its paired response was a non-empty HTTP 200."""
+    """The request asked for `model` and got a non-empty HTTP 200, or a 429 it recovered from.
+
+    A brief rate limit passes only when the agent itself resent the same request and that got
+    the 200. An unretried or still-limited request fails, as does any other status.
+    """
     assert request.payload["model"] == model, request.payload
     response = recorder.response_for(request, timeout=240)
+    if response.status_code == 429:
+        later = recorder.requests_after(request.sequence)
+        if _served_native_retry(recorder, later, request) is not None:
+            return
     diagnostic = _overload_details(response) if response.status_code != 200 else None
     assert response.status_code == 200, {
         "status": response.status_code,
@@ -703,16 +814,16 @@ def assert_served(recorder, request, model):
     assert response.body, "Inference response was empty"
 
 
-def _served_native_retry(recorder, requests, request):
-    """The later request that resent `request` unchanged and got a non-empty HTTP 200."""
-    for candidate in requests[requests.index(request) + 1 :]:
+def _served_native_retry(recorder, later, request):
+    """The one of the `later` requests that resent `request` and got a non-empty HTTP 200."""
+    for candidate in later:
         if (
             candidate.method == request.method
             and candidate.path == request.path
             and candidate.payload == request.payload
         ):
             # A short wait covers a retry whose response is still being recorded; an abandoned
-            # one must not hold up the original 5xx failure.
+            # one must not hold up the original failure.
             response = recorder.recorded_response(candidate, timeout=10)
             if response and response.status_code == 200 and response.body:
                 return candidate
@@ -720,7 +831,7 @@ def _served_native_retry(recorder, requests, request):
 
 
 def served_inference_request(recorder, requests, request, agent):
-    """Require HTTP 200 or a verified native retry (Claude/Copilot compatibility, Codex 5xx)."""
+    """Require HTTP 200 or a verified native retry (429, Codex 5xx, Claude/Copilot compatibility)."""
     model = request.payload["model"]
     # Claude 2.1.290 may remove display, then safeguards after separate Bedrock
     # validation errors. Inspect recorded traffic only; never replay or edit it.
@@ -730,10 +841,12 @@ def served_inference_request(recorder, requests, request, agent):
         thinking = payload.get("thinking", {})
         thinking_type = thinking.get("type")
         response = recorder.response_for(request, timeout=240)
-        if agent == "codex" and 500 <= response.status_code < 600:
-            # Codex resends the same request after a transient gateway 5xx. Inspect recorded
-            # traffic only; an unretried or still-failing request falls through to the assert.
-            retry = _served_native_retry(recorder, requests, request)
+        if response.status_code == 429 or (agent == "codex" and 500 <= response.status_code < 600):
+            # Agents resend the same request after a rate limit, and Codex also after a transient
+            # gateway 5xx. Inspect recorded traffic only; an unretried or still-failing request
+            # falls through to the assert.
+            later = requests[requests.index(request) + 1 :]
+            retry = _served_native_retry(recorder, later, request)
             if retry is not None:
                 return retry
         error_message = None

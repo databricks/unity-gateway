@@ -16,7 +16,7 @@ import time
 import tomllib
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, MutableMapping
-from contextlib import closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
@@ -46,11 +46,13 @@ from ucode.config_io import (
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
+    CLAUDE_SUMMARIES_FLAG,
+    CLAUDE_SUMMARIES_ORIGINAL,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
-    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
     LOOPBACK_HOST,
@@ -73,7 +75,12 @@ from ucode.databricks import (
     list_anthropic_models,
     maybe_add_gpt_1m_suffix,
 )
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import (
+    exec_or_spawn,
+    restore_inherited_summary_setting,
+    spawn_and_wait,
+    unwinds_ending_signals,
+)
 from ucode.managed_files import published_agent_config_used
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import (
@@ -108,6 +115,10 @@ from ucode.smart_routing.claude_hooks import (
     sync_first_prompt_hook,
     sync_smart_routing_hooks,
 )
+from ucode.smart_routing.claude_launch_directory import (
+    LAUNCH_DIRECTORY_PREFIX,
+    persistent_launch_directory,
+)
 from ucode.smart_routing.codex_hooks import (
     codex_catalog_is_bundled,
     merge_pre_tool_use_hooks,
@@ -119,13 +130,17 @@ from ucode.smart_routing.config import (
     apply_enabled_version,
     auto_mode_enabled,
     first_prompt_routing_enabled,
+    progress_summary_revision_enabled,
     prompt_route_selected,
     resolve_environment,
     routed_effort_accepted,
     selected_version,
+    spawn_failure_denial_enabled,
 )
 from ucode.smart_routing.deadline import commit
 from ucode.smart_routing.session_env import (
+    SESSION_CONTROLS_DIR_ENV_VAR,
+    SESSION_CONTROLS_DIRECTORY,
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
@@ -133,7 +148,9 @@ from ucode.smart_routing.session_env import (
     effective_environment,
     mark_codex_app_server_session,
     prune_stale_codex_app_server_sessions,
+    readable_environment,
     record_session_revision,
+    recorded_session_revision,
     session_env_path,
     session_revision,
     start_session,
@@ -175,6 +192,9 @@ CODEX_INTERPOSER_TOKEN_ENV_VAR = "UG_CODEX_INTERPOSER_TOKEN"
 HEALTH_REQUEST_TIMEOUT_SECONDS = 1
 HEALTH_POLL_INTERVAL_SECONDS = 0.25
 CLAUDE_ROUTE_SELECTION_TIMEOUT_S = 20.0
+# Time an accepted pick's audit row may take past the spawn budget, so a pick accepted just
+# before the cutoff still writes its row; the row stays optional and never takes the pick back.
+POST_DEADLINE_AUDIT_S = 0.5
 CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
 # Omnigent matches the "ug-smart-router" plugin name exactly; update Omnigent if it changes.
 CLAUDE_ROUTING_PLUGIN_NAME = "ug-smart-router"
@@ -335,8 +355,9 @@ def override_smart_routing(
     previous.update(apply_config(target, agent=agent))
     # The launch environment clears the config-key set, matching the mod's own
     # off write: the revision flag goes to "0" here too, while the session
-    # controls' wholesale clear stays the eight session-visible keys.
+    # controls' wholesale clear stays the nine session-visible keys.
     target.update(dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"))
+    target.pop(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, None)
     return previous
 
 
@@ -471,12 +492,13 @@ def _claude_mod_launch_options(
     return {
         **{key: source.get(key, "") for key in SMART_ROUTING_CONFIG_KEYS},
         SMART_ROUTER_USAGE_BASE_URL_ENV_VAR: source.get(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR, ""),
+        **({"routingRevision": version} if spawn_failure_denial_enabled(version) else {}),
         # Native plugin options cannot represent null; preserve absent versus empty values.
         "unset": [key for key in SMART_ROUTING_CONFIG_KEYS if key not in source],
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": (
-            orchestrator.CLAUDE_AGENT_DESCRIPTION
+            orchestrator.claude_agent_description(version)
             if orchestrator.enabled(source, agent=AGENT_CLAUDE)
             or (
                 # Auto begins with routing off until the native picker resolves.
@@ -501,19 +523,11 @@ def _claude_mod_launch_options(
     }
 
 
-def savings_enabled(env: Mapping[str, str] | None = None, *, agent: str = AGENT_CLAUDE) -> bool:
-    """Whether a routed launch explicitly enables the savings feature."""
-    source = resolve_environment(env, agent=agent)
-    return source.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "1"
-
-
 def _claude_savings_launch_options(
     usage_dir: Path, *, price_cache: Path, baseline_session_start: bool
 ) -> dict[str, str | int | list[str]]:
-    """The pricer and durable session directory for the opt-in usage report."""
+    """The pricer and durable session directory for the usage report."""
     options = dict(CLAUDE_SAVINGS_OPTION_DEFAULTS)
-    if not savings_enabled():
-        return options
     options["savings_pricer"] = savings.pricer_argv(
         python=sys.executable,
         price_cache=price_cache,
@@ -671,7 +685,8 @@ def _launch_prompt_route(
     from ucode.cloud import codex_command
 
     if agent == AGENT_CLAUDE:
-        headless = claude_print_mode(tool_args)
+        # The agent view has no first-prompt hold to route.
+        headless = claude_print_mode(tool_args) or claude_agent_view(tool_args)
         profile_pinned = False
         model_arg = has_explicit_model_arg(tool_args)
     else:
@@ -891,7 +906,7 @@ def _start_savings_price_refresh(
 def _codex_session_files(controls: Path, file_writes: SessionFileWrites):
     """Retire session writers before removing launch controls and temporary catalogs.
 
-    These files also belong to savings-off launches; durable usage is stored elsewhere.
+    Durable usage is stored elsewhere.
     """
     try:
         yield
@@ -911,15 +926,12 @@ def _codex_savings_launch(
     file_writes: SessionFileWrites,
     prompt_route_launch: bool,
 ):
-    """Prepare rates for orchestration and optional native savings accounting.
+    """Prepare rates for orchestration and native savings accounting.
 
     The caller passes the launch's rate-wait gate verdict.
     """
-    show_savings = savings_enabled(agent=AGENT_CODEX)
     orchestration_enabled = orchestrator.feature_enabled(agent=AGENT_CODEX)
-    if not (show_savings or orchestration_enabled) or (
-        not interactive and not orchestration_enabled
-    ):
+    if not interactive and not orchestration_enabled:
         yield
         return
     workspace = state_workspace_key(state) or state["workspace"]
@@ -930,7 +942,7 @@ def _codex_savings_launch(
     try:
         if not interactive:
             price_cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if interactive and show_savings:
+        if interactive:
             (controls.parent / "savings-spawns").mkdir(exist_ok=True)
             config_io.atomic_write_json(
                 codex_savings.config_path(controls),
@@ -1011,6 +1023,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
             "description": "Launch-scoped agents for Unity Gateway smart routing.",
             "author": {"name": "Databricks"},
             "userConfig": {
+                "routingRevision": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Routing revision",
+                    "description": "Set by ucode at launch; not user configurable.",
+                },
                 "autoPicker": {
                     "type": "string",
                     "default": "",
@@ -1323,8 +1341,24 @@ def validate_claude_model_list(
     )
 
 
-def _refusal(reason: str, hook_output: bool) -> dict:
-    return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
+EMPTY_CATALOG_SKIP = "empty_catalog"
+
+
+_DISCARDED_MARKER = "(discarded: past spawn budget)"
+_UNRECORDABLE_MARKER = "(denied: pick could not be recorded without a tool_use_id)"
+_NO_ANSWER_MARKER = "(discarded: no router answer within the spawn budget)"
+_NO_PICK_MARKER = "(denied: router returned no usable pick)"
+
+
+def _marked(marker: str, rationale: str) -> str:
+    return f"{marker} {rationale}" if rationale else marker
+
+
+def _refusal(reason: str, hook_output: bool, *, gated: bool = False) -> dict:
+    """A deny for the hook or mod. ``gated`` marks a fail-closed denial the mod must verify."""
+    if hook_output:
+        return orchestrator.deny_output(reason)
+    return {"deny": reason, "fail_closed": True} if gated else {"deny": reason}
 
 
 def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
@@ -1339,10 +1373,13 @@ def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
 
 
 def _nested_fork_or_resume(payload: dict) -> bool:
+    return bool(payload.get("agent_id")) and _fork_or_resume(payload)
+
+
+def _fork_or_resume(payload: dict) -> bool:
     tool_input = payload.get("tool_input")
     return bool(
-        payload.get("agent_id")
-        and claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
         and isinstance(tool_input, dict)
         and (
             tool_input.get("fork") is True
@@ -1425,6 +1462,34 @@ def route_claude_subagent(
         )
 
 
+def _gate_still_on(deadline: float) -> bool:
+    """One strict controls read within the spawn budget; a read that misses it leaves the gate off."""
+    controls = routing.run_within(deadline, lambda: readable_environment(agent=AGENT_CLAUDE))
+    return controls is not None and smart_routing_enabled(
+        controls, default=False, agent=AGENT_CLAUDE
+    )
+
+
+def _gate_exempt(payload: dict, *, hook_output: bool) -> bool:
+    """Spawns the fail-closed gate never covers: forks and resumes, a mod spawn without its start
+    clock, and a spawn the mod opted out of. These never read the revision or the controls."""
+    return (
+        _fork_or_resume(payload)
+        or (not hook_output and payload.get("_routing_cutoff_epoch_ms") is None)
+        or payload.get("_guarded") is False
+    )
+
+
+class _SpawnGate(Enum):
+    OFF = 0
+    CONTROLS_ON = 1
+    MOD_VERIFIED = 2
+
+    @property
+    def active(self) -> bool:
+        return self is not _SpawnGate.OFF
+
+
 def _route_claude_subagent(
     payload: dict,
     *,
@@ -1454,12 +1519,46 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     accepted = False
+    # Exempt spawns never read the revision; a read that misses the budget leaves the gate off.
+    recorded = (
+        None
+        if _gate_exempt(payload, hook_output=hook_output)
+        else routing.run_within(deadline, recorded_session_revision)
+    )
+    gate = _SpawnGate.OFF
+    if recorded is not None and spawn_failure_denial_enabled(recorded):
+        if payload.get("_guarded") is True and not hook_output:
+            gate = _SpawnGate.MOD_VERIFIED
+        elif _gate_still_on(deadline):
+            gate = _SpawnGate.CONTROLS_ON
+    settled: list[str | None] = []
+
+    def router_missed() -> bool:
+        return gate.active and bool(settled) and settled[-1] is not None
+
+    def failure_reason() -> str:
+        return (
+            orchestrator.REVIEW_ROUTER_FAILURE_REASON
+            if "reviewer" in orchestrator.spawn_roles(payload)
+            else orchestrator.ROUTER_SPAWN_FAILURE_REASON
+        )
 
     def complete(output: dict | None, *, refusal: bool = False) -> dict | None:
         if not hook_output:
             note_mod_attempt(payload)
         # A refusal and an accepted pick are never dropped late; other outcomes need the budget.
         return output if refusal or accepted else commit(deadline, lambda: output)
+
+    def audit_unselected(routing_ms: int) -> None:
+        if audit_decision:
+            timed_out = not settled or settled[-1] == routing.SPAWN_ROUTE_TIMED_OUT_REASON
+            logged = routing.UnselectedRoutingDecision(
+                rationale=_NO_ANSWER_MARKER if timed_out else _NO_PICK_MARKER
+            )
+            task = routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
+            session_log.append_decision(
+                AGENT_CLAUDE, payload, task or "", logged, None, routing_ms=routing_ms
+            )
 
     request_cache: dict[str, str | None] = {}
     payload = orchestrator.with_verbatim_brief(
@@ -1489,9 +1588,39 @@ def _route_claude_subagent(
     routing_failure: str | None = None
     selected_decision: routing.RoutingDecision | None = None
     explorer_root_fallback = False
+    preselected: routing.RoutingDecision | None = None
+    if (
+        gate.active
+        and not claude_route_options(available_models)
+        and routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool) is None
+    ):
+
+        def existing_pick():
+            pinned = orchestrator.pinned_pick(
+                payload, agent=AGENT_CLAUDE, request_cache=request_cache
+            )
+            if pinned is not None:
+                return pinned, False
+            return orchestrator.explorer_root_pick(
+                payload, available_models, agent=AGENT_CLAUDE
+            ), True
+
+        # A lookup that misses the budget finds no pick, and an empty catalog keeps the spawn.
+        preselected, explorer_root_fallback = routing.run_within(deadline, existing_pick) or (
+            None,
+            False,
+        )
+        if preselected is None:
+            if hook_output:
+                return None
+            note_mod_attempt(payload)
+            return {"routing_skip": EMPTY_CATALOG_SKIP}
 
     def select_spawn(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         nonlocal routing_attempted, routing_failure, selected_decision, explorer_root_fallback
+        if preselected is not None:
+            selected_decision = preselected
+            return preselected, None
         pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE, request_cache=request_cache)
         if pinned is None:
             pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
@@ -1541,8 +1670,22 @@ def _route_claude_subagent(
         decision_fn=select_spawn,
         model_id_mapper=lambda model: model,
         deadline=deadline,
+        **({"settled": settled.append} if gate.active else {}),
     )
     routing_ms = round((time.monotonic() - started) * 1000)
+    if gate is _SpawnGate.CONTROLS_ON and route is None and answered:
+        # An on-time router failure is refused only if the controls still read ON; a reread that
+        # stalls past the budget falls back, as main does. A router that never answered in time
+        # is a timeout and keeps its refusal.
+        if not _gate_still_on(deadline):
+            gate = _SpawnGate.OFF
+
+    fail_closed_miss = (
+        route is None and gate.active and (router_missed() or (routing_attempted and not answered))
+    )
+    if fail_closed_miss:
+        audit_unselected(routing_ms)
+        return complete(_refusal(failure_reason(), hook_output, gated=True), refusal=True)
     if route is None and routing_attempted and not answered:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
         return complete(None)
@@ -1580,7 +1723,17 @@ def _route_claude_subagent(
                 return complete(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
-        return complete(None)
+        if gate.active:
+            reason = routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool)
+            if reason is None:
+                audit_unselected(routing_ms)
+                return complete(_refusal(failure_reason(), hook_output, gated=True), refusal=True)
+            if not hook_output:
+                note_mod_attempt(payload)
+                return {"routing_skip": reason}
+        return complete(
+            {"routing_skip": "router_miss"} if gate is _SpawnGate.MOD_VERIFIED else None
+        )
     decline = (
         None
         if explorer_root_fallback
@@ -1608,7 +1761,7 @@ def _route_claude_subagent(
             persist_guarded=payload.get("tool_input") is not brief_input,
             deadline=deadline,
         )
-        if pinned is not None:
+        if pinned is not None and (not gate.active or time.monotonic() < deadline):
             explicit_effort = any(
                 isinstance(route.tool_input.get(field), str) and route.tool_input[field]
                 for field in ("effort", "reasoning_effort")
@@ -1635,28 +1788,32 @@ def _route_claude_subagent(
                 ),
             ),
         )
+    unrecordable = not hook_output and not payload.get("tool_use_id")
+    discarded = gate.active and not decline and (unrecordable or time.monotonic() >= deadline)
     decision_id = None
     explanation = None
+    if gate.active and not audit_decision and not decline and not discarded:
+        # Accept now: a deadline passing before complete() must deny, not run unrouted.
+        accepted = commit(deadline, lambda: True) is not None
+        discarded = not accepted
     if audit_decision:
         audit_task = (
             routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
         )
         # A declined pick is still audited, marked, so the router call it cost is visible.
+        denial = _UNRECORDABLE_MARKER if unrecordable else _DISCARDED_MARKER
+        marker = denial if discarded else "(declined)" if decline else ""
         logged = (
-            replace(route.decision, rationale="(declined) " + route.decision.rationale)
-            if decline
+            replace(route.decision, rationale=_marked(marker, route.decision.rationale))
+            if marker
             else route.decision
         )
         if payload.get("tool_input") is not brief_input:
-            logged = replace(
-                logged,
-                rationale="(declined)" if decline else "",
-                raw_rationale=None,
-                explanation=None,
-            )
+            logged = replace(logged, rationale=marker, raw_rationale=None, explanation=None)
 
         def audit(deadline_s: float | None) -> tuple[dict[str, Any] | None, str | None]:
-            routing.write_decision_record(
+            # A discarded pick starts no subagent, so SubagentStart must never reconcile against it.
+            discarded or routing.write_decision_record(
                 claude_routing.DECISIONS_PATH,
                 payload,
                 audit_task or "",
@@ -1673,15 +1830,38 @@ def _route_claude_subagent(
                 deadline=deadline_s,
             )
 
-        if decline:
+        if discarded or decline:
             explanation, decision_id = audit(None)
         else:
             # Accept inside the budget first; the audit row then waits no longer than the budget left.
             audited: list[tuple[dict[str, Any] | None, str | None]] = []
-            if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
-                return complete(None)
-            accepted = True
-            explanation, decision_id = audited[0]
+
+            def audit_window(budget_end: float | None) -> float | None:
+                # The pick is already accepted, so its row may run past the cutoff by the allowance.
+                return (
+                    None
+                    if budget_end is None
+                    else max(budget_end, time.monotonic()) + POST_DEADLINE_AUDIT_S
+                )
+
+            if (
+                commit(
+                    deadline,
+                    lambda: True,
+                    record=lambda _, t: audited.append(audit(audit_window(t))),
+                )
+                is None
+            ):
+                if not gate.active:
+                    return complete(None)
+                discarded = True
+                logged = replace(logged, rationale=_marked(_DISCARDED_MARKER, logged.rationale))
+                explanation, decision_id = audit(None)
+            else:
+                accepted = True
+                explanation, decision_id = audited[0]
+    if discarded:
+        return complete(_refusal(failure_reason(), hook_output, gated=True), refusal=True)
     if decline:
         return complete(
             _refusal(decline, hook_output),
@@ -1715,6 +1895,7 @@ def _route_claude_subagent(
     output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
+        **({"gate_verified": True} if gate is _SpawnGate.MOD_VERIFIED else {}),
         # The decision id is emitted whenever the session-log write succeeds,
         # even if the brief guard dropped the explanation.
         **session_log.receipt_fields(explanation, decision_id),
@@ -1748,6 +1929,19 @@ def claude_print_mode(tool_args: list[str]) -> bool:
     if "--" in tool_args:
         tool_args = tool_args[: tool_args.index("--")]
     return any(arg in {"-p", "--print"} for arg in tool_args)
+
+
+def claude_agent_view(tool_args: list[str]) -> bool:
+    """Whether Claude opens its interactive agent view (``claude agents``).
+
+    Its dispatched sessions are separate Claude processes, so they carry the launch's
+    ``--settings`` and ``--plugin-dir`` only when ``agents`` receives them.
+    """
+    return (
+        bool(tool_args)
+        and tool_args[0] == "agents"
+        and not {"--json", "-h", "--help"}.intersection(tool_args)
+    )
 
 
 def _claude_print_prompt(tool_args: list[str]) -> tuple[str | None, bytes | None]:
@@ -1806,6 +2000,11 @@ class _ClaudeModelSettingGuard:
                 self._lock = None
 
 
+# Outermost, so every other cleanup runs before ug dies of the signal.
+@unwinds_ending_signals
+@restore_inherited_summary_setting(
+    retain=lambda: progress_summary_revision_enabled(selected_version())
+)
 def launch_claude(
     state: dict,
     tool_args: list[str],
@@ -1819,9 +2018,15 @@ def launch_claude(
     default_model: str | None = None,
     orchestrator_root_model: str | None = None,
     relayed: bool = False,
+    private_settings: bool = False,
+    scrub_settings: Callable[[dict], dict] | None = None,
     discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
-    """Launch Claude in the first-prompt routing PTY wrapper."""
+    """Launch Claude in the first-prompt routing PTY wrapper.
+
+    ``private_settings``: the composed settings hold secrets besides a relayed launch's OAuth.
+    ``scrub_settings`` returns such settings without them; given it, the launch's files stay for
+    the agent view as a non-private launch's do, with the settings scrubbed when ug exits."""
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
     from ucode.agents.claude import (
         GATEWAY_MODEL_DISCOVERY_ENV_VAR,
@@ -1857,14 +2062,19 @@ def launch_claude(
         )
     model_ids = catalog.model_ids
 
-    route_first_prompt = first_prompt_routing_enabled(agent=AGENT_CLAUDE)
+    agent_view = claude_agent_view(tool_args)
+    # The agent view is not a conversation for the PTY wrapper to hold a first prompt in.
+    route_first_prompt = first_prompt_routing_enabled(agent=AGENT_CLAUDE) and not agent_view
     settings, remaining = compose_settings(tool_args)
     if relayed:
         apply_relayed_overrides(settings)
     # Auto's native model selection collects Isaac feedback before disabling routing.
     # Explicit first-prompt presets retain their own launch behavior.
     auto_picker = (
-        auto_mode_enabled() and not route_first_prompt and not claude_print_mode(remaining)
+        auto_mode_enabled()
+        and not route_first_prompt
+        and not claude_print_mode(remaining)
+        and not agent_view
     )
     from ucode.agents.claude import _managed_settings_path
     from ucode.agents.claude_auto import (
@@ -1990,12 +2200,20 @@ def launch_claude(
     env = settings.setdefault("env", {})
     if not isinstance(env, dict):
         raise RuntimeError("Claude settings 'env' must be an object for smart routing.")
+    if (
+        progress_summary_revision_enabled(selected_version())
+        and CLAUDE_SUMMARIES_FLAG in os.environ
+    ):
+        env[CLAUDE_SUMMARIES_FLAG] = os.environ[CLAUDE_SUMMARIES_FLAG]
+        if CLAUDE_SUMMARIES_ORIGINAL in os.environ:
+            env[CLAUDE_SUMMARIES_ORIGINAL] = os.environ[CLAUDE_SUMMARIES_ORIGINAL]
+        else:
+            env.pop(CLAUDE_SUMMARIES_ORIGINAL, None)
     env.pop("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", None)
     env[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] = "1" if auto_mode_enabled() else "0"
     env[ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR] = (
         "1" if orchestrator.feature_enabled(agent=AGENT_CLAUDE) else "0"
     )
-    env[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] = "1" if savings_enabled() else "0"
     # The mod's routing command inherits Claude's settings env, not ug's process
     # env, so the preset's policy version must ride along for the hook to see it.
     env[ROUTER_POLICIES_VERSION_ENV_VAR] = routing.configured_policy_version()
@@ -2069,9 +2287,21 @@ def launch_claude(
         # A settings env value would clear the mod's live estimate on each native /model save.
         os.environ.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
         APP_DIR.mkdir(parents=True, exist_ok=True)
+        # Any interactive session can be moved into the agent view and respawned from this
+        # launch's files after ug exits. A relayed launch's settings hold OAuth, and private ones
+        # other secrets, so they never outlive it unless the secrets can be scrubbed out.
+        scrubbed_on_exit = private_settings and scrub_settings is not None
+        launch_directory = (
+            TemporaryDirectory(prefix=LAUNCH_DIRECTORY_PREFIX, dir=APP_DIR)
+            if relayed
+            or (private_settings and not scrubbed_on_exit)
+            or claude_print_mode(remaining)
+            else persistent_launch_directory(APP_DIR)
+        )
         with (
-            TemporaryDirectory(prefix="claude-v2-", dir=APP_DIR) as directory,
+            launch_directory as directory,
             closing(SessionFileWrites()) as file_writes,
+            ExitStack() as before_directory_exits,
         ):
             launch_dir = Path(directory)
             settings_path = launch_dir / "settings.json"
@@ -2100,6 +2330,12 @@ def launch_claude(
                     provider=state.get("_claude_launch_provider"),
                 )
             env[SESSION_ENV_VAR] = str(session_path)
+            controls_directory = launch_dir / SESSION_CONTROLS_DIRECTORY
+            if agent_view:
+                # Dispatched sessions share this launch; each keeps its own on/off switch.
+                controls_directory.mkdir()
+            # An outer agent-view launch's directory must not reach a nested launch.
+            env[SESSION_CONTROLS_DIR_ENV_VAR] = str(controls_directory) if agent_view else ""
             env.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
             env["UCODE_AGENT_LABELS_DIR"] = str(APP_DIR / "claude-agent-labels")
             env[SESSION_PYTHON_ENV_VAR] = os.environ[SESSION_PYTHON_ENV_VAR]
@@ -2185,43 +2421,45 @@ def launch_claude(
             else:
                 env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = ""
                 env[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = ""
-            if savings_enabled() or orchestrator.feature_enabled(agent=AGENT_CLAUDE):
-                if savings_enabled():
-                    mod_options["savings_statusline_receipt"] = str(
-                        claude_statusline.receipt_path(session_path)
-                    )
-                model_services = _savings_model_services(
-                    [
-                        *model_ids,
-                        launch_model,
-                        start_model,
-                        explicit_model_arg_value(remaining),
-                        default_model,
-                        orchestrator_root_model,
-                    ],
-                    {**settings, "env": effective_model_env},
-                )
-                # A per-prompt-routed launch prices its first turn, so it waits
-                # for missing rates.
-                claude_workspace = state_workspace_key(state) or workspace
-                claude_plan = _prepare_launch_price_refresh(
-                    AGENT_CLAUDE,
-                    claude_workspace,
-                    model_services,
-                    price_cache,
-                    prompt_route_launch=prompt_route.rate_wait,
-                )
-                _start_savings_price_refresh(
-                    claude_workspace,
-                    token,
-                    model_services,
-                    price_cache,
-                    file_writes=file_writes,
-                    join_timeout=claude_plan.join_timeout,
-                    persistent_cache=claude_plan.persistent_cache,
-                )
+            mod_options["savings_statusline_receipt"] = str(
+                claude_statusline.receipt_path(session_path)
+            )
+            model_services = _savings_model_services(
+                [
+                    *model_ids,
+                    launch_model,
+                    start_model,
+                    explicit_model_arg_value(remaining),
+                    default_model,
+                    orchestrator_root_model,
+                ],
+                {**settings, "env": effective_model_env},
+            )
+            # A per-prompt-routed launch prices its first turn, so it waits
+            # for missing rates.
+            claude_workspace = state_workspace_key(state) or workspace
+            claude_plan = _prepare_launch_price_refresh(
+                AGENT_CLAUDE,
+                claude_workspace,
+                model_services,
+                price_cache,
+                prompt_route_launch=prompt_route.rate_wait,
+            )
+            _start_savings_price_refresh(
+                claude_workspace,
+                token,
+                model_services,
+                price_cache,
+                file_writes=file_writes,
+                join_timeout=claude_plan.join_timeout,
+                persistent_cache=claude_plan.persistent_cache,
+            )
             try:
-                if relayed:
+                if relayed or private_settings:
+                    if scrubbed_on_exit and scrub_settings is not None:
+                        before_directory_exits.callback(
+                            _scrub_private_settings, settings_path, scrub_settings
+                        )
                     # The normal dry-run writer prints settings, which may contain OAuth.
                     settings_path.touch(mode=0o600)
                     settings_path.write_text(
@@ -2233,15 +2471,19 @@ def launch_claude(
             except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
                 raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
             model_args = launch_model_args(remaining, start_model)
+            mod_args = _claude_mod_launch_args(mod_options)
+            settings_args = ["--settings", str(settings_path)]
+            # Only options given to `agents` itself reach the sessions it dispatches.
+            prefix = (
+                [*mod_args, "agents", *settings_args] if agent_view else [*settings_args, *mod_args]
+            )
             argv = [
                 binary,
-                "--settings",
-                str(settings_path),
-                *_claude_mod_launch_args(mod_options),
+                *prefix,
                 *model_args,
                 "--plugin-dir",
                 str(plugin_dir),
-                *remaining,
+                *(remaining[1:] if agent_view else remaining),
             ]
             if claude_print_mode(remaining) and orchestrator.enabled(agent=AGENT_CLAUDE):
                 # Orchestrated headless runs wait for background helpers by default;
@@ -2261,28 +2503,40 @@ def launch_claude(
                     log_path=CLAUDE_PTY_LOG,
                 )
             else:
-                metrics.agent_handoff()
-                proc = subprocess_cross_os.popen(
-                    argv, stdin=subprocess.PIPE if stdin_prompt is not None else None
-                )
-                if stdin_prompt is not None and proc.stdin is not None:
-                    # ug consumed stdin to route the prompt, so hand Claude the same bytes.
-                    try:
-                        proc.stdin.write(stdin_prompt)
-                        proc.stdin.close()
-                    except BrokenPipeError:
-                        pass
-                try:
-                    returncode = proc.wait()
-                except KeyboardInterrupt:
-                    proc.send_signal(signal.SIGINT)
-                    returncode = proc.wait()
+                # ug consumed stdin to route the prompt, so it hands Claude the same bytes.
+                returncode = spawn_and_wait(argv, stdin=stdin_prompt)
     finally:
         try:
             model_setting.restore()
         finally:
             restore_smart_routing_env(launch_env_before)
     sys.exit(returncode)
+
+
+def _scrub_private_settings(path: Path, scrub_settings: Callable[[dict], dict]) -> None:
+    """Rewrite a launch's private settings without their secrets, or delete them when that
+    fails, before the launch directory decides whether to stay.
+
+    The scrubbed copy replaces the file whole, so a signal mid-write never leaves part of it."""
+    scrubbed_path = path.with_name(f".{path.name}.scrubbed")
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(settings, dict):
+            raise ValueError("settings are not an object")
+        scrubbed_path.touch(mode=0o600)
+        scrubbed_path.write_text(
+            json.dumps(scrub_settings(settings), indent=2) + "\n", encoding="utf-8"
+        )
+        os.replace(scrubbed_path, path)
+    except FileNotFoundError:
+        return
+    except BaseException as exc:
+        # Secrets must not outlive ug, whatever went wrong, including an ending signal.
+        for leftover in (path, scrubbed_path):
+            with suppress(OSError):
+                leftover.unlink()
+        if not isinstance(exc, Exception):
+            raise
 
 
 # TODO: Replace with /codex/v1/models once /codex/v1/models can send GPT models as well.
@@ -2316,6 +2570,11 @@ def _v2_hooks(state: dict, available_models: list[str], *, prompt_route_launch: 
     return doc["hooks"]
 
 
+def _codex_root_native_tools() -> bool:
+    key = ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR
+    return resolve_environment(agent=AGENT_CODEX).get(key) == "1"
+
+
 def _codex_routing_catalog(
     binary: str,
     catalog_path: str | Path | None,
@@ -2344,8 +2603,11 @@ def _codex_routing_catalog(
         or not all(isinstance(m, dict) for m in entries)
     ):
         raise RuntimeError("Cannot load the Codex model catalog for plaintext task routing.")
+    native_tools = _codex_root_native_tools()
     if managed_catalog:
-        if any(model.get("multi_agent_tools_in_code_mode") is False for model in entries):
+        if not native_tools and any(
+            model.get("multi_agent_tools_in_code_mode") is False for model in entries
+        ):
             refresh = (
                 "Ask your administrator to run `sudo ug configure --global` "
                 "to refresh the published agent configuration."
@@ -2360,9 +2622,10 @@ def _codex_routing_catalog(
                 "Launch will preserve the managed catalog and skip routing encrypted assignments."
             )
         return str(catalog_path)
-    # Native model metadata otherwise overrides the launch's code-mode setting.
-    for model in entries:
-        model["multi_agent_tools_in_code_mode"] = True
+    if not native_tools:
+        # Native model metadata otherwise overrides the launch's code-mode setting.
+        for model in entries:
+            model["multi_agent_tools_in_code_mode"] = True
     write_json_file(output, catalog)
     return str(output)
 
@@ -2428,6 +2691,7 @@ def _run_codex_tui(argv: list[str], *, env: dict[str, str] | None = None) -> int
         return tui.wait()
 
 
+@restore_inherited_summary_setting()
 def launch_codex(
     state: dict,
     tool_args: list[str],
@@ -2493,7 +2757,8 @@ def launch_codex(
     # The settings default, resolved by the caller; never the start model or a caller pick.
     report_default_model(overlay, configured_model)
     overlay["features.hooks"] = True
-    overlay["features.multi_agent_v2.non_code_mode_only"] = False
+    if not _codex_root_native_tools():
+        overlay["features.multi_agent_v2.non_code_mode_only"] = False
     overlay["features.multi_agent_v2.root_agent_usage_hint_text"] = (
         "You are /root, the primary agent coordinating the user's task.\n\n"
         + CODEX_V2_COLLABORATION_GUIDANCE

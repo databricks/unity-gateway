@@ -907,13 +907,21 @@ def compose_opencode_native(manifest: dict) -> ownership.Composed:
     return _compose_opencode_family_native("opencode", manifest)
 
 
-def opencode_family_allow_list_installed(agent: str) -> bool:
-    """True when ``agent``'s machine-wide config holds ug's per-provider ``whitelist``."""
+def _opencode_family_system_doc(agent: str) -> tuple[Path | None, dict | None]:
+    """``agent``'s machine-wide config file and its contents: empty when there is no file, None
+    when it can't be read."""
     path = opencode_family_system_config_path(agent)
     try:
         text = read_managed_file(path) if path is not None else None
-        doc = _parse_kilo_managed_config(text) if text is not None else {}
+        return path, _parse_kilo_managed_config(text) if text is not None else {}
     except RuntimeError:
+        return path, None
+
+
+def opencode_family_allow_list_installed(agent: str) -> bool:
+    """True when ``agent``'s machine-wide config holds ug's per-provider ``whitelist``."""
+    _, doc = _opencode_family_system_doc(agent)
+    if doc is None:
         return False
     providers = doc.get("provider")
     return isinstance(providers, dict) and any(
@@ -933,6 +941,23 @@ def kilo_allow_list_installed() -> bool:
 def opencode_allow_list_installed() -> bool:
     """True when OpenCode's machine-wide ``opencode.json`` holds ug's per-provider allow-list."""
     return _opencode_family_allow_list_installed("opencode")
+
+
+def opencode_family_model_hidden_by(agent: str, selector: str) -> Path | None:
+    """The machine-wide config whose allow-list hides ``selector`` (``provider/model``), or None.
+
+    The agent drops a model missing from its provider's ``whitelist`` and then reports it as not
+    found, without naming the file. A launch doesn't rewrite that file, so the list may also be left
+    from another workspace.
+    """
+    path, doc = _opencode_family_system_doc(agent)
+    if doc is None:
+        return None
+    provider_id, _, model = selector.partition("/")
+    providers = doc.get("provider")
+    provider = providers.get(provider_id) if isinstance(providers, dict) else None
+    allowed = provider.get("whitelist") if isinstance(provider, dict) else None
+    return path if isinstance(allowed, list) and model not in allowed else None
 
 
 def _reconcile_opencode_family_native_config(

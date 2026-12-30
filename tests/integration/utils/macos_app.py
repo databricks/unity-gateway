@@ -10,18 +10,19 @@ from collections import deque
 from contextlib import suppress
 from pathlib import Path
 
-from .harness import process_group_options, stop_process
+from .harness import codex_desktop_diagnostic_environment, process_group_options, stop_process
 
 AX_CLIENT_SOURCE = Path(__file__).with_name("macos_ax.swift")
 OSASCRIPT = Path("/usr/bin/osascript")
 
 
-def app_environment(session_env: dict[str, str]) -> dict[str, str]:
-    """The app's process environment: the session environment plus the updater-off switch.
-
-    ChatGPT's Sparkle updater otherwise replaces the SHA-pinned build mid-job; the app reads
-    this gate once at startup and leaves its updater uninitialized when it is "false"."""
-    return {**session_env, "CODEX_SPARKLE_ENABLED": "false"}
+def app_environment(session_env: dict[str, str], artifacts: Path) -> dict[str, str]:
+    """Keep the pinned app version and capture its routing hook handoff in CI artifacts."""
+    return {
+        **session_env,
+        **codex_desktop_diagnostic_environment(artifacts),
+        "CODEX_SPARKLE_ENABLED": "false",
+    }
 
 
 def matches(row: list[str], role: str, label: str | None) -> bool:
@@ -29,6 +30,56 @@ def matches(row: list[str], role: str, label: str | None) -> bool:
 
     A ``None`` label matches any element of the role, mirroring the native client's matcher."""
     return row[0] == role and label in (None, *row[1:])
+
+
+def ci_metadata() -> dict:
+    ci = {
+        key: os.environ.get(key, "")[:160] or None
+        for key in (
+            "GITHUB_RUN_ID",
+            "GITHUB_RUN_ATTEMPT",
+            "GITHUB_REPOSITORY",
+            "GITHUB_JOB",
+            "GITHUB_SHA",
+        )
+    }
+    ci["run_url"] = (
+        f"https://github.com/{ci['GITHUB_REPOSITORY']}/actions/runs/"
+        f"{ci['GITHUB_RUN_ID']}/attempts/{ci['GITHUB_RUN_ATTEMPT']}"
+        if all(ci[key] for key in ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+        else None
+    )
+    return ci
+
+
+def ax_diagnostics(result) -> dict:
+    """Only bounded metadata, never labels or arbitrary AX stderr."""
+    metadata = dict.fromkeys(
+        (
+            "ax_trusted",
+            "running_application",
+            "active",
+            "hidden",
+            "finished_launching",
+            "windowserver_windows",
+            "windowserver_onscreen_windows",
+        )
+    )
+    try:
+        if result is not None:
+            stderr = result.stderr or ""
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
+            for line in stderr.splitlines():
+                if line.startswith("AX diagnostics: ") and len(line) < 2048:
+                    raw = json.loads(line.removeprefix("AX diagnostics: "))
+                    for key in metadata:
+                        value = raw.get(key)
+                        if value is None or type(value) in (bool, int):
+                            metadata[key] = value
+    except (ValueError, AttributeError):
+        metadata["metadata_invalid"] = True
+    return metadata
 
 
 class MacApp:
@@ -64,7 +115,7 @@ class MacApp:
             # The session environment gives the app the same HOME and CODEX_HOME as ug.
             self.proc = subprocess.Popen(
                 [str(self.executable)],
-                env=app_environment(self.session.env),
+                env=app_environment(self.session.env, self.session.artifacts),
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,
@@ -97,24 +148,7 @@ class MacApp:
                     **fields,
                 }
             )
-            ci = {
-                key: os.environ.get(key, "")[:160] or None
-                for key in (
-                    "GITHUB_RUN_ID",
-                    "GITHUB_RUN_ATTEMPT",
-                    "GITHUB_REPOSITORY",
-                    "GITHUB_JOB",
-                    "GITHUB_SHA",
-                )
-            }
-            ci["run_url"] = (
-                f"https://github.com/{ci['GITHUB_REPOSITORY']}/actions/runs/"
-                f"{ci['GITHUB_RUN_ID']}/attempts/{ci['GITHUB_RUN_ATTEMPT']}"
-                if all(
-                    ci[key] for key in ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
-                )
-                else None
-            )
+            ci = ci_metadata()
             self.session.record(
                 f"{self.name}-lifecycle.json",
                 {
@@ -132,31 +166,7 @@ class MacApp:
 
     def _observe_tree(self, started, result, tree, error_type) -> None:
         with suppress(Exception):
-            metadata = dict.fromkeys(
-                (
-                    "ax_trusted",
-                    "running_application",
-                    "active",
-                    "hidden",
-                    "finished_launching",
-                    "windowserver_windows",
-                    "windowserver_onscreen_windows",
-                )
-            )
-            try:
-                if result is not None:
-                    stderr = result.stderr or ""
-                    if isinstance(stderr, bytes):
-                        stderr = stderr.decode("utf-8", errors="replace")
-                    for line in stderr.splitlines():
-                        if line.startswith("AX diagnostics: ") and len(line) < 2048:
-                            raw = json.loads(line.removeprefix("AX diagnostics: "))
-                            for key in metadata:
-                                value = raw.get(key)
-                                if value is None or type(value) in (bool, int):
-                                    metadata[key] = value
-            except (ValueError, AttributeError):
-                metadata["metadata_invalid"] = True
+            metadata = ax_diagnostics(result)
             self._observe(
                 "tree",
                 duration_seconds=time.monotonic() - started,

@@ -30,8 +30,8 @@ env:
   CLAUDE_VERSION: '2.1.323'
   CODEX_VERSION: '0.156.0'
   OPENCODE_VERSION: '1.18.31'
-  COPILOT_VERSION: '1.0.91'
-  ANTIGRAVITY_BUILD: 1.5.4-5037094733742080
+  COPILOT_VERSION: '1.0.106'
+  ANTIGRAVITY_BUILD: 1.6.4-4620199824064512
   VSCODE_VERSION: '1.148.0'
   PACKAGE_INDEX: https://pypi.org/simple
   NPM_REGISTRY: https://registry.npmjs.org
@@ -337,7 +337,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: flaky-pi-launch-diagnostics-${{ matrix.os }}
-          path: ${{ runner.temp }}/pi-launch-diagnostics.jsonl
+          path: ${{ runner.temp }}/pi-launch-diagnostics*.jsonl
           if-no-files-found: warn
           retention-days: 3
 
@@ -434,7 +434,7 @@ jobs:
   # lane's own environment: same runner, versions, marker (shown for the log; the ids
   # file overrides the selection) and secrets.
   flaky-integration:
-    name: Flaky integration · ${{ matrix.lane }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
+    name: Flaky integration · ${{ matrix.lane }} · ${{ matrix.os == 'windows-latest' && 'Windows' || matrix.os == 'macos-latest' && 'macOS' || 'Linux' }}
     needs: flaky-plan
     if: ${{ needs.flaky-plan.outputs.integration_count != '0' }}
     runs-on: ${{ fromJSON(matrix.runner) }}
@@ -458,6 +458,8 @@ jobs:
       DATABRICKS_CLIENT_SECRET: ${{ matrix.workspace == 'staging' && secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET || '' }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.oauth && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
       CODEX_ACCESS_TOKEN: ${{ matrix.lane == 'codex-relay' && secrets.CODEX_OAUTH_TOKEN || '' }}
+      COPILOT_APP_LOGIN: ${{ matrix.lane == 'copilot-app' && secrets.COPILOT_APP_LOGIN || '' }}
+      DESKTOP_APP: ${{ matrix.desktop_app && 'true' || '' }}
       PACKAGE_INDEX: ${{ matrix.proxy && 'https://pypi-proxy.cloud.databricks.com/simple' || 'https://pypi.org/simple' }}
       NPM_REGISTRY: ${{ matrix.proxy && 'https://npm-proxy.cloud.databricks.com' || 'https://registry.npmjs.org' }}
     steps:
@@ -477,7 +479,18 @@ jobs:
         with:
           name: flaky-plan
           path: ${{ runner.temp }}/flaky-plan
+      - name: Prepare the GitHub Copilot app
+        if: ${{ matrix.lane == 'copilot-app' }}
+        id: app
+        uses: ./.ug-ci-trusted/.github/actions/setup-copilot-app
+        with:
+          asset: ${{ matrix.app_asset }}
       - uses: ./.ug-ci-trusted/.github/actions/live-steps
+        env:
+          UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app
+          UG_INTEGRATION_COPILOT_APP_VERSION: ${{ steps.app.outputs.version }}
+          UG_INTEGRATION_COPILOT_APP_SHA256: ${{ steps.app.outputs.sha256 }}
+          UG_INTEGRATION_COPILOT_APP_REPLACE: ${{ matrix.lane == 'copilot-app' && '1' || '' }}
         with:
           ids_file: ${{ runner.temp }}/flaky-plan/${{ matrix.ids_file }}
 

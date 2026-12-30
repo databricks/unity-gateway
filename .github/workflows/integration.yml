@@ -70,11 +70,11 @@ on:
         required: true
       copilot_version:
         description: Exact GitHub Copilot CLI version
-        default: 1.0.91
+        default: 1.0.106
         required: true
       antigravity_build:
         description: Exact Antigravity CLI build, <version>-<build id> (Linux lane)
-        default: 1.5.4-5037094733742080
+        default: 1.6.4-4620199824064512
         required: true
       vscode_version:
         description: Exact VS Code version, which pins its bundled Copilot Chat (required Linux lane; Windows runs in integration-advisory.yml)
@@ -107,9 +107,9 @@ env:
   ENTRY_POINT: ${{ inputs.entry_point || 'ug' }}
   CLAUDE_VERSION: ${{ inputs.claude_version || '2.1.323' }}
   CODEX_VERSION: ${{ inputs.codex_version || '0.156.0' }}
-  ANTIGRAVITY_BUILD: ${{ inputs.antigravity_build || '1.5.4-5037094733742080' }}
+  ANTIGRAVITY_BUILD: ${{ inputs.antigravity_build || '1.6.4-4620199824064512' }}
   # dedicated-cuj installs the pinned Copilot CLI.
-  COPILOT_VERSION: ${{ inputs.copilot_version || '1.0.91' }}
+  COPILOT_VERSION: ${{ inputs.copilot_version || '1.0.106' }}
   # The opencode and managed-opencode lanes install the pinned OpenCode CLI;
   # the vscode lane the pinned VS Code.
   OPENCODE_VERSION: ${{ inputs.opencode_version || '1.18.31' }}
@@ -807,48 +807,12 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Resolve the latest GitHub Copilot app release
-        id: app
-        shell: bash
-        env:
-          APP_ASSET: ${{ matrix.app_asset }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          release=$(gh api repos/github/app/releases/latest --jq '[.tag_name, ([.assets[] | select(.name == env.APP_ASSET) | .digest] | first // "")] | @tsv')
-          IFS=$'\t' read -r tag digest <<< "$release"
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::The latest GitHub Copilot app release has no $APP_ASSET with a SHA-256 digest: $release"
-            exit 1
-          fi
-          {
-            echo "version=${tag#v}"
-            echo "sha256=${digest#sha256:}"
-          } >> "$GITHUB_OUTPUT"
-          echo "GitHub Copilot app under test: $tag ($APP_ASSET, $digest)" | tee -a "$GITHUB_STEP_SUMMARY"
-      # The build is a few hundred megabytes; cache it so only the hash check runs.
-      - name: Cache the GitHub Copilot app release
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/copilot-app
-          key: copilot-app-${{ steps.app.outputs.sha256 }}
-      - name: Download the GitHub Copilot app release
-        shell: bash
-        env:
-          APP_ASSET: ${{ matrix.app_asset }}
-          APP_VERSION: ${{ steps.app.outputs.version }}
-          APP_SHA256: ${{ steps.app.outputs.sha256 }}
-        run: |
-          file="$RUNNER_TEMP/copilot-app/$APP_SHA256-$APP_ASSET"
-          mkdir -p "$RUNNER_TEMP/copilot-app"
-          if [ ! -f "$file" ]; then
-            curl -fsSL --retry 3 -o "$file" "https://github.com/github/app/releases/download/v$APP_VERSION/$APP_ASSET"
-          fi
-          if [ "$RUNNER_OS" = Windows ]; then
-            echo "$APP_SHA256  $file" | sha256sum -c
-          else
-            echo "$APP_SHA256  $file" | shasum -a 256 -c
-          fi
       - *live-steps-checkout
+      - name: Prepare the GitHub Copilot app
+        id: app
+        uses: ./.ug-ci-trusted/.github/actions/setup-copilot-app
+        with:
+          asset: ${{ matrix.app_asset }}
       - uses: ./.ug-ci-trusted/.github/actions/live-steps
         env:
           UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app

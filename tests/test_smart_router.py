@@ -3210,7 +3210,6 @@ v2.install_skill = lambda *args, **kwargs: None
 v2.launch_token = lambda *args, **kwargs: 'synthetic-token'
 v2._codex_routing_catalog = lambda *args, **kwargs: str(args[3])
 v2.route_validation.is_route_validation_enabled = lambda *args, **kwargs: False
-v2.savings_enabled = lambda *args, **kwargs: False
 v2.codex_first_prompt_util.write_routing_file = lambda *args, **kwargs: None
 v2.codex_config_args = lambda _overlay: ['-c', sys.argv[1]]
 v2.launch_codex({'workspace': 'https://example.com'}, ['app-server'], binary=sys.executable, start_model='model', render_overlay=lambda *args, **kwargs: {}, available_models=['model'])

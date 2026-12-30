@@ -2677,6 +2677,7 @@ class TestOrdinaryKiloNativeConfig:
                 "databricks-google": {"whitelist": ["system.ai.gemini-3-1-pro"]},
                 "databricks-oss": {"whitelist": ["system.ai.kimi-k3-1-pro"]},
                 "databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]},
+                "databricks-grok": {"whitelist": []},
             },
         }
 
@@ -2694,6 +2695,28 @@ class TestOrdinaryKiloNativeConfig:
         assert machine.compose_kilo_native(manifest).doc["provider"]["databricks-openai"] == {
             "whitelist": ["system.ai.gpt-5-5"]
         }
+
+    def test_names_the_file_whose_allow_list_hides_a_model(self):
+        def hidden_by(selector: str) -> Path | None:
+            return machine.opencode_family_model_hidden_by("kilo", selector)
+
+        assert hidden_by("databricks-openai/gpt-6-luna") is None
+
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED))
+        assert hidden_by("databricks-openai/system.ai.gpt-5-5") is None
+        assert hidden_by("databricks-openai/gpt-6-luna") == self.path()
+        # An empty list hides every model of its provider.
+        assert hidden_by("databricks-grok/system.ai.grok-4-6") == self.path()
+        # The allow-list covers only ug's providers; the developer's own stay usable.
+        assert hidden_by("corp-proxy/any-model") is None
+
+    @pytest.mark.parametrize(
+        "text", ["not json", '{"provider": []}', '{"provider": {"databricks-oss": {}}}']
+    )
+    def test_a_file_without_a_readable_allow_list_hides_nothing(self, text):
+        self.path().parent.mkdir(parents=True, exist_ok=True)
+        self.path().write_text(text)
+        assert machine.opencode_family_model_hidden_by("kilo", "databricks-oss/zai.glm-5") is None
 
     def test_single_agent_configure_keeps_the_installed_allow_list(self, monkeypatch):
         # A bare `ug configure` installs the allow-list from the state it resolves for Kilo. The
@@ -2743,6 +2766,7 @@ class TestOrdinaryKiloNativeConfig:
             "databricks-google": {"whitelist": []},
             "databricks-oss": {"whitelist": []},
             "databricks-openai": {"whitelist": []},
+            "databricks-grok": {"whitelist": []},
         }
 
     def test_the_allow_list_is_withdrawn_when_the_admin_list_is_removed(self):
@@ -2976,6 +3000,7 @@ class TestOrdinaryOpencodeNativeConfig:
                 "databricks-google": {"whitelist": ["system.ai.gemini-3-1-pro"]},
                 "databricks-oss": {"whitelist": ["system.ai.kimi-k3-1-pro"]},
                 "databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]},
+                "databricks-grok": {"whitelist": []},
             },
         }
         assert machine.opencode_allow_list_installed() is True
@@ -3085,6 +3110,7 @@ class TestGlobalOpencode:
                 "databricks-google": {"whitelist": []},
                 "databricks-oss": {"whitelist": []},
                 "databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]},
+                "databricks-grok": {"whitelist": []},
             },
         }
 

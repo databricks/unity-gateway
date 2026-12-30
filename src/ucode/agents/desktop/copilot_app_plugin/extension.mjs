@@ -158,6 +158,10 @@ async function withRetries(attempt) {
   return result;
 }
 
+// The runtime's bootstrap keeps this process alive once it has nothing left to do, and the CLI waits
+// up to 30 s at startup for an extension that hasn't joined its session.
+const leaveSession = () => process.exit(0);
+
 async function main() {
   // The host check lists the processes, which on Windows can take seconds, so the relay starts
   // listening and checks for a proxy meanwhile; the session is only joined once both are known.
@@ -180,6 +184,7 @@ async function main() {
       }
     }
     await removal;
+    if (!host.app) leaveSession();
     return;
   }
   let redirect = null;
@@ -208,6 +213,7 @@ async function main() {
     await listening;
     await redirect?.close();
     await noteRedirect(stateDir, { redirect: "not the app", host: host.via, hostMs: host.ms });
+    leaveSession();
     return;
   }
   let session;

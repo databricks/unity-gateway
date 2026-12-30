@@ -159,7 +159,7 @@ model succeeds at `/ai-gateway/codex/v1/responses`, but Copilot's configured
 
 Use a clean disposable POSIX runner and the normal CUJ service-principal
 variables. Install the checkout's `ug`, Databricks CLI `1.17.0`, Claude Code
-`2.1.323`, Codex `0.171.0`, and Copilot CLI `1.0.91` on PATH. CI installs the
+`2.1.323`, Codex `0.171.0`, and Copilot CLI `1.0.106` on PATH. CI installs the
 pinned Copilot CLI only for this automatically discovered shard.
 
 ```bash
@@ -260,17 +260,14 @@ and verifies its correlated routing decision, real model IDs, and completed answ
 The selector journey has its own class-scoped user session so its saved main-model
 preference cannot change later preset journeys. Its native evidence baseline is captured
 before Claude starts, including sessions whose transcript begins with model commands.
-The parent/child journey runs both agents with `subagent_auto_savings_v0` and
-`subagent_orch_savings_v0_blind_subagent_model`. Claude opens `/smart-router usage`
-before the first task, requires an empty state with no model request, and retains
-its native ANSI capture. After the hidden-file tasks complete, it requires numeric
-actual and baseline costs, savings and request history in the same usage pane.
-Codex invokes `$smart-router usage` before the first task and after the completed
-tasks, checking fresh successful tool results and the exact report in a completed
-answer. It shows an empty state first, then numeric costs, savings, requests and
-routed-model usage. Both reports include the configured HTTPS session link before the
-requests table and identify the native session after the task. This skill command makes
-model calls; its report excludes its own turn. Both agents retain separate native captures for each preset.
+The parent/child journey runs both agents across the routing presets, including the
+current default. Only the default preset checks usage: Claude opens `/smart-router usage`
+before the first task and requires an empty state with no model request. Codex invokes
+`$smart-router usage` and checks its empty report. After the hidden-file tasks complete,
+both agents require numeric actual and baseline costs, savings and request history.
+Reports include the configured HTTPS session link before the requests table and identify
+the native session after the task. The Codex skill command makes model calls; its report
+excludes its own turn. Both agents retain separate native captures for each preset.
 Codex also requires a footer estimate when routing changes a model; when every routed
 child keeps the main model, its footer retains the ON indicator without an estimate.
 Claude's usage pane reports zero savings for that case. Changed models can save money, cost more, or
@@ -341,6 +338,8 @@ Each preset also runs public `ug revert` in cleanup, including after a failed as
 interactive launches' OS-managed settings cannot contaminate the next preset's configuration.
 The Claude and Codex explicit-model precedence cases both run; the routing-disabled case
 still requires a separately preconfigured workspace.
+One `ug claude agents` journey, under the default Smart Router configuration, checks the launch
+options and that turning routing off in one agent-view session leaves a sibling session routed.
 The Codex app-server case launches `ug codex app-server` with
 `UG_CODEX_FIRST_PROMPT_ROUTING_FILE` set. Under `first_prompt_and_subagent_no_orch_v0` the file
 must exist, and its command, run with a file-task prompt and without the session's preset

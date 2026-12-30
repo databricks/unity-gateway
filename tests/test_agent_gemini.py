@@ -132,6 +132,43 @@ class TestBuildRuntimeEnv:
         assert settings["security"]["auth"]["selectedType"] == "gemini-api-key"
 
 
+@pytest.mark.parametrize(("owner", "expected"), [("null", None), (None, "1")])
+def test_nested_gemini_child_gets_only_user_owned_summary_environment(monkeypatch, owner, expected):
+    import os
+    from types import SimpleNamespace
+
+    from ucode import agents
+    from ucode.agents import LaunchOptions
+    from ucode.smart_routing import config, v2
+
+    flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+    marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+    monkeypatch.setenv(flag, "1")
+    if owner is None:
+        monkeypatch.delenv(marker, raising=False)
+    else:
+        monkeypatch.setenv(marker, owner)
+    monkeypatch.setattr(gemini, "_refresh_token_once", lambda *_args, **_kwargs: "fixture-token")
+    monkeypatch.setattr(gemini, "agent_version", lambda _binary: "fixture")
+    captured = []
+    monkeypatch.setattr(
+        gemini.subprocess_cross_os,
+        "popen",
+        lambda _argv, *, env: captured.append(env.copy()) or SimpleNamespace(wait=lambda: 0),
+    )
+    previous = config.apply_config(agent="gemini")
+    try:
+        with pytest.raises(SystemExit) as exc:
+            agents.launch(
+                "gemini", {"workspace": WS, "gemini_models": ["model"]}, [], options=LaunchOptions()
+            )
+        assert exc.value.code == 0
+        assert captured[0].get(flag) == expected and marker not in captured[0]
+    finally:
+        v2.restore_smart_routing_env(previous)
+    assert os.environ.get(flag) == "1" and os.environ.get(marker) == owner
+
+
 class TestGeminiDefaultModel:
     def test_returns_first_model(self):
         state = {"gemini_models": ["gemini-2", "gemini-1"]}

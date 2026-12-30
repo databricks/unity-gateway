@@ -2,7 +2,8 @@
 
 import json
 import re
-from contextlib import contextmanager
+import subprocess
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,9 @@ from tests.integration.utils.evidence import (
     is_child_session,
     read_jsonl,
 )
-from ucode.smart_routing import codex_first_prompt_util, orchestrator, routing
+from tests.integration.utils.terminal import AgentTerminal
+from ucode.constants import ENABLE_SUBAGENT_ROUTING_ENV_VAR
+from ucode.smart_routing import codex_first_prompt_util, config, orchestrator, routing
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
     SUBAGENT_AUTO_SAVINGS_V0,
@@ -29,6 +32,7 @@ from ucode.smart_routing.config import (
     resolve_environment,
     subagent_model_visible,
 )
+from ucode.smart_routing.session_env import SESSION_ENV_VAR
 
 from .base import BaseCujTest
 from .helpers.constants import (
@@ -55,6 +59,7 @@ from .helpers.evidence import (
     served_inference_request,
     task_inference_request,
 )
+from .helpers.poll import poll
 from .helpers.session import temporary_session_environment
 from .helpers.terminal import Terminal
 from .helpers.tui_request_recorder import RecordedRequest, RecordedResponse
@@ -330,12 +335,51 @@ def _claude_usage_report_is_visible(screen, *, model_changed, routed_models):
     return all(model.removeprefix("system.ai.") in history.split() for model in routed_models)
 
 
+def _claude_agents_argv(session):
+    """The argv of this session's `claude agents` process, or None before it starts."""
+    table = subprocess.run(
+        ["ps", "-eww", "-o", "args="], capture_output=True, text=True, check=True
+    ).stdout
+    for line in table.splitlines():
+        argv = line.split()
+        # `ug claude agents` itself carries no --settings; only the process it launched does.
+        if str(session.home) in line and "agents" in argv and "--settings" in argv:
+            return argv
+    return None
+
+
+def _answered_claude_session(session, prompt, value):
+    """The ID of the one parent session sent `prompt` that has answered with `value`, or None.
+
+    An agent-view job runs its subagent in the background, so the final answer follows the
+    hand-back message, which `completed_turn` reads as the start of another turn.
+    """
+    ids = {
+        row["sessionId"]
+        for path, rows in agent_sessions(session, CLAUDE).items()
+        if not is_child_session(CLAUDE, path, rows)
+        and any(value in answer for answer in assistant_answers(CLAUDE, rows))
+        for row in rows
+        if row.get("type") == "user"
+        and message_text(row.get("message", {}).get("content")) == prompt
+    }
+    assert len(ids) <= 1, "Prompt matched multiple Claude sessions"
+    return ids.pop() if ids else None
+
+
+def _completed_claude_child(session, session_id, task):
+    return any(
+        f"/{session_id}/subagents/" in path
+        and any(task.value in answer for answer in assistant_answers(CLAUDE, rows))
+        for path, rows in agent_sessions(session, CLAUDE).items()
+    )
+
+
 @dataclass(frozen=True)
 class PresetFlags:
     subagent_routed: bool
     first_prompt_routed: bool
     orchestrator_enabled: bool
-    savings_enabled: bool
 
 
 def _preset_flags(version, agent):
@@ -348,16 +392,21 @@ def _preset_flags(version, agent):
         subagent_routed=subagent_routed,
         first_prompt_routed=v2_enabled and not subagent_only,
         orchestrator_enabled=env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "1" and subagent_routed,
-        savings_enabled=env["ENABLE_SMART_ROUTING_SAVINGS"] == "1" and subagent_routed,
     )
 
 
 @contextmanager
-def smart_router_preset(cuj, version):
-    """Select a preset for one fresh ug configuration, then restore env and machine-wide settings."""
+def smart_router_preset(cuj, version=None):
+    """Select a preset (the managed default for None) for one fresh ug configuration.
+
+    Restores the env and machine-wide settings afterwards.
+    """
     session, workspace, recorder = cuj
     previous = session.env.get("SMART_ROUTER_CONFIG_VERSION")
-    session.env["SMART_ROUTER_CONFIG_VERSION"] = version
+    if version is None:
+        session.env.pop("SMART_ROUTER_CONFIG_VERSION", None)
+    else:
+        session.env["SMART_ROUTER_CONFIG_VERSION"] = version
     try:
         session.forget_claude_auto_main_model()
         configs = _assert_published_config_matches_expectations(workspace.config())
@@ -369,7 +418,7 @@ def smart_router_preset(cuj, version):
         else:
             session.env["SMART_ROUTER_CONFIG_VERSION"] = previous
         session.revert_machine_wide(
-            f"{version}-revert",
+            f"{version or 'managed-default'}-revert",
             "Smart-router preset cleanup left machine-wide agent settings",
         )
 
@@ -436,16 +485,16 @@ def _assert_published_config_matches_expectations(published):
         CODEX: configs[CodingAgent.CODEX],
     }
 
-    for config in agent_configs.values():
-        assert config["smart_routing"]["enabled"] is True
-        assert config.get("tracing", {}).get("enabled", False) is False
-        assert not config.get("smart_defaults") and not config.get("spend_tiers")
-        assert set(config["models"]) == {"model_services"}, (
+    for agent_config in agent_configs.values():
+        assert agent_config["smart_routing"]["enabled"] is True
+        assert agent_config.get("tracing", {}).get("enabled", False) is False
+        assert not agent_config.get("smart_defaults") and not agent_config.get("spend_tiers")
+        assert set(agent_config["models"]) == {"model_services"}, (
             "No MPS or schema source is allowed in this CUJ"
         )
-        offered = config["models"]["model_services"]
+        offered = agent_config["models"]["model_services"]
         assert len(set(offered)) >= 2
-        assert config["default_models"]["default_model"] in offered
+        assert agent_config["default_models"]["default_model"] in offered
 
     return agent_configs
 
@@ -457,10 +506,10 @@ def run_smart_routing_journeys(cuj) -> SmartRoutingSessionResults:
     agent_configs = _assert_published_config_matches_expectations(published)
 
     supported, defaults, overrides = {}, {}, {}
-    for agent, config in agent_configs.items():
-        offered = config["models"]["model_services"]
+    for agent, agent_config in agent_configs.items():
+        offered = agent_config["models"]["model_services"]
         supported[agent] = workspace.model_ids(agent)
-        defaults[agent] = config["default_models"]["default_model"]
+        defaults[agent] = agent_config["default_models"]["default_model"]
         overrides[agent] = next(model for model in offered if model != defaults[agent])
 
     recorder.configure_session(
@@ -801,9 +850,18 @@ class TestCujSmartRouting(BaseCujTest):
 
     @pytest.mark.parametrize(
         "SMART_ROUTER_CONFIG_VERSION, agent",
-        [(version, agent) for version in SMART_ROUTER_CONFIG_VERSIONS for agent in AGENTS]
-        + [(SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, agent) for agent in AGENTS]
-        + [(SUBAGENT_AUTO_SAVINGS_V0, agent) for agent in AGENTS],
+        [
+            (version, agent)
+            for version in dict.fromkeys(
+                (
+                    *SMART_ROUTER_CONFIG_VERSIONS,
+                    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                    SUBAGENT_AUTO_SAVINGS_V0,
+                    config.DEFAULT_ENABLED_VERSION,
+                )
+            )
+            for agent in AGENTS
+        ],
     )
     def test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent(
         self, cuj, agent, SMART_ROUTER_CONFIG_VERSION
@@ -822,14 +880,13 @@ class TestCujSmartRouting(BaseCujTest):
         notices or cards while the child runs or after it completes. For every Claude preset,
         /smart-router logs shows a nonempty session decision list, including when inline
         model details are hidden.
-        Claude's savings presets open /smart-router usage before the first task with
-        an empty state and no inference. After the completed child and parent turns,
-        the pane shows numeric costs, savings and request history. Codex invokes
-        $smart-router usage through its native skill before and after the tasks, returning
-        the empty state and then a priced report that excludes the requesting turn.
-        Its Auto and blinded savings presets show a footer estimate when routing changed a model
-        and omit it when every routed response used the main model. Savings may be zero
-        or negative. The agent exits cleanly after closing its panes.
+        For the default preset, Claude opens /smart-router usage before the first task
+        with an empty state and no inference. Codex invokes $smart-router usage before
+        the tasks and checks its empty report. After both tasks, each agent shows numeric
+        costs, savings and request history; the Codex report excludes its requesting turn.
+        The Codex footer shows an estimate when routing changed a model and omits it when
+        every routed response used the main model. Savings may be zero or negative.
+        The agent exits cleanly after closing its panes.
         """
         with smart_router_preset(cuj, SMART_ROUTER_CONFIG_VERSION) as (
             session,
@@ -841,6 +898,18 @@ class TestCujSmartRouting(BaseCujTest):
             subagent_routed = flags.subagent_routed
             first_prompt_routed = flags.first_prompt_routed
             orchestrator_enabled = flags.orchestrator_enabled
+            preset_env = resolve_environment(
+                {"SMART_ROUTER_CONFIG_VERSION": SMART_ROUTER_CONFIG_VERSION}, agent=agent
+            )
+            per_prompt_routed = config.prompt_route_selected(
+                agent, SMART_ROUTER_CONFIG_VERSION, preset_env
+            )
+            check_usage = SMART_ROUTER_CONFIG_VERSION == config.DEFAULT_ENABLED_VERSION
+            if check_usage:
+                assert subagent_routed, "The default preset must enable routing for usage checks"
+                assert not (agent == CODEX and first_prompt_routed), (
+                    "The default now routes the first prompt; startup usage would consume it"
+                )
             supported = workspace.model_ids(agent)
             evidence = SessionEvidence(session.home, agent)
             existing_sessions = set(agent_sessions(session, agent))
@@ -858,7 +927,7 @@ class TestCujSmartRouting(BaseCujTest):
             )
             with Terminal(session, f"{SMART_ROUTER_CONFIG_VERSION}-{agent}", launch) as tui:
                 tui.boot(timeout=150)
-                if agent == CLAUDE and flags.savings_enabled:
+                if agent == CLAUDE and check_usage:
                     usage_checkpoint = recorder.checkpoint()
                     tui.submit("/smart-router usage")
                     tui.wait_for(
@@ -890,7 +959,7 @@ class TestCujSmartRouting(BaseCujTest):
                         request.path == INFERENCE_PATHS[CLAUDE]
                         for request in recorder.requests_after(usage_checkpoint)
                     ), "The local usage command must not make a model request"
-                elif agent == CODEX and flags.savings_enabled:
+                elif agent == CODEX and check_usage:
                     usage_records = {
                         path: len(records)
                         for path, records in agent_sessions(session, agent).items()
@@ -924,11 +993,25 @@ class TestCujSmartRouting(BaseCujTest):
                             "screen": tui.visible,
                         },
                     )
+                    startup_routes = recorded_routes(recorder, recorder.requests_after(checkpoint))
+                    if startup_routes:
+                        assert_prompt_routes(startup_routes, "$smart-router usage")
+                if check_usage:
+                    checkpoint = recorder.checkpoint()
                 tui.submit(task.prompt)
                 tui.task(evidence, task)
                 requests = recorder.requests_after(checkpoint)
                 routes = [request for request in requests if request.path == ROUTING_PATH]
-                assert len(routes) == int(first_prompt_routed), (agent, routes)
+                if per_prompt_routed and not first_prompt_routed:
+                    assert all(
+                        task.prompt in request.payload.get("task", {}).get("prompt", "")
+                        for request in routes
+                    ), (agent, routes)
+                    # Codex can lack a priced root; Claude must route the prompt.
+                    if agent == CLAUDE or routes:
+                        assert_prompt_routes(recorded_routes(recorder, requests), task.prompt)
+                else:
+                    assert len(routes) == int(first_prompt_routed), (agent, routes)
                 expected_model = configs[agent]["default_models"]["default_model"]
                 if first_prompt_routed:
                     assert routes[0].payload["task"]["prompt"] == task.prompt
@@ -982,9 +1065,19 @@ class TestCujSmartRouting(BaseCujTest):
                         assert routes[0].payload["route_selector"]["router_name"] == launch_recipe
                 else:
                     assert "smart_router_recipe_name" not in launch_metadata
-                assert (ORCHESTRATOR_CONTEXT.encode() in inference.body) == orchestrator_enabled, (
-                    agent
-                )
+                if orchestrator_enabled and per_prompt_routed and not first_prompt_routed:
+                    assert any(
+                        marker.encode() in inference.body
+                        for marker in (
+                            ORCHESTRATOR_CONTEXT,
+                            orchestrator.COMPACT_WORKFLOW.splitlines()[0],
+                            orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE,
+                        )
+                    ), agent
+                else:
+                    assert (ORCHESTRATOR_CONTEXT.encode() in inference.body) == (
+                        orchestrator_enabled
+                    ), agent
                 assert not any(
                     is_child_session(agent, path, records)
                     for path, records in agent_sessions(session, agent).items()
@@ -1104,7 +1197,7 @@ class TestCujSmartRouting(BaseCujTest):
                         lambda screen: not re.search(routed_count, screen),
                         "the prompt after closing Smart Router logs",
                     )
-                if flags.savings_enabled:
+                if check_usage:
                     baseline = canonical_model(configs[agent]["default_models"]["default_model"])
                     # Routing can keep the main model. The matched native child turns above
                     # establish what actually ran; the prompt cannot guarantee a saving.
@@ -1296,6 +1389,145 @@ class TestCujSmartRouting(BaseCujTest):
                 assert not any("isn't supported" in line for line in tui.screen.display)
                 tui.exit_normally()
             _assert_single_supported_validation(recorder, checkpoint, agent)
+
+    def test_claude_agent_view_session_toggle_does_not_disable_sibling(self, cuj):
+        """Agent view launches with the routing options; routing off in one session spares its sibling.
+
+        Runs under the default Smart Router configuration, as a user gets it with no preset.
+        """
+        with smart_router_preset(cuj) as (session, _, recorder, _):
+            recorder.prepare_launch()
+            jobs = Path(session.env["CLAUDE_CONFIG_DIR"]) / "jobs"
+            decisions_path = session.home / ".ucode" / "claude-smart-routing-decisions.jsonl"
+            seed, off_task, routed_task = (FileTask(session) for _ in range(3))
+            seed.prompt += " Do not delegate."
+            with (
+                ExitStack() as cleanup,
+                Terminal(session, "agent-view-isolation", [CLAUDE, "agents"]) as view,
+            ):
+                view.boot(timeout=150)
+                argv = _claude_agents_argv(session)
+                subcommand = argv.index("agents")
+                assert subcommand < argv.index("--settings") < len(argv) - 1
+                assert subcommand < argv.index("--plugin-dir") < len(argv) - 1
+                settings_path = Path(argv[argv.index("--settings") + 1])
+                settings = json.loads(settings_path.read_text())
+                assert settings["env"][ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
+                assert Path(argv[argv.index("--plugin-dir") + 1]).is_dir()
+                launch_controls = Path(settings["env"][SESSION_ENV_VAR])
+                assert launch_controls.parent == settings_path.parent
+                before = set(jobs.glob("*/state.json"))
+
+                def stop_dispatched_jobs():
+                    for state in set(jobs.glob("*/state.json")) - before:
+                        session.run("stop", state.parent.name, binary=session.which("claude"))
+
+                cleanup.callback(stop_dispatched_jobs)
+                view.submit(seed.prompt)
+                assert poll(
+                    lambda: _answered_claude_session(session, seed.prompt, seed.value),
+                    timeout=240,
+                    interval=2,
+                )
+                assert poll(
+                    lambda: len(set(jobs.glob("*/state.json")) - before) == 1,
+                    timeout=60,
+                    interval=2,
+                )
+                [job_a] = set(jobs.glob("*/state.json")) - before
+                session_a = _answered_claude_session(session, seed.prompt, seed.value)
+
+                with AgentTerminal(
+                    session,
+                    CLAUDE,
+                    [str(session.which("claude")), "attach", job_a.parent.name],
+                    "agent-view-session-a",
+                ) as attached:
+                    attached.boot(timeout=150)
+                    attached.submit("/smart-router off")
+                    attached.wait_for(
+                        lambda screen: "Smart Router is off" in screen,
+                        "session A routing off",
+                        timeout=120,
+                    )
+                    defaults = json.loads(launch_controls.read_text())
+                    own = json.loads(
+                        (launch_controls.parent / "sessions" / f"{session_a}.json").read_text()
+                    )
+                    assert (
+                        defaults.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) != "0"
+                        and own[ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "0"
+                    )
+
+                    before_b = set(jobs.glob("*/state.json"))
+                    checkpoint = recorder.checkpoint()
+                    decision_count = len(read_jsonl(decisions_path))
+                    view.submit(routed_task.delegate_prompt)
+                    assert poll(
+                        lambda: (
+                            _answered_claude_session(
+                                session, routed_task.delegate_prompt, routed_task.value
+                            )
+                            and routed_task.completed(session, CLAUDE, child=True)
+                        ),
+                        timeout=240,
+                        interval=5,
+                    )
+                    assert poll(
+                        lambda: len(set(jobs.glob("*/state.json")) - before_b) == 1,
+                        timeout=60,
+                        interval=2,
+                    )
+                    session_b = _answered_claude_session(
+                        session, routed_task.delegate_prompt, routed_task.value
+                    )
+                    assert session_b != session_a
+                    assert _completed_claude_child(session, session_b, routed_task)
+                    decisions = [
+                        row
+                        for row in read_jsonl(decisions_path)[decision_count:]
+                        if row.get("session_id") == session_b
+                    ]
+                    routes = recorded_routes(recorder, recorder.requests_after(checkpoint))
+                    assert decisions, "Session B recorded no subagent routing decision"
+                    for decision in decisions:
+                        matched = [
+                            response
+                            for request, response in routes
+                            if request.payload.get("task", {}).get("prompt")
+                            == decision["task_name"]
+                        ]
+                        assert matched, decision
+                        for response in matched:
+                            assert response.status_code == 200, response
+                            assert response.payload["route_selection"], response.payload
+
+                    checkpoint = recorder.checkpoint()
+                    decision_count = len(read_jsonl(decisions_path))
+                    attached.submit(off_task.delegate_prompt)
+                    assert poll(
+                        lambda: (
+                            _answered_claude_session(
+                                session, off_task.delegate_prompt, off_task.value
+                            )
+                            and off_task.completed(session, CLAUDE, child=True)
+                        ),
+                        timeout=240,
+                        interval=5,
+                    )
+                    assert (
+                        _answered_claude_session(session, off_task.delegate_prompt, off_task.value)
+                        == session_a
+                    )
+                    assert _completed_claude_child(session, session_a, off_task)
+                    assert not [
+                        row
+                        for row in read_jsonl(decisions_path)[decision_count:]
+                        if row.get("session_id") == session_a
+                    ]
+                    requests = recorder.requests_after(checkpoint)
+                    assert any(request.path == INFERENCE_PATHS[CLAUDE] for request in requests)
+                    assert not any(request.path == ROUTING_PATH for request in requests)
 
     @pytest.mark.parametrize(
         ("agent", "requested_model"),
