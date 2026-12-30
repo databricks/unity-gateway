@@ -1992,47 +1992,49 @@ class TestProxyHeaders:
         assert copilot.proxy_headers(admin, user_agent=False)["User-Agent"] == "admin-agent"
 
 
-class TestSessionProxyHeaders:
-    def test_without_ug_headers_only_ugs_headers_and_the_session_id(self, monkeypatch):
-        monkeypatch.setattr(copilot, "agent_version", lambda binary: "1")
+class TestWithLaunchHeaders:
+    @staticmethod
+    def _subagent(request_headers, body):
+        return {"thread-id": "sub"} if request_headers.get("x-kind") == "sub" else {}
+
+    def test_without_ug_headers_only_the_wrapped_headers(self, monkeypatch):
         monkeypatch.delenv("UG_HEADERS", raising=False)
 
-        headers = copilot.session_proxy_headers({}, "sid")
+        headers = copilot.with_launch_headers(("session-id",), self._subagent)
 
-        assert headers == copilot.with_session_id(copilot.proxy_headers({}), "sid")
+        assert headers({"x-kind": "sub"}, None) == {"thread-id": "sub"}
+        assert headers({}, None) == {}
 
-    def test_adds_ug_headers(self, monkeypatch):
-        monkeypatch.setattr(copilot, "agent_version", lambda binary: "1")
+    def test_adds_ug_headers_to_every_request(self, monkeypatch):
         monkeypatch.setenv(
             "UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a\nX-Team: eng"
         )
 
-        headers = copilot.session_proxy_headers({}, "sid")
+        headers = copilot.with_launch_headers(("session-id",), self._subagent)
 
-        assert headers["x-databricks-traffic-id"] == "testenv://liteswap/a"
-        assert headers["X-Team"] == "eng"
-        assert headers["session-id"] == "sid"
+        launch = {"x-databricks-traffic-id": "testenv://liteswap/a", "X-Team": "eng"}
+        assert headers({}, None) == launch
+        assert headers({"x-kind": "sub"}, None) == {**launch, "thread-id": "sub"}
 
-    def test_a_header_ug_or_the_admin_sends_or_reserves_keeps_its_value(self, monkeypatch):
-        monkeypatch.setattr(copilot, "agent_version", lambda binary: "1")
+    def test_a_header_already_sent_or_reserved_keeps_its_value(self, monkeypatch):
         monkeypatch.setenv(
             "UG_HEADERS",
             "\n".join(
                 (
                     "x-team: launch",
-                    "Session-Id: launch",
-                    "X-Databricks-Use-Coding-Agent-Mode: false",
+                    "Anthropic-Beta: launch",
+                    "Thread-Id: launch",
                     "Authorization: Bearer launch",
                     "Databricks-Model-Provider-Service: main.default.other",
+                    "X-New: 1",
                 )
             ),
         )
-        state = {"copilot_http_headers": {"X-Team": "data"}}
 
-        headers = copilot.session_proxy_headers(state, "sid")
+        headers = copilot.with_launch_headers(("session-id", "X-Team"), self._subagent)
 
-        assert headers == copilot.with_session_id(copilot.proxy_headers(state), "sid")
-        assert "launch" not in headers.values()
+        sent = headers({"x-kind": "sub", "anthropic-beta": "copilot"}, None)
+        assert sent == {"X-New": "1", "thread-id": "sub"}
 
 
 class TestTokenProvider:
@@ -2257,7 +2259,10 @@ class TestLaunch:
         with pytest.raises(SystemExit):
             copilot.launch(dict(STATE), [], options=copilot.LaunchOptions())
 
-        assert proxy["added_headers"]["x-databricks-traffic-id"] == "testenv://liteswap/a"
+        assert "x-databricks-traffic-id" not in proxy["added_headers"]
+        assert proxy["request_headers_adder"]({}, None) == {
+            "x-databricks-traffic-id": "testenv://liteswap/a"
+        }
         assert "testenv://liteswap/a" not in json.dumps(seen["registry"])
 
     def test_starts_on_the_requested_launch_model(self, tmp_path, monkeypatch):
