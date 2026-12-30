@@ -4483,6 +4483,9 @@ def claude_router_hook_cmd(
         return
     # The payload names the session whose controls decide whether this hook routes.
     adopt_hook_session(payload)
+    if event == ROUTE_SUBAGENT_MOD_EVENT and host:
+        # Claim the call before reading controls or waiting for the router.
+        smart_routing_v2.note_mod_attempt(payload)
     environment = effective_environment(agent=AGENT_CLAUDE)
     # The toggle validates while the session controls still keep routing off.
     if event != ROUTE_VALIDATION_MOD_EVENT and not smart_routing_v2.smart_routing_enabled(
