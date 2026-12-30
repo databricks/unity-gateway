@@ -91,6 +91,16 @@ TOOL_TASK = (
     "to the `record_result` tool as `word`, with `note` set to null."
 )
 TOOLS_UNUSED = "The agent fixed calc.py but made no valid get_word and record_result calls."
+# `multi_turn` walks a chain of clues the test server hands out one call at a time. Each clue is
+# known only from the last call's result, so the agent sends a request per hop, each with the
+# earlier tool calls and results in its history, and one more for the answer.
+MULTI_TURN = "multi_turn"
+CLUE_HOPS = 3
+MULTI_TURN_TASK = (
+    "Call the `next_clue` tool with the clue `{clue}`. It returns either the next clue or the "
+    "token. Call `next_clue` again with each clue it returns, one call at a time, until it returns "
+    "the token. Then reply with only the token."
+)
 # The opt-in `deferred_tool` check: an agent that loads some tools only on request, through tool
 # search, must find one and use it. Claude Code defers NotebookEdit.
 DEFERRED_TOOL = "deferred_tool"
@@ -837,10 +847,10 @@ def run_command(
     return code, texts[0], texts[1]
 
 
-def answered(output: str, rules: list[dict]) -> bool:
-    """Whether the agent's final message, not an earlier one or an error, names the city."""
+def answered(output: str, rules: list[dict], answer: str = "canberra") -> bool:
+    """Whether the agent's final message, not an earlier one or an error, gives the answer."""
     messages = read_events(output, rules)
-    return bool(messages) and "canberra" in messages[-1].lower()
+    return bool(messages) and answer.lower() in messages[-1].lower()
 
 
 def fixed(work: Path) -> bool:
@@ -1239,6 +1249,7 @@ class Runner:
             "tries": {
                 "prompt": [],
                 "tool_call": [],
+                MULTI_TURN: [],
                 **({DEFERRED_TOOL: []} if self.deferred_tool else {}),
             },
             "reported_models": [],
@@ -1264,6 +1275,8 @@ class Runner:
             # `right_model` stays unverified here; the reason says so. A later check that fails
             # makes the pair `PARTIAL`; otherwise one that couldn't be tested leaves it `NOT RUN`.
             later = [row["checks"]["tool_call"]]
+            if self.spec.get("tool_server"):
+                later.append(row["checks"][MULTI_TURN])
             if self.deferred_tool:
                 later.append(row["checks"][DEFERRED_TOOL])
             if "FAIL" in later:
@@ -1338,10 +1351,13 @@ class Runner:
             return
         task = TOOL_TASK if self.spec.get("tool_server") else TASK
         problems = [self._check("tool_call", task, model, row)]
-        if not self.spec.get("tool_server"):
+        if self.spec.get("tool_server"):
+            problems.append(self._check(MULTI_TURN, MULTI_TURN_TASK, model, row))
+        else:
             problems.append(
                 f"tool_call sent no MCP tools: ug can't add an MCP server to {self.harness}."
             )
+            problems.append(f"{MULTI_TURN}: not tested, it needs the test MCP server.")
         if self.deferred_tool:
             problems.append(self._check(DEFERRED_TOOL, DEFERRED_TASK, model, row))
         unverified = "right_model is unverified: CI has no gateway usage records."
@@ -1432,12 +1448,14 @@ class Runner:
             if check == DEFERRED_TOOL:
                 (work / "notebook.ipynb").write_text(NOTEBOOK, encoding="utf-8")
             server = None
-            if check == "tool_call" and self.spec.get("tool_server"):
-                # Outside the work folder, so the agent's edits there can't reach the log.
-                server = (f"word-{uuid.uuid4().hex[:8]}", root / "tool-calls.jsonl")
+            if check in ("tool_call", MULTI_TURN) and self.spec.get("tool_server"):
+                server = TestServer.new(root / "tool-calls.jsonl")
+                prompt = prompt.replace("{clue}", server.clues[0])
             code, output, kind = self._launch(check, prompt, model, row, home, work, server)
-            used = used_test_tools(*server) if server else None
-            calc_fixed = bool(server) and kind == "wrong result" and fixed(work)
+            calls = server and check == "tool_call"
+            used = used_test_tools(server.word, server.log) if server and calls else None
+            calc_fixed = bool(calls) and kind == "wrong result" and fixed(work)
+            hops = clue_hops(server.log) if server and check == MULTI_TURN else None
             names = {*row["reported_models"], *self.reported_models(home)}
             row["reported_models"] = sorted(names)
             searched = check == DEFERRED_TOOL and used_tool_search(home)
@@ -1450,6 +1468,7 @@ class Runner:
             "exit_code": code,
             **({"tool_search": searched} if check == DEFERRED_TOOL else {}),
             **({"test_tools": used} if used else {}),
+            **({"clue_hops": hops} if hops is not None else {}),
         }
         if kind:
             if kind in {*UNTESTED, NOT_OFFERED}:
@@ -1464,12 +1483,18 @@ class Runner:
             attempt["error"] = cleaned[:900] if refused else cleaned[-900:]
             if calc_fixed and used and not all(used.values()):
                 attempt["error"] = TOOLS_UNUSED
+            if hops is not None and kind == "wrong result":
+                attempt["error"] = (
+                    f"The agent passed {hops} of the {CLUE_HOPS} clues to next_clue."
+                    if hops < CLUE_HOPS
+                    else "The agent passed every clue to next_clue, but its final message didn't "
+                    "give the token."
+                )
         return attempt
 
-    def add_tool_server(self, home: Path, case_id: str, work: Path, word: str, log: Path) -> str:
+    def add_tool_server(self, home: Path, case_id: str, work: Path, server: TestServer) -> str:
         """Add the test MCP server to the agent's config as ug writes it; return what went wrong."""
-        serve = [sys.executable, "-I", str(TOOL_SERVER), "serve", "--word", word, "--log", str(log)]
-        argv = [sys.executable, str(TOOL_SERVER), "register", self.harness, "--", *serve]
+        argv = [sys.executable, str(TOOL_SERVER), "register", self.harness, "--", *server.argv()]
         code, out, err = run_command(argv, self.environment(home, case_id, "setup"), work, 120)
         return self.clean(f"Couldn't add the test MCP server: {err or out}")[-900:] if code else ""
 
@@ -1481,7 +1506,7 @@ class Runner:
         row: dict,
         home: Path,
         work: Path,
-        server: tuple[str, Path] | None = None,
+        server: TestServer | None = None,
     ) -> tuple[int, str, str]:
         setup = ["ug", "configure", "--agents", self.harness, "--workspace", self.gateway.workspace]
         setup += ["--skip-validate", "--skip-upgrade", "--disable-databricks-ai-tools"]
@@ -1495,7 +1520,7 @@ class Runner:
                 kind = managed
             elif kind in ("wrong result", "rejection"):
                 kind = "install"
-        elif server and (problem := self.add_tool_server(home, row["case_id"], work, *server)):
+        elif server and (problem := self.add_tool_server(home, row["case_id"], work, server)):
             return 1, problem, "install"
         else:
             service = row.get("provider_service")
@@ -1521,13 +1546,22 @@ class Runner:
                 # A model the admin left out is refused in the same words as one ug can't run.
                 return code, err, MANAGED if self.managed_excludes(model) else NOT_OFFERED
             failed = code or int(ended_in_error(out, self.spec))
+
+            def walked_clues(server: TestServer | None, out: str) -> bool:
+                """Every clue passed on, a call each, and the token in the final message."""
+                if server is None or clue_hops(server.log) < CLUE_HOPS:
+                    return False
+                return answered(out, self.spec["answers"], server.token)
+
             if check == BLOCKED_CHECK:
                 kind = blocked_kind(code, out, err, self.spec)
             else:
                 judges = {
                     "tool_call": lambda: (
-                        fixed(work) and (not server or all(used_test_tools(*server).values()))
+                        fixed(work)
+                        and (not server or all(used_test_tools(server.word, server.log).values()))
                     ),
+                    MULTI_TURN: lambda: walked_clues(server, out),
                     DEFERRED_TOOL: lambda: notebook_edited(work),
                 }
                 judge = judges.get(check, lambda: answered(out, self.spec["answers"]))
@@ -1542,9 +1576,35 @@ class Runner:
         return code, output, kind
 
 
-def used_test_tools(word: str, log: Path) -> dict[str, bool]:
-    """Whether the test server logged a valid get_word call, and a valid record_result call with the
-    word get_word returns. The agent's final text proves neither."""
+@dataclass(frozen=True)
+class TestServer:
+    """One launch's test MCP server: the word get_word hands out, the clue chain next_clue hands
+    out (its last entry is the token), and the log of calls. The log sits outside the work folder,
+    so the agent's edits there can't reach it."""
+
+    word: str
+    clues: tuple[str, ...]
+    log: Path
+
+    @classmethod
+    def new(cls, log: Path) -> TestServer:
+        def fresh(prefix: str) -> str:
+            return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+        clues = tuple(fresh("clue") for _ in range(CLUE_HOPS)) + (fresh("token"),)
+        return cls(fresh("word"), clues, log)
+
+    @property
+    def token(self) -> str:
+        return self.clues[-1]
+
+    def argv(self) -> list[str]:
+        serve = [sys.executable, "-I", str(TOOL_SERVER), "serve", "--word", self.word]
+        return [*serve, "--log", str(self.log), "--clues", ",".join(self.clues)]
+
+
+def logged_calls(log: Path) -> list[dict]:
+    """The test server's logged calls whose arguments fit the tool's schema."""
     calls = []
     if log.exists():
         for line in log.read_text(encoding="utf-8").splitlines():
@@ -1554,6 +1614,19 @@ def used_test_tools(word: str, log: Path) -> dict[str, bool]:
                 continue
             if isinstance(call, dict) and call.get("valid"):
                 calls.append(call)
+    return calls
+
+
+def clue_hops(log: Path) -> int:
+    """How many of the chain's clues the agent passed to next_clue, each a call of its own."""
+    hops = {call.get("hop") for call in logged_calls(log) if call.get("tool") == "next_clue"}
+    return len(hops & set(range(CLUE_HOPS)))
+
+
+def used_test_tools(word: str, log: Path) -> dict[str, bool]:
+    """Whether the test server logged a valid get_word call, and a valid record_result call with the
+    word get_word returns. The agent's final text proves neither."""
+    calls = logged_calls(log)
     return {
         "get_word": any(call.get("tool") == "get_word" for call in calls),
         "record_result": any(
@@ -1650,7 +1723,8 @@ def summary(rows: list[dict]) -> str:
         for check, title in ((BLOCKED_CHECK, "Blocked prompt"), (DEFERRED_TOOL, "Deferred tool"))
         if any(check in row["checks"] for row in rows)
     ]
-    head = ["Model", "Status", "Prompt", "Tool call", *(title for _, title in extras), "Reason"]
+    head = ["Model", "Status", "Prompt", "Tool call", "Multi-turn"]
+    head += [*(title for _, title in extras), "Reason"]
     lines = [f"| {' | '.join(head)} |", "|" + "---|" * len(head)]
     for row in rows:
         checks = row["checks"]
@@ -1659,6 +1733,7 @@ def summary(rows: list[dict]) -> str:
             row["status"],
             checks["prompt"],
             checks["tool_call"],
+            checks.get(MULTI_TURN, "NOT RUN"),
             *(checks.get(check, "NOT RUN") for check, _ in extras),
             row["reason"],
         ]

@@ -1,9 +1,12 @@
-"""A stdio MCP server whose tools the `tool_call` check has the agent use, and its registration.
+"""A stdio MCP server whose tools the `tool_call` and `multi_turn` checks have the agent use, and
+its registration.
 
-Its tools have schema shapes that gateways have refused when translating a request: a tool with
-no arguments, and an optional argument written as ``anyOf`` string or null. The server logs each
-call, with whether its arguments fit the schema, so the runner judges the calls themselves and not
-the agent's final text.
+For `tool_call`, its tools have schema shapes that gateways have refused when translating a
+request: a tool with no arguments, and an optional argument written as ``anyOf`` string or null.
+For `multi_turn`, `next_clue` hands out a chain of clues one call at a time, so the agent has to
+send request after request with the earlier tool calls and results in its history. The server logs
+each call, with whether it fits the schema, so the runner judges the calls themselves and not the
+agent's final text.
 
 `serve` uses only the standard library. `register` adds the server to an agent's own MCP config
 through ug's writer for that agent, so it needs ucode.
@@ -16,10 +19,12 @@ import importlib
 import json
 import sys
 from pathlib import Path
+from typing import cast
 
 NAME = "model_test"
 WORD_TOOL = "get_word"
 RECORD_TOOL = "record_result"
+CLUE_TOOL = "next_clue"
 PROTOCOL_VERSION = "2025-06-18"
 READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
 TOOLS = [
@@ -47,6 +52,17 @@ TOOLS = [
         },
         "annotations": READ_ONLY,
     },
+    {
+        "name": CLUE_TOOL,
+        "description": "Given a clue, return the next clue, or the token after the last clue.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"clue": {"type": "string", "description": "The clue you have."}},
+            "required": ["clue"],
+            "additionalProperties": False,
+        },
+        "annotations": READ_ONLY,
+    },
 ]
 
 
@@ -57,6 +73,10 @@ def arguments_problem(tool: str, arguments: object) -> str:
         return "" if arguments in (None, {}) else "get_word takes no arguments."
     if not isinstance(arguments, dict):
         return "The arguments must be an object."
+    if tool == CLUE_TOOL:
+        if extra := sorted(set(arguments) - {"clue"}):
+            return f"Unknown arguments: {', '.join(extra)}."
+        return "" if isinstance(arguments.get("clue"), str) else "`clue` must be a string."
     if extra := sorted(set(arguments) - {"word", "note"}):
         return f"Unknown arguments: {', '.join(extra)}."
     if not isinstance(arguments.get("word"), str):
@@ -66,23 +86,35 @@ def arguments_problem(tool: str, arguments: object) -> str:
     return ""
 
 
-def call(params: dict, word: str, log: Path) -> dict:
+def call(params: dict, word: str, log: Path, clues: tuple[str, ...] = ()) -> dict:
+    """Answer one tool call and log it. ``clues`` ends with the token the last clue leads to."""
     tool = params.get("name")
     arguments = params.get("arguments")
-    if tool not in (WORD_TOOL, RECORD_TOOL):
+    if tool not in (WORD_TOOL, RECORD_TOOL, CLUE_TOOL):
         problem = f"Unknown tool: {tool}."
     else:
         problem = arguments_problem(tool, arguments)
+    hop = None
+    if tool == CLUE_TOOL and not problem:
+        # Only the clue handed out last leads on, so the chain can't be walked out of order.
+        clue = cast("dict", arguments)["clue"].strip()
+        hop = clues.index(clue) if clue in clues[:-1] else None
+        problem = "" if hop is not None else "That isn't a clue this tool handed out."
     with log.open("a", encoding="utf-8") as file:
         entry = {"tool": tool, "arguments": arguments, "valid": not problem}
-        file.write(json.dumps(entry) + "\n")
+        file.write(json.dumps(entry | ({"hop": hop} if tool == CLUE_TOOL else {})) + "\n")
     if problem:
         return {"content": [{"type": "text", "text": problem}], "isError": True}
-    text = word if tool == WORD_TOOL else "Recorded."
+    if tool == CLUE_TOOL:
+        following = clues[cast("int", hop) + 1]
+        last = hop == len(clues) - 2
+        text = f"The token is {following}." if last else f"The next clue is {following}."
+    else:
+        text = word if tool == WORD_TOOL else "Recorded."
     return {"content": [{"type": "text", "text": text}], "isError": False}
 
 
-def reply(message: dict, word: str, log: Path) -> dict | None:
+def reply(message: dict, word: str, log: Path, clues: tuple[str, ...] = ()) -> dict | None:
     """The JSON-RPC response to one message, or None for a notification."""
     if "id" not in message:
         return None
@@ -96,7 +128,7 @@ def reply(message: dict, word: str, log: Path) -> dict | None:
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call":
-        result = call(params, word, log)
+        result = call(params, word, log, clues)
     elif method == "ping":
         result = {}
     else:
@@ -105,13 +137,13 @@ def reply(message: dict, word: str, log: Path) -> dict | None:
     return {"jsonrpc": "2.0", "id": message["id"], "result": result}
 
 
-def serve(word: str, log: Path) -> None:
+def serve(word: str, log: Path, clues: tuple[str, ...] = ()) -> None:
     for line in sys.stdin:
         try:
             message = json.loads(line)
         except ValueError:
             continue
-        if isinstance(message, dict) and (response := reply(message, word, log)):
+        if isinstance(message, dict) and (response := reply(message, word, log, clues)):
             sys.stdout.write(json.dumps(response) + "\n")
             sys.stdout.flush()
 
@@ -136,12 +168,13 @@ def main() -> None:
     serving = commands.add_parser("serve")
     serving.add_argument("--word", required=True)
     serving.add_argument("--log", type=Path, required=True)
+    serving.add_argument("--clues", default="", help="comma-separated; the last is the token")
     adding = commands.add_parser("register")
     adding.add_argument("harness")
     adding.add_argument("server", nargs=argparse.REMAINDER)
     options = parser.parse_args()
     if options.command == "serve":
-        serve(options.word, options.log)
+        serve(options.word, options.log, tuple(filter(None, options.clues.split(","))))
     else:
         server = options.server[1:] if options.server[:1] == ["--"] else options.server
         register(options.harness, server)
