@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -14,6 +15,16 @@ import pytest
 
 from ucode import launcher
 from ucode.constants import CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL
+
+# Child code that waits for the ready file named by its last argument, and exits 9 if the
+# test never writes it.
+WAIT_FOR_READY_FILE = (
+    "deadline = time.monotonic() + 10\n"
+    "while not pathlib.Path(sys.argv[-1]).exists():\n"
+    "    if time.monotonic() > deadline:\n"
+    "        sys.exit(9)\n"
+    "    time.sleep(0.01)\n"
+)
 
 
 class TestExecOrSpawn:
@@ -646,16 +657,19 @@ class TestSpawnAndWait:
         ids=["terminal-ctrl-c", "sigint-to-ug-alone", "own-pty-session"],
     )
     def test_an_interrupt_reaches_the_child_once(
-        self, monkeypatch, from_terminal, own_session, resent
+        self, monkeypatch, tmp_path, from_terminal, own_session, resent
     ):
         # The child stands in for whoever interrupts ug and counts what ug sends on; a
         # terminal's Ctrl+C would have reached a child in ug's group directly.
         monkeypatch.setattr(launcher, "interrupt_from_terminal", lambda: from_terminal)
-        # It stops as soon as the expected signal arrives, or waits a while to see none does.
+        # It interrupts ug only once ug passes interrupts on, then stops as soon as the
+        # expected signal arrives, or waits a while to see none does.
+        ready = tmp_path / "ready"
         child = (
-            "import os, signal, sys, time\n"
+            "import os, pathlib, signal, sys, time\n"
             "received = []\n"
             "signal.signal(signal.SIGINT, lambda *_: received.append(1))\n"
+            f"{WAIT_FOR_READY_FILE}"
             "os.kill(int(sys.argv[1]), signal.SIGINT)\n"
             f"deadline = time.monotonic() + {5 if resent else 0.5}\n"
             f"while time.monotonic() < deadline and len(received) < {resent or 2}:\n"
@@ -665,10 +679,12 @@ class TestSpawnAndWait:
         )
         before = signal.getsignal(signal.SIGINT)
         proc = subprocess.Popen(
-            [sys.executable, "-c", child, str(os.getpid())], start_new_session=own_session
+            [sys.executable, "-c", child, str(os.getpid()), str(ready)],
+            start_new_session=own_session,
         )
 
         with launcher.passing_on_interrupts(proc):
+            ready.touch()
             returncode = proc.wait()
 
         assert returncode == resent
@@ -703,13 +719,24 @@ class TestSpawnAndWait:
 
         assert launcher.spawn_and_wait([sys.executable, "-c", child, str(ready)]) == 4
 
-    def test_spawn_and_wait_passes_interrupts_on(self, monkeypatch):
+    def test_spawn_and_wait_passes_interrupts_on(self, monkeypatch, tmp_path):
         monkeypatch.setattr(launcher, "interrupt_from_terminal", lambda: False)
+        ready = tmp_path / "ready"
         child = (
-            "import os, signal, sys, time\n"
+            "import os, pathlib, signal, sys, time\n"
             "signal.signal(signal.SIGINT, lambda *_: sys.exit(4))\n"
+            f"{WAIT_FOR_READY_FILE}"
             "os.kill(os.getppid(), signal.SIGINT)\n"
             "time.sleep(20)\n"
         )
+        passing_on_interrupts = launcher.passing_on_interrupts
 
-        assert launcher.spawn_and_wait([sys.executable, "-c", child]) == 4
+        @contextlib.contextmanager
+        def then_ready(proc):
+            with passing_on_interrupts(proc):
+                ready.touch()
+                yield
+
+        monkeypatch.setattr(launcher, "passing_on_interrupts", then_ready)
+
+        assert launcher.spawn_and_wait([sys.executable, "-c", child, str(ready)]) == 4
