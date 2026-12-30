@@ -1697,12 +1697,13 @@ class TestListModelProviderServices:
         )
         names, reason = db_mod.list_tool_provider_services("claude", WS, "token")
         assert reason is None
-        # Anthropic (stored-key + relayed) + the Bedrock service with Claude
-        # targets; the Bedrock service exposing only Titan is hidden (no Claude
-        # models to pin).
+        # Anthropic (stored-key + relayed), the all-targets OpenAI service the gateway translates
+        # Messages for, and the Bedrock service with Claude targets; the Bedrock service exposing
+        # only Titan is hidden (no Claude models to pin).
         assert names == [
             "main.schema1.anthropic-svc",
             "main.schema1.claude-max-svc",
+            "main.schema1.openai-svc",
             "main.schema2.bedrock-svc",
         ]
 
@@ -2042,10 +2043,19 @@ class TestResolveProviderService:
     def test_wrong_type_rejected(self, monkeypatch):
         self._patch(monkeypatch)
         service, error = db_mod.resolve_provider_service(
-            "claude", "main.schema1.openai-svc", WS, "token"
+            "gemini", "main.schema1.openai-svc", WS, "token"
         )
         assert service is None
         assert "can't route to" in error
+
+    def test_openai_with_claude_ok(self, monkeypatch):
+        # The gateway translates Messages for an OpenAI service's catalog-approved models.
+        self._patch(monkeypatch)
+        service, error = db_mod.resolve_provider_service(
+            "claude", "main.schema1.openai-svc", WS, "token"
+        )
+        assert error is None
+        assert service["provider_type"] == "openai"
 
     def test_copilots_supported_list_leaves_out_github_copilot(self):
         error = db_mod._provider_service_unusable_reason(
@@ -2555,6 +2565,23 @@ def test_claude_provider_targets_use_messages_metadata_not_names(provider_type):
     assert db_mod.service_usable_for_tool("claude", service)
 
 
+@pytest.mark.parametrize("provider_type", ["openai", "azure_openai"])
+def test_claude_offers_targets_the_gateway_can_translate_messages_to(provider_type):
+    service = {
+        "name": "main.a.gpt",
+        "provider_type": provider_type,
+        "targets": ["gpt-5.4", "gpt-5-nano", "text-embedding-3-small", "undeclared"],
+        "target_api_types": {
+            "gpt-5.4": ("openai/v1/responses",),
+            "gpt-5-nano": ("openai/v1/chat/completions",),
+            "text-embedding-3-small": ("openai/v1/embeddings",),
+        },
+    }
+
+    assert db_mod.provider_targets_for_tool("claude", service) == ["gpt-5.4", "gpt-5-nano"]
+    assert db_mod.service_usable_for_tool("claude", service)
+
+
 @pytest.mark.parametrize(
     "provider_type",
     ["openai", "azure_openai", "microsoft_foundry", "amazon_bedrock", "bedrock_mantle", "custom"],
@@ -2661,8 +2688,8 @@ class TestServiceUsableForTool:
         assert not db_mod.service_usable_for_tool("claude", service)
         assert not db_mod.service_usable_for_tool("copilot", service)
 
-    def test_claude_still_rejects_azure_openai(self):
-        service = {"provider_type": "azure_openai", "allow_all_targets": True}
+    def test_claude_still_rejects_gemini_enterprise(self):
+        service = {"provider_type": "gemini_enterprise", "allow_all_targets": True}
         assert not db_mod.service_usable_for_tool("claude", service)
 
     def test_bedrock_allow_all_targets_usable_without_targets(self):
@@ -7261,8 +7288,9 @@ class TestModelProviderServicesCache:
         claude, _ = db_mod.list_tool_provider_services("claude", WS, "tok")
         codex, _ = db_mod.list_tool_provider_services("codex", WS, "tok")
         assert calls["n"] == 1
-        # Each agent still gets only the services matching its API dialect.
-        assert claude == ["main.j.ant"]
+        # Each agent still gets only the services matching its API dialect, or one the gateway
+        # translates to it.
+        assert claude == ["main.j.ant", "main.j.oai"]
         assert codex == ["main.j.oai"]
 
     def test_use_cache_false_forces_a_fresh_call(self, monkeypatch):

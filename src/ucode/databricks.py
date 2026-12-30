@@ -4026,7 +4026,15 @@ _MULTI_API_PROVIDER_TYPES = (
 GEMINI_ENTERPRISE_PROVIDER_TYPE = "gemini_enterprise"
 # MPS routes preserve each tool's native API; custom providers must expose that same API.
 _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
-    "claude": ("anthropic", "amazon_bedrock", "bedrock_mantle", "microsoft_foundry", "custom"),
+    "claude": (
+        "anthropic",
+        "amazon_bedrock",
+        "bedrock_mantle",
+        "openai",
+        "azure_openai",
+        "microsoft_foundry",
+        "custom",
+    ),
     "codex": (
         "openai",
         "azure_openai",
@@ -4047,6 +4055,10 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
 }
 # Copilot Chat in VS Code can use the same provider types as Copilot CLI.
 _TOOL_PROVIDER_TYPES["vscode"] = _TOOL_PROVIDER_TYPES["copilot"]
+# Provider types whose Responses and Chat Completions models the gateway serves to Claude Code on
+# its Messages route by translating, for the models its model catalog approves. Its Anthropic
+# listing for the service names those models.
+MESSAGES_TRANSLATED_PROVIDER_TYPES: tuple[str, ...] = ("openai", "azure_openai")
 
 # Provider types that expose Bedrock-style model ids (e.g.
 # `us.anthropic.claude-sonnet-4-6`, or region-less `anthropic.claude-*` on
@@ -4659,10 +4671,12 @@ def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
     """Return declared targets compatible with the tool's provider API."""
     targets = service.get("targets") or []
     if tool in ("claude", "codex"):
-        # MPS requests pass through without API translation.
-        api_type = API_ANTHROPIC_MESSAGES if tool == "claude" else API_OPENAI_RESPONSES
+        api_types = {API_ANTHROPIC_MESSAGES} if tool == "claude" else {API_OPENAI_RESPONSES}
+        if tool == "claude" and service.get("provider_type") in MESSAGES_TRANSLATED_PROVIDER_TYPES:
+            # Candidates only: the gateway's Anthropic listing decides which it translates.
+            api_types |= {API_OPENAI_RESPONSES, API_OPENAI_CHAT_COMPLETIONS}
         target_api_types = service.get("target_api_types") or {}
-        return [target for target in targets if api_type in (target_api_types.get(target) or ())]
+        return [target for target in targets if api_types & set(target_api_types.get(target) or ())]
     if tool == "antigravity" and service.get("provider_type") != GEMINI_ENTERPRISE_PROVIDER_TYPE:
         # Outside Gemini Enterprise, Antigravity CLI speaks only Chat Completions. A target that
         # declares no APIs is kept for the model's own check to decide.

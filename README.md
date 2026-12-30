@@ -234,9 +234,9 @@ Pi. To give Pi a value with that shape, put it after `--`: `ug pi -- --provider 
 
 `ug claude --provider <catalog>.<schema>.<name>` and `ug codex --provider ...` also
 accept custom Model Provider Services. The upstream endpoint must natively support
-Anthropic Messages for Claude or OpenAI Responses for Codex; MPS calls do not translate
-between APIs. Declare those APIs on the service's targets. Custom deployment names are
-preserved and can be selected with `--model`.
+Anthropic Messages for Claude or OpenAI Responses for Codex; MPS calls to a custom service do
+not translate between APIs. Declare those APIs on the service's targets. Custom deployment names
+are preserved and can be selected with `--model`.
 
 For every supported provider, Codex accepts only targets declared with OpenAI Responses
 (`openai/v1/responses`). Restricted services with no compatible targets are hidden from
@@ -252,10 +252,12 @@ models for Claude Code's `/model` picker. Discovery defaults to `system.ai` when
 no provider or model location is selected. Use `--provider` or `--model-location`
 to select another model source; managed workspace configs control their own sources.
 `ug claude --provider <catalog>.<schema>.<name>` also supports Claude deployments on
-Microsoft Foundry. For every provider, Claude uses only targets declared with Anthropic Messages
-(`anthropic/v1/messages`); MPS requests do not translate other APIs to Messages. Restricted
-services with no compatible targets are rejected. Deployment names are passed unchanged.
-When no target identifies a Claude family, the first compatible target becomes the default.
+Microsoft Foundry. Claude uses only targets declared with Anthropic Messages
+(`anthropic/v1/messages`), except on OpenAI and Azure OpenAI services: there the gateway translates
+Claude Code's Messages requests to OpenAI Responses or Chat Completions for the models its model
+catalog approves, and Claude uses the targets the gateway lists for the service on its Anthropic
+endpoint. Restricted services with no compatible targets are rejected. Deployment names are passed
+unchanged. When no target identifies a Claude family, the first compatible target becomes the default.
 Use `--model <deployment>` to select another deployment or a model on an allow-all service
 without declared targets.
 Interactive `ug configure` also offers a **Custom Model Location** (`<catalog>.<schema>`) for
