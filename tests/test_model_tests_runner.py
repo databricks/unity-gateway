@@ -2492,9 +2492,20 @@ def test_a_new_harness_takes_providers_through_its_json_file(rule, expected):
     assert runner.external_api(GLM) == expected
 
 
+@pytest.mark.parametrize(
+    ("external", "expected"),
+    [(FLASH, "generate_content"), (GLM, "chat_completions"), (HAIKU, None), (LUNA, None)],
+)
+def test_antigravity_calls_gemini_natively_and_other_providers_on_chat(external, expected):
+    runner = run.Runner.__new__(run.Runner)
+    runner.spec = SPECS["antigravity"]
+
+    assert runner.external_api(external) == expected
+
+
 @pytest.mark.parametrize("harness", run.PROVIDER_HARNESSES)
 def test_workflows_offer_every_listed_provider(harness):
-    assert SPECS[harness]["provider_api"] in {*run.APIS, "listed", "copilot"}
+    assert SPECS[harness]["provider_api"] in {*run.APIS, "listed", "copilot", "antigravity"}
     workflow = (ROOT / f".github/workflows/{harness}-model-compatibility.yml").read_text()
     options = re.search(r"options:\n((?: +- \w+\n)+)", workflow).group(1)
 
