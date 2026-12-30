@@ -87,7 +87,7 @@ from ucode.workspace import workspace_headers
 
 from .args import LaunchOptions, explicit_model_arg_value, with_model_arg
 from .opencode_family import parse_version
-from .provider_models import PI_THINKING_SUFFIX
+from .provider_models import GEMINI, PI_THINKING_SUFFIX
 from .request_tags import request_tags_header_value
 
 if TYPE_CHECKING:
@@ -370,7 +370,7 @@ def _provider_service_selector(provider_models: ProviderModels) -> str:
         provider_models.start,
         {model: model for model in provider_models.messages},
         list(provider_models.responses),
-        [],
+        list(provider_models.gemini),
         list(provider_models.chat),
     )
 
@@ -383,10 +383,15 @@ def _provider_service_overlay(
     return render_overlay(
         _provider_service_selector(provider_models),
         build_pi_api_key(state),
-        {"claude": urls["messages"], "openai": urls["responses"], "chat": urls["chat"]},
+        {
+            "claude": urls["messages"],
+            "openai": urls["responses"],
+            "gemini": urls[GEMINI],
+            "chat": urls["chat"],
+        },
         {model: model for model in provider_models.messages},
         list(provider_models.responses),
-        [],
+        list(provider_models.gemini),
         list(provider_models.chat),
         extra_headers=provider_models.headers,
     )

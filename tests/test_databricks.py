@@ -2666,10 +2666,19 @@ class TestServiceUsableForTool:
         assert db_mod.service_usable_for_tool(tool, service)
 
     @pytest.mark.parametrize("tool", ["copilot", "opencode", "kilo", "pi"])
-    @pytest.mark.parametrize("provider_type", ["gemini_enterprise", "custom"])
-    def test_multi_api_agents_skip_other_provider_types(self, tool, provider_type):
-        service = {"provider_type": provider_type, "targets": [], "allow_all_targets": True}
+    def test_multi_api_agents_skip_custom_providers(self, tool):
+        service = {"provider_type": "custom", "targets": [], "allow_all_targets": True}
         assert not db_mod.service_usable_for_tool(tool, service)
+
+    @pytest.mark.parametrize("tool", ["copilot", "opencode", "kilo"])
+    def test_only_pi_takes_a_vertex_service(self, tool):
+        service = {
+            "provider_type": "gemini_enterprise",
+            "targets": [],
+            "allow_all_targets": True,
+        }
+        assert not db_mod.service_usable_for_tool(tool, service)
+        assert db_mod.service_usable_for_tool("pi", service)
 
     def test_openai_relay_is_codex_only(self):
         service = {
