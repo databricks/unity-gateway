@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -27,7 +28,14 @@ def _bytes_summary(data):
 
 
 def _real_handoff_summary(
-    tmp_path, runtime, exit_code, *, merged=False, closed=False, through_launcher=True
+    tmp_path,
+    runtime,
+    exit_code,
+    *,
+    merged=False,
+    closed=False,
+    through_launcher=True,
+    absent=(),
 ):
     child_runtime = Path(sys.executable)
     if runtime == "gui":
@@ -53,24 +61,40 @@ def _real_handoff_summary(
     parent_receipt = tmp_path / "parent-receipt.json"
     child.write_text(
         textwrap.dedent(f"""\
-        import hashlib, json, os, sys
+        import errno, hashlib, json, os, sys
         from pathlib import Path
         code = int(sys.argv[1])
         receipt = Path(sys.argv[2])
         closed = sys.argv[3] == "closed"
+        absent = tuple(map(int, sys.argv[3].split(":")[1:]))
         if closed:
             receipt.write_text(json.dumps({{"exit_requested": code}}))
             os._exit(code)
         if os.name == "nt":
             import msvcrt
             for fd in (0, 1, 2):
-                msvcrt.setmode(fd, os.O_BINARY)
-        data = sys.stdin.buffer.read()
-        receipt.write_text(json.dumps({{"input_count": len(data), "input_sha256": hashlib.sha256(data).hexdigest(), "eof": True}}))
-        if data != {_HANDOFF_INPUT!r}:
+                if fd not in absent:
+                    msvcrt.setmode(fd, os.O_BINARY)
+        eof = True
+        if 0 in absent:
+            try:
+                data = os.read(0, 1)
+            except OSError as error:
+                if error.errno != errno.EBADF:
+                    raise
+                data = b""
+                eof = False
+        else:
+            data = sys.stdin.buffer.read()
+        receipt.write_text(json.dumps({{"input_count": len(data), "input_sha256": hashlib.sha256(data).hexdigest(), "eof": eof}}))
+        if data != (b"" if 0 in absent else {_HANDOFF_INPUT!r}):
             os._exit(91)
-        os.write(1, {_HANDOFF_STDOUT!r})
-        os.write(2, {_HANDOFF_STDERR!r})
+        for fd, output in ((1, {_HANDOFF_STDOUT!r}), (2, {_HANDOFF_STDERR!r})):
+            try:
+                os.write(fd, output)
+            except OSError as error:
+                if os.name == "nt" or fd not in absent or error.errno != errno.EBADF:
+                    raise
         os._exit(code)
         """)
     )
@@ -82,17 +106,19 @@ def _real_handoff_summary(
         mode, receipt = sys.argv[1:3]
         source_hash = hashlib.sha256(Path(launcher.__file__).read_bytes()).hexdigest()
         count = 0
-        if mode == "closed":
-            for stream in (sys.stdin, sys.stdout, sys.stderr):
+        absent = (0, 1, 2) if mode == "closed" else tuple(map(int, mode.split(":")[1:]))
+        if absent:
+            for fd in absent:
+                stream = (sys.stdin, sys.stdout, sys.stderr)[fd]
                 if stream is not None:
                     stream.close()
-            for fd in (0, 1, 2):
+            for fd in absent:
                 try:
                     os.close(fd)
                 except OSError as error:
                     if error.errno != errno.EBADF:
                         raise
-            for fd in (0, 1, 2):
+            for fd in absent:
                 try:
                     os.fstat(fd)
                 except OSError as error:
@@ -103,16 +129,17 @@ def _real_handoff_summary(
         launcher.exec_or_spawn(sys.argv[3:])
         """)
     )
+    mode = "closed" if closed else ":".join(("streams", *(str(fd) for fd in absent)))
     argv = [
         str(child_runtime if closed else Path(sys.executable)),
         str(parent),
-        "closed" if closed else "streams",
+        mode,
         str(parent_receipt),
         str(child_runtime),
         str(child),
         str(exit_code),
         str(child_receipt),
-        "closed" if closed else "streams",
+        mode,
     ]
     if not through_launcher:
         argv = argv[4:]
@@ -156,10 +183,10 @@ def _real_handoff_summary(
                         summary["cleanup_complete"] = False
     summary["stdout"] = _bytes_summary(output or b"")
     summary["stderr"] = _bytes_summary(error_output or b"")
-    expected_output = b"" if closed else _HANDOFF_STDOUT
-    if merged and not closed:
+    expected_output = b"" if closed or 1 in absent else _HANDOFF_STDOUT
+    if merged and not closed and 2 not in absent:
         expected_output += _HANDOFF_STDERR
-    expected_error = b"" if closed or merged else _HANDOFF_STDERR
+    expected_error = b"" if closed or merged or 2 in absent else _HANDOFF_STDERR
     summary["stdout_exact"] = (output or b"") == expected_output
     summary["stderr_exact"] = (error_output or b"") == expected_error
     for path, target in ((child_receipt, "child_receipt"), (parent_receipt, "parent")):
@@ -285,6 +312,65 @@ def test_real_process_handoff_preserves_status_with_closed_standard_streams(
     }
 
 
+@pytest.mark.flaky(reruns=0)
+@pytest.mark.parametrize("runtime", _HANDOFF_RUNTIMES)
+@pytest.mark.parametrize("exit_code", [0, 7], ids=["exit0", "exit7"])
+@pytest.mark.parametrize(
+    "absent",
+    [(0,), (1,), (2,), (0, 1), (0, 2), (1, 2)],
+    ids=["stdin", "stdout", "stderr", "stdin-stdout", "stdin-stderr", "stdout-stderr"],
+)
+def test_real_process_handoff_preserves_available_standard_streams(
+    tmp_path, runtime, exit_code, absent
+):
+    summary = _real_handoff_summary(tmp_path, runtime, exit_code, absent=absent)
+    assert summary["prerequisite_present"], (
+        "Standard Windows pythonw.exe is required for GUI handoff"
+    )
+    expected_input = b"" if 0 in absent else _HANDOFF_INPUT
+    expected_stdout = b"" if 1 in absent else _HANDOFF_STDOUT
+    expected_stderr = b"" if 2 in absent else _HANDOFF_STDERR
+    assert summary == {
+        "prerequisite_present": True,
+        "timed_out": False,
+        "cleanup_complete": True,
+        "returncode": exit_code,
+        "stdout": _bytes_summary(expected_stdout),
+        "stderr": _bytes_summary(expected_stderr),
+        "stdout_exact": True,
+        "stderr_exact": True,
+        "child_receipt": {
+            "input_count": len(expected_input),
+            "input_sha256": hashlib.sha256(expected_input).hexdigest(),
+            "eof": 0 not in absent or os.name == "nt",
+        },
+        "closed_descriptor_count": len(absent),
+        "launcher_sha256": hashlib.sha256(Path(launcher.__file__).read_bytes()).hexdigest(),
+    }
+
+
+@pytest.mark.flaky(reruns=0)
+@pytest.mark.parametrize("descriptor", [0, 1, 2], ids=["stdin", "stdout", "stderr"])
+@pytest.mark.parametrize("error_number", [errno.EIO, errno.EACCES], ids=["io", "access"])
+def test_windows_handoff_propagates_standard_descriptor_query_errors(descriptor, error_number):
+    error = OSError(error_number, "synthetic descriptor query failure")
+
+    def query(fd):
+        if fd == descriptor:
+            raise error
+
+    # The native fstat error boundary needs deterministic faults; the launcher stays real.
+    with (
+        patch.object(launcher.os, "name", "nt"),
+        patch.object(launcher.os, "fstat", side_effect=query),
+        patch.object(launcher.subprocess_cross_os, "popen") as popen,
+        pytest.raises(OSError) as caught,
+    ):
+        launcher.exec_or_spawn([sys.executable, "-c", "raise SystemExit(0)"])
+    assert caught.value is error
+    popen.assert_not_called()
+
+
 class TestExecOrSpawn:
     def test_posix_uses_execvp(self):
         # On POSIX the agent process replaces ucode via execvp — no Popen.
@@ -322,7 +408,9 @@ class TestExecOrSpawn:
             with pytest.raises(SystemExit) as exc:
                 launcher.exec_or_spawn(["claude.exe", "--settings", "x"])
         execvp.assert_not_called()
-        popen.assert_called_once_with(["claude.exe", "--settings", "x"])
+        popen.assert_called_once_with(
+            ["claude.exe", "--settings", "x"], stdin=0, stdout=1, stderr=2
+        )
         proc.wait.assert_called_once()
         assert exc.value.code == 0
 
@@ -349,7 +437,7 @@ class TestExecOrSpawn:
             with pytest.raises(SystemExit) as exc:
                 launcher.exec_or_spawn(argv)
 
-        popen.assert_called_once_with(argv)
+        popen.assert_called_once_with(argv, stdin=0, stdout=1, stderr=2)
         assert exc.value.code == 0
 
     def test_windows_keyboard_interrupt_forwards_sigint(self):
@@ -380,7 +468,7 @@ class TestExecOrSpawn:
                 launcher.exec_or_spawn(["codex", "--model", "m"])
 
         assert exc.value.code == 0
-        popen.assert_called_once_with([shim, "--model", "m"])
+        popen.assert_called_once_with([shim, "--model", "m"], stdin=0, stdout=1, stderr=2)
 
 
 class TestSpawnDetached:

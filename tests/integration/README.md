@@ -2554,19 +2554,23 @@ storage failure does not replace the original discovery error. Startup GUI metad
 also uses booleans instead of persisted process IDs. Native verification remains pending.
 Run 52834521530 then selected the GUI successfully but retained zero setup/restart
 events and never reached first interaction. This does not distinguish missing stdout
-transport from an unready runtime. Before any production/readiness change,
-`tests/test_launcher.py` adds an independent standalone parent → unchanged launcher →
+transport from an unready runtime.
+`tests/test_launcher.py` adds an independent standalone parent → real launcher →
 standard Python child contract: console on Linux, console plus installed `pythonw.exe`
 on Windows. It requires fixed binary input/EOF, exact separate/merged output and 0/7
 status; a direct explicit-pipe runtime control checks fixture capability independently.
 Bounded owned-process cleanup and closed-standard-descriptor cases protect
 no-I/O launch behavior. Missing Windows GUI runtime is a failed prerequisite, not a
 substitute or skip. New cases disable functional reruns and retain only synthetic
-counts/hashes/status, not raw child output. Linux controls do not establish Windows
-GUI inheritance. If unchanged Windows handoff already passes, no launcher defect is
-claimed; the existing strict setupStart/start_process/connected/model-list gate remains
-unchanged and transport/readiness investigation continues. No Desktop/model/usage
-acceptance is established by these launcher tests.
+counts/hashes/status, not raw child output. Run 52842044610 then demonstrated all four
+Windows GUI handoff failures, with passing direct runtime, console handoff and
+all-closed controls. The scoped Windows launcher repair explicitly forwards valid
+raw standard descriptors with restricted inheritance, uses `DEVNULL` for absent
+members of a mixed set, and preserves omitted stdio when all are absent. Mixed
+descriptor cases preserve the surviving channels and status; other descriptor-query
+errors propagate. Actual Windows after-results remain required. Desktop's strict
+setupStart/start_process/connected/model-list gate stays unchanged; neither its
+failure cause nor Desktop/model/usage acceptance follows from these launcher tests.
 Read-only handoff diagnostics retain executable-selection references from the installed
 bundle and descendant process argument shape. They exclude argument values and
 environment, and do not substitute for correlated native command receipts.

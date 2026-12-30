@@ -1691,19 +1691,27 @@ of the full CLI import path and failure recovery guidance.
 literal argument preservation, and the shared `subprocess_cross_os.run` / `subprocess_cross_os.popen`
 entry points, including UTF-8 text decoding, explicit encoding/error overrides, and unchanged
 binary output. `test_launcher.py` covers terminal handoff and exit status.
-Its new standalone process contract calls the unchanged `launcher.exec_or_spawn`
+Its standalone process contract calls the real `launcher.exec_or_spawn`
 between real standard Python runtimes. Linux collects console controls only; Windows
 also requires its installed `pythonw.exe` GUI runtime, failing honestly if missing.
 A direct explicit-pipe runtime control validates the fixture before a handoff failure
 is attributed to the launcher.
 Fixed binary input must reach EOF, stdout/stderr must match exact bytes in separate
 and merged modes, and exit codes 0/7 must propagate. Separate cases close all three
-standard descriptors and require a no-I/O child to preserve status. Process groups
+standard descriptors and require a no-I/O child to preserve status. Mixed cases
+close each nonempty proper subset of descriptors and require every remaining
+channel and exit status to survive; narrow OS-boundary cases require non-`EBADF`
+descriptor-query failures to propagate before launch. Process groups
 or owned Windows jobs bound cleanup; functional reruns are disabled. Receipts/assertions
 retain only synthetic byte counts, hashes, match/status flags and launcher source hash,
-without raw output or environment/argument values. Original mocked expectations and
-production code remain unchanged. Linux success is not Windows GUI handoff evidence;
-actual Windows results must confirm or reject the proposed stdio defect before any fix.
+without raw output or environment/argument values. Run 52842044610 established four
+Windows GUI handoff failures while direct console/GUI, console handoff and all-closed
+controls passed. Windows handoff now explicitly forwards validated raw descriptors;
+missing members use `DEVNULL` when another descriptor exists, and all-closed launches
+retain omitted stdio. Default restricted handle inheritance stays enabled. Existing
+binary/merged/status/closed assertions remain unchanged; mock call expectations add
+only the intended stdio arguments. Linux success does not verify the Windows repair
+or establish the cause of Desktop's missing setup events.
 Ruff rejects direct subprocess launches outside `os_compatibility/subprocess_cross_os.py` and tests.
 `test_system_cross_os.py` covers the administrator check on Windows and elsewhere and the
 Program Files lookup.
