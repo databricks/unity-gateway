@@ -22,7 +22,6 @@ from ucode.config_io import ToolSpec, is_dry_run
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, AGENT_COPILOT
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
-    MESSAGES_TRANSLATED_LISTING_TIMEOUT,
     MESSAGES_TRANSLATED_PROVIDER_TYPES,
     AnthropicModelCatalog,
     claude_translated_targets,
@@ -560,14 +559,7 @@ def resolve_provider_models(
     targets = provider_targets_for_tool(tool, service)
     if service.get("provider_type") in MESSAGES_TRANSLATED_PROVIDER_TYPES:
         # Pin only a model the gateway serves on Messages, so the default isn't one it refuses.
-        served, reason = claude_translated_targets(
-            state["workspace"],
-            token,
-            provider,
-            service,
-            timeout=MESSAGES_TRANSLATED_LISTING_TIMEOUT,
-            max_retries=0,
-        )
+        served, reason = claude_translated_targets(state["workspace"], token, provider, service)
         if reason:
             # A failed listing says nothing about the service's models, so don't block the launch.
             fallback = "its declared targets" if targets else "no pinned model"

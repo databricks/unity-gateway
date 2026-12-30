@@ -4631,17 +4631,10 @@ def _drop_services_claude_is_not_served_on(
 
     def served(service: dict) -> tuple[list[str], str | None]:
         with metrics.without_measurement():
-            return claude_translated_targets(
-                workspace,
-                token,
-                service["name"],
-                service,
-                timeout=MESSAGES_TRANSLATED_LISTING_TIMEOUT,
-                max_retries=0,
-            )
+            return claude_translated_targets(workspace, token, service["name"], service)
 
     # Each listing runs in a copy of this context, so request headers carry over. Up to 16 run at
-    # once, so a workspace's picker usually waits one timeout at most.
+    # once, each within its wall-clock deadline, so the picker usually waits one deadline at most.
     with ThreadPoolExecutor(max_workers=min(len(translated), 16)) as pool:
         jobs = [pool.submit(contextvars.copy_context().run, served, s) for s in translated]
         results = {
@@ -5209,14 +5202,26 @@ def fetch_anthropic_gateway_models(
         if catalog.request_identity == _anthropic_request_identity(url, request_headers):
             metrics.annotate(cache_hit=True)
             return catalog.raw_models, None
-    deadline = time.monotonic() + 2.0
+    return _anthropic_gateway_models_within(
+        workspace, token, headers, 2.0, "Claude gateway model catalog refresh deadline exceeded"
+    )
+
+
+def _anthropic_gateway_models_within(
+    workspace: str, token: str, headers: dict[str, str], seconds: float, deadline_reason: str
+) -> tuple[list[dict] | None, str | None]:
+    """Every page of the gateway's Anthropic listing, or ``deadline_reason`` once ``seconds`` of
+    wall-clock time pass, even mid-response."""
+    deadline = time.monotonic() + seconds
     result: Future[tuple[list[dict] | None, str | None]] = Future()
 
     def fetch() -> None:
         if result.set_running_or_notify_cancel():
             try:
                 result.set_result(
-                    _fetch_anthropic_gateway_models(workspace, token, headers, deadline)
+                    _fetch_anthropic_gateway_models(
+                        workspace, token, headers, deadline, deadline_reason
+                    )
                 )
             except BaseException as exc:
                 result.set_exception(exc)
@@ -5226,7 +5231,10 @@ def fetch_anthropic_gateway_models(
     try:
         return result.result(timeout=max(0, deadline - time.monotonic()))
     except FutureTimeoutError:
-        return None, "Claude gateway model catalog refresh deadline exceeded"
+        return None, deadline_reason
+
+
+_NO_ANTHROPIC_GATEWAY_MODELS = "AI Gateway returned no Anthropic models"
 
 
 def _valid_anthropic_models(models: list) -> list[dict]:
@@ -5238,7 +5246,11 @@ def _valid_anthropic_models(models: list) -> list[dict]:
 
 
 def _fetch_anthropic_gateway_models(
-    workspace: str, token: str, headers: dict[str, str], deadline: float
+    workspace: str,
+    token: str,
+    headers: dict[str, str],
+    deadline: float,
+    deadline_reason: str = "Claude gateway model catalog refresh deadline exceeded",
 ) -> tuple[list[dict] | None, str | None]:
     models: list[dict] = []
     cursors: set[str] = set()
@@ -5246,7 +5258,7 @@ def _fetch_anthropic_gateway_models(
     for _ in range(100):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return None, "Claude gateway model catalog refresh deadline exceeded"
+            return None, deadline_reason
         payload, reason, _ = _get_anthropic_models_json(
             workspace, token, headers=headers, params=params, timeout=remaining, max_retries=0
         )
@@ -5258,7 +5270,7 @@ def _fetch_anthropic_gateway_models(
             return None, "AI Gateway returned an invalid Anthropic model catalog"
         models.extend(_valid_anthropic_models(page))
         if not data.get("has_more"):
-            return (models, None) if models else (None, "AI Gateway returned no Anthropic models")
+            return (models, None) if models else (None, _NO_ANTHROPIC_GATEWAY_MODELS)
         cursor = data.get("last_id")
         if not isinstance(cursor, str) or not cursor or cursor in cursors:
             return None, "AI Gateway returned an invalid Anthropic pagination cursor"
@@ -5294,27 +5306,11 @@ def list_anthropic_model_catalog(
     provider: str | None = None,
 ) -> AnthropicModelCatalog:
     """Return advertised Anthropic model ids and their optional display metadata."""
-    return _anthropic_model_catalog(
-        workspace, token, parent_schema=parent_schema, provider=provider
-    )
-
-
-def _anthropic_model_catalog(
-    workspace: str,
-    token: str,
-    *,
-    parent_schema: str | None = None,
-    provider: str | None = None,
-    timeout: float = 10,
-    max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
-) -> AnthropicModelCatalog:
     payload, reason, identity = _get_anthropic_models_json(
         workspace,
         token,
         parent_schema=parent_schema,
         provider=provider,
-        timeout=timeout,
-        max_retries=max_retries,
     )
     if payload is None:
         return AnthropicModelCatalog(model_ids=[], model_id_to_display_name={}, error_msg=reason)
@@ -5823,26 +5819,11 @@ def _fetch_codex_model_catalog(
     return payload
 
 
-def _anthropic_listing(
-    workspace: str,
-    token: str,
-    *,
-    parent_schema: str | None = None,
-    provider: str | None = None,
-    timeout: float = 10,
-    max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
-) -> tuple[list[str], str | None]:
-    """The Anthropic-catalog models for ``provider`` or ``parent_schema``, and why listing failed.
-    An empty listing is not a failure.
+def _anthropic_listing(workspace: str, token: str, **source: str) -> tuple[list[str], str | None]:
+    """The Anthropic-catalog models for ``source`` (``provider=`` or ``parent_schema=``), and why
+    listing failed. An empty listing is not a failure.
     """
-    listing = _anthropic_model_catalog(
-        workspace,
-        token,
-        parent_schema=parent_schema,
-        provider=provider,
-        timeout=timeout,
-        max_retries=max_retries,
-    )
+    listing = list_anthropic_model_catalog(workspace, token, **source)
     reason = listing.error_msg
     return listing.model_ids, None if reason == _NO_ANTHROPIC_MODEL_IDS else reason
 
@@ -5904,7 +5885,7 @@ def list_anthropic_provider_models(
 
 # Discovery and launch both ask which of a Messages-translated service's models the gateway serves
 # Claude Code, so one listing per service and credential answers both. Only a listing that serves
-# a model is kept: a failed or malformed one may read as empty.
+# a model is kept, so a failed or empty one is asked again.
 _MESSAGES_TRANSLATED_MODELS_CACHE: dict[tuple[str, str, str], list[str]] = {}
 # Discovery lists these services before the picker opens, and launch before Claude Code starts,
 # so a slow gateway mustn't hold either.
@@ -5918,45 +5899,40 @@ MESSAGES_TRANSLATED_LISTING_TIMEOUT = 5.0
     cache_hit=False,
 )
 def messages_translated_served_models(
-    workspace: str,
-    token: str,
-    service_name: str,
-    *,
-    timeout: float = 10,
-    max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
+    workspace: str, token: str, service_name: str
 ) -> tuple[list[str], str | None]:
     """The models the gateway's Anthropic listing serves for ``service_name``, and why listing
-    failed. An empty listing is not a failure."""
+    failed. An empty listing is not a failure; a malformed or incomplete one is."""
     key = (workspace, token, service_name)
     cached = _MESSAGES_TRANSLATED_MODELS_CACHE.get(key)
     if cached is not None:
         metrics.annotate(cache_hit=True)
         return list(cached), None
-    listed, reason = _anthropic_listing(
-        workspace, token, provider=service_name, timeout=timeout, max_retries=max_retries
+    models, reason = _anthropic_gateway_models_within(
+        workspace,
+        token,
+        {MODEL_PROVIDER_SERVICE_HEADER: service_name},
+        MESSAGES_TRANSLATED_LISTING_TIMEOUT,
+        f"the listing took over {MESSAGES_TRANSLATED_LISTING_TIMEOUT:g} seconds",
     )
+    if reason == _NO_ANTHROPIC_GATEWAY_MODELS:
+        reason = None
     # The listing may name a model as `<service>.<model>`; targets use the bare id.
-    served = list(dict.fromkeys(m.removeprefix(f"{service_name}.") for m in listed))
+    served = list(
+        dict.fromkeys(model["id"].removeprefix(f"{service_name}.") for model in models or [])
+    )
     if served:
         _MESSAGES_TRANSLATED_MODELS_CACHE[key] = served
     return list(served), reason
 
 
 def claude_translated_targets(
-    workspace: str,
-    token: str,
-    service_name: str,
-    service: dict,
-    *,
-    timeout: float = 10,
-    max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
+    workspace: str, token: str, service_name: str, service: dict
 ) -> tuple[list[str], str | None]:
     """The models Claude Code can pin on Messages-translated ``service``: its candidate targets
     the gateway serves, or, for an allow-all service none of whose targets are served, whatever the
     gateway serves. Also returns why listing failed."""
-    served, reason = messages_translated_served_models(
-        workspace, token, service_name, timeout=timeout, max_retries=max_retries
-    )
+    served, reason = messages_translated_served_models(workspace, token, service_name)
     allowed = [
         target for target in provider_targets_for_tool("claude", service) if target in served
     ]

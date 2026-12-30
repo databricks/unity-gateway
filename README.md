@@ -257,11 +257,11 @@ Microsoft Foundry. Claude uses only targets declared with Anthropic Messages
 Claude Code's Messages requests to OpenAI Responses or Chat Completions for the models its model
 catalog approves, and Claude uses the service's targets that the gateway lists for it. An allow-all
 service uses every listed model when the listing serves none of its targets. `ug claude --provider`
-refuses such a service when the gateway lists none of its models, even with `--model`. If the
-listing fails, it warns and continues with the declared targets, unpinned when there are none.
-`ug configure` hides such a service when the gateway lists none of its models. If the listing
-fails or takes over 5 seconds, it warns and offers the service anyway. Restricted services with no compatible targets are rejected. Deployment names are
-passed unchanged. When no target identifies a Claude family, the first compatible target becomes the
+refuses such a service when the gateway lists none of its models, even with `--model`.
+`ug configure` hides it in that case. When the listing fails, is malformed, or takes over
+5 seconds, both warn: launch continues with the declared targets, unpinned when there are none,
+and `ug configure` offers the service anyway. Restricted services with no compatible targets are
+rejected. Deployment names are passed unchanged. When no target identifies a Claude family, the first compatible target becomes the
 default.
 Use `--model <deployment>` to select another deployment or a model on an allow-all service
 without declared targets.

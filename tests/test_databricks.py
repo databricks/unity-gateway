@@ -1752,7 +1752,8 @@ class TestClaudeDiscoveryOfTranslatedServices:
         }
 
     def _patch(self, monkeypatch, provider_type, served_by_service):
-        """Serve ``served_by_service[name]`` (a list of ids, or a failure reason) per service."""
+        """Serve ``served_by_service[name]`` per service: a list of ids, a failure reason, a raw
+        payload, or a function of the request."""
         listings = []
 
         def get_json(url, token, **kwargs):
@@ -1761,8 +1762,12 @@ class TestClaudeDiscoveryOfTranslatedServices:
             name = kwargs["headers"][db_mod.MODEL_PROVIDER_SERVICE_HEADER]
             listings.append((name, kwargs.get("timeout", 10), kwargs.get("max_retries")))
             served = served_by_service[name]
+            if callable(served):
+                return served({"url": url, **kwargs})
             if isinstance(served, str):
                 return None, served
+            if isinstance(served, dict):
+                return served, None
             return {"data": [{"id": model} for model in served]}, None
 
         monkeypatch.setattr(db_mod, "_http_get_json", get_json)
@@ -1806,6 +1811,68 @@ class TestClaudeDiscoveryOfTranslatedServices:
         assert "'main.a.gpt'" in warning
         assert "HTTP 503" in warning
         assert "main.a.any" not in warning
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"data": None},
+            {"data": "gpt-5.4"},
+            {"data": [{"id": "gpt-5-nano"}], "has_more": True},
+            {"data": [{"id": "gpt-5-nano"}], "has_more": True, "last_id": ""},
+        ],
+        ids=["null-data", "non-list-data", "has-more-without-cursor", "has-more-empty-cursor"],
+    )
+    def test_a_malformed_or_incomplete_listing_keeps_the_service_and_is_asked_again(
+        self, monkeypatch, capsys, payload
+    ):
+        served = {"main.a.gpt": payload, "main.a.any": []}
+        self._patch(monkeypatch, "OPENAI", served)
+
+        names, reason = db_mod.list_tool_provider_services("claude", WS, "token")
+
+        assert (names, reason) == (["main.a.ant", "main.a.gpt"], None)
+        assert "'main.a.gpt'" in " ".join(capsys.readouterr().out.split())
+        served["main.a.gpt"] = []
+        assert db_mod.list_tool_provider_services("claude", WS, "token")[0] == ["main.a.ant"]
+
+    def test_a_listing_with_more_pages_is_read_to_the_end(self, monkeypatch):
+        def pages(kwargs):
+            # The declared target is only on the second page.
+            if "after_id=gpt-5-nano" in kwargs["url"]:
+                return {"data": [{"id": "gpt-5.4"}], "has_more": False}, None
+            return {"data": [{"id": "gpt-5-nano"}], "has_more": True, "last_id": "gpt-5-nano"}, None
+
+        self._patch(monkeypatch, "OPENAI", {"main.a.gpt": pages, "main.a.any": []})
+        services, _ = db_mod.list_model_provider_services(WS, "token")
+        gpt = next(s for s in services if s["name"] == "main.a.gpt")
+
+        assert db_mod.claude_translated_targets(WS, "token", "main.a.gpt", gpt) == (
+            ["gpt-5.4"],
+            None,
+        )
+
+    def test_a_listing_that_outlasts_its_deadline_fails_without_waiting(self, monkeypatch):
+        # A response that keeps trickling in never trips the socket timeout, so only a wall-clock
+        # deadline bounds it.
+        release = threading.Event()
+        monkeypatch.setattr(db_mod, "MESSAGES_TRANSLATED_LISTING_TIMEOUT", 0.2)
+
+        def trickle(kwargs):
+            release.wait(10)
+            return {"data": [{"id": "gpt-5.4"}]}, None
+
+        self._patch(monkeypatch, "OPENAI", {"main.a.gpt": trickle, "main.a.any": []})
+        services, _ = db_mod.list_model_provider_services(WS, "token")
+        gpt = next(s for s in services if s["name"] == "main.a.gpt")
+        started = time.monotonic()
+        try:
+            targets, reason = db_mod.claude_translated_targets(WS, "token", "main.a.gpt", gpt)
+        finally:
+            release.set()
+
+        assert time.monotonic() - started < 5
+        assert targets == []
+        assert reason is not None and "took over" in reason
 
     def test_listings_are_timed(self, monkeypatch, metrics_recorder):
         self._patch(monkeypatch, "OPENAI", {"main.a.gpt": ["gpt-5.4"], "main.a.any": "timed out"})
