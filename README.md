@@ -132,13 +132,16 @@ to discovery or change ug's saved default. `ug kilo --model` works the same way.
 Pi offers GPT (including gpt-oss), Gemini, Kimi, GLM and DeepSeek models, the newest Claude model of
 each family, and older Claude models from 4.5 on. With `--skip-preflight`, the older Claude models
 aren't listed. `ug pi --model system.ai.<name>` also accepts any other live chat model, for that
-launch only. An accepted model can still refuse Pi's requests, for example if it allows fewer output
-tokens than Pi asks for. `ug pi` stops if the workspace has no Claude, GPT, Gemini, Kimi, GLM or
+launch only. ug refuses one it won't serve before Pi starts: a model the gateway says can't call
+tools or that offers no chat API, and any image-generation or embedding model by its name. A name
+ug doesn't find in the workspace's model list goes to Pi, which reports it as not found if it isn't
+there. An accepted model can still refuse Pi's requests,
+for example if it allows fewer output tokens than Pi asks for. `ug pi` stops if the workspace has no Claude, GPT, Gemini, Kimi, GLM or
 DeepSeek model, even when you name another live model.
 
 When the managed config sets Pi's legacy `models` key, Pi offers every model in that list that it can
-use, including several Claude models of one family, and no others. `--model` can't add another: Pi
-reports it as not found. If Pi can't use any model in that list, it falls back to the models ug
+use, including several Claude models of one family, and no others. `--model` can't add another:
+ug refuses a `system.ai` model, and Pi reports any other name as not found. If Pi can't use any model in that list, it falls back to the models ug
 discovers, and `--model` works as usual.
 
 OpenCode and Kilo list the newest Claude model of each family, then older ones from 4.1 on, plus GPT,
@@ -521,9 +524,9 @@ UG_HEADERS="X-Team: eng" ug codex
 ```
 
 `--header` (repeatable) and `UG_HEADERS` (one `Name: value` per line) add headers to that launch's
-Databricks requests only: Claude Code's, Codex's, OpenCode's, Kilo's, GitHub Copilot CLI's and
-Antigravity CLI's gateway requests, and ug's own requests (workspace APIs, MCP proxy, web search,
-smart routing). A header already sent keeps its value. Nothing is written to a config file.
+Databricks requests only: Claude Code's, Codex's, OpenCode's, Kilo's, Pi's, GitHub Copilot CLI's
+and Antigravity CLI's gateway requests, and ug's own requests (workspace APIs, MCP proxy, web
+search, smart routing). A header already sent keeps its value. Nothing is written to a config file.
 
 `UG_HEADERS` is inherited by every child process, including an agent started from another agent's
 session, so an agent launch drops an inherited `Databricks-Custom-Coding-Agent` and the gateway
@@ -535,6 +538,9 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
   merged with any inline config you already set there, whose headers win. When ug can't read that
   config, the launch warns and OpenCode doesn't send them.
 - **Kilo**: the same, through the launch's `KILO_CONFIG_CONTENT`.
+- **Pi** (0.80.4 or later): added by an extension ug loads for that launch only, to each request
+  to a ug provider, so other Pi sessions don't send them. With an older Pi, or one whose version ug
+  can't read, ug warns and doesn't send them.
 - **GitHub Copilot CLI**: added by the session's local proxy to every gateway request. A session
   signed in to GitHub through ug's seat relay sends the headers `ug configure --agents copilot`
   last saw instead.
