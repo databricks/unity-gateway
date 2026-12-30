@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import configparser
 import dataclasses
+import hashlib
 import json
 import os
 import ssl
@@ -1933,6 +1934,58 @@ class TestClaudeDiscoveryOfTranslatedServices:
         assert db_mod.claude_translated_targets(
             WS, "token", "main.a.any", by_name["main.a.any"]
         ) == (["gpt-5-nano"], None)
+
+    @staticmethod
+    def _alias(model_id):
+        return f"anthropic-aigw-{hashlib.sha256(model_id.encode()).hexdigest()[:8]}-{model_id}"
+
+    def test_aliased_listing_ids_match_their_targets(self, monkeypatch):
+        # With the gateway's model-alias option on, every listed id that names neither Claude nor
+        # Anthropic is aliased, which must not make the service look unserved.
+        self._patch(
+            monkeypatch,
+            "OPENAI",
+            {
+                "main.a.gpt": [
+                    self._alias("gpt-5.4"),
+                    "gpt-5-nano",
+                    self._alias("main.a.gpt.gpt-x"),
+                ],
+                "main.a.any": [],
+            },
+        )
+        services, _ = db_mod.list_model_provider_services(WS, "token")
+        gpt = next(s for s in services if s["name"] == "main.a.gpt")
+
+        served, reason = db_mod.messages_translated_served_models(WS, "token", "main.a.gpt")
+
+        assert (served, reason) == (["gpt-5.4", "gpt-5-nano", "gpt-x"], None)
+        assert db_mod.claude_translated_targets(WS, "token", "main.a.gpt", gpt) == (
+            ["gpt-5.4"],
+            None,
+        )
+
+    @pytest.mark.parametrize(
+        "listed",
+        [
+            "anthropic-aigw-00000000-gpt-5.4",
+            f"anthropic-aigw-{hashlib.sha256(b'gpt-5-nano').hexdigest()[:8]}-gpt-5.4",
+            "anthropic-aigw-1.2-gpt-5.4",
+            "anthropic-aigw-1.2",
+            "anthropic-aigw-",
+        ],
+        ids=["wrong-hash", "hash-of-another-id", "desktop-style", "desktop-only", "empty"],
+    )
+    def test_a_lookalike_alias_is_not_decoded(self, monkeypatch, listed):
+        self._patch(monkeypatch, "OPENAI", {"main.a.gpt": [listed], "main.a.any": []})
+        services, _ = db_mod.list_model_provider_services(WS, "token")
+        gpt = next(s for s in services if s["name"] == "main.a.gpt")
+
+        assert db_mod.messages_translated_served_models(WS, "token", "main.a.gpt") == (
+            [listed],
+            None,
+        )
+        assert db_mod.claude_translated_targets(WS, "token", "main.a.gpt", gpt) == ([], None)
 
     def test_other_agents_do_not_ask_the_gateway(self, monkeypatch):
         listings = self._patch(monkeypatch, "OPENAI", {})

@@ -5998,6 +5998,21 @@ _MESSAGES_TRANSLATED_MODELS_CACHE: dict[tuple[str, str, str], list[str]] = {}
 MESSAGES_TRANSLATED_LISTING_TIMEOUT = 5.0
 
 
+_GATEWAY_MODEL_ALIAS_PREFIX = "anthropic-aigw-"
+
+
+def _decode_gateway_model_alias(model_id: str) -> str:
+    """The id behind an alias the gateway puts on listed ids that name neither Claude nor
+    Anthropic (`anthropic-aigw-<hash>-<id>`). Only an alias whose hash is the first 4 bytes of
+    sha256(<id>) in hex is decoded, so a model that merely starts with the prefix is left alone."""
+    if not model_id.startswith(_GATEWAY_MODEL_ALIAS_PREFIX):
+        return model_id
+    checksum, _, original = model_id.removeprefix(_GATEWAY_MODEL_ALIAS_PREFIX).partition("-")
+    if original and checksum == hashlib.sha256(original.encode("utf-8")).hexdigest()[:8]:
+        return original
+    return model_id
+
+
 @metrics.timed(
     metrics.MESSAGES_TRANSLATED_LISTING_DURATION_MS,
     reason_result=True,
@@ -6023,9 +6038,12 @@ def messages_translated_served_models(
     )
     if reason == _NO_ANTHROPIC_GATEWAY_MODELS:
         reason = None
-    # The listing may name a model as `<service>.<model>`; targets use the bare id.
+    # The listing may alias an id and name a model as `<service>.<model>`; targets use the bare id.
     served = list(
-        dict.fromkeys(model["id"].removeprefix(f"{service_name}.") for model in models or [])
+        dict.fromkeys(
+            _decode_gateway_model_alias(model["id"]).removeprefix(f"{service_name}.")
+            for model in models or []
+        )
     )
     if served:
         _MESSAGES_TRANSLATED_MODELS_CACHE[key] = served
