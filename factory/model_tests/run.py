@@ -686,7 +686,8 @@ class Gateway:
                     )
                 )
                 if login:
-                    setup = f"Set the {names[0]}, {names[1]} and {names[2]} secrets."
+                    # Its workflow sets the workspace and client id and passes the secret.
+                    setup = f"Pass {names[0]}, {names[1]} and {names[2]} to the run."
                 else:
                     setup = (
                         "Set the `staging` environment's STAGING_TEST_WORKSPACE, STAGING_CLIENT_ID "

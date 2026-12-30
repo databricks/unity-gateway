@@ -1863,16 +1863,22 @@ def test_a_missing_login_secret_is_named_without_its_value(tmp_path, missing):
 def test_workflows_give_each_target_only_its_own_secrets():
     workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
 
+    # An anthropic run logs in only with its service's own login, so it gets neither target's.
+    ordinary = "inputs.provider != 'anthropic' && inputs.target"
     for secret in ("UCODE_TEST_WORKSPACE", "DATABRICKS_BEARER"):
-        assert (
-            f"{secret}: ${{{{ inputs.target != 'staging' && secrets.{secret} || '' }}}}" in workflow
-        )
+        assert f"{secret}: ${{{{ {ordinary} != 'staging' && secrets.{secret} || '' }}}}" in workflow
     for name, source in (
         ("STAGING_TEST_WORKSPACE", "secrets.STAGING_TEST_WORKSPACE"),
         ("DATABRICKS_CLIENT_ID", "secrets.STAGING_CLIENT_ID"),
         ("DATABRICKS_CLIENT_SECRET", "secrets.STAGING_CLIENT_SECRET"),
     ):
-        assert f"{name}: ${{{{ inputs.target == 'staging' && {source} || '' }}}}" in workflow
+        assert f"{name}: ${{{{ {ordinary} == 'staging' && {source} || '' }}}}" in workflow
+    step = workflow.split("      - name: Test the models\n", 1)[1].split("        run: |\n", 1)[0]
+    for line in step.splitlines():
+        if "secrets." in line:
+            login = line.strip().startswith("UG_ANTHROPIC_MPS_")
+            assert ("inputs.provider == 'anthropic'" in line) == login, line
+            assert ("inputs.provider != 'anthropic'" in line) != login, line
     # Actions prints variables in the logs, which anyone can read, so the workspace and client id
     # are secrets too.
     assert "vars." not in workflow
@@ -2361,6 +2367,7 @@ def test_a_login_run_without_its_secrets_is_a_setup_error(listed, launch, monkey
     assert TOKEN not in public and LOGIN_URL not in public
 
 
+@posix_only
 def test_a_login_workspace_needs_no_public_chat_model(listed, launch, monkeypatch):
     # Its models are the listed ones, so a public system.ai name isn't required there.
     monkeypatch.setattr(run, "unlisted_provider_names", lambda gateway: set())
