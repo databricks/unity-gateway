@@ -342,11 +342,11 @@ def test_procfs_permission_failure_is_not_process_exit(monkeypatch):
         assert shard.process_identity(123) is None
 
 
-def test_unavailable_identity_fails_worker_and_cleanup(tmp_path, monkeypatch):
+def test_unavailable_identity_fails_worker_and_cleanup(tmp_path, monkeypatch, capfd):
     """Worker and cleanup consume the independently tested OS identity boundary."""
     directory = tmp_path / "private"
     state(directory)
-    monkeypatch.setattr(shard, "process_identity", Mock(side_effect=PermissionError("unavailable")))
+    monkeypatch.setattr(shard, "process_identity", Mock(side_effect=PermissionError(SECRET)))
     marker = tmp_path / "started"
     assert (
         shard.worker(
@@ -365,6 +365,12 @@ def test_unavailable_identity_fails_worker_and_cleanup(tmp_path, monkeypatch):
     assert not marker.exists()
     state(directory, child={"pid": 123, "created": "1"})
     assert shard.cleanup(directory) == 1
+    captured = capfd.readouterr()
+    assert captured.out == (
+        "::error title=Unit shard cleanup::unit_cleanup target=child "
+        "reason=identity_query_indeterminate\n"
+    )
+    assert captured.err == ""
 
 
 def test_replay_refuses_nonregular_output(tmp_path):
@@ -376,7 +382,9 @@ def test_replay_refuses_nonregular_output(tmp_path):
         shard.replay(directory)
 
 
-def test_cleanup_accepts_confirmed_exit_between_validation_and_termination(tmp_path, monkeypatch):
+def test_cleanup_accepts_confirmed_exit_between_validation_and_termination(
+    tmp_path, monkeypatch, capfd
+):
     """The owned process can exit while the native termination command starts."""
     directory = tmp_path / "private"
     identity = {"pid": 123, "created": "1"}
@@ -387,9 +395,10 @@ def test_cleanup_accepts_confirmed_exit_between_validation_and_termination(tmp_p
         shard.subprocess_cross_os, "popen", Mock(return_value=Mock(wait=Mock(return_value=128)))
     )
     assert shard.cleanup(directory) == 0
+    assert capfd.readouterr() == ("", "")
 
 
-def test_cleanup_refuses_reused_identity(tmp_path):
+def test_cleanup_refuses_reused_identity(tmp_path, capfd):
     directory = tmp_path / "private"
     process = shard.launch(
         directory, [sys.executable, "-c", "import time; time.sleep(5)"], time.time() + 4
@@ -407,11 +416,159 @@ def test_cleanup_refuses_reused_identity(tmp_path):
         }
         shard.atomic_write_json(directory / "state.json", forged)
         assert shard.cleanup(directory) == 1
+        captured = capfd.readouterr()
+        assert captured.out == (
+            "::error title=Unit shard cleanup::unit_cleanup target=child reason=identity_mismatch\n"
+        )
+        assert captured.err == ""
         assert shard.process_identity(original["child"]["pid"]) == original["child"]
         shard.atomic_write_json(directory / "state.json", original)
     finally:
         shard.cleanup(directory)
         process.wait(timeout=3)
+
+
+@pytest.mark.parametrize("target", ["child", "worker"])
+@pytest.mark.parametrize("failure", ["still_live", "query_unavailable", "timeout", "kill_timeout"])
+def test_cleanup_reports_native_termination_failures_without_private_values(
+    tmp_path, monkeypatch, capfd, target, failure
+):
+    """The Windows taskkill and identity boundaries need faults on every test host."""
+    directory = tmp_path / SECRET
+    identity = {"pid": 123, "created": "987654321"}
+    state(directory, **{target: identity})
+    queries = [identity]
+    if failure in {"still_live", "query_unavailable"}:
+        queries.append(identity if failure == "still_live" else PermissionError(SECRET))
+        waits = [1]
+    else:
+        waits = [subprocess.TimeoutExpired(SECRET, 10)]
+        waits.append(subprocess.TimeoutExpired(SECRET, 2) if failure == "kill_timeout" else 0)
+    process = Mock(wait=Mock(side_effect=waits))
+    query = Mock(side_effect=queries)
+    monkeypatch.setattr(shard, "os", SimpleNamespace(name="nt", write=os.write))
+    monkeypatch.setattr(shard, "process_identity", query)
+    monkeypatch.setattr(shard.subprocess_cross_os, "popen", Mock(return_value=process))
+    assert shard.cleanup(directory) == 1
+    reason = {
+        "still_live": "taskkill_still_live",
+        "query_unavailable": "identity_query_indeterminate",
+        "timeout": "taskkill_timeout",
+        "kill_timeout": "taskkill_timeout",
+    }[failure]
+    captured = capfd.readouterr()
+    assert captured.out == (
+        f"::error title=Unit shard cleanup::unit_cleanup target={target} reason={reason}\n"
+    )
+    assert captured.err == ""
+    assert SECRET not in captured.out
+    assert str(identity["pid"]) not in captured.out
+    assert identity["created"] not in captured.out
+    assert query.call_count == len(queries)
+    assert process.wait.call_args_list[0].kwargs == {"timeout": 10}
+    if failure in {"timeout", "kill_timeout"}:
+        process.kill.assert_called_once_with()
+        assert process.wait.call_count == 2
+        assert process.wait.call_args_list[1].kwargs == {"timeout": 2}
+    else:
+        process.kill.assert_not_called()
+        assert process.wait.call_count == 1
+
+
+@pytest.mark.parametrize("target", ["child", "worker"])
+def test_cleanup_reports_process_group_refusal_without_killing(
+    tmp_path, monkeypatch, capfd, target
+):
+    directory = tmp_path / "private"
+    identity = {"pid": 123, "created": "1"}
+    state(directory, **{target: identity})
+    kill = Mock()
+    # A foreign process group must be refused without sending a real signal.
+    monkeypatch.setattr(
+        shard,
+        "os",
+        SimpleNamespace(name="posix", getpgid=Mock(return_value=456), killpg=kill, write=os.write),
+    )
+    monkeypatch.setattr(shard, "process_identity", Mock(return_value=identity))
+    assert shard.cleanup(directory) == 1
+    kill.assert_not_called()
+    captured = capfd.readouterr()
+    assert captured.out == (
+        f"::error title=Unit shard cleanup::unit_cleanup target={target} "
+        "reason=process_group_mismatch\n"
+    )
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    "error,reason",
+    [
+        (OSError(SECRET), "exception_os_error"),
+        (ValueError(SECRET), "exception_value_error"),
+        (KeyError(SECRET), "exception_key_error"),
+    ],
+    ids=["os", "value", "key"],
+)
+def test_cleanup_entry_retains_exception_contract_and_reports_only_class(
+    tmp_path, monkeypatch, capfd, error, reason
+):
+    # State-read faults exercise the existing public exception boundary without private data.
+    monkeypatch.setattr(shard, "read_state", Mock(side_effect=error))
+    with pytest.raises(type(error)) as caught:
+        shard.cleanup(tmp_path)
+    assert caught.value is error
+    monkeypatch.setattr(
+        sys, "argv", [shard.__file__, "cleanup", "--directory", str(tmp_path / SECRET)]
+    )
+    assert shard.main() == 1
+    captured = capfd.readouterr()
+    assert captured.out == f"::error title=Unit shard cleanup::unit_cleanup reason={reason}\n"
+    assert captured.err == ""
+    assert SECRET not in captured.out
+
+
+@pytest.mark.parametrize("error", [OSError(SECRET), ValueError(SECRET)], ids=["os", "closed"])
+def test_cleanup_annotation_write_failure_preserves_failed_status(tmp_path, monkeypatch, error):
+    directory = tmp_path / "private"
+    identity = {"pid": 123, "created": "1"}
+    state(directory, child=identity, worker=identity)
+    monkeypatch.setattr(shard, "process_identity", Mock(return_value={**identity, "created": "2"}))
+    # A broken or closed annotation stream cannot interrupt either refusal.
+    output = Mock(side_effect=error)
+    monkeypatch.setattr(shard, "os", SimpleNamespace(write=output))
+    assert shard.cleanup(directory) == 1
+    assert output.call_count == 2
+
+
+def test_cleanup_annotation_rejects_untrusted_fields(capfd):
+    shard._cleanup_failure(SECRET, "identity_mismatch")
+    shard._cleanup_failure("child", SECRET + "\n::error::injected")
+    assert capfd.readouterr() == ("", "")
+
+
+def test_public_cleanup_preserves_failure_status_with_closed_stdout(tmp_path):
+    directory = tmp_path / "private"
+    directory.mkdir()
+    (directory / "state.json").write_text(SECRET)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os,sys; from scripts import ci_unit_shard as s; os.close(1); "
+            "sys.argv=['ci_unit_shard.py','cleanup','--directory',sys.argv[1]]; "
+            "raise SystemExit(s.main())",
+            str(directory),
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=3,
+        check=False,
+    )
+    assert {
+        "returncode": result.returncode,
+        "stdout_count": len(result.stdout),
+        "stderr_count": len(result.stderr),
+    } == {"returncode": 1, "stdout_count": 0, "stderr_count": 0}
 
 
 def test_public_launch_preserves_full_report_and_pytest_arguments(tmp_path):

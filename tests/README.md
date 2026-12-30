@@ -172,7 +172,17 @@ console bytes replay afterwards. The nine-minute step fallback and ten-minute jo
 ceiling remain unchanged. Snapshots expose invalid/partial/capped data explicitly,
 including both active and reported lifecycle phases. No raw logs or private PID
 state are uploaded. Constructor/host failures can still prevent a checkpoint;
-actual Windows runner retention remains to be verified.
+retained Windows artifacts do not establish the original stall's cause.
+Existing cleanup failures emit bounded GitHub Actions error annotations with the
+fixed `unit_cleanup` marker, child/worker target when known and a fixed refusal,
+query or termination reason. The existing public exception catch labels only the
+OS/value/key exception class. No PID, creation identity, path, arguments, environment
+or error text is emitted. One bounded, unbuffered annotation write keeps a broken
+stdout or interpreter shutdown flush from replacing cleanup status.
+Success stays silent, and ownership, process-group, termination deadlines and
+exception behavior remain unchanged. Run 52845225230 Windows shard 30 passed
+all 175 tests and its status gate before cleanup returned 1; its actual cleanup
+cause remains unknown until the new annotation is observed.
 Status readers allow Windows delete sharing, so an open reader does not block
 atomic worker updates. A failed atomic update records a failed worker status
 when the failure state can be saved, rather than leaving the gate waiting for
@@ -2969,6 +2979,17 @@ not require WPF's separate `ContentRendered` event. The native-Windows case is s
 A stub case requires the model picker's Enter to wait until the picker holds keyboard focus.
 Before typing, the helper re-focuses the clicked composer until it holds keyboard focus, and fails
 after 45 seconds so its own error, not the 60-second response timeout, is reported.
+Composer replacement retains the caller's name filter: an unnamed click may
+reacquire only one enabled, on-screen editor in the same owned process, regardless
+of its name. Explicit names keep the initial click's case-sensitive equality and
+whitespace normalization; no match or multiple matches still refuse typing.
+The existing two-editor WPF case now explicitly names its synthetic composer,
+retaining the search editor, exact typed values, focus and replacement-count
+assertions. Four additional real-driver WPF cases cover a uniquely renamed unnamed
+editor, explicit-name case-change refusal, unnamed ambiguity and duplicate explicit
+names, with disabled/hidden editors excluded. These use the existing Windows-only
+platform convention and require Windows PowerShell; missing native prerequisites
+fail on Windows. Linux collection or nonnative checks do not establish their pass.
 Both inference and skill journeys wait for the typed draft, click Send, and require the submitted user prompt
 in the rollout before waiting for an answer. Windows first completes its visible sandbox setup.
 The app's saved elevated sandbox mode proves completion even after its short-lived banner disappears;

@@ -413,6 +413,28 @@ def snapshot(directory: Path, destination: Path) -> dict:
     return metadata
 
 
+def _cleanup_failure(target: str | None, reason: str) -> None:
+    if target not in {None, "child", "worker"} or reason not in {
+        "identity_query_indeterminate",
+        "identity_mismatch",
+        "taskkill_still_live",
+        "taskkill_timeout",
+        "process_group_mismatch",
+        "exception_os_error",
+        "exception_value_error",
+        "exception_key_error",
+    }:
+        return
+    label = "" if target is None else f" target={target}"
+    try:
+        # A buffered shutdown flush can replace the original exit status on a closed stdout.
+        os.write(
+            1, f"::error title=Unit shard cleanup::unit_cleanup{label} reason={reason}\n".encode()
+        )
+    except (OSError, ValueError):
+        pass
+
+
 def cleanup(directory: Path) -> int:
     state = read_state(directory)
     failed = False
@@ -424,11 +446,13 @@ def cleanup(directory: Path) -> int:
             current = process_identity(identity["pid"])
         except (OSError, ValueError):
             failed = True
+            _cleanup_failure(key, "identity_query_indeterminate")
             continue
         if current is None:
             continue
         if current != identity:
             failed = True
+            _cleanup_failure(key, "identity_mismatch")
             continue
         if os.name == "nt":
             process = subprocess_cross_os.popen(
@@ -446,9 +470,13 @@ def cleanup(directory: Path) -> int:
             try:
                 if process.wait(timeout=10) != 0:
                     try:
-                        failed |= process_identity(identity["pid"]) is not None
+                        still_live = process_identity(identity["pid"]) is not None
+                        failed |= still_live
+                        if still_live:
+                            _cleanup_failure(key, "taskkill_still_live")
                     except (OSError, ValueError):
                         failed = True
+                        _cleanup_failure(key, "identity_query_indeterminate")
             except subprocess.TimeoutExpired:
                 process.kill()
                 try:
@@ -456,10 +484,12 @@ def cleanup(directory: Path) -> int:
                 except subprocess.TimeoutExpired:
                     pass
                 failed = True
+                _cleanup_failure(key, "taskkill_timeout")
         else:
             try:
                 if os.getpgid(identity["pid"]) != identity["pid"]:
                     failed = True
+                    _cleanup_failure(key, "process_group_mismatch")
                     continue
                 os.killpg(identity["pid"], signal.SIGKILL)
             except ProcessLookupError:
@@ -518,7 +548,16 @@ def main() -> int:
             return cleanup(directory)
         elif options.action == "replay":
             replay(directory)
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError) as error:
+        if options.action == "cleanup":
+            reason = (
+                "exception_os_error"
+                if isinstance(error, OSError)
+                else "exception_value_error"
+                if isinstance(error, ValueError)
+                else "exception_key_error"
+            )
+            _cleanup_failure(None, reason)
         return 1
     return 0
 

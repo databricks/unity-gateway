@@ -871,6 +871,14 @@ the managed model, under its readable name (`5.6 Sol`) rather than the raw id.
 The picker's Enter is sent only once the picker holds keyboard focus; the helper focuses it
 again, within 45 seconds, if the app took focus back while reloading models, and fails before the
 60-second response timeout so its own error and focus metrics are reported.
+Composer reacquisition preserves the original click's name predicate after editor
+replacement. An omitted name requires one enabled, on-screen editor within the
+same owned GUI process; explicit names remain exact under the initial click's
+normalization. Multiple or nonmatching candidates refuse typing. Real WPF
+component cases in `../test_windows_uia.py` cover renamed unnamed editors and
+named/ambiguous refusals; native Windows results are still required. The existing
+45-second focus deadline, process/focus checks and native completion, control and
+settings assertions are unchanged.
 The Windows inference-only journey explicitly completes sandbox setup and the same
 post-restart readiness check as the skill journey before sending its first prompt.
 Both modules also run `test_ug_codex_desktop_*_routes_a_completed_subagent` with a routing-enabled
