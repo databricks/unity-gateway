@@ -6,7 +6,7 @@ import os
 import sys
 from functools import cache
 from pathlib import Path
-from typing import TextIO
+from typing import BinaryIO, TextIO
 
 
 @cache
@@ -81,6 +81,11 @@ def _open_shared_read(path: str | Path, flags: int) -> int:
 def open_text_read_shared(path: Path) -> TextIO:
     """Read a UTF-8 snapshot while allowing writers to replace the path."""
     return open(path, encoding="utf-8", opener=_open_shared_read)
+
+
+def open_binary_read_shared(path: Path) -> BinaryIO:
+    """Read bytes while allowing writers to replace the snapshot."""
+    return open(path, "rb", opener=_open_shared_read)
 
 
 def replace_file(source: str, destination: Path) -> None:

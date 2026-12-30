@@ -114,6 +114,11 @@ ceiling remain unchanged. Snapshots expose invalid/partial/capped data explicitl
 including both active and reported lifecycle phases. No raw logs or private PID
 state are uploaded. Constructor/host failures can still prevent a checkpoint;
 actual Windows runner retention remains to be verified.
+Status readers allow Windows delete sharing, so an open reader does not block
+atomic worker updates. A failed atomic update records a failed worker status
+when the failure state can be saved, rather than leaving the gate waiting for
+the deadline. Real-file replacement and wrapped writer-error regressions cover
+these paths; Windows sharing behavior still requires the native runner.
 Selection, assertions and coverage gates remain enforced; diagnostics do not
 establish the cause of that timeout.
 The existing lifecycle artifact also records planned test module/class/function

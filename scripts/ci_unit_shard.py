@@ -17,6 +17,7 @@ from pathlib import Path
 
 from ucode.config_io import atomic_write_json, atomic_write_text
 from ucode.os_compatibility import subprocess_cross_os
+from ucode.os_compatibility.file_io_cross_os import open_binary_read_shared
 from ucode.os_compatibility.system_cross_os import windows_system32_dir
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -132,7 +133,7 @@ def process_identity(pid: int) -> dict | None:
 def read_bytes(path: Path, limit: int) -> bytes:
     if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode):
         raise ValueError("Invalid diagnostics file")
-    with path.open("rb") as stream:
+    with open_binary_read_shared(path) as stream:
         return stream.read(limit + 1)
 
 
@@ -250,7 +251,7 @@ def worker(directory: Path, command: list[str]) -> int:
                     state.update(phase="exited", exit_code=code)
             except subprocess.TimeoutExpired:
                 state.update(phase="expired", exit_code=124)
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         state.update(phase="failed", exit_code=1)
     atomic_write_json(directory / "state.json", state)
     return 0

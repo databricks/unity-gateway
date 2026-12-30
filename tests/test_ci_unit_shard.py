@@ -1,5 +1,7 @@
 """Checkpoint retention does not depend on completing test-process cleanup."""
 
+import builtins
+import io
 import json
 import os
 import subprocess
@@ -30,6 +32,55 @@ def state(directory, **changes):
     value.update(changes)
     shard.atomic_write_json(directory / "state.json", value)
     return value
+
+
+def test_state_reader_allows_replacement_while_its_snapshot_is_open(tmp_path, monkeypatch):
+    directory = tmp_path / "private"
+    before = state(directory)
+    path = directory / "state.json"
+    after = {**before, "phase": "failed", "exit_code": 1}
+    replaced = []
+
+    def replace_during_read(original_open):
+        def open_snapshot(file, mode="r", *args, **kwargs):
+            stream = original_open(file, mode, *args, **kwargs)
+            if file == path and mode == "rb":
+                try:
+                    shard.atomic_write_json(path, after)
+                    replaced.append(True)
+                except BaseException:
+                    stream.close()
+                    raise
+            return stream
+
+        return open_snapshot
+
+    # Hold a real reader open across the writer's atomic replacement on every OS.
+    monkeypatch.setattr(builtins, "open", replace_during_read(builtins.open))
+    monkeypatch.setattr(io, "open", replace_during_read(io.open))
+    assert shard.read_state(directory) == before
+    assert replaced == [True]
+    assert json.loads(path.read_text()) == after
+
+
+def test_worker_records_atomic_writer_runtime_failure(tmp_path, monkeypatch):
+    directory = tmp_path / "private"
+    state(directory)
+    write_json = shard.atomic_write_json
+    writes = []
+
+    def fail_first_write(path, value):
+        writes.append(value.copy())
+        if len(writes) == 1:
+            raise RuntimeError("atomic state write failed")
+        write_json(path, value)
+
+    # config_io wraps an OS write failure in RuntimeError at this I/O boundary.
+    monkeypatch.setattr(shard, "atomic_write_json", fail_first_write)
+    assert shard.worker(directory, [sys.executable, "-c", "raise SystemExit(0)"]) == 0
+    result = shard.read_state(directory)
+    assert result["phase"] == "failed"
+    assert result["exit_code"] == 1
 
 
 def row(**changes):
