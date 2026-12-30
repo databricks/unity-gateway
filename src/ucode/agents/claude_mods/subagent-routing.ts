@@ -948,6 +948,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       if (!verified && (!await cutoffHolds($, budgetStart) || (guarded && cutoffPassed))) return false
       // Publish only after the brief and cutoff checks complete.
       records.set(tool_use_id, routeRecord(pick, input, names.get(tool_use_id)!, sessionId, seconds, brief))
+      if (verified) pending.delete(tool_use_id)
       return true
     }
     if (route && verifiedPick) {

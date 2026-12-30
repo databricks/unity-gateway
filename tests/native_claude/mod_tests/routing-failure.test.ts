@@ -92,6 +92,42 @@ test('an unguarded pick without a tool_use_id is not applied', async () => {
   expect(child.model).not.toBe('sonnet');
 });
 
+test('a verified parallel route card attaches to only one reply', async () => {
+  // Exercise reply renders at each microtask boundary while the first route settles.
+  for (let delay = 0; delay < 80; delay++) {
+    let hook: any, render: any;
+    registerSubagentRouting(((event: string, ...args: any[]) => {
+      if (event === 'tool.call') hook = args.at(-1);
+      if (event === 'ui.render' && args[0]?.component === 'AssistantMessage') render = args.at(-1);
+    }) as any, { routeCommand: ['/bin/ug'], routingRevision: routingModule.FAIL_CLOSED_REVISION } as any,
+    undefined, undefined, registerModule.readSessionControls);
+    const releases = new Map<string, () => void>();
+    let bothStarted = () => {};
+    const ready = new Promise<void>(resolve => { bothStarted = resolve; });
+    const engine = { ...baseEngine(),
+      process: { run: async (_command: any, { stdin }: any) => {
+        const { tool_use_id } = JSON.parse(stdin);
+        await new Promise<void>(resolve => { releases.set(tool_use_id, resolve); if (releases.size === 2) bothStarted(); });
+        return { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '', gate_verified: true }), stderr: '' };
+      } },
+      ui: { ...baseEngine().ui, resolve: () => ({ Box: (props: any) => props, Text: (props: any) => props }) },
+    };
+    const first = hook(engine, { tool: 'Agent', tool_use_id: 'gap-a', prompt: 'first-task' }, async () => ({ result: 'launched' }));
+    const second = hook(engine, { tool: 'Agent', tool_use_id: 'gap-b', prompt: 'second-task' }, async () => ({ result: 'launched' }));
+    await ready;
+    releases.get('gap-a')!();
+    for (let step = 0; step < delay; step++) await Promise.resolve();
+    const firstReply = await render(engine, { requestId: 'reply-one' }, async () => ({ text: 'reply' }));
+    await first;
+    releases.get('gap-b')!();
+    await second;
+    const nextReply = await render(engine, { requestId: 'reply-two' }, async () => ({ text: 'reply' }));
+    const count = Number(JSON.stringify(firstReply).includes('first-task')) + Number(JSON.stringify(nextReply).includes('first-task'));
+    if (count !== 1) throw new Error(`first-task appeared on ${count} replies after ${delay} microtasks`);
+    expect(JSON.stringify(nextReply)).toContain('second-task');
+  }
+});
+
 test('a refusal without a tool_use_id is denied without the fallback log', async () => {
   const logs: string[] = [];
   const engine = { ...baseEngine(),
