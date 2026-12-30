@@ -1,7 +1,7 @@
 - date: 2026-12-30
 - test: `tests/test_databricks.py::TestServiceUsableForTool::test_only_pi_takes_a_vertex_service[opencode]` and `[kilo]`
 - kind: change detector
-- PR: TBD
+- PR: #2832
 
 The test listed `ug opencode` and `ug kilo` among the agents that can't use a Gemini Enterprise
 service. Both now call that service's Gemini models on generateContent, as Pi does, so the test,
