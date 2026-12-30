@@ -22,7 +22,6 @@ on:
         options:
           - databricks
           - external
-          - anthropic
           - openai
           - azure_openai
           - microsoft_foundry
