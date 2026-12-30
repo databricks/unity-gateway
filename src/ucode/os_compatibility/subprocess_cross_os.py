@@ -7,6 +7,7 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -131,7 +132,11 @@ def failure_detail(exc: subprocess.CalledProcessError) -> str:
     return f"it printed nothing and exited with code {exc.returncode}."
 
 
-def popen(args: list[str] | str, **kwargs: Any) -> subprocess.Popen[Any]:
+# What `popen` returns, for code outside this module to name.
+type Process = subprocess.Popen[Any]
+
+
+def popen(args: list[str] | str, **kwargs: Any) -> Process:
     """Like subprocess.Popen, with Windows command resolution and UTF-8 text defaults."""
     kwargs = _with_text_defaults(kwargs)
     return subprocess.Popen(
@@ -142,3 +147,9 @@ def popen(args: list[str] | str, **kwargs: Any) -> subprocess.Popen[Any]:
         ),
         **kwargs,
     )
+
+
+def kill_pid(pid: int) -> None:
+    """Kill process ``pid`` at once, as ``Popen.kill`` does: SIGKILL on POSIX, which Windows
+    lacks, and TerminateProcess there."""
+    os.kill(pid, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)

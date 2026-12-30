@@ -837,6 +837,7 @@ def _provider_models(start: str) -> ProviderModels:
             "messages": f"{WS}/ai-gateway/anthropic",
             "responses": f"{WS}/ai-gateway/openai/v1",
             "chat": f"{WS}/ai-gateway/openai/v1",
+            "gemini": f"{WS}/ai-gateway/gemini/v1beta",
         },
         headers={"Databricks-Model-Provider-Service": SERVICE},
     )
@@ -922,6 +923,25 @@ class TestProviderLaunch:
         )
 
         assert self.launch(tool_args, options) == expected_args
+
+    def test_a_vertex_launch_starts_on_the_gemini_provider(self, config_file, saved):
+        models = ProviderModels(
+            service=SERVICE,
+            messages=(),
+            responses=(),
+            chat=(),
+            gemini=("gemini-3.8-flash",),
+            start="gemini-3.8-flash",
+            base_urls=_provider_models("zai.glm-5").base_urls,
+            headers={"Databricks-Model-Provider-Service": SERVICE},
+        )
+
+        args = self.launch(["run", "hi"], LaunchOptions(provider_models=models))
+
+        config = json.loads(config_file.read_text())
+        assert config["model"] == "databricks-google/gemini-3.8-flash"
+        assert list(config["provider"]) == ["databricks-google"]
+        assert args == ["run", "hi"]
 
     def test_the_next_launch_without_a_provider_writes_the_usual_config(self, config_file, saved):
         self.launch([], LaunchOptions())

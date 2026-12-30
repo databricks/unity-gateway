@@ -446,10 +446,9 @@ class TestProviderServiceSupport:
         assert supports_provider_service(tool, "anthropic")
         assert supports_provider_service(tool, "openai")
 
-    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
-    def test_only_pi_supports_a_vertex_service(self, tool):
-        assert not supports_provider_service(tool, "gemini_enterprise")
-        assert supports_provider_service("pi", "gemini_enterprise")
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "pi"])
+    def test_generate_content_agents_support_a_vertex_service(self, tool):
+        assert supports_provider_service(tool, "gemini_enterprise")
 
     def test_gemini_has_no_anthropic_provider_support(self):
         assert not supports_provider_service("gemini", "anthropic")

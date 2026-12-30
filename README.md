@@ -132,13 +132,16 @@ to discovery or change ug's saved default. `ug kilo --model` works the same way.
 Pi offers GPT (including gpt-oss), Gemini, Kimi, GLM and DeepSeek models, the newest Claude model of
 each family, and older Claude models from 4.5 on. With `--skip-preflight`, the older Claude models
 aren't listed. `ug pi --model system.ai.<name>` also accepts any other live chat model, for that
-launch only. An accepted model can still refuse Pi's requests, for example if it allows fewer output
-tokens than Pi asks for. `ug pi` stops if the workspace has no Claude, GPT, Gemini, Kimi, GLM or
+launch only. ug refuses one it won't serve before Pi starts: a model the gateway says can't call
+tools or that offers no chat API, and any image-generation or embedding model by its name. A name
+ug doesn't find in the workspace's model list goes to Pi, which reports it as not found if it isn't
+there. An accepted model can still refuse Pi's requests,
+for example if it allows fewer output tokens than Pi asks for. `ug pi` stops if the workspace has no Claude, GPT, Gemini, Kimi, GLM or
 DeepSeek model, even when you name another live model.
 
 When the managed config sets Pi's legacy `models` key, Pi offers every model in that list that it can
-use, including several Claude models of one family, and no others. `--model` can't add another: Pi
-reports it as not found. If Pi can't use any model in that list, it falls back to the models ug
+use, including several Claude models of one family, and no others. `--model` can't add another:
+ug refuses a `system.ai` model, and Pi reports any other name as not found. If Pi can't use any model in that list, it falls back to the models ug
 discovers, and `--model` works as usual.
 
 OpenCode and Kilo list the newest Claude model of each family, then older ones from 4.1 on, plus GPT,
@@ -220,8 +223,9 @@ the rest go through the gateway's Anthropic endpoint, as for Claude Code.
 
 `ug opencode --provider <catalog>.<schema>.<name>`, `ug kilo --provider ...` and
 `ug pi --provider ...` offer only the chat models of an Anthropic, Amazon Bedrock, Bedrock Mantle,
-OpenAI, Azure OpenAI or Microsoft Foundry service. Claude models use Anthropic Messages, GPT models
-OpenAI Responses, and other models, such as DeepSeek or Kimi, Chat Completions. `--model` takes the
+OpenAI, Azure OpenAI, Microsoft Foundry or Gemini Enterprise service. Claude models use Anthropic
+Messages, GPT models OpenAI Responses, a Gemini Enterprise service's models the Gemini API, and
+other models, such as DeepSeek or Kimi, Chat Completions. `--model` takes the
 service's own model id, such as `deepseek.v3.2`. For an Amazon Bedrock or Bedrock Mantle service
 that allows every model, they list both its Claude models and its other models. A service that allows
 every model may serve one it doesn't list; name it with `--model`. Pi has a `--provider` option of its own: ug takes a value
@@ -521,32 +525,55 @@ UG_HEADERS="X-Team: eng" ug codex
 ```
 
 `--header` (repeatable) and `UG_HEADERS` (one `Name: value` per line) add headers to that launch's
-Databricks requests only: Claude Code's, Codex's, OpenCode's, Kilo's, GitHub Copilot CLI's and
-Antigravity CLI's gateway requests, and ug's own requests (workspace APIs, MCP proxy, web search,
-smart routing). A header already sent keeps its value. Nothing is written to a config file.
+Databricks requests only: Claude Code's, Codex's, OpenCode's, Kilo's, Pi's, GitHub Copilot CLI's
+and Antigravity CLI's gateway requests, and ug's own requests (workspace APIs, MCP proxy, web
+search, smart routing). A header already sent keeps its value. No config file changes: at most,
+Claude Code reads them from a launch settings file only you can read. When Claude exits, ug
+deletes it, or rewrites it without them when the launch's directory (`~/.ucode/claude-v2-*`) stays
+for a session the agent view may respawn. A ug that is killed, or whose console is closed on
+Windows, can't do either, and the file keeps them, in a temporary directory or in that launch
+directory, which a later launch removes once no agent-view session names it.
 
 `UG_HEADERS` is inherited by every child process, including an agent started from another agent's
 session, so an agent launch drops an inherited `Databricks-Custom-Coding-Agent` and the gateway
 attributes the session from ug's `User-Agent`. To name the coding agent yourself, pass
 `--header "Databricks-Custom-Coding-Agent: <name>"` on that launch.
 
+- **Claude Code**:
+  - With ug's current header mod enabled, the mod adds them. Only `ug configure` installs or
+    upgrades it beside the managed settings (with sudo, or as an administrator on Windows; not under
+    `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes there. Without a terminal, configure
+    needs passwordless sudo and an existing managed file.
+  - Otherwise, ug adds them to `ANTHROPIC_CUSTOM_HEADERS` in the launch's `--settings`, a private
+    file that ug deletes or rewrites without them when Claude exits, as above, so header values
+    stay off the command line, and off the disk once ug exits. A header
+    already in that variable in the settings ug composes for the launch keeps its value over a
+    `--header` of the same name. A caller's `--settings` can't do that: ug's settings replace its
+    value for that variable.
+  - Managed settings that set `ANTHROPIC_CUSTOM_HEADERS` outrank `--settings`, so there only a mod
+    adds them. Another tool's copy of the mod, such as Isaac's, also adds them, and the launch
+    doesn't warn. With no mod enabled, or an out-of-date one of ug's, the launch warns and Claude
+    doesn't send them.
+  - A machine whose settings come from your workspace's published agent configuration doesn't take
+    per-launch headers, which `ug configure` can't change; the launch warns.
+  - ug doesn't pass `Authorization`, `x-api-key`, `Content-Type`, or ug's Model Provider Service,
+    parent-schema and workspace-selection headers from a launch, and the launch names any it drops.
+    A current mod skips them too, but an out-of-date or another tool's mod may send them;
+    `ug configure` updates ug's.
 - **Codex**: added to the launch's `-c` provider headers.
 - **OpenCode**: added to each ug provider's headers through the launch's `OPENCODE_CONFIG_CONTENT`,
   merged with any inline config you already set there, whose headers win. When ug can't read that
   config, the launch warns and OpenCode doesn't send them.
 - **Kilo**: the same, through the launch's `KILO_CONFIG_CONTENT`.
+- **Pi** (0.80.4 or later): added by an extension ug loads for that launch only, to each request
+  to a ug provider, so other Pi sessions don't send them. With an older Pi, or one whose version ug
+  can't read, ug warns and doesn't send them.
 - **GitHub Copilot CLI**: added by the session's local proxy to every gateway request. A session
   signed in to GitHub through ug's seat relay sends the headers `ug configure --agents copilot`
   last saw instead.
 - **Antigravity CLI**: added by ug's local gateway proxy, so they never reach Antigravity's
   environment. A header Antigravity's request or the proxy already sends, including the
   credential, keeps its value.
-- **Claude Code**: added by a mod, even when managed settings set `ANTHROPIC_CUSTOM_HEADERS`.
-  Only `ug configure` installs or upgrades it beside the managed settings (with sudo, or as an
-  administrator on Windows; not under `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes
-  there. Without a terminal, configure needs passwordless sudo and an existing managed file. Another
-  tool's copy of the mod, such as Isaac's, also counts. When none is enabled, or ug's is out of
-  date, the launch warns and Claude doesn't send them.
 
 Available coding agents are `codex`, `claude`, `gemini`, `opencode`,
 `kilo`, `copilot`, `pi`, and `antigravity`. `cursor` can be included in `--agents` for MCP-only setup;

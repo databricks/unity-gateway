@@ -41,7 +41,7 @@ from ucode.ui import print_warning_err
 from ucode.workspace import workspace_headers
 
 from .args import LaunchOptions, explicit_model_arg_value, with_model_arg
-from .provider_models import CHAT, MESSAGES, RESPONSES, ProviderModels
+from .provider_models import CHAT, GEMINI, MESSAGES, RESPONSES, ProviderModels
 from .request_tags import request_tags_header_value
 
 # The providers ug writes into the config, and the ones the auth plugin refreshes tokens for.
@@ -390,7 +390,12 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
 
 # The bucket a Model Provider Service's models go under for each API they're called on. Only these
 # buckets' providers serve a provider launch.
-PROVIDER_SERVICE_API_BUCKETS = {MESSAGES: "anthropic", RESPONSES: "openai", CHAT: "oss"}
+PROVIDER_SERVICE_API_BUCKETS = {
+    MESSAGES: "anthropic",
+    RESPONSES: "openai",
+    CHAT: "oss",
+    GEMINI: "gemini",
+}
 
 
 def provider_service_models(provider_models: ProviderModels) -> dict[str, list[str]]:
@@ -399,6 +404,7 @@ def provider_service_models(provider_models: ProviderModels) -> dict[str, list[s
         MESSAGES: provider_models.messages,
         RESPONSES: provider_models.responses,
         CHAT: provider_models.chat,
+        GEMINI: provider_models.gemini,
     }
     return {
         bucket: list(by_api[api])
@@ -459,6 +465,7 @@ _PROVIDER_API_PACKAGES = {
     MESSAGES: "@ai-sdk/anthropic",
     RESPONSES: "@ai-sdk/openai",
     CHAT: "@ai-sdk/openai-compatible",
+    GEMINI: "@ai-sdk/google",
 }
 # The AI SDK package for each bucket of Databricks models.
 _DATABRICKS_BUCKET_PACKAGES = {

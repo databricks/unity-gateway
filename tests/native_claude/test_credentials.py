@@ -317,7 +317,7 @@ def _relay_user_scope_turn(binary, tmp_path, monkeypatch, conflict, *, exclude_u
             ]
             if exclude_user:
                 args += ["--setting-sources", "project,local"]
-            with claude._claude_launch_argv(binary, args, relayed=True) as argv:
+            with claude._claude_launch_argv(binary, args, relayed=True) as (argv, _):
                 assert "--mcp-config" not in argv
                 assert argv.count("--setting-sources") == int(exclude_user)
                 result = subprocess.run(

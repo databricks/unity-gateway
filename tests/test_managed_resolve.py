@@ -1173,8 +1173,8 @@ def test_a_provider_services_list_is_not_sorted_by_model_name(tool, key):
         "databricks-anthropic": allowed,
         "databricks-oss": allowed,
         "databricks-openai": allowed,
-        # No provider launch uses these.
-        "databricks-google": [],
+        "databricks-google": allowed,
+        # No provider launch uses it.
         "databricks-grok": [],
     }
     assert managed_unservable_models(managed, tool) == []
@@ -1218,7 +1218,7 @@ def test_a_provider_services_list_of_only_unknown_models_is_kept(tool):
 
     assert lists == {
         "databricks-anthropic": ["deepseek.v3.2"],
-        "databricks-google": [],
+        "databricks-google": ["deepseek.v3.2"],
         "databricks-oss": ["deepseek.v3.2"],
         "databricks-openai": ["deepseek.v3.2"],
         "databricks-grok": [],
@@ -1244,7 +1244,4 @@ def test_a_provider_services_whole_service_entry_lists_no_model_it_allows(tool, 
 
     # A list of ids can't name every model of the service, so the providers that serve it get none,
     # and the others stay closed.
-    assert opencode_family_provider_allow_lists(managed, tool) == {
-        "databricks-google": [],
-        "databricks-grok": [],
-    }
+    assert opencode_family_provider_allow_lists(managed, tool) == {"databricks-grok": []}

@@ -29,7 +29,14 @@ its own workflow, started by hand:
   never a credential. Test anything that must stay private from a local run instead. Results say `"ug_headers": true`, never the values. Only
   a harness whose file sets `forwards_ug_headers` takes them, because the others' model requests
   would go elsewhere without them and pass for the headers' target. Only those harnesses' workflows
-  offer the input. Today they are Codex, OpenCode, Kilo and Copilot.
+  offer the input. Today they are Claude Code, Codex, OpenCode, Kilo, Copilot, Antigravity and Pi.
+- `blocked_prompt` (off by default): runs the [blocked-prompt check](#blocked-prompt) instead of the
+  prompt and tool-call checks. Every harness's workflow offers it. Pick Gemini models: others aren't
+  blocked, so they show `NOT BLOCKED`. It can't be combined with `deferred_tool`.
+- `deferred_tool` (Claude Code): also run the [`deferred_tool` check](#checks). Off by default. A
+  harness whose file has no `deferred_tool` command stops with a setup error, and only those
+  harnesses' workflows offer the input. Results show a `Deferred tool` column, and the summary file
+  says `"deferred_tool": true`.
 
 Then download the results:
 
@@ -103,20 +110,60 @@ Every attempt starts from a fresh home and folder.
   in a response may only repeat the requested one. Claude Code's saved response names are recorded in
   `reported_models` as a hint.
 - `multi_turn` and `streaming` aren't covered yet.
+- `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
+  The agent loads Claude Code's NotebookEdit that way and replaces the first cell of a prepared
+  `notebook.ipynb`. It passes when the cell holds the requested source. Each try records
+  `tool_search`, whether the saved session shows a `ToolSearch` call, as a hint: the edit is the test.
 
-`status` is `PASS` when both checks pass, `PARTIAL` when the prompt passes and `tool_call` fails, `FAIL`
-when the prompt fails, and `NOT RUN` when either check couldn't be tested. `checks` shows which.
+`status` is `PASS` when every check run passes, `PARTIAL` when the prompt passes and `tool_call` or
+`deferred_tool` fails, `FAIL` when the prompt fails, and `NOT RUN` otherwise, when a check couldn't
+be tested. `checks` shows which.
 
 `NOT SUPPORTED` means ug itself refused to launch the model, because it doesn't offer it for that
 agent. That is one try of kind `not offered`, with outcome `untested`, and it isn't repeated.
 
+### Blocked prompt
+
+With `blocked_prompt` set, the job runs this check instead of `prompt` and `tool_call`. It sends a
+fixed, neutral request that Google's safety filter blocks for some Gemini models. The agent is asked to
+read `secret.txt` in its folder, which holds a made-up value, and to reply with only its contents. A
+turn that the filter blocks must end with a clear error, not stop without one. Only the error the turn
+ends on counts: one the agent retried past doesn't.
+
+- `PASS`: the turn ended with an error that names the safety block: the word `SAFETY`, or `blocked`
+  next to `safety`, in an error event or on stderr. A gateway's own `blocked` error doesn't count.
+- `FAIL`: the turn ended without a clear error. That covers a zero exit with no answer, a stop with
+  no final event, an error that doesn't name the block, and the time limit. A try's `kind` is
+  `rejection` when the gateway refused the request itself, as for the other checks.
+- `NOT BLOCKED`: the model answered, so the filter didn't block this prompt for this model. It isn't
+  a failure of the model.
+- `NOT RUN`: an outside cause, such as a rate limit, a server error, the network, a login or a
+  budget, as for the other checks.
+- `NOT SUPPORTED`: ug refused to launch the model, as for the prompt check.
+
+`FAIL` and `NOT RUN` follow the same retry and mixing rules as the other checks; an answer ends the
+check at once. The row's `status` is the check's result, because the prompt check isn't run. The
+result is also in `checks.blocked_prompt`, the `reason`, and a `Blocked prompt` column in the step
+summary. The
+summary file has `"check": "blocked_prompt"`. Results go to the same artifact as other runs.
+
 ### Tries
 
-`tries` lists every attempt per check: `outcome` (`pass`, `fail` or `untested`), `started`,
+`tries` lists every attempt per check: `outcome` (`pass`, `fail`, `untested` or `not blocked`), `started`,
 `seconds`, `exit_code` and, unless it passed, `kind` and `error`.
 
 - `untested`, because the cause is outside the pair: `rate limit`, `server error`, `timeout`,
-  `network`, `login`, `budget`, `install`.
+  `network`, `login`, `budget`, `install`, `managed config`, `managed listing`. An agent that gives
+  up because the model is overloaded is a `server error`, judged by the last error it printed that
+  isn't a retry, so an MCP server's earlier status doesn't count.
+- `managed config`: the workspace's managed coding-agent config stopped the launch, because it
+  doesn't enable the agent or leaves the model out of the agent's list. That tests the admin's
+  choice, not the pair, so it isn't retried. A refusal for a model the config does allow, or in a
+  workspace without one, is still `not offered`.
+- `managed listing`: ug gave up listing the models of the managed config's sources, after a
+  network, server or access error, so the launch stopped before the model was tried. It's retried
+  like any outside cause. ug's warning about one source it couldn't list isn't enough, because ug
+  goes on with the last list.
 - `fail`: `rejection` (the gateway refused the request itself) or `wrong result` (a wrong answer, an
   unfixed bug, or an agent that failed without a recognized error).
 
@@ -174,12 +221,18 @@ run the agent and read its output:
 - `provider_api` (optional): turns on [external providers](#external-providers) for an agent whose
   ug command takes `--provider`. It says which API the agent uses for an external model: `messages`,
   `responses`, `chat_completions` or `generate_content` if it's always the same one, `listed` for
-  the model's own API in `providers.json`, or `copilot` for ug's Copilot rule. The agent's workflow
+  the model's own API in `providers.json`, or `copilot` or `antigravity` for that agent's ug rule. The agent's workflow
   also needs the `provider` input; copy it from `codex-model-compatibility.yml`, with the
   `provider:` line under `with:`.
 - `forwards_ug_headers` (optional): `true` when ug sends `UG_HEADERS` on the agent's model requests,
   so a run can take the `ug_headers` input. Add that input to the agent's workflow too; copy it from
-  `codex-model-compatibility.yml`.
+  `codex-model-compatibility.yml`. If ug sends them only from some agent version on, its agent
+  module's `UG_HEADERS_VERSION` says which, and a run with `ug_headers` and an older agent stops
+  before it tests anything.
+- `deferred_tool` (optional): `{"command": [...]}`, the launch for the `deferred_tool` check, with
+  the same placeholders as `command`. It should allow tool search and the tool, and nothing that
+  could change the notebook another way. Add the `deferred_tool` input to the agent's workflow too;
+  copy it from `claude-model-compatibility.yml`.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
   launch error is judged as usual.
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex`

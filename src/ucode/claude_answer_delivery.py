@@ -7,16 +7,24 @@ import hashlib
 import html
 import json
 import re
-import signal
 import subprocess
 import sys
 import threading
+from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import IO, Any
 
 from ucode import metrics
 from ucode.config_io import atomic_write_json
+from ucode.launcher import (
+    EndingSignal,
+    end_child,
+    hold_ending_signals,
+    pass_on_interrupt,
+    passing_on_interrupts,
+    wait_through_interrupts,
+)
 from ucode.os_compatibility import subprocess_cross_os
 
 CAPABILITY_FILE = "claude-answer-delivery"
@@ -794,25 +802,40 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
     try:
         with TemporaryFile() as captured:
             metrics.agent_handoff()
-            proc = subprocess_cross_os.popen(
-                argv,
-                stdin=subprocess.PIPE if stdin_prompt is not None else None,
-                stdout=subprocess.PIPE if live else (captured if buffered else None),
-            )
+            release = hold_ending_signals()
+            try:
+                proc = subprocess_cross_os.popen(
+                    argv,
+                    stdin=subprocess.PIPE if stdin_prompt is not None else None,
+                    stdout=subprocess.PIPE if live else (captured if buffered else None),
+                )
+            except BaseException:
+                release()  # Claude didn't start, so a signal held meanwhile ends ug alone.
+                raise
             emitted = 0
             try:
+                release()  # Claude is held now, so a signal held while it started ends it.
                 if live:
                     emitted = _relay_live(proc, stdin_prompt, captured)
                 else:
                     proc.communicate(input=stdin_prompt)
+            except EndingSignal as ended:
+                if live:
+                    _start_discarding(proc.stdout)
+                end_child(proc, ended)
+                raise
             except KeyboardInterrupt:
-                proc.send_signal(signal.SIGINT)
-                if live and proc.stdout is not None and not proc.stdout.closed:
-                    # Discard shutdown output: a child writing during cleanup must not block
-                    # on a full pipe, and closing the pipe would turn its writes into EPIPE.
-                    while proc.stdout.read(65536):
-                        pass
-                proc.wait()
+                # Claude decides whether a Ctrl+C ends it, so ug waits for it, and still ends it
+                # if an ending signal lands meanwhile.
+                try:
+                    pass_on_interrupt(proc)
+                    with passing_on_interrupts(proc):
+                        if live:
+                            _start_discarding(proc.stdout)
+                        wait_through_interrupts(proc)
+                except EndingSignal as ended:
+                    end_child(proc, ended)
+                    raise
                 return _exit_status(proc.returncode) or 130
             if not buffered:
                 return _exit_status(proc.returncode)
@@ -889,6 +912,21 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
     finally:
         if buffered:
             marker.unlink(missing_ok=True)
+
+
+def _start_discarding(output: IO[bytes] | None) -> None:
+    """Read and drop the rest of Claude's output on a daemon thread, so a Claude that waits on a
+    full pipe can still exit, and one that never closes its output can't hold ug up."""
+    if output is not None and not output.closed:
+        threading.Thread(target=_discard, args=(output,), daemon=True).start()
+
+
+def _discard(output: IO[bytes]) -> None:
+    """Read a stopping child's output to its end: a child writing during cleanup mustn't block on
+    a full pipe, and closing the pipe would turn its writes into EPIPE."""
+    with suppress(OSError, ValueError):
+        while output.read(65536):
+            pass
 
 
 def _exit_status(returncode: int) -> int:

@@ -52,6 +52,8 @@ from ucode.constants import (
     AGENT_VSCODE,
     API_ANTHROPIC_MESSAGES,
     API_GEMINI_GENERATE_CONTENT,
+    API_MLFLOW_CHAT_COMPLETIONS,
+    API_OPENAI_CHAT_COMPLETIONS,
     API_OPENAI_RESPONSES,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
@@ -4034,12 +4036,14 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
         "custom",
     ),
     "gemini": (GEMINI_ENTERPRISE_PROVIDER_TYPE,),
-    "antigravity": (GEMINI_ENTERPRISE_PROVIDER_TYPE,),
+    # Antigravity speaks the Gemini API and Chat Completions; see `agents/antigravity.py`.
+    "antigravity": (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE, "custom"),
     "copilot": (*_MULTI_API_PROVIDER_TYPES, "github_copilot"),
-    # These agents speak every API their providers serve; see `agents/provider_models.py`.
-    **dict.fromkeys(("opencode", "kilo"), _MULTI_API_PROVIDER_TYPES),
-    # Pi also calls a Vertex service's Gemini models on generateContent.
-    "pi": (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE),
+    # These agents speak every API their providers serve, and call a Vertex service's Gemini models
+    # on generateContent; see `agents/provider_models.py`.
+    **dict.fromkeys(
+        ("opencode", "kilo", "pi"), (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE)
+    ),
 }
 # Copilot Chat in VS Code can use the same provider types as Copilot CLI.
 _TOOL_PROVIDER_TYPES["vscode"] = _TOOL_PROVIDER_TYPES["copilot"]
@@ -4647,6 +4651,10 @@ def _provider_service_unusable_reason(tool: str, service: dict, service_name: st
     return None
 
 
+# The API types that serve Chat Completions; `agents/provider_models.py` reads them too.
+CHAT_COMPLETIONS_API_TYPES = (API_OPENAI_CHAT_COMPLETIONS, API_MLFLOW_CHAT_COMPLETIONS)
+
+
 def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
     """Return declared targets compatible with the tool's provider API."""
     targets = service.get("targets") or []
@@ -4655,6 +4663,16 @@ def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
         api_type = API_ANTHROPIC_MESSAGES if tool == "claude" else API_OPENAI_RESPONSES
         target_api_types = service.get("target_api_types") or {}
         return [target for target in targets if api_type in (target_api_types.get(target) or ())]
+    if tool == "antigravity" and service.get("provider_type") != GEMINI_ENTERPRISE_PROVIDER_TYPE:
+        # Outside Gemini Enterprise, Antigravity CLI speaks only Chat Completions. A target that
+        # declares no APIs is kept for the model's own check to decide.
+        target_api_types = service.get("target_api_types") or {}
+        return [
+            target
+            for target in targets
+            if not target_api_types.get(target)
+            or set(target_api_types[target]) & set(CHAT_COMPLETIONS_API_TYPES)
+        ]
     return targets
 
 
