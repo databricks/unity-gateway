@@ -1,6 +1,6 @@
 # Test suites and user journeys
 
-`test_compact_codex_hook.py` exercises the opt-in compact Codex prompt hook, its byte
+`test_compact_codex_hook.py` exercises the default compact Codex prompt hook, its byte
 budget, owner contract, routing instructions, v3 capabilities and unchanged other revisions.
 It runs the registered hook command and checks Codex's byte-to-token spill threshold, including
 long and non-ASCII paths. It uses a controlled routing decision and does not run native Codex.
@@ -1436,13 +1436,15 @@ complete per-agent validation, session precedence, and preserving the preset sel
 until managed-default agent selection.
 They also cover the `subagent_orch_v2` alias of the V1 mapping, Claude's preserved V1
 mapping, unknown-selector no-op behavior, routing/environment restoration, and the distinct
-legacy and revision gates for per-prompt routing and routed effort. Compact-root tests pin the
-default and require a native routed child and decision row, with controlled upstream responses.
-The compact-root v1 launch check covers the Claude-only summary flag and nested-launch isolation;
-its native smoke requires a routed child and no summary request. A controlled A/B enabled
-SDK summaries and held routed children past the 30-second timer: v0 made one summary request and
-v1 made none; each recorded one delegated row. Non-Claude preset and dispatch tests cover
-cleanup before Gemini child and Codex preflight launches. This is not live inference.
+legacy and revision gates for per-prompt routing and routed effort. The v3 default tests check
+compact Claude root guidance, the summary flag and nested-launch isolation. A native test requires
+a routed child, decision row and no summary request with controlled upstream responses. A prior
+controlled A/B held routed children past the 30-second timer: the earlier root revision made one
+summary request and its successor made none; each recorded one delegated row. Codex hook tests
+cover compact delivery and its unavailable-context path. CLI component checks exercise the enable
+flag after bare and user configure and after the global refusal when OS writes are skipped.
+Non-Claude preset and dispatch tests cover cleanup before Gemini child and Codex preflight
+launches. This is not live inference.
 
 The Codex orchestration component suite is `test_codex_owner_contract.py`. It covers the
 forwarding instruction the orchestrator hook appends when the bundled skill carries

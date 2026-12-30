@@ -1,4 +1,4 @@
-"""The opt-in Codex workflow fits the native hook budget without losing routing rules."""
+"""The default Codex workflow fits the native hook budget without losing routing rules."""
 
 import io
 import json
@@ -10,10 +10,10 @@ from decimal import Decimal
 
 import pytest
 
-from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTER_CONFIG_VERSION_ENV_VAR
+from ucode.constants import AGENT_CODEX, SMART_ROUTER_CONFIG_VERSION_ENV_VAR
 from ucode.smart_routing import config, orchestrator, session_env
 
-REVISION = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0
+REVISION = config.DEFAULT_ENABLED_VERSION
 BUDGET = orchestrator.CODEX_HOOK_OUTPUT_BUDGET_BYTES
 DELEGATE_FACTS = ("delegate this whole task now",)
 WORKFLOW_FACTS = (
@@ -82,29 +82,6 @@ def _run_hook(monkeypatch, tmp_path, revision, *, delegate):
         timeout=20,
     )
     return result.stdout, json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
-
-
-def test_compact_codex_revision_preserves_v3_capabilities():
-    assert config.known_revision(REVISION)
-    for agent in (AGENT_CLAUDE, AGENT_CODEX):
-        assert config.resolve_environment(
-            {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: REVISION}, agent=agent
-        ) == (
-            config.resolve_environment(
-                {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3},
-                agent=agent,
-            )
-        )
-    assert config.routed_effort_accepted(REVISION, {})
-    assert config.attachment_context_accepted(REVISION, {})
-    assert orchestrator.claude_agent_description(REVISION) == orchestrator.claude_agent_description(
-        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
-    )
-    assert orchestrator.active_context(AGENT_CLAUDE, revision=REVISION) == (
-        orchestrator.active_context(
-            AGENT_CLAUDE, revision=config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
-        )
-    )
 
 
 @pytest.mark.parametrize("delegate", [True, False])
@@ -243,9 +220,10 @@ def test_routed_codex_hook_keeps_compact_context(
 
 @pytest.mark.parametrize("event", ["UserPromptSubmit", "SessionStart"])
 def test_compact_hook_supersedes_stale_context_when_unavailable(monkeypatch, tmp_path, event):
-    env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: REVISION}
+    revision = REVISION
+    env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: revision}
     session_env.start_session(env, directory=tmp_path)
-    session_env.record_session_revision(REVISION, env=env)
+    session_env.record_session_revision(revision, env=env)
     config.apply_config(env, agent=AGENT_CODEX)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -257,7 +235,7 @@ def test_compact_hook_supersedes_stale_context_when_unavailable(monkeypatch, tmp
     (directory / "SKILL.codex.md").write_bytes(skill.read_bytes())
     assert len(json.dumps(str(directory / "SKILL.codex.md")).encode()) > BUDGET
     monkeypatch.setattr(orchestrator, "skill_directory", lambda: directory)
-    assert orchestrator.active_context(AGENT_CODEX, revision=REVISION) is None
+    assert orchestrator.active_context(AGENT_CODEX, revision=revision) is None
     output = orchestrator.hook_output(
         {"hook_event_name": event, "source": "compact", "session_id": "s1", "prompt": "fix"},
         agent=AGENT_CODEX,
@@ -269,22 +247,7 @@ def test_compact_hook_supersedes_stale_context_when_unavailable(monkeypatch, tmp
 
 
 def test_other_codex_revisions_keep_full_context():
-    revisions = config.known_revisions()
-    assert REVISION in revisions, "compact Codex revision is missing from the public revision list"
     expected = orchestrator.active_context(AGENT_CODEX)
-    for revision in revisions:
-        if revision != REVISION:
+    for revision in config.known_revisions():
+        if revision != config.DEFAULT_ENABLED_VERSION:
             assert orchestrator.active_context(AGENT_CODEX, revision=revision) == expected, revision
-
-
-def test_default_codex_hook_is_unchanged(monkeypatch, tmp_path):
-    stdout, context = _run_hook(
-        monkeypatch, tmp_path, config.DEFAULT_ENABLED_VERSION, delegate=True
-    )
-    assert context == (
-        orchestrator.UNROUTED_DELEGATE_CONTEXT
-        + orchestrator.CODEX_ONE_OWNER_NOTE
-        + "\n\n"
-        + orchestrator.active_context(AGENT_CODEX)
-    )
-    assert json.loads(stdout)["hookSpecificOutput"]["additionalContext"] == context

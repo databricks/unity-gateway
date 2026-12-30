@@ -5,13 +5,9 @@ Smart-routed Claude and Codex launches install and activate this skill alongside
 `smart-router` with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0`, `subagent_orch_v0`, `subagent_orch_v1`, or
 `subagent_orch_v2`. With `--enable-smart-routing` or workspace smart routing and no other
 version set, the default `subagent_orch_v0_router_policies_v3` installs both skills for Claude and Codex.
-Its opt-in `subagent_orch_v0_router_policies_v3_compact_root_v0` revision also activates both
-skills and shortens Claude's root guidance. The opt-in
-`subagent_orch_v0_router_policies_v3_compact_codex_v0` revision instead shortens Codex's
-hook workflow without changing Claude or routing. An explicitly selected
+The default shortens Claude's root guidance, disables Claude subagent progress summaries,
+and sends a compact Codex hook workflow. An explicitly selected
 `subagent_orch_v0_claude_only` keeps Codex unrouted.
-The `subagent_orch_v0_router_policies_v3_compact_root_v1` revision also activates both skills,
-shortens Claude's root guidance, and disables Claude subagent progress summaries.
 UG expands the selected version into the session's feature flags. The `subagent_orch_v1` revision
 enables both V2 and subagent-only routing flags alongside orchestration; subagent-only still
 takes precedence, so the first prompt is not routed. `first_prompt_and_subagent_orch_v0`
@@ -28,7 +24,7 @@ Otherwise the feature is off; routing alone installs only `smart-router`.
 ## Codex owner-contract delivery
 
 Routed `ug codex` sessions have no local provider relay. The orchestrator hook delivers
-the complete bundled skill on every root turn, except the compact Codex revision, which
+the complete bundled skill on every root turn, except the v3 default, which
 delivers a compact workflow and the full marked owner contract with a pointer to the full
 skill. When the bundled skill carries delegated-owner markers the hook instructs the parent
 to include the contract in each child brief. Without those markers the hook delivers the

@@ -1,6 +1,5 @@
 """Tests for skills shipped with Unity Gateway."""
 
-import hashlib
 import json
 import shlex
 from pathlib import Path
@@ -195,18 +194,12 @@ def _reminder(context: str) -> str:
 
 
 @pytest.mark.parametrize("event", ["prompt", "compact", "unpriced", "router_failure"])
-@pytest.mark.parametrize(
-    "revision",
-    [
-        "subagent_orch_v0_router_policies_v3",
-        "subagent_orch_v0_router_policies_v3_compact_root_v0",
-        "subagent_orch_v0_router_policies_v3_compact_root_v1",
-    ],
-)
 def test_claude_standing_context_follows_recorded_revision(
-    orchestrator_session, monkeypatch, revision, event
+    orchestrator_session, monkeypatch, event
 ):
     from ucode.smart_routing import prompt_route
+
+    revision = "subagent_orch_v0_router_policies_v3"
 
     session_env.record_session_revision(revision)
     payload = {
@@ -229,18 +222,10 @@ def test_claude_standing_context_follows_recorded_revision(
     context = output["hookSpecificOutput"]["additionalContext"]
     if launch:
         assert bool(calls) is (event == "router_failure")
-    if "compact_root" in revision:
-        assert orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION in context
-        assert orchestrator.CLAUDE_AGENT_DESCRIPTION not in context
-        for phrase in ("end the turn", "fabricate", "output file"):
-            assert phrase in context
-    else:
-        assert orchestrator.CLAUDE_AGENT_DESCRIPTION in context
-        standing = orchestrator.active_context("claude", revision=revision)
-        normalized = standing.replace(str(orchestrator.skill_directory()), "<skill-dir>")
-        assert hashlib.sha256(normalized.encode()).hexdigest() == (
-            "4efcb5d69fd6c942e84c1171f845c6eecc87b25177c9410b243d9e71dae9ab45"
-        )
+    assert orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION in context
+    assert orchestrator.CLAUDE_AGENT_DESCRIPTION not in context
+    for phrase in ("end the turn", "fabricate", "output file"):
+        assert phrase in context
 
 
 @pytest.mark.parametrize("preview", [False, True])

@@ -42,9 +42,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
 )
 from ucode.smart_routing.claude_routing import is_queued_peer_prompt, is_spawn_agent_tool
 from ucode.smart_routing.config import (
-    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0,
-    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
-    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
     first_prompt_routing_enabled,
     prompt_route_selected,
     resolve_environment,
@@ -656,10 +654,7 @@ def _without_frontmatter(text: str) -> str:
 
 
 def claude_agent_description(revision: str) -> str:
-    if revision in (
-        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
-        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
-    ):
+    if revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3:
         return CLAUDE_COMPACT_AGENT_DESCRIPTION
     return CLAUDE_AGENT_DESCRIPTION
 
@@ -711,9 +706,7 @@ def active_context(
     # description header already fill that budget, so the standing guidance rides only
     # Codex's context; a Claude root on a delegating turn gets the same rules condensed
     # in the routing hook's delegate instruction, PROMPT_DELEGATE_CONTEXT.
-    compact_codex = agent == AGENT_CODEX and revision == (
-        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0
-    )
+    compact_codex = agent == AGENT_CODEX and revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
     if compact_codex:
         contract = ""
         if appendix:
@@ -3284,10 +3277,7 @@ def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: st
         revision = session_revision()
         context = active_context(agent, revision=revision)
         if context is None:
-            if (
-                agent == AGENT_CODEX
-                and revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0
-            ):
+            if agent == AGENT_CODEX and revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3:
                 return {
                     "hookSpecificOutput": {
                         "hookEventName": event,

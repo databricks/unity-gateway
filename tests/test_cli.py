@@ -10043,6 +10043,42 @@ class TestConfigureScopeFlags:
             result = runner.invoke(app, [*(args or TestConfigureScopeFlags.ARGS), *extra])
         return result, mock_cfg
 
+    @pytest.mark.parametrize("scope", [None, "--global", "--user"])
+    @pytest.mark.parametrize("tool", ["claude", "codex"])
+    def test_enable_smart_routing_uses_compact_default(self, monkeypatch, tool, scope):
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        configured, _ = self._configure([scope] if scope else [])
+        if scope == "--global":
+            assert configured.exit_code == 1
+            assert "Unset UG_SKIP_OS_SETTINGS" in " ".join(_strip_ansi(configured.output).split())
+        else:
+            assert configured.exit_code == 0, configured.output
+        assert managed_files.config_scope() == ("user" if scope == "--user" else "global")
+        monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+        observed = []
+
+        def capture(*_args, **_kwargs):
+            revision = smart_routing_config.selected_version()
+            if tool == "claude":
+                observed.append(
+                    (
+                        orchestrator.claude_agent_description(revision),
+                        os.environ.get("CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"),
+                    )
+                )
+            else:
+                observed.append(orchestrator.active_context("codex", revision=revision))
+
+        with patch("ucode.cli._launch_tool", side_effect=capture):
+            result = runner.invoke(app, [tool, "--enable-smart-routing"])
+        assert result.exit_code == 0, result.output
+        if tool == "claude":
+            assert observed == [(orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION, "1")]
+        else:
+            assert len(observed) == 1
+            assert "Full workflow: " in observed[0]
+            assert orchestrator.CODEX_COMPACT_WORKFLOW in observed[0]
+
     def test_default_is_global_and_not_persisted(self):
         result, _ = self._configure()
         assert result.exit_code == 0, result.output

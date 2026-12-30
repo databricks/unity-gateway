@@ -949,9 +949,9 @@ header and omit the payload field; disabled Codex presets omit routing metadata 
 Agent-specific smart-routing preset component checks cover shared base presets, explicit agent mappings,
 complete per-agent validation, session precedence, and preserving the preset selector
 until managed-default agent selection. They also cover the runtime opt-in's Codex-only value.
-These checks do not establish live agent coverage. The compact-root revision also has a
-native Claude Messages/real-hook component test with controlled model and router responses;
-it requires a routed child and decision row, not live inference.
+These checks do not establish live agent coverage. The v3 default also has a native Claude
+Messages/real-hook component test with controlled model and router responses; it requires
+a routed child and decision row, not live inference.
 
 The shared request recorder and native compatibility-retry checks live in
 `utils/request_recorder.py`. The CUJ adapter keeps its existing
