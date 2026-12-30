@@ -593,6 +593,113 @@ class TestResolveProviderModels:
         assert models == {"sonnet": "team-claude-sonnet-5-5"}
         assert relayed is False
 
+    @pytest.mark.parametrize("provider_type", ["openai", "azure_openai"])
+    def test_translated_provider_pins_only_what_the_gateway_serves_on_messages(
+        self, monkeypatch, provider_type
+    ):
+        service = {
+            "provider_type": provider_type,
+            "targets": ["gpt-5-nano", "gpt-5.4", "text-embedding-3-small"],
+            "target_api_types": {
+                "gpt-5-nano": ("openai/v1/chat/completions", "openai/v1/responses"),
+                "gpt-5.4": ("openai/v1/responses",),
+                "text-embedding-3-small": ("openai/v1/embeddings",),
+            },
+        }
+        self._patch(monkeypatch, service, None)
+        # Stands in for the gateway's Anthropic listing, which applies its model catalog.
+        listings = []
+        monkeypatch.setattr(
+            db_mod,
+            "messages_translated_served_models",
+            lambda w, tok, name, **kw: listings.append(name) or (["gpt-5.4"], None),
+        )
+
+        models, error, relayed = agents_mod.resolve_provider_models(
+            "claude", self._STATE, "main.a.gpt"
+        )
+
+        assert (models, error, relayed) == ({"default": "gpt-5.4"}, None, False)
+        assert listings == ["main.a.gpt"]
+
+    @pytest.mark.parametrize(
+        ("service", "listing", "message"),
+        [
+            (
+                {
+                    "provider_type": "openai",
+                    "targets": ["gpt-5.4"],
+                    "target_api_types": {"gpt-5.4": ("openai/v1/responses",)},
+                },
+                ([], None),
+                "The gateway doesn't serve Claude Code any model of 'main.a.gpt' yet. Pick another "
+                "provider, or ask an admin to approve one of its models in the gateway's model "
+                "catalog.",
+            ),
+            (
+                {"provider_type": "azure_openai", "targets": [], "allow_all_targets": True},
+                ([], None),
+                "The gateway doesn't serve Claude Code any model of 'main.a.gpt' yet. Pick another "
+                "provider, or ask an admin to approve one of its models in the gateway's model "
+                "catalog.",
+            ),
+        ],
+    )
+    def test_translated_provider_the_gateway_serves_nothing_from_is_refused(
+        self, monkeypatch, service, listing, message
+    ):
+        self._patch(monkeypatch, service, None)
+        # Stands in for the gateway's Anthropic listing, which applies its model catalog.
+        monkeypatch.setattr(db_mod, "messages_translated_served_models", lambda *a, **kw: listing)
+
+        models, error, relayed = agents_mod.resolve_provider_models(
+            "claude", self._STATE, "main.a.gpt"
+        )
+
+        assert (models, error, relayed) == (None, message, False)
+
+    @pytest.mark.parametrize(
+        ("service", "expected"),
+        [
+            (
+                {
+                    "provider_type": "openai",
+                    "targets": ["gpt-5.4"],
+                    "target_api_types": {"gpt-5.4": ("openai/v1/responses",)},
+                },
+                {"default": "gpt-5.4"},
+            ),
+            # Nothing declared to pin, so Claude Code launches unpinned.
+            ({"provider_type": "openai", "targets": [], "allow_all_targets": True}, None),
+        ],
+    )
+    def test_translated_provider_launches_with_a_warning_when_the_listing_fails(
+        self, monkeypatch, capsys, service, expected
+    ):
+        self._patch(monkeypatch, service, None)
+        # Stands in for the gateway's Anthropic listing, which applies its model catalog.
+        monkeypatch.setattr(
+            db_mod, "messages_translated_served_models", lambda *a, **kw: ([], "HTTP 503")
+        )
+
+        models, error, _ = agents_mod.resolve_provider_models("claude", self._STATE, "main.a.gpt")
+
+        assert (models, error) == (expected, None)
+        warning = " ".join(capsys.readouterr().out.split())
+        assert "'main.a.gpt'" in warning and "HTTP 503" in warning
+
+    def test_translated_provider_with_all_targets_pins_a_served_model(self, monkeypatch):
+        service = {"provider_type": "azure_openai", "targets": [], "allow_all_targets": True}
+        self._patch(monkeypatch, service, None)
+        # Stands in for the gateway's Anthropic listing, which applies its model catalog.
+        monkeypatch.setattr(
+            db_mod, "messages_translated_served_models", lambda *a, **kw: (["gpt-5-nano"], None)
+        )
+
+        models, error, _ = agents_mod.resolve_provider_models("claude", self._STATE, "main.a.gpt")
+
+        assert (models, error) == ({"default": "gpt-5-nano"}, None)
+
     def test_invalid_provider_returns_error(self, monkeypatch):
         self._patch(monkeypatch, None, "boom")
         models, error, relayed = agents_mod.resolve_provider_models(

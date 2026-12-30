@@ -22,7 +22,9 @@ from ucode.config_io import ToolSpec, is_dry_run
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, AGENT_COPILOT
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
+    MESSAGES_TRANSLATED_PROVIDER_TYPES,
     AnthropicModelCatalog,
+    claude_translated_targets,
     get_databricks_token,
     install_ai_tools,
     install_databricks_cli,
@@ -555,6 +557,26 @@ def resolve_provider_models(
     if tool != "claude":
         return None, None, relayed
     targets = provider_targets_for_tool(tool, service)
+    if service.get("provider_type") in MESSAGES_TRANSLATED_PROVIDER_TYPES:
+        # Pin only a model the gateway serves on Messages, so the default isn't one it refuses.
+        served, reason = claude_translated_targets(state["workspace"], token, provider, service)
+        if reason:
+            # A failed listing says nothing about the service's models, so don't block the launch.
+            fallback = "its declared targets" if targets else "no pinned model"
+            print_warning(
+                f"Couldn't check which models of '{provider}' the gateway serves Claude Code "
+                f"({reason}). Continuing with {fallback}; the gateway may refuse them."
+            )
+        elif not served:
+            return (
+                None,
+                f"The gateway doesn't serve Claude Code any model of '{provider}' yet. Pick "
+                "another provider, or ask an admin to approve one of its models in the gateway's "
+                "model catalog.",
+                relayed,
+            )
+        else:
+            targets = served
     models = map_claude_family_models(targets)
     if not models and targets:
         models = {"default": targets[0]}

@@ -1974,32 +1974,39 @@ def test_a_listed_harness_calls_each_model_on_its_listed_api(
     assert headers["Databricks-Model-Provider-Service"] == external.service
 
 
+# Claude Code can't route to a Gemini Enterprise service, so the gateway's refusal of Messages
+# doesn't skip the launch, and ug's own refusal is the one shown.
+FLASH_SERVICE = f"Model provider service '{FLASH.service}'"
+
+
 @pytest.mark.parametrize(
-    ("harness", "refusal"),
+    ("harness", "external", "refusal"),
     [
         (
             "claude",
-            f"{SERVICE} is a 'openai' provider,\nwhich claude can't route to (supported: x).",
+            FLASH,
+            f"{FLASH_SERVICE} is a 'gemini_enterprise' provider,\nwhich claude can't route to"
+            " (supported: x).",
         ),
-        ("claude", f"{SERVICE} exposes no compatible\nmodels for claude."),
-        ("claude", f"{SERVICE} has no models Claude Code\ncan use."),
-        ("copilot", SPECS["copilot"]["not_offered"].replace("{model}", LUNA.model)),
+        ("claude", FLASH, f"{FLASH_SERVICE} exposes no compatible\nmodels for claude."),
+        ("claude", FLASH, f"{FLASH_SERVICE} has no models Claude Code\ncan use."),
+        ("copilot", LUNA, SPECS["copilot"]["not_offered"].replace("{model}", LUNA.model)),
     ],
 )
 def test_ugs_refusal_of_a_provider_is_quoted_and_not_retried(
-    listed, monkeypatch, tmp_path, harness, refusal
+    listed, monkeypatch, tmp_path, harness, external, refusal
 ):
     def reply(path):
         # A refused API alone would skip the harness; ug's own refusal must still be shown.
         return (400, "no") if path.endswith("/messages") else answer_by_path(path)
 
     row, launches, _ = external_result(
-        monkeypatch, tmp_path, harness, LUNA, (1, "", f"ERROR {refusal}"), reply
+        monkeypatch, tmp_path, harness, external, (1, "", f"ERROR {refusal}"), reply
     )
 
     assert row["status"] == "NOT SUPPORTED" and row["suspected_layer"] == "ug"
     assert row["api"] is None and len(launches) == 1
-    assert {check["api"] for check in row["direct_checks"]} >= {"responses"}
+    assert {check["api"] for check in row["direct_checks"]} >= {external.api}
     assert row["error_excerpt"] == " ".join(refusal.split())
 
 

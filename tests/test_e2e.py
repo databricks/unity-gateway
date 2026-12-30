@@ -35,8 +35,10 @@ from tests.pi_timeout_diagnostics import run_pi_validation
 from ucode.agents.request_tags import request_tags_header_value
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.databricks import (
+    MESSAGES_TRANSLATED_PROVIDER_TYPES,
     build_shared_base_urls,
     build_tool_base_url,
+    claude_translated_targets,
     discover_model_services,
     fetch_codex_models,
     fetch_gemini_models,
@@ -268,18 +270,34 @@ class TestModelProviderServicesDiscovery:
             # Names are stripped of the `model-provider-services/` API prefix.
             assert svc["name"] and "/" not in svc["name"]
 
-    def test_tool_filter_matches_provider_type(self, e2e_workspace, e2e_token):
+    def test_tool_filter_matches_provider_type(self, e2e_workspace, e2e_token, capsys):
         services, reason = list_model_provider_services(e2e_workspace, e2e_token)
         if is_model_provider_feature_unavailable(reason):
             pytest.skip("Model Provider Service feature not enabled on this workspace")
         assert reason is None
         claude_names, _ = list_tool_provider_services("claude", e2e_workspace, e2e_token)
+        warning = " ".join(capsys.readouterr().out.split())
         codex_names, _ = list_tool_provider_services("codex", e2e_workspace, e2e_token)
-        # claude routes through Anthropic and Bedrock services (Bedrock only when
-        # it exposes Claude models); codex through OpenAI.
-        assert set(claude_names) == {
-            s["name"] for s in services if service_usable_for_tool("claude", s)
+        usable = {s["name"]: s for s in services if service_usable_for_tool("claude", s)}
+        translated = {
+            name
+            for name, s in usable.items()
+            if s["provider_type"] in MESSAGES_TRANSLATED_PROVIDER_TYPES
         }
+
+        # claude routes through Anthropic and Bedrock services (Bedrock only when it exposes
+        # Claude models), and OpenAI services the gateway translates for it; codex through OpenAI.
+        assert set(claude_names) - translated == set(usable) - translated
+        assert set(claude_names) <= set(usable)
+        for name in set(claude_names) & translated:
+            # A kept OpenAI or Azure OpenAI service was either served, which discovery cached, or
+            # named in the warning because its listing failed.
+            if f"'{name}'" in warning:
+                continue
+            targets, reason = claude_translated_targets(
+                e2e_workspace, e2e_token, name, usable[name]
+            )
+            assert targets and reason is None, (name, reason)
         assert set(codex_names) == {
             s["name"] for s in services if service_usable_for_tool("codex", s)
         }
