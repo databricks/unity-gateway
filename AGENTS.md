@@ -373,6 +373,8 @@ If a new parameter needs nonbinary values, add parameter-specific validation and
 ### Adding a config type or revision
 
 1. Add a complete mapping to `_VERSIONS` with an explicit suffix, such as `new_mode_v0`.
+   An improvement never gets a new revision: it changes the default revision in place (see
+   "Adding a parameter"). The next line applies only to non-default modes.
    For a changed existing mode, add `existing_mode_v1` rather than changing its `_v0` behavior.
    Do not add unsuffixed names or version aliases.
 2. Define every key in `SMART_ROUTING_ENV_KEYS`; never rely on the caller's
