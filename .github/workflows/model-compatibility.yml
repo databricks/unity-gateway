@@ -112,8 +112,8 @@ jobs:
         env:
           UCODE_TEST_WORKSPACE: ${{ inputs.target != 'staging' && secrets.UCODE_TEST_WORKSPACE || '' }}
           DATABRICKS_BEARER: ${{ inputs.target != 'staging' && secrets.DATABRICKS_BEARER || '' }}
-          STAGING_TEST_WORKSPACE: ${{ inputs.target == 'staging' && vars.STAGING_TEST_WORKSPACE || '' }}
-          DATABRICKS_CLIENT_ID: ${{ inputs.target == 'staging' && vars.STAGING_CLIENT_ID || '' }}
+          STAGING_TEST_WORKSPACE: ${{ inputs.target == 'staging' && secrets.STAGING_TEST_WORKSPACE || '' }}
+          DATABRICKS_CLIENT_ID: ${{ inputs.target == 'staging' && secrets.STAGING_CLIENT_ID || '' }}
           DATABRICKS_CLIENT_SECRET: ${{ inputs.target == 'staging' && secrets.STAGING_CLIENT_SECRET || '' }}
         run: |
           .venv/bin/python factory/model_tests/run.py --harness "$HARNESS" --provider "$PROVIDER" \

@@ -42,6 +42,7 @@ TARGETS = ("prod", "staging")
 # hour, so the runner mints a new one well before that.
 STAGING_CREDENTIALS = ("STAGING_TEST_WORKSPACE", "DATABRICKS_CLIENT_ID", "DATABRICKS_CLIENT_SECRET")
 TOKEN_REFRESH_SECONDS = 40 * 60
+MIN_HEADER_VALUE_LENGTH = 8
 # The agents whose `ug` command takes `--provider` for a listed provider.
 PROVIDER_HARNESSES = tuple(
     name
@@ -524,8 +525,8 @@ class Gateway:
             )
             if not (workspace and client_id and client_secret):
                 raise SetupError(
-                    "Set the `staging` environment's STAGING_TEST_WORKSPACE and STAGING_CLIENT_ID "
-                    "variables and its STAGING_CLIENT_SECRET secret, and run from a protected branch."
+                    "Set the `staging` environment's STAGING_TEST_WORKSPACE, STAGING_CLIENT_ID and "
+                    "STAGING_CLIENT_SECRET secrets, and run from a protected branch."
                 )
             self.client = (client_id, client_secret)
         else:
@@ -572,7 +573,8 @@ class Gateway:
         )
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
-                token = json.load(response).get("access_token")
+                reply = json.load(response)
+            token = reply.get("access_token") if isinstance(reply, dict) else None
         except urllib.error.HTTPError as exc:
             raise SetupError(f"login error: the token request returned HTTP {exc.code}.") from None
         except (OSError, ValueError) as exc:
@@ -1277,7 +1279,15 @@ def requested_headers(value: str) -> dict[str, str]:
         raise SetupError(
             f"ug_headers has {len(bad)} line(s) that aren't a valid `Name: value` header."
         )
-    return ug_headers(value)
+    headers = ug_headers(value)
+    # Each value is hidden wherever it appears in the logs and results, so a short one such as
+    # `1` would hide every match of it in unrelated text.
+    if any(len(header) < MIN_HEADER_VALUE_LENGTH for header in headers.values()):
+        raise SetupError(
+            f"ug_headers values must be at least {MIN_HEADER_VALUE_LENGTH} characters, so hiding "
+            "them doesn't hide unrelated text."
+        )
+    return headers
 
 
 def format_headers(headers: dict[str, str]) -> str:

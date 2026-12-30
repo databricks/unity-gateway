@@ -1085,7 +1085,7 @@ def test_a_staging_run_without_its_secrets_stops_instead_of_testing_prod(launch)
     code, rows, public, _ = launch("works", target="staging", staging_secrets=False)
 
     assert code == 3 and rows == []
-    assert "Set the `staging` environment's STAGING_TEST_WORKSPACE and STAGING_CLIENT_ID" in public
+    assert "Set the `staging` environment's STAGING_TEST_WORKSPACE, STAGING_CLIENT_ID" in public
 
 
 @posix_only
@@ -1140,7 +1140,16 @@ def test_ug_headers_input_refuses_any_bad_line(capsys):
     with pytest.raises(run.SetupError, match="1 line\\(s\\)") as error:
         run.requested_headers("x-databricks-traffic-id: my-swap\nx-other my-value")
     assert "my-swap" not in str(error.value) and "my-value" not in str(error.value)
-    assert run.requested_headers("x-a: 1\n\nx-b: 2") == {"x-a": "1", "x-b": "2"}
+    assert run.requested_headers("x-a: 12345678\n\nx-b: abcdefgh") == {
+        "x-a": "12345678",
+        "x-b": "abcdefgh",
+    }
+
+
+def test_ug_headers_values_too_short_to_hide_safely_are_refused():
+    # Hiding `1` everywhere would turn every 1 in the results into `<header>`.
+    with pytest.raises(run.SetupError, match="at least 8 characters"):
+        run.requested_headers("x-debug: 1")
 
 
 def test_gateway_requests_carry_the_headers(monkeypatch, tmp_path):
@@ -1278,6 +1287,14 @@ def test_every_launch_checks_the_token_first(monkeypatch, tmp_path):
     assert all(events[i - 1] == "refresh" for i in launches)
 
 
+def test_a_token_reply_that_isnt_an_object_is_a_login_error(monkeypatch, tmp_path):
+    # A refresh keeps the current token only on a login error; anything else would end the case.
+    monkeypatch.setattr(run.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(b"[]"))
+
+    with pytest.raises(run.SetupError, match="no access token"):
+        run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging")
+
+
 def test_a_refused_staging_login_stops_without_naming_the_credentials(monkeypatch, tmp_path):
     TokenEndpoint(monkeypatch, status=401)
 
@@ -1305,11 +1322,14 @@ def test_workflows_give_each_target_only_its_own_secrets():
             f"{secret}: ${{{{ inputs.target != 'staging' && secrets.{secret} || '' }}}}" in workflow
         )
     for name, source in (
-        ("STAGING_TEST_WORKSPACE", "vars.STAGING_TEST_WORKSPACE"),
-        ("DATABRICKS_CLIENT_ID", "vars.STAGING_CLIENT_ID"),
+        ("STAGING_TEST_WORKSPACE", "secrets.STAGING_TEST_WORKSPACE"),
+        ("DATABRICKS_CLIENT_ID", "secrets.STAGING_CLIENT_ID"),
         ("DATABRICKS_CLIENT_SECRET", "secrets.STAGING_CLIENT_SECRET"),
     ):
         assert f"{name}: ${{{{ inputs.target == 'staging' && {source} || '' }}}}" in workflow
+    # Actions prints variables in the logs, which anyone can read, so the workspace and client id
+    # are secrets too.
+    assert "vars." not in workflow
     # The environment admits only protected branches, so a pull request can't read its secret.
     assert "    environment: ${{ inputs.target == 'staging' && 'staging' || '' }}\n" in workflow
     assert '--target "$TARGET"' in workflow
@@ -1364,6 +1384,8 @@ def test_shared_job_uploads_results_even_after_a_failure():
     assert set(re.findall(r"secrets\.(\w+)", workflow)) == {
         "UCODE_TEST_WORKSPACE",
         "DATABRICKS_BEARER",
+        "STAGING_TEST_WORKSPACE",
+        "STAGING_CLIENT_ID",
         "STAGING_CLIENT_SECRET",
     }
 

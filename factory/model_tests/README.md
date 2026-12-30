@@ -15,8 +15,8 @@ its own workflow, started by hand:
   [External providers](#external-providers).
 - `target`: `prod` (the default) or `staging`. A staging run uses the repo's `staging`
   environment, which admits only protected branches: it logs in as that environment's service
-  principal (the `STAGING_TEST_WORKSPACE` and `STAGING_CLIENT_ID` variables and the
-  `STAGING_CLIENT_SECRET` secret), minting a new token before each one expires. It gets none of the
+  principal (its `STAGING_TEST_WORKSPACE`, `STAGING_CLIENT_ID` and `STAGING_CLIENT_SECRET` secrets,
+  all secrets because Actions prints variables in the logs), minting a new token before each one expires. It gets none of the
   prod credentials, and stops with a setup error when a staging one isn't set. Its results go to `<harness>-[external-]staging-model-compatibility`, and each row and the summary
   say `"target": "staging"`. A prod run's results are unchanged.
 - `ug_headers`: extra `Name: value` request headers, one per line, that ug and the agent send as
