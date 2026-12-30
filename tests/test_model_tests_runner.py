@@ -1613,6 +1613,22 @@ def test_each_listed_model_is_filed_once_under_the_api_its_family_answers():
                     assert api == "responses", model
 
 
+def test_models_left_out_for_lacking_tool_calls_stay_out():
+    # Without tool calls a model fails every agent, so a catalog refresh that adds one back
+    # puts a row of failures on the card that no harness fix can clear.
+    readme = (run.HERE / "README.md").read_text(encoding="utf-8")
+    section = readme.split("Left out on purpose:\n", 1)[1].split("\n- ", 1)[0]
+    left_out = re.findall(r"^  - `([^`]+)`", section, re.MULTILINE)
+    assert left_out
+    listed = {
+        model
+        for entry in json.loads((run.HERE / "providers.json").read_text(encoding="utf-8"))
+        for models in entry["models"].values()
+        for model in models
+    }
+    assert not listed & set(left_out)
+
+
 def daily_round(tmp_path, broken):
     """Run the daily workflow's script with a stub `gh`: (exit code, the runs it asked for)."""
     workflow = (ROOT / ".github/workflows/external-model-compatibility.yml").read_text()

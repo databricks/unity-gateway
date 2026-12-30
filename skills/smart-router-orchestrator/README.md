@@ -10,7 +10,9 @@ skills and shortens Claude's root guidance. The opt-in
 `subagent_orch_v0_router_policies_v3_compact_codex_v0` revision instead shortens Codex's
 hook workflow without changing Claude or routing. An explicitly selected
 `subagent_orch_v0_claude_only` keeps Codex unrouted.
-UG expands the selected version into the session's feature flags. The `_v1` revision
+The `subagent_orch_v0_router_policies_v3_compact_root_v1` revision also activates both skills,
+shortens Claude's root guidance, and disables Claude subagent progress summaries.
+UG expands the selected version into the session's feature flags. The `subagent_orch_v1` revision
 enables both V2 and subagent-only routing flags alongside orchestration; subagent-only still
 takes precedence, so the first prompt is not routed. `first_prompt_and_subagent_orch_v0`
 routes the first prompt with orchestration on; for Claude, the workflow reaches the prompt UG
@@ -93,8 +95,9 @@ accepted child answer verbatim. The parent ends with a selection or a compositio
 {"answer_parts":["Introduction\n\n",{"use_agent_answer":"<agentId>"},"\n\nAdditional findings"]}
 ```
 
-Parts are joined unchanged; the parent remains responsible for acceptance. Each child
-must belong directly to this session and have completed its latest revision successfully.
+Parts are joined unchanged; a composition without a child must contain non-whitespace text.
+The parent remains responsible for acceptance. Each child must belong directly to this session
+and have completed its latest revision successfully.
 A `SendMessage` resume invalidates its previous answer. Background answers must match
 their completion notification. A child that reports through `SubagentHandback` instead
 delivers its latest hand-back message when its background notification or foreground

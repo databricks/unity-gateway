@@ -110,8 +110,8 @@ def parse_selection(final_text: str) -> tuple[object | None, str | None]:
         if not isinstance(agent_id, str) or not agent_id or agent_id.strip() != agent_id:
             return None, "use_agent_answer must name a nonempty exact agentId"
         child_ids.append(agent_id)
-    if not child_ids:
-        return None, "answer_parts must contain at least one child reference"
+    if not child_ids and not "".join(parts).strip():
+        return None, "answer_parts must contain visible text or a child reference"
     return selection, None
 
 

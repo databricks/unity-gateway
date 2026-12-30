@@ -46,6 +46,8 @@ from ucode.config_io import (
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
+    CLAUDE_SUMMARIES_FLAG,
+    CLAUDE_SUMMARIES_ORIGINAL,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
@@ -73,7 +75,7 @@ from ucode.databricks import (
     list_anthropic_models,
     maybe_add_gpt_1m_suffix,
 )
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import exec_or_spawn, restore_inherited_summary_setting
 from ucode.managed_files import published_agent_config_used
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import (
@@ -123,6 +125,7 @@ from ucode.smart_routing.config import (
     apply_enabled_version,
     auto_mode_enabled,
     first_prompt_routing_enabled,
+    progress_summary_revision_enabled,
     prompt_route_selected,
     resolve_environment,
     routed_effort_accepted,
@@ -1472,6 +1475,16 @@ def _gate_exempt(payload: dict, *, hook_output: bool) -> bool:
     )
 
 
+class _SpawnGate(Enum):
+    OFF = 0
+    CONTROLS_ON = 1
+    MOD_VERIFIED = 2
+
+    @property
+    def active(self) -> bool:
+        return self is not _SpawnGate.OFF
+
+
 def _route_claude_subagent(
     payload: dict,
     *,
@@ -1501,17 +1514,22 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     accepted = False
-    exempt = _gate_exempt(payload, hook_output=hook_output)
-    # The exempt spawns never read the revision; a read that misses the budget leaves the spawn unknown.
-    recorded = None if exempt else routing.run_within(deadline, recorded_session_revision)
-    # Only the native mod sends a verdict, and only a record on the fail-closed revision validates it.
-    recorded_gate = not exempt and recorded is not None and spawn_failure_denial_enabled(recorded)
-    verdict = recorded_gate and payload.get("_guarded") is True and not hook_output
-    fail_closed = verdict or (recorded_gate and _gate_still_on(deadline))
+    # Exempt spawns never read the revision; a read that misses the budget leaves the gate off.
+    recorded = (
+        None
+        if _gate_exempt(payload, hook_output=hook_output)
+        else routing.run_within(deadline, recorded_session_revision)
+    )
+    gate = _SpawnGate.OFF
+    if recorded is not None and spawn_failure_denial_enabled(recorded):
+        if payload.get("_guarded") is True and not hook_output:
+            gate = _SpawnGate.MOD_VERIFIED
+        elif _gate_still_on(deadline):
+            gate = _SpawnGate.CONTROLS_ON
     settled: list[str | None] = []
 
     def router_missed() -> bool:
-        return fail_closed and bool(settled) and settled[-1] is not None
+        return gate.active and bool(settled) and settled[-1] is not None
 
     def failure_reason() -> str:
         return (
@@ -1567,7 +1585,7 @@ def _route_claude_subagent(
     explorer_root_fallback = False
     preselected: routing.RoutingDecision | None = None
     if (
-        fail_closed
+        gate.active
         and not claude_route_options(available_models)
         and routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool) is None
     ):
@@ -1647,20 +1665,18 @@ def _route_claude_subagent(
         decision_fn=select_spawn,
         model_id_mapper=lambda model: model,
         deadline=deadline,
-        **({"settled": settled.append} if fail_closed else {}),
+        **({"settled": settled.append} if gate.active else {}),
     )
     routing_ms = round((time.monotonic() - started) * 1000)
-    gate_on_after_failure = fail_closed
-    if fail_closed and route is None and answered and not verdict:
+    if gate is _SpawnGate.CONTROLS_ON and route is None and answered:
         # An on-time router failure is refused only if the controls still read ON; a reread that
         # stalls past the budget falls back, as main does. A router that never answered in time
         # is a timeout and keeps its refusal.
-        gate_on_after_failure = _gate_still_on(deadline)
+        if not _gate_still_on(deadline):
+            gate = _SpawnGate.OFF
 
     fail_closed_miss = (
-        route is None
-        and gate_on_after_failure
-        and (router_missed() or (routing_attempted and not answered))
+        route is None and gate.active and (router_missed() or (routing_attempted and not answered))
     )
     if fail_closed_miss:
         audit_unselected(routing_ms)
@@ -1702,7 +1718,7 @@ def _route_claude_subagent(
                 return complete(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
-        if gate_on_after_failure:
+        if gate.active:
             reason = routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool)
             if reason is None:
                 audit_unselected(routing_ms)
@@ -1710,7 +1726,9 @@ def _route_claude_subagent(
             if not hook_output:
                 note_mod_attempt(payload)
                 return {"routing_skip": reason}
-        return complete({"routing_skip": "router_miss"} if verdict and not hook_output else None)
+        return complete(
+            {"routing_skip": "router_miss"} if gate is _SpawnGate.MOD_VERIFIED else None
+        )
     decline = (
         None
         if explorer_root_fallback
@@ -1738,7 +1756,7 @@ def _route_claude_subagent(
             persist_guarded=payload.get("tool_input") is not brief_input,
             deadline=deadline,
         )
-        if pinned is not None and (not fail_closed or time.monotonic() < deadline):
+        if pinned is not None and (not gate.active or time.monotonic() < deadline):
             explicit_effort = any(
                 isinstance(route.tool_input.get(field), str) and route.tool_input[field]
                 for field in ("effort", "reasoning_effort")
@@ -1766,10 +1784,10 @@ def _route_claude_subagent(
             ),
         )
     unrecordable = not hook_output and not payload.get("tool_use_id")
-    discarded = fail_closed and not decline and (unrecordable or time.monotonic() >= deadline)
+    discarded = gate.active and not decline and (unrecordable or time.monotonic() >= deadline)
     decision_id = None
     explanation = None
-    if fail_closed and not audit_decision and not decline and not discarded:
+    if gate.active and not audit_decision and not decline and not discarded:
         # Accept now: a deadline passing before complete() must deny, not run unrouted.
         accepted = commit(deadline, lambda: True) is not None
         discarded = not accepted
@@ -1829,7 +1847,7 @@ def _route_claude_subagent(
                 )
                 is None
             ):
-                if not fail_closed:
+                if not gate.active:
                     return complete(None)
                 discarded = True
                 logged = replace(logged, rationale=_marked(_DISCARDED_MARKER, logged.rationale))
@@ -1872,7 +1890,7 @@ def _route_claude_subagent(
     output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
-        **({"gate_verified": True} if verdict else {}),
+        **({"gate_verified": True} if gate is _SpawnGate.MOD_VERIFIED else {}),
         # The decision id is emitted whenever the session-log write succeeds,
         # even if the brief guard dropped the explanation.
         **session_log.receipt_fields(explanation, decision_id),
@@ -1977,6 +1995,9 @@ class _ClaudeModelSettingGuard:
                 self._lock = None
 
 
+@restore_inherited_summary_setting(
+    retain=lambda: progress_summary_revision_enabled(selected_version())
+)
 def launch_claude(
     state: dict,
     tool_args: list[str],
@@ -2166,6 +2187,15 @@ def launch_claude(
     env = settings.setdefault("env", {})
     if not isinstance(env, dict):
         raise RuntimeError("Claude settings 'env' must be an object for smart routing.")
+    if (
+        progress_summary_revision_enabled(selected_version())
+        and CLAUDE_SUMMARIES_FLAG in os.environ
+    ):
+        env[CLAUDE_SUMMARIES_FLAG] = os.environ[CLAUDE_SUMMARIES_FLAG]
+        if CLAUDE_SUMMARIES_ORIGINAL in os.environ:
+            env[CLAUDE_SUMMARIES_ORIGINAL] = os.environ[CLAUDE_SUMMARIES_ORIGINAL]
+        else:
+            env.pop(CLAUDE_SUMMARIES_ORIGINAL, None)
     env.pop("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", None)
     env[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] = "1" if auto_mode_enabled() else "0"
     env[ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR] = (
@@ -2627,6 +2657,7 @@ def _run_codex_tui(argv: list[str], *, env: dict[str, str] | None = None) -> int
         return tui.wait()
 
 
+@restore_inherited_summary_setting()
 def launch_codex(
     state: dict,
     tool_args: list[str],

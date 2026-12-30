@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from email.message import Message
 from unittest.mock import MagicMock
 
 import pytest
@@ -242,6 +243,62 @@ class TestProxyHeaders:
         headers = antigravity.proxy_headers("cat.sch.svc")
 
         assert headers[MODEL_PROVIDER_SERVICE_HEADER] == "cat.sch.svc"
+
+    def test_sends_no_ug_headers(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+
+        assert set(antigravity.proxy_headers("cat.sch.svc")) == {
+            "User-Agent",
+            MODEL_PROVIDER_SERVICE_HEADER,
+        }
+
+
+class TestUgHeadersAdder:
+    def test_adds_ug_headers(self, monkeypatch):
+        monkeypatch.setenv(
+            "UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a\nX-Team: eng"
+        )
+
+        add = antigravity.ug_headers_adder(antigravity.proxy_headers(None))
+
+        assert add(Message(), None) == {
+            "x-databricks-traffic-id": "testenv://liteswap/a",
+            "X-Team": "eng",
+        }
+
+    def test_none_without_ug_headers(self, monkeypatch):
+        monkeypatch.delenv("UG_HEADERS", raising=False)
+
+        assert antigravity.ug_headers_adder(antigravity.proxy_headers("cat.sch.svc")) is None
+
+    def test_a_header_the_request_already_sends_keeps_its_value(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "content-type: text/plain\nX-Team: eng")
+        request = Message()
+        request["Content-Type"] = "application/json"
+
+        add = antigravity.ug_headers_adder({})
+
+        assert add(request, b"{}") == {"X-Team": "eng"}
+
+    def test_never_replaces_the_proxys_own_or_the_credential(self, monkeypatch):
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "user-agent: other\n"
+            f"{MODEL_PROVIDER_SERVICE_HEADER.lower()}: other.svc\n"
+            "Authorization: Bearer leaked\n"
+            "X-Api-Key: leaked\n"
+            "Host: example.com\n"
+            "Accept-Encoding: gzip",
+        )
+
+        assert antigravity.ug_headers_adder(antigravity.proxy_headers("cat.sch.svc")) is None
+
+    def test_reads_ug_headers_when_built_not_per_request(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+        add = antigravity.ug_headers_adder({})
+        monkeypatch.setenv("UG_HEADERS", "X-Team: other")
+
+        assert add(Message(), None) == {"X-Team": "eng"}
 
 
 class TestRuntimeEnv:
@@ -590,6 +647,26 @@ class TestLaunch:
         assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.1-pro-low-thinking"]
         assert captured["env"]["AGY_LLM_GATEWAY_MODELS"] == "gemini-3.1-pro-preview"
         assert captured["proxy"]["added_headers"][MODEL_PROVIDER_SERVICE_HEADER] == "cat.sch.svc"
+
+    def test_launch_sends_ug_headers_on_model_requests(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a")
+
+        captured = _launch(monkeypatch, _state(), [])
+
+        proxy = captured["proxy"]
+        assert proxy["request_headers_adder"](Message(), None) == {
+            "x-databricks-traffic-id": "testenv://liteswap/a"
+        }
+        assert "x-databricks-traffic-id" not in proxy["added_headers"]
+        # The headers go to the proxy only; Antigravity's own environment doesn't carry them.
+        assert "AGY_LLM_GATEWAY_HEADERS" not in captured["env"]
+
+    def test_launch_without_ug_headers_adds_no_request_headers(self, monkeypatch):
+        monkeypatch.delenv("UG_HEADERS", raising=False)
+
+        captured = _launch(monkeypatch, _state(), [])
+
+        assert captured["proxy"]["request_headers_adder"] is None
 
     def _failing_launch(self, monkeypatch, wait=None, popen_error=None):
         server, cache, client = MagicMock(), MagicMock(), MagicMock()

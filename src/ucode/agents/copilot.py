@@ -39,7 +39,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -100,7 +100,7 @@ from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import load_state, mark_tool_managed, save_state
 from ucode.string_utils import model_picker_label
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
-from ucode.ug_headers import ug_headers
+from ucode.ug_headers import launch_headers_adder
 from ucode.ui import print_err, print_warning
 from ucode.workspace import SELECTOR_HEADER_NAMES
 
@@ -1516,27 +1516,12 @@ def with_session_id(headers: dict[str, str], session_id: str) -> dict[str, str]:
 def with_launch_headers(
     added: Collection[str],
     request_headers_adder: Callable[[Any, bytes | None], dict[str, str]],
-) -> Callable[[Any, bytes | None], dict[str, str]]:
-    """``request_headers_adder`` plus this launch's ``ug --header`` / ``UG_HEADERS``, per request.
-
-    The proxy replaces a request's header with an added one of the same name, so a launch header
-    is added only when the request doesn't carry that name, and never over ``added`` (the names of
-    ug's and the admin's headers), ``request_headers_adder``'s headers or a header ug reserves,
-    such as the credential or the Model Provider Service."""
-    taken = _RESERVED_HEADERS | {name.casefold() for name in added}
-    launch = {name: value for name, value in ug_headers().items() if name.casefold() not in taken}
-
-    def headers(request_headers: Any, body: bytes | None) -> dict[str, str]:
-        per_call = request_headers_adder(request_headers, body)
-        if not launch:
-            return per_call
-        present = {name.casefold() for name in (*request_headers.keys(), *per_call)}
-        return {
-            **{name: value for name, value in launch.items() if name.casefold() not in present},
-            **per_call,
-        }
-
-    return headers
+) -> Callable[[Any, bytes | None], Mapping[str, str]]:
+    """``request_headers_adder`` plus this launch's ``ug --header`` / ``UG_HEADERS``, per request,
+    never over ``added`` (the names of ug's and the admin's headers) or a header ug reserves, such
+    as the credential or the Model Provider Service."""
+    taken = _RESERVED_HEADERS | set(added)
+    return launch_headers_adder(taken, request_headers_adder) or request_headers_adder
 
 
 def _text(content: object) -> str | None:

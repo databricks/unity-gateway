@@ -30,7 +30,7 @@ import pytest
 
 from tests.test_managed_claude_relay import _port_free, _wait
 from ucode import gateway_proxy, managed_claude_relay, metrics
-from ucode.agents import claude
+from ucode.agents import antigravity, claude
 
 
 class _CapturedRequest:
@@ -588,6 +588,39 @@ class TestGatewayAuthProxyEndToEnd:
         assert request.header("thread-id") == "sub"
         assert request.names.count("thread-id") == 1
         assert request.header("session-id") == "s-1"
+
+    def test_antigravity_ug_headers_never_replace_the_requests_or_the_proxys(
+        self, make_gateway, monkeypatch
+    ):
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "x-databricks-traffic-id: testenv://liteswap/a\n"
+            "Content-Type: text/plain\n"
+            "X-Tag: from-ug-headers\n"
+            "Authorization: Bearer leaked",
+        )
+        added_headers = {"X-Tag": "t"}
+        gw = make_gateway()
+        with _running_gateway_auth_proxy(
+            gw,
+            added_headers=added_headers,
+            request_headers_adder=antigravity.ug_headers_adder(added_headers),
+        ) as proxy_url:
+            httpx.post(
+                f"{proxy_url}/ai-gateway/mlflow/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {_SESSION_SECRET}",
+                    "content-type": "application/json",
+                },
+                content=b'{"model":"m"}',
+                timeout=10,
+            )
+        request = gw.requests[-1]
+        assert request.header("x-databricks-traffic-id") == "testenv://liteswap/a"
+        assert request.header("Content-Type") == "application/json"
+        assert request.names.count("content-type") == 1
+        assert request.header("X-Tag") == "t"
+        assert request.header("Authorization") == "Bearer dbx-swap-token"
 
     def test_forwards_the_request_when_the_per_request_headers_fail(self, make_gateway):
         gw = make_gateway()
