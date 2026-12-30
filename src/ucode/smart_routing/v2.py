@@ -76,10 +76,9 @@ from ucode.databricks import (
     maybe_add_gpt_1m_suffix,
 )
 from ucode.launcher import (
-    EndingSignal,
-    end_child,
     exec_or_spawn,
     restore_inherited_summary_setting,
+    spawn_and_wait,
     unwinds_ending_signals,
 )
 from ucode.managed_files import published_agent_config_used
@@ -2493,25 +2492,8 @@ def launch_claude(
                     log_path=CLAUDE_PTY_LOG,
                 )
             else:
-                metrics.agent_handoff()
-                proc = subprocess_cross_os.popen(
-                    argv, stdin=subprocess.PIPE if stdin_prompt is not None else None
-                )
-                if stdin_prompt is not None and proc.stdin is not None:
-                    # ug consumed stdin to route the prompt, so hand Claude the same bytes.
-                    try:
-                        proc.stdin.write(stdin_prompt)
-                        proc.stdin.close()
-                    except BrokenPipeError:
-                        pass
-                try:
-                    returncode = proc.wait()
-                except KeyboardInterrupt:
-                    proc.send_signal(signal.SIGINT)
-                    returncode = proc.wait()
-                except EndingSignal as ended:
-                    end_child(proc, ended)
-                    raise
+                # ug consumed stdin to route the prompt, so it hands Claude the same bytes.
+                returncode = spawn_and_wait(argv, stdin=stdin_prompt)
     finally:
         try:
             model_setting.restore()

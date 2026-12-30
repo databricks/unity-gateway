@@ -70,8 +70,8 @@ ENDING_GRACE_SECONDS = 10.0
 
 
 def interrupt_from_terminal() -> bool:
-    """Whether ug's terminal sent a launched child this SIGINT or SIGQUIT too: ug, and so the
-    child, which shares its process group, is in the terminal's foreground group.
+    """Whether ug's terminal may have sent ug this SIGINT or SIGQUIT: ug is in the terminal's
+    foreground group, so a child that shares ug's process group got the same Ctrl+C or Ctrl+\\.
 
     A signal handler can't see who sent its signal, so a ``kill -INT`` sent to ug alone while
     it's in the foreground looks the same and isn't passed on. Passing every one on instead
@@ -88,17 +88,25 @@ def interrupt_from_terminal() -> bool:
         os.close(terminal)
 
 
+def shares_process_group(pid: int) -> bool:
+    """Whether child ``pid`` is in ug's process group, and so gets what the terminal sends ug.
+    A child in a PTY of its own is not."""
+    try:
+        return os.getpgid(pid) == os.getpgrp()
+    except OSError:
+        return False
+
+
 class EndingSignal(BaseException):
     """One of ``ENDING_SIGNALS`` reached ug while :func:`unwinds_ending_signals` ran a launch.
 
     A launch holding its child's process catches it, ends the child with :func:`end_child`, and
-    re-raises it. ``forward`` is false when the terminal already sent the child the same
-    Ctrl+\\."""
+    re-raises it. ``from_terminal`` is :func:`interrupt_from_terminal` for a Ctrl+\\."""
 
-    def __init__(self, signum: int, *, forward: bool = True) -> None:
+    def __init__(self, signum: int, *, from_terminal: bool = False) -> None:
         super().__init__(signum)
         self.signum = signum
-        self.forward = forward
+        self.from_terminal = from_terminal
 
 
 def end_child(child: subprocess_cross_os.Process | int, ended: EndingSignal) -> None:
@@ -113,8 +121,9 @@ def end_child(child: subprocess_cross_os.Process | int, ended: EndingSignal) -> 
         except ChildProcessError:
             return True
 
+    pid = child if isinstance(child, int) else child.pid
     with suppress(OSError):
-        if ended.forward:
+        if not (ended.from_terminal and shares_process_group(pid)):
             if isinstance(child, int):
                 os.kill(child, ended.signum)
             else:
@@ -164,10 +173,15 @@ def unwinds_ending_signals[**Params, Result](
         def unwind(signum: int, _frame: object) -> None:
             # A second signal mustn't cut short the cleanup the first one started; the child
             # is killed if it doesn't stop in time.
-            if not ended:
-                ended.append(signum)
-                from_terminal = signum in INTERRUPT_SIGNALS and interrupt_from_terminal()
-                raise EndingSignal(signum, forward=not from_terminal)
+            if ended:
+                return
+            ended.append(signum)
+            from_terminal = signum in INTERRUPT_SIGNALS and interrupt_from_terminal()
+            unwinding = EndingSignal(signum, from_terminal=from_terminal)
+            if _HELD_ENDING_SIGNALS:
+                _HELD_ENDING_SIGNALS[-1].append(unwinding)
+                return
+            raise unwinding
 
         # An ignored signal, as under `nohup`, stays ignored, and the child inherits that.
         watched = [signum for signum in ENDING_SIGNALS if not ignored(signum)]
@@ -192,6 +206,85 @@ def unwinds_ending_signals[**Params, Result](
 def ignored(signum: int) -> bool:
     """Whether ug ignores ``signum``, as it inherits SIGHUP under ``nohup``."""
     return signal.getsignal(signum) is signal.SIG_IGN
+
+
+# The ending signals each starting launch holds back, innermost last.
+_HELD_ENDING_SIGNALS: list[list[EndingSignal]] = []
+
+
+def hold_ending_signals() -> Callable[[], None]:
+    """Hold back an ending signal while a launch starts its child, so it can't unwind ug before
+    the launch holds the child to end it.
+
+    Call the result once the child is held, inside the ``try`` that ends it on
+    :class:`EndingSignal`, and again in that ``try``'s ``finally``, for a launch that failed to
+    start its child: each call stops holding and raises a signal held until then."""
+    held: list[EndingSignal] = []
+    _HELD_ENDING_SIGNALS.append(held)
+
+    def release() -> None:
+        _HELD_ENDING_SIGNALS[:] = [other for other in _HELD_ENDING_SIGNALS if other is not held]
+        if held:
+            raise held.pop()
+
+    return release
+
+
+@contextmanager
+def passing_on_interrupts(child: subprocess_cross_os.Process) -> Iterator[None]:
+    """Pass a SIGINT on to ``child`` instead of interrupting ug, unless ug's terminal sent the
+    child the same Ctrl+C. Windows has no process groups to tell the two apart."""
+    if (
+        os.name == "nt"
+        or threading.current_thread() is not threading.main_thread()
+        or ignored(signal.SIGINT)
+    ):
+        yield
+        return
+
+    def interrupt(signum: int, _frame: object) -> None:
+        if not (interrupt_from_terminal() and shares_process_group(child.pid)):
+            with suppress(OSError):
+                child.send_signal(signum)
+
+    # A Python handler, unlike SIG_IGN, isn't inherited, so the child keeps its own.
+    previous = signal.signal(signal.SIGINT, interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_DFL if previous is None else previous)
+
+
+def spawn_and_wait(argv: list[str], *, stdin: bytes | None = None) -> int:
+    """Run ``argv`` as ug's child, hand it ``stdin`` if given, and return its status.
+
+    Under :func:`unwinds_ending_signals`, an ending signal ends the child before it unwinds ug,
+    and a SIGINT goes on to it as :func:`passing_on_interrupts` says."""
+    metrics.agent_handoff()
+    proc: subprocess_cross_os.Process | None = None
+    release = hold_ending_signals()
+    try:
+        proc = subprocess_cross_os.popen(
+            argv, **({} if stdin is None else {"stdin": subprocess.PIPE})
+        )
+        release()
+        with passing_on_interrupts(proc):
+            if stdin is not None and proc.stdin is not None:
+                with suppress(BrokenPipeError):
+                    proc.stdin.write(stdin)
+                    proc.stdin.close()
+            try:
+                return proc.wait()
+            except KeyboardInterrupt:
+                # Unhandled, as on Windows: the console sent the child the same Ctrl+C.
+                proc.send_signal(signal.SIGINT)
+                return proc.wait()
+    except EndingSignal as ended:
+        if proc is not None:
+            end_child(proc, ended)
+        raise
+    finally:
+        release()
 
 
 def exec_or_spawn(argv: list[str]) -> None:

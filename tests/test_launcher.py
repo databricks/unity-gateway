@@ -333,13 +333,57 @@ class TestUnwindsEndingSignals:
                 os.kill(os.getpid(), signal.SIGQUIT)
                 time.sleep(5)
             except launcher.EndingSignal as ended:
-                caught.append(ended.forward)
+                caught.append(ended.from_terminal)
                 raise
 
         with pytest.raises(SystemExit):
             launch()
 
-        assert caught == [not from_terminal]
+        assert caught == [from_terminal]
+
+    def test_a_signal_while_the_child_starts_waits_until_the_launch_holds_it(self, monkeypatch):
+        monkeypatch.setattr(launcher, "exit_like_child", Mock(side_effect=SystemExit("died")))
+        steps = []
+
+        @launcher.unwinds_ending_signals
+        def launch():
+            release = launcher.hold_ending_signals()
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(0.2)  # time for the handler to run
+                steps.append("started")
+                release()
+                steps.append("not ended")
+            except launcher.EndingSignal as ended:
+                steps.append(ended.signum)
+                raise
+            finally:
+                release()
+
+        with pytest.raises(SystemExit):
+            launch()
+
+        assert steps == ["started", signal.SIGTERM]
+        assert not launcher._HELD_ENDING_SIGNALS
+
+    def test_a_launch_that_fails_to_start_its_child_still_dies_of_a_held_signal(self, monkeypatch):
+        monkeypatch.setattr(launcher, "exit_like_child", Mock(side_effect=SystemExit("died")))
+
+        @launcher.unwinds_ending_signals
+        def launch():
+            release = launcher.hold_ending_signals()
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(0.2)
+                raise FileNotFoundError("claude")
+            finally:
+                release()
+
+        with pytest.raises(SystemExit):
+            launch()
+
+        launcher.exit_like_child.assert_called_once_with(-signal.SIGTERM)
+        assert not launcher._HELD_ENDING_SIGNALS
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ending signals")
@@ -380,9 +424,148 @@ class TestEndChild:
             assert proc.returncode == -signal.SIGKILL
         proc.stdout.close()
 
-    def test_a_signal_the_terminal_already_sent_is_not_sent_again(self):
-        proc = Mock(poll=Mock(return_value=0))
+    @pytest.mark.parametrize(
+        ("own_session", "returncode"),
+        [(False, -signal.SIGKILL), (True, 3)],
+        ids=["shares-ugs-group", "own-pty-session"],
+    )
+    def test_a_terminal_signal_goes_on_only_to_a_child_outside_ugs_group(
+        self, monkeypatch, own_session, returncode
+    ):
+        # The terminal sends Ctrl+\ to ug's group; a child in a PTY of its own never got it.
+        monkeypatch.setattr(launcher, "ENDING_GRACE_SECONDS", 0.5)
+        child = (
+            "import signal, sys, time\n"
+            "signal.signal(signal.SIGQUIT, lambda *_: sys.exit(3))\n"
+            "print('ready', flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", child], stdout=subprocess.PIPE, start_new_session=own_session
+        )
+        assert proc.stdout is not None
+        proc.stdout.readline()
 
-        launcher.end_child(proc, launcher.EndingSignal(signal.SIGQUIT, forward=False))
+        launcher.end_child(proc, launcher.EndingSignal(signal.SIGQUIT, from_terminal=True))
 
-        proc.send_signal.assert_not_called()
+        assert proc.returncode == returncode
+        proc.stdout.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals and process groups")
+class TestSpawnAndWait:
+    def test_the_child_gets_its_stdin_and_ug_its_status(self):
+        child = "import sys; sys.exit(len(sys.stdin.read()))"
+
+        assert launcher.spawn_and_wait([sys.executable, "-c", child], stdin=b"hello") == 5
+
+    def test_an_ending_signal_reaches_the_child_before_it_unwinds_ug(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(launcher, "exit_like_child", Mock(side_effect=SystemExit("died")))
+        marker = tmp_path / "ended"
+        # The child asks for ug's SIGTERM, which only a launch that ends it hands back.
+        child = (
+            "import os, pathlib, signal, sys, time\n"
+            "def ended(*_):\n"
+            "    pathlib.Path(sys.argv[1]).touch()\n"
+            "    sys.exit(7)\n"
+            "signal.signal(signal.SIGTERM, ended)\n"
+            "os.kill(os.getppid(), signal.SIGTERM)\n"
+            "time.sleep(20)\n"
+        )
+
+        with pytest.raises(SystemExit):
+            launcher.unwinds_ending_signals(launcher.spawn_and_wait)(
+                [sys.executable, "-c", child, str(marker)]
+            )
+
+        assert marker.exists()
+        launcher.exit_like_child.assert_called_once_with(-signal.SIGTERM)
+
+    def test_a_signal_as_the_child_starts_still_ends_it(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(launcher, "exit_like_child", Mock(side_effect=SystemExit("died")))
+        marker = tmp_path / "ended"
+        child = (
+            "import pathlib, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, lambda *_: pathlib.Path(sys.argv[1]).touch())\n"
+            "print('ready', flush=True)\n"
+            "time.sleep(1)\n"
+        )
+        popen = launcher.subprocess_cross_os.popen
+        started = []
+
+        def popen_then_signal(argv, **kwargs):
+            proc = popen(argv, stdout=subprocess.PIPE, **kwargs)
+            started.append(proc)
+            proc.stdout.readline()
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.2)  # ug gets it before the launch holds the child
+            return proc
+
+        monkeypatch.setattr(launcher.subprocess_cross_os, "popen", popen_then_signal)
+
+        with pytest.raises(SystemExit):
+            launcher.unwinds_ending_signals(launcher.spawn_and_wait)(
+                [sys.executable, "-c", child, str(marker)]
+            )
+
+        assert marker.exists()
+        started[0].stdout.close()
+
+    def test_an_ignored_hangup_stays_ignored_for_the_child(self):
+        # Under `nohup`, closing the terminal must end neither ug nor Claude.
+        child = "import signal, sys\nsys.exit(signal.getsignal(signal.SIGHUP) is signal.SIG_IGN)\n"
+        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            returncode = launcher.unwinds_ending_signals(launcher.spawn_and_wait)(
+                [sys.executable, "-c", child]
+            )
+            assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+        finally:
+            signal.signal(signal.SIGHUP, previous)
+
+        assert returncode == 1
+
+    @pytest.mark.parametrize(
+        ("from_terminal", "own_session", "resent"),
+        [(True, False, 0), (False, False, 1), (True, True, 1)],
+        ids=["terminal-ctrl-c", "sigint-to-ug-alone", "own-pty-session"],
+    )
+    def test_an_interrupt_reaches_the_child_once(
+        self, monkeypatch, from_terminal, own_session, resent
+    ):
+        # The child stands in for whoever interrupts ug and counts what ug sends on; a
+        # terminal's Ctrl+C would have reached a child in ug's group directly.
+        monkeypatch.setattr(launcher, "interrupt_from_terminal", lambda: from_terminal)
+        # It stops as soon as the expected signal arrives, or waits a while to see none does.
+        child = (
+            "import os, signal, sys, time\n"
+            "received = []\n"
+            "signal.signal(signal.SIGINT, lambda *_: received.append(1))\n"
+            "os.kill(int(sys.argv[1]), signal.SIGINT)\n"
+            f"deadline = time.monotonic() + {5 if resent else 0.5}\n"
+            f"while time.monotonic() < deadline and len(received) < {resent or 2}:\n"
+            "    time.sleep(0.02)\n"
+            "time.sleep(0.2)  # a second one would arrive by now\n"
+            "sys.exit(len(received))\n"
+        )
+        before = signal.getsignal(signal.SIGINT)
+        proc = subprocess.Popen(
+            [sys.executable, "-c", child, str(os.getpid())], start_new_session=own_session
+        )
+
+        with launcher.passing_on_interrupts(proc):
+            returncode = proc.wait()
+
+        assert returncode == resent
+        assert signal.getsignal(signal.SIGINT) is before
+
+    def test_spawn_and_wait_passes_interrupts_on(self, monkeypatch):
+        monkeypatch.setattr(launcher, "interrupt_from_terminal", lambda: False)
+        child = (
+            "import os, signal, sys, time\n"
+            "signal.signal(signal.SIGINT, lambda *_: sys.exit(4))\n"
+            "os.kill(os.getppid(), signal.SIGINT)\n"
+            "time.sleep(20)\n"
+        )
+
+        assert launcher.spawn_and_wait([sys.executable, "-c", child]) == 4

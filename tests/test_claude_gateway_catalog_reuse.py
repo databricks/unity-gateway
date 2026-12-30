@@ -81,7 +81,7 @@ def launch_setup(monkeypatch, tmp_path):
     monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
     monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
     monkeypatch.setattr(claude, "exec_or_spawn", lambda _argv: None)
-    monkeypatch.setattr(claude, "_spawn_and_wait", lambda *_a, **_k: 0)
+    monkeypatch.setattr(claude, "spawn_and_wait", lambda *_a, **_k: 0)
     monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_k: "token")
     monkeypatch.setattr(cli, "get_databricks_token", lambda *_a, **_k: "token")
     monkeypatch.setattr(cli, "fetch_databricks_token_untimed", lambda *_a, **_k: "token")

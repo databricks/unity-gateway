@@ -31,7 +31,7 @@ from functools import partial
 from pathlib import Path
 
 from ucode import metrics
-from ucode.launcher import EndingSignal, end_child
+from ucode.launcher import EndingSignal, end_child, hold_ending_signals
 from ucode.smart_routing.claude_hooks import (
     HOLD_FAILED,
     HOLD_PENDING,
@@ -537,18 +537,21 @@ def run_claude_pty(
             "Smart routing could not start its local prompt-routing socket"
         )
 
-    metrics.agent_handoff()
-    pid, master_fd = pty.fork()
-    if pid == 0:
-        os.execvp(argv[0], argv)
-        os._exit(127)
-
     previous_winch = signal.getsignal(signal.SIGWINCH)
+    pid: int | None = None
+    master_fd = -1
 
     def on_winch(_signum: int, _frame: object) -> None:
         sync_winsize(master_fd)
 
+    metrics.agent_handoff()
+    release = hold_ending_signals()
     try:
+        pid, master_fd = pty.fork()
+        if pid == 0:
+            os.execvp(argv[0], argv)
+            os._exit(127)
+        release()
         with TerminalModeGuard(0):
             signal.signal(signal.SIGWINCH, on_winch)
             sync_winsize(master_fd)
@@ -746,7 +749,8 @@ def run_claude_pty(
                             verify_deadline = now + SUBMIT_VERIFY_S
                             log(f"[RETRY] resending Enter (attempt {submit_attempts})")
     except EndingSignal as ended:
-        end_child(pid, ended)
+        if pid is not None:
+            end_child(pid, ended)
         raise
     finally:
         signal.signal(signal.SIGWINCH, previous_winch)
@@ -754,6 +758,7 @@ def run_claude_pty(
         with contextlib.suppress(OSError):
             os.close(master_fd)
         socket_path.unlink(missing_ok=True)
+        release()
 
     _waited_pid, status = os.waitpid(pid, 0)
     if os.WIFEXITED(status):

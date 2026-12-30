@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import threading
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, Mock
@@ -26,7 +26,7 @@ from tests.conftest import (
     install_profile_token_cli,
 )
 from ucode import databricks as db_mod
-from ucode import gateway_proxy, managed_files
+from ucode import gateway_proxy, launcher, managed_files
 from ucode.agents import LaunchOptions, claude
 from ucode.databricks import RelayLookup
 from ucode.managed_config import normalize_managed_config
@@ -6682,15 +6682,18 @@ class TestLaunchUgHeaders:
             settings, _ = launched.call_args.kwargs["compose_settings"](args)
             return settings["env"]["ANTHROPIC_CUSTOM_HEADERS"].splitlines()
         if launch_mode == "relayed":
-            return self._headers(claude._build_claude_argv("claude", args, relayed=True))
+            argv = claude._build_claude_argv(
+                "claude", args, relayed=True, launch_headers=claude._launch_headers()
+            )
+            return self._headers(argv)
         # A direct launch's settings file lasts only as long as the launch.
         launched_headers: list[list[str]] = []
 
-        def spawn(argv: list[str], **_kwargs) -> int:
+        def spawn(argv: list[str]) -> int:
             launched_headers.append(self._headers(argv))
             return 0
 
-        monkeypatch.setattr(claude, "_spawn_and_wait", spawn)
+        monkeypatch.setattr(claude, "spawn_and_wait", spawn)
         monkeypatch.setattr(claude, "exec_or_spawn", Mock(side_effect=AssertionError("exec")))
         with pytest.raises(SystemExit):
             claude.launch({}, args, options=LaunchOptions())
@@ -6733,21 +6736,14 @@ class TestLaunchUgHeaders:
 
     def test_direct_launch_keeps_them_off_the_command_line_and_the_disk(self, monkeypatch):
         monkeypatch.setenv("UG_HEADERS", "X-Token: secret-value")
-        launched: list[tuple[list[str], int, str, tuple]] = []
+        launched: list[tuple[list[str], int, str]] = []
 
-        def record(argv: list[str], *, forwarded_signals=(), forward_interrupts=False) -> int:
+        def record(argv: list[str]) -> int:
             path = Path(argv[argv.index("--settings") + 1])
-            launched.append(
-                (
-                    argv,
-                    path.stat().st_mode & 0o777,
-                    path.read_text(),
-                    (forwarded_signals, forward_interrupts),
-                )
-            )
+            launched.append((argv, path.stat().st_mode & 0o777, path.read_text()))
             return 3
 
-        monkeypatch.setattr(claude, "_spawn_and_wait", record)
+        monkeypatch.setattr(claude, "spawn_and_wait", record)
         # Exec replaces ug, which would then never delete the file.
         monkeypatch.setattr(claude, "exec_or_spawn", Mock(side_effect=AssertionError("exec")))
 
@@ -6755,91 +6751,61 @@ class TestLaunchUgHeaders:
             claude.launch({}, ["-p", "hi"], options=LaunchOptions())
 
         assert exit_info.value.code == 3
-        ((argv, mode, settings, forwarded),) = launched
+        ((argv, mode, settings),) = launched
         assert not [arg for arg in argv if "secret-value" in arg]
         assert "X-Token: secret-value" in json.loads(settings)["env"]["ANTHROPIC_CUSTOM_HEADERS"]
         assert not Path(argv[argv.index("--settings") + 1]).parent.exists()
-        assert forwarded == (claude._TERMINATION_SIGNALS, claude._FORWARD_INTERRUPTS)
         if os.name != "nt":
             assert mode == 0o600
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX termination signals")
-    def test_spawned_claude_gets_the_signals_that_would_end_ug(self):
-        # The child asks for ug's SIGTERM, which only a forwarding parent hands back to it.
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ending signals")
+    @pytest.mark.parametrize("launch_name", ["_launch_direct", "_launch_relayed"])
+    def test_a_signal_that_would_end_ug_ends_claude_then_its_settings_then_ug(
+        self, monkeypatch, tmp_path, launch_name
+    ):
+        # Dying of the signal would end the test run, so ug's death is recorded instead.
+        monkeypatch.setattr(launcher, "exit_like_child", Mock(side_effect=SystemExit("died")))
+        marker = tmp_path / "claude-ended"
+        steps: list[str] = []
+        # The child asks for ug's SIGTERM, which only a launch that ends it hands back.
         child = (
-            "import os, signal, sys, time\n"
-            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(7))\n"
+            "import os, pathlib, signal, sys, time\n"
+            "def ended(*_):\n"
+            "    pathlib.Path(sys.argv[1]).touch()\n"
+            "    sys.exit(7)\n"
+            "signal.signal(signal.SIGTERM, ended)\n"
             "os.kill(os.getppid(), signal.SIGTERM)\n"
             "time.sleep(20)\n"
         )
-        before = signal.getsignal(signal.SIGTERM)
 
-        returncode = claude._spawn_and_wait(
-            [sys.executable, "-c", child], forwarded_signals=claude._TERMINATION_SIGNALS
+        @contextmanager
+        def launch_argv(*_args, **_kwargs):
+            try:
+                yield SimpleNamespace(
+                    argv=[sys.executable, "-c", child, str(marker)],
+                    private_settings_file=tmp_path / "settings.json",
+                )
+            finally:
+                steps.append(f"settings deleted, claude ended: {marker.exists()}")
+
+        monkeypatch.setattr(claude, "_claude_launch_argv", launch_argv)
+        launch = getattr(claude, launch_name)
+        args = (
+            ({}, "claude", ["-p", "hi"])
+            if launch_name == "_launch_relayed"
+            else ("claude", ["-p", "hi"])
+        )
+        kwargs = (
+            {}
+            if launch_name == "_launch_relayed"
+            else {"settings_override": None, "server_side_web_search": False}
         )
 
-        assert returncode == 7
-        assert signal.getsignal(signal.SIGTERM) is before
+        with pytest.raises(SystemExit):
+            launch(*args, **kwargs)
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX termination signals")
-    def test_spawned_claude_keeps_an_ignored_hangup_ignored(self):
-        # Under `nohup`, closing the terminal must end neither ug nor Claude.
-        child = "import signal, sys\nsys.exit(signal.getsignal(signal.SIGHUP) is signal.SIG_IGN)\n"
-        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
-        try:
-            returncode = claude._spawn_and_wait(
-                [sys.executable, "-c", child], forwarded_signals=claude._TERMINATION_SIGNALS
-            )
-            assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
-        finally:
-            signal.signal(signal.SIGHUP, previous)
-
-        assert returncode == 1
-
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group interrupts")
-    @pytest.mark.parametrize(
-        ("signum", "forward_interrupts", "from_terminal", "resent"),
-        [
-            ("SIGINT", True, True, 0),
-            ("SIGINT", True, False, 1),
-            ("SIGINT", False, False, 1),
-            ("SIGQUIT", True, True, 0),
-            ("SIGQUIT", True, False, 1),
-        ],
-        ids=[
-            "terminal-ctrl-c",
-            "sigint-to-ug-alone",
-            "not-forwarded",
-            "terminal-ctrl-backslash",
-            "sigquit-to-ug-alone",
-        ],
-    )
-    def test_an_interrupt_reaches_spawned_claude_once(
-        self, monkeypatch, forward_interrupts, from_terminal, resent, signum
-    ):
-        # The child stands in for whoever interrupts ug and counts what ug sends on; a
-        # terminal's Ctrl+C or Ctrl+\\ would have reached it directly.
-        monkeypatch.setattr(claude, "interrupt_from_terminal", lambda: from_terminal)
-        # It stops as soon as the expected signal arrives, or waits a while to see none does.
-        child = (
-            "import os, signal, sys, time\n"
-            "received = []\n"
-            f"signal.signal(signal.{signum}, lambda *_: received.append(1))\n"
-            f"os.kill(os.getppid(), signal.{signum})\n"
-            f"deadline = time.monotonic() + {5 if resent else 0.5}\n"
-            f"while time.monotonic() < deadline and len(received) < {resent or 2}:\n"
-            "    time.sleep(0.02)\n"
-            "time.sleep(0.2)  # a second one would arrive by now\n"
-            "sys.exit(len(received))\n"
-        )
-        before = signal.getsignal(getattr(signal, signum))
-
-        returncode = claude._spawn_and_wait(
-            [sys.executable, "-c", child], forward_interrupts=forward_interrupts
-        )
-
-        assert returncode == resent
-        assert signal.getsignal(getattr(signal, signum)) is before
+        assert steps == ["settings deleted, claude ended: True"]
+        launcher.exit_like_child.assert_called_once_with(-signal.SIGTERM)
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX controlling terminals")
     @pytest.mark.parametrize("with_terminal", [True, False], ids=["foreground", "no-terminal"])
@@ -6876,24 +6842,6 @@ class TestLaunchUgHeaders:
 
         assert result.stdout.strip() == str(with_terminal)
 
-    def test_a_relayed_launch_passes_on_the_signals_a_direct_one_does(self, monkeypatch):
-        # Its settings hold OAuth, so ug must outlive Claude to delete them.
-        calls = []
-        monkeypatch.setattr(
-            claude, "_spawn_and_wait", lambda argv, **kwargs: calls.append(kwargs) or 5
-        )
-
-        with pytest.raises(SystemExit) as exit_info:
-            claude._launch_relayed({}, "claude", ["-p", "hi"])
-
-        assert exit_info.value.code == 5
-        assert calls == [
-            {
-                "forwarded_signals": claude._TERMINATION_SIGNALS,
-                "forward_interrupts": claude._FORWARD_INTERRUPTS,
-            }
-        ]
-
     def test_a_current_header_mod_sends_them_so_the_launch_still_execs(self, monkeypatch):
         monkeypatch.setenv("UG_HEADERS", "X-Trace: by-mod")
         monkeypatch.setattr(
@@ -6901,7 +6849,7 @@ class TestLaunchUgHeaders:
         )
         argvs: list[list[str]] = []
         monkeypatch.setattr(claude, "exec_or_spawn", argvs.append)
-        monkeypatch.setattr(claude, "_spawn_and_wait", Mock(side_effect=AssertionError("spawn")))
+        monkeypatch.setattr(claude, "spawn_and_wait", Mock(side_effect=AssertionError("spawn")))
 
         claude.launch({}, ["-p", "hi"], options=LaunchOptions())
 
@@ -6946,9 +6894,11 @@ class TestLaunchUgHeaders:
             f"{claude.SELECTOR_HEADER_NAMES[0]}: launch\nX-Trace: one",
         )
 
-        headers = self._headers(claude._build_claude_argv("claude", ["-p", "hi"]))
+        argv = claude._build_claude_argv(
+            "claude", ["-p", "hi"], launch_headers=claude._launch_headers()
+        )
 
-        assert headers == [*self.BASE.splitlines(), "X-Trace: one"]
+        assert self._headers(argv) == [*self.BASE.splitlines(), "X-Trace: one"]
 
     def test_a_managed_run_leaves_them_out_and_warns(self, monkeypatch):
         monkeypatch.setattr(claude, "published_agent_config_used", lambda: True)

@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import socket
 import stat
 import subprocess
@@ -27,7 +26,7 @@ from urllib.parse import urlparse
 
 from rich.markup import escape
 
-from ucode import managed_resolve, metrics
+from ucode import managed_resolve
 from ucode.config_io import (
     APP_DIR,
     ToolSpec,
@@ -84,12 +83,11 @@ from ucode.databricks import (
 )
 from ucode.env import env_bool
 from ucode.launcher import (
-    INTERRUPT_SIGNALS,
     exec_or_spawn,
     exit_like_child,
-    ignored,
-    interrupt_from_terminal,
     restore_inherited_summary_setting,
+    spawn_and_wait,
+    unwinds_ending_signals,
 )
 from ucode.managed_config import refresh_managed_config
 from ucode.managed_files import (
@@ -3824,8 +3822,7 @@ def _build_claude_argv(
     from its default scopes unless the caller chooses other sources.
     """
     caller_values, remaining = _extract_caller_settings(tool_args)
-    if launch_headers is None:
-        launch_headers = _launch_headers()
+    launch_headers = launch_headers or {}
     if (
         not caller_values
         and settings_override is None
@@ -4084,6 +4081,7 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
         client.close()
 
 
+@unwinds_ending_signals
 def _launch_relayed(
     state: dict,
     binary: str,
@@ -4100,20 +4098,11 @@ def _launch_relayed(
         settings_override=settings_override,
         server_side_web_search=server_side_web_search,
     ) as launch:
-        returncode = _spawn_and_wait(
-            launch.argv,
-            forwarded_signals=_TERMINATION_SIGNALS,
-            forward_interrupts=_FORWARD_INTERRUPTS,
-        )
+        returncode = spawn_and_wait(launch.argv)
     exit_like_child(returncode)
 
 
-# Sent to ug when its terminal closes or it's asked to stop; Claude must get them instead.
-_TERMINATION_SIGNALS = () if os.name == "nt" else (signal.SIGTERM, signal.SIGHUP)
-# Windows has no process groups to tell a console's Ctrl+C from one sent to ug alone.
-_FORWARD_INTERRUPTS = os.name != "nt"
-
-
+@unwinds_ending_signals
 def _launch_direct(
     binary: str,
     tool_args: list[str],
@@ -4133,63 +4122,8 @@ def _launch_direct(
             return
         # Exec would skip the file's deletion, leaving its header values on disk.
         os.environ.pop(QUIET_STARTUP_ENV, None)
-        returncode = _spawn_and_wait(
-            launch.argv,
-            forwarded_signals=_TERMINATION_SIGNALS,
-            forward_interrupts=_FORWARD_INTERRUPTS,
-        )
+        returncode = spawn_and_wait(launch.argv)
     exit_like_child(returncode)
-
-
-def _spawn_and_wait(
-    argv: list[str],
-    *,
-    forwarded_signals: Sequence[int] = (),
-    forward_interrupts: bool = False,
-) -> int:
-    """Run Claude as ug's child and return its exit status.
-
-    ``forwarded_signals`` go to Claude rather than ending ug, so ug outlives Claude and its
-    cleanup runs. With ``forward_interrupts``, so does a SIGINT or SIGQUIT, unless the terminal
-    sent Claude the same Ctrl+C or Ctrl+\\."""
-    spawned = []
-    pending: list[int] = []
-
-    def forward(signum: int, _frame: object) -> None:
-        if spawned:
-            spawned[0].send_signal(signum)
-        else:
-            pending.append(signum)
-
-    handlers: dict[int, Callable[[int, object], None]] = dict.fromkeys(forwarded_signals, forward)
-    if forward_interrupts:
-        # A Python handler, unlike SIG_IGN, isn't inherited: Claude still gets the default.
-        def interrupt(signum: int, frame: object) -> None:
-            if not interrupt_from_terminal():
-                forward(signum, frame)
-
-        handlers.update(dict.fromkeys(INTERRUPT_SIGNALS, interrupt))
-    # An ignored signal, as under `nohup`, stays ignored, and Claude inherits that.
-    previous = {
-        signum: signal.signal(signum, handler)
-        for signum, handler in handlers.items()
-        if not ignored(signum)
-    }
-    try:
-        metrics.agent_handoff()
-        proc = subprocess_cross_os.popen(argv)
-        spawned.append(proc)
-        for signum in pending:
-            proc.send_signal(signum)
-        try:
-            return proc.wait()
-        except KeyboardInterrupt:
-            proc.send_signal(signal.SIGINT)
-            return proc.wait()
-    finally:
-        for signum, handler in previous.items():
-            # None: a handler set outside Python, which can't be restored from here.
-            signal.signal(signum, signal.SIG_DFL if handler is None else handler)
 
 
 def _warn_if_launch_headers_dropped() -> None:
