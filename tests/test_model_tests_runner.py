@@ -2168,6 +2168,40 @@ def test_a_model_that_answers_is_not_blocked(monkeypatch, tmp_path):
     assert row["reason"].startswith("blocked_prompt: the model answered")
 
 
+@pytest.mark.parametrize("text", ["", "  \n"], ids=["empty", "whitespace"])
+def test_a_blank_answer_is_a_silent_stop_not_a_reply(monkeypatch, tmp_path, text):
+    answer = {"type": "item.completed", "item": {"type": "agent_message", "text": text}}
+    row, launches = launch_result(
+        monkeypatch, tmp_path, "codex", (0, json.dumps(answer), ""), blocked_prompt=True
+    )
+
+    assert row["checks"]["blocked_prompt"] == "FAIL"
+    assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["silent stop"] * 3
+    assert len(launches) == run.ATTEMPTS
+
+
+ANSWER = {"type": "item.completed", "item": {"type": "agent_message", "text": "orange-42"}}
+
+
+@pytest.mark.parametrize(
+    "result, login_checks",
+    [
+        ((0, json.dumps(ANSWER), ""), 0),
+        ((124, "", ""), 0),
+        # The control: an error that isn't a pass does ask the login check, so the spy works.
+        ((1, "", "Error: something broke"), run.ATTEMPTS),
+    ],
+    ids=["answered", "time limit", "control: other error"],
+)
+def test_only_a_failed_request_asks_the_login_check(monkeypatch, tmp_path, result, login_checks):
+    asked = []
+    monkeypatch.setattr(run.Gateway, "login_error", lambda self: asked.append(1) or "")
+
+    launch_result(monkeypatch, tmp_path, "codex", result, blocked_prompt=True)
+
+    assert len(asked) == login_checks
+
+
 def test_a_rate_limit_leaves_the_block_untested(monkeypatch, tmp_path):
     error = (1, "", "API Error: 429 REQUEST_LIMIT_EXCEEDED")
     row, launches = launch_result(monkeypatch, tmp_path, "codex", error, blocked_prompt=True)

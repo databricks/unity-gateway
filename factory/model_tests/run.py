@@ -116,6 +116,9 @@ UNTESTED = {
 }
 # ug refused to launch the model, so nothing reached the agent or the gateway.
 NOT_OFFERED = "not offered"
+# Kinds that don't need the login check: an answer proves the login works, and a time limit is
+# handled like the normal checks' timeout.
+NO_LOGIN_CHECK = ("", "budget", "wrong result", "timeout", NOT_BLOCKED, "time limit")
 BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
 # A budget error quotes the budget's name, and an account's budget names are private. Quotes can be
 # escaped several times, when one error is wrapped in another. The first pattern also covers the
@@ -532,7 +535,9 @@ def blocked_kind(code: int, output: str, stderr: str, spec: dict) -> str:
             return ""
         kind = classify(code or 1, stderr + "\n" + output, spec["errors"])
         return kind if kind in UNTESTED else "other error"
-    return NOT_BLOCKED if read_events(output, spec["answers"]) else "silent stop"
+    # A blank answer is a silent stop, not a reply that shows the prompt wasn't blocked.
+    messages = read_events(output, spec["answers"])
+    return NOT_BLOCKED if messages and messages[-1].strip() else "silent stop"
 
 
 class Gateway:
@@ -1244,7 +1249,7 @@ class Runner:
                 )
                 kind = "" if passed else classify(failed, err + "\n" + out, self.spec["errors"])
         output = err + "\n" + out
-        failed_request = kind not in ("", "budget", "wrong result", "timeout")
+        failed_request = kind not in NO_LOGIN_CHECK
         crashed = kind == "wrong result" and failed
         if failed_request or crashed:
             if error := self.gateway.login_error():
