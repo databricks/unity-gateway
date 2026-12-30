@@ -2582,8 +2582,9 @@ def test_plugin_workflow_skill_cannot_trigger_on_its_own(configured, tmp_path):
 
 def test_unified_smart_router_controls_cowork(cowork_cli):
     runner, root, _ = cowork_cli
-    enabled = runner.invoke(cli.app, ["smart-router", "enable", "--agents", "cowork"])
+    enabled = runner.invoke(cli.app, ["smart-router", "enable", "--all"])
     assert enabled.exit_code == 0, enabled.output
+    assert "Not yet supported" in enabled.output and "codex" in enabled.output
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
     assert (root / cowork_routing.CONFIG_FILENAME).is_file()
     status = runner.invoke(cli.app, ["smart-router", "status"])
@@ -2592,7 +2593,7 @@ def test_unified_smart_router_controls_cowork(cowork_cli):
     assert "Codex CLI: not yet supported" in status.output
     disabled = runner.invoke(cli.app, ["smart-router", "disable", "--all"])
     assert disabled.exit_code == 0, disabled.output
-    assert "Not yet supported" in disabled.output and "codex" in disabled.output
+    assert "Not yet supported" not in disabled.output
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
     assert not (root / cowork_routing.CONFIG_FILENAME).exists()
 
@@ -2644,3 +2645,27 @@ def test_smart_router_noninteractive_help():
     result = CliRunner().invoke(cli.app, ["smart-router"])
     assert result.exit_code == 0, result.output
     assert "demo" in result.output and "status" in result.output
+
+
+@pytest.mark.parametrize(("stdin_tty", "stdout_tty"), [(True, False), (False, True)])
+def test_smart_router_prints_help_without_a_full_terminal(monkeypatch, stdin_tty, stdout_tty):
+    # `ug smart-router | cat` has a keyboard but no screen, so it must not open the picker.
+    from types import SimpleNamespace
+
+    from ucode.smart_routing import controls
+
+    monkeypatch.setattr(
+        controls,
+        "sys",
+        SimpleNamespace(
+            stdin=SimpleNamespace(isatty=lambda: stdin_tty),
+            stdout=SimpleNamespace(isatty=lambda: stdout_tty),
+        ),
+    )
+    assert not controls.has_terminal()
+    monkeypatch.setattr(
+        "ucode.ui.prompt_for_multi_selection", lambda *a, **kw: pytest.fail("picker opened")
+    )
+    result = CliRunner().invoke(cli.app, ["smart-router"])
+    assert result.exit_code == 0, result.output
+    assert "status" in result.output

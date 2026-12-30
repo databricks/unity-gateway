@@ -2877,7 +2877,6 @@ smart_router_app = typer.Typer(
 
 @smart_router_app.command("enable")
 def enable_command(
-    ctx: typer.Context,
     agents: Annotated[
         str | None, typer.Option("--agents", help="Comma-separated agent names.")
     ] = None,
@@ -2886,12 +2885,11 @@ def enable_command(
     """Enable Smart Router for future native sessions."""
     from ucode.smart_routing.controls import change
 
-    change(ctx, enabled=True, agents=agents, all_agents=all_agents)
+    change(enabled=True, agents=agents, all_agents=all_agents)
 
 
 @smart_router_app.command("disable")
 def disable_command(
-    ctx: typer.Context,
     agents: Annotated[
         str | None, typer.Option("--agents", help="Comma-separated agent names.")
     ] = None,
@@ -2902,7 +2900,7 @@ def disable_command(
     """Disable Smart Router for native sessions."""
     from ucode.smart_routing.controls import change
 
-    change(ctx, enabled=False, agents=agents, all_agents=all_agents)
+    change(enabled=False, agents=agents, all_agents=all_agents)
 
 
 @smart_router_app.command("status")
@@ -2922,7 +2920,7 @@ def smart_router_callback(ctx: typer.Context) -> None:
         if not controls.has_terminal():
             typer.echo(ctx.get_help())
             return
-        controls.interactive(ctx)
+        controls.interactive()
 
 
 app.add_typer(
@@ -3858,7 +3856,9 @@ def cowork_smart_routing_cmd(
                 f"{smart_routing_config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} set to a true value, clears it."
             )
         return
-    cowork_routing.configure_preference(state, action)
+    from ucode.smart_routing import controls
+
+    controls.configure_cowork(state, action)
 
 
 @app.command("cowork-router-hook", hidden=True)
