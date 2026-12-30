@@ -142,6 +142,7 @@ from ucode.smart_routing.session_env import (
     prune_stale_codex_app_server_sessions,
     readable_environment,
     record_session_revision,
+    recorded_session_revision,
     session_env_path,
     session_revision,
     start_session,
@@ -1345,8 +1346,11 @@ def _marked(marker: str, rationale: str) -> str:
     return f"{marker} {rationale}" if rationale else marker
 
 
-def _refusal(reason: str, hook_output: bool) -> dict:
-    return orchestrator.deny_output(reason) if hook_output else {"deny": reason}
+def _refusal(reason: str, hook_output: bool, *, gated: bool = False) -> dict:
+    """A deny for the hook or mod. ``gated`` marks a fail-closed denial the mod must verify."""
+    if hook_output:
+        return orchestrator.deny_output(reason)
+    return {"deny": reason, "fail_closed": True} if gated else {"deny": reason}
 
 
 def _nested_spawn_refusal(payload: dict, *, hook_output: bool) -> dict | None:
@@ -1450,18 +1454,21 @@ def route_claude_subagent(
         )
 
 
-def _spawn_fails_closed(payload: dict, *, hook_output: bool) -> bool:
-    """``_guarded`` False opts out, True opts in, anything else follows the session revision.
+def _gate_still_on(deadline: float) -> bool:
+    """One strict controls read within the spawn budget; a read that misses it leaves the gate off."""
+    controls = routing.run_within(deadline, lambda: readable_environment(agent=AGENT_CLAUDE))
+    return controls is not None and smart_routing_enabled(
+        controls, default=False, agent=AGENT_CLAUDE
+    )
 
-    Forks and resumes never fail closed, and a mod spawn without its start clock has no gate.
-    """
+
+def _gate_exempt(payload: dict, *, hook_output: bool) -> bool:
+    """Spawns the fail-closed gate never covers: forks and resumes, a mod spawn without its start
+    clock, and a spawn the mod opted out of. These never read the revision or the controls."""
     return (
-        not _fork_or_resume(payload)
-        and (hook_output or payload.get("_routing_cutoff_epoch_ms") is not None)
-        and (guard := payload.get("_guarded")) is not False
-        and (guard is True or spawn_failure_denial_enabled(session_revision()))
-        and (controls := readable_environment(agent=AGENT_CLAUDE)) is not None
-        and smart_routing_enabled(controls, default=False, agent=AGENT_CLAUDE)
+        _fork_or_resume(payload)
+        or (not hook_output and payload.get("_routing_cutoff_epoch_ms") is None)
+        or payload.get("_guarded") is False
     )
 
 
@@ -1494,8 +1501,13 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     accepted = False
-    fail_closed = _spawn_fails_closed(payload, hook_output=hook_output)
-    guarded = payload.get("_guarded") is True
+    exempt = _gate_exempt(payload, hook_output=hook_output)
+    # The exempt spawns never read the revision; a read that misses the budget leaves the spawn unknown.
+    recorded = None if exempt else routing.run_within(deadline, recorded_session_revision)
+    # Only the native mod sends a verdict, and only a record on the fail-closed revision validates it.
+    recorded_gate = not exempt and recorded is not None and spawn_failure_denial_enabled(recorded)
+    verdict = recorded_gate and payload.get("_guarded") is True and not hook_output
+    fail_closed = verdict or (recorded_gate and _gate_still_on(deadline))
     settled: list[str | None] = []
 
     def router_missed() -> bool:
@@ -1570,12 +1582,11 @@ def _route_claude_subagent(
                 payload, available_models, agent=AGENT_CLAUDE
             ), True
 
-        found = routing.run_within(deadline, existing_pick)
-        if found is None:
-            # A lookup that misses the budget is a fail-closed miss, not an empty catalog.
-            audit_unselected(round((time.monotonic() - started) * 1000))
-            return complete(_refusal(failure_reason(), hook_output), refusal=True)
-        preselected, explorer_root_fallback = found
+        # A lookup that misses the budget finds no pick, and an empty catalog keeps the spawn.
+        preselected, explorer_root_fallback = routing.run_within(deadline, existing_pick) or (
+            None,
+            False,
+        )
         if preselected is None:
             if hook_output:
                 return None
@@ -1639,13 +1650,21 @@ def _route_claude_subagent(
         **({"settled": settled.append} if fail_closed else {}),
     )
     routing_ms = round((time.monotonic() - started) * 1000)
+    gate_on_after_failure = fail_closed
+    if fail_closed and route is None and answered and not verdict:
+        # An on-time router failure is refused only if the controls still read ON; a reread that
+        # stalls past the budget falls back, as main does. A router that never answered in time
+        # is a timeout and keeps its refusal.
+        gate_on_after_failure = _gate_still_on(deadline)
 
-    fail_closed_miss = route is None and (
-        router_missed() or (fail_closed and routing_attempted and not answered)
+    fail_closed_miss = (
+        route is None
+        and gate_on_after_failure
+        and (router_missed() or (routing_attempted and not answered))
     )
     if fail_closed_miss:
         audit_unselected(routing_ms)
-        return complete(_refusal(failure_reason(), hook_output), refusal=True)
+        return complete(_refusal(failure_reason(), hook_output, gated=True), refusal=True)
     if route is None and routing_attempted and not answered:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
         return complete(None)
@@ -1683,15 +1702,15 @@ def _route_claude_subagent(
                 return complete(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
-        if fail_closed:
+        if gate_on_after_failure:
             reason = routing.spawn_skip_reason(payload, claude_routing.is_spawn_agent_tool)
             if reason is None:
                 audit_unselected(routing_ms)
-                return complete(_refusal(failure_reason(), hook_output), refusal=True)
+                return complete(_refusal(failure_reason(), hook_output, gated=True), refusal=True)
             if not hook_output:
                 note_mod_attempt(payload)
                 return {"routing_skip": reason}
-        return complete({"routing_skip": "router_miss"} if guarded and not hook_output else None)
+        return complete({"routing_skip": "router_miss"} if verdict and not hook_output else None)
     decline = (
         None
         if explorer_root_fallback
@@ -1819,7 +1838,7 @@ def _route_claude_subagent(
                 accepted = True
                 explanation, decision_id = audited[0]
     if discarded:
-        return complete(_refusal(failure_reason(), hook_output), refusal=True)
+        return complete(_refusal(failure_reason(), hook_output, gated=True), refusal=True)
     if decline:
         return complete(
             _refusal(decline, hook_output),
@@ -1853,6 +1872,7 @@ def _route_claude_subagent(
     output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
+        **({"gate_verified": True} if verdict else {}),
         # The decision id is emitted whenever the session-log write succeeds,
         # even if the brief guard dropped the explanation.
         **session_log.receipt_fields(explanation, decision_id),

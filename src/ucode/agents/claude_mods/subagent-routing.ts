@@ -1,5 +1,6 @@
 import type { On, PluginOptions } from 'claude-code'
 import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
+import { SMART_ROUTING_KEY, SUBAGENT_ONLY_KEY } from './constants.ts'
 import { isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
@@ -641,21 +642,26 @@ export async function readRoutingEnvironment(io: { v2: () => Promise<string | un
   return { ENABLE_SMART_ROUTING_V2: await io.v2(), ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await io.subagent() }
 }
 
+// Undefined when the controls cannot vouch for the routing state, including a malformed flag
+// that an inherited ON on the other flag would otherwise hide.
 export async function sessionRoutingEnabled(io: {
   controls: () => Promise<Record<string, string | undefined>>
   environment: () => Promise<Record<string, string | undefined>>
 }): Promise<boolean | undefined> {
   let controls
   try { controls = await io.controls() } catch { return undefined }
-  return isRoutingEnabled({ ...await io.environment(), ...controls })
+  const environment = { ...await io.environment(), ...controls }
+  // Match session_env.py:464-485: validate the effective environment after controls are applied.
+  const recognized = (value: string | undefined) => value === undefined || value === '0' || value === '1'
+  if (!recognized(environment[SMART_ROUTING_KEY]) || !recognized(environment[SUBAGENT_ONLY_KEY])) return undefined
+  return isRoutingEnabled(environment)
 }
 
-function classifyRoute(parsed: any, late: boolean, warning: boolean, guarded: boolean): 'deny' | 'discard' | 'keep' {
-  const routerRefusal = typeof parsed?.deny === 'string' && Boolean(parsed.deny)
-  const usable = typeof parsed?.model === 'string' && Boolean(parsed.model) && typeof parsed.rationale === 'string'
+// Refusals are honored as the hook sent them. The hook is the only source of a gated refusal, and
+// a warned, empty, or late reply without one takes main's fallback.
+function classifyRoute(parsed: any, late: boolean): 'discard' | 'keep' {
   if (typeof parsed?.routing_skip === 'string' && parsed.routing_skip) return 'discard'
-  if (routerRefusal) return 'keep'
-  if (guarded && (late || parsed === undefined || (warning && !usable))) return 'deny'
+  if (typeof parsed?.deny === 'string' && parsed.deny) return 'keep'
   if (late) return 'discard'
   return 'keep'
 }
@@ -723,11 +729,15 @@ export function routeIo($: any, readControls?: (io: any, strict: boolean) => Pro
   }
 }
 
+function usablePick(value: any): boolean {
+  return typeof value?.model === 'string' && Boolean(value.model) && typeof value.rationale === 'string'
+}
+
 function refusalOnly(parsedValue: unknown): Record<string, unknown> | undefined {
-  if (!isObject(parsedValue) || typeof parsedValue.deny !== 'string') return undefined
+  // A fork or resume is never fail-closed, so a gated denial here is not this call's refusal.
+  if (!isObject(parsedValue) || typeof parsedValue.deny !== 'string' || parsedValue.fail_closed === true) return undefined
   // A valid pick with an empty deny is ignored silently; the inherited settings stay.
-  if (!parsedValue.deny && typeof parsedValue.model === 'string' && parsedValue.model
-      && typeof parsedValue.rationale === 'string') return undefined
+  if (!parsedValue.deny && usablePick(parsedValue)) return undefined
   return { deny: parsedValue.deny }
 }
 
@@ -761,11 +771,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   }
   if (tool_use_id) attempted.add(tool_use_id)
   let guarded = false
-  let hookDecides = false
   if (guardDeadline) {
     const value = await Promise.race([guardDeadline, $.sessionRoutingEnabled()]).catch(() => undefined)
     guarded = value === true
-    hookDecides = value === undefined
     if (value === expired) $.ui.log('Smart Router could not read routing state in time; this subagent spawn is not guarded.')
     if (!guarded) guardTimer?.cancel()
   }
@@ -789,6 +797,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   let sessionId: string | undefined
   let refusal: string | undefined
   let expectedRouterFailure = false
+  let verifiedPick = false
   let failureNotice = false
   let spinner: { cancel: () => void } | undefined
   if (tool_use_id) {
@@ -835,7 +844,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       : undefined
     if (guarded && cutoffPassed) throw new Error('Routing released at the cutoff')
     const run = $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs, _guarded: hookDecides ? undefined : guarded }),
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs, _guarded: guarded }),
       timeoutMs: timeoutMs + HOOK_STARTUP_ALLOWANCE_MS,
     })
     // The spawn is released at its cutoff even if the hook is still starting; the hook's later
@@ -876,16 +885,23 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     // A nested fork/resume keeps its inherited model; only a refusal applies to it.
     const emptyGuardedReply = guarded && parsedValue && typeof parsedValue === 'object' && !Array.isArray(parsedValue)
       && Object.keys(parsedValue).length === 0
-    const parsed = nestedForkOrResume ? refusalOnly(parsedValue) : emptyGuardedReply ? undefined : parsedValue
+    // A gated denial counts only from a positive ON read; without one, the call takes main's fallback.
+    const unverifiedGate = parsedValue?.fail_closed === true && !guarded
+    let parsed = parsedValue
+    if (unverifiedGate || emptyGuardedReply) parsed = undefined
+    else if (nestedForkOrResume) parsed = refusalOnly(parsedValue)
     const routerRefusal = typeof parsed?.deny === 'string' && Boolean(parsed.deny)
     const routerWarning = ROUTER_WARNING.test(result.stderr)
-    const disposition = classifyRoute(parsed, late, routerWarning, guarded)
-    if (disposition === 'deny') route = { deny: routeFailureReason(input) }
-    else if (disposition === 'discard') route = undefined
-    else route = parsed
-    failureNotice = guarded && (disposition === 'deny' || (routerRefusal && routerWarning))
+    route = classifyRoute(parsed, late) === 'discard' ? undefined : parsed
+    failureNotice = guarded && routerRefusal && parsed?.fail_closed === true
+    verifiedPick = guarded && parsed?.gate_verified === true
+    if (verifiedPick && late && !route && !parsed?.routing_skip && usablePick(parsed)) {
+      failureNotice = true
+      refusal = routeFailureReason(input)
+      if (tool_use_id) denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
+    }
     // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
-    if (late && !routerRefusal && parsed !== undefined && !guarded && !routerWarning) $.ui.log(FALLBACK_LOG)
+    if (late && !routerRefusal && !refusal && parsed !== undefined && !routerWarning) $.ui.log(FALLBACK_LOG)
     if (typeof route?.deny === 'string' && route.deny) {
       refusal = route.deny
       if (tool_use_id) denials.set(tool_use_id, { reason: route.deny, owner: agentId ?? '' })
@@ -898,12 +914,10 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS
           && !nestedForkOrResume) $.ui.log(FALLBACK_LOG)
     }
-    if (route !== undefined && (
-        typeof route?.model !== 'string' || !route.model ||
-        typeof route.rationale !== 'string')) {
+    if (route !== undefined && !usablePick(route)) {
       throw new Error('Invalid routing response')
     }
-    if (guarded && route && !tool_use_id) throw new Error('Unrecordable routing pick')
+    if (verifiedPick && route && !tool_use_id) throw new Error('Unrecordable routing pick')
   } catch {
     route = undefined
     if (guarded) {
@@ -917,8 +931,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   }
   const seconds = tool_use_id ? await secondsSince($, pending.get(tool_use_id)) : undefined
   if (tool_use_id) {
-    if (!(route && guarded)) pending.delete(tool_use_id)
-    if (route && guarded) {
+    if (!(route && verifiedPick)) pending.delete(tool_use_id)
+    if (route && verifiedPick) {
       try {
         const task = typeof route.prompt === 'string' ? await Promise.race([guardDeadline!, $.readTask()]) : undefined
         if (cutoffPassed) throw new Error('Routing released at the cutoff')
@@ -933,9 +947,23 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         pending.delete(tool_use_id)
       }
     } else if (route) {
-      const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, await $.readTask()) : undefined
-      if (await cutoffHolds($, budgetStart)) {
-        records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
+      let task: unknown
+      try {
+        task = typeof route.prompt === 'string'
+          ? guarded ? await Promise.race([guardDeadline!, $.readTask()]) : await $.readTask()
+          : undefined
+        if (task === expired) throw new Error('Routing released at the cutoff')
+      } catch (error) {
+        if (!guarded) throw error
+        $.ui.log(FALLBACK_LOG)
+        route = undefined
+      }
+      if (route) {
+        const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, task) : undefined
+        const holds = await cutoffHolds($, budgetStart)
+        if (holds && !(guarded && cutoffPassed)) {
+          records.set(tool_use_id, routeRecord(route, input, names.get(tool_use_id)!, sessionId, seconds, brief))
+        } else if (guarded) $.ui.log(FALLBACK_LOG)
       }
     }
     try { $.ui.invalidate('ui.render') } catch (error) { if (!guarded) throw error }

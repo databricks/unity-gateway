@@ -48,6 +48,8 @@ export async function readControls(io: {
   let own: string | undefined;
   if (typeof io.directory === 'string' && io.directory) {
     try { own = sessionControlsPath(io.directory, await io.sessionId()); } catch {}
+    // An agent-view session whose id names no controls file is unknown, not the launch's.
+    if (own === undefined && io.strict) throw new SessionControlsReadError('unresolvable session controls');
   }
   let text: string | undefined;
   if (own) { try { text = await io.read(own); } catch (error) {
