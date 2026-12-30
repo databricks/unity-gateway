@@ -14,8 +14,9 @@ on its Responses route. The chat provider is only for a model named with
 `--model` that has no Responses route.
 
 Pi refuses a plain model name that isn't registered, so a live model named with
-`--model` is added for that launch (`_named_model_provider`). The picker otherwise
-keeps one Claude model per family.
+`--model` is added for that launch (`_named_model_provider`). A `system.ai` model ug
+won't serve is refused before Pi starts. The picker otherwise keeps one Claude model
+per family.
 
 A Model Provider Service launch (`--provider`) registers only that service's models,
 in the same providers but on its own URLs and with its routing header: the gateway
@@ -328,23 +329,40 @@ def build_pi_api_key(state: dict) -> str:
     return "!" + shlex.join(argv)
 
 
+def _not_configured(model: str, reason: str) -> RuntimeError:
+    # The model-compat runner matches these first words to report the model as not supported.
+    return RuntimeError(
+        f"Pi model '{model}' is not configured: {reason}. "
+        "Run `ug pi --list-models` to see the models ug configures."
+    )
+
+
 def _named_model_provider(model: str, workspace: str, token: str) -> str | None:
-    """The provider for a live model Pi doesn't list, or None if it isn't live or can't chat."""
-    if not is_agent_model(model):
-        return None
+    """The provider for a live model Pi doesn't list, or None if ug didn't find it.
+
+    Raises when ug knows it doesn't serve the model: Pi would only fail to find it. A model missing
+    from the listing isn't refused, because a listing can end early on a failed page."""
     entries = cached_model_service_entries(workspace, token)
     if entries is None:
+        if not is_agent_model(model):
+            # Refused below anyway, so the listing isn't fetched just for that.
+            raise _not_configured(model, "it isn't a chat model")
         # A launch that skipped discovery, as `--skip-preflight` does, has no listing yet.
         with spinner(f"Looking up {model}..."):
             entries, reason = list_model_service_entries(workspace, token)
         if reason:
             print_warning_err(f"Couldn't check whether {model} is available: {reason}")
     entry = next((entry for entry in entries if entry.id == model), None)
+    # Every Pi request offers tools, so the gateway's own report decides first.
+    if entry is not None and entry.tool_calling is False:
+        raise _not_configured(model, "the gateway says it can't call tools, which Pi needs")
+    if not is_agent_model(model):
+        raise _not_configured(model, "it isn't a chat model")
     if entry is None:
         return None
     # A model that lists only other APIs, such as embeddings, can't chat. One that lists none might.
     if entry.api_types and _CHAT_API_TYPES.isdisjoint(entry.api_types):
-        return None
+        raise _not_configured(model, "it offers no chat API")
     family = classify_model_family(model)
     if family in ANTHROPIC_FAMILIES:
         return "claude"
@@ -458,7 +476,15 @@ def _workspace_overlay(
     listed = {*claude_models.values(), *codex_models, *gemini_models}
     # An admin's list is the whole choice, so naming another model doesn't add it. A list Pi can't
     # serve doesn't apply: Pi offers the discovered models, and any other live one by name.
-    if named.startswith("system.ai.") and named not in listed and managed_families is None:
+    if named.startswith("system.ai.") and named not in listed:
+        if managed_families is not None:
+            on_list = named in (state.get("pi_models") or [])
+            raise _not_configured(
+                named,
+                "ug can't give Pi that model from your admin's Pi model list"
+                if on_list
+                else "your admin's Pi model list doesn't include it",
+            )
         provider = _named_model_provider(named, state["workspace"], token)
         if provider == "claude":
             claude_models = {**claude_models, named: named}
