@@ -180,19 +180,29 @@ def unwinds_ending_signals[**Params, Result](
                 return
             raise unwinding
 
-        # An ignored signal, as under `nohup`, stays ignored, and the child inherits that.
-        watched = [signum for signum in ENDING_SIGNALS if not ignored(signum)]
-        previous = {signum: signal.signal(signum, unwind) for signum in watched}
-        try:
-            result = function(*args, **kwargs)
-        except BaseException:
-            # Once a signal ended the launch, ug dies of it, whatever its cleanup raised.
-            if not ended:
-                raise
-        finally:
+        def restore() -> None:
             for signum, handler in previous.items():
                 # None: a handler set outside Python, which can't be restored from here.
                 signal.signal(signum, signal.SIG_DFL if handler is None else handler)
+
+        # An ignored signal, as under `nohup`, stays ignored, and the child inherits that.
+        watched = [signum for signum in ENDING_SIGNALS if not ignored(signum)]
+        previous: dict[int, signal._HANDLER] = {}
+        try:
+            try:
+                for signum in watched:
+                    # Saved first, as the signal can land once ``unwind`` handles it.
+                    previous[signum] = signal.getsignal(signum)
+                    signal.signal(signum, unwind)
+                result = function(*args, **kwargs)
+            finally:
+                restore()
+        except BaseException:
+            # Once a signal ended the launch, ug dies of it, whatever its cleanup raised, and
+            # also when it landed as the handlers were set or restored.
+            if not ended:
+                raise
+            restore()  # again, if the signal cut the first pass short
         if not ended:
             return result
         exit_like_child(-ended[0])

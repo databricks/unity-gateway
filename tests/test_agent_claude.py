@@ -6783,7 +6783,7 @@ class TestLaunchUgHeaders:
             try:
                 yield SimpleNamespace(
                     argv=[sys.executable, "-c", child, str(marker)],
-                    private_settings_file=tmp_path / "settings.json",
+                    private_settings_file=True,
                 )
             finally:
                 steps.append(f"settings deleted, claude ended: {marker.exists()}")
@@ -6806,41 +6806,6 @@ class TestLaunchUgHeaders:
 
         assert steps == ["settings deleted, claude ended: True"]
         launcher.exit_like_child.assert_called_once_with(-signal.SIGTERM)
-
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX controlling terminals")
-    @pytest.mark.parametrize("with_terminal", [True, False], ids=["foreground", "no-terminal"])
-    def test_an_interrupt_is_from_the_terminal_only_in_its_foreground(self, with_terminal):
-        import pty
-
-        controller, terminal = pty.openpty()
-        # A new session has no controlling terminal until its leader opens one.
-        child = (
-            "import os, sys\n"
-            "from ucode import launcher\n"
-            "if sys.argv[1]:\n"
-            "    os.close(os.open(sys.argv[1], os.O_RDWR))\n"
-            "    try:\n"
-            "        import fcntl, termios\n"
-            "        fcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
-            "    except (AttributeError, OSError):\n"
-            "        pass\n"
-            "print(launcher.interrupt_from_terminal())\n"
-        )
-        try:
-            result = subprocess.run(
-                [sys.executable, "-c", child, os.ttyname(terminal) if with_terminal else ""],
-                stdin=terminal if with_terminal else subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                start_new_session=True,
-                timeout=60,
-                check=True,
-            )
-        finally:
-            os.close(terminal)
-            os.close(controller)
-
-        assert result.stdout.strip() == str(with_terminal)
 
     def test_a_current_header_mod_sends_them_so_the_launch_still_execs(self, monkeypatch):
         monkeypatch.setenv("UG_HEADERS", "X-Trace: by-mod")

@@ -1422,6 +1422,38 @@ capture_path.write_text(json.dumps({{"paste": paste.decode()}}))
 
 
 class TestEndingSignal:
+    def test_claudes_shutdown_output_reaches_the_user(self, tmp_path, monkeypatch, capfd):
+        from ucode import launcher
+
+        socket_path = tmp_path / "first.sock"
+        fake_claude = tmp_path / "fc.py"
+        # Claude restores the terminal and prints its resume hint as it stops.
+        _write_fake_claude(
+            fake_claude,
+            """\
+import signal
+def stop(*_):
+    time.sleep(0.3)
+    os.write(1, b"resume-hint-after-signal")
+    os._exit(0)
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+signal.signal(signal.SIGTERM, stop)
+os.kill(os.getppid(), signal.SIGTERM)
+time.sleep(20)
+""",
+        )
+        monkeypatch.setattr(launcher, "exit_like_child", lambda code: sys.exit(f"died {code}"))
+        run = launcher.unwinds_ending_signals(claude_pty.run_claude_pty)
+
+        with pytest.raises(SystemExit, match="died -15"):
+            run(
+                [sys.executable, str(fake_claude), str(socket_path), str(tmp_path / "x")],
+                route_prompt=_route_sonnet,
+                socket_path=socket_path,
+            )
+
+        assert "resume-hint-after-signal" in capfd.readouterr().out
+
     def test_an_ending_signal_reaches_claude_before_ug_dies(self, tmp_path, monkeypatch):
         from ucode import launcher
 

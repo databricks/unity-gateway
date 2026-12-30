@@ -303,13 +303,6 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file,
 def test_header_mod_validation_and_merge(native_binary, tmp_path):
     plugin = install_header_mod(tmp_path) / "ug-headers"
     shutil.copytree(Path(__file__).with_name("header_mod_tests"), plugin / "tests")
-    # A claude started without ug gets no reserved list, so the mod's own must match ug's.
-    (plugin / "tests/ug-reserved-headers.ts").write_text(
-        "export const ugReservedHeaders = "
-        + json.dumps(sorted(claude._LAUNCH_RESERVED_HEADERS))
-        + ";\n",
-        encoding="utf-8",
-    )
     for command in ("validate", "test"):
         result = subprocess.run(
             [native_binary, "plugin", command, str(plugin)],

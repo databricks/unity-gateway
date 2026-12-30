@@ -2,9 +2,11 @@
 
 import copy
 import json
+import re
 import shutil
 import subprocess
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -741,3 +743,15 @@ def test_cache_boundary_preserves_nonessential_traffic_policy(monkeypatch, polic
     assert warnings == []
     assert len(diagnostics) == 1 and "nonessential-traffic policy" in diagnostics[0]
     version.assert_not_called()
+
+
+def test_the_mods_built_in_reservations_are_the_headers_ug_reserves():
+    # A claude started without ug gets no reserved list, so the mod's own must match ug's.
+    source = (Path(claude.__file__).with_name("claude_header_mod") / "register.ts").read_text(
+        encoding="utf-8"
+    )
+    built_in = re.search(r"ALWAYS_RESERVED_HEADERS[^=]*=\s*\[(.*?)\];", source, re.DOTALL)
+    assert built_in is not None
+    assert sorted(re.findall(r"'([^']+)'", built_in.group(1))) == sorted(
+        claude._LAUNCH_RESERVED_HEADERS
+    )

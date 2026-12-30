@@ -4129,13 +4129,12 @@ def _launch_direct(
 def _warn_if_launch_headers_dropped() -> None:
     """Say so when this launch's ``UG_HEADERS`` can't reach Claude: a managed run, or managed
     settings that set ``ANTHROPIC_CUSTOM_HEADERS``, without a header mod to add them."""
-    if (
-        not os.environ.get(UG_HEADERS_ENV_VAR, "").strip()
-        or not (published_agent_config_used() or _managed_env_sets_custom_headers())
-        or header_mod_active()
-    ):
+    if not os.environ.get(UG_HEADERS_ENV_VAR, "").strip() or header_mod_active():
         return
-    if published_agent_config_used():
+    managed_run = published_agent_config_used()
+    if not (managed_run or _managed_env_sets_custom_headers()):
+        return  # the launch's own settings deliver them
+    if managed_run:
         # A managed run doesn't install the header mod, so `ug configure` can't help here.
         print_warning(published_agent_config_headers_warning("Claude Code"))
         return

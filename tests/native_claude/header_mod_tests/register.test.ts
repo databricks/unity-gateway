@@ -1,13 +1,10 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
 import {
-  ALWAYS_RESERVED_HEADERS,
   headerLines,
   preserveGptCacheBoundary,
   register,
 } from '../hooks/register.ts';
-// Written by the Python test that runs this file, from the names ug reserves.
-import { ugReservedHeaders } from './ug-reserved-headers.ts';
 
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
@@ -63,10 +60,6 @@ test('session start skips the headers ug reserves when no reserved list is set',
   await $.session.start(start);
 
   expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('X-Team: eng\nX-New: 1');
-});
-
-test('the built-in reservations are the headers ug reserves', () => {
-  expect([...ALWAYS_RESERVED_HEADERS].sort()).toEqual(ugReservedHeaders);
 });
 
 test('a header already sent keeps its value, and reapplying changes nothing', () => {

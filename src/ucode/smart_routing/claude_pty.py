@@ -476,6 +476,30 @@ def sync_winsize(master_fd: int, stdin_fd: int = 0) -> None:
         pass
 
 
+def _relay_until_closed(master_fd: int, ended_child: threading.Event) -> None:
+    """Copy Claude's output to ug's stdout until the PTY closes, or briefly past
+    ``ended_child``. Polling, so the caller can close ``master_fd`` once this returns."""
+    while True:
+        try:
+            ready_fds, _, _ = select.select([master_fd], [], [], SELECT_TIMEOUT_S)
+        except InterruptedError:
+            continue
+        except (OSError, ValueError):
+            return
+        if not ready_fds:
+            if ended_child.is_set():
+                return
+            continue
+        try:
+            chunk = os.read(master_fd, 8192)
+        except OSError:
+            return
+        if not chunk:
+            return
+        with contextlib.suppress(OSError):
+            os.write(1, chunk)
+
+
 def run_claude_pty(
     argv: list[str],
     *,
@@ -750,7 +774,18 @@ def run_claude_pty(
                             log(f"[RETRY] resending Enter (attempt {submit_attempts})")
     except EndingSignal as ended:
         if pid is not None:
-            end_child(pid, ended)
+            # Claude's shutdown output, such as its terminal restore and resume hint, still
+            # reaches the user while ug waits for it.
+            ended_child = threading.Event()
+            relay = threading.Thread(
+                target=_relay_until_closed, args=(master_fd, ended_child), daemon=True
+            )
+            relay.start()
+            try:
+                end_child(pid, ended)
+            finally:
+                ended_child.set()
+                relay.join()
         raise
     finally:
         signal.signal(signal.SIGWINCH, previous_winch)

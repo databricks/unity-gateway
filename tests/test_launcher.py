@@ -213,6 +213,39 @@ class TestExitLikeChild:
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ending signals")
 class TestUnwindsEndingSignals:
+    @pytest.mark.parametrize("lands", ["setting", "restoring"])
+    def test_a_signal_as_the_handlers_change_still_ends_ug_of_it(self, monkeypatch, lands):
+        # The terminal can close just as Claude exits, while ug restores its handlers.
+        monkeypatch.setattr(launcher, "exit_like_child", Mock(side_effect=SystemExit("died")))
+        watched = [signum for signum in launcher.ENDING_SIGNALS if not launcher.ignored(signum)]
+        if len(watched) < 2:
+            pytest.skip("needs two ending signals that aren't ignored")
+        originals = {signum: signal.getsignal(signum) for signum in watched}
+        set_handler = signal.signal
+        launched = []
+        sent = []
+
+        def signal_once(signum, handler):
+            previous = set_handler(signum, handler)
+            setting = signum == watched[0] and handler is not originals[signum] and not launched
+            restoring = signum == watched[0] and launched
+            if not sent and (setting if lands == "setting" else restoring):
+                sent.append(watched[0] if lands == "setting" else watched[-1])
+                os.kill(os.getpid(), sent[0])
+            return previous
+
+        monkeypatch.setattr(signal, "signal", signal_once)
+        try:
+            with pytest.raises(SystemExit, match="died"):
+                launcher.unwinds_ending_signals(lambda: launched.append(True))()
+        finally:
+            for signum, handler in originals.items():
+                set_handler(signum, handler)
+
+        launcher.exit_like_child.assert_called_once_with(-sent[0])
+        assert launched == ([] if lands == "setting" else [True])
+        assert {signum: signal.getsignal(signum) for signum in watched} == originals
+
     @pytest.mark.parametrize("signum", ["SIGTERM", "SIGHUP", "SIGQUIT"])
     def test_cleanup_runs_before_ug_dies_of_the_signal(self, tmp_path, signum):
         # The directory stands in for a launch's settings, which hold header values.
@@ -389,6 +422,43 @@ class TestUnwindsEndingSignals:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ending signals")
+class TestInterruptFromTerminal:
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX controlling terminals")
+    @pytest.mark.parametrize("with_terminal", [True, False], ids=["foreground", "no-terminal"])
+    def test_an_interrupt_is_from_the_terminal_only_in_its_foreground(self, with_terminal):
+        import pty
+
+        controller, terminal = pty.openpty()
+        # A new session has no controlling terminal until its leader opens one.
+        child = (
+            "import os, sys\n"
+            "from ucode import launcher\n"
+            "if sys.argv[1]:\n"
+            "    os.close(os.open(sys.argv[1], os.O_RDWR))\n"
+            "    try:\n"
+            "        import fcntl, termios\n"
+            "        fcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+            "    except (AttributeError, OSError):\n"
+            "        pass\n"
+            "print(launcher.interrupt_from_terminal())\n"
+        )
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", child, os.ttyname(terminal) if with_terminal else ""],
+                stdin=terminal if with_terminal else subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                start_new_session=True,
+                timeout=60,
+                check=True,
+            )
+        finally:
+            os.close(terminal)
+            os.close(controller)
+
+        assert result.stdout.strip() == str(with_terminal)
+
+
 class TestEndChild:
     @pytest.mark.parametrize("as_pid", [False, True], ids=["process", "pid"])
     def test_the_child_gets_the_signal_and_is_reaped(self, as_pid):
