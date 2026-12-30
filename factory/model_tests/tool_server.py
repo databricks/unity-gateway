@@ -15,6 +15,7 @@ through ug's writer for that agent, so it needs ucode.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import json
 import sys
@@ -25,6 +26,8 @@ NAME = "model_test"
 WORD_TOOL = "get_word"
 RECORD_TOOL = "record_result"
 CLUE_TOOL = "next_clue"
+PART_TOOL = "get_part"
+PARTS = (1, 2)
 PROTOCOL_VERSION = "2025-06-18"
 READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
 TOOLS = [
@@ -63,7 +66,23 @@ TOOLS = [
         },
         "annotations": READ_ONLY,
     },
+    {
+        "name": PART_TOOL,
+        "description": "Return the token for one index, 1 or 2. Takes one integer argument.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"index": {"type": "integer", "description": "1 or 2."}},
+            "required": ["index"],
+            "additionalProperties": False,
+        },
+        "annotations": READ_ONLY,
+    },
 ]
+
+
+def part_token(word: str, index: int) -> str:
+    """The token get_part returns for an index: fixed for one served word, different per index."""
+    return hashlib.sha256(f"{word}:{index}".encode()).hexdigest()[:10]
 
 
 def arguments_problem(tool: str, arguments: object) -> str:
@@ -73,6 +92,14 @@ def arguments_problem(tool: str, arguments: object) -> str:
         return "" if arguments in (None, {}) else "get_word takes no arguments."
     if not isinstance(arguments, dict):
         return "The arguments must be an object."
+    if tool == PART_TOOL:
+        if extra := sorted(set(arguments) - {"index"}):
+            return f"Unknown arguments: {', '.join(extra)}."
+        index = arguments.get("index")
+        # bool is an int in Python, but JSON true is not an index.
+        if type(index) is not int or index not in PARTS:
+            return "`index` must be the integer 1 or 2."
+        return ""
     if tool == CLUE_TOOL:
         if extra := sorted(set(arguments) - {"clue"}):
             return f"Unknown arguments: {', '.join(extra)}."
@@ -90,7 +117,7 @@ def call(params: dict, word: str, log: Path, clues: tuple[str, ...] = ()) -> dic
     """Answer one tool call and log it. ``clues`` ends with the token the last clue leads to."""
     tool = params.get("name")
     arguments = params.get("arguments")
-    if tool not in (WORD_TOOL, RECORD_TOOL, CLUE_TOOL):
+    if tool not in (WORD_TOOL, RECORD_TOOL, CLUE_TOOL, PART_TOOL):
         problem = f"Unknown tool: {tool}."
     else:
         problem = arguments_problem(tool, arguments)
@@ -102,9 +129,17 @@ def call(params: dict, word: str, log: Path, clues: tuple[str, ...] = ()) -> dic
         problem = "" if hop is not None else "That isn't a clue this tool handed out."
     with log.open("a", encoding="utf-8") as file:
         entry = {"tool": tool, "arguments": arguments, "valid": not problem}
+        if tool == PART_TOOL and not problem:
+            # The runner reads the tokens back from here, so it needs no copy of the hash.
+            entry["result"] = part_token(word, arguments["index"])
         file.write(json.dumps(entry | ({"hop": hop} if tool == CLUE_TOOL else {})) + "\n")
     if problem:
         return {"content": [{"type": "text", "text": problem}], "isError": True}
+    if tool == PART_TOOL:
+        return {
+            "content": [{"type": "text", "text": part_token(word, arguments["index"])}],
+            "isError": False,
+        }
     if tool == CLUE_TOOL:
         following = clues[cast("int", hop) + 1]
         last = hop == len(clues) - 2

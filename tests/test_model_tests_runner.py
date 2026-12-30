@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -130,6 +131,25 @@ elif "calc.py" in " ".join(args) and mcp.exists() and mode not in ("notools", "t
     rpc(3, "tools/call", {{"name": "record_result", "arguments": arguments}})
     server.stdin.close()
     server.wait()
+if "resume" in args and mode == "resumereject":
+    print(json.dumps({{"type": "error", "message": "unexpected status 400 BAD_REQUEST: rejected"}}))
+    sys.exit(1)
+if "resume" in args and "dash" in " ".join(args):
+    tokens = json.loads((pathlib.Path.home() / ".stub-parts.json").read_text())
+    answer = "Canberra" if mode == "nojoin" else "-".join(tokens)
+elif "Call the `get_part` tool" in " ".join(args):
+    config = (pathlib.Path.home() / ".codex/config.toml").read_text()
+    pathlib.Path(sys.argv[0]).with_name("hook.txt").write_text(str("part_note.py" in config))
+    server, rpc = serve()
+    indexes = (1,) if mode == "onepart" else (1, 2)
+    tokens = [
+        rpc(2 + number, "tools/call", {{"name": "get_part", "arguments": {{"index": index}}}})["content"][0]["text"]
+        for number, index in enumerate(indexes)
+    ]
+    server.stdin.close()
+    server.wait()
+    (pathlib.Path.home() / ".stub-parts.json").write_text(json.dumps(tokens))
+    answer = " ".join(tokens)
 transcript = pathlib.Path.home() / ".claude/projects/p/s.jsonl"
 transcript.parent.mkdir(parents=True, exist_ok=True)
 events = [{{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}]
@@ -325,6 +345,7 @@ def test_the_test_tools_have_the_shapes_gateways_have_refused():
     for name in ("get_word", "record_result"):
         assert f"`{name}`" in run.TOOL_TASK
     assert f"`{tool_server.CLUE_TOOL}`" in run.MULTI_TURN_TASK
+    assert f"`{tool_server.PART_TOOL}`" in run.MULTI_TURN_PARTS
 
 
 @pytest.mark.parametrize(
@@ -371,6 +392,7 @@ def test_the_test_server_logs_whether_each_call_fits_the_schema(tmp_path, tool, 
         "get_word",
         "record_result",
         "next_clue",
+        "get_part",
     ]
     assert replies[2]["result"]["isError"] is not valid
     if valid and tool == "get_word":
@@ -430,6 +452,115 @@ def test_multi_turn_fails_unless_every_clue_is_passed_on_and_the_token_given(
     assert len(tries) == run.ATTEMPTS
     assert {attempt["clue_hops"] for attempt in tries} == {hops}
     assert tries[0]["error"] == error
+
+
+@pytest.mark.parametrize(
+    ("arguments", "valid"),
+    [
+        ({"index": 1}, True),
+        ({"index": 2}, True),
+        ({"index": 0}, False),
+        ({"index": 3}, False),
+        ({"index": True}, False),
+        ({"index": "1"}, False),
+        ({"index": 1.0}, False),
+        ({}, False),
+        ({"index": 1, "extra": 1}, False),
+        (None, False),
+        ([1], False),
+    ],
+)
+def test_the_get_part_tool_takes_one_integer_index_of_1_or_2(arguments, valid):
+    problem = tool_server.arguments_problem(tool_server.PART_TOOL, arguments)
+
+    assert (problem == "") is valid
+
+
+def test_each_index_has_its_own_token_from_the_served_word():
+    first, second = (tool_server.part_token("kiwi", index) for index in (1, 2))
+
+    assert first != second
+    assert first == tool_server.part_token("kiwi", 1)
+    assert tool_server.part_token("other", 1) != first
+
+
+@posix_only
+def test_codex_multi_turn_passes_with_parallel_calls_and_resumed_turns_after_a_compaction(launch):
+    code, [row], public, binaries = launch("works", "gpt-6-1-sol", harness="codex")
+
+    assert code == 0 and row["status"] == "PASS"
+    assert row["checks"][run.MULTI_TURN] == "PASS"
+    [attempt] = row["tries"][run.MULTI_TURN]
+    assert attempt["test_parts"] == {"1": True, "2": True}
+    assert attempt["clue_hops"] == run.CLUE_HOPS
+    assert (binaries / "hook.txt").read_text() == "True"
+
+
+@posix_only
+def test_codex_multi_turn_fails_when_a_part_is_not_called_in_the_first_turn(launch):
+    code, [row], _, _ = launch("onepart", "gpt-6-1-sol", harness="codex")
+
+    assert row["checks"]["tool_call"] == "PASS"
+    assert row["checks"][run.MULTI_TURN] == "FAIL" and row["status"] == "PARTIAL"
+    tries = row["tries"][run.MULTI_TURN]
+    assert len(tries) == run.ATTEMPTS
+    assert tries[0]["test_parts"] == {"1": True, "2": False}
+    assert tries[0]["kind"] == "wrong result"
+    assert tries[0]["error"] == run.PARTS_UNUSED
+    assert "multi_turn: 3 tries, wrong result, wrong result, wrong result." in row["reason"]
+
+
+@posix_only
+def test_codex_multi_turn_rejected_on_a_resumed_turn_is_a_rejection(launch):
+    code, [row], _, _ = launch("resumereject", "gpt-6-1-sol", harness="codex")
+
+    assert row["checks"][run.MULTI_TURN] == "FAIL"
+    assert [one["kind"] for one in row["tries"][run.MULTI_TURN]] == ["rejection"] * 3
+    assert row["tries"][run.MULTI_TURN][0]["exit_code"] == 1
+    assert "multi_turn: 3 tries, rejection, rejection, rejection." in row["reason"]
+
+
+@posix_only
+def test_codex_multi_turn_fails_when_the_joined_tokens_are_not_given(launch):
+    code, [row], _, _ = launch("nojoin", "gpt-6-1-sol", harness="codex")
+
+    assert row["checks"][run.MULTI_TURN] == "FAIL"
+    tries = row["tries"][run.MULTI_TURN]
+    assert tries[0]["error"] == run.PARTS_REPLY
+    assert all(one["clue_hops"] == run.CLUE_HOPS for one in tries)
+
+
+def test_the_codex_hook_is_written_only_inside_the_case_home(tmp_path):
+    home = tmp_path / "home"
+    (home / ".codex").mkdir(parents=True)
+    (home / ".codex/config.toml").write_text("check_for_update_on_startup = false\n")
+
+    before = set(tmp_path.rglob("*"))
+    script = run.write_part_hook(home)
+
+    written = set(tmp_path.rglob("*")) - before
+    assert written and all(path.is_relative_to(home) for path in written)
+    config = (home / ".codex/config.toml").read_text()
+    assert config.startswith("check_for_update_on_startup = false\n")
+    hook = tomllib.loads(config)["hooks"]["PreToolUse"][0]
+    assert hook["matcher"] == ".*get_part$"
+    [command] = hook["hooks"]
+    assert command["type"] == "command" and str(script) in command["command"]
+    reply = subprocess.run(
+        [sys.executable, "-I", str(script)], input="{}", capture_output=True, text=True, check=True
+    )
+    output = json.loads(reply.stdout)["hookSpecificOutput"]
+    assert output == {"hookEventName": "PreToolUse", "additionalContext": run.PART_HOOK_NOTE}
+
+
+@pytest.mark.parametrize("harness", [one for one in run.HARNESSES if run.MULTI_TURN in SPECS[one]])
+def test_a_codex_style_multi_turn_resumes_its_own_session(harness):
+    resume = SPECS[harness][run.MULTI_TURN]["resume_command"]
+
+    assert resume[:2] == SPECS[harness]["command"][:2] and "resume" in resume
+    assert "{model}" in resume and "{prompt}" in resume and "--json" in resume
+    assert any(arg.startswith("model_auto_compact_token_limit=") for arg in resume)
+    assert not any("dangerously" in arg or "bypass" in arg for arg in resume)
 
 
 def test_pi_reports_multi_turn_as_untested(monkeypatch, tmp_path):

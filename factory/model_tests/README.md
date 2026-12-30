@@ -140,6 +140,12 @@ Every attempt starts from a fresh home and folder.
   check passes when the log shows a valid call for each of the three clues and the final text holds
   the token. Each try records `clue_hops`, how many clues the agent passed on. Pi has no MCP server,
   so its `multi_turn` stays `NOT RUN` and its reason says so.
+  Codex's harness file has a `multi_turn` object, `resume_command`, and the check runs three turns in one
+  session instead. The first calls `get_part` twice in one reply, `index` 1 and 2; the second walks the
+  clue chain; the third replies with both tokens joined by a dash. The two resumed turns use
+  `resume_command`, which forces an automatic compaction (`model_auto_compact_token_limit`). The
+  runner also writes a Codex `PreToolUse` hook into the try's own home, which adds a note to each
+  `get_part` call. A try records `test_parts`, whether the log shows a valid call for each index.
 - `streaming` isn't covered yet.
 - `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
   The agent loads Claude Code's NotebookEdit that way and replaces the first cell of a prepared
