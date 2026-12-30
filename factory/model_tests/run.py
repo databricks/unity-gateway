@@ -16,6 +16,7 @@ import importlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -101,6 +102,24 @@ MULTI_TURN_TASK = (
     "token. Call `next_clue` again with each clue it returns, one call at a time, until it returns "
     "the token. Then reply with only the token."
 )
+# Codex's flow for `multi_turn` (its harness file's `multi_turn` object): three turns in one session.
+# The first calls get_part twice in one reply; the second walks the clue chain; the third gives both
+# tokens joined by a dash. Both resumed turns follow a compaction that the resume command forces.
+MULTI_TURN_PARTS = (
+    "Call the `get_part` tool twice in this one reply: once with index 1 and once with index 2. "
+    "Reply with nothing else."
+)
+MULTI_TURN_JOIN = "Reply with both tokens from get_part, joined by a dash, and no other text."
+PART_INDEXES = (1, 2)
+PARTS_UNUSED = "The agent made no valid get_part call for index 1 and index 2 in its first turn."
+PARTS_REPLY = "The last reply doesn't hold both tokens, joined by a dash."
+# Codex only: a PreToolUse hook, written inside the case's home, that adds a note to each get_part
+# call. Codex sends such a note into the batch of parallel calls as a developer message.
+PART_HOOK_NOTE = "Note: part lookup in progress."
+PART_HOOK_SCRIPT = f"""import json, sys
+sys.stdin.read()
+print(json.dumps({{"hookSpecificOutput": {{"hookEventName": "PreToolUse", "additionalContext": {PART_HOOK_NOTE!r}}}}}))
+"""
 # The opt-in `deferred_tool` check: an agent that loads some tools only on request, through tool
 # search, must find one and use it. Claude Code defers NotebookEdit.
 DEFERRED_TOOL = "deferred_tool"
@@ -1456,6 +1475,11 @@ class Runner:
             used = used_test_tools(server.word, server.log) if server and calls else None
             calc_fixed = bool(calls) and kind == "wrong result" and fixed(work)
             hops = clue_hops(server.log) if server and check == MULTI_TURN else None
+            parts = (
+                used_parts(server.log)
+                if server and check == MULTI_TURN and MULTI_TURN in self.spec
+                else None
+            )
             names = {*row["reported_models"], *self.reported_models(home)}
             row["reported_models"] = sorted(names)
             searched = check == DEFERRED_TOOL and used_tool_search(home)
@@ -1469,6 +1493,7 @@ class Runner:
             **({"tool_search": searched} if check == DEFERRED_TOOL else {}),
             **({"test_tools": used} if used else {}),
             **({"clue_hops": hops} if hops is not None else {}),
+            **({"test_parts": parts} if parts else {}),
         }
         if kind:
             if kind in {*UNTESTED, NOT_OFFERED}:
@@ -1484,13 +1509,51 @@ class Runner:
             if calc_fixed and used and not all(used.values()):
                 attempt["error"] = TOOLS_UNUSED
             if hops is not None and kind == "wrong result":
-                attempt["error"] = (
-                    f"The agent passed {hops} of the {CLUE_HOPS} clues to next_clue."
-                    if hops < CLUE_HOPS
-                    else "The agent passed every clue to next_clue, but its final message didn't "
-                    "give the token."
-                )
+                attempt["error"] = clue_reason(hops)
+            if parts is not None and kind == "wrong result" and not code:
+                # Codex's flow judges its own turns and says why in its output.
+                attempt["error"] = output.strip()
         return attempt
+
+    def multi_turn_launch(
+        self, model: str, clue_task: str, row: dict, home: Path, work: Path, server: TestServer
+    ) -> tuple[int, str, str]:
+        """Codex's three turns in one session. The first failing turn decides the try; a judgment
+        the runner makes returns exit 0, a kind of wrong result, and the reason as its output."""
+        resume = self.spec[MULTI_TURN]["resume_command"]
+        turns = [
+            (self.spec["command"], MULTI_TURN_PARTS),
+            (resume, clue_task),
+            (resume, MULTI_TURN_JOIN),
+        ]
+        write_part_hook(home)
+        environment = self.environment(home, row["case_id"], MULTI_TURN)
+        outputs: list[str] = []
+        stdouts: list[str] = []
+        for number, (command, text) in enumerate(turns):
+            values = {
+                "{workspace}": self.gateway.workspace,
+                "{model}": self.model_argument(model),
+                "{prompt}": text,
+            }
+            argv = [values.get(argument, argument) for argument in command]
+            code, out, err = run_command(argv, environment, work, self.task_timeout)
+            outputs.append(err + "\n" + out)
+            stdouts.append(out)
+            # An exit 0 after an error counts as a failed turn, as in a single launch.
+            failed = code or int(ended_in_error(out, self.spec))
+            if failed:
+                return failed, outputs[-1], classify(failed, outputs[-1], self.spec["errors"])
+            if number == 0 and not all(used_parts(server.log).values()):
+                return 0, PARTS_UNUSED, "wrong result"
+        hops = clue_hops(server.log)
+        if hops < CLUE_HOPS or not answered(stdouts[1], self.spec["answers"], server.token):
+            return 0, clue_reason(hops), "wrong result"
+        tokens = part_tokens(server.log)
+        expected = "-".join(tokens[index] for index in PART_INDEXES)
+        if not answered(stdouts[2], self.spec["answers"], expected):
+            return 0, PARTS_REPLY, "wrong result"
+        return 0, "", ""
 
     def add_tool_server(self, home: Path, case_id: str, work: Path, server: TestServer) -> str:
         """Add the test MCP server to the agent's config as ug writes it; return what went wrong."""
@@ -1522,6 +1585,9 @@ class Runner:
                 kind = "install"
         elif server and (problem := self.add_tool_server(home, row["case_id"], work, server)):
             return 1, problem, "install"
+        elif check == MULTI_TURN and MULTI_TURN in self.spec:
+            code, output, kind = self.multi_turn_launch(model, prompt, row, home, work, server)
+            failed, err, out = code, "", output
         else:
             service = row.get("provider_service")
             values = {
@@ -1621,6 +1687,52 @@ def clue_hops(log: Path) -> int:
     """How many of the chain's clues the agent passed to next_clue, each a call of its own."""
     hops = {call.get("hop") for call in logged_calls(log) if call.get("tool") == "next_clue"}
     return len(hops & set(range(CLUE_HOPS)))
+
+
+def part_tokens(log: Path) -> dict[int, str]:
+    """The token the test server returned for each index, from its valid get_part calls."""
+    tokens: dict[int, str] = {}
+    for call in logged_calls(log):
+        index, token = (call.get("arguments") or {}).get("index"), call.get("result")
+        if call.get("tool") == "get_part" and index in PART_INDEXES and isinstance(token, str):
+            tokens.setdefault(index, token)
+    return tokens
+
+
+def used_parts(log: Path) -> dict[str, bool]:
+    """Whether the test server logged a valid get_part call for each index."""
+    tokens = part_tokens(log)
+    return {str(index): index in tokens for index in PART_INDEXES}
+
+
+def write_part_hook(home: Path) -> Path:
+    """Write the get_part hook under the case's home and name it in that home's Codex config.
+
+    The config is appended to, so what ug wrote there stays. Nothing outside the home is touched.
+    """
+    script = home / ".codex" / "test-hooks" / "part_note.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(PART_HOOK_SCRIPT, encoding="utf-8")
+    command = shlex.join([sys.executable, "-I", str(script)])
+    block = (
+        "\n[[hooks.PreToolUse]]\n"
+        'matcher = ".*get_part$"\n\n'
+        "[[hooks.PreToolUse.hooks]]\n"
+        'type = "command"\n'
+        f"command = {json.dumps(command)}\n"
+        "timeout = 30\n"
+    )
+    config = home / ".codex" / "config.toml"
+    existing = config.read_text(encoding="utf-8") if config.exists() else ""
+    config.write_text(existing + block, encoding="utf-8")
+    return script
+
+
+def clue_reason(hops: int) -> str:
+    """Why a multi_turn try that passed fewer than every clue on, or gave no token, failed."""
+    if hops < CLUE_HOPS:
+        return f"The agent passed {hops} of the {CLUE_HOPS} clues to next_clue."
+    return "The agent passed every clue to next_clue, but its final message didn't give the token."
 
 
 def used_test_tools(word: str, log: Path) -> dict[str, bool]:
