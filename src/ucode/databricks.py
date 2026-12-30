@@ -4658,15 +4658,25 @@ def tool_provider_service_choices(
         return [], reason
     choices: list[tuple[str, str]] = []
     gateway_down = False
+    unchecked = 0
     for s in services:
         usable = service_usable_for_tool(tool, s)
-        # After one failed listing the rest would likely fail too, each costing a timeout.
-        if not usable and not gateway_down and _reads_gateway_listing(tool, s):
+        if not usable and _reads_gateway_listing(tool, s):
+            # After one failed listing the rest would likely fail too, each costing a timeout.
+            if gateway_down:
+                unchecked += 1
+                continue
             enriched, listing_reason = with_gateway_api_types(s, workspace, token)
             gateway_down = listing_reason is not None
             usable = service_usable_for_tool(tool, enriched)
         if usable:
             choices.append((s["name"], provider_service_label(s)))
+    if gateway_down:
+        print_warning(
+            "Unity Gateway's model listing failed, so provider services whose models only the "
+            "gateway translates aren't listed. Name one with --provider to check it directly."
+            + (f" ({unchecked} more not checked.)" if unchecked else "")
+        )
     return choices, None
 
 

@@ -692,6 +692,7 @@ class TestGatewayListedChatCompletions:
         with pytest.raises(RuntimeError) as listed:
             _provider_launch_wire(monkeypatch, GPT_OPENAI_SERVICE, "gpt-5.6-luna")
 
+        databricks.clear_model_services_cache()
         _gateway_listing(monkeypatch, reason="HTTP 503 Service Unavailable")
         with pytest.raises(RuntimeError) as failed:
             _provider_launch_wire(monkeypatch, GPT_OPENAI_SERVICE, "gpt-5.6-luna")

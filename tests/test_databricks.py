@@ -2127,11 +2127,16 @@ class TestListGatewayProviderApiTypes:
             "_http_get_json",
             lambda url, token, **kwargs: calls.append(kwargs["headers"]) or (None, "HTTP 503"),
         )
+        warnings: list[str] = []
+        monkeypatch.setattr(db_mod, "print_warning", warnings.append)
 
         choices, reason = db_mod.tool_provider_service_choices("antigravity", WS, "tok")
 
         assert (choices, reason) == ([], None)
         assert len(calls) == 1
+        assert len(warnings) == 1
+        assert "--provider" in warnings[0]
+        assert "2 more not checked" in warnings[0]
 
     @pytest.mark.parametrize(
         ("listed", "offered"),

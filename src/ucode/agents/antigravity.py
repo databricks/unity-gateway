@@ -353,9 +353,9 @@ def provider_wire(service: dict, model: str) -> tuple[str | None, str | None]:
     """The wire protocol Antigravity calls ``model`` of provider ``service`` on, or None and why
     it can't use the model.
 
-    The gateway passes provider requests through without translating them, so the model must be
-    served on an API Antigravity speaks: Gemini on a Gemini Enterprise service, and otherwise Chat
-    Completions, by the same rule the other agents' provider launches follow."""
+    The model must be served on an API Antigravity speaks: Gemini on a Gemini Enterprise service,
+    and otherwise Chat Completions, either declared by the service or translated by the gateway as
+    its listing reports, by the same rule the other agents' provider launches follow."""
     provider_type = service.get("provider_type") or ""
     if provider_type == GEMINI_ENTERPRISE_PROVIDER_TYPE:
         return WIRE_GENAI, None
