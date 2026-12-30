@@ -532,7 +532,8 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
 
 - **Codex**: added to the launch's `-c` provider headers.
 - **OpenCode**: added to each ug provider's headers through the launch's `OPENCODE_CONFIG_CONTENT`,
-  merged with any inline config you already set there.
+  merged with any inline config you already set there, whose headers win. When ug can't read that
+  config, the launch warns and OpenCode doesn't send them.
 - **Claude Code**: added by a mod, even when managed settings set `ANTHROPIC_CUSTOM_HEADERS`.
   Only `ug configure` installs or upgrades it beside the managed settings (with sudo, or as an
   administrator on Windows; not under `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes

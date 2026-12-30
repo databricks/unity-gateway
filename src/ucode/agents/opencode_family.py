@@ -639,31 +639,38 @@ def launch_header_config(display: str, config_path: Path, inline: str | None) ->
     providers = read_jsonc_safe(config_path).get("provider")
     if not isinstance(providers, Mapping):
         return None
-    added: dict = {}
-    for provider_id in PROVIDER_IDS:
-        provider = providers.get(provider_id)
-        if not isinstance(provider, Mapping):
-            continue
-        sent = _sent_header_names(provider)
-        missing = {name: value for name, value in headers.items() if name.casefold() not in sent}
-        if missing:
-            added[provider_id] = {"options": {"headers": missing}}
-    if not added:
-        return None
-    config: dict = {"provider": added}
+    own: dict = {}
     if inline and inline.strip():
         try:
-            own = jsonc.loads(inline)
+            parsed = jsonc.loads(inline)
         except ValueError:
-            own = None
-        if not isinstance(own, dict):
+            parsed = None
+        if not isinstance(parsed, dict):
             print_warning_err(
                 f"{display} won't send your `ug --header` / UG_HEADERS headers: ug can't read the "
                 "inline config already in its environment."
             )
             return None
-        config = deep_merge_dict(config, own)
-    return json.dumps(config)
+        own = parsed
+    own_providers = own.get("provider")
+    if not isinstance(own_providers, Mapping):
+        own_providers = {}
+    added: dict = {}
+    for provider_id in PROVIDER_IDS:
+        provider = providers.get(provider_id)
+        if not isinstance(provider, Mapping):
+            continue
+        # Header names match in any case, and the agent would send both spellings.
+        sent = _sent_header_names(provider)
+        own_provider = own_providers.get(provider_id)
+        if isinstance(own_provider, Mapping):
+            sent |= _sent_header_names(own_provider)
+        missing = {name: value for name, value in headers.items() if name.casefold() not in sent}
+        if missing:
+            added[provider_id] = {"options": {"headers": missing}}
+    if not added:
+        return None
+    return json.dumps(deep_merge_dict({"provider": added}, own))
 
 
 class RenderOverlay(Protocol):

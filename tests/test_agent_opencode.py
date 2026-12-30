@@ -916,6 +916,24 @@ class TestLaunchHeaders:
 
         assert env["OPENCODE_CONFIG_CONTENT"] == '{"theme": "mine"}'
 
+    def test_launch_leaves_the_inline_config_alone_when_it_sets_every_header(
+        self, tmp_path, monkeypatch
+    ):
+        own = json.dumps(
+            {
+                "provider": {
+                    provider: {"options": {"headers": {"x-team": "own"}}}
+                    for provider in ("databricks-anthropic", "databricks-google")
+                }
+            }
+        )
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+        monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", own)
+
+        env, _ = self._launch(tmp_path, monkeypatch)
+
+        assert env["OPENCODE_CONFIG_CONTENT"] == own
+
     def test_launch_keeps_the_users_own_inline_config(self, tmp_path, monkeypatch):
         monkeypatch.setenv("UG_HEADERS", "X-Team: eng\nX-New: 1")
         monkeypatch.setenv(
@@ -935,8 +953,8 @@ class TestLaunchHeaders:
             "X-Team": "eng",
             "X-New": "1",
         }
+        # The user's `x-team` wins over `X-Team` in any case, so only one of them is sent.
         assert inline["provider"]["databricks-google"]["options"]["headers"] == {
-            "X-Team": "eng",
             "X-New": "1",
             "x-team": "own",
         }
