@@ -1,4 +1,5 @@
 {
+  "tool_server": true,
   "command": ["ug", "antigravity", "--model", "{model}", "--", "-p", "{prompt}", "--dangerously-skip-permissions", "--output-format", "json"],
   "env": {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"},
   "forwards_ug_headers": true,

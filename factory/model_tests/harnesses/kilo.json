@@ -1,6 +1,7 @@
 {
   "provider_api": "listed",
   "forwards_ug_headers": true,
+  "tool_server": true,
   "command": ["ug", "kilo", "--model", "{model}", "run", "--auto", "--format", "json", "{prompt}"],
   "env": {"KILO_DISABLE_AUTOUPDATE": "1"},
   "not_offered": "Kilo model '{model}' is not configured",

@@ -121,7 +121,14 @@ Every attempt starts from a fresh home and folder.
 
 - `prompt`: a short question gets the right answer.
 - `tool_call`: the agent reads `input.txt`, fixes `calc.py` and runs its test. The runner judges the
-  fix with its own copy of the test.
+  fix with its own copy of the test. For an agent whose harness file sets `tool_server`, the agent then
+  also calls two tools of a small MCP server, `tool_server.py`, that ug's own writer adds to the
+  agent's config: `get_word`, which takes no arguments, and `record_result`, whose `note` may be a
+  string or null (`anyOf`). Gateways have refused both shapes. The server logs every call, and the
+  check passes only when the log shows a valid `get_word` call and a valid `record_result` call with
+  the word it returned. `note` may be left out, null or a string. The final text doesn't count. Each
+  try records `test_tools`, which of the two calls it saw. ug can't add an MCP server to Pi, so Pi's
+  check sends no MCP tools, and its row's reason says so.
 - `right_model` stays `NOT RUN`. The job can't read the gateway's usage records, and the model name
   in a response may only repeat the requested one. Claude Code's saved response names are recorded in
   `reported_models` as a hint.
@@ -247,6 +254,8 @@ run the agent and read its output:
   `codex-model-compatibility.yml`. If ug sends them only from some agent version on, its agent
   module's `UG_HEADERS_VERSION` says which, and a run with `ug_headers` and an older agent stops
   before it tests anything.
+- `tool_server` (optional): `true` when ug can add an MCP server to the agent, so `tool_call` also
+  sends the test tools. Claude Code's `--allowedTools` must name them.
 - `deferred_tool` (optional): `{"command": [...]}`, the launch for the `deferred_tool` check, with
   the same placeholders as `command`. It should allow tool search and the tool, and nothing that
   could change the notebook another way. Add the `deferred_tool` input to the agent's workflow too;

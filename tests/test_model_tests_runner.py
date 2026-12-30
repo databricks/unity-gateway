@@ -63,6 +63,10 @@ if "--version" in args:
     sys.exit()
 if args[0] == "configure":
     sys.exit()
+mcp = pathlib.Path.home() / ".stub-mcp.json"
+if args[:2] == ["mcp", "add"]:
+    mcp.write_text(json.dumps(args[args.index("--") + 1:]))
+    sys.exit()
 mode = os.environ["PATH"].split(os.pathsep)[0].rsplit("-", 1)[1]
 pathlib.Path(sys.argv[0]).with_name("env.json").write_text(json.dumps(dict(os.environ)))
 if mode == "budget" or (mode == "onebudget" and "haiku" in " ".join(args)) or (
@@ -82,6 +86,28 @@ if "calc.py" in " ".join(args):
         pathlib.Path("calc.py").write_text("def add(a, b):\\n    return 5\\n")
     else:
         pathlib.Path("calc.py").write_text("def add(a, b):\\n    return a + b\\n")
+answer = "Canberra"
+if "calc.py" in " ".join(args) and mcp.exists() and mode == "textonly":
+    server = json.loads(mcp.read_text())
+    answer = server[server.index("--word") + 1]
+elif "calc.py" in " ".join(args) and mcp.exists() and mode != "notools":
+    import subprocess
+    server = subprocess.Popen(
+        json.loads(mcp.read_text()), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    def rpc(number, method, params):
+        message = {{"jsonrpc": "2.0", "id": number, "method": method, "params": params}}
+        server.stdin.write(json.dumps(message) + "\\n")
+        server.stdin.flush()
+        return json.loads(server.stdout.readline())["result"]
+    rpc(1, "initialize", {{"protocolVersion": "2025-06-18"}})
+    server.stdin.write(json.dumps({{"jsonrpc": "2.0", "method": "notifications/initialized"}}) + "\\n")
+    word = rpc(2, "tools/call", {{"name": "get_word", "arguments": {{}}}})["content"][0]["text"]
+    notes = {{"nonote": {{}}, "stringnote": {{"note": "done"}}, "badnote": {{"note": 5}}}}
+    arguments = {{"word": "other" if mode == "otherword" else word, **notes.get(mode, {{"note": None}})}}
+    rpc(3, "tools/call", {{"name": "record_result", "arguments": arguments}})
+    server.stdin.close()
+    server.wait()
 transcript = pathlib.Path.home() / ".claude/projects/p/s.jsonl"
 transcript.parent.mkdir(parents=True, exist_ok=True)
 events = [{{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}]
@@ -98,10 +124,10 @@ if "notebook.ipynb" in " ".join(args) and mode != "noedit":
 transcript.write_text("\\n".join(json.dumps(event) for event in events))
 if args[0] == "codex":
     assert args[args.index("--model") + 1] == "gpt-6.1-sol"
-    item = {{"type": "agent_message", "text": "Canberra"}}
+    item = {{"type": "agent_message", "text": answer}}
     print(json.dumps({{"type": "item.completed", "item": item}}))
 else:
-    print(json.dumps({{"type": "result", "is_error": False, "result": "Canberra"}}))
+    print(json.dumps({{"type": "result", "is_error": False, "result": answer}}))
 """
 
 
@@ -229,6 +255,161 @@ def test_codex_is_launched_and_graded_through_its_own_command(launch):
 
     assert code == 0
     assert row["status"] == "PASS" and row["harness"] == "codex"
+
+
+_tool_spec = importlib.util.spec_from_file_location(
+    "model_tests_tool_server", ROOT / "factory/model_tests/tool_server.py"
+)
+tool_server = importlib.util.module_from_spec(_tool_spec)
+_tool_spec.loader.exec_module(tool_server)
+
+
+@posix_only
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+@pytest.mark.parametrize("mode", ["works", "nonote", "stringnote"])
+def test_tool_call_passes_on_valid_calls_to_the_test_tools(launch, harness, mode):
+    code, [row], _, _ = launch(
+        mode, "gpt-6-1-sol" if harness == "codex" else "claude-haiku-5-5", harness=harness
+    )
+
+    assert code == 0 and row["status"] == "PASS"
+    [attempt] = row["tries"]["tool_call"]
+    assert attempt["test_tools"] == {"get_word": True, "record_result": True}
+
+
+@posix_only
+@pytest.mark.parametrize("mode", ["notools", "textonly", "badnote", "otherword"])
+def test_tool_call_fails_without_a_valid_call_to_each_test_tool(launch, mode):
+    code, [row], _, _ = launch(mode)
+
+    assert row["status"] == "PARTIAL" and row["checks"]["tool_call"] == "FAIL"
+    assert len(row["tries"]["tool_call"]) == run.ATTEMPTS
+    assert row["error_excerpt"] == run.TOOLS_UNUSED
+    called = mode in ("badnote", "otherword")
+    assert row["tries"]["tool_call"][0]["test_tools"] == {
+        "get_word": called,
+        "record_result": False,
+    }
+
+
+def test_the_test_tools_have_the_shapes_gateways_have_refused():
+    tools = {tool["name"]: tool["inputSchema"] for tool in tool_server.TOOLS}
+
+    assert tools["get_word"] == {"type": "object", "properties": {}}
+    record = tools["record_result"]
+    assert record["required"] == ["word"]
+    assert record["properties"]["note"]["anyOf"] == [{"type": "string"}, {"type": "null"}]
+    for name in tools:
+        assert f"`{name}`" in run.TOOL_TASK
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "valid"),
+    [
+        ("get_word", {}, True),
+        ("get_word", None, True),
+        ("get_word", {"x": 1}, False),
+        ("record_result", {"word": "w"}, True),
+        ("record_result", {"word": "w", "note": None}, True),
+        ("record_result", {"word": "w", "note": "n"}, True),
+        ("record_result", {"word": "w", "note": 5}, False),
+        ("record_result", {"note": "n"}, False),
+        ("record_result", {"word": "w", "extra": 1}, False),
+        ("record_result", "w", False),
+        ("other_tool", {}, False),
+    ],
+)
+def test_the_test_server_logs_whether_each_call_fits_the_schema(tmp_path, tool, arguments, valid):
+    log = tmp_path / "log.jsonl"
+    messages = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "x"}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        },
+    ]
+    result = subprocess.run(
+        [sys.executable, "-I", str(run.TOOL_SERVER), "serve", "--word", "kiwi", "--log", str(log)],
+        input="".join(json.dumps(one) + "\n" for one in messages),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    replies = [json.loads(line) for line in result.stdout.splitlines()]
+    assert [one["id"] for one in replies] == [1, 2, 3]
+    assert replies[0]["result"]["protocolVersion"] == "x"
+    assert [tool["name"] for tool in replies[1]["result"]["tools"]] == ["get_word", "record_result"]
+    assert replies[2]["result"]["isError"] is not valid
+    if valid and tool == "get_word":
+        assert replies[2]["result"]["content"][0]["text"] == "kiwi"
+    [entry] = [json.loads(line) for line in log.read_text().splitlines()]
+    assert entry == {"tool": tool, "arguments": arguments, "valid": valid}
+
+
+def test_only_a_record_of_the_served_word_counts(tmp_path):
+    log = tmp_path / "log.jsonl"
+    calls = [
+        {"tool": "get_word", "arguments": {}, "valid": True},
+        {"tool": "record_result", "arguments": {"word": "other"}, "valid": True},
+        {"tool": "record_result", "arguments": {"word": "kiwi", "note": 5}, "valid": False},
+    ]
+    log.write_text("".join(json.dumps(one) + "\n" for one in calls) + "not json\n")
+
+    assert run.used_test_tools("kiwi", log) == {"get_word": True, "record_result": False}
+    assert run.used_test_tools("kiwi", tmp_path / "missing") == {
+        "get_word": False,
+        "record_result": False,
+    }
+
+
+def test_every_harness_ug_can_add_an_mcp_server_to_gets_the_test_tools():
+    def writable(harness):
+        module = importlib.import_module(f"ucode.agents.{harness}")
+        return harness in ("claude", "codex") or hasattr(module, "write_mcp_server_config")
+
+    expected = {harness for harness in run.HARNESSES if writable(harness)}
+
+    assert {harness for harness in run.HARNESSES if SPECS[harness].get("tool_server")} == expected
+    assert "pi" not in expected
+    allowed = SPECS["claude"]["command"][SPECS["claude"]["command"].index("--allowedTools") + 1]
+    for tool in tool_server.TOOLS:
+        assert f"mcp__{tool_server.NAME}__{tool['name']}" in allowed.split(",")
+
+
+@posix_only
+@pytest.mark.parametrize("harness", ["opencode", "kilo", "copilot", "antigravity"])
+def test_the_test_server_is_added_through_ugs_own_config_writer(tmp_path, harness):
+    home = tmp_path / "home"
+    home.mkdir()
+    server = [sys.executable, "-I", str(run.TOOL_SERVER), "serve", "--word", "kiwi", "--log", "x"]
+    environment = {"HOME": str(home), "PATH": os.environ["PATH"], "UG_SKIP_OS_SETTINGS": "1"}
+    subprocess.run(
+        [sys.executable, str(run.TOOL_SERVER), "register", harness, "--", *server],
+        env=environment,
+        check=True,
+        capture_output=True,
+    )
+
+    written = [
+        path
+        for path in home.rglob("*")
+        if path.is_file() and str(run.TOOL_SERVER) in path.read_text()
+    ]
+    assert written, f"no {harness} config names the test server"
+    assert tool_server.NAME in written[0].read_text()
+
+
+def test_pi_says_its_tool_call_sent_no_mcp_tools(monkeypatch, tmp_path):
+    answer = pi_event(stopReason="stop", content=[{"type": "text", "text": "Canberra"}])
+    row, launches = launch_result(monkeypatch, tmp_path, "pi", (0, answer, ""))
+
+    assert "tool_call sent no MCP tools: ug can't add an MCP server to pi." in row["reason"]
+    assert not any("record_result" in " ".join(argv) for argv in launches)
 
 
 @posix_only
@@ -781,7 +962,7 @@ def stub_launches(monkeypatch, result):
     launches = []
 
     def command(argv, *_args):
-        if argv[1] == "configure":
+        if argv[1] == "configure" or argv[2:3] == ["register"]:
             return 0, "", ""
         launches.append(argv)
         return result
