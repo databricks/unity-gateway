@@ -315,7 +315,7 @@ $count = @(Get-AppxPackage -Name Claude).Count
         # Read before the kill wait so a timeout reports the query time, not the cleanup time.
         $result.totalMs = $clock.ElapsedMilliseconds
         if ($result.timedOut) {
-            try { $process.Kill(); $null = $process.WaitForExit(5000) } catch [InvalidOperationException] {}
+            try { $process.Kill(); $null = $process.WaitForExit(5000) } catch { $result.killFailed = $_.Exception.GetType().Name }
         } else { $result.exitCode = $process.ExitCode }
         foreach ($line in @(Get-Content -LiteralPath $output -ErrorAction SilentlyContinue)) {
             if ($line -match '^(queryMs|packageCount)=(\d+)$') { $result[$Matches[1]] = [long]$Matches[2] }
