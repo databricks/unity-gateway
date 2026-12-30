@@ -20,8 +20,9 @@ its own workflow, started by hand:
   prod credentials, and stops with a setup error when a staging one isn't set. Its results go to `<harness>-[external-]staging-model-compatibility`, and each row and the summary
   say `"target": "staging"`. A prod run's results are unchanged.
 - `ug_headers`: extra `Name: value` request headers, one per line, that ug and the agent send as
-  `UG_HEADERS`, such as a test deployment's routing header. The runner reads them from the event
-  file and masks their values in the logs. Results say `"ug_headers": true`, never the values. Only
+  `UG_HEADERS`, such as a test deployment's routing header. Staging runs only; a prod run with them
+  stops with a setup error. The runner reads them from the event file and masks their values in the
+  logs, but anyone who can read the repo can see dispatch inputs, so never put a credential there. Results say `"ug_headers": true`, never the values. Only
   a harness whose file sets `forwards_ug_headers` takes them, because the others' model requests
   would go elsewhere without them and pass for the headers' target. Only those harnesses' workflows
   offer the input. Today they are Codex, OpenCode, Kilo and Copilot.

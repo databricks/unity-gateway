@@ -1326,6 +1326,9 @@ def main(argv: list[str] | None = None) -> int:
     inherited = os.environ.get("UG_HEADERS")
     try:
         headers = requested_headers(event_input("ug_headers"))
+        if headers and args.target != "staging":
+            # They name test deployments, and prod's results would go to the daily report card.
+            raise SetupError("ug_headers is only for staging runs; set target to staging.")
         spec = json.loads((SPECS / f"{args.harness}.json").read_text(encoding="utf-8"))
         if headers and not spec.get("forwards_ug_headers"):
             # Its model requests would go where they always do, and pass for the headers' target.

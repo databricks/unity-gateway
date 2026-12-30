@@ -1097,6 +1097,25 @@ def test_headers_go_only_to_a_harness_that_sends_them_on_model_requests(launch):
     assert not (binaries / "env.json").exists()
 
 
+@posix_only
+def test_headers_are_refused_on_a_prod_run(launch):
+    # A routing header meant for a test deployment would otherwise go to prod with prod's login.
+    code, rows, public, binaries = launch(
+        "works", "gpt-6-1-sol", harness="codex", ug_headers=SWAP_HEADER
+    )
+
+    assert code == 3 and rows == []
+    assert "ug_headers is only for staging runs" in public
+    assert not (binaries / "env.json").exists()
+
+
+def test_ug_headers_inputs_warn_against_credentials():
+    for workflow in sorted((ROOT / ".github/workflows").glob("*-model-compatibility.yml")):
+        text = workflow.read_text(encoding="utf-8")
+        if "ug_headers:" in text:
+            assert "Staging only." in text and "Never a credential" in text, workflow.name
+
+
 def test_only_harnesses_whose_agent_reads_ug_headers_take_them():
     # A flagged harness that drops the headers sends a swap run to regular staging, which then
     # passes as if the swap had been tested.
