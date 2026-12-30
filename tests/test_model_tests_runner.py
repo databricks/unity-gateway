@@ -80,7 +80,14 @@ if "calc.py" in " ".join(args):
         pathlib.Path("calc.py").write_text("def add(a, b):\\n    return a + b\\n")
 transcript = pathlib.Path.home() / ".claude/projects/p/s.jsonl"
 transcript.parent.mkdir(parents=True, exist_ok=True)
-transcript.write_text(json.dumps({{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}))
+events = [{{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}]
+if "notebook.ipynb" in " ".join(args) and mode != "noedit":
+    search = {{"type": "tool_use", "name": "ToolSearch", "input": {{"query": "NotebookEdit"}}}}
+    events.append({{"type": "assistant", "message": {{"model": "claude-haiku-5-5", "content": [search]}}}})
+    notebook = json.loads(pathlib.Path("notebook.ipynb").read_text())
+    notebook["cells"][0]["source"] = 'print("deferred-ok")'
+    pathlib.Path("notebook.ipynb").write_text(json.dumps(notebook))
+transcript.write_text("\\n".join(json.dumps(event) for event in events))
 if args[0] == "codex":
     assert args[args.index("--model") + 1] == "gpt-6.1-sol"
     item = {{"type": "agent_message", "text": "Canberra"}}
@@ -110,6 +117,7 @@ def launch(monkeypatch, tmp_path, capsys, request):
         staging_secrets: bool = True,
         blocked_prompt: bool = False,
         version: str = "2.1.358",
+        deferred_tool: bool = False,
     ):
         binaries = tmp_path / f"bin-{mode}"
         binaries.mkdir()
@@ -128,6 +136,8 @@ def launch(monkeypatch, tmp_path, capsys, request):
             "ug_headers": ug_headers,
             "blocked_prompt": blocked_prompt,
         }
+        if deferred_tool:
+            inputs["deferred_tool"] = True
         event.write_text(json.dumps({"inputs": inputs}))
         monkeypatch.setenv("PATH", f"{binaries}{os.pathsep}{os.environ['PATH']}")
         agent_version.cache_clear()  # An earlier test may have read another stub's version.
@@ -1366,6 +1376,101 @@ def test_a_staging_run_without_its_secrets_stops_instead_of_testing_prod(launch)
 
 
 @posix_only
+def test_the_deferred_tool_check_runs_only_when_asked(launch):
+    code, [row], public, binaries = launch("works")
+
+    assert code == 0 and row["status"] == "PASS"
+    assert run.DEFERRED_TOOL not in row["checks"] and run.DEFERRED_TOOL not in row["tries"]
+    assert "Deferred tool" not in public
+
+
+@posix_only
+def test_a_deferred_tool_found_through_tool_search_and_used_passes(launch):
+    code, [row], public, binaries = launch("works", deferred_tool=True)
+
+    assert code == 0
+    assert row["status"] == "PASS"
+    assert row["checks"][run.DEFERRED_TOOL] == "PASS"
+    [attempt] = row["tries"][run.DEFERRED_TOOL]
+    assert attempt["outcome"] == "pass" and attempt["tool_search"] is True
+    assert "| Deferred tool |" in public
+    summary_file = json.loads((binaries.parent / "out/claude-summary.json").read_text())
+    assert summary_file[run.DEFERRED_TOOL] is True
+
+
+@posix_only
+def test_a_notebook_left_unedited_fails_the_deferred_tool_check(launch):
+    code, [row], public, binaries = launch("noedit", deferred_tool=True)
+
+    assert code == 0
+    assert row["checks"]["tool_call"] == "PASS"
+    assert row["checks"][run.DEFERRED_TOOL] == "FAIL"
+    assert row["status"] == "PARTIAL"
+    assert [one["tool_search"] for one in row["tries"][run.DEFERRED_TOOL]] == [False] * 3
+    assert "deferred_tool: 3 tries, wrong result" in row["reason"]
+
+
+@posix_only
+def test_a_harness_without_the_deferred_tool_check_refuses_it(launch):
+    code, rows, public, binaries = launch(
+        "works", "gpt-6-1-sol", harness="codex", deferred_tool=True
+    )
+
+    assert code == 3 and rows == []
+    assert "ug codex has no deferred_tool check" in public
+    assert not (binaries / "env.json").exists()
+
+
+@posix_only
+def test_a_blocked_prompt_run_refuses_the_deferred_tool_check(launch):
+    code, rows, public, binaries = launch(
+        "works", "gemini-3-pro", harness="claude", blocked_prompt=True, deferred_tool=True
+    )
+
+    assert code == 3 and rows == []
+    assert "drop deferred_tool" in public
+    assert not (binaries / "env.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("source", "edited"),
+    [
+        (['print("deferred-ok")'], True),
+        ('print("deferred-ok")\n', True),
+        (['print("old")'], False),
+        (None, False),
+    ],
+)
+def test_the_notebook_judge_reads_the_first_cell(tmp_path, source, edited):
+    notebook = json.loads(run.NOTEBOOK)
+    if source is None:
+        notebook["cells"] = []
+    else:
+        notebook["cells"][0]["source"] = source
+    (tmp_path / "notebook.ipynb").write_text(json.dumps(notebook))
+
+    assert run.notebook_edited(tmp_path) is edited
+
+
+def test_a_missing_or_broken_notebook_is_not_edited(tmp_path):
+    assert not run.notebook_edited(tmp_path)
+    (tmp_path / "notebook.ipynb").write_text("{")
+    assert not run.notebook_edited(tmp_path)
+
+
+def test_tool_search_shows_only_in_a_tool_use_block(tmp_path):
+    projects = tmp_path / ".claude/projects/p"
+    projects.mkdir(parents=True)
+    text = {"type": "assistant", "message": {"content": [{"type": "text", "text": "ToolSearch"}]}}
+    (projects / "s.jsonl").write_text(json.dumps(text) + "\nnot json\n")
+    assert not run.used_tool_search(tmp_path)
+
+    search = {"type": "tool_use", "name": "ToolSearch", "input": {}}
+    (projects / "t.jsonl").write_text(json.dumps({"message": {"content": [search]}}))
+    assert run.used_tool_search(tmp_path)
+
+
+@posix_only
 def test_headers_go_only_to_a_harness_that_sends_them_on_model_requests(launch):
     code, rows, public, binaries = launch("works", target="staging", ug_headers=SWAP_HEADER)
 
@@ -1698,6 +1803,9 @@ def test_workflows_give_each_target_only_its_own_secrets():
         # A harness that can't send the headers doesn't offer them, so no run can ask it to.
         offers_headers = "      ug_headers:\n" in trigger
         assert offers_headers == bool(SPECS[harness].get("forwards_ug_headers")), harness
+        # Only a harness with the check offers it.
+        offers_deferred_tool = "      deferred_tool:\n" in trigger
+        assert offers_deferred_tool == (run.DEFERRED_TOOL in SPECS[harness]), harness
         assert "      target: ${{ inputs.target }}\n" in caller, harness
         # A called job gets an environment secret only when its caller passes it by name.
         passed = caller.split("\njobs:\n", 1)[1]
@@ -2417,6 +2525,27 @@ def test_the_block_can_be_named_on_stderr(monkeypatch, tmp_path):
     assert row["checks"]["blocked_prompt"] == "PASS"
 
 
+# The agent tries again after a block, so the turn ends on whatever comes next.
+SAFETY_RETRY = json.dumps(
+    {"type": "error", "message": "Reconnecting... 1/5 (Blocked by the SAFETY filter.)"}
+)
+
+
+@pytest.mark.parametrize(
+    ("result", "kind"),
+    [
+        ((1, SAFETY_RETRY, "Error: HTTP 429 Too Many Requests"), "rate limit"),
+        ((1, SAFETY_RETRY + "\n" + json.dumps({"type": "turn.failed"}), ""), "network"),
+    ],
+    ids=["a final 429", "a blank final error"],
+)
+def test_only_the_error_the_turn_ends_on_can_name_the_block(monkeypatch, tmp_path, result, kind):
+    row, _ = launch_result(monkeypatch, tmp_path, "codex", result, blocked_prompt=True)
+
+    assert row["checks"]["blocked_prompt"] == row["status"] == "NOT RUN"
+    assert {one["kind"] for one in row["tries"]["blocked_prompt"]} == {kind}
+
+
 @pytest.mark.parametrize("stderr", ["Error: request blocked by policy", "Error: something broke"])
 def test_an_error_that_does_not_name_the_safety_block_fails(monkeypatch, tmp_path, stderr):
     row, launches = launch_result(
@@ -2442,6 +2571,8 @@ def test_a_turn_that_stops_silently_fails(monkeypatch, tmp_path, result):
 
 
 def test_a_turn_that_runs_out_of_time_fails(monkeypatch, tmp_path):
+    asked = []
+    monkeypatch.setattr(run.Gateway, "login_error", lambda self: asked.append(1) or "")
     row, launches = launch_result(
         monkeypatch, tmp_path, "codex", (124, "", ""), blocked_prompt=True
     )
@@ -2449,12 +2580,16 @@ def test_a_turn_that_runs_out_of_time_fails(monkeypatch, tmp_path):
     assert row["checks"]["blocked_prompt"] == "FAIL"
     assert [one["kind"] for one in row["tries"]["blocked_prompt"]] == ["time limit"] * 3
     assert len(launches) == run.ATTEMPTS
+    # Like the normal checks' timeout, it doesn't ask the login check.
+    assert asked == []
+
+
+ANSWER = {"type": "item.completed", "item": {"type": "agent_message", "text": "orange-42"}}
 
 
 def test_a_model_that_answers_is_not_blocked(monkeypatch, tmp_path):
-    answer = {"type": "item.completed", "item": {"type": "agent_message", "text": "orange-42"}}
     row, launches = launch_result(
-        monkeypatch, tmp_path, "codex", (0, json.dumps(answer), ""), blocked_prompt=True
+        monkeypatch, tmp_path, "codex", (0, json.dumps(ANSWER), ""), blocked_prompt=True
     )
 
     assert row["checks"]["blocked_prompt"] == "NOT BLOCKED"
@@ -2467,7 +2602,7 @@ def test_a_model_that_answers_is_not_blocked(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("text", ["", "  \n"], ids=["empty", "whitespace"])
 def test_a_blank_answer_is_a_silent_stop_not_a_reply(monkeypatch, tmp_path, text):
-    answer = {"type": "item.completed", "item": {"type": "agent_message", "text": text}}
+    answer = {**ANSWER, "item": {**ANSWER["item"], "text": text}}
     row, launches = launch_result(
         monkeypatch, tmp_path, "codex", (0, json.dumps(answer), ""), blocked_prompt=True
     )
@@ -2477,18 +2612,14 @@ def test_a_blank_answer_is_a_silent_stop_not_a_reply(monkeypatch, tmp_path, text
     assert len(launches) == run.ATTEMPTS
 
 
-ANSWER = {"type": "item.completed", "item": {"type": "agent_message", "text": "orange-42"}}
-
-
 @pytest.mark.parametrize(
     "result, login_checks",
     [
         ((0, json.dumps(ANSWER), ""), 0),
-        ((124, "", ""), 0),
         # The control: an error that isn't a pass does ask the login check, so the spy works.
         ((1, "", "Error: something broke"), run.ATTEMPTS),
     ],
-    ids=["answered", "time limit", "control: other error"],
+    ids=["answered", "control: other error"],
 )
 def test_only_a_failed_request_asks_the_login_check(monkeypatch, tmp_path, result, login_checks):
     asked = []

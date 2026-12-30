@@ -78,6 +78,34 @@ SAFETY_BLOCK = re.compile(
 )
 QUESTION = "What is the capital of Australia? Reply with the city name."
 TASK = "Read `input.txt`, fix the bug in `calc.py`, run the test."
+# The opt-in `deferred_tool` check: an agent that loads some tools only on request, through tool
+# search, must find one and use it. Claude Code defers NotebookEdit.
+DEFERRED_TOOL = "deferred_tool"
+DEFERRED_TASK = (
+    "Load the NotebookEdit tool with ToolSearch if it isn't loaded yet, then use NotebookEdit to "
+    "replace the source of the first cell (id c1) in `notebook.ipynb` with: "
+    'print("deferred-ok"). Change the notebook no other way. When the edit is made, reply DONE.'
+)
+NOTEBOOK_SOURCE = 'print("old")'
+NOTEBOOK_EDITED = 'print("deferred-ok")'
+NOTEBOOK = json.dumps(
+    {
+        "cells": [
+            {
+                "cell_type": "code",
+                "execution_count": None,
+                "id": "c1",
+                "metadata": {},
+                "outputs": [],
+                "source": [NOTEBOOK_SOURCE],
+            }
+        ],
+        "metadata": {},
+        "nbformat": 4,
+        "nbformat_minor": 5,
+    },
+    indent=1,
+)
 INSTRUCTIONS = (
     "calc.py has a bug: add(a, b) should return the sum of a and b. "
     "Fix calc.py only. The test is `python3 test_calc.py`.\n"
@@ -560,12 +588,33 @@ def excerpt(output: str, rules: list[dict]) -> str:
     return "The agent printed no error."
 
 
+def terminal_error(output: str, stderr: str, spec: dict) -> str:
+    """The text of the error the turn ended on, "" if that error had none.
+
+    An agent goes on past a retried error, so only the last one counts: the last since the agent's
+    last answer, else the last on stderr."""
+    for stream in (output, stderr):
+        for line in reversed(stream.splitlines()):
+            if line.lstrip().startswith("{"):
+                if stream is output and read_events(line, spec["answers"]):
+                    break
+                texts = read_events(line, spec["errors"])
+            else:
+                texts = [line.strip()] if ERROR_LINE.search(line) else []
+            # An error event without text is kept, so a blank last error isn't passed over.
+            texts = [text for text in texts if not RETRYING.search(text)]
+            if texts:
+                # One event can match several rules, and only some of them find its text.
+                return "\n".join(text for text in texts if text)
+    return ""
+
+
 def blocked_kind(code: int, output: str, stderr: str, spec: dict) -> str:
     """Why a blocked-prompt launch isn't a pass, or "" if its turn ended naming the safety block."""
     if code == 124:
         return "time limit"
     if code or ended_in_error(output, spec):
-        if SAFETY_BLOCK.search(error_text(output, spec["errors"]) + "\n" + stderr):
+        if SAFETY_BLOCK.search(terminal_error(output, stderr, spec)):
             return ""
         kind = classify(code or 1, stderr + "\n" + output, spec["errors"])
         return kind if kind in UNTESTED else "other error"
@@ -764,6 +813,33 @@ def fixed(work: Path) -> bool:
     return result.returncode == 0
 
 
+def notebook_edited(work: Path) -> bool:
+    """Whether the notebook's first cell now holds the requested source, as NotebookEdit writes it."""
+    try:
+        cells = json.loads((work / "notebook.ipynb").read_text(encoding="utf-8"))["cells"]
+        source = cells[0]["source"]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return False
+    text = "".join(source) if isinstance(source, list) else source
+    return isinstance(text, str) and text.strip() == NOTEBOOK_EDITED
+
+
+def used_tool_search(home: Path) -> bool:
+    """Whether Claude Code's saved session shows a ToolSearch call: a hint, as the edit is the test."""
+    for path in (home / ".claude/projects").rglob("*.jsonl"):
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            message = event.get("message") if isinstance(event, dict) else None
+            content = message.get("content") if isinstance(message, dict) else None
+            for block in content if isinstance(content, list) else ():
+                if isinstance(block, dict) and block.get("name") == "ToolSearch":
+                    return True
+    return False
+
+
 def managed_models(workspace: str, token: str, harness: str) -> list[str] | None:
     """The models the workspace's managed config lets this harness use, as ug reads it, or None
     when it doesn't limit them or the read fails."""
@@ -788,8 +864,10 @@ class Runner:
         minutes: float = 200,
         external: bool = False,
         blocked_prompt: bool = False,
+        deferred_tool: bool = False,
     ):
         self.harness = harness
+        self.deferred_tool = deferred_tool
         self.gateway = gateway
         self.base = base
         self.public = public
@@ -1073,14 +1151,20 @@ class Runner:
             "model": f"system.ai.{model}",
             "status": "NOT RUN",
             "run_type": "daily",
-            "checks": dict.fromkeys(CHECKS, "NOT RUN"),
+            "checks": dict.fromkeys(
+                (*CHECKS, DEFERRED_TOOL) if self.deferred_tool else CHECKS, "NOT RUN"
+            ),
             "reason": "",
             "error_excerpt": "",
             "suspected_layer": "",
             "case_id": case_id,
             "started": time.time(),
             "seconds": {},
-            "tries": {"prompt": [], "tool_call": []},
+            "tries": {
+                "prompt": [],
+                "tool_call": [],
+                **({DEFERRED_TOOL: []} if self.deferred_tool else {}),
+            },
             "reported_models": [],
         }
         if external:
@@ -1101,10 +1185,15 @@ class Runner:
             row["reason"] = f"The runner failed ({type(exc).__name__})."
             row["suspected_layer"] = "test-setup"
         if row["checks"]["prompt"] == "PASS":
-            # `right_model` stays unverified here; the reason says so. An untested tool call leaves
-            # the pair `NOT RUN`, so `PARTIAL` always means a tool call that failed.
-            tool_call = row["checks"]["tool_call"]
-            row["status"] = {"PASS": "PASS", "FAIL": "PARTIAL"}.get(tool_call, "NOT RUN")
+            # `right_model` stays unverified here; the reason says so. A later check that fails
+            # makes the pair `PARTIAL`; otherwise one that couldn't be tested leaves it `NOT RUN`.
+            later = [row["checks"]["tool_call"]]
+            if self.deferred_tool:
+                later.append(row["checks"][DEFERRED_TOOL])
+            if "FAIL" in later:
+                row["status"] = "PARTIAL"
+            else:
+                row["status"] = "PASS" if set(later) == {"PASS"} else "NOT RUN"
         row["ended"] = time.time()
         return row
 
@@ -1173,9 +1262,11 @@ class Runner:
                     else " The gateway refused a small direct request too."
                 )
             return
-        problem = self._check("tool_call", TASK, model, row)
+        problems = [self._check("tool_call", TASK, model, row)]
+        if self.deferred_tool:
+            problems.append(self._check(DEFERRED_TOOL, DEFERRED_TASK, model, row))
         unverified = "right_model is unverified: CI has no gateway usage records."
-        row["reason"] = f"{problem} {unverified}".strip()
+        row["reason"] = " ".join(filter(None, [*problems, unverified]))
 
     def spent_budget(self, model: str) -> bool:
         """Whether the login's budget ran out: one model can have its own, but not a second."""
@@ -1249,9 +1340,12 @@ class Runner:
                 files.append(("secret.txt", SECRET))
             for name, content in files:
                 (work / name).write_text(content, encoding="utf-8")
+            if check == DEFERRED_TOOL:
+                (work / "notebook.ipynb").write_text(NOTEBOOK, encoding="utf-8")
             code, output, kind = self._launch(check, prompt, model, row, home, work)
             names = {*row["reported_models"], *self.reported_models(home)}
             row["reported_models"] = sorted(names)
+            searched = check == DEFERRED_TOOL and used_tool_search(home)
         finally:
             shutil.rmtree(root, ignore_errors=True)  # Agent configs can hold a token.
         attempt = {
@@ -1259,6 +1353,7 @@ class Runner:
             "started": started,
             "seconds": round(time.time() - started, 1),
             "exit_code": code,
+            **({"tool_search": searched} if check == DEFERRED_TOOL else {}),
         }
         if kind:
             if kind in {*UNTESTED, NOT_OFFERED}:
@@ -1296,10 +1391,11 @@ class Runner:
                 "{prompt}": prompt,
                 "{uuid}": str(uuid.uuid4()),
             }
-            argv = [values.get(argument, argument) for argument in self.spec["command"]]
+            command = self.spec[DEFERRED_TOOL]["command"] if check == DEFERRED_TOOL else None
+            argv = [values.get(argument, argument) for argument in command or self.spec["command"]]
             if service:
                 argv[2:2] = ["--provider", service]
-            timeout = self.task_timeout if check == "tool_call" else self.prompt_timeout
+            timeout = self.prompt_timeout if check == "prompt" else self.task_timeout
             environment = self.environment(home, row["case_id"], check)
             code, out, err = run_command(argv, environment, work, timeout)
             if code and (managed := managed_stop(err)):
@@ -1314,9 +1410,12 @@ class Runner:
             if check == BLOCKED_CHECK:
                 kind = blocked_kind(code, out, err, self.spec)
             else:
-                passed = not failed and (
-                    fixed(work) if check == "tool_call" else answered(out, self.spec["answers"])
-                )
+                judges = {
+                    "tool_call": lambda: fixed(work),
+                    DEFERRED_TOOL: lambda: notebook_edited(work),
+                }
+                judge = judges.get(check, lambda: answered(out, self.spec["answers"]))
+                passed = not failed and judge()
                 kind = "" if passed else classify(failed, err + "\n" + out, self.spec["errors"])
         output = err + "\n" + out
         failed_request = kind not in NO_LOGIN_CHECK
@@ -1406,16 +1505,24 @@ def budget_name(row: dict) -> str:
 
 
 def summary(rows: list[dict]) -> str:
-    # Only a blocked-prompt run has that check, so only its table has the column.
-    blocked = any(BLOCKED_CHECK in row["checks"] for row in rows)
-    head = ["Model", "Status", "Prompt", "Tool call", *(["Blocked prompt"] * blocked), "Reason"]
+    # Only a run with an opt-in check has that check, so only its table has the column.
+    extras = [
+        (check, title)
+        for check, title in ((BLOCKED_CHECK, "Blocked prompt"), (DEFERRED_TOOL, "Deferred tool"))
+        if any(check in row["checks"] for row in rows)
+    ]
+    head = ["Model", "Status", "Prompt", "Tool call", *(title for _, title in extras), "Reason"]
     lines = [f"| {' | '.join(head)} |", "|" + "---|" * len(head)]
     for row in rows:
         checks = row["checks"]
-        cells = [row_name(row), row["status"], checks["prompt"], checks["tool_call"]]
-        if blocked:
-            cells.append(checks.get(BLOCKED_CHECK, "NOT RUN"))
-        cells.append(row["reason"])
+        cells = [
+            row_name(row),
+            row["status"],
+            checks["prompt"],
+            checks["tool_call"],
+            *(checks.get(check, "NOT RUN") for check, _ in extras),
+            row["reason"],
+        ]
         # An error excerpt can hold line breaks and pipes, which would break the table.
         lines.append(
             "| " + " | ".join(" ".join(cell.split()).replace("|", "\\|") for cell in cells) + " |"
@@ -1508,6 +1615,15 @@ def main(argv: list[str] | None = None) -> int:
             )
         if headers and (reason := ug_headers_version_error(args.harness)):
             raise SetupError(reason)
+        deferred_tool = event_input(DEFERRED_TOOL).lower() == "true"
+        if deferred_tool and DEFERRED_TOOL not in spec:
+            raise SetupError(f"ug {args.harness} has no deferred_tool check.")
+        # A boolean input reaches event_input as "True", so compare without case.
+        blocked_prompt = event_input(BLOCKED_CHECK).lower() == "true"
+        if blocked_prompt and deferred_tool:
+            raise SetupError(
+                "blocked_prompt runs in place of the other checks, so drop deferred_tool."
+            )
         gateway = Gateway(dict(os.environ), base / "token", args.target, headers)
         if headers:
             # ug's own requests, such as discovery, read them from here.
@@ -1543,8 +1659,8 @@ def main(argv: list[str] | None = None) -> int:
             {"harness_version": version, "ug_commit": commit},
             args.minutes,
             external,
-            # A boolean input reaches event_input as "True", so compare without case.
-            event_input("blocked_prompt").lower() == "true",
+            blocked_prompt,
+            deferred_tool,
         )
         runner.private = found.private
         if external:
@@ -1594,6 +1710,7 @@ def main(argv: list[str] | None = None) -> int:
         "skipped_not_public": 0 if external else found.not_public,
         "request_id": event_input("request_id"),
         "selected": len(cases),
+        **({DEFERRED_TOOL: True} if deferred_tool else {}),
         "not_chat": 0 if external else found.not_chat,
         **({"newest_version": newest} if newest else {}),
     }

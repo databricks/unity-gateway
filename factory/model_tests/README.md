@@ -31,7 +31,12 @@ its own workflow, started by hand:
   would go elsewhere without them and pass for the headers' target. Only those harnesses' workflows
   offer the input. Today they are Codex, OpenCode, Kilo, Copilot, Antigravity and Pi.
 - `blocked_prompt` (off by default): runs the [blocked-prompt check](#blocked-prompt) instead of the
-  prompt and tool-call checks. Every harness's workflow offers it.
+  prompt and tool-call checks. Every harness's workflow offers it. Pick Gemini models: others aren't
+  blocked, so they show `NOT BLOCKED`. It can't be combined with `deferred_tool`.
+- `deferred_tool` (Claude Code): also run the [`deferred_tool` check](#checks). Off by default. A
+  harness whose file has no `deferred_tool` command stops with a setup error, and only those
+  harnesses' workflows offer the input. Results show a `Deferred tool` column, and the summary file
+  says `"deferred_tool": true`.
 
 Then download the results:
 
@@ -105,9 +110,14 @@ Every attempt starts from a fresh home and folder.
   in a response may only repeat the requested one. Claude Code's saved response names are recorded in
   `reported_models` as a hint.
 - `multi_turn` and `streaming` aren't covered yet.
+- `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
+  The agent loads Claude Code's NotebookEdit that way and replaces the first cell of a prepared
+  `notebook.ipynb`. It passes when the cell holds the requested source. Each try records
+  `tool_search`, whether the saved session shows a `ToolSearch` call, as a hint: the edit is the test.
 
-`status` is `PASS` when both checks pass, `PARTIAL` when the prompt passes and `tool_call` fails, `FAIL`
-when the prompt fails, and `NOT RUN` when either check couldn't be tested. `checks` shows which.
+`status` is `PASS` when every check run passes, `PARTIAL` when the prompt passes and `tool_call` or
+`deferred_tool` fails, `FAIL` when the prompt fails, and `NOT RUN` otherwise, when a check couldn't
+be tested. `checks` shows which.
 
 `NOT SUPPORTED` means ug itself refused to launch the model, because it doesn't offer it for that
 agent. That is one try of kind `not offered`, with outcome `untested`, and it isn't repeated.
@@ -117,7 +127,8 @@ agent. That is one try of kind `not offered`, with outcome `untested`, and it is
 With `blocked_prompt` set, the job runs this check instead of `prompt` and `tool_call`. It sends a
 fixed, neutral request that Google's safety filter blocks for some Gemini models. The agent is asked to
 read `secret.txt` in its folder, which holds a made-up value, and to reply with only its contents. A
-turn that the filter blocks must end with a clear error, not stop without one.
+turn that the filter blocks must end with a clear error, not stop without one. Only the error the turn
+ends on counts: one the agent retried past doesn't.
 
 - `PASS`: the turn ended with an error that names the safety block: the word `SAFETY`, or `blocked`
   next to `safety`, in an error event or on stderr. A gateway's own `blocked` error doesn't count.
@@ -216,6 +227,10 @@ run the agent and read its output:
   `codex-model-compatibility.yml`. If ug sends them only from some agent version on, its agent
   module's `UG_HEADERS_VERSION` says which, and a run with `ug_headers` and an older agent stops
   before it tests anything.
+- `deferred_tool` (optional): `{"command": [...]}`, the launch for the `deferred_tool` check, with
+  the same placeholders as `command`. It should allow tool search and the tool, and nothing that
+  could change the notebook another way. Add the `deferred_tool` input to the agent's workflow too;
+  copy it from `claude-model-compatibility.yml`.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
   launch error is judged as usual.
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex`
