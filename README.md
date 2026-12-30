@@ -241,8 +241,10 @@ preserved and can be selected with `--model`.
 For every supported provider, Codex accepts targets declared with OpenAI Responses
 (`openai/v1/responses`). On an Anthropic service, Codex also accepts targets declared with
 Anthropic Messages (`anthropic/v1/messages`), because the gateway translates Codex's Responses
-requests to Messages for them. Restricted services with no compatible targets are hidden from
-the provider picker and rejected when selected explicitly.
+requests to Messages for them. A service whose only compatible targets are Messages targets is
+offered to Codex only when the gateway's Codex listing for it serves at least one of them, and
+launch pins only the targets that listing serves. Restricted services with no compatible targets
+are hidden from the provider picker and rejected when selected explicitly.
 
 `ug codex --provider <catalog>.<schema>.<name>` on an Amazon Bedrock (runtime) service turns off Codex's
 built-in `web_search` for that launch, because Bedrock's Responses API rejects it, and registers the

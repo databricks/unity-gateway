@@ -3048,6 +3048,7 @@ def clear_model_services_cache() -> None:
     """Forget cached model-service listings (used by tests, and after a workspace switch)."""
     _MODEL_SERVICES_CACHE.clear()
     _MODEL_PROVIDER_SERVICES_CACHE.clear()
+    _CODEX_TRANSLATED_CATALOG_CACHE.clear()
     with _GATEWAY_MODEL_LISTING_LOCK:
         _GATEWAY_MODEL_LISTING_CACHE.clear()
         _GATEWAY_LISTING_WARNED.clear()
@@ -4605,10 +4606,53 @@ def tool_provider_service_choices(
     services, reason = list_model_provider_services(workspace, token)
     if reason is not None:
         return [], reason
-    choices = [
-        (s["name"], provider_service_label(s)) for s in services if service_usable_for_tool(tool, s)
-    ]
-    return choices, None
+    usable = [s for s in services if service_usable_for_tool(tool, s)]
+    if tool == "codex":
+        usable = _drop_services_codex_is_not_served_on(usable, workspace, token)
+    return [(s["name"], provider_service_label(s)) for s in usable], None
+
+
+def _drop_services_unserved(
+    services: list[dict],
+    needs_listing: Callable[[dict], bool],
+    is_served: Callable[[dict], bool],
+) -> list[dict]:
+    """Keep every service ``needs_listing`` doesn't pick, and each picked one ``is_served`` says
+    the gateway serves. The picked services are asked concurrently, each in a copy of this context
+    so request headers carry over."""
+    listed = [s for s in services if needs_listing(s)]
+    if not listed:
+        return services
+
+    def served(service: dict) -> bool:
+        with metrics.without_measurement():
+            return is_served(service)
+
+    with ThreadPoolExecutor(max_workers=min(len(listed), 8)) as pool:
+        jobs = [pool.submit(contextvars.copy_context().run, served, s) for s in listed]
+        unserved = {s["name"] for s, job in zip(listed, jobs, strict=True) if not job.result()}
+    return [s for s in services if s["name"] not in unserved]
+
+
+def _drop_services_codex_is_not_served_on(
+    services: list[dict], workspace: str, token: str
+) -> list[dict]:
+    """Keep a translated-only service only when the gateway's Codex listing serves one of its
+    targets, so the picker never offers a service that launch would refuse. A listing that fails
+    or times out counts as serving none."""
+
+    def served(service: dict) -> bool:
+        catalog, _reason = codex_translated_catalog(
+            workspace,
+            token,
+            service["name"],
+            service,
+            timeout=_CODEX_TRANSLATED_DISCOVERY_TIMEOUT,
+            max_retries=0,
+        )
+        return bool(catalog["models"])
+
+    return _drop_services_unserved(services, codex_served_only_by_translation, served)
 
 
 def provider_service_label(service: dict) -> str:
@@ -5732,12 +5776,15 @@ def _fetch_codex_model_catalog(
     *,
     source: CodexCatalogSource,
     identifier: str,
+    timeout: float = 10,
+    max_retries: int = 2,
 ) -> dict:
     header_name, kind = source.value
     payload, reason = _http_get_json(
         f"{build_tool_base_url('codex', workspace)}/models",
         token,
-        max_retries=2,
+        timeout=timeout,
+        max_retries=max_retries,
         headers={header_name: identifier},
     )
     if reason:
@@ -5820,6 +5867,62 @@ def list_codex_provider_models(
     workspace: str, token: str, service_name: str
 ) -> tuple[list[str], str | None]:
     return _codex_listing(workspace, token, CodexCatalogSource.PROVIDER, service_name)
+
+
+# Discovery asks the Codex listing about each translated-only service before the picker opens, so a
+# slow gateway mustn't hold it. Launch reuses a successful listing; a failed one isn't kept.
+_CODEX_TRANSLATED_DISCOVERY_TIMEOUT = 5.0
+_CODEX_TRANSLATED_CATALOG_CACHE: dict[tuple[str, str, str], dict] = {}
+
+
+def codex_served_only_by_translation(service: dict) -> bool:
+    """True when Codex can use ``service`` only through targets the gateway translates from
+    Responses: it declares targets, none with a native Responses API, and isn't allow_all."""
+    if service.get("allow_all_targets"):
+        return False
+    api_types = service.get("target_api_types") or {}
+    targets = service.get("targets") or []
+    if any(API_OPENAI_RESPONSES in (api_types.get(target) or ()) for target in targets):
+        return False
+    return bool(provider_targets_for_tool("codex", service))
+
+
+def codex_translated_catalog(
+    workspace: str,
+    token: str,
+    service_name: str,
+    service: dict,
+    *,
+    timeout: float = 10,
+    max_retries: int = 2,
+) -> tuple[dict, str | None]:
+    """The Codex catalog for a translated-only ``service``, narrowed to the declared targets the
+    gateway's Codex listing serves, in declared order, and why listing failed. A failed listing
+    gives an empty catalog, as does one that serves none of the targets. An empty listing is not a
+    failure."""
+    key = (workspace, token, service_name)
+    listed = _CODEX_TRANSLATED_CATALOG_CACHE.get(key)
+    if listed is None:
+        try:
+            listed = _fetch_codex_model_catalog(
+                workspace,
+                token,
+                source=CodexCatalogSource.PROVIDER,
+                identifier=service_name,
+                timeout=timeout,
+                max_retries=max_retries,
+            )
+        except CodexModelCatalogEmpty:
+            listed = {"models": []}
+        except RuntimeError as exc:
+            return {"models": []}, str(exc)
+        _CODEX_TRANSLATED_CATALOG_CACHE[key] = listed
+    rows: dict[str, dict] = {}
+    for row in listed["models"]:
+        if isinstance(row, dict) and isinstance(row.get("slug"), str):
+            rows.setdefault(row["slug"], row)
+    targets = dict.fromkeys(provider_targets_for_tool("codex", service))
+    return {**listed, "models": [rows[target] for target in targets if target in rows]}, None
 
 
 def list_anthropic_schema_models(
