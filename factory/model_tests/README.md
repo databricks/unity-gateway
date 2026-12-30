@@ -116,14 +116,17 @@ agent. That is one try of kind `not offered`, with outcome `untested`, and it is
 `seconds`, `exit_code` and, unless it passed, `kind` and `error`.
 
 - `untested`, because the cause is outside the pair: `rate limit`, `server error`, `timeout`,
-  `network`, `login`, `budget`, `install`, `managed config`. An agent that gives up because the
-  model is overloaded is a `server error`, judged by the last error it printed that isn't a retry,
-  so an MCP server's earlier status doesn't count.
+  `network`, `login`, `budget`, `install`, `managed config`, `managed listing`. An agent that gives
+  up because the model is overloaded is a `server error`, judged by the last error it printed that
+  isn't a retry, so an MCP server's earlier status doesn't count.
 - `managed config`: the workspace's managed coding-agent config stopped the launch, because it
-  doesn't enable the agent, names model sources ug gives up on listing, or leaves the model out of
-  the agent's list. ug's warning about one source it couldn't list isn't enough, because ug goes on
-  with the last list. That tests the admin's choice, not the pair, so it isn't retried. A refusal for
-  a model the config does allow, or in a workspace without one, is still `not offered`.
+  doesn't enable the agent or leaves the model out of the agent's list. That tests the admin's
+  choice, not the pair, so it isn't retried. A refusal for a model the config does allow, or in a
+  workspace without one, is still `not offered`.
+- `managed listing`: ug gave up listing the models of the managed config's sources, after a
+  network, server or access error, so the launch stopped before the model was tried. It's retried
+  like any outside cause. ug's warning about one source it couldn't list isn't enough, because ug
+  goes on with the last list.
 - `fail`: `rejection` (the gateway refused the request itself) or `wrong result` (a wrong answer, an
   unfixed bug, or an agent that failed without a recognized error).
 

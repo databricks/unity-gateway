@@ -789,9 +789,6 @@ def no_managed_config(monkeypatch):
     [
         "ERROR Your workspace's managed config doesn't enable OpenCode. Enabled: Claude Code,\n"
         "Codex. Run `ug agents add opencode` to use it self-managed.",
-        "! Could not expand managed model source main.team.service.* (HTTP 403 Forbidden);\n"
-        "check service access and compatible models, then retry.\nERROR Could not expand managed\n"
-        "model sources (main.team.service.*); refusing to fall back to workspace discovery.",
     ],
 )
 def test_a_launch_the_managed_config_stops_is_not_run_and_not_retried(monkeypatch, tmp_path, error):
@@ -806,7 +803,28 @@ def test_a_launch_the_managed_config_stops_is_not_run_and_not_retried(monkeypatc
     assert run.untestable(row)
 
 
-def test_a_setup_the_managed_config_stops_is_not_run(monkeypatch, tmp_path):
+def test_a_launch_ug_cannot_list_the_managed_sources_for_is_not_run_and_not_the_admins_choice(
+    monkeypatch, tmp_path
+):
+    error = (
+        "! Could not expand managed model source main.team.service.* (HTTP 503);\n"
+        "check service access and compatible models, then retry.\nERROR Could not expand managed\n"
+        "model sources (main.team.service.*); refusing to fall back to workspace discovery."
+    )
+    row, launches = launch_result(monkeypatch, tmp_path, "opencode", (1, "", error))
+
+    assert row["status"] == "NOT RUN"
+    assert (
+        row["reason"] == "prompt: not tested, ug couldn't list the managed config's model sources."
+    )
+    assert {(t["outcome"], t["kind"]) for t in row["tries"]["prompt"]} == {
+        ("untested", "managed listing")
+    }
+    assert len(launches) == run.ATTEMPTS
+    assert run.untestable(row)
+
+
+def test_a_setup_ug_cannot_list_the_managed_sources_for_is_not_run(monkeypatch, tmp_path):
     def command(argv, *_args):
         if argv[1] == "configure":
             return (
@@ -827,7 +845,7 @@ def test_a_setup_the_managed_config_stops_is_not_run(monkeypatch, tmp_path):
     row = stub_runner(tmp_path, "claude").case("gpt-6-1-sol")
 
     assert row["status"] == "NOT RUN"
-    assert [t["kind"] for t in row["tries"]["prompt"]] == ["managed config"]
+    assert {t["kind"] for t in row["tries"]["prompt"]} == {"managed listing"}
 
 
 def test_a_warning_about_one_managed_source_does_not_hide_a_real_failure(monkeypatch, tmp_path):

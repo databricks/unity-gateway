@@ -101,16 +101,19 @@ UNTESTED = {
     "budget",
     "install",
     "managed config",
+    "managed listing",
 }
 # ug refused to launch the model, so nothing reached the agent or the gateway.
 NOT_OFFERED = "not offered"
 # The workspace's managed coding-agent config stopped the launch, so its admin's choice was tested,
-# not the model. These are ug's own words when it gives up, not its warning about one source
-# ("Could not expand managed model source X"), after which it goes on with the last list.
+# not the model.
 MANAGED = "managed config"
-MANAGED_REFUSAL = re.compile(
-    r"managed config doesn't enable|Could not expand managed model sources\b"
-)
+MANAGED_REFUSAL = re.compile(r"managed config doesn't enable")
+# ug gave up listing the models of the managed config's sources, after a network, server or access
+# error, so the launch stopped before the model was tried. Its warning about one source ("Could not
+# expand managed model source X") isn't this: after it, ug goes on with the last list.
+MANAGED_LISTING = "managed listing"
+MANAGED_LISTING_ERROR = re.compile(r"Could not expand managed model sources\b")
 BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
 # A budget error quotes the budget's name, and an account's budget names are private. Quotes can be
 # escaped several times, when one error is wrapped in another. The first pattern also covers the
@@ -1168,6 +1171,8 @@ class Runner:
             if number < ATTEMPTS - 1:
                 wait = self.waits[number]
                 time.sleep(wait * 2 if kinds[-1] == "rate limit" else wait)
+        if set(kinds) == {MANAGED_LISTING}:
+            return f"{check}: not tested, ug couldn't list the managed config's model sources."
         tried = f"{check}: {len(kinds)} tries, {', '.join(kinds)}."
         # A mix of real failures and outside causes proves nothing either way.
         if UNTESTED.intersection(kinds):
@@ -1227,8 +1232,8 @@ class Runner:
         failed = code
         if code:
             kind = classify(code, err + "\n" + out, self.spec["errors"])
-            if MANAGED_REFUSAL.search(" ".join((err + "\n" + out).split())):
-                kind = MANAGED
+            if managed := managed_stop(err + "\n" + out):
+                kind = managed
             elif kind in ("wrong result", "rejection"):
                 kind = "install"
         else:
@@ -1245,9 +1250,8 @@ class Runner:
             timeout = self.task_timeout if check == "tool_call" else self.prompt_timeout
             environment = self.environment(home, row["case_id"], check)
             code, out, err = run_command(argv, environment, work, timeout)
-            # ug wraps its messages, so compare them with the line breaks removed.
-            if code and MANAGED_REFUSAL.search(" ".join(err.split())):
-                return code, err, MANAGED
+            if code and (managed := managed_stop(err)):
+                return code, err, managed
             if service:
                 if code and (refusal := self.provider_refusal(service, model, err)):
                     return code, refusal, NOT_OFFERED
@@ -1314,10 +1318,19 @@ def version_parts(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
+def managed_stop(output: str) -> str:
+    """Why the managed config stopped ug before the model was tried, if it did."""
+    # ug wraps its messages, so compare them with the line breaks removed.
+    text = " ".join(output.split())
+    if MANAGED_REFUSAL.search(text):
+        return MANAGED
+    return MANAGED_LISTING if MANAGED_LISTING_ERROR.search(text) else ""
+
+
 def untestable(row: dict) -> bool:
     tries = row["tries"]["prompt"]
     return row["status"] == "NOT RUN" and all(
-        one.get("kind") in ("install", MANAGED) for one in tries
+        one.get("kind") in ("install", MANAGED, MANAGED_LISTING) for one in tries
     )
 
 
