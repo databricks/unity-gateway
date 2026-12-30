@@ -1138,6 +1138,7 @@ versions disable routing for Codex:
 | `subagent_orch_v0_router_policies_v3` | `subagent_orch_v0_router_policies_v2` | Claude, Codex | On | Off | On | Off | Shown | On | On | On |
 | `subagent_orch_v0_router_policies_v3_compact_root_v0` | `subagent_orch_v0_router_policies_v3` | Claude, Codex | On | Off | On | Off | Shown | On | On | On |
 | `subagent_orch_v0_router_policies_v3_compact_root_v1` | `subagent_orch_v0_router_policies_v3_compact_root_v0` | Claude, Codex | On | Off | On | Off | Shown | On | On | On |
+| `subagent_orch_v0_router_policies_v3_compact_codex_v0` | `subagent_orch_v0_router_policies_v3` | Claude, Codex | On | Off | On | Off | Shown | On | On | On |
 | `subagent_orch_v0_router_policies_v1_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Shown | On | Off | Off |
 | `subagent_orch_v0_blind_subagent_model_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off |
 | `first_prompt_and_subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | On | On | Off | Shown | Off | Off | Off |
@@ -1163,14 +1164,15 @@ matching non-savings selector. The default `subagent_orch_v0_router_policies_v3`
 same routing settings and revision capabilities as `subagent_orch_v0_router_policies_v2`.
 The opt-in `subagent_orch_v0_router_policies_v3_compact_root_v0` keeps those routing
 settings but shortens Claude's root Agent tool description and standing hook context. Codex
-and the default revision are unchanged. Its opt-in `subagent_orch_v0_router_policies_v3_compact_root_v1`
-revision materializes `CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES=1` for Claude preset callers;
-routed Claude Code CLI launches also carry that value in their launch settings. This turns off
-subagent progress summaries and their model requests. A private
-`UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL` marker restores the setting that preceded the v1
-launch for nested agents. A nested re-export of the same `1` cannot be distinguished from
-inheritance; a changed value is preserved. Codex and Cowork do not set the flag.
-Legacy per-model plugin entries remain available to legacy routing hooks.
+and the default revision are unchanged. The opt-in
+`subagent_orch_v0_router_policies_v3_compact_codex_v0` instead keeps Claude and routing
+unchanged and delivers a compact Codex workflow, its owner contract, and a pointer to the full
+workflow. Legacy per-model plugin entries remain available to legacy routing hooks.
+The opt-in `subagent_orch_v0_router_policies_v3_compact_root_v1` revision materializes
+`CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES=1` for Claude preset callers and routed launches,
+disabling summary requests. A private `UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL` marker restores
+the prior setting for nested agents. A nested re-export of the same `1` cannot be distinguished
+from inheritance; a changed value is preserved. Codex and Cowork do not set the flag.
 
 <a id="fail-closed"></a>`subagent_orch_v0_router_policies_v2_fail_closed` keeps V2's routing, routed effort, and attachment context. While routing is on, Claude handles spawns as follows:
 
@@ -1400,8 +1402,9 @@ Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_aut
 `subagent_orch_v0_blind_subagent_model_router_policies_v1`,
 `first_prompt_and_subagent_orch_v0_router_policies_v1`, and
 `subagent_orch_v0_router_policies_v2`, `subagent_orch_v0_router_policies_v2_fail_closed`,
-`subagent_orch_v0_router_policies_v3`, its `subagent_orch_v0_router_policies_v3_compact_root_v0`
-and `subagent_orch_v0_router_policies_v3_compact_root_v1` revisions,
+`subagent_orch_v0_router_policies_v3`, its `subagent_orch_v0_router_policies_v3_compact_root_v0`,
+`subagent_orch_v0_router_policies_v3_compact_root_v1` and
+`subagent_orch_v0_router_policies_v3_compact_codex_v0` revisions,
 `subagent_orch_savings_v0_blind_subagent_model` and `subagent_orch_savings_v1_blind_subagent_model`
 versions also activate the bundled `smart-router-orchestrator` skill.
 `--enable-smart-routing` and workspace smart routing
@@ -1429,8 +1432,9 @@ server's `router-policies-v1` routing policy layer to `routes:select` requests â
 selects for the first two, and both first-prompt and subagent selects for the third. The
 `subagent_orch_v0_router_policies_v2`, its `subagent_orch_v0_router_policies_v2_fail_closed`
 revision, the default `subagent_orch_v0_router_policies_v3`, and its
-`subagent_orch_v0_router_policies_v3_compact_root_v0` and
-`subagent_orch_v0_router_policies_v3_compact_root_v1` revisions attach it to subagent selects as well, so the router can honor per-request model preferences (for example, PR
+`subagent_orch_v0_router_policies_v3_compact_root_v0`,
+`subagent_orch_v0_router_policies_v3_compact_root_v1` and
+`subagent_orch_v0_router_policies_v3_compact_codex_v0` revisions attach it to subagent selects as well, so the router can honor per-request model preferences (for example, PR
 reviews to Opus/Sol or a user's explicit model request):
 
 ```bash

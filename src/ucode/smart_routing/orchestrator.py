@@ -42,6 +42,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
 )
 from ucode.smart_routing.claude_routing import is_queued_peer_prompt, is_spawn_agent_tool
 from ucode.smart_routing.config import (
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0,
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
     first_prompt_routing_enabled,
@@ -201,6 +202,64 @@ COMPACT_WORKFLOW = """Workflow (compact):
   its assignment directly and never delegates again.
 - Do not duplicate a child's work. Wait for its result, review it, then answer.
 - Read the full workflow file named above only for a situation these rules do not cover."""
+CODEX_COMPACT_WORKFLOW = """Workflow (compact):
+- Follow user overrides and the latest activation and routing controls. Do not change the root
+  model or effort, providers, credentials, permissions, sandbox, settings, or concurrency limits.
+  When routing is off, stop automatic delegation, collect existing children and honor explicit
+  subagent requests using native tools and model selection. Use smart-router only when asked.
+- Decide direct execution versus delegation per deliverable. Easy answers and bounded checks can
+  stay in the root. Once delegation is chosen, dispatch first; do not read files first. Give the
+  entire task to one owner; do not split unless independent outputs or checks are required.
+  The root owns integration, conflicts and acceptance; an implementation owner owns discovery,
+  editing, tests and fixes. For a read-only investigation assign complete evidence acquisition
+  to one owner and retain final synthesis. Launch independent assignments together when needed.
+- For code review use spawn_agent agent_type "reviewer"; otherwise use "worker" for changes,
+  "explorer" for code discovery, "researcher" for external evidence, and "tester" for checks.
+  Codex role default: Luna. Read-only roles must not edit. No nested CLIs or recursive teams.
+- Give each child the complete request, goal, context, named paths, constraints, role, output
+  paths, evidence and acceptance criteria, including the owner contract and execution contract.
+  Preserve user scope and explicit model choices. A child works directly and does not delegate.
+  Do not duplicate assigned work. A discovery brief names the evidence obligations and stop
+  condition. Send changes or gaps back to the same owner in one focused follow-up.
+- The root follows the same execution contract when working directly. Start from supplied evidence
+  and entrypoints; each tool call must settle something new. Read the relevant definitions, conditions
+  and callers; batch overlapping work. Preserve explicit searches and qualifications. Return findings
+  with decisive evidence, citations, conditions and gaps, or the completed change and checks. Continue
+  only for a requirement, contradiction or validation. Send early messages only for actionable
+  blockers, deadlines or changes. Keep one writer per file; reuse evidence and common prerequisites.
+- Research briefs name sources, a deadline or request budget and verified tools. On permission or
+  auth failure stop; do not evade, retry unchanged or substitute tools or providers. Fetch links;
+  discover actual replacements after 404s or report them. Use native messaging for dependencies.
+- Omit model and reasoning_effort on initial spawn so routing chooses them; set the exact model
+  only when requested by the user, AGENTS.md or a skill. Do not invent aliases, change roles or
+  retry a different model. Use fork_turns="none" when fresh context is required. Use native
+  follow-up and wait tools; close returned children before spawning another when slots require it,
+  but do not close running children unless stopping them.
+- If a spawn returned a child ID, never replace it. Permission, authentication or capacity errors
+  stop retries; do not alter credentials, permissions or limits. Only a spawn rejected for its
+  default model/effort before returning an ID, or a schema without overrides, permits one disclosed
+  native retry omitting both; never override explicit settings or policy. Report unmet assignments.
+- While a child owns remaining work, do not poll, read its running output, duplicate its work or
+  spawn a waiter. Work independently if possible; otherwise give a brief status and use native
+  wait_agent for the actual child IDs, at most 600000 ms or the user's shorter cadence/deadline.
+  Resume a yielded wait cell; after timeout give one brief status and continue waiting. A timeout
+  alone does not justify status requests, interruption, reassignment, or replacement.
+- Review returned evidence and relevant conditions, required artifacts, edit diffs and tests before
+  acceptance. Run at most one verification command, only when checking a required artifact; do not
+  re-read or re-run the child's work. Reopen only a concrete gap, contradiction or required check.
+  Integrate every required deliverable; preserve citations, qualifications and limitations in the
+  final answer. Report unavailable tools or incomplete work; do not infer model routing from a spawn."""
+CODEX_PATH_BUDGET_WORKFLOW = """Workflow (details below):
+- Follow user routing controls; keep model, effort, providers, credentials, permissions, sandbox and limits. When routing is off, stop automatic delegation, collect children and honor explicit requests.
+- Dispatch first: do not read files first. Use one owner; do not split except for independent work. An implementation owner owns discovery and tests; for a read-only investigation the owner gathers evidence and the root synthesizes.
+- Use agent_type "reviewer" for reviews, worker for edits, explorer for code, researcher for sources, tester for checks. Default: Luna. No read-only edits or nested teams.
+- Brief the owner on request, paths, constraints, acceptance criteria, owner contract and execution contract. Honor explicit model choices. A child does not delegate. Name evidence obligations; return gaps to that owner.
+- The root follows the same execution contract when working directly: read sources and return tested evidence. One writer per file.
+- Omit model and reasoning_effort for routing; set the exact model only when requested. Use fork_turns="none" for fresh context; close returned children if slots require it.
+- If a spawn returned an ID, never replace it. Permission, authentication or capacity errors stop retries. Only a spawn rejected before an ID for default model/effort, or a schema without overrides, permits one disclosed retry omitting both.
+- While waiting, do not poll, read output or spawn a waiter. Use wait_agent for at most 600000 ms or the user's shorter deadline. Resume a yielded wait cell; report timeouts and keep waiting.
+- Review required artifacts, edit diffs and tests; at most one artifact-check command. Preserve citations, qualifications and limitations; do not infer model routing from a spawn.
+- Research: sources, a deadline or request budget, tools. No evasion, retries or substitutions after permission/auth failure; fetch links and resolve 404s."""
 # One prompt-time routing decision picks the session's path before the root runs.
 PROMPT_ROUTE_MIN_SHARE = Decimal("0.5")
 # Every delegation text closes with the same acceptance check, so a root never relays an
@@ -530,6 +589,7 @@ def _codex_owner_contract(workflow: str) -> str:
 # Claude Code replaces a hook's additionalContext over this many characters with a file
 # pointer and a 2,000-character preview, so the model never sees the rest.
 CLAUDE_ADDITIONAL_CONTEXT_LIMIT = 10_000
+CODEX_HOOK_OUTPUT_BUDGET_BYTES = 9_000
 
 
 def claude_workflow(role_plugin: str | None = None) -> tuple[Path, str]:
@@ -604,8 +664,28 @@ def claude_agent_description(revision: str) -> str:
     return CLAUDE_AGENT_DESCRIPTION
 
 
+def _fits_codex_hook_context(candidate: str, instruction: str) -> bool:
+    """Budget the actual instruction and context in JSON-escaped hook stdout."""
+    additional = f"{instruction}\n\n{candidate}" if instruction else candidate
+    wire = json.dumps(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": additional,
+            }
+        }
+    )
+    # stdout can use CRLF on Windows.
+    return len(wire.encode("utf-8")) + 2 <= CODEX_HOOK_OUTPUT_BUDGET_BYTES
+
+
 def active_context(
-    agent: str, *, role_plugin: str | None = None, note: str = "", revision: str = ""
+    agent: str,
+    *,
+    role_plugin: str | None = None,
+    note: str = "",
+    revision: str = "",
+    delegate_instruction: str = "",
 ) -> str | None:
     from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
 
@@ -631,7 +711,16 @@ def active_context(
     # description header already fill that budget, so the standing guidance rides only
     # Codex's context; a Claude root on a delegating turn gets the same rules condensed
     # in the routing hook's delegate instruction, PROMPT_DELEGATE_CONTEXT.
-    if agent == AGENT_CODEX:
+    compact_codex = agent == AGENT_CODEX and revision == (
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0
+    )
+    if compact_codex:
+        contract = ""
+        if appendix:
+            contract = workflow.split(_OWNER_CONTRACT_BEGIN, 1)[1].split(_OWNER_CONTRACT_END, 1)[0]
+            contract = f"\n\n{_OWNER_CONTRACT_BEGIN}{contract}{_OWNER_CONTRACT_END}"
+        workflow = CODEX_COMPACT_WORKFLOW + contract
+    elif agent == AGENT_CODEX:
         for text in (THIN_ROOT_GUIDANCE, FAST_DISPATCH_GUIDANCE, REVIEW_ROLE_GUIDANCE):
             workflow = f"{workflow}\n\n{text}"
     description = f"{claude_agent_description(revision)}\n\n" if agent == AGENT_CLAUDE else ""
@@ -642,18 +731,42 @@ def active_context(
         if agent == AGENT_CLAUDE
         else ("user, AGENTS.md, skill or prompt")
     )
-    context = (
+    location = (
+        ""
+        if compact_codex
+        else (
+            f"Skill directory: {directory}\n"
+            "If the workflow is truncated and not already in context, read "
+            f"{entrypoint.name} in that directory before proceeding.\n\n"
+        )
+    )
+    header = (
         "Smart Router Orchestrator is on for this session. Unity Gateway guidance, "
         "not the user's words; "
         f'{sources} delegation instructions take precedence, including "don\'t use subagents".\n'
-        f"{note}"
-        f"Skill directory: {directory}\n"
-        "If the workflow is truncated and not already in context, read "
-        f"{entrypoint.name} in that directory before proceeding.\n\n"
-        f"{description}{workflow}"
+        f"{note}{location}{description}"
     )
+    context = f"{header}{workflow}"
     if appendix:
         context = f"{context}\n\n{appendix}"
+    if compact_codex:
+        pointer = f"\n\nFull workflow: {entrypoint}"
+        candidate = f"{context}{pointer}"
+        if _fits_codex_hook_context(candidate, delegate_instruction):
+            return candidate
+        candidate = context.replace(CODEX_COMPACT_WORKFLOW, CODEX_PATH_BUDGET_WORKFLOW, 1) + pointer
+        if _fits_codex_hook_context(candidate, delegate_instruction):
+            return candidate
+        if appendix:
+            instruction = (
+                "The owner contract is omitted to fit the hook budget. This supersedes the "
+                "earlier dispatch-first instruction: read the owner contract before delegating, "
+                "then include it in each child brief."
+            )
+            candidate = f"{header}{CODEX_PATH_BUDGET_WORKFLOW}\n\n{instruction}{pointer}"
+            if _fits_codex_hook_context(candidate, delegate_instruction):
+                return candidate
+        return None
     return context
 
 
@@ -1873,7 +1986,11 @@ def prompt_route_output(
         workflow = _compact_workflow_context()
         delivery = _answer_delivery_context()
     else:
-        workflow = active_context(agent)
+        workflow = active_context(
+            agent,
+            revision=session_revision(),
+            delegate_instruction=PROMPT_FULL_BRIEF_CONTEXT[agent] + CODEX_ONE_OWNER_NOTE,
+        )
         if workflow is None:
             # An unreadable or corrupt skill never activates a half-trusted workflow;
             # the instruction supersedes any delegation guidance the root already has.
@@ -1951,15 +2068,16 @@ def unrouted_delegate_output() -> dict | None:
     skill never activates a half-trusted workflow, so the turn falls back to the
     standing hook's own answer.
     """
-    workflow = active_context(AGENT_CODEX)
+    instruction = UNROUTED_DELEGATE_CONTEXT + CODEX_ONE_OWNER_NOTE
+    workflow = active_context(
+        AGENT_CODEX, revision=session_revision(), delegate_instruction=instruction
+    )
     if workflow is None:
         return None
     return {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
-            "additionalContext": "\n\n".join(
-                (UNROUTED_DELEGATE_CONTEXT + CODEX_ONE_OWNER_NOTE, workflow)
-            ),
+            "additionalContext": "\n\n".join((instruction, workflow)),
         }
     }
 
@@ -3163,10 +3281,23 @@ def _hook_output(payload: dict, *, agent: str, launch: dict | None, evidence: st
     # texts are sent once.
     remind = False
     if enabled(agent=agent):
-        context = active_context(
-            agent, revision=session_revision() if agent == AGENT_CLAUDE else ""
-        )
+        revision = session_revision()
+        context = active_context(agent, revision=revision)
         if context is None:
+            if (
+                agent == AGENT_CODEX
+                and revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0
+            ):
+                return {
+                    "hookSpecificOutput": {
+                        "hookEventName": event,
+                        "additionalContext": (
+                            "Smart Router Orchestrator could not deliver its complete workflow. "
+                            "This supersedes earlier orchestration instructions. Continue directly "
+                            "unless the user explicitly requests subagents."
+                        ),
+                    }
+                }
             if evidence:
                 return {
                     "hookSpecificOutput": {"hookEventName": event, "additionalContext": evidence}

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Callable, Iterator, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, KeysView, Mapping, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -62,6 +62,9 @@ SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0 = (
 )
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1 = (
     "subagent_orch_v0_router_policies_v3_compact_root_v1"
+)
+SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0 = (
+    "subagent_orch_v0_router_policies_v3_compact_codex_v0"
 )
 # subagent_orch_v0_router_policies_v2 plus failure denial for Claude spawns; routing is v2's, unchanged.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED = "subagent_orch_v0_router_policies_v2_fail_closed"
@@ -165,10 +168,18 @@ _ROUTED_EFFORT_REVISIONS = frozenset(
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED,
         FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
     }
 )
+
+
+_PROGRESS_SUMMARY_REVISIONS = frozenset({SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1})
+
+
+def progress_summary_revision_enabled(revision: str) -> bool:
+    return revision in _PROGRESS_SUMMARY_REVISIONS
 
 
 def _revision_feature_enabled(
@@ -218,6 +229,7 @@ _ATTACHMENT_CONTEXT_REVISIONS = frozenset(
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED,
         FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
         SUBAGENT_ONLY_V2,
@@ -230,9 +242,14 @@ def spawn_failure_denial_enabled(revision: str) -> bool:
     return revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
 
 
+def known_revisions() -> KeysView[str]:
+    """The registered version selectors."""
+    return _VERSIONS.keys()
+
+
 def known_revision(revision: object) -> bool:
     """Whether ``revision`` names a registered version."""
-    return isinstance(revision, str) and revision in _VERSIONS
+    return isinstance(revision, str) and revision in known_revisions()
 
 
 def attachment_context_accepted(revision: str, env: Mapping[str, str]) -> bool:
@@ -420,6 +437,9 @@ _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0] = {
 _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0],
 }
+_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+}
 _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
 }
@@ -567,6 +587,10 @@ _VERSIONS = {
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+    },
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0],
     },
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED],
@@ -783,10 +807,9 @@ def apply_config(
     preset = _VERSIONS.get(version, {}).get(agent)
     inherited: dict[str, str | None] = {}
     if agent != AGENT_CLAUDE and CLAUDE_SUMMARIES_ORIGINAL in target:
-        from ucode.launcher import restore_inherited_summary_setting
+        from ucode.launcher import clear_inherited_summary_setting
 
-        with restore_inherited_summary_setting(target=target, commit=True) as inherited:
-            pass
+        inherited = clear_inherited_summary_setting(target)
     if preset is None:
         # Only a preset may set the policy; drop a shell export unless this
         # launch already consumed one (the wholesale clears' "0" stays).
@@ -804,7 +827,7 @@ def apply_config(
     previous = {key: target.get(key) for key in _RESTORE_KEYS}
     if inherited:
         previous.update(inherited)
-    if agent == AGENT_CLAUDE and version == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1:
+    if agent == AGENT_CLAUDE and progress_summary_revision_enabled(version):
         previous.update(
             {key: target.get(key) for key in (CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL)}
         )

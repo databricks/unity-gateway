@@ -19,13 +19,13 @@ from ucode.os_compatibility import subprocess_cross_os
 @contextmanager
 def restore_inherited_summary_setting(
     *,
-    retain: Callable[[], bool] | None = None,
+    retain: bool | Callable[[], bool] = False,
     target: MutableMapping[str, str] | None = None,
     commit: bool = False,
 ) -> Iterator[dict[str, str | None]]:
     target = os.environ if target is None else target
     marker = target.get(CLAUDE_SUMMARIES_ORIGINAL)
-    if marker is None or (retain is not None and retain()):
+    if marker is None or (retain() if callable(retain) else retain):
         yield {}
         return
     try:
@@ -37,7 +37,7 @@ def restore_inherited_summary_setting(
         yield {}
         return
     if original is not None:
-        # A settings value can be invalid in a process environment.
+        # NUL or unencodable values cannot enter a process environment; unset them.
         try:
             if b"\x00" in os.fsencode(original):
                 original = None
@@ -62,6 +62,11 @@ def restore_inherited_summary_setting(
             else:
                 target[CLAUDE_SUMMARIES_FLAG] = inherited
             target[CLAUDE_SUMMARIES_ORIGINAL] = marker
+
+
+def clear_inherited_summary_setting(target: MutableMapping[str, str]) -> dict[str, str | None]:
+    with restore_inherited_summary_setting(target=target, commit=True) as previous:
+        return previous
 
 
 def exec_or_spawn(argv: list[str]) -> None:

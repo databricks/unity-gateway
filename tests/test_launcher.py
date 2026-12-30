@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from ucode import launcher
+from ucode.constants import CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL
 
 
 class TestExecOrSpawn:
@@ -16,25 +17,16 @@ class TestExecOrSpawn:
         ("marker", "expected"),
         [("null", None), (None, "1"), ("{}", "1"), ('"bad\\u0000value"', None)],
     )
-    def test_codex_handoff_clears_only_ug_owned_summary_flag(self, monkeypatch, marker, expected):
-        from ucode import agents
-
-        flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
-        owner = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
-        monkeypatch.setenv(flag, "1")
+    def test_summary_cleanup_preserves_user_environment(self, monkeypatch, marker, expected):
+        monkeypatch.setenv(CLAUDE_SUMMARIES_FLAG, "1")
         if marker is None:
-            monkeypatch.delenv(owner, raising=False)
+            monkeypatch.delenv(CLAUDE_SUMMARIES_ORIGINAL, raising=False)
         else:
-            monkeypatch.setenv(owner, marker)
-        observed = []
-        monkeypatch.setattr(launcher.os, "name", "posix")
-        monkeypatch.setattr(launcher.os, "execvp", lambda *_: observed.append(os.environ.get(flag)))
-        monkeypatch.setattr(
-            agents.codex, "launch", lambda *_args, **_kwargs: launcher.exec_or_spawn(["codex"])
-        )
-        agents.launch("codex", {}, [], options=agents.LaunchOptions())
-        assert observed == [expected]
-        assert os.environ.get(flag) == "1" and os.environ.get(owner) == marker
+            monkeypatch.setenv(CLAUDE_SUMMARIES_ORIGINAL, marker)
+        with launcher.restore_inherited_summary_setting():
+            assert os.environ.get(CLAUDE_SUMMARIES_FLAG) == expected
+        assert os.environ.get(CLAUDE_SUMMARIES_FLAG) == "1"
+        assert os.environ.get(CLAUDE_SUMMARIES_ORIGINAL) == marker
 
     def test_posix_uses_execvp(self):
         # On POSIX the agent process replaces ucode via execvp — no Popen.
@@ -131,41 +123,6 @@ class TestExecOrSpawn:
 
         assert exc.value.code == 0
         popen.assert_called_once_with([shim, "--model", "m"])
-
-
-@pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_relay_child_launch_respects_outer_summary_policy(monkeypatch, agent):
-    from ucode import agents
-    from ucode.agents import claude, codex
-
-    flag = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
-    marker = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
-    monkeypatch.setenv(flag, "1")
-    monkeypatch.setenv(marker, "null")
-    observed = []
-
-    def stop(*_args, **_kwargs):
-        observed.append((os.environ.get(flag), os.environ.get(marker)))
-        raise RuntimeError("stop at launch boundary")
-
-    if agent == "claude":
-        monkeypatch.setattr(claude, "_claude_launch_argv", stop)
-        monkeypatch.setattr(
-            claude, "launch", lambda *_args, **_kwargs: claude._launch_relayed({}, "claude", [])
-        )
-    else:
-        monkeypatch.setattr(codex.metrics, "agent_handoff", stop)
-        monkeypatch.setattr(
-            codex,
-            "launch",
-            lambda *_args, **_kwargs: codex._launch_codex_with_otel_proxy(
-                {}, ["codex"], [], "https://example.com", otel_tracing=False, relay=None
-            ),
-        )
-    with pytest.raises(RuntimeError, match="stop at launch boundary"):
-        agents.launch(agent, {}, [], options=agents.LaunchOptions())
-    assert observed == ([("1", "null")] if agent == "claude" else [(None, None)])
-    assert os.environ[flag] == "1" and os.environ[marker] == "null"
 
 
 class TestSpawnDetached:

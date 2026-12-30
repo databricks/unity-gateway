@@ -793,7 +793,8 @@ def catalog_from_listings(
     """The Copilot catalog from this run's model listings.
 
     ``gateway`` is Unity Gateway's Anthropic-route listing, which also reports the models' limits; it
-    wins whenever it lists a Claude or GPT model Copilot can use, and brings its Gemini models then.
+    wins whenever it lists a Claude or GPT model Copilot can use, and adds its Gemini models to those
+    the UC listing puts on the Anthropic route.
     It leaves out GPT models that don't serve the Anthropic API (before 5.6), so those come from
     ``entries`` without limits and keep Copilot's default budget. ``entries`` is the UC
     model-services listing, or the caller's gateway model listing if UC refused it; ``fallback``
@@ -812,7 +813,16 @@ def catalog_from_listings(
     if any(not is_gemini_model(model.id) for model in gateway_models):
         known = {model.id for model in gateway_models}
         other_gpt = [m for m in catalog if m.wire == WIRE_RESPONSES and m.id not in known]
-        return sorted([*gateway_models, *other_gpt, *open_models], key=_catalog_sort_key)
+        # A Gemini model the UC listing puts on the Anthropic route is servable even if the
+        # gateway's listing lacks it.
+        uc_gemini = [
+            m
+            for m in catalog
+            if is_gemini_model(m.id) and m.id not in known and m not in open_models
+        ]
+        return sorted(
+            [*gateway_models, *other_gpt, *uc_gemini, *open_models], key=_catalog_sort_key
+        )
     # Here the gateway lists only Gemini models. They are servable on the Anthropic route, with its
     # limits, even where the UC listing lacks them.
     gateway_gemini = {model.id: model for model in gateway_models}

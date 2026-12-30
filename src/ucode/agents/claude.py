@@ -82,7 +82,7 @@ from ucode.databricks import (
     ug_binary,
 )
 from ucode.env import env_bool
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import exec_or_spawn, restore_inherited_summary_setting
 from ucode.managed_config import refresh_managed_config
 from ucode.managed_files import (
     OS,
@@ -143,6 +143,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
     acquire_exclusive_file_lock,
     release_file_lock,
 )
+from ucode.smart_routing import config as routing_config
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
@@ -4126,6 +4127,11 @@ def _write_launch_marker(tool_args: list[str]) -> None:
         pass
 
 
+@restore_inherited_summary_setting(
+    retain=lambda: routing_config.progress_summary_revision_enabled(
+        routing_config.selected_version()
+    )
+)
 def launch(
     state: dict,
     tool_args: list[str],

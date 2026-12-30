@@ -1,5 +1,5 @@
 - date: 2026-12-29
-- test: `tests/test_launcher.py::TestExecOrSpawn::test_codex_handoff_clears_only_ug_owned_summary_flag`
+- test: `tests/test_agents_init.py::test_agent_dispatch_isolates_injected_summary_setting`
 - kind: caught regression
 - PR: #2784
 

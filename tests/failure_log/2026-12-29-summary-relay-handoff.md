@@ -1,5 +1,5 @@
 - date: 2026-12-29
-- test: `tests/test_launcher.py::test_relay_child_launch_respects_outer_summary_policy`
+- test: `tests/test_agents_init.py::test_agent_dispatch_isolates_injected_summary_setting`
 - kind: caught regression
 - PR: #2784
 

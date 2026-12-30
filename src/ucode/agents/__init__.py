@@ -856,7 +856,7 @@ def launch(
     *,
     options: LaunchOptions,
 ) -> None:
-    with restore_inherited_summary_setting(retain=lambda: tool == AGENT_CLAUDE):
+    with restore_inherited_summary_setting(retain=tool == AGENT_CLAUDE):
         _MODULES[tool].launch(state, tool_args, options=options)
 
 
