@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from ucode import jsonc
 from ucode.config_io import (
     apply_json_mcp_diff,
     backup_existing_file,
@@ -35,6 +36,8 @@ from ucode.databricks import (
     older_claude_models,
 )
 from ucode.state import mark_tool_managed
+from ucode.ug_headers import ug_headers
+from ucode.ui import print_warning_err
 from ucode.workspace import workspace_headers
 
 from .args import LaunchOptions, explicit_model_arg_value, with_model_arg
@@ -607,6 +610,95 @@ def render_overlay(
     if providers:
         overlay["provider"] = providers
     return overlay, keys
+
+
+def _sent_header_names(provider: Mapping) -> set[str]:
+    """The casefolded names of the headers ug's config sends for `provider`, on it or any model."""
+    blocks = [provider.get("options")]
+    models = provider.get("models")
+    if isinstance(models, Mapping):
+        blocks += list(models.values())
+    names: set[str] = set()
+    for block in blocks:
+        headers = block.get("headers") if isinstance(block, Mapping) else None
+        if isinstance(headers, Mapping):
+            names.update(str(name).casefold() for name in headers)
+    return names
+
+
+def launch_header_config(display: str, config_path: Path, inline: str | None) -> str | None:
+    """Inline config that adds this launch's `ug --header` / UG_HEADERS to each ug provider.
+
+    The agent deep-merges its `*_CONFIG_CONTENT` over its config files, so the headers reach only
+    this launch and are never written. A header the config already sends keeps its value, and so
+    does one in the user's own `inline` config, which the result keeps. None when there is nothing
+    to add."""
+    headers = ug_headers()
+    if not headers:
+        return None
+    providers = read_jsonc_safe(config_path).get("provider")
+    if not isinstance(providers, Mapping):
+        return None
+    own: dict = {}
+    if inline and inline.strip():
+        try:
+            parsed = jsonc.loads(inline)
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, dict):
+            print_warning_err(
+                f"{display} won't send your `ug --header` / UG_HEADERS headers: ug can't read the "
+                "inline config already in its environment."
+            )
+            return None
+        own = parsed
+    own_providers = own.get("provider")
+    if not isinstance(own_providers, Mapping):
+        own_providers = {}
+    added: dict = {}
+    for provider_id in PROVIDER_IDS:
+        provider = providers.get(provider_id)
+        if not isinstance(provider, Mapping):
+            continue
+        # Header names match in any case, and the agent would send both spellings.
+        sent = _sent_header_names(provider)
+        own_provider = own_providers.get(provider_id)
+        if isinstance(own_provider, Mapping):
+            sent |= _sent_header_names(own_provider)
+        missing = {name: value for name, value in headers.items() if name.casefold() not in sent}
+        if missing:
+            added[provider_id] = {"options": {"headers": missing}}
+    if not added:
+        return None
+    return json.dumps(deep_merge_dict({"provider": added}, own))
+
+
+def set_launch_header_config(
+    display: str, config_path: Path, env: dict[str, str], inline_env_var: str
+) -> None:
+    """Point `env[inline_env_var]` at this launch's `launch_header_config`, or the user's own.
+
+    `UG_SET_<inline_env_var>` records the value a launch set and the user's own before it, so a
+    nested launch, which inherits both, starts again from the user's value instead of treating
+    ug's as the user's. Each agent's variable has its own record, so one agent nested in another
+    leaves the outer agent's record for a launch further down."""
+    record_env_var = f"UG_SET_{inline_env_var}"
+    own: str | None = env.get(inline_env_var)
+    try:
+        record = json.loads(env.pop(record_env_var, ""))
+    except ValueError:
+        record = None
+    if isinstance(record, dict) and record.get("set") == own and own is not None:
+        user = record.get("user")
+        own = user if isinstance(user, str) else None
+    if own is None:
+        env.pop(inline_env_var, None)
+    else:
+        env[inline_env_var] = own
+    inline = launch_header_config(display, config_path, own)
+    if inline:
+        env[inline_env_var] = inline
+        env[record_env_var] = json.dumps({"set": inline, "user": own})
 
 
 class RenderOverlay(Protocol):

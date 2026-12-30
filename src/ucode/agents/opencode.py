@@ -35,6 +35,8 @@ OPENCODE_CONFIG_DIR = OPENCODE_XDG_CONFIG_HOME / "opencode"
 OPENCODE_CONFIG_PATH = OPENCODE_CONFIG_DIR / "opencode.json"
 OPENCODE_BACKUP_PATH = APP_DIR / "opencode-config.backup.json"
 OPENCODE_AUTH_PLUGIN_PATH = OPENCODE_CONFIG_DIR / "plugin" / "ucode-auth.js"
+# OpenCode deep-merges this JSON over its config files.
+OPENCODE_CONFIG_CONTENT_ENV_VAR = "OPENCODE_CONFIG_CONTENT"
 OPENCODE_NPM_PACKAGE = "opencode-ai"
 MINIMUM_OPENCODE_VERSION = (1, 0, 220)
 MINIMUM_OPENCODE_VERSION_TEXT = "1.0.220"
@@ -203,6 +205,9 @@ def build_runtime_env(token: str, state: dict | None = None) -> dict[str, str]:
     env = os.environ.copy()
     env["OAUTH_TOKEN"] = token
     env["XDG_CONFIG_HOME"] = str(OPENCODE_XDG_CONFIG_HOME)
+    opencode_family.set_launch_header_config(
+        _SETTINGS.display, OPENCODE_CONFIG_PATH, env, OPENCODE_CONFIG_CONTENT_ENV_VAR
+    )
     return env
 
 
