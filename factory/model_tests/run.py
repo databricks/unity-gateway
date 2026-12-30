@@ -1107,6 +1107,8 @@ class Runner:
 
     def _attempt(self, check: str, prompt: str, model: str, row: dict) -> dict:
         """One launch in a fresh home and folder."""
+        # A case's retries can outlast the refresh margin, so each launch checks the token.
+        self.gateway.refresh()
         root = Path(tempfile.mkdtemp(prefix="case-", dir=self.base))
         started = time.time()
         try:

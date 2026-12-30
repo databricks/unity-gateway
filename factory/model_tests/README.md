@@ -23,8 +23,8 @@ its own workflow, started by hand:
   `UG_HEADERS`, such as a test deployment's routing header. The runner reads them from the event
   file and masks their values in the logs. Results say `"ug_headers": true`, never the values. Only
   a harness whose file sets `forwards_ug_headers` takes them, because the others' model requests
-  would go elsewhere without them and pass for the headers' target. Today those are Codex, OpenCode,
-  Kilo and Copilot.
+  would go elsewhere without them and pass for the headers' target. Only those harnesses' workflows
+  offer the input. Today they are Codex, OpenCode, Kilo and Copilot.
 
 Then download the results:
 
@@ -173,7 +173,8 @@ run the agent and read its output:
   also needs the `provider` input; copy it from `codex-model-compatibility.yml`, with the
   `provider:` line under `with:`.
 - `forwards_ug_headers` (optional): `true` when ug sends `UG_HEADERS` on the agent's model requests,
-  so a run can take the `ug_headers` input.
+  so a run can take the `ug_headers` input. Add that input to the agent's workflow too; copy it from
+  `codex-model-compatibility.yml`.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
   launch error is judged as usual.
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex`

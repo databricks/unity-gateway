@@ -37,7 +37,7 @@ on:
           - prod
           - staging
       ug_headers:
-        description: "Extra `Name: value` request headers for ug's and the agent's requests, one per line. Only harnesses that send them on model requests take it. Masked in the logs"
+        description: "Extra `Name: value` request headers for ug's and the agent's requests, one per line. Masked in the logs"
         default: ''
 
 permissions:

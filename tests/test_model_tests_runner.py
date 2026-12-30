@@ -1257,6 +1257,27 @@ def test_a_staging_token_is_replaced_before_it_expires(monkeypatch, tmp_path):
     assert gateway.token == "minted-2"
 
 
+def test_every_launch_checks_the_token_first(monkeypatch, tmp_path):
+    # A case's retries can run longer than the refresh margin, so a token checked only when the
+    # case starts can expire before its last try.
+    events = []
+    stub_launches(monkeypatch, (1, "", "boom"))
+    launch = run.run_command
+    monkeypatch.setattr(
+        run, "run_command", lambda argv, *rest: events.append(argv[1]) or launch(argv, *rest)
+    )
+    monkeypatch.setattr(run.Gateway, "refresh", lambda self: events.append("refresh"))
+    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: (200, "{}"))
+
+    stub_runner(tmp_path, "codex").case("gpt-6-1-sol")
+
+    # Each try sets up its own home with `ug <harness> configure` before it launches.
+    events = [event for event in events if event != "configure"]
+    launches = [i for i, event in enumerate(events) if event != "refresh"]
+    assert len(launches) > 1
+    assert all(events[i - 1] == "refresh" for i in launches)
+
+
 def test_a_refused_staging_login_stops_without_naming_the_credentials(monkeypatch, tmp_path):
     TokenEndpoint(monkeypatch, status=401)
 
@@ -1295,7 +1316,10 @@ def test_workflows_give_each_target_only_its_own_secrets():
     for harness in run.HARNESSES:
         caller = (ROOT / f".github/workflows/{harness}-model-compatibility.yml").read_text()
         trigger = caller.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
-        assert "      target:\n" in trigger and "      ug_headers:\n" in trigger, harness
+        assert "      target:\n" in trigger, harness
+        # A harness that can't send the headers doesn't offer them, so no run can ask it to.
+        offers_headers = "      ug_headers:\n" in trigger
+        assert offers_headers == bool(SPECS[harness].get("forwards_ug_headers")), harness
         assert "      target: ${{ inputs.target }}\n" in caller, harness
         assert "STAGING_" not in caller.split("\njobs:\n", 1)[1], harness
 
