@@ -81,6 +81,10 @@ if "calc.py" in " ".join(args):
 transcript = pathlib.Path.home() / ".claude/projects/p/s.jsonl"
 transcript.parent.mkdir(parents=True, exist_ok=True)
 events = [{{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}]
+if "notebook.ipynb" in " ".join(args):
+    # The check must run Claude with only the tools it needs, not the unrestricted command.
+    assert args[args.index("--allowedTools") + 1] == "ToolSearch,Read,NotebookEdit"
+    assert args[args.index("--disallowedTools") + 1] == "Write,Edit,Bash"
 if "notebook.ipynb" in " ".join(args) and mode != "noedit":
     search = {{"type": "tool_use", "name": "ToolSearch", "input": {{"query": "NotebookEdit"}}}}
     events.append({{"type": "assistant", "message": {{"model": "claude-haiku-5-5", "content": [search]}}}})
@@ -1438,13 +1442,21 @@ def test_a_blocked_prompt_run_refuses_the_deferred_tool_check(launch):
         (['print("deferred-ok")'], True),
         ('print("deferred-ok")\n', True),
         (['print("old")'], False),
+        ([None], False),
         (None, False),
+        ("inserted", False),
+        ("renamed", False),
     ],
 )
 def test_the_notebook_judge_reads_the_first_cell(tmp_path, source, edited):
     notebook = json.loads(run.NOTEBOOK)
     if source is None:
         notebook["cells"] = []
+    elif source == "inserted":
+        added = {**notebook["cells"][0], "id": "c0", "source": ['print("deferred-ok")']}
+        notebook["cells"].insert(0, added)
+    elif source == "renamed":
+        notebook["cells"][0].update(id="c2", source=['print("deferred-ok")'])
     else:
         notebook["cells"][0]["source"] = source
     (tmp_path / "notebook.ipynb").write_text(json.dumps(notebook))
@@ -1463,6 +1475,10 @@ def test_tool_search_shows_only_in_a_tool_use_block(tmp_path):
     projects.mkdir(parents=True)
     text = {"type": "assistant", "message": {"content": [{"type": "text", "text": "ToolSearch"}]}}
     (projects / "s.jsonl").write_text(json.dumps(text) + "\nnot json\n")
+    assert not run.used_tool_search(tmp_path)
+
+    named = {"type": "text", "name": "ToolSearch", "text": "x"}
+    (projects / "u.jsonl").write_text(json.dumps({"message": {"content": [named]}}))
     assert not run.used_tool_search(tmp_path)
 
     search = {"type": "tool_use", "name": "ToolSearch", "input": {}}
