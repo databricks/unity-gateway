@@ -900,11 +900,17 @@ def target_provider_type(model: str, provider_types: Mapping[str, str] | None) -
 
 def saved_provider_types(state: dict) -> dict[str, str]:
     """The type of each Model Provider Service the managed list names targets of, as configure
-    last fetched it, so every reader of the list classifies them as ``--provider`` does."""
+    last fetched it, so every reader of the list classifies them as ``--provider`` does.
+
+    Types saved for another workspace are ignored: a switch keeps this state, and a same-named
+    service there can be of another type."""
     saved = state.get(PROVIDER_TYPES_STATE_KEY)
-    if not isinstance(saved, dict):
+    if not isinstance(saved, dict) or saved.get("workspace") != state.get("workspace"):
         return {}
-    return {k: v for k, v in saved.items() if isinstance(k, str) and isinstance(v, str) and v}
+    types = saved.get("types")
+    if not isinstance(types, dict):
+        return {}
+    return {k: v for k, v in types.items() if isinstance(k, str) and isinstance(v, str) and v}
 
 
 def remember_provider_types(state: dict) -> dict:
@@ -921,14 +927,17 @@ def remember_provider_types(state: dict) -> dict:
     saved = saved_provider_types(state)
     types: dict[str, str] = {}
     workspace = state.get("workspace")
+    # After a failed login or request, the rest would likely fail the same way, each waiting out
+    # its timeout, so they keep their saved types instead.
+    reachable = isinstance(workspace, str) and bool(workspace)
     token: str | None = None
     for service in services:
-        if isinstance(workspace, str) and workspace:
+        if reachable:
             try:
                 token = token or launch_token(state, workspace)
                 entry, _ = get_model_provider_service(service, workspace, token, timeout=15)
             except (RuntimeError, OSError):
-                entry = None
+                entry, reachable = None, False
             if entry and entry.get("provider_type"):
                 types[service] = entry["provider_type"]
                 continue
@@ -936,7 +945,7 @@ def remember_provider_types(state: dict) -> dict:
             types[service] = saved[service]
     state = dict(state)
     if types:
-        state[PROVIDER_TYPES_STATE_KEY] = types
+        state[PROVIDER_TYPES_STATE_KEY] = {"workspace": workspace, "types": types}
     else:
         state.pop(PROVIDER_TYPES_STATE_KEY, None)
     return state

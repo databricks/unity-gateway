@@ -263,15 +263,63 @@ class TestBuildCopilotCatalog:
         state = {
             "workspace": WS,
             "copilot_static_models": [f"{bedrock}.deepseek.v3.2", "system.ai.gpt-5.5"],
-            copilot.PROVIDER_TYPES_STATE_KEY: {bedrock: "amazon_bedrock", foundry: "foundry"},
+            copilot.PROVIDER_TYPES_STATE_KEY: {
+                "workspace": WS,
+                "types": {bedrock: "amazon_bedrock", foundry: "foundry"},
+            },
         }
 
         kept = copilot.remember_provider_types(state)
 
-        assert kept[copilot.PROVIDER_TYPES_STATE_KEY] == {bedrock: "amazon_bedrock"}
+        assert copilot.saved_provider_types(kept) == {bedrock: "amazon_bedrock"}
         assert "deepseek" in copilot.launch_model(kept, copilot.copilot_catalog(kept)).id
         cleared = copilot.remember_provider_types({**kept, "copilot_static_models": []})
         assert copilot.PROVIDER_TYPES_STATE_KEY not in cleared
+
+    def test_provider_types_saved_for_another_workspace_are_ignored(self, monkeypatch):
+        # A workspace switch keeps this state, and the new workspace's same-named service can be
+        # of another type; its fetch failing must not leave the old type in use.
+        bedrock = "main.default.bedrock"
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(
+            copilot, "get_model_provider_service", lambda *a, **k: (None, "unreachable")
+        )
+        state = {
+            "workspace": "https://other.example.com",
+            "copilot_static_models": [f"{bedrock}.deepseek.v3.2"],
+            copilot.PROVIDER_TYPES_STATE_KEY: {
+                "workspace": WS,
+                "types": {bedrock: "amazon_bedrock"},
+            },
+        }
+
+        assert copilot.saved_provider_types(state) == {}
+        assert copilot.PROVIDER_TYPES_STATE_KEY not in copilot.remember_provider_types(state)
+
+    def test_saving_provider_types_stops_fetching_after_a_failure(self, monkeypatch):
+        # Each fetch can wait out a 15s timeout, so one failure mustn't cost one per service.
+        services = [f"main.default.bedrock{n}" for n in range(3)]
+        calls = []
+
+        def unreachable(service, *a, **k):
+            calls.append(service)
+            raise OSError("timed out")
+
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(copilot, "get_model_provider_service", unreachable)
+        state = {
+            "workspace": WS,
+            "copilot_static_models": [f"{service}.deepseek.v3.2" for service in services],
+            copilot.PROVIDER_TYPES_STATE_KEY: {
+                "workspace": WS,
+                "types": dict.fromkeys(services, "amazon_bedrock"),
+            },
+        }
+
+        kept = copilot.remember_provider_types(state)
+
+        assert calls == services[:1]
+        assert copilot.saved_provider_types(kept) == dict.fromkeys(services, "amazon_bedrock")
 
     def test_orders_claude_by_family_newest_first_then_gpt(self):
         models = catalog(
