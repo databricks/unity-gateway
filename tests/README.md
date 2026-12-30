@@ -1691,6 +1691,19 @@ of the full CLI import path and failure recovery guidance.
 literal argument preservation, and the shared `subprocess_cross_os.run` / `subprocess_cross_os.popen`
 entry points, including UTF-8 text decoding, explicit encoding/error overrides, and unchanged
 binary output. `test_launcher.py` covers terminal handoff and exit status.
+Its new standalone process contract calls the unchanged `launcher.exec_or_spawn`
+between real standard Python runtimes. Linux collects console controls only; Windows
+also requires its installed `pythonw.exe` GUI runtime, failing honestly if missing.
+A direct explicit-pipe runtime control validates the fixture before a handoff failure
+is attributed to the launcher.
+Fixed binary input must reach EOF, stdout/stderr must match exact bytes in separate
+and merged modes, and exit codes 0/7 must propagate. Separate cases close all three
+standard descriptors and require a no-I/O child to preserve status. Process groups
+or owned Windows jobs bound cleanup; functional reruns are disabled. Receipts/assertions
+retain only synthetic byte counts, hashes, match/status flags and launcher source hash,
+without raw output or environment/argument values. Original mocked expectations and
+production code remain unchanged. Linux success is not Windows GUI handoff evidence;
+actual Windows results must confirm or reject the proposed stdio defect before any fix.
 Ruff rejects direct subprocess launches outside `os_compatibility/subprocess_cross_os.py` and tests.
 `test_system_cross_os.py` covers the administrator check on Windows and elsewhere and the
 Program Files lookup.
