@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -22,6 +23,8 @@ from ucode.workspace import SELECTOR_HEADER_NAMES, split_workspace_url
 DROP_IN = Path("managed-settings.d/ug-native-smart-router.json")
 RECORD = Path("ug-native-smart-router-files.json")
 SKILL = Path(".claude/skills/smart-router/SKILL.md")
+SESSION_COMMAND = "claude-native-router-session"
+_BARE_SESSION_COMMAND = re.compile(rf"(?<![\w./-])ug {SESSION_COMMAND}\b")
 
 
 def _policy(path: Path) -> tuple[dict, str]:
@@ -123,7 +126,7 @@ def _artifacts(path: Path) -> dict[Path, str]:
     from ucode.smart_routing.v2 import _canonical_claude_model_id, _routed_claude_agent_slug
 
     state, executable = _policy(path)
-    files = {SKILL: native.bundled_skill()}
+    files = {SKILL: _skill(executable)}
     for model in state[native.MODELS_KEY]:
         agent = Path(".claude/agents") / f"{_routed_claude_agent_slug(model)}.md"
         if agent in files or _canonical_claude_model_id(model) != model:
@@ -131,6 +134,15 @@ def _artifacts(path: Path) -> dict[Path, str]:
         files[agent] = native._agent_text(model)
     files[DROP_IN] = _drop_in(state, executable)
     return files
+
+
+def _skill(executable: str) -> str:
+    """Run session controls with the validated executable, as the hook does, not PATH's ug."""
+    command = subprocess_cross_os.shell_command([executable, SESSION_COMMAND])
+    text, count = _BARE_SESSION_COMMAND.subn(lambda _: command, native.bundled_skill())
+    if not count:
+        raise RuntimeError("The bundled Smart Router skill has no session control command.")
+    return text
 
 
 def _read(path: Path) -> str | None:
@@ -201,9 +213,17 @@ def _publish(root: Path, files: dict[Path, str]) -> None:
             if previous.get(path) != desired.get(path):
                 applied.append(path)
                 _write(root / path, desired.get(path))
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError) as error:
+        failed = []
         for path in reversed(applied):
-            _write(root / path, previous.get(path))
+            try:
+                _write(root / path, previous.get(path))
+            except (OSError, RuntimeError):
+                failed.append(str(root / path))
+        if failed:
+            raise RuntimeError(
+                f"{error}. Could not restore these Smart Router files: {', '.join(failed)}"
+            ) from error
         raise
 
 

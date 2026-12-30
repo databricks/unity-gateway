@@ -75,6 +75,7 @@ def test_machine_provision_and_disable_leave_user_and_base_policy_alone(machine,
 def test_user_identity_and_duplicate_hook_suppression(machine, monkeypatch):
     path, doc = machine
     managed.set_enabled(True)
+    monkeypatch.setattr("ucode.managed_files.published_agent_config_used", lambda: True)
     saved = {"workspace": HOST, "workspace_id": "123", "profile": "developer"}
     monkeypatch.setattr(native, "load_state", lambda: dict(saved))
     monkeypatch.setattr(native, "save_state", saved.update)
@@ -115,6 +116,64 @@ def test_user_identity_and_duplicate_hook_suppression(machine, monkeypatch):
     monkeypatch.setattr(native, "load_state", lambda: {"workspace": HOST, "workspace_id": "456"})
     assert native.route(payload, doc["env"], managed=True, host=HOST, workspace_id="123") is None
     assert profiles == ["developer"]
+
+
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")
+def test_managed_hook_without_managed_run_ignores_saved_login_like_auth_token(machine, monkeypatch):
+    # Without a published UG configuration, `ug auth-token --host` ignores the saved profile,
+    # so the hook must too, or it validates and routes as a different principal.
+    path, doc = machine
+    managed.set_enabled(True)
+    monkeypatch.setattr("ucode.managed_files.published_agent_config_used", lambda: False)
+    saved = {
+        "workspace": HOST,
+        "workspace_id": "123",
+        "profile": "developer",
+        "use_pat": True,
+        "custom_oauth": {"client_id": "c", "scopes": ["all-apis"]},
+    }
+    monkeypatch.setattr(native, "load_state", lambda: dict(saved))
+    state = native._runtime_state(managed=True)
+    assert state[native.ENABLED_KEY] is not False
+    assert "profile" not in state and "use_pat" not in state and "custom_oauth" not in state
+    monkeypatch.setattr("ucode.managed_files.published_agent_config_used", lambda: True)
+    state = native._runtime_state(managed=True)
+    assert state["profile"] == "developer" and state["use_pat"] is True
+
+
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")
+def test_managed_skill_runs_session_controls_with_validated_executable(machine):
+    path, _ = machine
+    managed.set_enabled(True)
+    text = (path.parent / managed.SKILL).read_text()
+    quoted = shlex.join(["/opt/Unity Gateway/ug", managed.SESSION_COMMAND])
+    assert "Bash(ug " not in text and "`ug claude-native-router-session" not in text
+    assert f"Bash({quoted} on --session *)" in text
+    assert f"Bash({quoted} off --session *)" in text
+    assert f"Bash({quoted} status --session *)" in text
+    assert f"run `{quoted} ACTION --session" in text
+
+
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")
+def test_failed_publish_attempts_every_restore_and_names_the_rest(machine, monkeypatch):
+    path, _ = machine
+    root = path.parent
+    real_write = managed._write
+    failing = {root / managed.DROP_IN, root / managed.RECORD}
+
+    def write(target, text):
+        if target in failing:
+            raise OSError(f"read-only: {target}")
+        real_write(target, text)
+
+    monkeypatch.setattr(managed, "_write", write)
+    with pytest.raises(RuntimeError) as raised:
+        managed.set_enabled(True)
+    message = str(raised.value)
+    assert "read-only" in message and str(root / managed.RECORD) in message
+    # Every earlier asset was still restored after the record's restore failed.
+    assert not (root / managed.SKILL).exists()
+    assert not native._agent_path(MODEL, root).exists()
 
 
 @pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")

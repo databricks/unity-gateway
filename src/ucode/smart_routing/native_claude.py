@@ -186,7 +186,14 @@ def _runtime_state(*, managed: bool | None = None) -> dict:
         if block.get(ENABLED_KEY) is False:
             policy[ENABLED_KEY] = False
     else:
-        for key in (ENABLED_KEY, "profile", "custom_oauth", "use_pat"):
+        from ucode.managed_files import published_agent_config_used
+
+        # Resolve credentials as the managed `ug auth-token --host` helper does (cli.py
+        # auth_token_cmd): saved login choices apply only on a machine with a managed run.
+        keys = [ENABLED_KEY]
+        if published_agent_config_used():
+            keys += ["profile", "custom_oauth", "use_pat"]
+        for key in keys:
             if key in saved:
                 policy[key] = saved[key]
     return policy
