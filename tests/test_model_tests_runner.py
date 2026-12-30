@@ -638,6 +638,7 @@ OFFER_REFUSALS = {
     "kilo": "ERROR Kilo model 'system.ai.gpt-6-1-sol' is not\n configured. Choose another.",
     "antigravity": "ERROR Antigravity model\n'system.ai.gpt-6-1-sol' is not configured. Available: x",
     "copilot": "ERROR Model 'system.ai.gpt-6-1-sol' isn't\navailable in ug copilot. Available models:",
+    "pi": "ERROR Pi model 'system.ai.gpt-6-1-sol' is not\nconfigured: it isn't a chat model. Run",
 }
 
 
