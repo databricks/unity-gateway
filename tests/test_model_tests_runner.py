@@ -1331,6 +1331,21 @@ def test_a_broken_token_reply_is_a_login_error(monkeypatch, tmp_path, error):
         run.Gateway(STAGING_ENVIRON, tmp_path / "token", "staging")
 
 
+def test_a_missing_staging_secret_is_named_without_its_value(tmp_path):
+    # Telling which secret didn't arrive separates an unset secret from one the workflow dropped.
+    environ = {**STAGING_ENVIRON, "DATABRICKS_CLIENT_SECRET": ""}
+
+    with pytest.raises(run.SetupError) as error:
+        run.Gateway(environ, tmp_path / "token", "staging")
+
+    message = str(error.value)
+    assert (
+        "Set: STAGING_TEST_WORKSPACE=true, STAGING_CLIENT_ID=true, STAGING_CLIENT_SECRET=false."
+        in message
+    )
+    assert STAGING_WORKSPACE not in message and CLIENT_ID not in message
+
+
 def test_a_refused_staging_login_stops_without_naming_the_credentials(monkeypatch, tmp_path):
     TokenEndpoint(monkeypatch, status=401)
 
@@ -1377,7 +1392,11 @@ def test_workflows_give_each_target_only_its_own_secrets():
         offers_headers = "      ug_headers:\n" in trigger
         assert offers_headers == bool(SPECS[harness].get("forwards_ug_headers")), harness
         assert "      target: ${{ inputs.target }}\n" in caller, harness
-        assert "STAGING_" not in caller.split("\njobs:\n", 1)[1], harness
+        # A called job gets an environment secret only when its caller passes it by name.
+        passed = caller.split("\njobs:\n", 1)[1]
+        for secret in run.STAGING_SECRETS:
+            assert f"      {secret}: ${{{{ secrets.{secret} }}}}\n" in passed, harness
+            assert f"      {secret}:\n        required: false\n" in workflow
 
 
 def test_runs_of_one_harness_queue_without_cancelling_each_other():
