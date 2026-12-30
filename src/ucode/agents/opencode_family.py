@@ -612,27 +612,56 @@ def render_overlay(
     return overlay, keys
 
 
-def _sent_header_names(provider: Mapping) -> set[str]:
-    """The casefolded names of the headers ug's config sends for `provider`, on it or any model."""
-    blocks = [provider.get("options")]
-    models = provider.get("models")
-    if isinstance(models, Mapping):
-        blocks += list(models.values())
-    names: set[str] = set()
-    for block in blocks:
-        headers = block.get("headers") if isinstance(block, Mapping) else None
-        if isinstance(headers, Mapping):
-            names.update(str(name).casefold() for name in headers)
-    return names
+def _header_names(block: object) -> set[str]:
+    """The casefolded names of a config block's `headers`."""
+    headers = block.get("headers") if isinstance(block, Mapping) else None
+    return {str(name).casefold() for name in headers} if isinstance(headers, Mapping) else set()
+
+
+def _models(provider: object) -> Mapping:
+    models = provider.get("models") if isinstance(provider, Mapping) else None
+    return models if isinstance(models, Mapping) else {}
+
+
+def _provider_launch_headers(
+    provider: Mapping, own_provider: object, headers: Mapping[str, str]
+) -> dict:
+    """The inline block that adds `headers` to one provider wherever nothing already sends them.
+
+    A header no model sets goes on the provider. One that only some models set goes on each of the
+    others, since names match in any case and the agent would send both spellings."""
+    own_options = own_provider.get("options") if isinstance(own_provider, Mapping) else None
+    on_provider = _header_names(provider.get("options")) | _header_names(own_options)
+    file_models, own_models = _models(provider), _models(own_provider)
+    on_model = {
+        model: _header_names(file_models.get(model)) | _header_names(own_models.get(model))
+        for model in [*file_models, *own_models]
+    }
+    provider_headers: dict[str, str] = {}
+    model_headers: dict[str, dict[str, str]] = {}
+    for name, value in headers.items():
+        key = name.casefold()
+        if key in on_provider:
+            continue
+        if not any(key in names for names in on_model.values()):
+            provider_headers[name] = value
+            continue
+        for model, names in on_model.items():
+            if key not in names:
+                model_headers.setdefault(str(model), {})[name] = value
+    block: dict = {}
+    if provider_headers:
+        block["options"] = {"headers": provider_headers}
+    if model_headers:
+        block["models"] = {model: {"headers": added} for model, added in model_headers.items()}
+    return block
 
 
 def launch_header_config(display: str, config_path: Path, inline: str | None) -> str | None:
-    """Inline config that adds this launch's `ug --header` / UG_HEADERS to each ug provider.
+    """The agent's `*_CONFIG_CONTENT` that adds `ug --header` / UG_HEADERS to each ug provider.
 
-    The agent deep-merges its `*_CONFIG_CONTENT` over its config files, so the headers reach only
-    this launch and are never written. A header the config already sends keeps its value, and so
-    does one in the user's own `inline` config, which the result keeps. None when there is nothing
-    to add."""
+    The headers reach only this launch, never a file. A header the config or the user's own
+    `inline` config already sends keeps its value. None when there is nothing to add."""
     headers = ug_headers()
     if not headers:
         return None
@@ -660,14 +689,9 @@ def launch_header_config(display: str, config_path: Path, inline: str | None) ->
         provider = providers.get(provider_id)
         if not isinstance(provider, Mapping):
             continue
-        # Header names match in any case, and the agent would send both spellings.
-        sent = _sent_header_names(provider)
-        own_provider = own_providers.get(provider_id)
-        if isinstance(own_provider, Mapping):
-            sent |= _sent_header_names(own_provider)
-        missing = {name: value for name, value in headers.items() if name.casefold() not in sent}
-        if missing:
-            added[provider_id] = {"options": {"headers": missing}}
+        block = _provider_launch_headers(provider, own_providers.get(provider_id), headers)
+        if block:
+            added[provider_id] = block
     if not added:
         return None
     return json.dumps(deep_merge_dict({"provider": added}, own))
@@ -676,12 +700,10 @@ def launch_header_config(display: str, config_path: Path, inline: str | None) ->
 def set_launch_header_config(
     display: str, config_path: Path, env: dict[str, str], inline_env_var: str
 ) -> None:
-    """Point `env[inline_env_var]` at this launch's `launch_header_config`, or the user's own.
+    """Set `env[inline_env_var]` to this launch's `launch_header_config`, or the user's own.
 
-    `UG_SET_<inline_env_var>` records the value a launch set and the user's own before it, so a
-    nested launch, which inherits both, starts again from the user's value instead of treating
-    ug's as the user's. Each agent's variable has its own record, so one agent nested in another
-    leaves the outer agent's record for a launch further down."""
+    `UG_SET_<inline_env_var>` records what ug set and the user's value before it, so a nested
+    launch starts again from the user's value rather than ug's."""
     record_env_var = f"UG_SET_{inline_env_var}"
     own: str | None = env.get(inline_env_var)
     try:

@@ -865,14 +865,16 @@ class TestLaunchHeaders:
     """`ug --header` / UG_HEADERS reach OpenCode's model requests through its inline config."""
 
     @staticmethod
-    def _launch(tmp_path, monkeypatch) -> tuple[dict[str, str], str]:
+    def _launch(
+        tmp_path, monkeypatch, gemini_models: tuple[str, ...] = ("gemini-2",)
+    ) -> tuple[dict[str, str], str]:
         config_file = tmp_path / "opencode.json"
         monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", config_file)
         monkeypatch.setattr(opencode, "OPENCODE_BACKUP_PATH", tmp_path / "opencode-backup.json")
         state = {
             "workspace": WS,
             "base_urls": {"opencode": _base_urls()},
-            "opencode_models": {"anthropic": ["claude-sonnet"], "gemini": ["gemini-2"]},
+            "opencode_models": {"anthropic": ["claude-sonnet"], "gemini": list(gemini_models)},
             "managed_configs": {},
         }
         with (
@@ -957,6 +959,32 @@ class TestLaunchHeaders:
         assert inline["provider"]["databricks-google"]["options"]["headers"] == {
             "X-New": "1",
             "x-team": "own",
+        }
+
+    def test_one_models_own_header_leaves_the_launch_value_for_its_siblings(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng\nX-New: 1")
+        monkeypatch.setenv(
+            "OPENCODE_CONFIG_CONTENT",
+            json.dumps(
+                {
+                    "provider": {
+                        "databricks-google": {
+                            "models": {"gemini-2": {"headers": {"x-team": "own"}}}
+                        }
+                    }
+                }
+            ),
+        )
+
+        env, _ = self._launch(tmp_path, monkeypatch, gemini_models=("gemini-2", "gemini-3"))
+
+        google = json.loads(env["OPENCODE_CONFIG_CONTENT"])["provider"]["databricks-google"]
+        assert google["options"]["headers"] == {"X-New": "1"}
+        assert google["models"] == {
+            "gemini-2": {"headers": {"x-team": "own"}},
+            "gemini-3": {"headers": {"X-Team": "eng"}},
         }
 
     @pytest.mark.parametrize(
