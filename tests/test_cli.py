@@ -4898,27 +4898,16 @@ class TestStatus:
         assert "Tracing: disabled" in output
 
     @pytest.mark.parametrize(
-        ("target", "path", "expected"),
+        ("target", "path", "status"),
         [
-            (
-                "ucode.agents.claude.managed_settings_status",
-                Path("/etc/claude.json"),
-                "OS-managed settings: current (/etc/claude.json)",
-            ),
-            (
-                "ucode.agents.codex.managed_config_status",
-                Path("/etc/codex.toml"),
-                "OS-managed settings: drifted (/etc/codex.toml)",
-            ),
-            (
-                "ucode.agents.claude.managed_settings_status",
-                None,
-                "OS-managed settings: unsupported",
-            ),
+            ("ucode.agents.claude.managed_settings_status", Path("/etc/claude.json"), "current"),
+            ("ucode.agents.codex.managed_config_status", Path("/etc/codex.toml"), "drifted"),
+            ("ucode.agents.claude.managed_settings_status", None, "unsupported"),
         ],
     )
-    def test_status_shows_os_managed_settings(self, target, path, expected):
-        status = expected.split(": ", 1)[1].split(" (")[0]
+    def test_status_shows_os_managed_settings(self, target, path, status):
+        # str(path), because Windows prints it with backslashes.
+        expected = f"OS-managed settings: {status}" + (f" ({path})" if path else "")
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
             patch("ucode.cli.load_managed_state", return_value=None),
