@@ -25,6 +25,7 @@ from ucode.databricks import (
     ModelServiceEntry,
 )
 from ucode.telemetry import client_platform
+from ucode.workspace_key import workspace_key
 
 WS = "https://example.databricks.com"
 PROXY = "http://127.0.0.1:4321"
@@ -330,7 +331,7 @@ class TestBuildCopilotCatalog:
             "workspace": WS,
             "workspace_id": "111",
             copilot.PROVIDER_TYPES_STATE_KEY: {
-                "workspace": f"{WS}?w=111",
+                "workspace": workspace_key(WS, "111"),
                 "types": {bedrock: "amazon_bedrock"},
             },
         }
@@ -364,6 +365,27 @@ class TestBuildCopilotCatalog:
 
         assert calls == services[:1]
         assert copilot.saved_provider_types(kept) == dict.fromkeys(services, "amazon_bedrock")
+
+    @pytest.mark.parametrize("reason", ["HTTP 404 Not Found", "HTTP 403 Forbidden"])
+    def test_one_missing_service_doesnt_stop_the_others(self, monkeypatch, reason):
+        # A 403 or 404 is about that service; the next one can still be fetched.
+        first, second = "main.default.gone", "main.default.bedrock"
+
+        def fetch(service, *a, **k):
+            if service == first:
+                return None, reason
+            return {"provider_type": "amazon_bedrock"}, None
+
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(copilot, "get_model_provider_service", fetch)
+        state = {
+            "workspace": WS,
+            "copilot_static_models": [f"{first}.deepseek.v3.2", f"{second}.deepseek.v3.2"],
+        }
+
+        saved = copilot.saved_provider_types(copilot.remember_provider_types(state))
+
+        assert saved == {second: "amazon_bedrock"}
 
     def test_orders_claude_by_family_newest_first_then_gpt(self):
         models = catalog(

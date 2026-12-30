@@ -914,6 +914,14 @@ def saved_provider_types(state: dict) -> dict[str, str]:
     return {k: v for k, v in types.items() if isinstance(k, str) and isinstance(v, str) and v}
 
 
+def _fails_every_fetch(reason: str) -> bool:
+    """True when a fetch failed for a reason the next ones would share: the network, the token or
+    the server. A 403 or 404 is about one service, so the others are still worth fetching."""
+    return bool(re.match(r"(?:network error:|HTTP (?:401|429|5\d\d)\b)", reason)) or (
+        "unauthenticated" in reason.lower()
+    )
+
+
 def remember_provider_types(state: dict) -> dict:
     """``state`` with :func:`saved_provider_types` set for the services the managed list names
     targets of, such as the ids a ``<service>.*`` source expands to. A service that can't be
@@ -939,9 +947,9 @@ def remember_provider_types(state: dict) -> dict:
                 token = token or launch_token(state, workspace)
                 entry, reason = get_model_provider_service(service, workspace, token, timeout=15)
             except (RuntimeError, OSError):
-                entry, reason = None, "error"
-            if entry is None and reason:
-                reachable = False
+                entry, reachable = None, False
+            else:
+                reachable = not (entry is None and reason and _fails_every_fetch(reason))
             if entry and entry.get("provider_type"):
                 types[service] = entry["provider_type"]
                 continue
