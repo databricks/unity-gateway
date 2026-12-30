@@ -425,12 +425,10 @@ class TestEndChild:
         proc.stdout.close()
 
     @pytest.mark.parametrize(
-        ("own_session", "returncode"),
-        [(False, -signal.SIGKILL), (True, 3)],
-        ids=["shares-ugs-group", "own-pty-session"],
+        "own_session", [False, True], ids=["shares-ugs-group", "own-pty-session"]
     )
     def test_a_terminal_signal_goes_on_only_to_a_child_outside_ugs_group(
-        self, monkeypatch, own_session, returncode
+        self, monkeypatch, own_session
     ):
         # The terminal sends Ctrl+\ to ug's group; a child in a PTY of its own never got it.
         monkeypatch.setattr(launcher, "ENDING_GRACE_SECONDS", 0.5)
@@ -448,7 +446,8 @@ class TestEndChild:
 
         launcher.end_child(proc, launcher.EndingSignal(signal.SIGQUIT, from_terminal=True))
 
-        assert proc.returncode == returncode
+        # ug sends nothing to a child in its group, so that one outlasts the grace period.
+        assert proc.returncode == (3 if own_session else -signal.SIGKILL)
         proc.stdout.close()
 
 

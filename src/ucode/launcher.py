@@ -133,7 +133,7 @@ def end_child(child: subprocess_cross_os.Process | int, ended: EndingSignal) -> 
         if time.monotonic() >= deadline:
             with suppress(OSError):
                 if isinstance(child, int):
-                    os.kill(child, signal.SIGKILL)
+                    subprocess_cross_os.kill_pid(child)
                 else:
                     child.kill()
             if isinstance(child, int):

@@ -7,6 +7,7 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -146,3 +147,9 @@ def popen(args: list[str] | str, **kwargs: Any) -> Process:
         ),
         **kwargs,
     )
+
+
+def kill_pid(pid: int) -> None:
+    """Kill process ``pid`` at once, as ``Popen.kill`` does: SIGKILL on POSIX, which Windows
+    lacks, and TerminateProcess there."""
+    os.kill(pid, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
