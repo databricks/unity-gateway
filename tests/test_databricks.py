@@ -2071,6 +2071,86 @@ class TestListGatewayProviderApiTypes:
         assert found["allow_all_targets"] is True
         assert found[db_mod.GATEWAY_TARGET_API_TYPES] == {}
 
+    def test_a_failed_listing_is_reported_once_as_recovered(self, monkeypatch, metrics_recorder):
+        def fake_urlopen(request, timeout=None):
+            raise TestHttpGetJsonRetries._http_error(503, "Service Unavailable")
+
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
+        monkeypatch.setattr(db_mod.time, "sleep", lambda delay: None)
+
+        types, reason = db_mod.list_gateway_provider_api_types(WS, "tok", "main.s.openai")
+
+        assert types == {}
+        assert reason is not None
+        failures = [
+            labels
+            for _, labels in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+            if labels["operation"] == metrics.MODELS_LIST_OPERATION
+        ]
+        assert len(failures) == 1
+        assert failures[0]["continued_with_fallback"] is True
+
+    @pytest.mark.parametrize(
+        ("listed", "offered"),
+        [
+            (["openai/v1/responses", "openai/v1/chat/completions"], True),
+            (["openai/v1/responses"], False),
+        ],
+    )
+    def test_the_antigravity_picker_offers_a_service_as_resolve_accepts_it(
+        self, monkeypatch, listed, offered
+    ):
+        service = {
+            "name": "main.s.openai",
+            "provider_type": "openai",
+            "targets": ["gpt-5.6-luna"],
+            "target_api_types": {"gpt-5.6-luna": ("openai/v1/responses",)},
+        }
+        monkeypatch.setattr(
+            db_mod, "list_model_provider_services", lambda ws, tok, **kw: ([service], None)
+        )
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kwargs: (
+                {"data": [{"query_name": "gpt-5.6-luna", "api_types": listed}]},
+                None,
+            ),
+        )
+
+        choices, reason = db_mod.tool_provider_service_choices("antigravity", WS, "tok")
+        _, resolve_reason = db_mod.resolve_provider_service(
+            "antigravity", "main.s.openai", WS, "tok"
+        )
+
+        assert reason is None
+        assert bool(choices) is offered
+        assert (resolve_reason is None) is offered
+
+    def test_the_antigravity_picker_asks_the_gateway_only_about_services_it_would_hide(
+        self, monkeypatch
+    ):
+        chat = {
+            "name": "main.s.azure",
+            "provider_type": "azure_openai",
+            "targets": ["gpt-5.4"],
+            "target_api_types": {"gpt-5.4": ("openai/v1/chat/completions",)},
+        }
+        monkeypatch.setattr(
+            db_mod, "list_model_provider_services", lambda ws, tok, **kw: ([chat], None)
+        )
+        calls: list = []
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kwargs: calls.append(url) or ({"data": []}, None),
+        )
+
+        choices, _ = db_mod.tool_provider_service_choices("antigravity", WS, "tok")
+
+        assert [name for name, _ in choices] == ["main.s.azure"]
+        assert calls == []
+
     def test_antigravity_keeps_a_target_the_gateway_lists_on_chat_completions(self):
         service = {
             "provider_type": "openai",

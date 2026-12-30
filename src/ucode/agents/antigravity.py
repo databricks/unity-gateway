@@ -156,10 +156,8 @@ _PREVIEW_NAMES = {
 }
 # Every exception to "a model listed on Chat Completions works". The listing has no field that sets
 # these models apart, so versions and names do. Delete a rule once the model's tool calls work.
-# Gateway gap: on Chat Completions, GPT 5.6 and later answer 400 to tools with their default
-# reasoning. One a provider service declares only on other APIs is trusted where the gateway's
-# listing adds Chat Completions, because the gateway adds that only when it translates the calls to
-# the Responses API. Chat it serves natively is not trusted yet: there GPT 5.6 tools still fail.
+# Gateway gap: on native Chat Completions, GPT 5.6 and later answer 400 to tools with their default
+# reasoning; translated Chat carries them on Responses.
 # TODO: trust native Chat too once the gateway sends those tool calls through Responses in
 # production (tests/failure_log/2026-12-30-antigravity-gpt-56-native-chat-tools.md).
 _GPT_VERSION = re.compile(r"^gpt-(\d+)(?:[.-](\d{1,2})(?!\d))?")
@@ -369,14 +367,9 @@ def provider_wire(service: dict, model: str) -> tuple[str | None, str | None]:
             types and model_api(model, types, provider_type=provider_type, groups=(CHAT,))[0]
         )
 
-    # The gateway adds Chat Completions to a model the service declares only on other APIs by
-    # translating to one of them. Chat on a model the service declares nothing for is the
-    # provider's own, as is Chat the service declares.
+    # The gateway lists a declared target's native APIs as declared, so Chat it adds is translated.
     translated_chat = bool(declared) and not on_chat(declared) and on_chat(gateway)
-    # A model the service, or the gateway's listing of it, puts on Chat Completions is called there
-    # even when its name picks another API, as `provider_targets_for_tool` keeps it. One listed on
-    # no API is left to its name. A GPT 5.6 or later is taken off the gateway's native Chat, whose
-    # tool calls fail, so it is refused as it was before the listing was read.
+    # Listed Chat wins over the name's API; GPT 5.6+ tools fail on the provider's native Chat.
     trust_gateway = translated_chat or not _gpt_tools_need_responses(model)
     listed_on_chat = on_chat(declared) or (trust_gateway and on_chat(gateway))
     if not listed_on_chat:

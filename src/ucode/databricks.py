@@ -3341,16 +3341,22 @@ def list_gateway_provider_api_types(
     translates a model to, not only the ones the service declares, so a model listed on Chat
     Completions is served there even when the service declares no Chat API for it.
     """
-    with metrics.without_measurement(), metrics.http_failure_reported_by_caller():
-        payload, reason = _http_get_json(
-            f"{workspace_origin(workspace)}{_GATEWAY_MODELS_PATH}",
-            token,
-            timeout=_GATEWAY_MODELS_TIMEOUT,
-            max_retries=_GATEWAY_MODELS_MAX_RETRIES,
-            headers={MODEL_PROVIDER_SERVICE_HEADER: service_name},
-        )
-    if payload is None:
-        return {}, reason or "unknown error"
+    url = f"{workspace_origin(workspace)}{_GATEWAY_MODELS_PATH}"
+    # Detached so the listing's status doesn't relabel the caller's measurement, which carries on
+    # with the declared APIs when it fails.
+    with metrics.without_measurement():
+        with metrics.http_failure_reported_by_caller():
+            payload, reason = _http_get_json(
+                url,
+                token,
+                timeout=_GATEWAY_MODELS_TIMEOUT,
+                max_retries=_GATEWAY_MODELS_MAX_RETRIES,
+                headers={MODEL_PROVIDER_SERVICE_HEADER: service_name},
+            )
+        if payload is None:
+            reason = reason or "unknown error"
+            metrics.failure(metrics.api_operation(url), reason, continued_with_fallback=True)
+            return {}, reason
     data = payload.get("data") if isinstance(payload, dict) else None
     types: dict[str, tuple[str, ...]] = {}
     for model in data if isinstance(data, list) else []:
@@ -4631,7 +4637,13 @@ def tool_provider_service_choices(
     if reason is not None:
         return [], reason
     choices = [
-        (s["name"], provider_service_label(s)) for s in services if service_usable_for_tool(tool, s)
+        (s["name"], provider_service_label(s))
+        for s in services
+        if service_usable_for_tool(tool, s)
+        or (
+            _reads_gateway_listing(tool, s)
+            and service_usable_for_tool(tool, with_gateway_api_types(s, workspace, token))
+        )
     ]
     return choices, None
 
@@ -4713,6 +4725,27 @@ def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
     return targets
 
 
+def _reads_gateway_listing(tool: str, service: dict) -> bool:
+    # Antigravity's Chat Completions also covers models the gateway translates, which the service
+    # doesn't declare, so the gateway's listing decides them.
+    provider_type = service.get("provider_type", "")
+    return (
+        tool == "antigravity"
+        and provider_type != GEMINI_ENTERPRISE_PROVIDER_TYPE
+        and tool_supports_provider_type(tool, provider_type)
+        and not service.get("relayed")
+    )
+
+
+def with_gateway_api_types(service: dict, workspace: str, token: str) -> dict:
+    """``service`` with the gateway listing's API types per target; a failed listing leaves the
+    declared APIs alone."""
+    gateway_types, reason = list_gateway_provider_api_types(workspace, token, service["name"])
+    if reason is not None:
+        _debug("gateway models", f"provider service listing failed: {reason}")
+    return {**service, GATEWAY_TARGET_API_TYPES: gateway_types}
+
+
 def service_usable_for_tool(tool: str, service: dict) -> bool:
     """True when ``tool`` can actually route through ``service`` (see
     :func:`_provider_service_unusable_reason`)."""
@@ -4748,16 +4781,8 @@ def resolve_provider_service(
             suffix = f" Available for {tool}: {', '.join(usable)}." if usable else ""
             detail = f" ({get_reason})" if get_reason and "404" not in get_reason else ""
             return None, f"Model provider service '{service_name}' was not found.{detail}{suffix}"
-    if tool == "antigravity" and match.get("provider_type") != GEMINI_ENTERPRISE_PROVIDER_TYPE:
-        # Antigravity's Chat Completions also covers models the gateway translates, which the
-        # service doesn't declare, so the gateway's listing decides them. A failed listing leaves
-        # the declared APIs alone.
-        gateway_types, listing_reason = list_gateway_provider_api_types(
-            workspace, token, service_name
-        )
-        if listing_reason is not None:
-            _debug("gateway models", f"provider service listing failed: {listing_reason}")
-        match = {**match, GATEWAY_TARGET_API_TYPES: gateway_types}
+    if _reads_gateway_listing(tool, match):
+        match = with_gateway_api_types(match, workspace, token)
     unusable = _provider_service_unusable_reason(tool, match, service_name)
     if unusable is not None:
         return None, unusable
