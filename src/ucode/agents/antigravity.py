@@ -365,8 +365,8 @@ def provider_wire(service: dict, model: str) -> tuple[str | None, str | None]:
     gateway = (service.get(GATEWAY_TARGET_API_TYPES) or {}).get(model) or ()
 
     def on_chat(types) -> bool:
-        return (
-            bool(types) and model_api(model, types, provider_type=provider_type, groups=(CHAT,))[0]
+        return bool(
+            types and model_api(model, types, provider_type=provider_type, groups=(CHAT,))[0]
         )
 
     # The gateway adds Chat Completions to a model the service declares only on other APIs by
