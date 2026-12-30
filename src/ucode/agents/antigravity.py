@@ -342,6 +342,10 @@ def provider_wire(service: dict, model: str) -> tuple[str | None, str | None]:
     if provider_type == GEMINI_ENTERPRISE_PROVIDER_TYPE:
         return WIRE_GENAI, None
     declared = (service.get("target_api_types") or {}).get(model) or ()
+    # A model the service lists on Chat Completions is called there even when its name picks
+    # another API, as `provider_targets_for_tool` keeps it. One listed on no API is left to its name.
+    if declared and model_api(model, declared, provider_type=provider_type, groups=(CHAT,))[0]:
+        return WIRE_OPENAI, None
     api, reason = model_api(model, declared, provider_type=provider_type)
     if api == CHAT:
         return WIRE_OPENAI, None

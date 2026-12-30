@@ -567,17 +567,6 @@ def _newest_first(model: str) -> list[int]:
     return [-int(part) for part in re.findall(r"\d+", model)]
 
 
-def gemini_provider_service(
-    state: dict, provider: str, *, tool: str = "gemini"
-) -> tuple[dict | None, str | None]:
-    """Provider service ``provider`` for a launch of ``tool`` (a Gemini API agent), or the error."""
-    token = get_databricks_token(state["workspace"], state_cli_profile(state))
-    service, error = resolve_provider_service(tool, provider, state["workspace"], token)
-    if error or service is None:
-        return None, error or f"Model provider service '{provider}' was not found."
-    return service, None
-
-
 def resolve_gemini_provider_model(
     state: dict,
     provider: str,
@@ -602,9 +591,10 @@ def resolve_gemini_provider_model(
     control-plane lookup (the launch/configure paths hold one).
     """
     if service is None:
-        service, error = gemini_provider_service(state, provider, tool=tool)
+        token = get_databricks_token(state["workspace"], state_cli_profile(state))
+        service, error = resolve_provider_service(tool, provider, state["workspace"], token)
         if error or service is None:
-            return None, error
+            return None, error or f"Model provider service '{provider}' was not found."
     targets = [t for t in (service.get("targets") or []) if isinstance(t, str) and t]
     # An allow-all service serves any of its provider's models, beyond those it declares.
     allow_all = bool(service.get("allow_all_targets"))

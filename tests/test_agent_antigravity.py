@@ -12,7 +12,7 @@ from ucode import gateway_proxy
 from ucode.agents import antigravity
 from ucode.agents.args import LaunchOptions
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
-from ucode.databricks import ModelServiceEntry
+from ucode.databricks import ModelServiceEntry, provider_targets_for_tool
 
 WS = "https://example.databricks.com"
 
@@ -576,6 +576,25 @@ class TestProviderWire:
 
         assert got == wire
         assert (reason is None) == (wire is not None)
+
+    def test_a_model_listed_on_chat_completions_is_called_there_whatever_its_name(self):
+        both = ("openai/v1/chat/completions", "openai/v1/responses")
+        service = {**BEDROCK_SERVICE, "target_api_types": {"openai.gpt-5-5": both}}
+
+        assert antigravity.provider_wire(service, "openai.gpt-5-5") == (
+            antigravity.WIRE_OPENAI,
+            None,
+        )
+        # It agrees with the targets the launch offers.
+        assert "openai.gpt-5-5" in provider_targets_for_tool("antigravity", service)
+
+    def test_a_model_listed_on_no_api_is_left_to_its_name(self):
+        service = {**BEDROCK_SERVICE, "target_api_types": {}}
+
+        assert antigravity.provider_wire(service, "openai.gpt-5-5")[0] is None
+        assert antigravity.provider_wire(service, "openai.gpt-oss-120b-1:0")[0] == (
+            antigravity.WIRE_OPENAI
+        )
 
     def test_names_the_api_it_cant_speak(self):
         _, reason = antigravity.provider_wire(BEDROCK_SERVICE, "openai.gpt-5-5")
