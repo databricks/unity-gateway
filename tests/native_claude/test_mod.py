@@ -2661,7 +2661,6 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
     routes = []
     received = []
     children = []
-    summary_seen = threading.Event()
 
     def route(request):
         routes.append(request)
@@ -2679,12 +2678,10 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
             if isinstance(block, dict)
         ]
         if "most recent action in 3-5 words" in json.dumps(request["messages"][-1:]):
-            summary_seen.set()
             content = [{"type": "text", "text": "Working"}]
         elif request["model"] == selected:
             children.append(request)
             if len(children) > 1:
-                summary_seen.wait(timeout=40)
                 content = [{"type": "text", "text": "child result"}]
             else:
                 content = [
